@@ -26,6 +26,11 @@ final class ChatController {
     @ObservationIgnored private var isDetached = false
     /// Text arrived on the current stream (so VoiceOver can be told when the reply is finished).
     @ObservationIgnored private var streamedText = false
+    /// Counts the replies asked for from this screen. A chat that was fetched before the latest
+    /// one was asked for is out of date and must not replace what is on screen.
+    @ObservationIgnored private var replyCount = 0
+    /// A fetched chat was set aside because a message was being sent: fetch it again afterwards.
+    @ObservationIgnored private var reloadAfterSend = false
 
     init(chatId: String? = nil) {
         self.chatId = chatId
@@ -68,15 +73,29 @@ final class ChatController {
             isLoading = true
         }
         loadError = nil
+        let repliesBefore = replyCount
         do {
             let chat = try await api.get(Chat.self, "/api/chats/\(chatId)")
             if isDetached { return }
-            apply(chat)
             isLoading = false
+            if isSending {
+                // A message is being sent: the screen is newer than this answer.
+                reloadAfterSend = true
+                return
+            }
+            if replyCount != repliesBefore {
+                // A reply was asked for while this was on its way: fetch the chat as it is now.
+                await load()
+                return
+            }
+            apply(chat)
             let inProgress = chat.generating || chat.messages.contains(where: { $0.pending })
             if inProgress {
                 startStream()
             } else {
+                // The PC says no reply is being written: stop listening for one.
+                streamTask?.cancel()
+                streamTask = nil
                 isGenerating = false
             }
         } catch {
@@ -108,6 +127,13 @@ final class ChatController {
     func resume() {
         guard chatId != nil, !isDetached, !isSending else { return }
         Task { await load() }
+    }
+
+    /// The chat on screen was chosen again in the chat list: fetch it again, so a reply that
+    /// arrived incomplete is put right. Not while a reply is being written (the stream is live).
+    func reloadIfIdle() {
+        guard !isGenerating, !isLoading else { return }
+        resume()
     }
 
     /// Stops listening (the reply keeps being written on the PC).
@@ -154,6 +180,7 @@ final class ChatController {
             if !response.assistantId.isEmpty && !messages.contains(where: { $0.id == response.assistantId }) {
                 messages.append(ChatMessage.pendingAssistant(id: response.assistantId, modelName: app.currentModelName))
             }
+            replyCount += 1
             isSending = false
             startStream()
             Task { await app.refreshChats() }
@@ -172,6 +199,10 @@ final class ChatController {
             }
             isSending = false
             app.report(error)
+        }
+        if reloadAfterSend {
+            reloadAfterSend = false
+            Task { await load() }
         }
     }
 
@@ -195,6 +226,7 @@ final class ChatController {
             if !response.assistantId.isEmpty {
                 messages.append(ChatMessage.pendingAssistant(id: response.assistantId, modelName: app.currentModelName))
             }
+            replyCount += 1
             Haptics.send()
             startStream()
         } catch {
@@ -224,9 +256,11 @@ final class ChatController {
                 do {
                     for try await payload in api.events(path) {
                         guard let self else { return }
-                        attempt = 0
                         guard let data = payload.data(using: .utf8),
                               let event = try? JSON.decode(StreamEvent.self, from: data) else { continue }
+                        // Only an event the app understands counts as a working connection, so
+                        // a stream that sends nothing usable is retried ever more slowly.
+                        attempt = 0
                         if self.handle(event) {
                             finished = true
                             break
@@ -290,6 +324,13 @@ final class ChatController {
             }
             return true
         case "idle":
+            // No reply is being written (any more). It ended before this connection was made:
+            // right after it was asked for (no model chosen, llama.cpp stopped) or while the
+            // phone was reconnecting. The event carries the PC's copy of the last reply, which
+            // has the whole text, or the reason it failed.
+            if let message = event.message, !message.isUser {
+                upsert(message)
+            }
             finishPending(id: "", error: "")
             return true
         default:

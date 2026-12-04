@@ -114,6 +114,7 @@ final class AppModel {
         serverAddress = defaults.string(forKey: Keys.server) ?? ""
         deviceName = defaults.string(forKey: Keys.deviceName) ?? ""
         userName = defaults.string(forKey: Keys.userName) ?? ""
+        APIClient.forgetCookies()
         if let url = ServerAddress.normalize(serverAddress), let token = Keychain.read(Keys.token), !token.isEmpty {
             api = APIClient(baseURL: url, token: token)
             phase = .main
@@ -151,8 +152,9 @@ final class AppModel {
                 do {
                     for try await payload in api.events("/api/events") {
                         guard let self else { return }
-                        attempt = 0
-                        self.receiveStatus(payload)
+                        if self.receiveStatus(payload) {
+                            attempt = 0
+                        }
                     }
                 } catch APIError.unauthorized {
                     self?.handleUnauthorized()
@@ -186,19 +188,21 @@ final class AppModel {
         }
     }
 
-    private func receiveStatus(_ payload: String) {
+    /// Takes one status event. Returns false for a payload the app can't read.
+    private func receiveStatus(_ payload: String) -> Bool {
         guard let data = payload.data(using: .utf8),
-              let decoded = try? JSON.decode(OracleStatus.self, from: data) else { return }
+              let decoded = try? JSON.decode(OracleStatus.self, from: data) else { return false }
         let previous = status
         status = decoded
         connection = .online
-        if !decoded.model.id.isEmpty {
-            currentModelId = decoded.model.id
-        }
+        // The PC decides which model is current. An empty id means none is chosen any more
+        // (the current one was deleted on the PC), so it must clear the choice here too.
+        currentModelId = decoded.model.id
         let modelChanged = previous?.model.id != decoded.model.id || previous?.model.state != decoded.model.state
         if modelChanged && modelsLoaded {
             Task { await loadModels() }
         }
+        return true
     }
 
     // MARK: Pairing and signing out
@@ -236,21 +240,34 @@ final class AppModel {
         }
     }
 
+    /// Signs out here and asks the PC to forget this iPhone. When the PC can't be reached it
+    /// still lists the iPhone, so the Connect screen says how to remove it there.
     func signOut() async {
+        var removedOnPC = true
         if let api {
-            try? await api.call("POST", "/api/logout")
+            do {
+                try await api.call("POST", "/api/logout", timeout: 10)
+            } catch APIError.unauthorized {
+                // The PC had already forgotten this iPhone.
+            } catch {
+                removedOnPC = false
+            }
         }
         tearDown()
         Keychain.delete(Keys.token)
-        connectNotice = nil
+        APIClient.forgetCookies()
+        connectNotice = removedOnPC ? nil : AppModel.signedOutOfflineNotice
         phase = .connect
     }
+
+    static let signedOutOfflineNotice = "You're signed out on this iPhone, but your PC couldn't be reached, so it still lists this iPhone. To remove it, open Oracle on your PC → Settings → Connect iPhone."
 
     /// The PC no longer accepts our token: go back to the Connect screen.
     func handleUnauthorized() {
         guard phase == .main else { return }
         tearDown()
         Keychain.delete(Keys.token)
+        APIClient.forgetCookies()
         connectNotice = APIError.unauthorized.errorDescription
         phase = .connect
     }
@@ -348,7 +365,10 @@ final class AppModel {
     }
 
     func openChat(_ id: String) {
-        if chat.chatId == id { return }
+        if chat.chatId == id {
+            chat.reloadIfIdle()
+            return
+        }
         chat.detach()
         let controller = ChatController(chatId: id)
         controller.app = self
@@ -487,13 +507,26 @@ final class AppModel {
         do {
             let response = try await api.get(ModelsResponse.self, "/api/models")
             models = response.models
-            if !response.current.isEmpty {
-                currentModelId = response.current
-            }
+            // Unconditional: an empty answer means no model is chosen on the PC (see receiveStatus).
+            currentModelId = response.current
             modelsLoaded = true
             modelsError = nil
         } catch {
             modelsError = report(error, toast: false)
+        }
+    }
+
+    /// The models as the lists show them. The list is only fetched now and then, while the status
+    /// stream reports the current model live, so that model's row takes its state and loading
+    /// progress from the status (otherwise its progress bar stands still while the model loads).
+    var modelRows: [AIModel] {
+        guard let live = status?.model, !live.id.isEmpty, !live.state.isEmpty else { return models }
+        return models.map { model -> AIModel in
+            guard model.id == live.id else { return model }
+            var row = model
+            row.state = live.state
+            row.progress = live.progress
+            return row
         }
     }
 

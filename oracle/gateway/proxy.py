@@ -12,7 +12,7 @@
 
 While a response streams, the client's authentication is checked again on every
 chunk and every few seconds: a device that is removed (or a PC browser after
-"Require login on this PC" is turned on) loses the rest of the stream, and the
+"Require pairing on this PC too" is turned on) loses the rest of the stream, and the
 upstream connection is dropped so llama-server stops generating.
 """
 

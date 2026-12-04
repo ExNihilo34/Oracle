@@ -6,8 +6,8 @@ a new chat with a greeting, the model picker in the message box, and replies tha
 are written.
 
 You don't need this app to use Oracle on your iPhone. The **Home Screen web app** is free, works
-today and does the same job (see "The free alternative" at the end). This app is for when you want
-a real App Store-style app.
+today and does more: it can also download models and change settings (see "The free alternative"
+at the end). This app is for chatting and switching models in a real App Store-style app.
 
 ---
 
@@ -67,18 +67,19 @@ Free accounts can have up to 3 apps installed this way on one iPhone at a time.
 3. That's it. The iPhone remembers the connection. If you ever sign out (Settings → Sign out) or
    remove the iPhone on the PC, make a new code and connect again.
 
-If it says **"Can't reach your PC"**: check that Oracle is running on the PC, that Tailscale is
-on (on both devices), and that remote access is turned on in Oracle.
+Signing out also removes the iPhone from the PC's list of paired devices. If the PC is off or
+out of reach at that moment, the app says so: remove the iPhone yourself on the PC, under
+**Settings → Connect iPhone**.
+
+If it says **"Can't reach your PC"**: check that the PC is on and awake (not asleep), that Oracle
+is running on it, that Tailscale is on (on both devices), and that remote access is turned on in
+Oracle.
 
 ## The paid option ($99 per year)
 
-Apple's **Developer Program** costs **99 US dollars per year**. With it:
-
-* the app keeps working for a year instead of 7 days, and
-* you can install it through **TestFlight** (Apple's beta-testing app) without a cable.
-
-**This costs money, so the owner must be asked and agree before anyone signs up or pays.** The
-free options above and below are enough for everyday use.
+Apple's **Developer Program** costs **99 US dollars per year**. With it, installed from Xcode
+the app keeps working for a year; installed through **TestFlight** (Apple's beta-testing app,
+no cable needed) each build lasts 90 days. This costs money and is not needed for everyday use.
 
 ## The free alternative: the Home Screen web app
 
@@ -110,10 +111,16 @@ Oracle now has its own icon on the Home Screen and opens full-screen like an app
 
 * If Xcode ever refuses to open the project, regenerate it with XcodeGen from `project.yml`:
   `brew install xcodegen && cd ios && xcodegen generate`.
-* CI: `.github/workflows/ios.yml` builds for the simulator on a `macos-26` runner. It runs only
-  when started by hand (Actions → iOS app → Run workflow) or when a `v*` tag is pushed, because
-  macOS minutes are expensive.
+* CI: `.github/workflows/ios.yml` builds for the simulator on a `macos-26` runner. It runs for
+  pushes and pull requests that change `ios/`, for every version tag (the release waits for it)
+  and by hand (Actions → iOS app → Run workflow); it fails unless the committed
+  `Oracle.xcodeproj` builds.
 * Code map: `App/` (app entry, `AppModel`, `ChatController`), `Networking/` (`APIClient` actor,
-  tolerant `Codable` models, Keychain, address parsing), `Design/` (tokens in `Theme`, logo,
-  falling-glyph background, shared components), `Views/` (Connect, sidebar/drawer, chat,
-  composer, markdown, model picker, settings), `Support/` (image encoding, formatting).
+  the event-stream line parser, tolerant `Codable` models, Keychain, address parsing), `Design/`
+  (tokens in `Theme`, logo, falling-glyph background, shared components), `Views/` (Connect,
+  sidebar/drawer, chat, composer, markdown, model picker, settings), `Support/` (image encoding,
+  formatting).
+* The device token is sent as `Authorization: Bearer` and kept in the Keychain only; both
+  `URLSession`s refuse cookies (the server's `oracle_token` cookie is for the web app).
+* Event streams are split into lines at LF by `SSELineParser`, not by `bytes.lines`, which also
+  splits at U+0085, U+2028 and U+2029 (JSON may carry those unescaped inside a string).

@@ -1,10 +1,10 @@
 ; Inno Setup script for Oracle (per-user install, no admin rights needed).
 ; Build after PyInstaller, from the repository root:
-;   iscc /DAppVersion=1.0.0 packaging\installer.iss
+;   iscc /DAppVersion=1.0.1 packaging\installer.iss
 ; Output: dist\Oracle-Setup-v<version>.exe
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 
 [Setup]
@@ -32,8 +32,11 @@ UninstallDisplayName=Oracle
 WizardStyle=modern
 Compression=lzma2/ultra64
 SolidCompression=yes
-; Ask a running Oracle to close before files are replaced.
-AppMutex=OracleLocalAI,Local\OracleLocalAI
+; Setup closes a running Oracle itself before files are replaced: see StopOracle in [Code].
+; Deliberately no AppMutex: with it Setup (and the uninstaller) would stop at "Oracle is
+; currently running. Please close all instances of it now", before any of this script runs,
+; and Oracle's only window is its icon next to the clock. CloseApplications stays as a second
+; line of defence for anything else that holds a file open.
 CloseApplications=force
 RestartApplications=no
 
@@ -63,7 +66,10 @@ Filename: "{app}\Oracle.exe"; Description: "Open Oracle now"; Flags: nowait post
 
 [UninstallRun]
 ; Entries run in this order, before any file is removed.
-; Stop Oracle (and with it llama.cpp) before its files are removed.
+; Stop Oracle (and with it llama.cpp) before its files are removed: first ask it to quit, as
+; "Quit Oracle" does (it saves what it was doing; returns once it has gone, or after 20 seconds),
+; then make sure. taskkill does nothing when Oracle has already gone.
+Filename: "{app}\Oracle.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "QuitOracle"
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM Oracle.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "StopOracle"
 ; Then (so a running Oracle can't share itself again) remove the Tailscale Serve share that remote
 ; access set up: it outlives Oracle. Oracle.exe removes it only if it points at Oracle's own port
@@ -73,3 +79,55 @@ Filename: "{app}\Oracle.exe"; Parameters: "--cleanup-remote"; Flags: runhidden w
 
 ; Your chats, settings and downloaded models stay in %LOCALAPPDATA%\Oracle and the
 ; Hugging Face cache, so reinstalling keeps them. Delete those folders to remove them.
+
+[Code]
+const
+  { The mutex a running Oracle holds (oracle/winsys.py, single_instance). }
+  OracleMutex = 'Local\OracleLocalAI';
+
+function OracleRunning(): Boolean;
+begin
+  Result := CheckForMutexes(OracleMutex);
+end;
+
+{ Waits until the running Oracle has gone, for Seconds at most. }
+procedure WaitUntilOracleStops(Seconds: Integer);
+var
+  I: Integer;
+begin
+  for I := 1 to Seconds * 10 do
+  begin
+    if not OracleRunning() then
+      Break;
+    Sleep(100);
+  end;
+end;
+
+{ Oracle starts with Windows and lives next to the clock, so it is nearly always running when
+  a newer Setup is started. Close it for the owner: ask it to quit, as "Quit Oracle" does
+  (Oracle.exe --quit returns once it has gone, or after 20 seconds), then make sure with
+  taskkill, which also covers version 1.0.0 (it doesn't know --quit). Ending Oracle ends
+  llama.cpp with it. }
+procedure StopOracle();
+var
+  Exe: String;
+  ResultCode: Integer;
+begin
+  if not OracleRunning() then
+    Exit;
+  Exe := ExpandConstant('{app}\Oracle.exe');
+  if FileExists(Exe) then
+    Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  WaitUntilOracleStops(2);
+  if not OracleRunning() then
+    Exit;
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM Oracle.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  WaitUntilOracleStops(10);
+end;
+
+{ Runs after "Install" is clicked and before any file is replaced. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopOracle();
+  Result := '';
+end;

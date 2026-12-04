@@ -142,6 +142,65 @@ def test_a_damaged_config_is_set_aside(tmp_path: Path) -> None:
     assert len(list(tmp_path.glob("config.json.broken-*"))) == 1
 
 
+@pytest.mark.parametrize("raw", [
+    {"settings": None}, {"settings": []}, {"settings": "dark"}, {"engine": None}, {"engine": "b9000"},
+    {"engine": ["b9000"]}, {"models": {"m": 5, "n": "default", "ok": {"topK": 40}}}, {"models": []},
+    {"engine": {"lastUpdateCheck": "2026-01-01T00:00:00Z", "latest": 9000, "tag": None, "note": ["x"]}},
+    {"engine": {"lastUpdateCheck": True}}, {"engine": {"lastUpdateCheck": float("nan")}},
+    {"lastModelId": 7, "downloaded": {"a": 1}, "port": "8484", "installedVersion": 1, "version": "one"},
+])
+def test_a_config_with_values_of_the_wrong_kind_still_opens(tmp_path: Path, raw: dict) -> None:
+    """A hand-edited file that is valid JSON but holds the wrong kind of value somewhere must not
+    stop Oracle from starting: such a value is replaced by its default, the rest is kept."""
+    path = tmp_path / "config.json"
+    _write(path, {**raw, "classicPort": 9001})
+    store = ConfigStore(path)
+    cfg = store.get()
+    defaults = config.default_config()
+    assert not store.unreadable and cfg["classicPort"] == 9001
+    assert not list(tmp_path.glob("config.json.broken-*"))  # nothing was damaged: the file stays
+    assert isinstance(cfg["settings"], dict) and set(cfg["settings"]) >= set(defaults["settings"])
+    assert isinstance(cfg["lastModelId"], str) and isinstance(cfg["downloaded"], list)
+    assert isinstance(cfg["installedVersion"], str) and isinstance(cfg["version"], int)
+    assert all(isinstance(v, dict) for v in cfg["models"].values())
+    if isinstance(raw.get("models"), dict):
+        assert cfg["models"] == {"ok": {"topK": 40}}
+    engine = cfg["engine"]
+    assert set(engine) >= set(defaults["engine"])
+    assert all(isinstance(engine[k], str) for k, v in defaults["engine"].items() if isinstance(v, str))
+    # (what App._update_check_loop and the status do with them)
+    assert math.isfinite(float(engine["lastUpdateCheck"])) and not isinstance(engine["lastUpdateCheck"], bool)
+    # The cleaned config is what was written back, and it reads the same the next time.
+    assert ConfigStore(path).get() == cfg
+
+
+def test_good_engine_values_are_kept() -> None:
+    engine = {"tag": "b9000", "backend": "cuda", "serverPath": "C:/x/llama-server.exe", "latest": "b9001",
+              "lastUpdateCheck": 1700000000, "note": "why", "installedAt": "2026-01-01T00:00:00Z"}
+    assert normalize({"engine": dict(engine)})["engine"] == engine
+
+
+def test_a_config_oracle_cannot_make_sense_of_is_set_aside(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever goes wrong while the file's contents are tidied up, Oracle still opens (with the
+    defaults) and keeps the file for inspection, as it does for a file that isn't JSON."""
+    path = tmp_path / "config.json"
+    _write(path, {"settings": {"userName": "Jo"}})
+    real = config.normalize
+    calls = []
+
+    def flaky(cfg: dict) -> dict:
+        calls.append(1)
+        if len(calls) == 1:
+            raise AttributeError("'NoneType' object has no attribute 'get'")
+        return real(cfg)
+
+    monkeypatch.setattr(config, "normalize", flaky)
+    store = ConfigStore(path)
+    assert not store.unreadable and store.get()["settings"]["userName"] == ""
+    assert len(list(tmp_path.glob("config.json.broken-*"))) == 1
+    assert json.loads(path.read_text(encoding="utf-8"))["settings"]["userName"] == ""
+
+
 @pytest.mark.parametrize("value, expected", [
     (10 ** 12, MAX_IDLE_UNLOAD_MINUTES), (-5, 0), (30, 30), (12.7, 12), (math.inf, 0), (math.nan, 0),
     ("30", 0), (True, 0),

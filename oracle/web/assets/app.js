@@ -9,7 +9,8 @@ import { createSidebar } from './ui/sidebar.js';
 import { createMain } from './ui/chat.js';
 import { refreshChats, chatTitle } from './ui/chatops.js';
 import { refreshModels, initModelWatch, openModelPicker } from './ui/modelpicker.js';
-import { openSettings, closeSettings, settingsOpen } from './ui/settings.js';
+import { openSettings, closeSettings, settingsOpen, settingsMayClose, settingsGuardedPage, loadSettings } from './ui/settings.js';
+import { initDownloadWatch } from './ui/downloads.js';
 import { mountPairing } from './ui/pairing.js';
 import { mountOnboarding } from './ui/onboarding.js';
 
@@ -44,9 +45,29 @@ function parseRoute(hash = location.hash) {
 
 const settingsHash = (tab, sub) => `#/settings${tab ? `/${tab}` : ''}${tab && sub ? `/${sub}` : ''}`;
 
+/**
+ * The browser's Back (a swipe on the iPhone, the mouse's Back button) is leaving a settings page
+ * with changes that may not be saved. Done, the X, Esc and the tabs ask before they leave; this
+ * way out is only known once the address has changed. So the page's address is put back (from the
+ * entry Back landed on, that restores the history as it was), the page asks, and if the answer is
+ * to leave, Settings goes where Back was going.
+ */
+async function holdSettingsRoute(page, wanted) {
+  history.pushState(history.state, '', settingsHash(page.tab, page.sub));
+  if (!(await settingsMayClose()) || !settingsOpen()) return;
+  if (parseRoute().name !== 'settings') return; // (the address moved on meanwhile; that route applies)
+  if (settingsPushed && wanted === lastBaseHash) closeSettings(); // goes back, as Done does
+  else navigate(wanted, { replace: true });
+}
+
 function applyRoute() {
   if (!shell) return;
   const r = parseRoute();
+  const guarded = settingsGuardedPage();
+  if (guarded && !(r.name === 'settings' && r.tab === guarded.tab && r.sub === guarded.sub)) {
+    holdSettingsRoute(guarded, location.hash || '#/new');
+    return;
+  }
   if (r.name === 'settings' && closingSettings) {
     // "Back" from settings landed on another settings entry: leave settings for good.
     navigate(lastBaseHash, { replace: true });
@@ -228,6 +249,20 @@ function onResize() {
 // Keyboard shortcuts
 // ---------------------------------------------------------------------------------------------
 
+/** Ctrl+Shift+O: a new chat from anywhere in the app, also from inside Settings. */
+async function startNewChat() {
+  closePopover();
+  if (!settingsOpen()) {
+    shell.main.newChat();
+    return;
+  }
+  if (!(await settingsMayClose()) || !settingsOpen()) return;
+  // Settings is its own history entry and closing it goes "back", which would land on the chat that
+  // was open before and undo the new chat. Put the new chat in its place instead.
+  navigate('#/new', { replace: true });
+  requestAnimationFrame(() => shell?.main.composer.forceFocus());
+}
+
 function isTyping(el) {
   if (!el) return false;
   return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
@@ -243,9 +278,7 @@ function onKeyDown(e) {
       toggleSidebar();
     } else if (key === 'o' && e.shiftKey) {
       e.preventDefault();
-      if (settingsOpen()) closeSettings();
-      closePopover();
-      shell.main.newChat();
+      startNewChat();
     } else if (key === ',' && !e.shiftKey) {
       e.preventDefault();
       if (!settingsOpen()) navigate('#/settings/general');
@@ -297,10 +330,36 @@ function stopEvents() {
 
 function startEvents() {
   stopEvents();
+  let lost = false;
   events = connectEvents({
     onStatus: (status) => set({ status }),
-    onConnection: (connection) => set({ connection }),
+    onConnection: (connection) => {
+      set({ connection });
+      if (connection !== 'ok') lost = true;
+      else if (lost) {
+        // Back after a break. Oracle may have restarted meanwhile, and things may have changed on
+        // another device: load again what this page only keeps a copy of.
+        lost = false;
+        catchUp({ settings: true });
+      }
+    },
   });
+}
+
+let caughtUp = 0;
+/**
+ * Bring the page up to date with the PC: the chat list, the open conversation and (after a break
+ * or a long time away) the settings. Called when the app comes back to the front, when the
+ * connection returns, and every 15 s while the page is visible, so what another device did shows
+ * up here without a reload.
+ */
+function catchUp({ settings = false } = {}) {
+  if (phase !== 'app' && phase !== 'onboarding') return;
+  if (settings) loadSettings().catch(() => { /* keep what we have */ });
+  if (phase !== 'app') return;
+  caughtUp = Date.now();
+  shell?.main.resume();
+  refreshChats();
 }
 
 function showBootError(err) {
@@ -316,7 +375,7 @@ function showBootError(err) {
     h('div', { class: 'screen-inner boot-error' },
       mark(40),
       h('h1', {}, offline ? 'Can’t reach Oracle' : 'Oracle couldn’t start'),
-      h('p', {}, offline ? 'Make sure Oracle is running on your PC and that this device is online.' : err.message),
+      h('p', {}, offline ? 'Make sure your PC is on and not asleep, Oracle is running on it, and this device is online.' : err.message),
       retry,
       offline ? note : null));
   appEl.replaceChildren(view);
@@ -438,6 +497,7 @@ function buildShell() {
     scrim.addEventListener('click', closeDrawer);
     shell = { sidebar, main, scrim };
     initModelWatch();
+    initDownloadWatch();
     initDrawerGestures(sidebar.el, scrim);
     on('sidebarCollapsed drawerOpen', syncSidebar);
     on('drawerOpen', () => {
@@ -477,18 +537,27 @@ document.addEventListener('oracle:focus-composer', () => {
   requestAnimationFrame(() => shell?.main.composer.focus());
 });
 
+let lastWake = 0;
 const wake = () => {
-  if (phase === 'app' || phase === 'onboarding') {
-    events?.retryNow();
-    if (phase === 'app') {
-      shell?.main.resume();
-      refreshChats();
-    }
-  }
+  if (phase !== 'app' && phase !== 'onboarding') return;
+  // Several of these events arrive together (focus + visibilitychange): once is enough.
+  const now = Date.now();
+  if (now - lastWake < 2000) return;
+  lastWake = now;
+  events?.retryNow();
+  catchUp({ settings: true });
 };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+// A desktop window that was only behind another one stays "visible": coming back to it is a focus.
+window.addEventListener('focus', wake);
 window.addEventListener('online', wake);
 window.addEventListener('pageshow', (e) => { if (e.persisted) wake(); });
+// Nothing tells the page that another device wrote in a chat or added one, so ask now and then.
+setInterval(() => {
+  if (phase !== 'app' || document.hidden || state.connection !== 'ok') return;
+  // The list says which chats changed; the open one loads its new messages when it is among them.
+  if (Date.now() - caughtUp >= 14000) { caughtUp = Date.now(); refreshChats(); }
+}, 15000);
 
 window.addEventListener('resize', onResize);
 window.visualViewport?.addEventListener('resize', syncViewport);

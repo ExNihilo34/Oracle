@@ -83,7 +83,7 @@ _ID_RE = re.compile(r"[a-f0-9]{8,32}")
 _ROLES = ("user", "assistant", "system")
 _CHAT_KEYS = ("id", "title", "systemPrompt", "createdAt", "updatedAt", "starred", "messages", "generating")
 _MESSAGE_KEYS = ("id", "role", "content", "images", "reasoning", "modelId", "modelName", "createdAt",
-                 "stats", "pending", "error")
+                 "stats", "pending", "error", "truncated")
 _DATA_URL_RE = re.compile(r"data:image/(png|jpeg|jpg|webp|gif);base64,", re.IGNORECASE)
 _TITLE_MARKUP_RE = re.compile(r"^(?:#{1,6}\s+|>\s*)+")
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
@@ -184,11 +184,14 @@ def validate_images(images: Any) -> list[str]:
     """Check pictures attached to a message and return them as canonical
     ``data:image/<type>;base64,...`` URLs.
 
-    At most ``MAX_IMAGES``; each must be a base64 data URL of a PNG, JPEG, WebP
-    or GIF picture of at most ``MAX_IMAGE_BYTES``. The real type is read from the
-    picture itself (an iPhone HEIC photo labelled as JPEG is refused). Decodes
-    every picture to validate it, so call it in a worker thread for big inputs.
-    Raises UserError with a plain-English reason."""
+    At most ``MAX_IMAGES``; each must be a base64 data URL of a PNG, JPEG or GIF
+    picture of at most ``MAX_IMAGE_BYTES``. The real type is read from the
+    picture itself (an iPhone HEIC photo labelled as JPEG is refused). WebP is
+    refused with its own message: llama.cpp can only read it with ffmpeg
+    installed, which a normal PC doesn't have (Oracle's own apps convert such
+    pictures before sending them). Decodes every picture to validate it, so
+    call it in a worker thread for big inputs. Raises UserError with a
+    plain-English reason."""
     if images is None:
         return []
     if not isinstance(images, (list, tuple)):
@@ -205,7 +208,7 @@ def validate_images(images: Any) -> list[str]:
             raise UserError(f"{label} is too large (the limit is {mb} MB). Try a smaller picture.")
         m = _DATA_URL_RE.match(url)
         if not m:
-            raise UserError(f"{label} isn't a PNG, JPEG, WebP or GIF picture. "
+            raise UserError(f"{label} isn't a PNG, JPEG or GIF picture. "
                             "Try a different picture or a screenshot.")
         payload = url[m.end():]
         try:
@@ -214,8 +217,11 @@ def validate_images(images: Any) -> list[str]:
         except ValueError:  # binascii.Error, or non-ASCII text
             raise UserError(f"{label} couldn't be read. Try attaching it again.") from None
         kind = _sniff_image(head)
+        if kind == "webp":
+            raise UserError(f"{label} is a WebP picture, which the model can't read. "
+                            "Save it as PNG or JPEG and attach it again.")
         if not kind:
-            raise UserError(f"{label} isn't a PNG, JPEG, WebP or GIF picture. "
+            raise UserError(f"{label} isn't a PNG, JPEG or GIF picture. "
                             "Try a different picture or a screenshot.")
         prefix = f"data:image/{kind};base64,"
         out.append(url if url.startswith(prefix) else prefix + payload)
@@ -251,6 +257,8 @@ def _clean_message(raw: Any) -> Optional[Message]:
         msg["pending"] = True
     if isinstance(raw.get("error"), str) and raw["error"]:
         msg["error"] = raw["error"]
+    if raw.get("truncated") is True:
+        msg["truncated"] = True
     for key, value in raw.items():  # keep fields from newer versions
         if key not in _MESSAGE_KEYS:
             msg[key] = copy.deepcopy(value)
@@ -324,7 +332,12 @@ def _unlink(path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[int] = None) -> list[dict]:
+def _picture_note(count: int) -> str:
+    return "[picture]" if count == 1 else f"[{count} pictures]"
+
+
+def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[int] = None, *,
+                  old_pictures: bool = True) -> list[dict]:
     """The OpenAI ``messages`` for a reply to ``chat["messages"][:upto]``.
 
     * The chat's system prompt first (none if it is empty).
@@ -332,6 +345,10 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
       stopped before writing anything) are left out; a reply stopped part-way
       keeps its partial text.
     * Pictures become ``[{"type": "text"}, {"type": "image_url"}]`` parts.
+      With ``old_pictures=False`` (the answering model can't read pictures)
+      only the newest user message keeps its pictures; in every earlier
+      message a short note ("[picture]") stands in their place, so a chat that
+      once had a picture in it still works with a text-only model.
     * Consecutive messages of the same role are merged (chat templates of many
       models require user/assistant turns to alternate).
     * When the text exceeds ``max_chars`` (default ``MAX_HISTORY_CHARS``), the
@@ -342,6 +359,8 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     messages = chat.get("messages") or []
     if upto is not None:
         messages = messages[:upto]
+    newest_user = next((m for m in reversed(messages) if isinstance(m, dict) and not m.get("pending")
+                        and m.get("role") == "user"), None)
     turns: list[tuple[str, list[str], list[str]]] = []
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("pending"):
@@ -354,6 +373,10 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
             images = [u for u in (msg.get("images") or []) if isinstance(u, str)]
             if not has_text and not images:
                 continue
+            if images and not old_pictures and msg is not newest_user:
+                note = _picture_note(len(images))
+                text = f"{text}\n\n{note}" if has_text else note
+                has_text, images = True, []
         elif role == "assistant":
             if not has_text:
                 continue
@@ -881,11 +904,23 @@ class _Generation:
         self.task: Optional[asyncio.Task] = None
         self.saver: Optional[asyncio.Task] = None
         self.stop_reason = ""  # "" | "stopped" | "shutdown" | "deleted"
+        self.started = False  # the reply task has begun to run (only then can it be cancelled, see end())
         self.finishing = False
         self.dirty = False
         self.t_start = time.monotonic()
         self.t_reasoning: Optional[float] = None
         self.t_content: Optional[float] = None
+
+    def end(self, reason: str) -> None:
+        """Ask the reply to end now (``reason``: "stopped", "shutdown" or "deleted"; the first
+        one given wins). It always ends through ChatManager._finish, which saves the reply and
+        frees the chat.
+
+        A task that is cancelled before it ran its first step never enters its coroutine, so a
+        reply that hasn't begun yet is not cancelled: it sees the reason as soon as it starts."""
+        self.stop_reason = self.stop_reason or reason
+        if self.task is not None and self.started:
+            self.task.cancel()
 
     def on_delta(self, content: Any, reasoning: Any) -> None:
         """Completer callback: add new text and tell every subscriber. Never
@@ -926,13 +961,19 @@ class ChatManager:
 
     def __init__(self, store: ChatStore, complete: Completer,
                  current_model: Callable[[], tuple[str, str]],
-                 ensure_loaded: Callable[[], Awaitable[None]]):
+                 ensure_loaded: Callable[[], Awaitable[None]], *,
+                 sees_pictures: Optional[Callable[[str], bool]] = None):
+        """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
+        can). A model that can't is sent the pictures of the newest message only (so the user
+        hears that it can't read them); pictures from earlier in the chat are left out."""
         self._store = store
         self._complete = complete
         self._current_model = current_model
         self._ensure_loaded = ensure_loaded
+        self._sees_pictures = sees_pictures
         self._gens: dict[str, _Generation] = {}
         self._starting: set[str] = set()  # chats whose send/regenerate is saving before its reply starts
+        self._start_done: dict[str, asyncio.Event] = {}  # set when that send/regenerate has returned or failed
         self._saves: set[asyncio.Task] = set()
         self._closing = False
         store._add_delete_hook(self._on_chat_deleted)
@@ -962,7 +1003,7 @@ class ChatManager:
         self._check_free(chat_id)
         # Reading a big chat from disk and saving it run in worker threads; the chat is marked
         # as starting meanwhile, so two concurrent sends can't both pass the Busy check.
-        self._starting.add(chat_id)
+        self._begin_start(chat_id)
         try:
             chat = await self._store._attach_async(chat_id)
             try:
@@ -985,8 +1026,18 @@ class ChatManager:
                 self._store._detach(chat_id)
                 raise
         finally:
-            self._starting.discard(chat_id)
+            self._end_start(chat_id)
         return copy.deepcopy(user), pending["id"]
+
+    def _begin_start(self, chat_id: str) -> None:
+        self._starting.add(chat_id)
+        self._start_done[chat_id] = asyncio.Event()
+
+    def _end_start(self, chat_id: str) -> None:
+        self._starting.discard(chat_id)
+        done = self._start_done.pop(chat_id, None)
+        if done is not None:
+            done.set()  # wakes a stop() that waited for the reply to start
 
     async def regenerate(self, chat_id: str) -> str:
         """Drop the last reply and write a new one. Returns the new reply's id.
@@ -994,7 +1045,7 @@ class ChatManager:
         self._check_open()
         _require_id(chat_id)
         self._check_free(chat_id)
-        self._starting.add(chat_id)
+        self._begin_start(chat_id)
         try:
             chat = await self._store._attach_async(chat_id)
             try:
@@ -1023,23 +1074,28 @@ class ChatManager:
                 self._store._detach(chat_id)
                 raise
         finally:
-            self._starting.discard(chat_id)
+            self._end_start(chat_id)
         return pending["id"]
 
     async def stop(self, chat_id: str) -> None:
         """Stop the reply being written in this chat, keeping what was written
         (``error: "Stopped"``), and wait until it is saved. Does nothing if no
-        reply is being written. Raises NotFound for an unknown chat."""
+        reply is being written. Raises NotFound for an unknown chat.
+
+        A send or retry that is still saving its messages (the reply hasn't started yet) is
+        waited for, and its reply is stopped as soon as it starts: a Stop pressed right after
+        Send must not be lost."""
         _require_id(chat_id)
+        starting = self._start_done.get(chat_id)
+        if starting is not None:
+            await starting.wait()
         gen = self._gens.get(chat_id)
         if gen is None:
             if not self._store._exists(chat_id):
                 raise NotFound(CHAT_NOT_FOUND)
             return
-        if not gen.stop_reason:
-            gen.stop_reason = "stopped"
+        gen.end("stopped")
         if gen.task is not None:
-            gen.task.cancel()
             await asyncio.wait({gen.task})  # not `await task`: that would pass our own cancellation on
 
     def stream(self, chat_id: str) -> AsyncIterator[StreamEvent]:
@@ -1053,16 +1109,17 @@ class ChatManager:
         """True while a reply is being written in this chat."""
         return chat_id in self._gens
 
+    def busy(self) -> bool:
+        """True while a reply is being written in any chat."""
+        return bool(self._gens)
+
     async def shutdown(self) -> None:
         """Stop every reply in progress, keeping and saving the partial text
         (``error: "Interrupted"``), and wait for all saves. New sends fail."""
         self._closing = True
         gens = list(self._gens.values())
         for gen in gens:
-            if not gen.stop_reason:
-                gen.stop_reason = "shutdown"
-            if gen.task is not None:
-                gen.task.cancel()
+            gen.end("shutdown")
         tasks = {g.task for g in gens if g.task is not None}
         if tasks:
             await asyncio.wait(tasks)
@@ -1087,6 +1144,15 @@ class ChatManager:
             log.debug("current_model() failed", exc_info=True)
             return "", ""
         return (model_id if isinstance(model_id, str) else "", name if isinstance(name, str) else "")
+
+    def _can_see(self, model_id: str) -> bool:
+        if self._sees_pictures is None:
+            return True
+        try:
+            return bool(self._sees_pictures(model_id))
+        except Exception:  # noqa: BLE001 - when in doubt, send the chat as it is
+            log.debug("sees_pictures() failed", exc_info=True)
+            return True
 
     def _new_reply(self, now: str) -> Message:
         model_id, model_name = self._model()
@@ -1137,21 +1203,23 @@ class ChatManager:
     def _on_chat_deleted(self, chat_id: str) -> None:
         gen = self._gens.get(chat_id)
         if gen is not None and not gen.finishing and gen.task is not None:
-            gen.stop_reason = gen.stop_reason or "deleted"
-            gen.task.cancel()
+            gen.end("deleted")
 
     async def _run(self, gen: _Generation) -> None:
+        gen.started = True
         msg = gen.message
         result: dict = {}
         error = ""
         try:
+            if gen.stop_reason:  # Stop, Delete or Quit arrived before the reply began
+                raise asyncio.CancelledError
             await self._ensure_loaded()
             model_id, model_name = self._model()
             if not model_id:
                 raise UserError(NO_MODEL)
             msg["modelId"], msg["modelName"] = model_id, model_name  # the model that actually answers
             upto = next((i for i, m in enumerate(gen.chat["messages"]) if m is msg), len(gen.chat["messages"]))
-            history = build_history(gen.chat, upto)
+            history = build_history(gen.chat, upto, old_pictures=self._can_see(model_id))
             if not history or history[-1].get("role") != "user":
                 raise UserError(NOTHING_TO_ANSWER)
             gen.t_start = time.monotonic()
@@ -1189,6 +1257,10 @@ class ChatManager:
                     error = THOUGHT_TOO_LONG
                 else:
                     error = NO_ANSWER_AFTER_THINKING
+            elif result.get("finishReason") == "length":
+                # The model ran out of room (its context is full) in the middle of the answer.
+                # The text is still a normal reply; clients show a quiet note under it.
+                msg["truncated"] = True
         msg.pop("pending", None)
         if not msg.get("reasoning"):
             msg.pop("reasoning", None)

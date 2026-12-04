@@ -3,11 +3,14 @@ thread safety, and run()/stop() without a desktop."""
 
 from __future__ import annotations
 
+import io
 import random
+import struct
 import sys
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -327,6 +330,41 @@ def test_default_icon_is_a_green_ring_on_black():
     assert img.getpixel((1, 1)) == (0, 0, 0, 255)  # corner: black
     ring = img.getpixel((32, 12))  # top of the ring
     assert ring[1] > 200 and ring[0] < 60
+
+
+def _ico_frames(path: Path) -> dict[int, Image.Image]:
+    """The images in an .ico file by size, read from its directory (not through Pillow's
+    ICO reader, which picks one size)."""
+    data = path.read_bytes()
+    reserved, kind, count = struct.unpack_from("<HHH", data, 0)
+    assert (reserved, kind) == (0, 1)
+    frames = {}
+    for i in range(count):
+        width, height, _colors, _res, _planes, bits, size, offset = struct.unpack_from("<BBBBHHII", data, 6 + 16 * i)
+        img = Image.open(io.BytesIO(data[offset:offset + size])).convert("RGBA")
+        assert img.size == (width or 256, height or 256) and bits == 32
+        frames[img.size[0]] = img
+    return frames
+
+
+def test_app_icon_keeps_a_crisp_glyph_in_its_smallest_frames():
+    """At 16 and 24 px (Explorer lists, the installer's title bar, the installed-apps list) the
+    falling-glyph stroke is one whole pixel column of the accent colour, not a smear over two."""
+    accent = (61, 214, 140, 255)  # --accent #3dd68c
+    frames = _ico_frames(Path(__file__).resolve().parents[1] / "packaging" / "oracle.ico")
+    assert sorted(frames) == [16, 24, 32, 48, 64, 128, 256]
+    for size, column, rows in ((16, 10, range(1, 6)), (24, 14, range(2, 9))):
+        img = frames[size]
+        assert [img.getpixel((column, y)) for y in rows] == [accent] * len(rows)
+        top, end = rows[0], rows[-1] + 1
+        for x in (column - 1, column + 1):  # nothing beside it above the ring: just the dark tile
+            assert max(img.getpixel((x, top))[:3]) < 40, (size, x, img.getpixel((x, top)))
+        assert max(img.getpixel((column, top - 1))[:3]) < 40  # a clean start...
+        tail = img.getpixel((column, end))
+        assert 90 < tail[1] < 140 and tail[3] == 255  # ...one softer pixel at the end, not a long fade
+        assert max(img.getpixel((column, end + 1))[:3]) < 40
+        # The stroke sits right of the ring's centre: that is what keeps it from being a power symbol.
+        assert column > size / 2 + 1
 
 
 def test_load_icon_from_png_and_ico(tmp_path):

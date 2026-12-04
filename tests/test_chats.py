@@ -199,7 +199,7 @@ def test_make_title() -> None:
 
 def test_validate_images_accepts_and_normalizes() -> None:
     urls = ["data:image/png;base64," + _b64(PNG_BYTES), "data:image/jpeg;base64," + _b64(JPEG_BYTES),
-            "data:image/gif;base64," + _b64(GIF_BYTES), "data:image/webp;base64," + _b64(WEBP_BYTES)]
+            "data:image/gif;base64," + _b64(GIF_BYTES)]
     assert validate_images(urls) == urls
     assert validate_images(None) == [] and validate_images([]) == []
     # "jpg" and a wrong label are fixed using the picture's real type
@@ -212,10 +212,14 @@ def test_validate_images_accepts_and_normalizes() -> None:
     ([PNG_URL] * 9, "up to 8 images"),
     ("not a list", "list"),
     ([123], "couldn't be read"),
-    (["data:image/bmp;base64," + _b64(b"BM" + b"\x00" * 30)], "isn't a PNG, JPEG, WebP or GIF"),
-    (["data:text/html;base64," + _b64(b"<script>")], "isn't a PNG, JPEG, WebP or GIF"),
-    (["https://example.com/cat.png"], "isn't a PNG, JPEG, WebP or GIF"),
-    (["data:image/jpeg;base64," + _b64(HEIC_BYTES)], "isn't a PNG, JPEG, WebP or GIF"),
+    (["data:image/bmp;base64," + _b64(b"BM" + b"\x00" * 30)], "isn't a PNG, JPEG or GIF"),
+    (["data:text/html;base64," + _b64(b"<script>")], "isn't a PNG, JPEG or GIF"),
+    (["https://example.com/cat.png"], "isn't a PNG, JPEG or GIF"),
+    (["data:image/jpeg;base64," + _b64(HEIC_BYTES)], "isn't a PNG, JPEG or GIF"),
+    # llama.cpp can't decode WebP on a normal PC (it needs ffmpeg), whatever the label says
+    (["data:image/webp;base64," + _b64(WEBP_BYTES)], "is a WebP picture, which the model can't read"),
+    (["data:image/png;base64," + _b64(WEBP_BYTES)], "Save it as PNG or JPEG"),
+    ([PNG_URL, "data:image/webp;base64," + _b64(WEBP_BYTES)], "Image 2 is a WebP picture"),
     (["data:image/png;base64,@@@@not-base64@@@@"], "couldn't be read"),
     (["data:image/png;base64," + _b64(PNG_BYTES)[:-3]], "couldn't be read"),
     (["data:image/png;base64,iVBORw0KGgo\u00e9AAA"], "couldn't be read"),
@@ -498,11 +502,12 @@ async def test_send_saves_pending_then_streams_and_saves_reply(store: ChatStore,
     comp = FakeCompleter(["The answer", " is", " 42."], pause_at=1)
     mgr = make_manager(store, comp)
     chat = store.create(system_prompt="Answer briefly.")
+    assert not mgr.busy()
 
     user, assistant_id = await mgr.send(chat["id"], "What is the answer?")
     assert user["role"] == "user" and user["content"] == "What is the answer?" and ISO_Z.match(user["createdAt"])
     assert re.fullmatch(r"[a-f0-9]{12}", assistant_id)
-    assert mgr.generating(chat["id"])
+    assert mgr.generating(chat["id"]) and mgr.busy()
 
     # saved before send() returns: the question and an empty pending reply
     on_disk = read_file(store, chat["id"])
@@ -525,7 +530,7 @@ async def test_send_saves_pending_then_streams_and_saves_reply(store: ChatStore,
     done = events[-1]
     assert done["type"] == "done" and done["messageId"] == assistant_id and "error" not in done
 
-    assert not mgr.generating(chat["id"])
+    assert not mgr.generating(chat["id"]) and not mgr.busy()
     final = read_file(store, chat["id"])["messages"][1]
     assert final == done["message"]
     assert final["content"] == "The answer is 42." and "pending" not in final and "error" not in final
@@ -823,6 +828,112 @@ async def test_stop_keeps_partial_text(store: ChatStore, make_manager: Any) -> N
         await mgr.stop("0123456789abcdef")
 
 
+async def test_stop_in_the_same_instant_the_reply_starts(store: ChatStore, make_manager: Any) -> None:
+    """Stop that arrives before the reply task ran its first step (send() has just returned):
+    the reply must still end properly instead of staying "being written" for good."""
+    comp = FakeCompleter()
+    mgr = make_manager(store, comp)
+    chat = store.create()
+    _, assistant_id = await mgr.send(chat["id"], "hi")
+    await asyncio.wait_for(mgr.stop(chat["id"]), 5)  # no step of the event loop in between
+    assert not mgr.generating(chat["id"]) and comp.calls == []
+    reply = read_file(store, chat["id"])["messages"][-1]
+    assert reply["id"] == assistant_id and reply["error"] == "Stopped" and "pending" not in reply
+    assert store._live == {}
+    events = await finish(mgr, chat["id"])
+    assert events == [{"type": "idle", "messageId": assistant_id, "message": store.get(chat["id"])["messages"][-1]}]
+    # The chat is free again: Stop does nothing more, and a new message is answered.
+    await mgr.stop(chat["id"])
+    await mgr.send(chat["id"], "hello again")
+    assert (await finish(mgr, chat["id"]))[-1]["type"] == "done"
+    assert await mgr.regenerate(chat["id"])
+    assert (await finish(mgr, chat["id"]))[-1]["type"] == "done"
+
+
+async def test_stop_while_the_message_is_still_being_saved(store: ChatStore, make_manager: Any,
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop that arrives while send() is still saving (the reply doesn't exist yet): it waits for
+    the send and stops its reply, instead of finding nothing to stop."""
+    comp = FakeCompleter(hang=True)
+    mgr = make_manager(store, comp)
+    chat = store.create()
+    saving, saved = asyncio.Event(), asyncio.Event()
+    real = mgr._save_or_rollback_async
+
+    async def slow_save(*args: Any) -> None:
+        saving.set()
+        await saved.wait()
+        await real(*args)
+
+    monkeypatch.setattr(mgr, "_save_or_rollback_async", slow_save)
+    send = asyncio.ensure_future(mgr.send(chat["id"], "hi"))
+    await asyncio.wait_for(saving.wait(), 5)
+    assert not mgr.generating(chat["id"])
+    stop = asyncio.ensure_future(mgr.stop(chat["id"]))
+    await asyncio.sleep(0.05)
+    assert not stop.done()  # it waits for the send
+    saved.set()
+    _, assistant_id = await asyncio.wait_for(send, 5)
+    await asyncio.wait_for(stop, 5)
+    assert not mgr.generating(chat["id"]) and not mgr.busy()
+    reply = read_file(store, chat["id"])["messages"][-1]
+    assert reply["id"] == assistant_id and reply["error"] == "Stopped" and "pending" not in reply
+
+    # A send that fails while Stop waits: nothing to stop, and Stop still returns.
+    async def failing_save(*args: Any) -> None:
+        saving.set()
+        await saved.wait()
+        raise UserError("The disk is full.", 507)
+
+    saving.clear()
+    saved.clear()
+    monkeypatch.setattr(mgr, "_save_or_rollback_async", failing_save)
+    send = asyncio.ensure_future(mgr.send(chat["id"], "again"))
+    await asyncio.wait_for(saving.wait(), 5)
+    stop = asyncio.ensure_future(mgr.stop(chat["id"]))
+    saved.set()
+    with pytest.raises(UserError):
+        await asyncio.wait_for(send, 5)
+    await asyncio.wait_for(stop, 5)
+    assert not mgr.generating(chat["id"])
+
+
+async def test_stop_while_a_reader_follows_a_reply_that_has_not_begun(store: ChatStore, make_manager: Any) -> None:
+    mgr = make_manager(store, FakeCompleter())
+    chat = store.create()
+    await mgr.send(chat["id"], "hi")
+    stream = mgr.stream(chat["id"])
+    first = await stream.__anext__()
+    assert first["type"] == "snapshot"
+    stop = asyncio.ensure_future(mgr.stop(chat["id"]))
+    rest = await collect(stream)
+    await stop
+    assert rest[-1]["type"] == "error" and rest[-1]["error"] == "Stopped"
+
+
+async def test_delete_in_the_same_instant_the_reply_starts(store: ChatStore, make_manager: Any) -> None:
+    comp = FakeCompleter()
+    mgr = make_manager(store, comp)
+    chat = store.create()
+    await mgr.send(chat["id"], "hi")
+    store.delete(chat["id"])  # no step of the event loop in between
+    await wait_until(lambda: not mgr.generating(chat["id"]))
+    await asyncio.sleep(0.05)
+    assert comp.calls == [] and mgr._gens == {} and store._live == {}
+    assert not (store.dir / f"{chat['id']}.json").exists() and store.list() == []
+
+
+async def test_shutdown_in_the_same_instant_the_reply_starts(store: ChatStore, make_manager: Any) -> None:
+    comp = FakeCompleter()
+    mgr = make_manager(store, comp)
+    chat = store.create()
+    await mgr.send(chat["id"], "hi")
+    await asyncio.wait_for(mgr.shutdown(), 5)  # no step of the event loop in between
+    assert not mgr.generating(chat["id"]) and comp.calls == [] and store._live == {}
+    reply = read_file(store, chat["id"])["messages"][-1]
+    assert reply["error"] == "Interrupted" and "pending" not in reply
+
+
 async def test_stop_while_waiting_for_the_model(store: ChatStore, make_manager: Any) -> None:
     started = asyncio.Event()
 
@@ -950,6 +1061,30 @@ async def test_reply_with_only_thinking_says_why(store: ChatStore, make_manager:
         saved = store.get(chat["id"])["messages"][-1]
         assert saved["error"] == expected and saved["reasoning"] == "Wait, let me check again."
         assert "pending" not in saved
+
+
+async def test_reply_cut_off_by_a_full_context_is_marked(store: ChatStore, make_manager: Any) -> None:
+    """A reply that stops because the context filled up (finish_reason "length") keeps its text
+    as a normal reply, but carries "truncated" so the apps can say why it ends mid-sentence."""
+    text = ["The three main reasons are: first,", " the"]
+    comp = FakeCompleter(text, result={"content": "".join(text), "reasoning": "", "finishReason": "length"})
+    mgr = make_manager(store, comp)
+    chat = store.create()
+    await mgr.send(chat["id"], "why?")
+    events = await finish(mgr, chat["id"])
+    assert events[-1]["type"] == "done" and events[-1]["message"]["truncated"] is True
+    assert "error" not in events[-1]["message"]
+    for msg in (store.get(chat["id"])["messages"][-1], read_file(store, chat["id"])["messages"][-1],
+                ChatStore(store.dir).get(chat["id"])["messages"][-1]):
+        assert msg["truncated"] is True and msg["content"] == "".join(text) and "error" not in msg
+    # The cut-off reply stays part of the conversation, and a complete reply carries no mark.
+    comp.result = None
+    await mgr.send(chat["id"], "go on")
+    events = await finish(mgr, chat["id"])
+    assert comp.calls[-1][1][1] == {"role": "assistant", "content": "".join(text)}
+    assert events[-1]["type"] == "done" and "truncated" not in events[-1]["message"]
+    assert chats._clean_message({"id": "m1", "role": "assistant", "content": "x", "truncated": "yes"}) == {
+        "id": "m1", "role": "assistant", "content": "x"}
 
 
 async def test_empty_reply_and_non_streamed_result(store: ChatStore, make_manager: Any) -> None:

@@ -64,7 +64,7 @@ struct ModelPickerSheet: View {
         } else {
             List {
                 Section {
-                    ForEach(app.models) { model in
+                    ForEach(app.modelRows) { model in
                         Button {
                             // Close at once; the composer and a toast show the switch.
                             let target = app

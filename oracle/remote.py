@@ -5,7 +5,7 @@ Two ways to reach Oracle from other devices:
 * **Tailscale** (recommended): ``tailscale serve`` publishes the gateway
   (``http://127.0.0.1:<port>``) as ``https://<pc>.<tailnet>.ts.net`` to your own
   tailnet only. Oracle never calls ``tailscale funnel`` (public internet).
-* **Home network** ("lan"): the gateway also listens on 0.0.0.0 so devices on
+* **Home Wi-Fi only** ("lan"): the gateway also listens on 0.0.0.0 so devices on
   the same Wi-Fi can open ``http://<lan-ip>:<port>``.
 
 Every device other than the PC itself still has to be paired (see the
@@ -810,7 +810,7 @@ class RemoteManager:
         """Switch to ``mode`` ("off", "tailscale" or "lan") and return the resulting status.
         Raises UserError for an unknown mode."""
         if mode not in MODES:
-            raise UserError("Remote access must be Off, Tailscale or Home network.")
+            raise UserError("Remote access must be Off, Tailscale or Home Wi-Fi only.")
         async with self._lock:
             self._mode = mode
             if mode == "tailscale":

@@ -101,3 +101,132 @@ async def test_a_code_for_an_api_key_works_once_and_sets_no_cookie(pc):
     assert "oracle_token" not in r.cookies
     r = await pc.post("/api/pair", json={"code": code, "name": "Someone else", "kind": "api"})
     assert r.status == 400
+
+
+async def test_pages_get_the_gateways_security_headers(pc):
+    """What the real Content-Security-Policy would block must be blocked in the preview too, or the
+    browser smoke test passes for a page that breaks behind the real gateway."""
+    from oracle.gateway import auth
+
+    for path in ("/", "/assets/app.js", "/api/status", "/sw.js"):
+        r = await pc.get(path)
+        assert r.status == 200, path
+        assert r.headers["Content-Security-Policy"] == auth.CSP, path
+        assert r.headers["Cross-Origin-Opener-Policy"] == "same-origin", path
+        for name, value in auth.SECURITY_HEADERS.items():
+            assert r.headers[name] == value, (path, name)
+
+
+async def test_the_page_follows_the_gateways_policy():
+    """No inline scripts or handlers in the page: the policy the preview now sends forbids them."""
+    html = (preview.WEB_DIR / "index.html").read_text(encoding="utf-8")
+    import re
+
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html), "inline <script> in index.html"
+    assert not re.search(r"\son[a-z]+\s*=", html), "inline event handler in index.html"
+
+
+async def _downloads(client: TestClient) -> dict[str, Any]:
+    return {d["id"]: d for d in (await (await client.get("/api/status")).json())["downloads"]}
+
+
+async def _wait_for(fn, what: str, seconds: float = 8.0) -> Any:
+    import asyncio
+    import time
+
+    end = time.monotonic() + seconds
+    while True:
+        got = await fn()
+        if got:
+            return got
+        assert time.monotonic() < end, f"timed out waiting for {what}"
+        await asyncio.sleep(0.05)
+
+
+async def test_a_download_that_stops_is_kept_with_its_reason_until_continued_or_deleted(pc):
+    rid = "someone/broken-model-GGUF:Q4_K_M"
+    assert (await pc.post("/api/models/download", json={"id": rid})).status == 202
+
+    async def failed():
+        d = (await _downloads(pc)).get(rid)
+        return d if d and d["state"] == "failed" else None
+
+    d = await _wait_for(failed, "the download to stop")
+    assert d["error"] == preview.MSG_DOWNLOAD_STOPPED and 0 < d["done"] < d["total"]
+    stopped_at = d["done"]
+    # It stays listed (the page offers "Continue download" and "Delete partial files").
+    assert (await failed())["done"] == stopped_at
+
+    # Continue: from where it stopped, and this time to the end.
+    assert (await pc.post("/api/models/download", json={"id": rid})).status == 202
+    d = (await _downloads(pc))[rid]
+    assert d["state"] == "downloading" and d["done"] >= stopped_at and "error" not in d
+
+    async def arrived():
+        models = (await (await pc.get("/api/models")).json())["models"]
+        return any(m["name"] == "broken model" for m in models)
+
+    await _wait_for(arrived, "the model to arrive")
+
+
+async def test_deleting_a_stopped_download_forgets_it(pc):
+    rid = "unsloth/Phi-5-mini-GGUF:Q4_K_M"
+    assert (await pc.post("/api/models/download", json={"id": rid})).status == 202
+    r = await pc.post("/__preview/fail-downloads")
+    assert (await r.json())["failed"] == [rid]
+    assert (await _downloads(pc))[rid]["state"] == "failed"
+    assert (await pc.post("/api/models/download/cancel", json={"id": rid})).status == 200
+    assert rid not in await _downloads(pc)
+
+
+async def test_after_a_restart_the_old_settings_revision_is_unknown(pc):
+    page = await (await pc.get("/api/settings")).json()
+    assert (await pc.post("/__preview/restart")).status == 200
+    r = await pc.put("/api/settings", json={**page, "digitalRain": False})
+    assert r.status == 409 and (await r.json())["error"] == MSG_SETTINGS_STALE
+    # What the page does next: load the settings again and make the change to those.
+    fresh = await (await pc.get("/api/settings")).json()
+    assert fresh["revision"] != page["revision"]
+    r = await pc.put("/api/settings", json={**fresh, "digitalRain": False})
+    assert r.status == 200 and (await r.json())["digitalRain"] is False
+
+
+async def test_the_engine_answer_says_where_the_classic_page_is(pc):
+    info = await (await pc.get("/api/engine")).json()
+    assert info["classicUrl"] == preview.CLASSIC_URL and info["vcRuntimeOk"] is True
+
+
+async def test_llama_cpp_that_could_not_start_runs_after_a_restart_once_the_cause_is_fixed():
+    """What first-run setup's "Try again" does when llama.cpp is installed but didn't start."""
+    fake = preview.Fake(first_run=False, unauth=False)
+    fake.vc_runtime_ok, fake.server_error = False, preview.MSG_VC_MISSING  # as after engine-problem?kind=vc
+    client = TestClient(TestServer(preview.create_app(fake)))
+    await client.start_server()
+    try:
+        async def server() -> dict:
+            return (await (await client.get("/api/status")).json())["server"]
+
+        async def settled() -> bool:
+            return (await server())["state"] != "starting"
+
+        assert await server() == {"state": "error", "message": preview.MSG_VC_MISSING}
+        # Nothing was put right: it starts, and stops with the same problem.
+        assert (await client.post("/api/server/restart", json={})).status == 202
+        assert (await server())["state"] == "starting"
+        await _wait_for(settled, "the start to end")
+        assert await server() == {"state": "error", "message": preview.MSG_VC_MISSING}
+        # The owner installed the runtime.
+        assert (await client.post("/__preview/engine-problem?kind=fixed")).status == 200
+        assert (await server())["state"] == "error"  # (it is not started again by itself)
+        assert (await client.post("/api/server/restart", json={})).status == 202
+        await _wait_for(settled, "the start to end")
+        assert await server() == {"state": "running"}
+        assert (await (await client.get("/api/engine")).json())["vcRuntimeOk"] is True
+    finally:
+        await client.close()
+
+
+async def test_test_helpers_refuse_what_they_do_not_know(pc):
+    assert (await pc.post("/__preview/delay?what=everything&seconds=1")).status == 400
+    assert (await pc.post("/__preview/engine-problem?kind=gremlins")).status == 400
+    assert (await pc.post("/__preview/delay?what=send&seconds=0")).status == 200

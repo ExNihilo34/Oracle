@@ -7,6 +7,9 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
+import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -358,6 +361,8 @@ def test_open_ui_uses_an_edge_app_window(monkeypatch, browser):
     assert args == [edge, f"--app={URL}#/settings", "--new-window"]
     assert not any(a.startswith("--user-data-dir") for a in args)  # default profile
     assert kwargs["creationflags"] & procutil.CREATE_NO_WINDOW
+    # Edge may become the user's own browser process: it doesn't get Oracle's error mode.
+    assert kwargs["creationflags"] & procutil.CREATE_DEFAULT_ERROR_MODE == 0x04000000
     assert "startupinfo" not in kwargs  # SW_HIDE would hide Edge's window
     assert kwargs["stdin"] == subprocess.DEVNULL
 
@@ -577,6 +582,287 @@ def test_show_info_falls_back_to_stderr(monkeypatch, capsys):
     monkeypatch.setattr(winsys, "_user32", FakeUser32(fail=True))
     winsys.show_info("Connect a device", "ABCD-EFGH")
     assert "Connect a device: ABCD-EFGH" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Asking a running Oracle to quit, error boxes, keeping the PC awake
+# ---------------------------------------------------------------------------
+
+
+class FakeSystem:
+    """The named mutexes and events of one Windows session, and its power requests: a
+    stand-in for kernel32 that several "processes" (threads here) can share."""
+
+    def __init__(self) -> None:
+        self.mutexes: set[str] = set()
+        self.events: dict[str, threading.Event] = {}
+        self.handles: dict[int, object] = {}
+        self.closed: list[int] = []
+        self.error_modes: list[int] = []
+        self.error_mode = 0
+        self.power: list[tuple] = []
+        self.reasons: list[tuple] = []
+        self.power_create_result: int | None = None  # None: a fresh handle
+        self.power_set_result = 1
+        self.ac_line = 1
+        self.power_status_ok = 1
+        self._next = 0x100
+
+    def _handle(self, obj: object) -> int:
+        self._next += 4
+        self.handles[self._next] = obj
+        return self._next
+
+    def CloseHandle(self, handle):
+        self.closed.append(handle)
+        self.handles.pop(handle, None)
+        return 1
+
+    def OpenMutexW(self, access, inherit, name):
+        assert access == 0x00100000 and inherit is False
+        return self._handle(("mutex", name)) if name in self.mutexes else None
+
+    def CreateEventW(self, attrs, manual_reset, initial, name):
+        assert attrs is None and manual_reset is True and initial is False
+        return self._handle(self.events.setdefault(name, threading.Event()))
+
+    def OpenEventW(self, access, inherit, name):
+        assert access == 0x0002 and inherit is False
+        return self._handle(self.events[name]) if name in self.events else None
+
+    def SetEvent(self, handle):
+        self.handles[handle].set()
+        return 1
+
+    def WaitForSingleObject(self, handle, milliseconds):
+        assert milliseconds == 0xFFFFFFFF
+        return 0 if self.handles[handle].wait(10) else 0x102
+
+    def SetErrorMode(self, mode):
+        self.error_modes.append(mode)
+        previous, self.error_mode = self.error_mode, mode
+        return previous
+
+    def PowerCreateRequest(self, context):
+        ctx = context._obj
+        self.reasons.append((ctx.Version, ctx.Flags, ctx.Reason.SimpleReasonString))
+        return self._handle("power") if self.power_create_result is None else self.power_create_result
+
+    def PowerSetRequest(self, handle, kind):
+        self.power.append(("set", handle, kind))
+        return self.power_set_result
+
+    def PowerClearRequest(self, handle, kind):
+        self.power.append(("clear", handle, kind))
+        return 1
+
+    def GetSystemPowerStatus(self, status):
+        status._obj.ACLineStatus = self.ac_line
+        return self.power_status_ok
+
+
+@pytest.fixture
+def fake_system(monkeypatch, fresh_instances) -> FakeSystem:
+    system = FakeSystem()
+    monkeypatch.setattr(winsys, "IS_WINDOWS", True)
+    monkeypatch.setattr(winsys, "_kernel32", system)
+    return system
+
+
+def _wait_until(condition, seconds: float = 5.0) -> bool:
+    end = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def test_a_quit_request_reaches_the_running_oracle_and_waits_until_it_has_gone(fake_system, fresh_instances):
+    fake_system.mutexes.add("Local\\OracleLocalAI")  # the running Oracle's single-instance mutex
+    asked: list[str] = []
+
+    def quit_oracle():  # what "Quit Oracle" does; the mutex goes when the process has ended
+        asked.append(threading.current_thread().name)
+        time.sleep(0.2)
+        fake_system.mutexes.discard("Local\\OracleLocalAI")
+
+    assert winsys.on_quit_request("OracleLocalAI", quit_oracle) is True
+    assert list(fake_system.events) == ["Local\\OracleLocalAI-quit"]
+    assert "OracleLocalAI-quit" in fresh_instances  # the event stays open for the life of the process
+    time.sleep(0.05)
+    assert asked == [] and winsys.instance_running() is True
+    started = time.monotonic()
+    assert winsys.request_quit("OracleLocalAI", timeout=5) is True  # from another process: Oracle.exe --quit
+    assert asked == ["oracle-quit-request"]  # on a thread of its own, never the caller's
+    assert 0.15 < time.monotonic() - started < 3  # waited until it had gone, no longer
+    assert winsys.instance_running() is False
+    assert not fake_system.handles.keys() - {fresh_instances["OracleLocalAI-quit"]}  # no handle left open
+
+
+def test_request_quit_gives_up_when_oracle_does_not_go(fake_system):
+    fake_system.mutexes.add("Local\\OracleLocalAI")
+    asked = threading.Event()
+    winsys.on_quit_request("OracleLocalAI", asked.set)
+    started = time.monotonic()
+    assert winsys.request_quit(timeout=0.3) is False
+    assert asked.wait(5) and 0.25 < time.monotonic() - started < 3
+
+
+def test_request_quit_without_a_running_oracle_or_a_listening_one(fake_system):
+    assert winsys.request_quit(timeout=5) is True  # nothing runs: nothing to wait for
+    # Oracle 1.0.0 holds the mutex but doesn't listen: it can't be asked, and that is said at once.
+    fake_system.mutexes.add("Local\\OracleLocalAI")
+    started = time.monotonic()
+    assert winsys.request_quit(timeout=5) is False
+    assert time.monotonic() - started < 1
+    # Each Oracle (data folder) has its own name.
+    assert winsys.request_quit("OracleLocalAI-0123456789", timeout=5) is True
+
+
+def test_a_failing_quit_callback_is_logged_not_raised(fake_system, caplog):
+    winsys.on_quit_request("OracleLocalAI", lambda: 1 / 0)
+    winsys.request_quit(timeout=0.1)
+    assert _wait_until(lambda: "could not act on a request to quit" in caplog.text)
+
+
+@pytest.mark.parametrize("bad", ["", "a/b", "Local\\x", None])
+def test_quit_requests_reject_bad_names(fake_system, bad):
+    for fn in (lambda: winsys.on_quit_request(bad, lambda: None), lambda: winsys.request_quit(bad),
+               lambda: winsys.instance_running(bad)):
+        with pytest.raises(ValueError):
+            fn()
+    assert not fake_system.events
+
+
+def test_quit_requests_do_nothing_elsewhere(not_windows):
+    assert winsys.on_quit_request("OracleLocalAI", lambda: pytest.fail("called")) is False
+    assert winsys.instance_running() is False
+    assert winsys.request_quit(timeout=5) is False
+
+
+def test_quit_request_survives_api_errors(monkeypatch, fresh_instances):
+    monkeypatch.setattr(winsys, "IS_WINDOWS", True)
+    monkeypatch.setattr(winsys, "_kernel32", object())  # every call raises AttributeError
+    assert winsys.on_quit_request("OracleLocalAI", lambda: None) is False
+    assert winsys.instance_running() is False
+    assert winsys.request_quit(timeout=0.1) is True  # nothing can be seen running
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real Windows API")
+def test_quit_request_for_real_on_windows(fresh_instances):
+    name = f"OracleTest-{uuid.uuid4().hex[:12]}"
+    assert winsys.instance_running(name) is False
+    assert winsys.request_quit(name, timeout=1) is True  # none running
+    assert winsys.single_instance(name) is True
+    assert winsys.instance_running(name) is True
+    asked = threading.Event()
+    assert winsys.on_quit_request(name, asked.set) is True
+    # This process is the "running Oracle" and doesn't end: the request arrives, the wait times out.
+    assert winsys.request_quit(name, timeout=0.5) is False
+    assert asked.wait(5)
+
+
+def test_quiet_error_boxes_sets_the_error_mode_children_inherit(fake_system):
+    winsys.quiet_error_boxes()
+    assert fake_system.error_modes == [0x8003]  # FAILCRITICALERRORS | NOGPFAULTERRORBOX | NOOPENFILEERRORBOX
+
+
+def test_quiet_error_boxes_keeps_flags_that_were_already_set(fake_system):
+    fake_system.error_mode = 0x0004 | 0x0001
+    winsys.quiet_error_boxes()
+    assert fake_system.error_mode == 0x8007
+
+
+def test_quiet_error_boxes_elsewhere_and_on_errors(not_windows, monkeypatch):
+    winsys.quiet_error_boxes()  # nothing to call
+    monkeypatch.setattr(winsys, "IS_WINDOWS", True)
+    monkeypatch.setattr(winsys, "_kernel32", object())
+    winsys.quiet_error_boxes()  # logged, never raised
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real Windows API")
+def test_quiet_error_boxes_for_real_on_windows():
+    before = winsys._kernel32.SetErrorMode(0)
+    try:
+        winsys.quiet_error_boxes()
+        assert winsys._kernel32.SetErrorMode(0) & winsys.ERROR_MODE == winsys.ERROR_MODE
+    finally:
+        winsys._kernel32.SetErrorMode(before)
+
+
+def test_keep_awake_holds_one_power_request_while_on(fake_system, caplog):
+    caplog.set_level("INFO")
+    awake = winsys.KeepAwake("Oracle is answering")
+    assert awake.active is False and not fake_system.power  # nothing is asked of Windows until needed
+    assert awake.set(True) is True and awake.active is True
+    (handle,) = [h for h, obj in fake_system.handles.items() if obj == "power"]
+    assert fake_system.reasons == [(0, 0x1, "Oracle is answering")]  # shown by `powercfg /requests`
+    assert fake_system.power == [("set", handle, 1)]  # PowerRequestSystemRequired: the screen may turn off
+    assert awake.set(True) is True and len(fake_system.power) == 1  # already on: nothing to do
+    assert awake.set(False) is False and awake.active is False
+    assert fake_system.power[-1] == ("clear", handle, 1)
+    assert awake.set(False) is False and len(fake_system.power) == 2
+    assert awake.set(True) is True
+    assert len(fake_system.reasons) == 1 and fake_system.power[-1] == ("set", handle, 1)  # same request again
+    awake.close()
+    assert awake.active is False and fake_system.power[-1] == ("clear", handle, 1)
+    assert handle in fake_system.closed and not fake_system.handles
+    assert "keeping this PC awake" in caplog.text and "no longer keeping this PC awake" in caplog.text
+
+
+@pytest.mark.parametrize("refusal", ["create-null", "create-invalid", "set"])
+def test_keep_awake_copes_when_windows_refuses(fake_system, refusal, caplog):
+    if refusal == "set":
+        fake_system.power_set_result = 0
+    else:
+        fake_system.power_create_result = 0 if refusal == "create-null" else winsys._INVALID_HANDLE
+    awake = winsys.KeepAwake()
+    assert awake.set(True) is False and awake.active is False
+    assert "refused to keep this PC awake" in caplog.text
+    calls = len(fake_system.reasons) + len(fake_system.power)
+    assert awake.set(True) is False  # asked every few seconds: not tried (or logged) again
+    assert len(fake_system.reasons) + len(fake_system.power) == calls
+    assert awake.set(False) is False
+    awake.close()  # never raises
+
+
+def test_keep_awake_survives_api_errors_and_does_nothing_elsewhere(monkeypatch, not_windows):
+    awake = winsys.KeepAwake()
+    assert awake.set(True) is False and awake.active is False
+    awake.close()
+    monkeypatch.setattr(winsys, "IS_WINDOWS", True)
+    monkeypatch.setattr(winsys, "_kernel32", object())
+    assert awake.set(True) is False
+    awake.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real Windows API")
+def test_keep_awake_for_real_on_windows():
+    awake = winsys.KeepAwake("Oracle test")
+    try:
+        assert awake.set(True) is awake.active  # a server or VM may refuse: it must not raise
+        assert awake.set(False) is False
+    finally:
+        awake.close()
+    assert awake.active is False
+    assert winsys.on_battery() in (True, False)
+
+
+def test_on_battery(fake_system, monkeypatch):
+    assert winsys.on_battery() is False  # plugged in
+    fake_system.ac_line = 0
+    assert winsys.on_battery() is True
+    fake_system.ac_line = 255  # Windows doesn't know: treated as plugged in
+    assert winsys.on_battery() is False
+    fake_system.ac_line, fake_system.power_status_ok = 0, 0  # the call failed
+    assert winsys.on_battery() is False
+    monkeypatch.setattr(winsys, "_kernel32", object())
+    assert winsys.on_battery() is False
+
+
+def test_on_battery_elsewhere(not_windows):
+    assert winsys.on_battery() is False
 
 
 # ---------------------------------------------------------------------------

@@ -221,7 +221,9 @@ struct ConnectView: View {
             return APIError.unreachable.errorDescription ?? ""
         }
         switch apiError {
-        case .server(let status, _) where status == 400 || status == 403 || status == 404 || status == 410:
+        // 403 is not a wrong code (that is 400): the PC refused the request for another reason
+        // and says which, so its own message is shown (the default below).
+        case .server(let status, _) where status == 400 || status == 404 || status == 410:
             return "That code didn't work or expired. Make a new one in Oracle → Settings → Connect iPhone."
         case .server(429, _):
             return "Too many tries. Wait a few minutes, then try again."

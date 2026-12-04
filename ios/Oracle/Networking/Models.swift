@@ -262,11 +262,13 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
     var stats: MessageStats?
     var pending = false
     var error = ""
+    /// The reply was cut off because the model's context filled up while it was written.
+    var truncated = false
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case id, role, content, images, reasoning, modelId, modelName, createdAt, stats, pending, error
+        case id, role, content, images, reasoning, modelId, modelName, createdAt, stats, pending, error, truncated
     }
 
     init(from decoder: Decoder) throws {
@@ -282,6 +284,7 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
         stats = c.maybe(.stats)
         pending = c.value(.pending, default: false)
         error = c.value(.error, default: "")
+        truncated = c.value(.truncated, default: false)
     }
 
     var isUser: Bool { role == "user" }

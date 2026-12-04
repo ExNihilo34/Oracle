@@ -54,9 +54,16 @@ LOAD_WAIT_SECONDS = 15 * 60
 # llama.cpp restarting, another program asking for another model).
 LOAD_KICKS = 3
 UPDATE_CHECK_INTERVAL = 24 * 3600
-# A model Oracle unloads itself: a non-zero exit code reported within this time is not a crash
-# (llama.cpp force-kills a model that is still loading).
+# An unload Oracle asked for is remembered until llama.cpp reports the model as gone, at most this
+# long (after that Oracle shows whatever llama.cpp reports about the model).
 ORACLE_UNLOAD_GRACE = 60.0
+# How long a model switch waits for the models it asked llama.cpp to unload to be gone (llama.cpp
+# gives a model's process 10 seconds to exit before it kills it), and how long a switch goes on
+# in all while llama.cpp has no room for the new model yet.
+UNLOAD_WAIT_SECONDS = 20.0
+SWITCH_WAIT_SECONDS = 45.0
+# States in which llama.cpp has a process running for a model.
+_RUNNING = ("loaded", "loading", "sleeping")
 # How long stop() waits for cancelled background tasks to end (each time it waits).
 STOP_TASKS_SECONDS = 5.0
 
@@ -66,14 +73,16 @@ MSG_DOWNLOAD_UNFINISHED = ("This download didn't finish. Download it again to co
                            "cancel it to delete the partial files.")
 MSG_SETTINGS_UNREADABLE = ("Oracle can't open its settings file right now (another program may be using it), "
                            "so it can't save changes. Try again in a moment.")
+MSG_ENGINE_RESTARTING = "llama.cpp is restarting. Try again in a moment."
 _LOG_TAIL_MARK = "\n\nLast lines of its log:"
 
 _SETTINGS_KEYS = set(default_settings().keys())
 _SETTING_LABELS = {
     "openAs": "Open chats in", "remoteMode": "Remote access", "engineBackend": "The llama.cpp version",
-    "startAtLogin": "Start with Windows", "openChatOnStartup": "Open the chat on startup",
-    "autoLoadLastModel": "Load the last model on startup", "requireLoginOnPC": "Require pairing on this PC",
-    "checkUpdates": "Check for updates", "digitalRain": "Digital rain", "sendWithEnter": "Send with Enter",
+    "startAtLogin": "Start with Windows", "openChatOnStartup": "Open chat at startup",
+    "autoLoadLastModel": "Load the last model at startup", "requireLoginOnPC": "Require pairing on this PC too",
+    "checkUpdates": "Check for updates", "digitalRain": "Background animation", "sendWithEnter": "Send with Enter",
+    "keepAwake": "Keep this PC awake",
 }
 _MODEL_SETTINGS_KEYS = {
     "contextSize", "gpuLayers", "thinking", "temperature", "topP", "topK", "minP",
@@ -160,7 +169,12 @@ class App:
         self._pending_load = False  # load lastModelId as soon as llama.cpp runs
         self._booting = False  # the first start of llama.cpp hasn't begun yet
         self._reload_after_recovery = ""  # the model that was in use when llama.cpp crashed
-        self._oracle_unloads: dict[str, float] = {}  # model id -> when Oracle asked to unload it
+        # How Oracle's own unloads are followed (see _ask_unload and _apply_oracle_view):
+        self._oracle_unloads: dict[str, float] = {}  # model id -> when Oracle asked to unload it (until it is gone)
+        self._dismissed: dict[str, float] = {}  # model id -> when a model Oracle unloaded was seen to be gone
+        self._load_sent: dict[str, float] = {}  # model id -> when llama.cpp last accepted Oracle's load of it
+        self._load_lock = asyncio.Lock()  # one model switch at a time (see _load)
+        self._loading_target = ""  # the model a switch is bringing up; shown as loading meanwhile
         self._unload_gen = 0  # counts the user's "Unload" presses
         self._download_sent: dict[str, float] = {}  # model id -> when the router accepted the download
         self._sse_connected = False
@@ -177,7 +191,7 @@ class App:
 
         self.chat_store = chats_mod.ChatStore(self.paths.chats_dir)
         self.chat_manager = chats_mod.ChatManager(self.chat_store, self._complete, self._current_model,
-                                           self._ensure_loaded)
+                                                  self._ensure_loaded, sees_pictures=self._model_vision)
         cfg = self.config.get()
         # remote.json remembers the port last shared through Tailscale, so that share is still
         # recognised as Oracle's own after the port changes (--port).
@@ -266,10 +280,17 @@ class App:
                 return
 
     def quit(self) -> None:
-        if self.loop:
-            self.loop.call_soon_threadsafe(self.quit_event.set)
-        else:
+        """Ask Oracle to stop. Safe from any thread and at any time, also after it has stopped."""
+        loop = self.loop
+        if loop is None:
             self.quit_event.set()
+            return
+        if loop.is_closed():
+            return  # already stopped
+        try:
+            loop.call_soon_threadsafe(self.quit_event.set)
+        except RuntimeError:  # the loop closed in this instant
+            pass
 
     def call_soon(self, fn: Callable[..., Any], *args: Any) -> None:
         """Run fn on the event loop from any thread (used by the tray)."""
@@ -503,6 +524,7 @@ class App:
             "installed": [f"{i.tag}-{i.backend}" for i in self.installer.list_installed()],
             "devices": devices,
             "vcRuntimeOk": engine_mod.vc_runtime_ok(),
+            "classicUrl": self.gateway.classic_url() if self.gateway and self.gateway.classic_running else "",
         }
 
     async def install_engine(self, backend: str = "auto") -> None:
@@ -603,6 +625,7 @@ class App:
         self._spawn(self._restart_server(load_last=True))
 
     async def _restart_server(self, load_last: bool) -> None:
+        mid = ""
         async with self._supervisor_lock:
             self._booting = False  # (a model picked from now on is loaded by this start: _pending_load)
             if self._stopping:
@@ -617,6 +640,7 @@ class App:
                 self._events_task.cancel()
                 self._events_task = None
             self._router_models = {}
+            self._forget_model_requests()
             self._interrupt_downloads()
             await asyncio.to_thread(self._write_presets)
             cfg = self.config.get()
@@ -641,8 +665,15 @@ class App:
             if load_last or self._pending_load:
                 self._pending_load = False
                 mid = self.config.get()["lastModelId"]
-                if mid and mid in self._router_models:
-                    await self._load(mid)
+        # (Outside the lock: a model switch can take a while and must not hold up a restart.)
+        if mid and mid in self._router_models:
+            await self._load(mid)
+
+    def _forget_model_requests(self) -> None:
+        """llama.cpp stopped: what Oracle asked of the models of that run no longer applies."""
+        self._oracle_unloads.clear()
+        self._dismissed.clear()
+        self._load_sent.clear()
 
     def _on_server_state(self, state: str, message: str) -> None:
         prev = self._server_status.get("state")
@@ -658,6 +689,7 @@ class App:
             for rm in self._router_models.values():
                 if rm.status in ("loading", "loaded", "sleeping"):
                     rm.status = "unloaded"
+            self._forget_model_requests()
             self._interrupt_downloads()
             self._model_changed.set()
         if state == "running" and prev == "restarting":
@@ -800,28 +832,72 @@ class App:
                 pass
             await self._refresh_router_models()
 
-    async def _refresh_router_models(self, reload: bool = False) -> None:
+    async def _refresh_router_models(self, reload: bool = False) -> bool:
+        """Read llama.cpp's model list again. True if it could be read."""
         sup = self.supervisor
         if not sup or not sup.client:
-            return
+            return False
         asked = time.monotonic()
         try:
             rms = await sup.client.models(reload=reload)
         except Exception:  # noqa: BLE001
             log.debug("listing router models failed", exc_info=True)
-            return
+            return False
+        if sup is not self.supervisor:
+            return False  # llama.cpp was restarted meanwhile: this list is the old one's
         now = time.monotonic()
         for mid, t in list(self._oracle_unloads.items()):
             if now - t > ORACLE_UNLOAD_GRACE:
                 del self._oracle_unloads[mid]
+        listed = {rm.id for rm in rms}
+        for marks in (self._oracle_unloads, self._dismissed, self._load_sent):
+            for mid in [m for m in marks if m not in listed]:
+                del marks[mid]
+        previous = self._router_models
         for rm in rms:
-            if rm.failed and rm.id in self._oracle_unloads:
-                rm.failed, rm.exit_code = False, None  # Oracle unloaded it while it was loading
+            self._apply_oracle_view(rm, asked, previous.get(rm.id))
         self._router_models = {rm.id: rm for rm in rms}
         self._reconcile_downloads(asked)
         self._remember_downloads()
         self._model_changed.set()
         self._emit()
+        return True
+
+    def _apply_oracle_view(self, rm: llamasrv.RouterModel, asked: float,
+                           previous: Optional[llamasrv.RouterModel]) -> None:
+        """Adjust one entry of llama.cpp's model list (requested at ``asked``) for what Oracle
+        itself asked of that model:
+
+        * A model Oracle asked to unload is still "loaded" or "loading" for llama.cpp until its
+          process has exited. Oracle shows it as unloaded from the moment it asked, and notes
+          when llama.cpp says it is gone.
+        * A model that is gone because Oracle unloaded it carries the exit code of its process
+          until it is loaded again (llama.cpp kills a model that is still loading, which looks
+          like a crash). That is not a failure, however much later it is looked at.
+        * The model a switch is bringing up is shown as loading while the others are on their
+          way out, and an answer older than its load can't take it back to unloaded.
+        * The list carries no load progress (only the event stream does): a model that is still
+          loading keeps the progress it had."""
+        mid = rm.id
+        running = rm.status in _RUNNING
+        asked_to_stop = self._oracle_unloads.get(mid)
+        if asked_to_stop is not None:
+            if not running and asked >= asked_to_stop:
+                del self._oracle_unloads[mid]
+                self._dismissed[mid] = time.monotonic()
+        elif running and asked > self._dismissed.get(mid, math.inf):
+            del self._dismissed[mid]  # someone loaded it again: a failure from now on is a real one
+        if mid in self._oracle_unloads or mid in self._dismissed:
+            if running:
+                rm.status = "unloaded"
+            rm.load_progress = 0.0
+            rm.failed, rm.exit_code = False, None
+        if rm.status == "unloaded" and (mid == self._loading_target or asked < self._load_sent.get(mid, 0.0)):
+            rm.status = "loading"
+            rm.failed, rm.exit_code = False, None
+        if rm.status == "loading" and not rm.load_progress and previous is not None \
+                and previous.status == "loading":
+            rm.load_progress = previous.load_progress
 
     def _reconcile_downloads(self, asked: float) -> None:
         """Status.downloads vs. the router's list: a download the router no longer runs (llama.cpp
@@ -894,6 +970,19 @@ class App:
                 rm = self._router_models.get(ev.model)
                 if rm is None:
                     return
+            if ev.model in self._oracle_unloads:
+                # Oracle asked llama.cpp to unload this model (see _apply_oracle_view).
+                if ev.status != "unloaded":
+                    return  # late news from a process that is on its way out
+                del self._oracle_unloads[ev.model]
+                self._dismissed[ev.model] = time.monotonic()
+            elif ev.model in self._dismissed:
+                if ev.status == "loaded":
+                    del self._dismissed[ev.model]
+                elif ev.status == "loading":
+                    # A new load (through the API), or late news of the one Oracle stopped: the
+                    # model list tells which.
+                    self._poll_wake.set()
             if ev.status:
                 rm.status = ev.status
             if ev.status == "loading":
@@ -902,14 +991,16 @@ class App:
                     rm.load_progress = ev.progress
             elif ev.status == "loaded":
                 rm.load_progress = 1.0
-                self._oracle_unloads.pop(ev.model, None)
+                self._poll_wake.set()  # (what the model can do, e.g. read pictures, is known for sure now)
             elif ev.status == "unloaded":
                 rm.load_progress = 0.0
                 crashed = ev.failed or (ev.exit_code not in (None, 0))
-                t = self._oracle_unloads.get(ev.model)
-                if crashed and not (t is not None and time.monotonic() - t <= ORACLE_UNLOAD_GRACE):
+                if crashed and ev.model not in self._dismissed:
                     rm.failed = True
                     rm.exit_code = ev.exit_code
+                if ev.model == self._loading_target:
+                    rm.status = "loading"  # a switch is about to load it
+                    rm.failed, rm.exit_code = False, None
             self._model_changed.set()
             self._emit()
 
@@ -1049,51 +1140,176 @@ class App:
             # A model folder changed since the server started: rewrite presets and reload the list.
             await asyncio.to_thread(self._write_presets)
             await self._refresh_router_models(reload=True)
-        self._spawn(self._load(model_id))
+        self._begin_load(model_id)
 
-    def _mark_oracle_unload(self, mid: str) -> None:
-        self._oracle_unloads[mid] = time.monotonic()
-
-    async def _load(self, model_id: str) -> None:
+    def _router_client(self) -> Optional[llamasrv.RouterClient]:
         sup = self.supervisor
-        if not sup or not sup.client:
-            return
-        for mid, rm in list(self._router_models.items()):
-            if mid != model_id and rm.status in ("loaded", "loading", "sleeping"):
-                self._mark_oracle_unload(mid)
-                try:
-                    await sup.client.unload(mid)
-                except Exception:  # noqa: BLE001
-                    log.info("unload of %s failed", mid, exc_info=True)
-        rm = self._router_models.get(model_id)
-        if rm and rm.status in ("loaded", "loading"):
-            return
-        if rm:
-            rm.status = "loading"
-            rm.failed = False
-            rm.load_progress = 0.0
-        self._emit()
+        return sup.client if sup is not None else None
+
+    async def _ask_unload(self, client: llamasrv.RouterClient, mid: str) -> None:
+        """Ask llama.cpp to unload a model. It answers at once, but the model stays "loaded" (and
+        keeps its memory and its place as the one running model) until its process has exited.
+        Oracle shows it as unloaded right away and remembers the request until llama.cpp reports
+        the model as gone (see _apply_oracle_view and _wait_unloaded)."""
+        self._oracle_unloads[mid] = time.monotonic()
         try:
-            await sup.client.load(model_id)
-        except UserError as e:
-            if rm:
-                rm.status = "unloaded"
-                rm.failed = True
-            log.warning("load failed: %s", e.message)
+            stopping = await client.unload(mid)
+        except Exception:  # noqa: BLE001
+            log.info("unload of %s failed", mid, exc_info=True)
+            self._oracle_unloads.pop(mid, None)
+            return
+        if not stopping:
+            self._oracle_unloads.pop(mid, None)  # it wasn't running
+        rm = self._router_models.get(mid)
+        if rm is not None and rm.status in _RUNNING:
+            rm.status = "unloaded"
+            rm.load_progress = 0.0
+        self._model_changed.set()
+        self._emit()
+
+    async def _wait_unloaded(self, deadline: float) -> bool:
+        """Wait until every model Oracle asked llama.cpp to unload is gone (the event stream
+        says so; the model list is read too, in case the stream is down). False if some are
+        still there at ``deadline``."""
+        interval = 0.05
+        while self._oracle_unloads and time.monotonic() < deadline:
+            self._model_changed.clear()
+            try:
+                await asyncio.wait_for(self._model_changed.wait(), interval)
+            except asyncio.TimeoutError:
+                await self._refresh_router_models()
+                interval = min(interval * 2, 1.0)
+        return not self._oracle_unloads
+
+    def _begin_load(self, model_id: str) -> None:
+        """Load ``model_id`` in the background. It is shown as loading from this moment on, also
+        while its switch waits for an earlier one to finish."""
+        rm = self._router_models.get(model_id)
+        if rm is not None and rm.status == "unloaded":
+            self._loading_target = model_id
+            rm.status = "loading"
+            rm.failed, rm.exit_code = False, None
+            rm.load_progress = 0.0
+            self._model_changed.set()
             self._emit()
+        self._spawn(self._load(model_id, self._unload_gen))
+
+    async def _load(self, model_id: str, gen: Optional[int] = None) -> None:
+        """Make ``model_id`` the loaded model: unload the others, wait until they are gone, then
+        load it. llama.cpp runs one model at a time and refuses a load ("model limit reached")
+        while another model is still loading, answering or on its way out, so the order matters.
+
+        One switch runs at a time. When its turn comes, a switch does nothing unless its model
+        is still the selected one, and it stops when the user picks another model or presses
+        Unload meanwhile; picking B and then A again therefore ends with A loaded."""
+        if gen is None:
+            gen = self._unload_gen
+
+        def wanted() -> bool:
+            return (not self._stopping and gen == self._unload_gen
+                    and self.config.get()["lastModelId"] == model_id)
+
+        async with self._load_lock:
+            rm = self._router_models.get(model_id)
+            if not wanted() or self._router_client() is None:
+                if self.config.get()["lastModelId"] == model_id and self._router_client() is not None:
+                    return  # (Unload was pressed, or a newer request for this model is waiting its turn)
+                if self._loading_target == model_id:
+                    self._loading_target = ""
+                if rm is not None and rm.status == "loading" and not await self._refresh_router_models():
+                    rm.status = "unloaded"
+                    self._model_changed.set()
+                    self._emit()
+                return
+            others = any(mid != model_id and r.status in _RUNNING for mid, r in self._router_models.items())
+            started = rm is not None and (rm.status in ("loaded", "sleeping")
+                                          or (rm.status == "loading" and self._loading_target != model_id))
+            if started and not others and not self._oracle_unloads:
+                return  # it is the running model already (llama.cpp wakes a sleeping one by itself)
+            self._loading_target = model_id
+            if rm is not None:
+                if rm.status != "loading":
+                    rm.load_progress = 0.0
+                rm.status = "loading"
+                rm.failed, rm.exit_code = False, None
+            self._model_changed.set()
+            self._emit()
+            accepted, error = False, None
+            try:
+                accepted, error = await self._switch_to(model_id, wanted, gen)
+            finally:
+                if self._loading_target == model_id:
+                    self._loading_target = ""
+            rm = self._router_models.get(model_id)
+            if error is not None:
+                log.warning("load failed: %s", error.message)
+                if rm is not None:
+                    rm.status = "unloaded"
+                    # (503: llama.cpp is restarting or busy. The model itself isn't the problem.)
+                    rm.failed = error.status != 503
+                self._model_changed.set()
+                self._emit()
+            elif not accepted and not await self._refresh_router_models():
+                # (Given up, or the model was running already: show what llama.cpp reports. Here it
+                # couldn't be asked.)
+                rm = self._router_models.get(model_id)
+                if rm is not None and rm.status == "loading":
+                    rm.status = "unloaded"
+                self._model_changed.set()
+                self._emit()
+
+    async def _switch_to(self, model_id: str, wanted: Callable[[], bool],
+                         gen: int) -> tuple[bool, Optional[UserError]]:
+        """The work of _load: (llama.cpp accepted the load, the error if it refused for good)."""
+        deadline = time.monotonic() + SWITCH_WAIT_SECONDS
+        delay = 0.2
+        while True:
+            client = self._router_client()
+            if client is None or not wanted():
+                return False, None
+            for mid, rm in list(self._router_models.items()):
+                if mid != model_id and rm.status in _RUNNING:
+                    await self._ask_unload(client, mid)
+            gone = await self._wait_unloaded(min(deadline, time.monotonic() + UNLOAD_WAIT_SECONDS))
+            client = self._router_client()
+            if client is None or not wanted():
+                return False, None
+            if not gone:
+                if time.monotonic() < deadline:
+                    continue
+                log.warning("loading %s: the models before it didn't unload in time", model_id)
+                return False, None
+            self._dismissed.pop(model_id, None)  # from here on, a failure of this model is a real one
+            try:
+                started = await client.load(model_id)
+            except llamasrv.ModelLimitReached:
+                # A model Oracle didn't know about is running (e.g. loaded through the API), or
+                # one is still on its way out: look again, unload, and try again.
+                if time.monotonic() >= deadline:
+                    log.warning("loading %s: llama.cpp had no room for it in time", model_id)
+                    return False, None
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 2.0)
+                await self._refresh_router_models()
+                continue
+            except UserError as e:
+                return False, e
+            if not started:
+                return False, None  # running already
+            self._load_sent[model_id] = time.monotonic()
+            if gen != self._unload_gen:
+                await self._ask_unload(client, model_id)  # Unload was pressed while llama.cpp took the load
+            return True, None
 
     async def unload_model(self) -> None:
-        self._unload_gen += 1
-        sup = self.supervisor
-        if not sup or not sup.client:
+        self._unload_gen += 1  # (also stops a model switch that is under way, see _load)
+        self._loading_target = ""
+        client = self._router_client()
+        if client is None:
             return
         for mid, rm in list(self._router_models.items()):
-            if rm.status in ("loaded", "loading", "sleeping"):
-                self._mark_oracle_unload(mid)
-                try:
-                    await sup.client.unload(mid)
-                except Exception:  # noqa: BLE001
-                    log.info("unload of %s failed", mid, exc_info=True)
+            if rm.status in _RUNNING:
+                await self._ask_unload(client, mid)
         await self._refresh_router_models()
 
     async def _ensure_loaded(self) -> None:
@@ -1176,15 +1392,19 @@ class App:
             raise NotFound("That model isn't on this PC any more.")
         self.config.update(lambda c: c["models"].__setitem__(model_id, clean))
         changed = await asyncio.to_thread(self._write_presets)
-        sup = self.supervisor
-        if changed and sup and sup.client:
+        if changed and self._router_client() is not None:
             was_loaded = self._router_models.get(model_id)
             was = was_loaded.status if was_loaded else ""
-            if was in ("loaded", "loading", "sleeping"):
-                self._mark_oracle_unload(model_id)  # llama.cpp reloads a running model whose settings changed
+            if was in _RUNNING:
+                # llama.cpp unloads a running model whose settings changed when it reads the model
+                # list again, and answers once the model is gone: that is Oracle's doing, not a crash.
+                self._oracle_unloads[model_id] = time.monotonic()
             await self._refresh_router_models(reload=True)
+            if self._oracle_unloads.pop(model_id, None) is not None:
+                # It is still running (these settings need no reload): show what llama.cpp reports.
+                await self._refresh_router_models()
             if was in ("loaded", "loading") and model_id == self.config.get()["lastModelId"]:
-                self._spawn(self._load(model_id))
+                self._begin_load(model_id)
         for m in await self.models():
             if m["id"] == model_id:
                 return m
@@ -1280,7 +1500,14 @@ class App:
                 raise NotFound("That model isn't on this PC any more.")
         if rm.status == "downloading":
             raise UserError("This model is still downloading. Cancel the download instead.", 409)
-        # Forget its settings first, so no preset section brings it back as a model without files.
+        running = rm.status in _RUNNING or model_id in self._oracle_unloads
+        # Its settings are forgotten first, so no preset section brings it back as a model without
+        # files (llama.cpp also refuses to delete a model that has a section). They are kept here
+        # and put back if the model can't be deleted after all.
+        cfg = self.config.get()
+        settings = cfg["models"].get(model_id)
+        place = cfg["downloaded"].index(model_id) if model_id in cfg["downloaded"] else -1
+        selected = cfg["lastModelId"] == model_id
 
         def forget(c: dict) -> None:
             c["models"].pop(model_id, None)
@@ -1288,15 +1515,58 @@ class App:
             if c["lastModelId"] == model_id:
                 c["lastModelId"] = ""
 
+        def put_back(c: dict) -> None:
+            if settings is not None:
+                c["models"].setdefault(model_id, settings)
+            if place >= 0 and model_id not in c["downloaded"]:
+                c["downloaded"].insert(min(place, len(c["downloaded"])), model_id)
+            if selected and not c["lastModelId"]:
+                c["lastModelId"] = model_id
+
         self.config.update(forget)
-        if rm.status in ("loaded", "loading", "sleeping"):
-            self._mark_oracle_unload(model_id)
-            await sup.client.unload(model_id)
-            await asyncio.sleep(0.5)
+        try:
+            await self._delete_download(sup, model_id, running, rm.source)
+        except BaseException as e:
+            # Unless llama.cpp's list shows that the model is gone after all, it is still there,
+            # and so are its settings.
+            if await self._refresh_router_models() and model_id not in self._router_models:
+                if isinstance(e, Exception):
+                    log.info("deleting %s ended with an error, but the model is gone: %s", model_id, e)
+                    self._sizes.pop(model_id, None)
+                    return
+                raise
+            self.config.update(put_back)
+            try:
+                if await asyncio.to_thread(self._write_presets):
+                    await self._refresh_router_models(reload=True)
+            except Exception:  # noqa: BLE001
+                log.exception("restoring the settings of %s failed", model_id)
+            self._emit()
+            if isinstance(e, UserError) or not isinstance(e, Exception):
+                raise
+            log.exception("deleting %s failed", model_id)
+            raise UserError("Oracle couldn't delete this model. Try again in a moment.", 503) from e
+        self._sizes.pop(model_id, None)
+        await self._refresh_router_models(reload=True)
+
+    async def _delete_download(self, sup: Any, model_id: str, running: bool, source: str) -> None:
+        """The steps of delete_model that talk to llama.cpp. Raises UserError (503) when llama.cpp
+        restarts in the middle: its client is looked up again after every wait."""
+
+        def client() -> llamasrv.RouterClient:
+            current = self.supervisor
+            if current is None or current is not sup or current.client is None or current.state != "running":
+                raise UserError(MSG_ENGINE_RESTARTING, 503)
+            return current.client
+
+        if running:
+            await self._ask_unload(client(), model_id)
+            await self._wait_unloaded(time.monotonic() + UNLOAD_WAIT_SECONDS)
         changed = await asyncio.to_thread(self._write_presets)
-        if rm.source not in ("cache", ""):
+        if source not in ("cache", ""):
             # llama.cpp started while the model had a preset section, so it lists it as a preset
             # model and refuses to delete it. Without the section, a restart lists it as a download.
+            client()
             await self._restart_server(load_last=True)
             sup = self.supervisor
             if not sup or not sup.client or sup.state != "running":
@@ -1304,10 +1574,9 @@ class App:
             if model_id not in self._router_models:
                 return  # its files were already gone
         elif changed:
+            client()
             await self._refresh_router_models(reload=True)
-        await sup.client.delete(model_id)
-        self._sizes.pop(model_id, None)
-        await self._refresh_router_models(reload=True)
+        await client().delete(model_id)
 
     def resolve_model_for_api(self, requested: str) -> str:
         requested = (requested or "").strip()
@@ -1316,10 +1585,16 @@ class App:
         return self.config.get()["lastModelId"] or requested
 
     def upstream(self) -> Optional[tuple[str, str]]:
+        """Where the gateway may forward a request together with llama.cpp's key. None unless the
+        llama-server Oracle started is known to be the one listening there: ``state`` alone is
+        not enough, because it still says "running" for a moment after the process has gone
+        (the supervisor reads the last of its output first) and the port is already free."""
         sup = self.supervisor
-        if sup and sup.state == "running" and sup.base_url and sup.api_key:
-            return sup.base_url, sup.api_key
-        return None
+        if not sup or sup.state != "running" or not sup.base_url or not sup.api_key:
+            return None
+        if sup.client is None or sup.client.suspended:
+            return None
+        return sup.base_url, sup.api_key
 
     # ------------------------------------------------------------------
     # chats

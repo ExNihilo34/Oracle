@@ -2,8 +2,8 @@
 files, Server-Sent Events, and the ``Gateway`` that binds the listeners.
 
 Security model (docs/ARCHITECTURE.md): the gateway listens on 127.0.0.1 (plus
-extra hosts in "Home network" mode). Requests from this PC are trusted
-("local trust") unless Settings → "Require login on this PC" is on; every other
+extra hosts in "Home Wi-Fi only" mode). Requests from this PC are trusted
+("local trust") unless Settings → "Require pairing on this PC too" is on; every other
 device pairs once and then sends its token as a cookie or Bearer header. See
 ``oracle.gateway.auth`` for the rules.
 
@@ -302,8 +302,14 @@ SSE_HEADERS = {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Contro
                "X-Accel-Buffering": "no"}
 
 
+# Kept out of SSE lines: some clients (Foundation's AsyncLineSequence in the 1.0.0 iPhone app)
+# end a line at these characters, and json.dumps(ensure_ascii=False) writes them raw.
+_LINE_BREAKS = {0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"}
+
+
 def _json_bytes(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    """``value`` as one line of JSON for an event stream."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).translate(_LINE_BREAKS).encode("utf-8")
 
 
 async def _next(it: AsyncIterator[Any]) -> Any:
@@ -540,10 +546,13 @@ class _Api:
         kind = body.get("kind", "browser")
         if kind not in DEVICE_KINDS:
             raise UserError("“kind” must be browser, app or api.", 400)
+        # A browser on this PC gets a token that only works from this PC: its cookie
+        # for 127.0.0.1 is sent to every local port, whoever listens there.
         token, device = await self.auth.pair(body.get("code"), body.get("name"), kind,
-                                             self.auth.client_ip(request))
+                                             self.auth.client_ip(request),
+                                             from_pc=request[AUTH_RESULT].from_pc)
         resp = json_response({"token": token, "device": device}, headers={"Cache-Control": "no-store"})
-        if device.get("kind") != "api":  # an API key is for another app, not this browser
+        if device.get("kind") == "browser":  # the native app and API keys send the token themselves
             self.auth.set_token_cookie(resp, request, token)
         return resp
 
@@ -841,7 +850,7 @@ class _Api:
         body = await read_json_object(request, MAX_JSON_BODY)
         mode = body.get("mode")
         if mode not in ("off", "tailscale", "lan"):
-            raise UserError("Choose Off, Tailscale or Home network.", 400)
+            raise UserError("Choose Off, Tailscale or Home Wi-Fi only.", 400)
         if mode != self.backend.settings().get("remoteMode"):
             _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_REMOTE)
         return json_response(await self.backend.set_remote_mode(mode))
@@ -988,7 +997,7 @@ class Gateway:
                 try:
                     await self._apply_extra_hosts()
                 except OSError as exc:
-                    log.warning("Home network listener unavailable: %s", exc)
+                    log.warning("The Home Wi-Fi listener is unavailable: %s", exc)
             log.info("Oracle gateway listening on %s", self.local_url())
 
     async def _start_classic(self) -> None:
@@ -1007,7 +1016,7 @@ class Gateway:
 
     async def set_extra_hosts(self, hosts: list[str]) -> None:
         """Extra listen addresses for the main app (e.g. ``["0.0.0.0"]`` in
-        Home network mode; ``[]`` to stop). Idempotent; may be called before
+        "Home Wi-Fi only" mode; ``[]`` to stop). Idempotent; may be called before
         start(). Raises ValueError for non-IP hosts and OSError if a host
         can't be bound (the loopback listener keeps working)."""
         wanted: list[str] = []

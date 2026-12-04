@@ -4,6 +4,8 @@ stand-in for the supervisor), or with no llama.cpp at all."""
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextlib
 import hashlib
 import json
 import sys
@@ -535,6 +537,20 @@ async def test_model_list_is_polled_while_the_event_stream_is_down(make_app, mon
 # ---------------------------------------------------------------------------
 
 
+async def test_the_gateway_gets_no_key_while_llama_cpp_is_not_known_to_listen(make_app) -> None:
+    """/v1 and the classic page build their own requests from upstream(): they must be held back
+    exactly when Oracle's own requests are (RouterClient.suspended), whatever the state says."""
+    ns = await make_app(router=True)
+    app, sup = ns.app, ns.app.supervisor
+    assert app.upstream() == (sup.base_url, KEY)
+    sup.client.suspended = True  # llama-server has just exited; the state still says "running"
+    assert sup.state == "running" and app.upstream() is None
+    sup.client.suspended = False
+    assert app.upstream() == (sup.base_url, KEY)
+    sup.state = "restarting"
+    assert app.upstream() is None
+
+
 async def test_downloads_stop_when_llama_cpp_restarts(make_app) -> None:
     app = (await make_app()).app
     app._downloads[DOWNLOAD] = {"id": DOWNLOAD, "name": "X", "done": 5, "total": 10, "state": "downloading"}
@@ -621,6 +637,40 @@ async def test_a_stale_settings_page_only_applies_what_it_changed(make_app, monk
     assert saved["revision"] != page["revision"]
     again = await app.update_settings({**saved, "digitalRain": True})  # an up-to-date page
     assert again["digitalRain"] is True and again["sendWithEnter"] is False
+
+
+async def test_keep_awake_is_a_setting_that_is_on_until_switched_off(make_app, monkeypatch) -> None:
+    from oracle import main as main_mod
+
+    app = (await make_app()).app
+    await no_restart(app, monkeypatch)
+    assert app.settings()["keepAwake"] is True
+    with pytest.raises(UserError, match=r"^Keep this PC awake must be on or off"):
+        await app.update_settings({"keepAwake": "no"})
+    # What main.py's keep-awake check reads from the real app: remote access on, nothing being written.
+    app.config.update(lambda c: c["settings"].__setitem__("remoteMode", "tailscale"))
+    monkeypatch.setattr(app, "status", lambda: {"remote": {"mode": "tailscale", "state": "on"}})
+    assert app.chat_manager.busy() is False
+    assert main_mod.wants_awake(app) is True
+    assert main_mod.wants_awake(app, on_battery=True) is False
+    saved = await app.update_settings({"keepAwake": False})
+    assert saved["keepAwake"] is False and main_mod.wants_awake(app) is False
+    monkeypatch.setattr(app.chat_manager, "busy", lambda: True)  # a reply is being written
+    assert main_mod.wants_awake(app, on_battery=True) is True
+
+
+async def test_quit_is_safe_after_oracle_has_stopped(make_app) -> None:
+    app = (await make_app()).app
+    real, closed = app.loop, asyncio.new_event_loop()
+    closed.close()
+    app.loop = closed  # as after main()'s loop has ended, when the tray's Quit arrives late
+    try:
+        app.quit()  # used to raise "Event loop is closed"
+        assert not app.quit_event.is_set()
+    finally:
+        app.loop = real
+    app.quit()
+    await asyncio.wait_for(app.quit_event.wait(), 2)
 
 
 async def test_settings_from_an_unknown_revision_are_refused(make_app, monkeypatch) -> None:
@@ -927,3 +977,521 @@ async def test_stop_also_stops_a_llama_cpp_started_meanwhile(make_app) -> None:
     assert first.stops == 1 and second.stops == 1
     app.supervisor = None
     app.gateway = None
+
+
+# ---------------------------------------------------------------------------
+# Switching models: one runs at a time, and the old one takes a while to go
+# ---------------------------------------------------------------------------
+
+
+@contextlib.asynccontextmanager
+async def watching(app: App):
+    """Follow llama.cpp's event stream and poll its model list, as the running app does."""
+    task = asyncio.ensure_future(app._router_watch())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@contextlib.asynccontextmanager
+async def polling(app: App, every: float = 0.1):
+    """Read llama.cpp's model list again and again, as the running app does while the event
+    stream is down (there every two seconds)."""
+    async def poll() -> None:
+        while True:
+            await asyncio.sleep(every)
+            await app._refresh_router_models()
+
+    task = asyncio.ensure_future(poll())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def three_models(tmp_path: Path) -> list[LocalModel]:
+    return [local(name, str(tmp_path / f"{name}.gguf")) for name in ("alpha", "beta", "gamma")]
+
+
+async def loaded_in_oracle_and_llama(ns: SimpleNamespace, mid: str, timeout: float = 10.0) -> None:
+    def ready() -> bool:
+        m = ns.app.status()["model"]
+        return ns.router.models[mid].status == "loaded" and m.get("id") == mid and m.get("state") == "loaded"
+
+    await wait_for(ready, timeout, what=f"{mid} loaded")
+
+
+@pytest.mark.parametrize("events", [True, False])
+async def test_switching_waits_until_the_old_model_is_gone(make_app, tmp_path: Path, events: bool) -> None:
+    """llama.cpp keeps a model "loaded" until its process has exited and refuses to load another
+    one meanwhile ("model limit reached"): Oracle waits for the old model to go, shows the new
+    one as loading all along and never as failed."""
+    ns = await make_app(router=True, speed=4.0, unload_seconds=2.0, local_models=three_models(tmp_path))
+    app, router = ns.app, ns.router
+    async with watching(app) if events else polling(app):
+        await app.select_model("alpha")
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        seen: list[str] = []
+
+        async def watch_status() -> None:
+            while True:
+                m = app.status()["model"]
+                seen.append(m["state"] + ("!" if "message" in m else ""))
+                await asyncio.sleep(0.01)
+
+        sampler = asyncio.ensure_future(watch_status())
+        try:
+            await app.select_model("beta")
+            await asyncio.sleep(0.05)
+            # The old model is still in memory for llama.cpp, but no longer "loaded" for the user.
+            assert router.models["alpha"].status == "loaded" and router.models["alpha"].stopping
+            listed = {m["id"]: m["state"] for m in await app.models()}
+            assert listed["alpha"] == "unloaded" and listed["beta"] == "loading"
+            await loaded_in_oracle_and_llama(ns, "beta")
+        finally:
+            sampler.cancel()
+        assert set(seen) <= {"loading", "loaded"}, sorted(set(seen))
+        assert router.models["alpha"].status == "unloaded"
+        listed = {m["id"]: m["state"] for m in await app.models()}
+        assert listed == {"alpha": "unloaded", "beta": "loaded", "gamma": "unloaded", CACHE: "unloaded"}
+
+
+@pytest.mark.parametrize("gap", [0.0, 0.03, 0.08, 0.3])
+async def test_picking_another_model_and_straight_back_keeps_the_first_loaded(make_app, tmp_path: Path,
+                                                                             gap: float) -> None:
+    ns = await make_app(router=True, speed=4.0, unload_seconds=1.2, local_models=three_models(tmp_path))
+    app, router = ns.app, ns.router
+    async with watching(app):
+        await app.select_model("alpha")
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        await app.select_model("beta")
+        await asyncio.sleep(gap)
+        await app.select_model("alpha")
+        await asyncio.sleep(1.5)  # far longer than unloading and loading take here
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        assert not router.models["alpha"].stopping and router.models["beta"].status == "unloaded"
+        listed = {m["id"]: m["state"] for m in await app.models()}
+        assert listed["alpha"] == "loaded" and listed["beta"] == "unloaded"
+
+
+@pytest.mark.parametrize("gap", [0.05, 0.15, 0.3])
+async def test_the_last_of_several_quick_picks_is_the_one_loaded(make_app, tmp_path: Path, gap: float) -> None:
+    ns = await make_app(router=True, speed=4.0, unload_seconds=1.2, local_models=three_models(tmp_path))
+    app, router = ns.app, ns.router
+    async with watching(app):
+        await app.select_model("alpha")
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        for pick in ("beta", "gamma", "beta"):
+            await app.select_model(pick)
+            await asyncio.sleep(gap)
+        await asyncio.sleep(1.5)
+        await loaded_in_oracle_and_llama(ns, "beta")
+        states = {mid: m.status for mid, m in router.models.items()}
+        assert states == {"alpha": "unloaded", "beta": "loaded", "gamma": "unloaded", CACHE: "unloaded"}
+        listed = {m["id"]: m["state"] for m in await app.models()}  # (none of them "failed")
+        assert listed == {"alpha": "unloaded", "beta": "loaded", "gamma": "unloaded", CACHE: "unloaded"}
+
+
+async def test_a_model_oracle_did_not_know_was_running_is_unloaded_first(make_app, tmp_path: Path) -> None:
+    """A request through the API can make llama.cpp load a model behind Oracle's back: a load
+    that is refused for lack of room looks again, unloads what is running and tries again."""
+    ns = await make_app(router=True, speed=2.0, local_models=three_models(tmp_path))
+    app, router = ns.app, ns.router
+    router.start_load(router.models["alpha"])  # still loading: llama.cpp won't push it out itself
+    assert app._router_models["alpha"].status == "unloaded"  # (what Oracle last heard)
+    async with polling(app):
+        await app.select_model("beta")
+        await loaded_in_oracle_and_llama(ns, "beta")
+        assert router.models["alpha"].status == "unloaded"
+        listed = {m["id"]: m["state"] for m in await app.models()}
+        assert listed["alpha"] == "unloaded" and listed["beta"] == "loaded"
+
+
+async def test_unload_pressed_during_a_switch_stops_the_switch(make_app, tmp_path: Path) -> None:
+    ns = await make_app(router=True, speed=4.0, unload_seconds=2.0, local_models=three_models(tmp_path))
+    app, router = ns.app, ns.router
+    async with watching(app):
+        await app.select_model("alpha")
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        await app.select_model("beta")
+        await asyncio.sleep(0.1)  # alpha is on its way out, beta waits for it
+        await app.unload_model()
+        await asyncio.sleep(1.5)
+        assert {mid: m.status for mid, m in router.models.items()} == {
+            "alpha": "unloaded", "beta": "unloaded", "gamma": "unloaded", CACHE: "unloaded"}
+        m = app.status()["model"]
+        assert m["id"] == "beta" and m["state"] == "unloaded" and "message" not in m
+
+
+async def test_unload_pressed_in_the_same_instant_as_a_pick_wins(make_app, tmp_path: Path) -> None:
+    ns = await make_app(router=True, speed=4.0, local_models=three_models(tmp_path))
+    app, router = ns.app, ns.router
+    async with watching(app):
+        await app.select_model("alpha")  # (its load has not begun yet)
+        await app.unload_model()
+        await asyncio.sleep(1.0)
+        assert router.stats["loads"] == 0 and router.models["alpha"].status == "unloaded"
+        m = app.status()["model"]
+        assert m["id"] == "alpha" and m["state"] == "unloaded" and "message" not in m
+        await app.select_model("alpha")  # and picking it again loads it
+        await loaded_in_oracle_and_llama(ns, "alpha")
+
+
+@pytest.mark.parametrize("case", ["unload", "switch"])
+async def test_a_model_stopped_while_loading_is_never_shown_as_failed_later(make_app, monkeypatch, tmp_path: Path,
+                                                                           case: str) -> None:
+    """llama.cpp kills a model that is unloaded while it loads and reports that like a crash
+    until the model is loaded again. That must not surface as "Failed" once some time has
+    passed (the owner pressed Unload, or picked another model, on purpose)."""
+    monkeypatch.setattr("oracle.app.ORACLE_UNLOAD_GRACE", 0.3)
+    ns = await make_app(router=True, speed=1.0, local_models=three_models(tmp_path))
+    app, router = ns.app, ns.router
+    async with watching(app):
+        await app.select_model("alpha")
+        await wait_for(lambda: router.models["alpha"].status == "loading", what="alpha loading")
+        if case == "unload":
+            await app.unload_model()
+        else:
+            await app.select_model("beta")
+        await wait_for(lambda: router.models["alpha"].status == "unloaded", what="alpha gone")
+        assert router.models["alpha"].failed  # what llama.cpp says from now on
+        for _ in range(4):  # well past the grace time, with the model list read again and again
+            await asyncio.sleep(0.25)
+            await app._refresh_router_models()
+            listed = {m["id"]: m["state"] for m in await app.models()}
+            assert listed["alpha"] == "unloaded", listed
+            if case == "unload":
+                m = app.status()["model"]
+                assert m["state"] == "unloaded" and "message" not in m
+        if case == "switch":
+            await loaded_in_oracle_and_llama(ns, "beta")
+        # A load that really fails afterwards is still reported.
+        router.fail_load.add("alpha")
+        await app.select_model("alpha")
+        await wait_for(lambda: app.status()["model"].get("state") == "failed", what="the real failure")
+        assert "stopped while loading" in app.status()["model"]["message"]
+
+
+async def test_a_crash_while_loading_is_shown_as_failed(make_app) -> None:
+    ns = await make_app(router=True)
+    app = ns.app
+    app.config.update(lambda c: c.__setitem__("lastModelId", CACHE))
+    for data in ({"status": "loading", "progress": {"stages": ["text_model"], "current": "text_model", "value": 0.5}},
+                 {"status": "unloaded", "exit_code": 1}):
+        ev = llamasrv.parse_router_event({"model": CACHE, "event": "status_change", "data": data})
+        assert ev is not None
+        await app._on_router_event(ev)
+    m = app.status()["model"]
+    assert m["state"] == "failed" and "stopped while loading" in m["message"]
+    assert {x["id"]: x for x in await app.models()}[CACHE]["state"] == "failed"
+
+
+async def test_load_progress_never_goes_back_while_the_model_list_is_read(make_app) -> None:
+    """The model list carries no load progress (only the event stream does); reading it every
+    two seconds while a model loads must not take the progress bar back to 0."""
+    ns = await make_app(router=True, speed=0.6)  # a 2-second load
+    app, router = ns.app, ns.router
+    async with watching(app):
+        await app.select_model(CACHE)
+        seen: list[float] = []
+        deadline = time.monotonic() + 10
+        while router.models[CACHE].status != "loaded" and time.monotonic() < deadline:
+            m = app.status()["model"]
+            if m["state"] == "loading":
+                seen.append(m["progress"])
+            await app._refresh_router_models()  # what the poll does
+            m = app.status()["model"]
+            if m["state"] == "loading":
+                seen.append(m["progress"])
+            await asyncio.sleep(0.02)
+        assert router.models[CACHE].status == "loaded"
+        assert seen == sorted(seen), seen
+        assert max(seen) >= 0.5 and seen[0] == 0.0
+        # A new load starts from 0 again.
+        await app.unload_model()
+        await wait_for(lambda: router.models[CACHE].status == "unloaded", what="unloaded")
+        await app.select_model(CACHE)
+        assert app.status()["model"]["progress"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Pictures and a model that can't read them
+# ---------------------------------------------------------------------------
+
+PICTURE = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 40).decode("ascii")
+
+
+async def reply_of(app: App, chat_id: str) -> dict:
+    async def last() -> dict:
+        async for ev in app.stream_chat(chat_id):
+            if ev["type"] in ("done", "error", "idle"):
+                return ev
+        raise AssertionError("the stream ended early")
+
+    return await asyncio.wait_for(last(), 20)
+
+
+async def test_a_chat_with_a_picture_goes_on_with_a_text_only_model(make_app, tmp_path: Path) -> None:
+    sees = local("sees", str(tmp_path / "sees.gguf"), mmproj=str(tmp_path / "mmproj-sees.gguf"))
+    reads = local("reads", str(tmp_path / "reads.gguf"))
+    ns = await make_app(router=True, local_models=[sees, reads])
+    app, router = ns.app, ns.router
+    sent: list[list[dict]] = []
+    real_complete = app.chat_manager._complete
+
+    async def complete(model_id: str, messages: list[dict], on_delta: Any) -> dict:
+        sent.append(messages)
+        return await real_complete(model_id, messages, on_delta)
+
+    app.chat_manager._complete = complete
+    async with watching(app):
+        await app.select_model("sees")
+        await loaded_in_oracle_and_llama(ns, "sees")
+        chat = await app.create_chat()
+        await app.send_message(chat["id"], "What is in this picture?", [PICTURE])
+        first = await reply_of(app, chat["id"])
+        assert first["type"] == "done", first
+        assert sent[-1][-1]["content"][1]["type"] == "image_url"
+
+        await app.select_model("reads")
+        await loaded_in_oracle_and_llama(ns, "reads")
+        assert app.status()["model"]["vision"] is False
+        with pytest.raises(UserError, match="can't look at pictures"):
+            await app.send_message(chat["id"], "And this one?", [PICTURE])
+        # Text only: answered, with a note where the old picture was.
+        await app.send_message(chat["id"], "Thanks. Now tell me a joke.")
+        second = await reply_of(app, chat["id"])
+        assert second["type"] == "done" and second["message"]["content"].strip(), second
+        assert sent[-1][0] == {"role": "user", "content": "What is in this picture?\n\n[picture]"}
+        assert all(isinstance(m["content"], str) for m in sent[-1])
+        await app.send_message(chat["id"], "One more, please.")
+        assert (await reply_of(app, chat["id"]))["type"] == "done"
+        # The picture is still in the chat, and is sent again once a model can read it.
+        assert (await app.get_chat(chat["id"]))["messages"][0]["images"] == [PICTURE]
+
+        # Answering the picture message itself with a model that can't read it says so.
+        other = await app.create_chat()
+        await app.select_model("sees")
+        await loaded_in_oracle_and_llama(ns, "sees")
+        await app.send_message(other["id"], "Describe it", [PICTURE])
+        assert (await reply_of(app, other["id"]))["type"] == "done"
+        await app.select_model("reads")
+        await loaded_in_oracle_and_llama(ns, "reads")
+        await app.regenerate(other["id"])
+        again = await reply_of(app, other["id"])
+        assert again["type"] == "error" and again["error"] == llamasrv.MSG_NO_VISION
+        assert router.models["reads"].status == "loaded"
+
+
+# ---------------------------------------------------------------------------
+# Deleting a downloaded model
+# ---------------------------------------------------------------------------
+
+
+async def test_only_downloads_can_be_deleted(make_app, tmp_path: Path) -> None:
+    ns = await make_app(router=True, local_models=[local("alpha", str(tmp_path / "alpha.gguf"))])
+    with pytest.raises(UserError, match="only deletes models it downloaded"):
+        await ns.app.delete_model("alpha")
+    assert "alpha" in ns.router.models and ns.router.stats["unloads"] == 0
+
+
+async def with_settings_on_the_download(ns: SimpleNamespace) -> dict:
+    app = ns.app
+    await app.select_model(CACHE)
+    await wait_for(lambda: ns.router.models[CACHE].status == "loaded", what="load")
+    await app.set_model_settings(CACHE, {"temperature": 0.3, "systemPrompt": "Be brief."})
+    app.config.update(lambda c: c.__setitem__("downloaded", [CACHE]))
+    cfg = app.config.get()
+    assert cfg["lastModelId"] == CACHE and cfg["models"][CACHE]["temperature"] == 0.3
+    return cfg
+
+
+async def test_deleting_a_model_while_llama_cpp_restarts_keeps_its_settings(make_app, monkeypatch) -> None:
+    ns = await make_app(router=True)
+    app = ns.app
+    before = await with_settings_on_the_download(ns)
+    real_wait = app._wait_unloaded
+
+    async def restart_meanwhile(deadline: float) -> bool:
+        gone = await real_wait(deadline)
+        app.supervisor.state = "restarting"  # llama.cpp crashed in the second after Delete was pressed
+        client, app.supervisor.client = app.supervisor.client, None
+        await client.close()
+        return gone
+
+    monkeypatch.setattr(app, "_wait_unloaded", restart_meanwhile)
+    try:
+        with pytest.raises(UserError) as ei:
+            await app.delete_model(CACHE)
+        assert ei.value.status == 503 and ei.value.message == "llama.cpp is restarting. Try again in a moment."
+        after = app.config.get()
+        assert after["models"] == before["models"] and after["lastModelId"] == CACHE
+        assert after["downloaded"] == before["downloaded"]
+        assert CACHE in ns.router.models  # the model is still there, and so is everything about it
+    finally:
+        app.supervisor = None  # (its client is closed already)
+
+
+async def test_a_delete_llama_cpp_refuses_keeps_the_settings(make_app, monkeypatch) -> None:
+    ns = await make_app(router=True)
+    app = ns.app
+    before = await with_settings_on_the_download(ns)
+
+    async def refuse(model_id: str) -> None:
+        raise UserError(f"llama.cpp couldn't delete {model_id}: model is in use", 502)
+
+    monkeypatch.setattr(app.supervisor.client, "delete", refuse)
+    with pytest.raises(UserError, match="model is in use"):
+        await app.delete_model(CACHE)
+    after = app.config.get()
+    assert after["models"] == before["models"] and after["lastModelId"] == CACHE
+    assert after["downloaded"] == before["downloaded"] and CACHE in ns.router.models
+    monkeypatch.undo()
+    await app.delete_model(CACHE)  # and once it works, everything about the model goes
+    after = app.config.get()
+    assert CACHE not in ns.router.models and CACHE not in after["models"]
+    assert after["lastModelId"] == "" and after["downloaded"] == []
+
+
+async def test_a_delete_that_went_through_after_all_is_not_undone(make_app, monkeypatch) -> None:
+    ns = await make_app(router=True)
+    app = ns.app
+    await with_settings_on_the_download(ns)
+    real_delete = app.supervisor.client.delete
+
+    async def answer_lost(model_id: str) -> None:
+        await real_delete(model_id)
+        raise UserError("llama.cpp took too long to delete it. Try again in a moment.", 504)
+
+    monkeypatch.setattr(app.supervisor.client, "delete", answer_lost)
+    await app.delete_model(CACHE)
+    after = app.config.get()
+    assert CACHE not in after["models"] and after["lastModelId"] == "" and after["downloaded"] == []
+
+
+# ---------------------------------------------------------------------------
+# Things owners see that nothing else checks
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("auto", [True, False])
+async def test_the_last_model_is_loaded_at_startup_only_when_that_is_switched_on(make_app, monkeypatch,
+                                                                                auto: bool) -> None:
+    app = (await make_app()).app
+    app.config.update(lambda c: c["settings"].__setitem__("autoLoadLastModel", auto))
+    calls = await no_restart(app, monkeypatch)
+    await app._boot_server()
+    assert calls == [auto]
+
+
+async def test_restart_loads_the_last_model_only_when_asked(make_app, monkeypatch, tmp_path: Path) -> None:
+    ns = await make_app(router=True, local_models=[local("alpha", str(tmp_path / "alpha.gguf"))])
+    app, sup = ns.app, ns.app.supervisor
+    app.config.update(lambda c: c.__setitem__("lastModelId", "alpha"))
+
+    class Sup(FakeSupervisor):
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            self.client, self.state, self.message = sup.client, "running", ""
+            self.base_url, self.api_key = sup.base_url, sup.api_key
+
+        async def start(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            return None  # (the test's router keeps running)
+
+    monkeypatch.setattr(llamasrv, "Supervisor", Sup)
+    try:
+        await app._restart_server(load_last=False)
+        await asyncio.sleep(0.3)
+        assert ns.router.stats["loads"] == 0 and ns.router.models["alpha"].status == "unloaded"
+        await app._restart_server(load_last=True)
+        await wait_for(lambda: ns.router.models["alpha"].status == "loaded", what="the last model to load")
+    finally:
+        if app._events_task is not None:
+            app._events_task.cancel()
+            await asyncio.gather(app._events_task, return_exceptions=True)
+        app.supervisor = sup
+
+
+async def test_download_progress_reaches_the_status(make_app) -> None:
+    app = (await make_app()).app
+    url = "https://huggingface.co/org/x-GGUF/resolve/main/x-Q4_K_M.gguf"
+    for done in (1000, 250_000):
+        ev = llamasrv.parse_router_event({"model": DOWNLOAD, "event": "download_progress", "data": {
+            "progress": {url: {"done": done, "total": 1_000_000}, url + ".mmproj": {"done": 10, "total": 500}}}})
+        assert ev is not None
+        await app._on_router_event(ev)
+    [d] = app.status()["downloads"]
+    assert d["id"] == DOWNLOAD and d["state"] == "downloading" and d["name"]
+    assert d["done"] == 250_010 and d["total"] == 1_000_500 and "error" not in d
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_the_start_with_windows_switch_is_applied(make_app, monkeypatch, enabled: bool) -> None:
+    from oracle import winsys
+
+    app = (await make_app()).app
+    await no_restart(app, monkeypatch)
+    app.config.update(lambda c: c["settings"].__setitem__("startAtLogin", not enabled))
+    applied: list[tuple[bool, str]] = []
+    monkeypatch.setattr("oracle.app.sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(winsys, "app_command", lambda autostart=True: f"Oracle.exe autostart={autostart}")
+    monkeypatch.setattr(winsys, "set_start_at_login", lambda on, command: applied.append((on, command)))
+    tray: list[bool] = []
+    app.tray = SimpleNamespace(set_start_at_login=tray.append, set_status=lambda text: None,
+                               set_models=lambda items: None)
+    saved = await app.update_settings({"startAtLogin": enabled})
+    assert saved["startAtLogin"] is enabled
+    assert applied == [(enabled, "Oracle.exe autostart=True")] and tray == [enabled]
+    await app.update_settings({"startAtLogin": enabled, "digitalRain": False})  # unchanged: not applied again
+    assert len(applied) == 1
+    app.tray = None
+
+
+async def test_the_daily_check_for_a_newer_llama_cpp(make_app, monkeypatch) -> None:
+    app = (await make_app(server=None)).app
+    asked: list[int] = []
+
+    async def latest() -> SimpleNamespace:
+        asked.append(1)
+        return SimpleNamespace(tag="b99999")
+
+    app.installer = SimpleNamespace(latest=latest, list_installed=lambda: [])
+    monkeypatch.setattr(app, "_refresh_engine_status", lambda: None)
+    app._engine_status = {"state": "ready", "version": "b12939"}
+
+    async def one_round() -> None:
+        async def stop_after_one(seconds: float) -> None:
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr("oracle.app.asyncio.sleep", stop_after_one)
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await app._update_check_loop()
+        finally:
+            monkeypatch.undo()
+            monkeypatch.setattr(app, "_refresh_engine_status", lambda: None)
+
+    app.config.update(lambda c: c["settings"].__setitem__("checkUpdates", False))
+    await one_round()
+    assert asked == [] and app.config.get()["engine"]["latest"] == ""  # switched off: nobody is asked
+    app.config.update(lambda c: c["settings"].__setitem__("checkUpdates", True))
+    before = time.time()
+    await one_round()
+    engine = app.config.get()["engine"]
+    assert asked == [1] and engine["latest"] == "b99999" and engine["lastUpdateCheck"] >= before
+    await one_round()
+    assert asked == [1]  # checked within the last day: not again
+    app.config.update(lambda c: c["engine"].__setitem__("lastUpdateCheck", time.time() - 2 * 24 * 3600))
+    await one_round()
+    assert asked == [1, 1]
+    # The notice in the status comes from what the check stored.
+    monkeypatch.undo()
+    app.config.update(lambda c: c["engine"].update(tag="b12939", serverPath=str(MOCK_PATH)))
+    app._engine_status = {}
+    app._refresh_engine_status()
+    assert app.status()["engine"].get("updateAvailable") == "b99999"

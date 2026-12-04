@@ -4,7 +4,9 @@
   (``--models-preset``). llama.cpp reads values up to ``;`` or ``#``, so such values are refused.
 * ``RingLog``: the server's recent output, kept in memory and mirrored to a rotating file.
 * ``Supervisor``: starts the router (hidden window, own Job Object), waits for ``/health``,
-  restarts it after a crash and stops it (unloading models first).
+  checks that the program listening on the port is the one it started (``listener_owner``)
+  before any request carries the key, restarts it after a crash and stops it (unloading models
+  first).
 * ``RouterClient``: the router's model endpoints, its ``/models/sse`` event stream and streamed
   chat completions.
 
@@ -24,6 +26,7 @@ import re
 import secrets
 import shlex
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -477,6 +480,262 @@ def _display_command(cmd: list[str]) -> str:
     return subprocess.list2cmdline(cmd) if IS_WINDOWS else shlex.join(cmd)
 
 
+# ---------------------------------------------------------------------------
+# Who listens on llama.cpp's port
+# ---------------------------------------------------------------------------
+#
+# Every account and service on the PC can listen on a free loopback port, and Oracle has to pick
+# the port before llama-server binds it. A program that takes the port in between would answer
+# /health (which needs no key) and then be sent Oracle's key with the next request. So before any
+# request carries the key, the socket listening on the port must belong to the llama-server
+# Oracle started:
+#
+# * Windows: GetExtendedTcpTable(TCP_TABLE_OWNER_PID_LISTENER) names the process of every
+#   listener; each one on the port must be the router's process (or a process in its job).
+# * Linux (development, tests): /proc/net/tcp names the listening socket, which must be open in
+#   the router's process (or one of its session).
+# * Elsewhere (macOS, development only): no check.
+
+LISTENER_OURS = "ours"  # the llama-server Oracle started listens there (and nobody else)
+LISTENER_OTHER = "other"  # another program listens there
+LISTENER_NONE = "none"  # nobody listens there (yet, or any more)
+LISTENER_UNKNOWN = "unknown"  # this system can't tell
+
+MSG_PORT_TAKEN = "Another program is using the port Oracle picked for llama.cpp. Press Restart to try again."
+
+_AF_INET, _AF_INET6 = 2, 23  # Windows values
+_TCP_TABLE_OWNER_PID_LISTENER = 3
+_ERROR_INSUFFICIENT_BUFFER = 122
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+# MIB_TCPROW_OWNER_PID: dwState, dwLocalAddr, dwLocalPort, dwRemoteAddr, dwRemotePort, dwOwningPid.
+# Addresses are in network byte order; a port is the first 2 bytes of its DWORD, big-endian.
+_TCP_ROW4 = struct.Struct("<I4s2s2x4s2s2xI")  # 24 bytes
+# MIB_TCP6ROW_OWNER_PID: ucLocalAddr[16], dwLocalScopeId, dwLocalPort, ucRemoteAddr[16],
+# dwRemoteScopeId, dwRemotePort, dwState, dwOwningPid.
+_TCP_ROW6 = struct.Struct("<16sI2s2x16sI2s2xII")  # 56 bytes
+# Local addresses a connection to 127.0.0.1 can reach: loopback and "every address" (an IPv6
+# socket can take IPv4 connections too, as ::ffff:a.b.c.d or through "::").
+_LOOPBACK4 = (bytes([127, 0, 0, 1]), bytes(4))
+_LOOPBACK6 = (bytes(16), bytes(10) + b"\xff\xff" + bytes([127, 0, 0, 1]), bytes(10) + b"\xff\xff" + bytes(4))
+
+_listener_warned = False
+
+
+def tcp_listener_pids(raw: bytes, ipv6: bool, port: int) -> list[int]:
+    """The owning process ids of the listeners on ``port`` that a connection to 127.0.0.1 can
+    reach, from a GetExtendedTcpTable(TCP_TABLE_OWNER_PID_LISTENER) buffer."""
+    row = _TCP_ROW6 if ipv6 else _TCP_ROW4
+    if len(raw) < 4:
+        return []
+    count = min(struct.unpack_from("<I", raw, 0)[0], (len(raw) - 4) // row.size)
+    want = port.to_bytes(2, "big")
+    out: list[int] = []
+    for i in range(count):
+        fields = row.unpack_from(raw, 4 + i * row.size)
+        if ipv6:
+            laddr, _lscope, lport, _raddr, _rscope, _rport, _state, pid = fields
+        else:
+            _state, laddr, lport, _raddr, _rport, pid = fields
+        if lport == want and laddr in (_LOOPBACK6 if ipv6 else _LOOPBACK4):
+            out.append(pid)
+    return out
+
+
+class _WinListeners:
+    """The few Windows API functions the listener check needs (own DLL objects, so the
+    prototypes set here don't affect other modules)."""
+
+    def __init__(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        self.ctypes, self.wintypes = ctypes, wintypes
+        iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.GetExtendedTcpTable = iphlpapi.GetExtendedTcpTable
+        self.GetExtendedTcpTable.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
+                                             wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
+        self.GetExtendedTcpTable.restype = wintypes.DWORD
+        self.OpenProcess = kernel32.OpenProcess
+        self.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self.OpenProcess.restype = wintypes.HANDLE
+        self.CloseHandle = kernel32.CloseHandle
+        self.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.CloseHandle.restype = wintypes.BOOL
+        self.IsProcessInJob = kernel32.IsProcessInJob
+        self.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+        self.IsProcessInJob.restype = wintypes.BOOL
+
+    def listeners(self, family: int) -> bytes | None:
+        """The raw TCP_TABLE_OWNER_PID_LISTENER table; None if it kept growing while it was
+        read. Raises OSError for any other failure."""
+        ctypes, wintypes = self.ctypes, self.wintypes
+        size = wintypes.DWORD(0)
+        ret = self.GetExtendedTcpTable(None, ctypes.byref(size), False, family, _TCP_TABLE_OWNER_PID_LISTENER, 0)
+        for _ in range(5):
+            if ret not in (0, _ERROR_INSUFFICIENT_BUFFER):
+                raise OSError(f"GetExtendedTcpTable failed with error {ret}")
+            size = wintypes.DWORD(size.value + 64 * _TCP_ROW6.size)  # room for new listeners
+            buf = ctypes.create_string_buffer(size.value)
+            ret = self.GetExtendedTcpTable(buf, ctypes.byref(size), False, family,
+                                           _TCP_TABLE_OWNER_PID_LISTENER, 0)
+            if ret == 0:
+                return buf.raw
+        return None
+
+    def in_job(self, pid: int, job: Any) -> bool:
+        """True if process ``pid`` is in the job object ``job`` (a handle). False when Windows
+        won't let Oracle look at the process (another account's), or it can't tell."""
+        if not job:
+            return False
+        proc = self.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not proc:
+            return False
+        try:
+            result = self.wintypes.BOOL(False)
+            if not self.IsProcessInJob(proc, job, self.ctypes.byref(result)):
+                return False
+            return bool(result.value)
+        finally:
+            self.CloseHandle(proc)
+
+
+_win_listeners: _WinListeners | None = None
+
+
+def _windows_listener_owner(port: int, pid: int, job: Any) -> str:
+    global _win_listeners
+    if _win_listeners is None:
+        _win_listeners = _WinListeners()
+    api = _win_listeners
+    raw4 = api.listeners(_AF_INET)
+    if raw4 is None:
+        return LISTENER_NONE  # (the table kept changing: the caller looks again in a moment)
+    owners = tcp_listener_pids(raw4, False, port)
+    try:
+        raw6 = api.listeners(_AF_INET6)
+    except OSError:
+        raw6 = b""  # e.g. no IPv6 on this PC: then nothing listens there either
+    if raw6 is None:
+        return LISTENER_NONE
+    owners += tcp_listener_pids(raw6, True, port)
+    if not owners:
+        return LISTENER_NONE
+    if all(owner == pid or api.in_job(owner, job) for owner in owners):
+        return LISTENER_OURS
+    return LISTENER_OTHER
+
+
+def _proc_hex(packed: bytes) -> str:
+    """An address as /proc/net/tcp{,6} prints it (32-bit words in host order)."""
+    return "".join(f"{w:08X}" for w in struct.unpack(f"={len(packed) // 4}I", packed))
+
+
+def _linux_session_pids(pid: int) -> list[int]:
+    """The processes of the session ``pid`` leads (Oracle starts llama-server in its own)."""
+    out: list[int] = []
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return out
+    for name in names:
+        if not name.isdigit() or int(name) == pid:
+            continue
+        try:
+            with open(f"/proc/{name}/stat", encoding="ascii", errors="replace") as f:
+                fields = f.read().rpartition(")")[2].split()  # state, ppid, pgrp, session, ...
+        except OSError:
+            continue
+        if len(fields) > 3 and fields[3] == str(pid):
+            out.append(int(name))
+    return out
+
+
+def _linux_sockets_of(pid: int) -> set[str] | None:
+    """The inode numbers of the sockets process ``pid`` has open; None if Oracle may not look."""
+    out: set[str] = set()
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except FileNotFoundError:
+        return out  # it has exited
+    except OSError:
+        return None
+    for fd in fds:
+        try:
+            link = os.readlink(f"/proc/{pid}/fd/{fd}")
+        except OSError:
+            continue
+        if link.startswith("socket:[") and link.endswith("]"):
+            out.add(link[8:-1])
+    return out
+
+
+def _linux_listener_owner(port: int, pid: int) -> str:
+    tables = (("/proc/net/tcp", {_proc_hex(a) for a in _LOOPBACK4}),
+              ("/proc/net/tcp6", {_proc_hex(a) for a in _LOOPBACK6}))
+    found: list[tuple[str, str]] = []  # (socket inode, owner's user id)
+    readable = False
+    for path, addrs in tables:
+        try:
+            with open(path, encoding="ascii", errors="replace") as f:
+                readable = True
+                next(f, None)  # header
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 10 or parts[3] != "0A":  # 0A: listening
+                        continue
+                    addr, _, hex_port = parts[1].rpartition(":")
+                    try:
+                        if int(hex_port, 16) != port:
+                            continue
+                    except ValueError:
+                        continue
+                    if addr.upper() in addrs:
+                        found.append((parts[9], parts[7]))
+        except OSError:
+            continue
+    if not readable:
+        return LISTENER_UNKNOWN
+    if not found:
+        return LISTENER_NONE
+    if any(uid != str(os.geteuid()) for _, uid in found):
+        return LISTENER_OTHER
+    wanted = {inode for inode, _ in found}
+    mine = _linux_sockets_of(pid)
+    if mine is None:
+        return LISTENER_UNKNOWN
+    if not wanted <= mine:
+        for other in _linux_session_pids(pid):
+            mine |= _linux_sockets_of(other) or set()
+    return LISTENER_OURS if wanted <= mine else LISTENER_OTHER
+
+
+def listener_owner(port: int, pid: int, job: Any = None) -> str:
+    """Who listens on 127.0.0.1:``port``: LISTENER_OURS when it is process ``pid`` (the
+    llama-server Oracle started; on Windows also a process in the job object ``job``),
+    LISTENER_OTHER for any other program, LISTENER_NONE when nobody does, LISTENER_UNKNOWN
+    where the system can't tell. Blocking (a few milliseconds): call it in a worker thread."""
+    global _listener_warned
+    try:
+        if IS_WINDOWS:
+            return _windows_listener_owner(port, pid, job)
+        if sys.platform.startswith("linux"):
+            return _linux_listener_owner(port, pid)
+    except Exception:  # noqa: BLE001 - ctypes or API trouble: this system can't tell
+        if not _listener_warned:
+            _listener_warned = True
+            log.warning("Oracle can't check which program listens on llama.cpp's port", exc_info=True)
+    return LISTENER_UNKNOWN
+
+
+class _PortTaken(UserError):
+    """llama-server couldn't have its port: another program listens there."""
+
+    def __init__(self, port: int, message: str):
+        super().__init__(message, 503)
+        self.port = port
+
+
 class _Run:
     """One llama-server process and the tasks that watch it."""
 
@@ -520,6 +779,7 @@ class Supervisor:
     """
 
     PORT_RANGE = range(18080, 18100)
+    PORT_ATTEMPTS = 3  # ports tried in one start when another program has the one Oracle picked
     START_TIMEOUT = 60.0
     STOP_TIMEOUT = 10.0
     UNLOAD_TIMEOUT = 5.0
@@ -651,15 +911,19 @@ class Supervisor:
             raise
         self._set_state("running", MSG_RUNNING)
 
-    def _choose_port(self) -> int:
+    def _choose_port(self, avoid: frozenset[int] = frozenset()) -> int:
+        """A port for the next start. ``avoid``: ports another program turned out to be using in
+        this start; after two of those any free port is taken instead of the next one in line
+        (a port nobody can guess in advance)."""
         if self.port:
             return self.port
         candidates = list(self.PORT_RANGE)
         if self._last_port is not None:
             candidates.insert(0, self._last_port)  # keep the same URL across restarts when possible
-        for p in candidates:
-            if _port_free(p):
-                return p
+        if len(avoid) < 2:
+            for p in candidates:
+                if p not in avoid and _port_free(p):
+                    return p
         return _any_free_port()
 
     def _command(self, port: int) -> list[str]:
@@ -676,7 +940,7 @@ class Supervisor:
         env.update(self.env)
         return env
 
-    def _prepare(self) -> tuple[str, int, list[str], str]:
+    def _prepare(self, avoid: frozenset[int] = frozenset()) -> tuple[str, int, list[str], str]:
         """Blocking checks before a start (run in a thread): (key, port, command, cwd)."""
         exe = self.server_path
         if not os.path.isfile(exe):
@@ -689,11 +953,26 @@ class Supervisor:
         except OSError as e:
             raise UserError(f"Oracle couldn't save its llama.cpp key file ({e.strerror or e}). Check that "
                             "Oracle's data folder is writable.", 503) from e
-        port = self._choose_port()
+        port = self._choose_port(avoid)
         return key, port, self._command(port), os.path.dirname(os.path.abspath(exe))
 
     async def _spawn_and_wait(self) -> None:
-        key, port, cmd, cwd = await asyncio.to_thread(self._prepare)
+        """Start llama-server and wait until it answers. When another program turns out to have
+        the port Oracle picked (it took it first, or two Oracles picked the same one at the same
+        moment), the start is tried again on another port."""
+        avoid: set[int] = set()
+        while True:
+            try:
+                await self._spawn_once(frozenset(avoid))
+                return
+            except _PortTaken as e:
+                avoid.add(e.port)
+                if self.port or len(avoid) >= self.PORT_ATTEMPTS or self._stop_requested:
+                    raise
+                self.log.write(f"[oracle] Port {e.port} is in use by another program; trying another port")
+
+    async def _spawn_once(self, avoid: frozenset[int]) -> None:
+        key, port, cmd, cwd = await asyncio.to_thread(self._prepare, avoid)
         self.log.write(f"[oracle] Starting llama.cpp: {_display_command(cmd)}")
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -714,11 +993,15 @@ class Supervisor:
         run.reader = asyncio.ensure_future(self._read_output(run))
         run.watcher = asyncio.ensure_future(self._watch(run))
         client = await self._use_client(f"http://127.0.0.1:{port}", key)
+        # No request carries the key until the program listening on the port is known to be this
+        # llama-server (see listener_owner).
+        client.suspended = True
         try:
             await self._wait_healthy(run, client)
         except BaseException:
             await self._kill_run(run)
             raise
+        client.suspended = False
         run.healthy = True
         self.log.write(f"[oracle] llama.cpp is ready on port {port}")
 
@@ -729,9 +1012,20 @@ class Supervisor:
             if self._stop_requested:
                 raise UserError("llama.cpp was stopped before it finished starting.", 503)
             if run.exited.is_set():
+                if not self.port and self._bind_failed(run):
+                    raise _PortTaken(run.port, self._exit_message(run))
                 raise UserError(self._exit_message(run), 503)
             if await client.health():
-                return
+                # /health needs no key, so anyone can answer it: look who listens on the port.
+                job = getattr(run.job, "_handle", None)
+                owner = await asyncio.to_thread(listener_owner, run.port, run.proc.pid, job)
+                if owner in (LISTENER_OURS, LISTENER_UNKNOWN):
+                    return
+                if owner == LISTENER_OTHER:
+                    self.log.write(f"[oracle] Another program answered on port {run.port}; "
+                                   "llama.cpp can't use this port")
+                    raise _PortTaken(run.port, MSG_PORT_TAKEN)
+                # LISTENER_NONE: whoever answered has stopped listening. Keep waiting for llama-server.
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise UserError(f"llama.cpp didn't finish starting within {self.START_TIMEOUT:g} seconds. "
@@ -739,6 +1033,12 @@ class Supervisor:
                                 "Settings.", 504)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(run.exited.wait(), min(0.1, remaining))
+
+    @staticmethod
+    def _bind_failed(run: _Run) -> bool:
+        """llama-server exited because it couldn't listen on its port."""
+        text = "\n".join(run.recent).lower()
+        return "couldn't bind" in text or "address already in use" in text
 
     def _exit_message(self, run: _Run) -> str:
         code = run.returncode
@@ -790,6 +1090,8 @@ class Supervisor:
 
     async def _watch(self, run: _Run) -> None:
         rc = await run.proc.wait()
+        if run is self._run and self.client is not None:
+            self.client.suspended = True  # its port is free again: whoever takes it must not get the key
         if run.reader is not None:
             await asyncio.wait({run.reader}, timeout=2.0)  # let the last lines reach the log
         run.returncode = rc
@@ -869,6 +1171,8 @@ class Supervisor:
             except (UserError, asyncio.TimeoutError, aiohttp.ClientError, OSError) as e:
                 log.info("Unloading models before stopping llama.cpp failed: %s", e)
         self.log.write("[oracle] Stopping llama.cpp")
+        if client is not None:
+            client.suspended = True
         await self._kill_run(run)
 
 
@@ -1097,6 +1401,14 @@ MSG_CONTEXT_FULL = ("This chat is longer than the model's context size. Start a 
 MSG_NO_VISION = "This model can't read images. Pick a model with vision, or send text only."
 MSG_LOAD_FAILED = ("llama.cpp couldn't load this model. Try a smaller context size in the model's settings, or "
                    "check the server log in Settings.")
+MSG_MODEL_LIMIT = "llama.cpp is still unloading another model. Try again in a moment."
+
+
+class ModelLimitReached(UserError):
+    """llama.cpp refused to load a model because others are still running (see RouterClient.load)."""
+
+    def __init__(self) -> None:
+        super().__init__(MSG_MODEL_LIMIT, 503)
 
 
 def _error_fields(err: Any) -> tuple[str, str]:
@@ -1242,9 +1554,13 @@ class RouterClient:
         self._session = session
         self._own_session = session is None
         self._closed = False
+        # True while no llama-server Oracle knows to be its own listens at base_url (it is
+        # starting, has crashed or is being stopped): every request but health() is refused, so
+        # the key never goes to another program that took the port. Set by the Supervisor.
+        self.suspended = False
 
-    def _sess(self) -> aiohttp.ClientSession:
-        if self._closed:
+    def _sess(self, keyless: bool = False) -> aiohttp.ClientSession:
+        if self._closed or (self.suspended and not keyless):
             raise UserError(MSG_UNREACHABLE, 503)
         if self._session is None:
             self._session = aiohttp.ClientSession()
@@ -1289,9 +1605,10 @@ class RouterClient:
             raise UserError(MSG_UNREACHABLE, 503) from e
 
     async def health(self) -> bool:
-        """True if ``GET /health`` answers 200 (the router is listening). Never raises."""
+        """True if ``GET /health`` answers 200 (something is listening; the request carries no
+        key, and the answer doesn't prove that it is llama-server). Never raises."""
         try:
-            async with self._sess().get(self.base_url + "/health",
+            async with self._sess(keyless=True).get(self.base_url + "/health",
                                         timeout=aiohttp.ClientTimeout(total=3, sock_connect=2)) as resp:
                 await resp.read()
                 return resp.status == 200
@@ -1313,19 +1630,34 @@ class RouterClient:
             raise UserError("No model was chosen.", 400)
         return model_id
 
-    async def load(self, model_id: str) -> None:
-        """``POST /models/load``. Returns at once; progress arrives as events. Already loaded is fine."""
-        self._check_id(model_id)
-        await self._call("POST", "/models/load", body={"model": model_id}, action=f"load {model_id}",
-                         ok_400=("already running", "already loaded"),
-                         not_found=f"llama.cpp doesn't know the model '{model_id}'. Rescan your models and try "
-                                   "again.")
+    async def load(self, model_id: str) -> bool:
+        """``POST /models/load``. Returns at once; progress arrives as events. True if the load
+        was started, False if the model was running already (loading, loaded, asleep, or still
+        on its way out after an unload).
 
-    async def unload(self, model_id: str) -> None:
-        """``POST /models/unload``. A model that isn't running is fine."""
+        Raises ModelLimitReached when llama.cpp has no room for it right now: with ``--models-max``
+        models running that it can't unload itself (they are loading, answering a request, or
+        still exiting after an unload). That passes; unload them, wait and try again."""
         self._check_id(model_id)
-        await self._call("POST", "/models/unload", body={"model": model_id}, action=f"unload {model_id}",
-                         ok_400=("not running", "not loaded"))
+        try:
+            done = await self._call(
+                "POST", "/models/load", body={"model": model_id}, action=f"load {model_id}",
+                ok_400=("already running", "already loaded"),
+                not_found=f"llama.cpp doesn't know the model '{model_id}'. Rescan your models and try again.")
+        except UserError as e:
+            if "model limit reached" in e.message.lower():
+                raise ModelLimitReached() from e
+            raise
+        return done is not None
+
+    async def unload(self, model_id: str) -> bool:
+        """``POST /models/unload``. Returns at once: the model keeps its status until its process
+        has exited, then an "unloaded" event arrives. True if llama.cpp is stopping it, False if
+        it wasn't running."""
+        self._check_id(model_id)
+        done = await self._call("POST", "/models/unload", body={"model": model_id},
+                                action=f"unload {model_id}", ok_400=("not running", "not loaded"))
+        return done is not None
 
     async def download(self, model_id: str) -> None:
         """``POST /models {"model": id, "sidecars": ["mmproj"]}``: start a download from Hugging Face."""

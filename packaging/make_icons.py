@@ -7,7 +7,9 @@ stops the mark from reading as a power button. App icons put the mark on a dark 
 subtle top-to-bottom gradient.
 
 Everything is drawn at 4x and downsampled (LANCZOS) for clean anti-aliasing. Small sizes use a
-simplified mark (relatively thicker ring and stroke, shorter fade) so it stays crisp at 16 px.
+simplified mark (relatively thicker ring and stroke, shorter fade). In the 16 and 24 px frames of the
+.ico the glyph stroke is too thin to survive downsampling (it smears over two columns), so there it
+is set on the pixel grid afterwards: a whole column of solid accent (see PIXEL_GLYPHS).
 
 Run from anywhere:
 
@@ -57,16 +59,38 @@ class MarkStyle:
 # Same geometry as icons/favicon.svg (64-unit grid: ring r 18.8, stroke 4.6, glyph x 38, y 12 -> 28).
 FULL = MarkStyle()
 SMALL = MarkStyle(ring=0.12, glyph=0.7, overshoot=0.07, reach=-0.1)  # 24-32 px
-TINY = MarkStyle(ring=0.14, glyph=0.8, overshoot=0.07, reach=-0.06)  # 16 px: a longer, bolder tick stays visible
+TINY = MarkStyle(ring=0.14, glyph=0.8, overshoot=0.07, reach=-0.06)  # 16 px: a relatively bolder ring
 
 
-def _mark_alpha(canvas: int, diameter: float, cx: float, cy: float, style: MarkStyle) -> Image.Image:
-    """Alpha mask (mode L, size canvas x canvas) of the mark: ring + glyph stroke."""
+@dataclass(frozen=True)
+class PixelGlyph:
+    """The glyph stroke of a very small icon, in whole pixels of the finished image: one column,
+    solid accent for ``solid`` rows from ``top`` down, then a single half-strength pixel in place of
+    the fade. It starts above the ring and ends a little inside it, like the drawn stroke."""
+
+    x: int
+    top: int
+    solid: int
+
+
+# Icon size -> hand-set stroke. One pixel wide: two would be heavier than the ring itself.
+PIXEL_GLYPHS = {
+    16: PixelGlyph(x=10, top=1, solid=5),
+    24: PixelGlyph(x=14, top=2, solid=7),
+}
+
+
+def _mark_alpha(canvas: int, diameter: float, cx: float, cy: float, style: MarkStyle,
+                glyph: bool = True) -> Image.Image:
+    """Alpha mask (mode L, size canvas x canvas) of the mark: ring + glyph stroke
+    (``glyph=False``: the ring alone)."""
     w = style.ring * diameter
     r = (diameter - w) / 2  # centreline radius
     ring = Image.new("L", (canvas, canvas), 0)
     d = ImageDraw.Draw(ring)
     d.ellipse([cx - r - w / 2, cy - r - w / 2, cx + r + w / 2, cy + r + w / 2], outline=255, width=max(1, round(w)))
+    if not glyph:
+        return ring
 
     g = w * style.glyph
     gx = cx + style.offset * diameter
@@ -103,19 +127,30 @@ def _rounded_mask(size: int, radius: float) -> Image.Image:
     return m
 
 
+def _set_pixel_glyph(img: Image.Image, glyph: PixelGlyph) -> None:
+    """Draw the stroke straight onto the finished (already downsampled) icon."""
+    px = img.load()
+    for y in range(glyph.top, glyph.top + glyph.solid):
+        px[glyph.x, y] = ACCENT + (px[glyph.x, y][3],)
+    y = glyph.top + glyph.solid
+    r, g, b, a = px[glyph.x, y]
+    px[glyph.x, y] = (round((r + ACCENT[0]) / 2), round((g + ACCENT[1]) / 2), round((b + ACCENT[2]) / 2), a)
+
+
 def render_icon(size: int, *, ring_frac: float, corner: float | None, style: MarkStyle = FULL,
-                opaque: bool = False) -> Image.Image:
+                opaque: bool = False, pixel_glyph: PixelGlyph | None = None) -> Image.Image:
     """The mark on the dark tile.
 
     ring_frac: ring outer diameter / tile size. corner: corner radius / size (None = square tile).
     opaque: RGB output without alpha (iOS app icon, apple-touch-icon).
+    pixel_glyph: draw the glyph stroke on the pixel grid instead (the smallest .ico frames).
     """
     S = size * SS
     tile = _gradient(S).convert("RGBA")
     diameter = ring_frac * S
     # Optical centring: the glyph adds weight on top, so the ring sits slightly low.
     cx, cy = S / 2, S / 2 + diameter * 0.035
-    alpha = _mark_alpha(S, diameter, cx, cy, style)
+    alpha = _mark_alpha(S, diameter, cx, cy, style, glyph=pixel_glyph is None)
     color = Image.new("RGBA", (S, S), ACCENT + (255,))
     tile.paste(color, (0, 0), alpha)
     if corner is not None:
@@ -124,6 +159,8 @@ def render_icon(size: int, *, ring_frac: float, corner: float | None, style: Mar
         out.paste(tile, (0, 0), mask)
         tile = out
     img = tile.resize((size, size), Image.LANCZOS)
+    if pixel_glyph is not None:
+        _set_pixel_glyph(img, pixel_glyph)
     if opaque:
         img = img.convert("RGB")
     return img
@@ -205,9 +242,9 @@ def main() -> None:
     ico = []
     for s in (16, 24, 32, 48, 64, 128, 256):
         if s <= 16:
-            ico.append(render_icon(s, ring_frac=0.76, corner=0.2, style=TINY))
+            ico.append(render_icon(s, ring_frac=0.76, corner=0.2, style=TINY, pixel_glyph=PIXEL_GLYPHS[s]))
         elif s <= 32:
-            ico.append(render_icon(s, ring_frac=0.68, corner=0.22, style=SMALL))
+            ico.append(render_icon(s, ring_frac=0.68, corner=0.22, style=SMALL, pixel_glyph=PIXEL_GLYPHS.get(s)))
         elif s <= 48:
             ico.append(render_icon(s, ring_frac=0.6, corner=0.22, style=SMALL))
         else:

@@ -96,7 +96,7 @@ struct SettingsView: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.textTertiary)
             } else {
-                ForEach(app.models) { model in
+                ForEach(app.modelRows) { model in
                     HStack(spacing: Theme.Space.sm) {
                         ModelRowView(model: model, isCurrent: model.id == app.currentModelId)
                         if model.state == "loaded" {
@@ -196,7 +196,7 @@ struct SettingsView: View {
     // MARK: Helpers
 
     private var appVersion: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         return build.isEmpty ? version : "\(version) (\(build))"
     }

@@ -11,6 +11,9 @@
   codes are cancelled instead of blocking everyone).
 * ``Auth``: ties it together: local trust ("this PC"), cookie and Bearer
   authentication, CSRF checks, cookies.
+* A browser paired on this PC itself gets a token that only works from this PC
+  (``localOnly`` in devices.json): browsers send a cookie for 127.0.0.1 to every
+  port, so another account's local web server could otherwise collect and reuse it.
 * Local trust needs more than a loopback address: the program on the other end
   of the connection must run as the same OS user as Oracle (``peer_is_owner``).
   On Windows, loopback is shared by every user and service on the machine.
@@ -352,6 +355,8 @@ def clean_device_name(name: object, kind: str = "browser") -> str:
 class DeviceStore:
     """Paired devices, persisted in devices.json as
     ``{"version": 1, "devices": [{id, name, kind, createdAt, lastSeen, lastIp, tokenHash}]}``.
+    A device may also carry ``"localOnly": true``: its token belongs to a browser
+    on this PC and is accepted only from this PC (see ``Auth.authenticate``).
 
     Lookups and changes happen in memory on the event loop; file writes run in a
     worker thread. A damaged file (not JSON, or not the expected shape) is set
@@ -447,9 +452,12 @@ class DeviceStore:
             v = entry.get(key)
             return v[:64] if isinstance(v, str) else ""
 
-        return {"id": dev_id, "name": clean_device_name(entry.get("name"), kind), "kind": kind,
-                "createdAt": s("createdAt"), "lastSeen": s("lastSeen"), "lastIp": s("lastIp"),
-                "tokenHash": token_hash}
+        dev = {"id": dev_id, "name": clean_device_name(entry.get("name"), kind), "kind": kind,
+               "createdAt": s("createdAt"), "lastSeen": s("lastSeen"), "lastIp": s("lastIp"),
+               "tokenHash": token_hash}
+        if entry.get("localOnly") is True:
+            dev["localOnly"] = True
+        return dev
 
     # -- queries -----------------------------------------------------------
 
@@ -478,6 +486,11 @@ class DeviceStore:
         dev = self._devices.get(device_id) if isinstance(device_id, str) else None
         return None if dev is None else dev["kind"]
 
+    def local_only(self, device_id: Optional[str]) -> bool:
+        """True when the device's token may only be used from this PC."""
+        dev = self._devices.get(device_id) if isinstance(device_id, str) else None
+        return dev is not None and dev.get("localOnly") is True
+
     def find_by_token(self, token: object) -> Optional[str]:
         """Device id for a token, or None. Accepts any input safely (tokens are
         always ASCII; anything else, such as undecodable header bytes, is no token)."""
@@ -494,9 +507,10 @@ class DeviceStore:
 
     # -- changes -----------------------------------------------------------
 
-    async def add(self, name: str, kind: str, ip: str) -> tuple[str, Device]:
+    async def add(self, name: str, kind: str, ip: str, *, local_only: bool = False) -> tuple[str, Device]:
         """Create a device. Returns (token, device). The token is returned only
-        here; afterwards only its hash exists."""
+        here; afterwards only its hash exists. ``local_only``: the token will
+        only be accepted from this PC."""
         if kind not in DEVICE_KINDS:
             raise UserError("Unknown device kind.", 400)
         self.check_writable()
@@ -507,6 +521,8 @@ class DeviceStore:
         now = utc_iso(self._clock())
         dev = {"id": dev_id, "name": clean_device_name(name, kind), "kind": kind, "createdAt": now,
                "lastSeen": now, "lastIp": ip[:64], "tokenHash": hash_token(token)}
+        if local_only:
+            dev["localOnly"] = True
         self._devices[dev_id] = dev
         self._by_hash[dev["tokenHash"]] = dev_id
         self._touched[dev_id] = self._clock()
@@ -562,6 +578,14 @@ class DeviceStore:
         if dev is not None:
             self._by_hash.pop(dev["tokenHash"], None)
         self._touched.pop(device_id, None)
+
+    def keep_on_this_pc(self, device_id: str) -> None:
+        """From now on, accept this device's token only from this PC. Takes effect
+        at once; written to disk with the next save."""
+        dev = self._devices.get(device_id)
+        if dev is not None and dev.get("localOnly") is not True:
+            dev["localOnly"] = True
+            self._dirty = True
 
     def touch(self, device_id: str, ip: str) -> bool:
         """Note that a device was just seen. In-memory updates are throttled to
@@ -1052,7 +1076,7 @@ class Auth:
     # -- local trust -------------------------------------------------------
 
     def login_required_on_pc(self) -> bool:
-        """Settings → "Require login on this PC". Fails closed if unreadable."""
+        """Settings → "Require pairing on this PC too". Fails closed if unreadable."""
         try:
             return bool(self._require_login())
         except Exception:
@@ -1128,9 +1152,30 @@ class Auth:
         token = token.strip()
         return token or None
 
+    def _device_for(self, token: object, from_pc: bool) -> Optional[str]:
+        """The device a token belongs to, or None. The token of a browser on
+        this PC (``localOnly``) is no token at all from anywhere else."""
+        dev = self.devices.find_by_token(token)
+        if dev is not None and not from_pc and self.devices.local_only(dev):
+            _log_throttled("local-only", logging.WARNING,
+                           "The sign-in of a browser on this PC was used from another device or by another "
+                           "user of this PC. Oracle refused it. If that wasn't you, remove that browser "
+                           "in Settings → Connect iPhone and pair it again.")
+            return None
+        return dev
+
     def authenticate(self, request: web.BaseRequest) -> AuthResult:
         """Bearer token, then the ``oracle_token`` cookie, then local trust.
-        Never raises: malformed credentials count as no credentials."""
+        Never raises: malformed credentials count as no credentials.
+
+        A browser sends its cookie for 127.0.0.1 to every port on this PC, so a
+        web server run by another account here can read the cookie of the PC's
+        own browser. That token is therefore tied to this PC (``localOnly``):
+        as a cookie or as a Bearer token it only counts when ``from_pc`` holds,
+        which a remote device or another account can't achieve. A browser
+        paired on this PC before that rule existed is tied to the PC the first
+        time its cookie arrives from the PC (a cookie that does was stored for
+        127.0.0.1 or localhost, so it lives in a browser here)."""
         try:
             from_pc = self.is_local_request(request)
         except Exception:  # pragma: no cover - defensive: fail closed
@@ -1138,7 +1183,7 @@ class Auth:
             from_pc = False
         token = self.bearer_token(request)
         if token is not None:
-            dev = self.devices.find_by_token(token)
+            dev = self._device_for(token, from_pc)
             if dev is not None:
                 return AuthResult("bearer", dev, from_pc, self.devices.kind(dev) == "api")
         try:
@@ -1146,8 +1191,10 @@ class Auth:
         except Exception:  # a cookie header aiohttp can't parse is no cookie
             cookie = None
         if cookie:
-            dev = self.devices.find_by_token(cookie)
+            dev = self._device_for(cookie, from_pc)
             if dev is not None:
+                if from_pc and self.devices.kind(dev) == "browser":
+                    self.devices.keep_on_this_pc(dev)
                 return AuthResult("cookie", dev, from_pc, self.devices.kind(dev) == "api")
         if from_pc and not self.login_required_on_pc():
             return AuthResult("local", None, True)
@@ -1158,6 +1205,8 @@ class Auth:
         if result.kind == "local":
             return not self.login_required_on_pc()
         if result.device_id is not None:
+            if not result.from_pc and self.devices.local_only(result.device_id):
+                return False  # tied to this PC since the stream began
             return result.device_id in self.devices
         return False
 
@@ -1235,12 +1284,15 @@ class Auth:
                         "pairing code(s). Make a new code on the PC to pair a device.",
                         FAIL_LIMIT_TOTAL, round(FAIL_WINDOW_SECONDS / 60), cancelled)
 
-    async def pair(self, code: object, name: object, kind: str, ip: str) -> tuple[str, Device]:
+    async def pair(self, code: object, name: object, kind: str, ip: str, *,
+                   from_pc: bool = False) -> tuple[str, Device]:
         """Redeem a pairing code and create a device. Returns (token, device).
         A code made for API keys always makes an ``"api"`` device, whatever
-        ``kind`` the client asked for. Raises 429 when rate-limited, 400 for a
-        wrong/expired code, 503 while the device list is read-only (before the
-        code is used up)."""
+        ``kind`` the client asked for. ``from_pc``: the request came from this
+        PC (``AuthResult.from_pc``); a browser paired that way gets a token that
+        only works from this PC (see ``authenticate``). Raises 429 when
+        rate-limited, 400 for a wrong/expired code, 503 while the device list
+        is read-only (before the code is used up)."""
         self.check_pair_rate(ip)
         if kind not in DEVICE_KINDS:
             raise UserError("Unknown device kind.", 400)
@@ -1253,7 +1305,8 @@ class Auth:
             raise UserError(MSG_BAD_CODE, 400)
         if match.api_only:
             kind = "api"
-        token, device = await self.devices.add(clean_device_name(name, kind), kind, ip)
+        token, device = await self.devices.add(clean_device_name(name, kind), kind, ip,
+                                               local_only=from_pc and kind == "browser")
         log.info("Paired a new device (%s, %s) from %s", device["kind"], for_log(device["name"]), ip)
         if self.on_paired is not None:
             try:

@@ -530,7 +530,13 @@ function codeBlockHtml(code, lang) {
     `<pre><code>${highlight(code, lang)}</code></pre></div>`;
 }
 
-function renderBlocks(lines, tight = false) {
+// Quotes and lists nest by calling renderBlocks again. Real text goes a few levels deep; a line of
+// thousands of ">" (a model stuck in a loop, or someone trying it) would nest until the browser
+// gives up. Past this depth the markers are shown as the plain text they are.
+const MAX_NESTING = 16;
+
+function renderBlocks(lines, tight = false, depth = 0) {
+  const nest = depth < MAX_NESTING;
   const out = [];
   let i = 0;
   const n = lines.length;
@@ -578,7 +584,7 @@ function renderBlocks(lines, tight = false) {
       continue;
     }
 
-    if (QUOTE_RE.test(line)) {
+    if (nest && QUOTE_RE.test(line)) {
       const body = [];
       while (i < n) {
         const l = lines[i];
@@ -587,13 +593,13 @@ function renderBlocks(lines, tight = false) {
         else break;
         i++;
       }
-      out.push(`<blockquote>${renderBlocks(body)}</blockquote>`);
+      out.push(`<blockquote>${renderBlocks(body, false, depth + 1)}</blockquote>`);
       continue;
     }
 
     m = LIST_RE.exec(line);
-    if (m && !HR_RE.test(line)) {
-      const res = parseList(lines, i);
+    if (nest && m && !HR_RE.test(line)) {
+      const res = parseList(lines, i, depth);
       if (res.end > i) {
         out.push(res.html);
         i = res.end;
@@ -655,7 +661,7 @@ function joinTight(parts) {
   return html;
 }
 
-function parseList(lines, start) {
+function parseList(lines, start, depth) {
   const n = lines.length;
   const first = LIST_RE.exec(lines[start]);
   const ordered = /\d/.test(first[2]);
@@ -713,9 +719,9 @@ function parseList(lines, start) {
     if (task) {
       body[0] = body[0].slice(task[0].length);
       const done = task[1] !== ' ';
-      html += `<li class="md-task"><span class="md-check${done ? ' is-done' : ''}" role="img" aria-label="${done ? 'Done' : 'Not done'}">${done ? icon('check', 12) : ''}</span><div class="md-task-body">${renderBlocks(body, !loose)}</div></li>`;
+      html += `<li class="md-task"><span class="md-check${done ? ' is-done' : ''}" role="img" aria-label="${done ? 'Done' : 'Not done'}">${done ? icon('check', 12) : ''}</span><div class="md-task-body">${renderBlocks(body, !loose, depth + 1)}</div></li>`;
     } else {
-      html += `<li>${renderBlocks(body, !loose)}</li>`;
+      html += `<li>${renderBlocks(body, !loose, depth + 1)}</li>`;
     }
   }
   return { html: html + `</${tag}>`, end: i };

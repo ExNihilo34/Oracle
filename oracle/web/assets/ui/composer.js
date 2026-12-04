@@ -48,7 +48,8 @@ async function prepareImage(file) {
   }
 }
 
-export function createComposer({ onSend, onStop, openModelPicker }) {
+/** busy(): true while a message is on its way and another can't be sent yet (see chat.js). */
+export function createComposer({ onSend, onStop, openModelPicker, busy = () => false }) {
   let attachments = []; // {id, data, el}
   let dragDepth = 0;
 
@@ -96,7 +97,7 @@ export function createComposer({ onSend, onStop, openModelPicker }) {
     } else {
       sendBtn.type = 'submit';
       sendBtn.classList.remove('is-stop');
-      sendBtn.disabled = !canSend();
+      sendBtn.disabled = !canSend() || busy();
       sendBtn.replaceChildren(icon('arrowUp', 18));
       sendBtn.setAttribute('aria-label', 'Send message');
       sendBtn.dataset.tip = 'Send message';
@@ -139,7 +140,7 @@ export function createComposer({ onSend, onStop, openModelPicker }) {
       statusEl.replaceChildren();
       if (key.startsWith('loading')) {
         const label = h('span', { class: 'tnum' });
-        statusEl.appendChild(h('div', { class: 'load-line' }, label, progressBar(m.progress)));
+        statusEl.appendChild(h('div', { class: 'load-line' }, label, progressBar(m.progress, '', `Loading ${m.name}`)));
       } else if (key === 'none') {
         const pick = h('button', { type: 'button', class: 'link-btn' }, 'Choose a model');
         pick.addEventListener('click', () => openModelPicker(modelBtn, { placement: 'top-end' }));
@@ -157,7 +158,7 @@ export function createComposer({ onSend, onStop, openModelPicker }) {
   }
 
   function submit() {
-    if (generating()) return;
+    if (generating() || busy()) return;
     if (!modelInfo().usable) {
       openModelPicker(modelBtn, { placement: 'top-end' });
       return;
@@ -323,8 +324,13 @@ export function createComposer({ onSend, onStop, openModelPicker }) {
     modelBtn,
     textarea,
     attachDropTarget,
+    /** Focus the message box when that is polite: not on touch screens, and never away from another text field. */
     focus() {
-      if (coarsePointer() && document.activeElement !== textarea) return; // don't pop the keyboard unasked
+      const active = document.activeElement;
+      if (active === textarea) return;
+      if (coarsePointer()) return; // don't pop the keyboard unasked
+      // Someone typing elsewhere (renaming a chat, searching) keeps the keyboard.
+      if (active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return;
       textarea.focus({ preventScroll: true });
     },
     forceFocus() { textarea.focus({ preventScroll: true }); },
@@ -335,8 +341,13 @@ export function createComposer({ onSend, onStop, openModelPicker }) {
       textarea.focus();
       textarea.setSelectionRange(text.length, text.length);
     },
-    restore(content) {
-      if (!textarea.value) textarea.value = content;
+    /** A message that couldn't be sent comes back: its text and its pictures, unless something new was started meanwhile. */
+    restore(content, images = []) {
+      if (!textarea.value && !attachments.length) {
+        textarea.value = content;
+        attachments = images.filter((data) => typeof data === 'string' && data).slice(0, MAX_IMAGES).map((data) => ({ data }));
+        renderThumbs();
+      }
       autosize();
       updateButtons();
     },

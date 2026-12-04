@@ -26,19 +26,42 @@ Everything runs on your own computer: nothing you type is sent to an AI company.
   iPhone app with Xcode. Chats are stored on the PC, so every device sees the same history.
 * **From anywhere, safely.** With the free [Tailscale](https://tailscale.com) app, your phone
   reaches your PC over a private encrypted network. Oracle is never exposed to the open internet,
-  and every new device has to be paired with a one-time code.
+  and every new device has to be paired with a short-lived code shown on the PC.
 * **Works with other apps.** Oracle offers the standard OpenAI-style API, so other chat apps, code
   editors and scripts can use your local models too, each with its own API key.
 
 ## Install (Windows 10 or 11)
 
-1. Download **Oracle-Setup-v1.0.0.exe** from the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest).
-2. Open it. Windows may say *"Windows protected your PC"* because Oracle is new and not signed by
-   a paid certificate: click **More info**, then **Run anyway**.
+1. Open the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest) and download
+   the file whose name starts with **Oracle-Setup** and ends in `.exe`.
+   * Oracle is new and its installer is not signed with a paid certificate, so your browser may
+     hold the download back and say the file *"isn't commonly downloaded"*. Open the browser's
+     list of downloads, click **…** next to the file and choose **Keep** (Microsoft Edge then
+     asks once more: **Show more → Keep anyway**).
+2. Open it. For the same reason Windows may say *"Windows protected your PC"*: click
+   **More info**, then **Run anyway**.
 3. Oracle opens and walks you through three steps: it checks your PC, installs llama.cpp (one
    click; the right version for your graphics card is chosen for you) and helps you pick a model.
 
-Prefer not to install? Use **Oracle-v1.0.0-portable.zip**: unzip it anywhere and run `Oracle.exe`.
+Prefer not to install? Download the file ending in **-portable.zip** instead, unzip it anywhere
+and run `Oracle.exe`. A portable copy behaves like an installed one: it starts with Windows and
+keeps your chats and settings in `%LOCALAPPDATA%\Oracle`, not in its own folder. It has no
+uninstaller, so before you delete its folder follow
+[Removing a portable copy](docs/SETUP.md#removing-a-portable-copy).
+
+## Updating Oracle
+
+Oracle keeps llama.cpp up to date for you, but it does not update itself and does not tell you
+when a new version of Oracle is out. To update:
+
+1. Open the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest) and compare
+   its number with the one under **Settings → About** in Oracle.
+2. If the release is newer, download its **Oracle-Setup** file and open it, exactly as when you
+   first installed. There is no need to uninstall or to quit Oracle first: Setup closes Oracle,
+   replaces it and offers to open it again.
+
+Your chats, models, settings and paired devices are all kept. More detail, also for the portable
+copy, is in [docs/SETUP.md](docs/SETUP.md#6-updating-oracle).
 
 ## Use it on your iPhone
 
@@ -49,8 +72,9 @@ The step-by-step guide is in **[docs/SETUP.md](docs/SETUP.md)**. In short:
 3. Open **Settings → Connect iPhone** and scan the code with the iPhone's camera.
 4. In Safari, tap **Share → Add to Home Screen**. Oracle now opens like an app.
 
-There is also a native iPhone app in [`ios/`](ios/README.md), built with Xcode on a Mac. It is
-free to install on your own phone (it needs re-installing every 7 days with a free Apple account).
+There is also a native iPhone app in [`ios/`](ios/README.md) for chatting and switching models,
+built with Xcode on a Mac. It is free to install on your own phone (it needs re-installing every
+7 days with a free Apple account).
 
 ## Use Oracle from other apps
 
@@ -65,7 +89,10 @@ API key, a password just for that app.
 4. In the other app, set the **base URL** to the address Oracle shows: `http://127.0.0.1:8484/v1`
    for apps on this PC, or your PC's Tailscale address followed by `/v1` (for example
    `https://my-pc.tail1234.ts.net/v1`) for your other devices. If the app asks for a model
-   name, any name works: Oracle uses the model you have selected.
+   name, any name works: Oracle answers with the model you have selected. One exception: if the
+   app names one of your installed models exactly (some apps let you pick from a list), Oracle
+   loads that model for the app and unloads yours, because only one model is loaded at a time.
+   Your own next message then waits a moment while your model loads again.
 
 An API key only works with this API: it can't read your chats or change your settings. Your keys
 are listed under **Paired devices**, where you can remove one at any time.
@@ -85,30 +112,45 @@ are listed under **Paired devices**, where you can remove one at any time.
 
 * The AI runs entirely on your PC. Oracle never sends your chats anywhere.
 * llama.cpp only listens on your own PC, protected by a secret key that Oracle keeps to itself.
-* Other devices must be paired with a one-time code (valid for 10 minutes). You can see and
-  remove paired devices and API keys in **Settings → Connect iPhone**.
+* Other devices must be paired with a code shown on the PC. A code is valid for 10 minutes and
+  works up to three times, so the same code also connects the Home Screen app on that iPhone.
+  Afterwards, look at **Paired devices** in **Settings → Connect iPhone** and remove anything
+  you don't recognise. Paired devices and API keys can be removed there at any time.
 * Some things can only be done on the PC itself: connecting new devices, creating API keys,
   changing remote access, installing llama.cpp and adding model folders.
 * Remote access uses Tailscale's private network (never "Funnel", which would make it public).
 
 ## Troubleshooting
 
+* **The browser won't let you open the download**: see step 1 under [Install](#install-windows-10-or-11).
 * **"Windows protected your PC" when installing**: click **More info → Run anyway** (see above).
 * **The model is slow**: pick a smaller model, or one marked *"Fits your GPU"*.
-* **The iPhone can't connect**: make sure Tailscale is switched on on both devices and Oracle is
-  running on the PC (look for its icon in the tray).
-* **Something else**: **Settings → Logs** shows what Oracle and llama.cpp are doing. Copy the log
-  into an issue on this repository.
+* **The iPhone can't connect**: make sure the PC is on and awake (not asleep), Oracle is running
+  on it (look for its icon in the tray) and Tailscale is switched on on both devices. While
+  remote access is on, Oracle keeps a plugged-in PC from going to sleep by itself; closing a
+  laptop's lid or choosing Sleep still stops access. See
+  [Keeping the PC awake](docs/SETUP.md#2d-keeping-the-pc-awake).
+* **Oracle doesn't start**: the message says why. If it says another program is already using
+  the connection Oracle needs, close that program or restart the PC. If it says Oracle is already
+  running in another Windows account, quit Oracle there (right-click its tray icon → **Quit
+  Oracle**) or sign that account out.
+* **A reply ends with "This reply was cut off…"**: the chat has grown past what the model can
+  keep in view at once. Start a new chat, or raise **Context size** for that model in
+  **Settings → Models**.
+* **Something else**: **Settings → Logs** shows what Oracle and llama.cpp are doing. You can copy
+  the log into an issue on this repository. Issues are public, and the log can contain your
+  Windows user name, folder names, network addresses and the names of your devices: read it
+  through and remove what you'd rather not share before you post it.
 
 Your chats and settings are kept in `%LOCALAPPDATA%\Oracle`; uninstalling Oracle leaves them in
 place, so reinstalling keeps everything. Uninstalling does turn off Oracle's Tailscale share (the
 private address your other devices used to reach it). Tailscale itself, and anything else you share
-with it, stays as it is.
+with it, stays as it is. More in [Removing Oracle](docs/SETUP.md#7-removing-oracle).
 
 ## For developers
 
-Oracle is written in Python 3.12 (asyncio + aiohttp) with a plain HTML/CSS/JS web app (no build
-step) and a SwiftUI iPhone app.
+Oracle is written in Python (3.10 or newer; the Windows build uses 3.12) with asyncio + aiohttp,
+a plain HTML/CSS/JS web app (no build step) and a SwiftUI iPhone app.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
@@ -118,18 +160,41 @@ python -m oracle --headless --home ./dev-data      # servers only, separate data
 pytest -q && ruff check .                          # tests and lint
 python tools/ui_preview.py --port 8600             # web app with a fake backend (no llama.cpp needed)
 python tools/ui_preview.py --remote                # ...as a paired device (or open the page with ?as=device)
-python tools/ui_preview.py --unauth                # ...as this PC with "Require pairing on this PC" on
+python tools/ui_preview.py --unauth                # ...as this PC with "Require pairing on this PC too" on
 node --test tests/web/*.test.mjs                   # web app unit tests (Node 22)
 node tests/web/smoke.mjs                           # web app smoke test (needs Playwright)
 python tools/e2e_real.py                           # end-to-end with a real llama.cpp build
+python tools/e2e_real.py --check-builds            # llama.cpp has a download for every graphics card
 ```
+
+CI and the release build install the exact versions in `requirements-lock.txt`
+(`pip install -r requirements-dev.txt -c requirements-lock.txt`, Python 3.11 or newer). Change a
+version there in a pull request, so the tests run with it before a release is built with it.
 
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit together, the startup path and
   the security model.
 * [docs/API.md](docs/API.md): the HTTP API used by the web app and the iPhone app.
 * [docs/dev/](docs/dev/): module contracts, the design system and research notes.
-* Releases are built by GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)):
-  pushing a tag like `v1.0.1` builds and publishes `Oracle-Setup-v1.0.1.exe` and
-  `Oracle-v1.0.1-portable.zip`.
+
+### Making a release
+
+Releases are built by GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)). The
+files are named after the version in the code, the release after its tag, so the two have to
+agree:
+
+1. Set the new version in `oracle/__init__.py` (`__version__`) and in the other places that
+   state it: `pyproject.toml`, `packaging/installer.iss`, `ios/project.yml`,
+   `ios/Oracle.xcodeproj/project.pbxproj` (twice) and `tools/ui_preview.py`.
+2. Rewrite `docs/RELEASE_NOTES.md` for the new version: its heading and the two file names. This
+   file becomes the text of the release.
+3. Run `pytest -q` (it fails while any of those places still shows the old version), commit and
+   push to `main`.
+4. That is all: when a push to `main` carries a version that has no release yet, CI tests it,
+   builds the installer and the portable zip, installs and uninstalls the installer once, builds
+   the iPhone app, and then publishes the release `v` + the version (creating the tag) with both
+   files and `SHA256SUMS.txt`. If any step fails, nothing is published; fix it and push again.
+
+Pushing a tag `v` + the version, or making a release by hand on GitHub's Releases page, works too.
+A tag that is not exactly `v` + the version fails the run at its first step and publishes nothing.
 
 Oracle is an independent project. llama.cpp is © the ggml authors (MIT License).

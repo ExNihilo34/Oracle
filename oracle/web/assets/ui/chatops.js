@@ -1,10 +1,12 @@
 // Chat list operations shared by the sidebar and the chat top bar: star, rename, delete (with Undo).
 import { api } from '../api.js';
 import { state, set, notify, navigate } from './store.js';
+import { usingKeyboard } from './dom.js';
 import { confirmDialog } from './overlay.js';
 import { toast } from './toasts.js';
 
-const UNDO_MS = 5000;
+// Long enough to read the message and reach "Undo" with the keyboard or a screen reader.
+const UNDO_MS = 10000;
 // Deleting waits UNDO_MS before it reaches the PC, so "Undo" can simply cancel it (the API has no
 // way to bring a deleted chat back). id -> {timer, done}
 const pendingDeletes = new Map();
@@ -28,7 +30,9 @@ export async function refreshChats() {
     let chats = await api.get('/api/chats');
     if (!Array.isArray(chats)) return;
     if (pendingDeletes.size) chats = chats.filter((c) => !pendingDeletes.has(c.id));
-    set({ chats, chatsLoaded: true });
+    // Asked every few seconds: when nothing changed, nothing is redrawn (the sidebar keeps its
+    // focus, an open menu stays open).
+    if (!state.chatsLoaded || JSON.stringify(chats) !== JSON.stringify(state.chats)) set({ chats, chatsLoaded: true });
     // The PC names new chats after the first message: show the new title in the top bar too.
     const open = state.chat && chats.find((c) => c.id === state.chat.id);
     if (open && (open.title !== state.chat.title || open.starred !== state.chat.starred)) {
@@ -116,6 +120,8 @@ export async function deleteChat(id) {
     if (wasOpen) navigate(`#/chat/${encodeURIComponent(id)}`);
     refreshChats();
   };
-  toast('Chat deleted', { kind: 'success', duration: UNDO_MS, action: { label: 'Undo', onClick: undo } });
+  // With the keyboard, "Undo" would be at the far end of the page and gone before Tab gets there:
+  // put the keyboard on it. With a mouse or a finger it is simply clicked.
+  toast('Chat deleted', { kind: 'success', duration: UNDO_MS, action: { label: 'Undo', onClick: undo, focus: usingKeyboard() } });
   return true;
 }

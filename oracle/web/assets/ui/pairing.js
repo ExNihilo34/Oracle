@@ -2,11 +2,7 @@
 import { api } from '../api.js';
 import { h, icon, mark, isIOS } from './dom.js';
 import { startRain } from '../rain.js';
-
-export function formatCode(raw) {
-  const clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
-  return clean.length > 4 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
-}
+import { formatCode, editCode } from './paircode.js';
 
 function defaultDeviceName() {
   const ua = navigator.userAgent;
@@ -78,13 +74,16 @@ export function mountPairing(container, { code = '', autoSubmit = false, onPaire
     codeInput.setAttribute('aria-invalid', String(!!msg));
   };
 
-  codeInput.addEventListener('input', () => {
-    const atEnd = codeInput.selectionStart === codeInput.value.length;
-    const v = formatCode(codeInput.value);
-    if (v !== codeInput.value) {
-      codeInput.value = v;
-      if (atEnd) codeInput.setSelectionRange(v.length, v.length);
+  let lastCode = codeInput.value;
+  codeInput.addEventListener('input', (e) => {
+    const typed = codeInput.value;
+    const deleted = { deleteContentBackward: 'backward', deleteContentForward: 'forward' }[e.inputType] || '';
+    const next = editCode(typed, codeInput.selectionStart ?? typed.length, { before: lastCode, deleted });
+    if (next.value !== typed) {
+      codeInput.value = next.value;
+      codeInput.setSelectionRange(next.caret, next.caret);
     }
+    lastCode = next.value;
     if (!errorEl.hidden) showError('');
   });
 

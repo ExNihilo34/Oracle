@@ -20,14 +20,33 @@ problem), loading that takes ~2 s after selecting a model, the download catalog 
 downloads with progress, chats across all date groups (one starred, one with a very long title),
 streaming replies (snapshot / delta / done) with markdown (code block, table, list), "thinking"
 when the prompt contains "think", errors when it contains "fail", a long reply when it contains
-"long", settings, devices, pairing codes with a QR (segno), API keys (an API-only code redeemed by
+"long", a reply cut off by a full context (``truncated``) when it contains "cut off", a reply made
+of thousands of ">" when it contains "nested quote", settings, devices, pairing codes with a QR (segno), API keys (an API-only code redeemed by
 POST /api/pair, which sets no cookie for them), llama.cpp engine info and install, remote access,
 and logs.
 
-Dev-only helpers for tests: POST /__preview/drop-events?seconds=N closes every /api/events stream
-and refuses new ones for N seconds (to show the "Reconnecting…" banner). POST
-/__preview/finish-setup finishes first-run setup at once, as if done from the tray or another tab
-(llama.cpp installed, models found).
+A download whose name contains "broken" stops a quarter of the way with a reason, once; "Continue
+download" then carries on from there. Pages get the same security headers as from the real gateway
+(oracle.gateway.auth), so what its Content-Security-Policy would block is blocked here too.
+
+Dev-only helpers for tests (all POST):
+
+    /__preview/drop-events?seconds=N    close every /api/events stream and refuse new ones for N
+                                        seconds (the "Reconnecting…" banner)
+    /__preview/finish-setup             finish first-run setup at once, as if done from the tray or
+                                        another tab (llama.cpp installed, models found)
+    /__preview/delay?what=W&seconds=N   answer W late from now on: send (POST …/send), chat (GET
+                                        /api/chats/{id}) or create (POST /api/chats); 0 turns it off
+    /__preview/stall-streams            every open reply stream goes silent without closing, like a
+                                        connection that died on the way; new streams work
+    /__preview/restart                  Oracle "restarted": it no longer knows the settings revisions
+                                        it handed out before
+    /__preview/fail-downloads           every running download stops with a reason
+    /__preview/engine-problem?kind=K    the next llama.cpp install goes wrong: install (it fails) or
+                                        vc (it installs but can't start: the Visual C++ runtime is
+                                        missing). kind=fixed: the owner installed the runtime, so
+                                        the next POST /api/server/restart ("Try again") starts
+                                        llama.cpp; until then a restart ends in the same problem
 """
 
 from __future__ import annotations
@@ -41,6 +60,7 @@ import json
 import random
 import re
 import secrets
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -49,10 +69,16 @@ from typing import Any
 import segno
 from aiohttp import web
 
-WEB_DIR = Path(__file__).resolve().parent.parent / "oracle" / "web"
+ROOT = Path(__file__).resolve().parent.parent
+try:
+    from oracle.gateway.auth import add_security_headers
+except ImportError:  # started as "python tools/ui_preview.py" without Oracle installed
+    sys.path.insert(0, str(ROOT))
+    from oracle.gateway.auth import add_security_headers
+
+WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "1.0.0"
-CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
+VERSION = "1.0.1"
 PAIR_FIXED = "ABCDEFGH"
 VIEW_COOKIE = "oracle_preview_as"  # "device" or "pc": see the module docstring
 
@@ -75,6 +101,14 @@ MSG_PC_ONLY_FOLDERS = ("For your security, model folders can only be added on th
 MSG_SETTINGS_STALE = ("These settings were changed somewhere else (another device or the tray icon) since this "
                       "page loaded them. Reload the page and try again.")
 SETTINGS_REVISIONS_KEPT = 50
+MSG_DOWNLOAD_STOPPED = ("The download stopped: the connection to Hugging Face was lost. Download it again to "
+                        "continue where it stopped.")
+MSG_INSTALL_FAILED = ("Installing llama.cpp failed. Check your internet connection and try again. "
+                      "Details are in Settings → Logs.")
+MSG_VC_MISSING = ("llama.cpp needs the Microsoft Visual C++ Redistributable, which isn't installed on this "
+                  "PC. Download it from https://aka.ms/vc14/vc_redist.x64.exe, install it, then try again.")
+CLASSIC_URL = "http://127.0.0.1:8485/"  # llama.cpp's own chat page, as the real gateway serves it
+DELAYS = ("send", "chat", "create")
 HW_TEXT = "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM"
 
 
@@ -128,6 +162,10 @@ Want me to go deeper on any of these?"""
 
 SHORT_REPLY = "Hello! I'm running privately on your PC. What would you like to work on today?"
 
+# A reply the model could not finish: its context filled up in the middle of a sentence.
+CUT_OFF_REPLY = ("Here is the plan, step by step.\n\n1. Measure the room and note where the windows are.\n"
+                 "2. Sketch the layout on paper before you move anything.\n3. Start with the largest piece of")
+
 LONG_REPLY = "\n\n".join(
     [
         "Let's take this one step at a time. " + " ".join(
@@ -136,6 +174,9 @@ LONG_REPLY = "\n\n".join(
         for _ in range(8)
     ]
 )
+
+# One line of thousands of ">": a model stuck in a loop writes this, and the page must still open the chat.
+DEEP_QUOTE_REPLY = "Here it is:\n\n" + ">" * 6000 + " the end\n\nThat was a lot of quoting."
 
 THINKING = (
     "The user wants me to think this through before answering. Let me consider what they actually need: "
@@ -190,6 +231,13 @@ class Fake:
         self.tasks: dict[str, asyncio.Task] = {}
         self.events_blocked_until = 0.0
         self.remote_tries = 0
+        self.delays: dict[str, float] = {}  # see /__preview/delay
+        self.stall_epoch = 0  # reply streams opened before the last /__preview/stall-streams are silent
+        self.broke_once: set[str] = set()  # "broken" downloads that already stopped once
+        self.engine_problem = ""  # "install" or "vc": how the next install goes wrong
+        self.vc_runtime_ok = True
+        self.server_error = ""
+        self.server_starting = False
         self.settings: dict[str, Any] = {
             "userName": "Alex",
             "startAtLogin": True,
@@ -198,6 +246,7 @@ class Fake:
             "autoLoadLastModel": True,
             "modelFolders": ["C:\\Users\\Alex\\Models", "C:\\Users\\Alex\\.lmstudio\\models", "C:\\Users\\Alex\\Downloads"],
             "remoteMode": "off",
+            "keepAwake": True,
             "requireLoginOnPC": unauth,
             "idleUnloadMinutes": 0,
             "engineBackend": "auto",
@@ -336,6 +385,7 @@ class Fake:
         """First-run setup done somewhere else (the tray, another tab): llama.cpp and models are there."""
         self.engine = {"state": "ready", "version": "b13020", "backend": "cuda",
                        "path": "C:\\Users\\Alex\\AppData\\Local\\Oracle\\engine\\b13020-cuda\\llama-server.exe"}
+        self.vc_runtime_ok, self.server_error = True, ""
         if not self.models:
             self._seed_models()
         if self.current not in self.models:
@@ -364,7 +414,9 @@ class Fake:
         return {
             "app": {"name": "Oracle", "version": VERSION, "os": "win32"},
             "engine": dict(self.engine),
-            "server": {"state": "running" if self.engine.get("state") == "ready" else "stopped"},
+            "server": ({"state": "starting"} if self.server_starting else
+                       {"state": "error", "message": self.server_error} if self.server_error else
+                       {"state": "running" if self.engine.get("state") == "ready" else "stopped"}),
             "model": self.current_model_status(),
             "downloads": [dict(d) for d in self.downloads.values()],
             "remote": dict(self.remote),
@@ -416,17 +468,27 @@ class Fake:
         self.emit()
 
     async def download(self, entry: dict[str, Any]) -> None:
-        d = {"id": entry["id"], "name": entry["name"], "done": 0, "total": entry["sizeBytes"], "state": "downloading"}
-        self.downloads[entry["id"]] = d
+        rid = entry["id"]
+        steps = 40
+        # A download that stopped half-way continues from there, as with the real partial files.
+        before = self.downloads.get(rid)
+        first = round(steps * before["done"] / max(1, before["total"])) if before and before["state"] == "failed" else 0
+        d = {"id": rid, "name": entry["name"], "done": int(entry["sizeBytes"] * first / steps),
+             "total": entry["sizeBytes"], "state": "downloading"}
+        self.downloads[rid] = d
         self.emit()
-        for k in range(1, 41):
+        for k in range(first + 1, steps + 1):
             await asyncio.sleep(0.12)
             if d["state"] != "downloading":
                 return
-            d["done"] = int(d["total"] * k / 40)
+            d["done"] = int(d["total"] * k / steps)
+            if "broken" in rid.lower() and rid not in self.broke_once and k >= steps // 4:
+                self.broke_once.add(rid)
+                d.update(state="failed", error=MSG_DOWNLOAD_STOPPED)  # kept until continued or deleted
+                self.emit()
+                return
             self.emit()
         d["state"] = "done"
-        rid = entry["id"]
         self._model(rid.split("/")[-1].replace(":", "-"), entry["name"], rid.split(":")[-1], entry["params"],
                     entry["sizeBytes"] / GIB, vision="vision" in entry["tags"], fit=entry["fit"],
                     fit_text=entry["fitText"].replace("Runs great on your GPU", "Fits your GPU"), source="cache")
@@ -452,8 +514,29 @@ class Fake:
         self.engine["progress"] = 0.95
         self.emit()
         await asyncio.sleep(0.6)
+        problem, self.engine_problem = self.engine_problem, ""
+        if problem == "install":
+            self.engine = {"state": "error", "message": MSG_INSTALL_FAILED}
+            self.emit()
+            return
+        # Installed, but it can't start without the Visual C++ runtime (engine._start_failure_message).
+        self.vc_runtime_ok = problem != "vc"
+        self.server_error = MSG_VC_MISSING if problem == "vc" else ""
         self.engine = {"state": "ready", "version": "b13020", "backend": backend,
                        "path": f"C:\\Users\\Alex\\AppData\\Local\\Oracle\\engine\\b13020-{backend}\\llama-server.exe"}
+        self.emit()
+
+    async def restart_server(self) -> None:
+        """llama.cpp is started again: it runs if what stopped it has been put right."""
+        if self.server_starting or self.engine.get("state") != "ready":
+            return
+        self.server_starting = True
+        self.emit()
+        try:
+            await asyncio.sleep(0.8)
+        finally:
+            self.server_starting = False
+        self.server_error = "" if self.vc_runtime_ok else MSG_VC_MISSING
         self.emit()
 
     def catalog(self) -> list[dict[str, Any]]:
@@ -527,6 +610,10 @@ class Fake:
                 thinking_ms = int((time.monotonic() - t0) * 1000)
             if "fail" in prompt:
                 text = "Let me look into that. The first step is to"
+            elif "nested quote" in prompt:
+                text = DEEP_QUOTE_REPLY
+            elif "cut off" in prompt:
+                text = CUT_OFF_REPLY
             elif "long" in prompt:
                 text = LONG_REPLY
             elif re.search(r"\b(hi|hello|hey)\b", prompt):
@@ -549,6 +636,8 @@ class Fake:
             if thinking_ms:
                 msg["stats"]["thinkingMs"] = thinking_ms
             msg["pending"] = False
+            if "cut off" in prompt:  # as oracle.chats marks a reply that ended because the context was full
+                msg["truncated"] = True
             if not msg["reasoning"]:
                 msg.pop("reasoning")
             c["updatedAt"] = now_iso()
@@ -608,13 +697,19 @@ def create_app(fake: Fake) -> web.Application:
         if not public and pairing_needed(request) and not device_for(request):
             return err("pairing required", 401)
         resp = await handler(request)
-        resp.headers.setdefault("Content-Security-Policy", CSP)
-        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-        resp.headers.setdefault("Referrer-Policy", "no-referrer")
         want = request.query.get("as")
         if want in ("device", "pc") and not path.startswith(("/api/", "/v1/", "/__preview/")):
             resp.set_cookie(VIEW_COOKIE, want, samesite="Strict", path="/")
         return resp
+
+    async def security_headers(_request: web.Request, resp: web.StreamResponse) -> None:
+        # The gateway's own headers, on every answer (streams too): a page that works here is not
+        # stopped by the real Content-Security-Policy later.
+        add_security_headers(resp)
+
+    async def late(what: str) -> None:
+        if fake.delays.get(what):
+            await asyncio.sleep(fake.delays[what])
 
     async def body(request: web.Request) -> dict[str, Any]:
         try:
@@ -658,7 +753,7 @@ def create_app(fake: Fake) -> web.Application:
         fake.tokens[token] = dev["id"]
         resp = web.json_response({"token": token, "device": {**dev, "current": True}},  # as the gateway answers
                                  headers={"Cache-Control": "no-store"})
-        if kind != "api":  # an API key is for another app, not this browser: no cookie
+        if kind == "browser":  # the native app and API keys send the token themselves: no cookie
             resp.set_cookie("oracle_token", token, httponly=True, samesite="Strict", max_age=10 * 365 * 86400, path="/")
         return resp
 
@@ -761,6 +856,44 @@ def create_app(fake: Fake) -> web.Application:
     async def finish_setup(_r):
         fake.finish_setup()
         return web.json_response({"firstRun": fake.first_run()})
+
+    @routes.post("/__preview/delay")
+    async def delay(request):
+        what = request.query.get("what", "")
+        if what not in DELAYS:
+            return err(f"what must be one of: {', '.join(DELAYS)}.")
+        fake.delays[what] = max(0.0, float(request.query.get("seconds", "0")))
+        return web.json_response({})
+
+    @routes.post("/__preview/stall-streams")
+    async def stall_streams(_r):
+        fake.stall_epoch += 1
+        return web.json_response({})
+
+    @routes.post("/__preview/restart")
+    async def restart(_r):
+        fake.settings_snaps.clear()
+        fake.settings_rev += 1000
+        return web.json_response({})
+
+    @routes.post("/__preview/fail-downloads")
+    async def fail_downloads(_r):
+        stopped = [d for d in fake.downloads.values() if d["state"] == "downloading"]
+        for d in stopped:
+            d.update(state="failed", error=MSG_DOWNLOAD_STOPPED)
+        fake.emit()
+        return web.json_response({"failed": [d["id"] for d in stopped]})
+
+    @routes.post("/__preview/engine-problem")
+    async def engine_problem(request):
+        kind = request.query.get("kind", "install")
+        if kind not in ("install", "vc", "fixed"):
+            return err("kind must be install, vc or fixed.")
+        if kind == "fixed":
+            fake.vc_runtime_ok = True  # (llama.cpp stays stopped until it is started again)
+        else:
+            fake.engine_problem = kind
+        return web.json_response({})
 
     @routes.get("/api/hardware")
     async def hardware(_r):
@@ -895,6 +1028,7 @@ def create_app(fake: Fake) -> web.Application:
     @routes.post("/api/chats")
     async def create_chat(request):
         data = await body(request)
+        await late("create")
         cid = uuid.uuid4().hex[:16]
         fake.chats[cid] = {"id": cid, "title": str(data.get("title", "")), "systemPrompt": str(data.get("systemPrompt", "")),
                            "createdAt": now_iso(), "updatedAt": now_iso(), "messages": [], "generating": False,
@@ -903,6 +1037,7 @@ def create_app(fake: Fake) -> web.Application:
 
     @routes.get("/api/chats/{id}")
     async def chat_get(request):
+        await late("chat")
         c = get_chat(request)
         return web.json_response(fake.chat_public(c["id"])) if c else err("This chat was deleted.", 404)
 
@@ -944,6 +1079,11 @@ def create_app(fake: Fake) -> web.Application:
             return err("Type a message first.")
         if images and not fake.models.get(fake.current, {}).get("vision"):
             return err("This model can't see images. Pick a model that supports images.")
+        await late("send")
+        if c["id"] not in fake.chats:
+            return err("This chat was deleted.", 404)
+        if c["id"] in fake.tasks:
+            return err("Oracle is still writing a reply in this chat.", 409)
         msg = {"id": mid(), "role": "user", "content": content, "createdAt": now_iso()}
         if images:
             msg["images"] = images[:8]
@@ -990,6 +1130,7 @@ def create_app(fake: Fake) -> web.Application:
             return resp
         q: asyncio.Queue = asyncio.Queue(maxsize=1000)
         fake.chat_subs.setdefault(cid, set()).add(q)
+        epoch = fake.stall_epoch
         try:
             pending = next((m for m in reversed(c["messages"]) if m.get("pending")), None)
             if pending:
@@ -998,6 +1139,13 @@ def create_app(fake: Fake) -> web.Application:
                 try:
                     ev = await asyncio.wait_for(q.get(), 20)
                 except asyncio.TimeoutError:
+                    ev = None
+                if fake.stall_epoch != epoch:
+                    # /__preview/stall-streams: nothing more arrives here, and it never closes.
+                    fake.chat_subs.get(cid, set()).discard(q)
+                    await asyncio.sleep(3600)
+                    break
+                if ev is None:
                     await resp.write(b": ping\n\n")
                     continue
                 await send(ev)
@@ -1052,7 +1200,8 @@ def create_app(fake: Fake) -> web.Application:
             "status": st, "latest": "b13020", "backends": ["cuda", "vulkan", "cpu"],
             "installed": [f"{st.get('version')}-{st.get('backend')}"] if ready else [],
             "devices": ["CUDA0: NVIDIA GeForce RTX 4070 (12281 MiB, 11034 MiB free)"] if ready else [],
-            "vcRuntimeOk": True})
+            "vcRuntimeOk": fake.vc_runtime_ok,
+            "classicUrl": CLASSIC_URL if ready and not fake.server_error else ""})
 
     @routes.post("/api/engine/install")
     async def engine_install(request):
@@ -1066,6 +1215,9 @@ def create_app(fake: Fake) -> web.Application:
 
     @routes.post("/api/server/restart")
     async def server_restart(_r):
+        if fake.engine.get("state") != "ready":
+            return err("Install llama.cpp first (Settings → llama.cpp).")
+        asyncio.ensure_future(fake.restart_server())
         return web.json_response({}, status=202)
 
     @routes.get("/api/remote")
@@ -1076,7 +1228,7 @@ def create_app(fake: Fake) -> web.Application:
     async def remote_set(request):
         mode = str((await body(request)).get("mode", "off"))
         if mode not in ("off", "tailscale", "lan"):
-            return err("Choose Off, Tailscale or Home network.")
+            return err("Choose Off, Tailscale or Home Wi-Fi only.")
         if mode != fake.settings.get("remoteMode") and (refused := pc_only(request, MSG_PC_ONLY_REMOTE)) is not None:
             return refused
         fake.settings["remoteMode"] = mode
@@ -1126,6 +1278,7 @@ def create_app(fake: Fake) -> web.Application:
         return static_file(WEB_DIR / "index.html")
 
     app = web.Application(middlewares=[middleware], client_max_size=64 * 1024**2)
+    app.on_response_prepare.append(security_headers)
     app.add_routes(routes)
     return app
 

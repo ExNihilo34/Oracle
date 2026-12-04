@@ -67,7 +67,8 @@ private struct MessageImages: View {
     }
 }
 
-/// Oracle's reply: model label, thinking, markdown, streaming dot, notices, actions and stats.
+/// Oracle's reply: model label, thinking, markdown, streaming dot, notices (error, stopped, cut off),
+/// actions and stats.
 struct AssistantMessage: View {
     let row: MessageRowModel
     let controller: ChatController
@@ -122,6 +123,12 @@ struct AssistantMessage: View {
             ReplyErrorNotice(text: message.error, canRetry: row.isLast) {
                 Task { @MainActor in await controller.retry() }
             }
+        } else if message.truncated {
+            // The model ran out of room in the middle of the answer. The text is a normal reply.
+            Text("This reply was cut off because the chat reached the model's context size. Start a new chat, or raise the context size in the model's settings on your PC.")
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         // The error notice has its own Retry, so the icon row only offers it otherwise.
         MessageActions(

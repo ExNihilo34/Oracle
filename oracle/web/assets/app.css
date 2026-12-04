@@ -164,14 +164,17 @@ ul, ol { margin: 0; padding: 0; }
   .btn-primary:hover { background: var(--accent-hover); }
 }
 .btn-primary:active { background: var(--accent-pressed); }
-.btn-primary:disabled { background: var(--active); color: var(--text-tertiary); }
+.btn-primary:disabled, .btn-primary[aria-disabled="true"] { background: var(--active); color: var(--text-tertiary); }
+/* Busy but still focusable (a button that was just pressed: "Installing…", Download, Cancel):
+   looks disabled, keeps the keyboard. */
+.btn[aria-disabled="true"], .icon-btn[aria-disabled="true"] { cursor: default; }
 
 .btn-secondary { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px var(--border); }
 @media (hover: hover) {
   .btn-secondary:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--border-strong); }
 }
 .btn-secondary:active { background: var(--active); }
-.btn-secondary:disabled { background: transparent; color: var(--text-tertiary); box-shadow: inset 0 0 0 1px var(--border); }
+.btn-secondary:disabled, .btn-secondary[aria-disabled="true"] { background: transparent; color: var(--text-tertiary); box-shadow: inset 0 0 0 1px var(--border); }
 .btn-secondary:focus-visible, .btn-ghost:focus-visible, .btn-danger:focus-visible { box-shadow: var(--focus-ring); }
 
 .btn-ghost { color: var(--text-secondary); }
@@ -210,7 +213,7 @@ ul, ol { margin: 0; padding: 0; }
   .icon-btn:hover { background: var(--hover); color: var(--text); }
 }
 .icon-btn:active { background: var(--active); }
-.icon-btn:disabled { color: var(--text-tertiary); background: transparent; opacity: 0.6; }
+.icon-btn:disabled, .icon-btn[aria-disabled="true"] { color: var(--text-tertiary); background: transparent; opacity: 0.6; }
 .icon-btn.sm { width: 28px; height: 28px; border-radius: var(--r-sm); }
 .icon-btn.xs { width: 24px; height: 24px; border-radius: var(--r-sm); }
 .icon-btn.round { border-radius: var(--r-pill); }
@@ -567,6 +570,11 @@ ul, ol { margin: 0; padding: 0; }
 .app.kb-open .dock { padding-bottom: var(--s2); }
 /* Same width as the message text column (content width minus the thread's side padding). */
 .dock-inner { max-width: calc(var(--content-w) - 48px); margin: 0 auto; position: relative; }
+/* The conversation keeps a scrollbar gutter on both sides and the dock has none, so in a narrow
+   window the composer would be one gutter wider on each side. chat.js measures the gutter. */
+@media (min-width: 900px) {
+  .main:not(.is-empty) .dock { padding-left: calc(var(--s6) + var(--sb-gutter, 0px)); padding-right: calc(var(--s6) + var(--sb-gutter, 0px)); }
+}
 /* Conversation text fades out just above the composer instead of being cut off. */
 .main:not(.is-empty) .dock::before {
   content: ""; position: absolute; left: 0; right: var(--s3); top: calc(-1 * var(--s8)); height: var(--s8); pointer-events: none;
@@ -594,6 +602,12 @@ ul, ol { margin: 0; padding: 0; }
 .main.is-empty .empty-foot { display: flex; }
 .main.is-empty .dock-inner { max-width: 680px; }
 .main.is-empty .composer-status:empty { display: none; }
+/* Centred layout: the status line ("Loading … 35%") sits in the gap between the composer and the
+   chips without taking part in the layout, so nothing moves when it appears or goes. */
+@media (min-width: 900px) {
+  .main.is-empty .composer-status { position: absolute; z-index: 1; left: 0; right: 0; top: 100%; height: 24px; }
+  .main.is-empty .chips { padding-top: var(--s5); }
+}
 
 .hero {
   flex: none; align-items: center; justify-content: center; gap: var(--s3); padding: 0 var(--s6) var(--s8);
@@ -795,6 +809,7 @@ ul, ol { margin: 0; padding: 0; }
 .msg-notice > .icon { color: var(--danger); }
 .msg-notice > span { flex: 1; min-width: 0; }
 .msg-stopped { margin-top: var(--s2); font-size: var(--fs-13); color: var(--text-tertiary); }
+.msg-cutoff { margin-top: var(--s3); font-size: var(--fs-13); line-height: 1.5; color: var(--text-secondary); }
 
 .msg-actions {
   display: flex; align-items: center; gap: 2px; margin-top: var(--s2); margin-left: calc(-1 * var(--s2)); min-height: 28px;
@@ -849,7 +864,8 @@ ul, ol { margin: 0; padding: 0; }
 .md li > p { margin: 0 0 0.5em; }
 .md ul > li::marker { color: var(--text-tertiary); }
 .md ol > li::marker { color: var(--text-secondary); font-feature-settings: "tnum"; }
-.md li.md-task { list-style: none; display: flex; gap: 10px; align-items: flex-start; margin-left: -1.4em; }
+/* The gap puts the text where the text of bullets and numbers starts (1.8em from the list edge). */
+.md li.md-task { list-style: none; display: flex; gap: calc(1.4em - 16px); align-items: flex-start; margin-left: -1.4em; }
 .md-check {
   flex: none; width: 16px; height: 16px; margin-top: 0.3em; border-radius: 5px; display: grid; place-items: center;
   box-shadow: inset 0 0 0 1.5px var(--border-strong);
@@ -858,7 +874,11 @@ ul, ol { margin: 0; padding: 0; }
 .md-check .icon { stroke-width: 2.5; }
 .md-task-body { flex: 1; min-width: 0; }
 .md blockquote { margin: 0 0 var(--s4); padding: 2px 0 2px var(--s4); border-left: 2px solid var(--border-strong); color: var(--text-secondary); }
+.md blockquote > :first-child { margin-top: 0; }
+.md blockquote > :last-child { margin-bottom: 0; }
 .md blockquote blockquote { margin-top: var(--s2); }
+/* A reply the renderer couldn't format is shown as it was written. */
+.md.is-plain { white-space: pre-wrap; }
 .md hr { border: 0; height: 1px; background: var(--border); margin: var(--s6) 0; }
 .md .md-math { color: var(--text); }
 .md pre.md-math-block {
@@ -982,23 +1002,27 @@ ul, ol { margin: 0; padding: 0; }
 
 .toasts {
   position: fixed; z-index: 50; display: flex; flex-direction: column; align-items: center; gap: var(--s2);
-  transform: translateX(-50%); pointer-events: none; width: max-content; max-width: calc(100vw - 32px);
+  transform: translateX(-50%); pointer-events: none; width: max-content; max-width: min(520px, calc(100vw - 32px));
 }
+/* A toast is a short message: never wider than the message column's text, and a longer one (an
+   error from the PC) wraps instead of stretching across the window. The icon stays on the first
+   line; one line of text is 20 px high, which with the padding gives the 40 px of a plain toast. */
 .toast {
-  display: flex; align-items: center; gap: var(--s3); min-height: 40px; max-width: 100%; padding: var(--s2) var(--s4) var(--s2) var(--s3);
+  display: flex; align-items: flex-start; gap: var(--s3); min-height: 40px; max-width: 100%; padding: 10px var(--s4) 10px var(--s3);
   border-radius: var(--r-lg); background: var(--surface-raised); box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--border);
-  font-size: var(--fs-14); color: var(--text); pointer-events: auto;
+  font-size: var(--fs-14); line-height: 20px; color: var(--text); pointer-events: auto;
   animation: pop-in var(--t-menu) var(--ease);
 }
+.toast > .icon { flex: none; margin-top: 2px; }
 .toast.is-leaving { opacity: 0; transform: translateY(4px); transition: opacity var(--t-menu) var(--ease), transform var(--t-menu) var(--ease); }
 .toast .icon { color: var(--text-secondary); }
 .toast.success .icon { color: var(--accent); }
 .toast.error .icon { color: var(--danger); }
 .toast.warning .icon { color: var(--warning); }
-.toast-text { min-width: 0; }
+.toast-text { min-width: 0; overflow-wrap: anywhere; }
 .toast.has-action { padding-right: var(--s1); }
 .toast-action {
-  height: 32px; padding: 0 var(--s3); margin-left: var(--s1); border-radius: var(--r-md);
+  flex: none; align-self: center; height: 32px; padding: 0 var(--s3); margin: -6px 0 -6px var(--s1); border-radius: var(--r-md);
   font-size: var(--fs-14); font-weight: 500; color: var(--accent);
   transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
 }
@@ -1025,6 +1049,7 @@ ul, ol { margin: 0; padding: 0; }
 .settings-nav-head { display: flex; align-items: center; justify-content: space-between; }
 .settings-nav h2 { font-size: var(--fs-13); font-weight: 500; color: var(--text-tertiary); padding: var(--s3) var(--s3) var(--s3); }
 .settings-done { display: none; }
+.settings-tabs { display: flex; flex-direction: column; gap: 2px; }
 .settings-tab {
   display: flex; align-items: center; gap: var(--s3); height: 34px; padding: 0 var(--s3); border-radius: var(--r-md);
   font-size: var(--fs-14); color: var(--text-secondary); text-align: left; width: 100%;
@@ -1056,6 +1081,8 @@ ul, ol { margin: 0; padding: 0; }
 .page-intro.meta-line { font-size: var(--fs-13); color: var(--text-tertiary); }
 
 .group { margin-bottom: var(--s6); }
+/* The page's own bottom padding is the space after the last group (no extra scroll for a margin). */
+.settings-page > div > .group:last-child { margin-bottom: 0; }
 .group-label { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); font-size: var(--fs-13); font-weight: 500; color: var(--text-secondary); margin: 0 0 var(--s2); min-height: 20px; }
 .group-label .link-btn { font-size: var(--fs-13); }
 .group-body { border-radius: var(--r-lg); box-shadow: inset 0 0 0 1px var(--border); }
@@ -1106,7 +1133,19 @@ ul, ol { margin: 0; padding: 0; }
 .card-params { font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); font-weight: 400; }
 .card-desc { font-size: var(--fs-13); color: var(--text-secondary); line-height: 1.5; flex: 1; }
 .card-foot { display: flex; align-items: center; gap: var(--s3); min-height: 32px; margin-top: var(--s1); }
+/* One download as a card or row shows it (ui/downloads.js): the Download button, the progress bar
+   with Cancel, or "Continue download" and "Delete partial files" with the reason above. */
+.dl-slot { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); flex: none; min-width: 0; }
+/* The slot takes the keyboard when its last button has gone ("On this PC"): a place, not a control. */
+.dl-slot:focus-visible { box-shadow: none; }
+.dl-slot[data-state="downloading"] { flex: 1; }
+.card-foot .dl-slot { margin-left: auto; }
 .dl-progress { display: flex; align-items: center; gap: var(--s2); flex: 1; min-width: 0; }
+.dl-failed { display: flex; align-items: center; gap: var(--s1); }
+.dl-note { margin-top: var(--s1); }
+.dl-others:not(:empty) { margin-top: var(--s6); }
+.dl-row .dl-slot[data-state="downloading"] { flex: 0 0 220px; }
+.dl-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-meta { flex: 1; min-width: 0; font-size: var(--fs-12); color: var(--text-tertiary); display: flex; flex-direction: column; gap: 2px; }
 .card-meta .mono { color: var(--text-secondary); }
 .fit-label { display: inline-flex; align-items: center; gap: var(--s2); }
@@ -1135,9 +1174,12 @@ ul, ol { margin: 0; padding: 0; }
 .qr-tile { width: 176px; height: 176px; flex: none; border-radius: var(--r-lg); background: #fff; padding: 8px; display: grid; place-items: center; }
 .qr-tile img { width: 100%; height: 100%; image-rendering: pixelated; }
 .qr-tile.is-loading { background: var(--surface); animation: shimmer 1.4s ease-in-out infinite; }
+/* Remote access is off: an empty frame where the code will be, not a code that can't work. */
+.qr-tile.is-off { background: transparent; border: 1px dashed var(--border-strong); color: var(--text-tertiary); }
 .pair-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--s2); }
 .pair-label { font-size: var(--fs-13); color: var(--text-secondary); }
 .pair-code { font-family: var(--font-mono); font-size: 28px; font-weight: 500; letter-spacing: 0.12em; color: var(--text); line-height: 1.2; }
+.pair-code.is-off { color: var(--text-tertiary); }
 .pair-expiry { font-size: var(--fs-12); color: var(--text-tertiary); font-feature-settings: "tnum"; display: flex; align-items: center; gap: var(--s1); }
 .pair-info .btn { align-self: flex-start; margin-top: var(--s2); }
 .steps { list-style: none; display: flex; flex-direction: column; gap: var(--s3); padding: var(--s4); }
@@ -1196,7 +1238,13 @@ ul, ol { margin: 0; padding: 0; }
 .logs-page { display: flex; flex-direction: column; height: 100%; }
 .logs-toolbar { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); }
 .logs-toolbar .btn { height: 32px; }
+.logs-note { flex: none; margin: var(--s2) 0 0; font-size: var(--fs-13); line-height: 1.5; color: var(--text-tertiary); }
 .logs-toolbar .live { margin-left: auto; display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-12); color: var(--text-tertiary); }
+/* The logs on their own ("Show details" in first-run setup, where Settings isn't available yet). */
+.logs-dialog { width: min(760px, calc(100vw - 32px)); height: min(560px, calc(100% - 32px)); display: flex; flex-direction: column; overflow: hidden; }
+.logs-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); margin-bottom: var(--s3); }
+.logs-dialog-head h2 { margin: 0; }
+.logs-dialog .logs-box { min-height: 0; }
 
 .about { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); margin-bottom: var(--s6); }
 .about-brand { display: flex; align-items: center; gap: var(--s3); }
@@ -1225,7 +1273,8 @@ ul, ol { margin: 0; padding: 0; }
 .screen {
   position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center;
   overflow-y: auto; background: var(--bg);
-  padding: calc(var(--safe-top) + var(--s8)) calc(var(--safe-right) + var(--s6)) calc(var(--safe-bottom) + var(--s8)) calc(var(--safe-left) + var(--s6));
+  --screen-pad: calc(var(--safe-bottom) + var(--s8)); /* (first-run setup's button bar reaches down through it) */
+  padding: calc(var(--safe-top) + var(--s8)) calc(var(--safe-right) + var(--s6)) var(--screen-pad) calc(var(--safe-left) + var(--s6));
 }
 .rain { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0;
   -webkit-mask-image: radial-gradient(ellipse 52% 48% at 50% 46%, transparent 0%, transparent 38%, #000 100%);
@@ -1238,6 +1287,19 @@ ul, ol { margin: 0; padding: 0; }
     -webkit-mask-image: radial-gradient(ellipse 60% 60% at 50% 50%, transparent 0%, transparent 72%, #000 100%);
     mask-image: radial-gradient(ellipse 60% 60% at 50% 50%, transparent 0%, transparent 72%, #000 100%);
   }
+}
+/* First-run setup is a tall column from the top of the page, not a small centred card: the rain
+   stays out of the whole column (and out of the strip with the wordmark), and on narrow windows,
+   where the column is the page, it is off. */
+.screen:has(.onboard) .rain {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(50% - 400px), transparent calc(50% - 312px), transparent calc(50% + 312px), #000 calc(50% + 400px)),
+    linear-gradient(to bottom, transparent 0, transparent 72px, #000 136px);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(50% - 400px), transparent calc(50% - 312px), transparent calc(50% + 312px), #000 calc(50% + 400px)),
+    linear-gradient(to bottom, transparent 0, transparent 72px, #000 136px);
+  -webkit-mask-composite: source-in; mask-composite: intersect;
+}
+@media (max-width: 759px) {
+  .screen:has(.onboard) .rain { display: none; }
 }
 .screen-inner { position: relative; z-index: 1; width: 100%; margin: auto 0; display: flex; flex-direction: column; }
 .screen-brand { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--s2); align-self: flex-start; margin-bottom: var(--s8); }
@@ -1257,7 +1319,7 @@ ul, ol { margin: 0; padding: 0; }
 .code-input.input {
   height: 56px; font-family: var(--font-mono); font-size: 22px; letter-spacing: 0.16em; text-align: center; text-transform: uppercase;
 }
-.code-input.input::placeholder { letter-spacing: 0.16em; color: var(--text-tertiary); opacity: 0.7; }
+.code-input.input::placeholder { letter-spacing: 0.16em; color: var(--text-tertiary); opacity: 1; }
 .form-error { display: flex; align-items: flex-start; gap: var(--s2); font-size: var(--fs-13); color: var(--danger); line-height: 1.45; }
 .form-error .icon { margin-top: 1px; }
 .pair .btn-lg { margin-top: var(--s1); }
@@ -1275,7 +1337,17 @@ ul, ol { margin: 0; padding: 0; }
 .onboard h1 { font-size: var(--fs-30); font-weight: 500; letter-spacing: -0.01em; line-height: 1.2; text-wrap: balance; }
 .onboard .lead { font-size: var(--fs-16); color: var(--text-secondary); line-height: 1.6; max-width: 520px; }
 .onboard-body { margin-top: var(--s6); display: flex; flex-direction: column; gap: var(--s3); }
-.onboard-actions { margin-top: var(--s8); display: flex; align-items: center; gap: var(--s3); }
+/* The way forward stays in view when a step is taller than the window (the model list after a
+   download). The bar reaches down to the edge of the window: "sticky" stops at the page's bottom
+   padding (--screen-pad), so the bar is moved down by that much and filled with it, or the list
+   would show again underneath the buttons. The padding and the negative margin cancel out, so no
+   step gets taller for it. Above the buttons the list fades out, then there is a solid strip, so
+   the line next to Back never sits on top of a card's text. */
+.onboard-actions {
+  position: sticky; bottom: calc(-1 * var(--screen-pad)); z-index: 1; display: flex; align-items: center; gap: var(--s3);
+  margin-top: var(--s2); margin-bottom: calc(-1 * var(--screen-pad)); padding: var(--s6) 0 var(--screen-pad);
+  background: linear-gradient(to bottom, transparent, var(--bg) var(--s4));
+}
 .onboard-actions .grow { flex: 1; }
 .onboard-hint { font-size: var(--fs-13); color: var(--text-tertiary); text-align: right; }
 .onboard-actions .onboard-hint { flex: 1; min-width: 0; }
@@ -1291,6 +1363,10 @@ ul, ol { margin: 0; padding: 0; }
 .wait-line .spinner { color: var(--text-tertiary); }
 .install-done { display: flex; align-items: center; gap: var(--s3); padding: var(--s4); border-radius: var(--r-lg); background: var(--accent-subtle); color: var(--text); font-size: var(--fs-14); }
 .install-done .icon { color: var(--accent); }
+/* What went wrong, with what can be done about it underneath (a link to Microsoft, the log). */
+.install-problem-text { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
+.install-problem-links { display: flex; flex-wrap: wrap; gap: 0 var(--s4); }
+.install-problem-links .link-btn { display: inline-flex; align-items: center; gap: var(--s1); min-height: 32px; padding: 0; }
 .choice-list { display: flex; flex-direction: column; gap: var(--s2); }
 .choice {
   display: flex; align-items: center; gap: var(--s3); width: 100%; padding: var(--s3) var(--s4); min-height: 60px; text-align: left;
@@ -1307,7 +1383,9 @@ ul, ol { margin: 0; padding: 0; }
 .choice[aria-checked="true"] .choice-radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .choice-text { flex: 1; min-width: 0; }
 .choice-side { flex: none; display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-12); color: var(--text-tertiary); }
-.choice-dl { display: flex; align-items: center; gap: var(--s1); width: 152px; flex: none; }
+.choice-dl { width: 152px; gap: var(--s1); }
+.choice-dl[data-state="downloading"] { flex: none; }
+.choice-dl[data-state="failed"] { width: auto; }
 .section-label { font-size: var(--fs-12); font-weight: 500; color: var(--text-tertiary); margin-top: var(--s3); }
 
 .boot-error { max-width: 400px; text-align: center; align-items: center; gap: var(--s3); text-wrap: balance; }
@@ -1369,7 +1447,20 @@ ul, ol { margin: 0; padding: 0; }
   .nav-row, .chat-row, .status-row, .account-row { min-height: 44px; }
   .chat-row { height: 44px; }
   .nav-row { height: 44px; }
-  .chat-more { opacity: 1; width: 36px; height: 36px; }
+  /* Tap targets: at least 44 px. Controls that are drawn smaller get an invisible ::before that
+     extends the area a finger can hit (as .attachment-remove::after does). */
+  .chat-row .chat-more { opacity: 1; width: 36px; height: 36px; }
+  .chat-row .chat-more::before { content: ""; position: absolute; inset: -4px; }
+  .send-btn, .attach-btn, .model-btn, .switch, .msg-actions .icon-btn, .md-code-copy, .settings-page .row .icon-btn.sm, .dl-slot .icon-btn.sm { position: relative; }
+  .send-btn::before, .attach-btn::before { content: ""; position: absolute; inset: -6px; }
+  .msg-actions .icon-btn::before { content: ""; position: absolute; inset: -4px; }
+  .switch::before, .model-btn::before { content: ""; position: absolute; inset: -12px -4px; }
+  .md-code-copy::before { content: ""; position: absolute; inset: -8px 0; }
+  .settings-page .row .icon-btn.sm::before, .dl-slot .icon-btn.sm::before { content: ""; position: absolute; inset: -8px; }
+  /* (Cancel download and Delete partial files on a model card; the wider gap keeps the area of
+     "Delete partial files" off "Continue download".) */
+  .dl-failed { gap: var(--s3); }
+  .slider { height: 44px; margin: -12px 0; }
   .chat-link { padding-right: 40px; font-size: var(--fs-15); }
   .chat-row .gen-dot { right: 44px; }
   .search input, .chat-rename { font-size: var(--fs-16); height: 40px; }
@@ -1388,7 +1479,7 @@ ul, ol { margin: 0; padding: 0; }
   .composer-status { height: 22px; }
   .bubble { max-width: 88%; }
   .msg-images { max-width: 88%; }
-  .msg-actions { opacity: 1; }
+  .msg-actions { opacity: 1; gap: var(--s2); }
   .msg-actions .icon-btn { width: 36px; height: 36px; }
 
   .main.is-empty .empty-spacer.top { order: 0; }
@@ -1400,7 +1491,7 @@ ul, ol { margin: 0; padding: 0; }
   .main.is-empty .composer-status:empty { display: flex; }
   .hero .logo-mark { width: 32px; height: 32px; }
   .greeting { font-size: 26px; }
-  .chip { height: 36px; }
+  .chip { height: 40px; }
 
   /* Phone settings: an iOS-style grouped list — lighter --surface groups on the --bg page. */
   .settings {
@@ -1416,6 +1507,7 @@ ul, ol { margin: 0; padding: 0; }
   .settings-nav-head { height: 44px; margin-bottom: var(--s4); }
   .settings-nav h2 { font-size: var(--fs-24); font-weight: 600; color: var(--text); padding: 0; }
   .settings-done { display: inline-flex; margin-right: calc(-1 * var(--s3)); padding: 0 var(--s3); height: 44px; color: var(--accent); font-size: var(--fs-16); font-weight: 500; }
+  .settings-tabs { gap: 0; }
   .settings-tab {
     height: 52px; padding: 0 var(--s4); border-radius: 0; font-size: var(--fs-16); color: var(--text);
     background: var(--surface); box-shadow: inset 0 -1px 0 var(--border);
@@ -1455,8 +1547,13 @@ ul, ol { margin: 0; padding: 0; }
   .row { flex-wrap: wrap; }
   .row-control { max-width: 100%; }
   .row-control .input { width: 100%; }
-  .settings-page .row-control .select-btn, .settings-page .row-control .input:not(.textarea), .settings-page .segmented,
+  .settings-page .row-control .select-btn, .settings-page .row-control .input:not(.textarea),
   .settings-page .logs-toolbar .btn { height: 40px; }
+  .settings-page .segmented { height: 44px; }
+  /* The installed version and "Update available" go on two lines instead of cutting the version off. */
+  .engine-version { flex-wrap: wrap; row-gap: var(--s1); }
+  .engine-version > span:first-child { flex: 0 1 auto; }
+  .dl-row .dl-slot[data-state="downloading"] { flex-basis: 100%; }
   .row.wrap-control .row-control { width: 100%; }
   .row .input, .row .textarea { font-size: var(--fs-16); }
   .slider-wrap { width: 100%; }
@@ -1467,7 +1564,13 @@ ul, ol { margin: 0; padding: 0; }
   .cards { grid-template-columns: 1fr; }
   .dialog { width: calc(100vw - 32px); }
   .dialog-actions .btn { flex: 1; height: 44px; }
+  .onboard { margin-top: 0; }
+  .screen-brand { margin-bottom: var(--s6); }
   .onboard h1 { font-size: var(--fs-24); }
+  .install-problem-links .link-btn { min-height: 44px; }
+  .choice:has(.choice-dl[data-state="failed"]) { flex-wrap: wrap; }
+  .choice-dl[data-state="failed"] { width: 100%; justify-content: flex-start; }
+  .logs-dialog { height: calc(100% - 32px); }
   .onboard-actions .btn { flex: 1; }
   .onboard-actions { flex-wrap: wrap; }
   .onboard-actions .onboard-hint { flex-basis: 100%; order: -1; text-align: left; }

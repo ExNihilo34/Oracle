@@ -20,6 +20,13 @@ const FRIENDLY_ERRORS = {
   Interrupted: 'This reply was interrupted before it finished.',
 };
 
+// Shown under a reply the PC marks "truncated": the model ran out of room in the middle of it.
+const CUT_OFF_NOTE = 'This reply was cut off because the chat reached the model’s context size. Start a new chat or raise the context size in the model’s settings.';
+
+// The PC sends something on a chat stream at least every 20 s (a ping when nothing else). Silence for
+// this long means the connection died without saying so (the phone changed networks, the PC slept).
+const STREAM_IDLE_MS = 50000;
+
 let localSeq = 0;
 const localId = (p) => `local-${p}-${++localSeq}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -60,7 +67,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const foot = h('div', { class: 'empty-foot' });
 
   // ---- composer dock ---------------------------------------------------------------------
-  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker });
+  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending });
   const jumpBtn = h('button', { type: 'button', class: 'jump-btn', 'aria-label': 'Scroll to the latest message', 'data-tip': 'Jump to latest', hidden: true }, icon('arrowDown', 16));
   const dock = h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, jumpBtn, composer.el, composer.statusEl));
 
@@ -76,6 +83,19 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   let renderLimit = Infinity;
   let frame = 0;
   let stream = null;
+  // A message (or a retry) is on its way to the PC and the reply hasn't started there yet. Until it
+  // has, the PC has nothing to stop or to stream, so Stop is remembered and applied afterwards.
+  let sending = false;
+  let pendingStop = false;
+  let opening = null; // the chat being loaded by openChat (a promise), null when none is
+  let ownUntil = 0; // until then, news about the open chat in the chat list is this page's own doing
+
+  // The conversation's scrollbar gutters (one on each side) narrow its text column; the composer
+  // below has no scrollbar, so it gets the same amount as padding and both share their edges.
+  const syncGutter = () => {
+    if (scroller.offsetWidth > 0) main.style.setProperty('--sb-gutter', `${Math.max(0, (scroller.offsetWidth - scroller.clientWidth) / 2)}px`);
+  };
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncGutter).observe(scroller);
 
   // ---- top bar rendering -----------------------------------------------------------------
   let renaming = false;
@@ -193,6 +213,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const empty = state.route.name !== 'chat' && !state.chat;
     const wasEmpty = main.classList.contains('is-empty');
     main.classList.toggle('is-empty', empty);
+    // The message box is taller on the new-chat screen: size it again for the view it is in now.
+    if (empty !== wasEmpty) composer.autosize();
     if (empty && !wasEmpty) {
       decodeGreeting();
       renderFoot();
@@ -343,6 +365,18 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     return node;
   }
 
+  /** Render markdown into el. Text the renderer can't handle is shown as plain text, so one odd reply never hides the chat. */
+  function setMarkdown(el, text) {
+    try {
+      el.innerHTML = renderMarkdown(text);
+      el.classList.remove('is-plain');
+    } catch (err) {
+      console.warn('markdown failed', err);
+      el.textContent = text;
+      el.classList.add('is-plain');
+    }
+  }
+
   function thinkingText(m) {
     if (m.pending && !m.content) return { text: 'Thinking…', live: true };
     const ms = m.stats?.thinkingMs || (m._thinkStart && m._thinkEnd ? m._thinkEnd - m._thinkStart : 0);
@@ -382,7 +416,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       }
       if (isOpen && L.reasoning !== m.reasoning) {
         L.reasoning = m.reasoning;
-        node.thinkBody.innerHTML = renderMarkdown(m.reasoning);
+        setMarkdown(node.thinkBody, m.reasoning);
       }
     }
     // Body
@@ -402,17 +436,23 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           node.body.hidden = hasThinking;
         } else {
           node.body.hidden = !m.content && !m.pending;
-          node.body.innerHTML = renderMarkdown(m.content || '');
+          setMarkdown(node.body, m.content || '');
           if (m.pending) placeCaret(node.body);
         }
       }
     }
-    // Error / stopped
+    // Error / stopped / cut off
     const err = m.error || '';
-    const noticeKey = `${err}|${opts.isLast && !opts.generating ? 1 : 0}`;
+    const cutOff = !!m.truncated && !err && !m.pending;
+    const noticeKey = `${err}|${opts.isLast && !opts.generating ? 1 : 0}|${cutOff ? 1 : 0}`;
     if (L.notice !== noticeKey) {
       L.notice = noticeKey;
-      if (!err) {
+      node.notice.removeAttribute('role');
+      if (cutOff) {
+        node.notice.hidden = false;
+        node.notice.className = 'msg-cutoff';
+        node.notice.textContent = CUT_OFF_NOTE;
+      } else if (!err) {
         node.notice.hidden = true;
         node.notice.replaceChildren();
       } else if (err === 'Stopped') {
@@ -528,6 +568,12 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }
   }
 
+  /** Refresh the chat list after something this page did to the open chat (sent, finished a reply). */
+  function refreshOwn() {
+    ownUntil = Date.now() + 5000;
+    refreshChats();
+  }
+
   function handleStreamEvent(chatId, ev) {
     const chat = state.chat;
     if (!chat || chat.id !== chatId || !ev || typeof ev.type !== 'string') return false;
@@ -566,7 +612,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         chat.generating = false;
         scheduleRender();
         notify('chat');
-        refreshChats();
+        refreshOwn();
         announce(ev.type === 'done' ? 'Reply finished.' : 'The reply stopped with an error.');
         return true;
       }
@@ -581,27 +627,58 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }
   }
 
+  /**
+   * Follow the reply being written in a chat until it ends. Reconnects after network errors (with
+   * a growing pause), at once when the connection went silent (see STREAM_IDLE_MS) and when the
+   * app comes back to the foreground; each new connection starts with the reply so far.
+   */
   function connectStream(chatId) {
     stopStream();
-    const ctrl = new AbortController();
-    const s = { chatId, ctrl };
+    const ctrl = new AbortController(); // ends the whole thing; each connection has its own
+    const s = { chatId, ctrl, attempt: null, lastActivity: Date.now(), again: false, wake: null };
+    /** Called when the app wakes up: a connection that has been quiet may be dead, so replace it. */
+    s.poke = () => {
+      if (Date.now() - s.lastActivity < 2000) return;
+      s.again = true;
+      s.attempt?.abort();
+      s.wake?.();
+    };
     stream = s;
     (async () => {
-      let attempt = 0;
+      let failures = 0;
       while (!ctrl.signal.aborted && state.chat?.id === chatId) {
         let finished = false;
+        const attempt = new AbortController();
+        const endAttempt = () => attempt.abort();
+        ctrl.signal.addEventListener('abort', endAttempt);
+        s.attempt = attempt;
+        let watchdog = 0;
+        const kick = () => {
+          s.lastActivity = Date.now();
+          clearTimeout(watchdog);
+          watchdog = setTimeout(() => { s.again = true; attempt.abort(); }, STREAM_IDLE_MS);
+        };
+        kick();
         try {
           await readSSE(`/api/chats/${encodeURIComponent(chatId)}/stream`, {
-            signal: ctrl.signal,
-            onOpen: () => { attempt = 0; },
+            signal: attempt.signal,
+            onOpen: () => { failures = 0; },
+            onActivity: kick,
             onEvent: (_name, ev) => { if (handleStreamEvent(chatId, ev)) finished = true; },
           });
         } catch (err) {
           if (err && (err.status === 404 || err.status === 401)) finished = true;
+        } finally {
+          clearTimeout(watchdog);
+          ctrl.signal.removeEventListener('abort', endAttempt);
+          s.attempt = null;
         }
         if (finished || ctrl.signal.aborted) break;
-        attempt++;
-        await sleep(Math.min(8000, 400 * 2 ** attempt));
+        if (s.again) { s.again = false; continue; }
+        failures++;
+        await Promise.race([sleep(Math.min(8000, 400 * 2 ** failures)), new Promise((r) => { s.wake = r; })]);
+        s.wake = null;
+        s.again = false;
       }
       if (stream === s) stream = null;
     })();
@@ -610,7 +687,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   async function reloadChat(chatId) {
     try {
       const chat = await api.get(`/api/chats/${encodeURIComponent(chatId)}`);
-      if (state.chat?.id !== chatId) return;
+      if (state.chat?.id !== chatId || sending) return;
+      chat.messages = chat.messages || [];
       set({ chat });
       scheduleRender();
       if (chat.generating) connectStream(chatId);
@@ -621,7 +699,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!force && state.chat?.id === id) {
       renderMode();
       renderTopbar();
-      if (state.chat.generating && !stream) connectStream(id);
+      // (While a message is on its way the PC has nothing to stream yet: send() connects afterwards.)
+      if (state.chat.generating && !stream && !sending) connectStream(id);
       return;
     }
     stopStream();
@@ -631,21 +710,26 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     set({ chat: null, chatStatus: 'loading', chatError: '' });
     renderMode();
     renderThread();
-    try {
-      const chat = await api.get(`/api/chats/${encodeURIComponent(id)}`);
-      if (state.route.name !== 'chat' || state.route.id !== id) return;
-      chat.messages = chat.messages || [];
-      renderLimit = chat.messages.length > 40 ? 24 : Infinity;
-      set({ chat, chatStatus: 'ready' });
-      renderThread();
-      scrollToBottom();
-      if (chat.generating) connectStream(id);
-      composer.focus();
-    } catch (err) {
-      if (state.route.id !== id) return;
-      set({ chatStatus: 'error', chatError: err.status === 404 ? 'It may have been deleted on another device.' : err.message });
-      renderThread();
-    }
+    const load = (async () => {
+      try {
+        const chat = await api.get(`/api/chats/${encodeURIComponent(id)}`);
+        if (state.route.name !== 'chat' || state.route.id !== id) return;
+        chat.messages = chat.messages || [];
+        renderLimit = chat.messages.length > 40 ? 24 : Infinity;
+        set({ chat, chatStatus: 'ready' });
+        renderThread();
+        scrollToBottom();
+        if (chat.generating) connectStream(id);
+        composer.focus();
+      } catch (err) {
+        if (state.route.id !== id) return;
+        set({ chatStatus: 'error', chatError: err.status === 404 ? 'It may have been deleted on another device.' : err.message });
+        renderThread();
+      }
+    })();
+    opening = load;
+    await load;
+    if (opening === load) opening = null;
   }
 
   function openNew() {
@@ -664,32 +748,80 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   }
 
   async function send({ content, images }) {
-    let chat = state.chat;
+    if (sending) { composer.restore(content, images); return; }
+    sending = true;
+    pendingStop = false;
     stick = true;
-    if (!chat) {
-      // Create the chat first, then switch the URL to it.
+    let chat = null;
+    let userMsg = null;
+    let placeholder = null;
+    // Nothing reached the PC: take the message off the page and put it back in the message box.
+    const giveBack = (message) => {
+      if (chat && state.chat === chat) {
+        if (chat._draft) {
+          set({ chat: null, chatStatus: 'idle' });
+          renderMode();
+          renderThread();
+        } else {
+          chat.messages = chat.messages.filter((m) => m !== userMsg && m !== placeholder);
+          chat.generating = false;
+          scheduleRender();
+        }
+      }
+      composer.restore(content, images);
+      if (message) toast(message, { kind: 'error' });
+    };
+    try {
+      if (!state.chat && state.chatStatus === 'loading' && opening) {
+        // The chat is still opening (a slow connection): the message belongs in it, not in a new chat.
+        notify('chat');
+        await opening;
+        if (!state.chat) { giveBack(''); return; } // it couldn't be opened; the page says why
+      }
+      chat = state.chat;
+      const creating = !chat;
+      if (creating) {
+        // Show the message at once; the chat gets its id (and its address) when the PC has made it.
+        chat = { id: '', title: '', starred: false, messages: [], _draft: true };
+        set({ chat, chatStatus: 'ready' });
+      }
+      userMsg = { id: localId('u'), role: 'user', content, images, createdAt: new Date().toISOString(), _local: true };
+      placeholder = { id: localId('a'), role: 'assistant', content: '', reasoning: '', pending: true, _local: true, modelName: modelInfo().name };
+      chat.messages.push(userMsg, placeholder);
+      chat.generating = true;
+      notify('chat');
+      renderMode();
+      renderThread();
+      scrollToBottom();
+      if (creating) {
+        let created;
+        try {
+          created = await api.post('/api/chats', { title: '', systemPrompt: '' });
+        } catch (err) {
+          giveBack(err.message);
+          return;
+        }
+        if (state.chat !== chat) { composer.restore(content, images); return; } // the owner moved on meanwhile
+        Object.assign(chat, created, { messages: chat.messages, generating: true });
+        delete chat._draft;
+        notify('chat');
+        navigate(`#/chat/${chat.id}`);
+      }
+      let res;
       try {
-        chat = await api.post('/api/chats', { title: '', systemPrompt: '' });
+        res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/send`, { content, images });
       } catch (err) {
-        toast(err.message, { kind: 'error' });
-        composer.restore(content);
+        if (state.chat !== chat) return;
+        const busy = err.status === 409; // the PC is already writing a reply in this chat
+        giveBack(err.message);
+        if (busy) {
+          chat.generating = true;
+          sending = false;
+          connectStream(chat.id);
+        }
         return;
       }
-      chat.messages = [];
-      set({ chat, chatStatus: 'ready' });
-      navigate(`#/chat/${chat.id}`);
-    }
-    const userMsg = { id: localId('u'), role: 'user', content, images, createdAt: new Date().toISOString(), _local: true };
-    const placeholder = { id: localId('a'), role: 'assistant', content: '', reasoning: '', pending: true, _local: true, modelName: modelInfo().name };
-    chat.messages.push(userMsg, placeholder);
-    chat.generating = true;
-    notify('chat');
-    renderMode();
-    renderThread();
-    scrollToBottom();
-    try {
-      const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/send`, { content, images });
-      if (state.chat?.id !== chat.id) return;
+      if (state.chat !== chat) return;
       // Adopt the server ids.
       const ui = chat.messages.indexOf(userMsg);
       if (ui >= 0 && res.message) {
@@ -703,33 +835,43 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         placeholder.id = res.assistantId;
         delete placeholder._local;
       }
-      refreshChats();
+      refreshOwn();
+      sending = false;
       connectStream(chat.id);
-    } catch (err) {
-      if (state.chat?.id !== chat.id) return;
-      chat.messages = chat.messages.filter((m) => m !== userMsg && m !== placeholder);
-      chat.generating = err.status === 409;
+      if (pendingStop) stop();
+    } finally {
+      sending = false;
+      pendingStop = false;
       notify('chat');
-      scheduleRender();
-      composer.restore(content);
-      toast(err.message, { kind: 'error' });
-      if (err.status === 409) connectStream(chat.id);
     }
   }
 
   async function stop() {
     const chat = state.chat;
     if (!chat || !chat.generating) return;
+    if (sending) {
+      // The message is still on its way (pictures can take a while on a phone): the PC has nothing
+      // to stop yet. Stop as soon as it has.
+      pendingStop = true;
+      return;
+    }
     try {
       await api.post(`/api/chats/${encodeURIComponent(chat.id)}/stop`, {});
     } catch (err) {
       toast(err.message, { kind: 'error' });
+      return;
     }
+    // The reply normally ends through the stream within a moment. If this page still shows it being
+    // written after that, its stream has gone quiet: ask the PC where things stand.
+    setTimeout(() => {
+      const cur = state.chat;
+      if (cur && cur.id === chat.id && cur.generating && !sending) connectStream(cur.id);
+    }, 2000);
   }
 
   async function regenerate() {
     const chat = state.chat;
-    if (!chat || chat.generating) return;
+    if (!chat || chat.generating || sending) return;
     if (!modelInfo().usable) {
       openModelPicker(composer.modelBtn, { placement: 'top-end' });
       return;
@@ -740,43 +882,76 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     chat.messages.push(placeholder);
     chat.generating = true;
     stick = true;
+    sending = true;
+    pendingStop = false;
+    // The Retry button is about to go away: keep the keyboard's place instead of dropping it.
+    const hadFocus = thread.contains(document.activeElement);
     notify('chat');
     renderThread();
+    if (hadFocus) composer.focus();
     try {
       const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/regenerate`, {});
+      if (state.chat !== chat) return;
       if (res.assistantId) {
         const node = nodes.get(placeholder.id);
         if (node) { nodes.delete(placeholder.id); nodes.set(res.assistantId, node); }
         placeholder.id = res.assistantId;
         delete placeholder._local;
       }
+      sending = false;
       connectStream(chat.id);
+      if (pendingStop) stop();
     } catch (err) {
+      if (state.chat !== chat) return;
       chat.messages = chat.messages.filter((m) => m !== placeholder);
       if (removed) chat.messages.push(removed);
       chat.generating = false;
-      notify('chat');
       renderThread();
       toast(err.message, { kind: 'error' });
+    } finally {
+      sending = false;
+      pendingStop = false;
+      notify('chat');
     }
+  }
+
+  /** Load the open chat again when the PC has something this page doesn't show (written from another device). */
+  function catchUp() {
+    const chat = state.chat;
+    if (!chat || !chat.id || chat.generating || sending) return;
+    api.get(`/api/chats/${encodeURIComponent(chat.id)}`).then((fresh) => {
+      const cur = state.chat;
+      if (!cur || cur.id !== fresh.id || cur.generating || sending) return;
+      fresh.messages = fresh.messages || [];
+      if (!fresh.generating && fresh.updatedAt === cur.updatedAt && fresh.messages.length === cur.messages.length) return;
+      set({ chat: fresh });
+      renderThread();
+      if (fresh.generating) connectStream(fresh.id);
+    }).catch(() => {});
+  }
+
+  /** The chat list changed: when it has news about the open chat that isn't this page's own doing, load it. */
+  function noticeList() {
+    const chat = state.chat;
+    if (!chat || !chat.id || state.route.name !== 'chat') return;
+    const summary = state.chats.find((c) => c.id === chat.id);
+    if (!summary) return;
+    if (chat.generating || sending || Date.now() < ownUntil) {
+      if (summary.updatedAt) chat.updatedAt = summary.updatedAt; // this page is up to date with that
+      return;
+    }
+    if (summary.generating || (summary.updatedAt && summary.updatedAt !== chat.updatedAt)) catchUp();
   }
 
   /** Called when the app returns to the foreground or the network comes back. */
   function resume() {
     const chat = state.chat;
-    if (chat && state.route.name === 'chat') {
-      if (chat.generating && !stream) connectStream(chat.id);
-      else if (!chat.generating) {
-        // Pick up replies written while we were away (e.g. on another device).
-        api.get(`/api/chats/${encodeURIComponent(chat.id)}`).then((fresh) => {
-          if (state.chat?.id !== fresh.id || state.chat.generating) return;
-          if ((fresh.messages || []).length !== chat.messages.length || fresh.generating) {
-            set({ chat: fresh });
-            renderThread();
-            if (fresh.generating) connectStream(fresh.id);
-          }
-        }).catch(() => {});
-      }
+    if (!chat || !chat.id || state.route.name !== 'chat' || sending) return;
+    if (chat.generating) {
+      if (stream) stream.poke();
+      else connectStream(chat.id);
+    } else {
+      catchUp(); // replies written while we were away (e.g. on another device)
     }
   }
 
@@ -784,6 +959,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   on('chat route sidebarCollapsed connection auth', renderTopbar);
   on('connection', renderBanner);
   on('chat chatStatus', () => scheduleRender());
+  on('chats', noticeList);
   on('status', () => { if (state.chat?.generating) scheduleRender(); });
   on('settings', () => {
     if (main.classList.contains('is-empty')) {

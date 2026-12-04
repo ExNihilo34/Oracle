@@ -10,9 +10,11 @@ import re
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1249,7 +1251,9 @@ def test_http_error_mapping():
 def test_mock_cli_info_flags():
     run = [sys.executable, str(MOCK_PATH)]
     out = subprocess.run(run + ["--version"], capture_output=True, text=True, timeout=10)
-    assert out.returncode == 0 and "version: 12939 (mock)" in out.stdout
+    assert out.returncode == 0 and "version: 1.1.1-dev (build 12939, commit mock)" in out.stdout
+    from oracle import engine
+    assert engine.parse_version_output(out.stdout) == "b12939"
     out = subprocess.run(run + ["--list-devices"], capture_output=True, text=True, timeout=10)
     assert out.stdout.startswith("Available devices:\n  CPU: Mock CPU (16384 MiB, 8192 MiB free)")
     out = subprocess.run(run + ["--help"], capture_output=True, text=True, timeout=10)
@@ -1481,3 +1485,314 @@ def test_presets_oracle_writes_pass_strict_mode(tmp_path):
     preset = tmp_path / "p.ini"
     write_preset(preset, {"fit-ctx": "16384"}, entries)
     mockllama.create_app(str(preset), KEY, 1, strict=True)
+
+
+# ---------------------------------------------------------------------------
+# One model at a time: unloading takes a while, and a load has to wait for it
+# ---------------------------------------------------------------------------
+
+
+async def test_unload_is_reported_only_when_the_model_is_gone(mock_router):
+    """llama.cpp answers an unload at once but keeps the model "loaded" (and its place as the one
+    running model) until its process has exited."""
+    m = await mock_router(models_max=1, speed=1.0, unload_seconds=0.4)
+    ev = await EventLog(m.client).start(m.router)
+    m.router.start_load(m.router.models["alpha"])
+    await ev.wait_for(lambda e: e.model == "alpha" and e.status == "loaded", timeout=5)
+    assert await m.client.unload("alpha") is True
+    assert {x.id: x for x in await m.client.models()}["alpha"].status == "loaded"  # still on its way out
+    assert await m.client.unload("alpha") is True  # asking twice changes nothing
+    # No room for another model yet, and the one on its way out can't be loaded either.
+    with pytest.raises(llamasrv.ModelLimitReached) as ei:
+        await m.client.load("beta")
+    assert ei.value.status == 503 and ei.value.message == llamasrv.MSG_MODEL_LIMIT
+    assert await m.client.load("alpha") is False
+    assert m.router.models["beta"].status == "unloaded" and not m.router.models["beta"].failed
+    gone = await ev.wait_for(lambda e: e.model == "alpha" and e.status == "unloaded", what="alpha gone")
+    assert gone.exit_code == 0 and not gone.failed
+    assert await m.client.unload("alpha") is False  # not running any more
+    assert await m.client.load("beta") is True
+    await ev.wait_for(lambda e: e.model == "beta" and e.status == "loaded", timeout=5)
+    await ev.stop()
+
+
+async def test_load_is_refused_while_another_model_is_loading_or_answering(mock_router):
+    m = await mock_router(models_max=1, speed=1.0)
+    assert await m.client.load("alpha") is True
+    with pytest.raises(llamasrv.ModelLimitReached):  # a model that is still loading is never pushed out
+        await m.client.load("beta")
+    await eventually(lambda: m.router.models["alpha"].status == "loaded", timeout=5)
+    m.router.models["alpha"].busy = 1  # it is answering a request
+    with pytest.raises(llamasrv.ModelLimitReached):
+        await m.client.load("beta")
+    m.router.models["alpha"].busy = 0
+    # An idle model is unloaded by llama.cpp itself; the load answers once it is gone.
+    assert await m.client.load("beta") is True
+    assert m.router.models["alpha"].status == "unloaded" and m.router.models["beta"].status == "loading"
+
+
+async def test_unloading_a_model_that_is_loading_kills_it(mock_router):
+    m = await mock_router(models_max=1, speed=1.0)
+    ev = await EventLog(m.client).start(m.router)
+    await m.client.load("alpha")
+    await ev.wait_for(lambda e: e.model == "alpha" and e.status == "loading" and e.progress > 0, timeout=5)
+    assert await m.client.unload("alpha") is True
+    killed = await ev.wait_for(lambda e: e.model == "alpha" and e.status == "unloaded", what="killed")
+    assert killed.failed and killed.exit_code == mockllama.EXIT_FORCE_KILLED
+    assert not any(e.model == "alpha" and e.status == "loaded" for e in ev.events)
+    info = {x.id: x for x in await m.client.models()}["alpha"]
+    assert info.status == "unloaded" and info.failed  # until it is loaded again
+    await ev.stop()
+
+
+async def test_reload_unloads_a_running_model_whose_options_changed(mock_router, tmp_path):
+    m = await mock_router(models_max=1)
+    m.router.start_load(m.router.models["alpha"])
+    await eventually(lambda: m.router.models["alpha"].status == "loaded")
+    write_preset(m.preset, {}, [PresetEntry("alpha", model=str(tmp_path / "alpha.gguf"), args={"c": "2048"}),
+                               PresetEntry("beta", model=str(tmp_path / "beta.gguf"))])
+    after = {x.id: x for x in await m.client.models(reload=True)}
+    assert after["alpha"].status == "unloaded" and not after["alpha"].failed  # the answer waited for it
+    m.router.start_load(m.router.models["alpha"])
+    await eventually(lambda: m.router.models["alpha"].status == "loaded")
+    assert {x.id: x for x in await m.client.models(reload=True)}["alpha"].status == "loaded"  # nothing changed
+
+
+# ---------------------------------------------------------------------------
+# The key only goes to the llama-server Oracle started
+# ---------------------------------------------------------------------------
+
+
+class Squatter:
+    """Another program on the PC that listens on a loopback port and answers every request with
+    200, the way a program after Oracle's llama.cpp key would."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, str]] = []  # (path, Authorization header)
+        self.port = 0
+        self._runner: web.AppRunner | None = None
+
+    async def start(self, port: int = 0) -> Squatter:
+        async def handle(request: web.Request) -> web.Response:
+            self.requests.append((request.path, request.headers.get("Authorization", "")))
+            return web.json_response({"status": "ok", "data": [], "object": "list"})
+
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", handle)
+        self._runner = web.AppRunner(app, access_log=None)
+        await self._runner.setup()
+        site = web.TCPSite(self._runner, "127.0.0.1", port)
+        await site.start()
+        self.port = self._runner.addresses[0][1]
+        return self
+
+    async def stop(self) -> None:
+        if self._runner is not None:
+            await self._runner.cleanup()
+            self._runner = None
+
+    @property
+    def keys_seen(self) -> list[str]:
+        return [auth for _, auth in self.requests if auth]
+
+
+needs_listener_check = pytest.mark.skipif(
+    not (sys.platform == "win32" or sys.platform.startswith("linux")),
+    reason="Oracle can tell who listens on a port only on Windows and Linux")
+
+
+@needs_listener_check
+async def test_another_program_on_the_port_never_gets_the_key(make_sup, monkeypatch):
+    """A program that takes llama.cpp's port between Oracle picking it and llama-server binding
+    it answers /health. It must not be taken for llama-server: no request with the key goes to
+    it, and llama.cpp is started on another port."""
+    squatter = await Squatter().start()
+    try:
+        sup, states = make_sup(port=0)
+        spare = free_port()
+        sup.PORT_RANGE = [squatter.port, spare]
+        real_free = llamasrv._port_free
+        # The race: when Oracle looked, the port was still free.
+        monkeypatch.setattr(llamasrv, "_port_free", lambda p: True if p == squatter.port else real_free(p))
+        await asyncio.wait_for(sup.start(), 10)
+        assert sup.state == "running" and sup.base_url == f"http://127.0.0.1:{spare}"
+        assert [m.id for m in await sup.client.models()]  # the real one answers, with the key
+        assert squatter.keys_seen == []
+        assert {path for path, _ in squatter.requests} <= {"/health"}
+        assert "in use by another program" in sup.log.tail()
+    finally:
+        await squatter.stop()
+
+
+@needs_listener_check
+async def test_a_fixed_port_another_program_holds_is_an_error_not_a_leak(make_sup):
+    squatter = await Squatter().start()
+    try:
+        sup, states = make_sup(port=squatter.port)
+        with pytest.raises(UserError) as ei:
+            await asyncio.wait_for(sup.start(), 10)
+        assert "Another program is using the port" in ei.value.message
+        assert sup.state == "error" and sup.pid is None
+        assert sup.client is not None and sup.client.suspended
+        with pytest.raises(UserError):  # nothing is sent, however the App tries
+            await sup.client.models()
+        async def events() -> None:
+            async for _ in sup.client.events():
+                pass
+        with pytest.raises(UserError):
+            await events()
+        assert squatter.keys_seen == []
+    finally:
+        await squatter.stop()
+
+
+@needs_listener_check
+async def test_the_port_of_a_crashed_llama_cpp_is_not_sent_the_key(make_sup):
+    """After a crash the port is free for anyone until llama.cpp is back: requests Oracle makes
+    meanwhile (its model list is read every few seconds) must not carry the key there."""
+    sup, states = make_sup()
+    sup.RESTART_DELAYS = (1.5, 1.5, 1.5)
+    await asyncio.wait_for(sup.start(), 5)
+    client, port = sup.client, sup.port
+    assert not client.suspended and await client.models()
+    os.kill(sup.pid, KILL)
+    await eventually(lambda: sup.state == "restarting", what="crash noticed")
+    squatter = Squatter()
+    try:
+        await squatter.start(port)
+        assert await client.health()  # (asked without the key)
+        with pytest.raises(UserError) as ei:
+            await client.models()
+        assert ei.value.message == llamasrv.MSG_UNREACHABLE and squatter.keys_seen == []
+    finally:
+        await squatter.stop()
+    await eventually(lambda: sup.state == "running", timeout=8, what="automatic restart")
+    assert sup.client is client and not client.suspended and await client.models()
+    await sup.stop()
+    assert client.suspended
+
+
+async def test_a_port_lost_to_another_oracle_is_tried_again_on_the_next_one(make_sup, monkeypatch):
+    """Two Oracles (or two test runs) can pick the same free port at the same moment: the one
+    whose llama-server can't bind it moves on to the next port instead of giving up."""
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))  # bound but not listening: nothing answers, llama-server can't bind
+        busy = taken.getsockname()[1]
+        spare = free_port()
+        sup, states = make_sup(port=0)
+        sup.PORT_RANGE = [busy, spare]
+        real_free = llamasrv._port_free
+        monkeypatch.setattr(llamasrv, "_port_free", lambda p: True if p == busy else real_free(p))
+        await asyncio.wait_for(sup.start(), 15)
+        assert sup.state == "running" and sup.base_url == f"http://127.0.0.1:{spare}"
+        assert [s for s, _ in states] == ["starting", "running"]
+        assert f"Port {busy} is in use by another program" in sup.log.tail()
+        await sup.stop()
+        # With a port the caller chose there is nothing else to try.
+        fixed, _ = make_sup(port=busy)
+        with pytest.raises(UserError, match="Another program is using the port"):
+            await asyncio.wait_for(fixed.start(), 15)
+
+
+def test_ports_another_program_took_are_avoided():
+    sup = Supervisor("/x/llama-server", "/x/p.ini", "/x/k")
+    p1, p2, p3 = free_port(), free_port(), free_port()
+    sup.PORT_RANGE = [p1, p2, p3]
+    assert sup._choose_port() == p1
+    assert sup._choose_port(frozenset({p1})) == p2
+    sup._last_port = p1
+    assert sup._choose_port(frozenset({p1})) == p2
+    # After two lost ports, one nobody can guess in advance.
+    assert sup._choose_port(frozenset({p1, p2})) not in (p1, p2)
+
+
+def _tcp_table(rows: list[bytes]) -> bytes:
+    return struct.pack("<I", len(rows)) + b"".join(rows)
+
+
+def test_windows_listener_table_is_read_correctly():
+    def row4(addr: bytes, port: int, pid: int) -> bytes:  # MIB_TCPROW_OWNER_PID (state 2 = listening)
+        return struct.pack("<I4s2s2x4s2s2xI", 2, addr, port.to_bytes(2, "big"), bytes(4), bytes(2), pid)
+
+    def row6(addr: bytes, port: int, pid: int) -> bytes:  # MIB_TCP6ROW_OWNER_PID
+        return struct.pack("<16sI2s2x16sI2s2xII", addr, 0, port.to_bytes(2, "big"), bytes(16), 0, bytes(2), 2, pid)
+
+    lo, any4, lan = bytes([127, 0, 0, 1]), bytes(4), bytes([192, 168, 1, 20])
+    raw4 = _tcp_table([row4(lo, 18080, 111), row4(any4, 18080, 222), row4(lan, 18080, 333), row4(lo, 18081, 444),
+                       row4(lo, 0x8050, 555)])  # 0x8050: 18080's bytes the other way round
+    assert llamasrv.tcp_listener_pids(raw4, False, 18080) == [111, 222]
+    assert llamasrv.tcp_listener_pids(raw4, False, 18081) == [444]
+    assert llamasrv.tcp_listener_pids(raw4, False, 9) == []
+    any6 = bytes(16)
+    mapped = bytes(10) + b"\xff\xff" + lo
+    lo6 = bytes(15) + b"\x01"
+    raw6 = _tcp_table([row6(any6, 18080, 666), row6(mapped, 18080, 777), row6(lo6, 18080, 888)])
+    assert llamasrv.tcp_listener_pids(raw6, True, 18080) == [666, 777]  # ::1 can't take a 127.0.0.1 connection
+    assert llamasrv.tcp_listener_pids(b"", False, 18080) == []
+    assert llamasrv.tcp_listener_pids(raw4[:30], False, 18080) == [111]  # a cut-off table: only whole rows
+    assert llamasrv._TCP_ROW4.size == 24 and llamasrv._TCP_ROW6.size == 56
+
+
+@needs_listener_check
+def test_listener_owner_tells_own_child_from_other_programs():
+    code = ("import socket, sys, time\ns = socket.socket()\ns.bind(('127.0.0.1', 0))\ns.listen()\n"
+            "print(s.getsockname()[1], flush=True)\ntime.sleep(60)\n")
+    # (Not a virtual environment's python.exe: on Windows that one starts the real one as its child.)
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    child = subprocess.Popen([python, "-c", code], stdout=subprocess.PIPE, text=True)
+    other = subprocess.Popen([python, "-c", "import time; time.sleep(60)"])
+    try:
+        port = int(child.stdout.readline())
+        assert llamasrv.listener_owner(port, child.pid) == llamasrv.LISTENER_OURS
+        assert llamasrv.listener_owner(port, other.pid) == llamasrv.LISTENER_OTHER
+        assert llamasrv.listener_owner(port, os.getpid()) == llamasrv.LISTENER_OTHER
+        assert llamasrv.listener_owner(free_port(), child.pid) == llamasrv.LISTENER_NONE
+        with socket.socket() as mine:  # this process listens: "ours" only for this process
+            mine.bind(("127.0.0.1", 0))
+            mine.listen()
+            assert llamasrv.listener_owner(mine.getsockname()[1], os.getpid()) == llamasrv.LISTENER_OURS
+            assert llamasrv.listener_owner(mine.getsockname()[1], child.pid) == llamasrv.LISTENER_OTHER
+    finally:
+        for p in (child, other):
+            p.kill()
+            p.wait(10)
+        child.stdout.close()
+
+
+# ---------------------------------------------------------------------------
+# llama-server ends when Oracle does (Windows job object)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are a Windows feature")
+def test_a_job_with_kill_on_close_takes_its_processes_along_when_its_owner_dies(tmp_path):
+    """What keeps llama-server from holding the graphics memory after Oracle crashed or was
+    killed: the job handle closes with Oracle's process, and Windows ends everything in the job."""
+    helper = tmp_path / "owner.py"
+    helper.write_text(
+        "import subprocess, sys, time\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        "from oracle import procutil\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], **procutil.hidden_kwargs())\n"
+        "job = procutil.Job(kill_on_close=True)\n"
+        "job.assign(child.pid)\n"
+        "print(child.pid, flush=True)\n"
+        "time.sleep(120)\n", encoding="utf-8")
+    owner = subprocess.Popen([sys.executable, str(helper)], stdout=subprocess.PIPE, text=True)
+    child_pid = 0
+    try:
+        child_pid = int(owner.stdout.readline())
+        assert pid_alive(child_pid)
+        owner.kill()  # no clean-up code runs in the owner
+        owner.wait(10)
+        deadline = time.monotonic() + 10
+        while pid_alive(child_pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not pid_alive(child_pid), "the child outlived the process that owned its job"
+    finally:
+        if owner.poll() is None:
+            owner.kill()
+            owner.wait(10)
+        owner.stdout.close()
+        if child_pid and pid_alive(child_pid):
+            subprocess.run(["taskkill", "/PID", str(child_pid), "/T", "/F"], capture_output=True, check=False)

@@ -22,6 +22,10 @@ IS_WINDOWS = sys.platform == "win32"
 
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+# For a program that isn't Oracle's helper (the Edge window): don't pass on Oracle's error mode.
+# Helpers do inherit it (winsys.quiet_error_boxes), so a llama-server that can't find a DLL
+# exits at once with a status Oracle can explain, instead of waiting behind a Windows error box.
+CREATE_DEFAULT_ERROR_MODE = 0x04000000
 
 
 def hidden_kwargs() -> dict[str, Any]:

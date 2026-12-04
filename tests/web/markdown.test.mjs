@@ -69,6 +69,50 @@ test('link attributes are escaped and safe', () => {
   assert.match(md('[site](https://example.com)'), /<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer">site<\/a>/);
 });
 
+test('image text and link titles are escaped', () => {
+  // An image is shown as a link with its text; that text is plain text, never markup.
+  const img = md('![<img src=x onerror=alert(1)> "q" & more](https://example.com/x.png)');
+  assertInert(img);
+  assert.match(img, /<a href="https:\/\/example\.com\/x\.png"[^>]*>&lt;img src=x onerror=alert\(1\)&gt; &quot;q&quot; &amp; more<\/a>/);
+  // Without a usable address only the text is left, still escaped.
+  const bare = md('![<b>x</b>](javascript:alert(1))');
+  assertInert(bare);
+  assert.match(bare, /&lt;b&gt;x&lt;\/b&gt;/);
+  assert.doesNotMatch(bare, /<a /);
+  // A title can hold the other kind of quote and angle brackets: all of it stays inside title="".
+  const single = md(`[x](https://example.com 'say "hi" onmouseover="alert(1)" <b>')`);
+  assertInert(single);
+  assert.match(single, / title="say &quot;hi&quot; onmouseover=&quot;alert\(1\)&quot; &lt;b&gt;">x<\/a>/);
+  const paren = md('[x](https://example.com (a "b" > c))');
+  assertInert(paren);
+  assert.match(paren, / title="a &quot;b&quot; &gt; c">x<\/a>/);
+  const imgTitle = md(`![pic](https://example.com/p.png '"><script>alert(1)</script>')`);
+  assertInert(imgTitle);
+  assert.match(imgTitle, / title="&quot;&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;">pic<\/a>/);
+});
+
+test('very deep nesting is cut off instead of failing', () => {
+  // Each ">" or list marker is one more level; thousands of them used to end in "Maximum call
+  // stack size exceeded", which left the whole conversation unable to open.
+  const count = (html, tag) => (html.match(new RegExp(`<${tag}>`, 'g')) || []).length;
+  const quote = md('>'.repeat(8000) + ' deep');
+  assertInert(quote);
+  assert.equal(count(quote, 'blockquote'), 16);
+  assert.match(text(quote), /(&gt;){100,} deep/); // the rest is shown as it was typed
+  const dashes = md('- '.repeat(6000) + 'x');
+  assertInert(dashes);
+  assert.equal(count(dashes, 'ul'), 16);
+  const mixed = md('> - '.repeat(3000) + 'x');
+  assertInert(mixed);
+  assert.equal(count(mixed, 'blockquote') + count(mixed, 'ul'), 16);
+  const stairs = md(Array.from({ length: 200 }, (_, i) => `${' '.repeat(i * 2)}- level ${i}`).join('\n'));
+  assertInert(stairs);
+  assert.equal(count(stairs, 'ul'), 16);
+  assert.match(text(stairs), /level 199/); // nothing is dropped
+  // Ordinary depth is untouched.
+  assert.equal(count(md('> a\n> > b\n> > > c\n> > > > d'), 'blockquote'), 4);
+});
+
 test('HTML entities are shown literally, not decoded into markup', () => {
   const h = md('&lt;script&gt;alert(1)&lt;/script&gt; &#60;img src=x onerror=alert(1)&#62; &amp;');
   assertInert(h);
@@ -182,10 +226,11 @@ test('br tags in model output become line breaks, other tags stay text', () => {
 test('fuzz: random hostile input never produces live markup', () => {
   const pieces = ['<', '>', '"', "'", '`', '``', '[', ']', '(', ')', '*', '_', '~~', '|', '\n', '\n\n', '- ', '1. ',
     '> ', '# ', 'javascript:', 'onerror=', '<script>', '<img src=x onerror=alert(1)>', '&lt;', '$', '\\', 'https://x.co',
-    'www.', '```', ':', ' ', 'a', 'b'];
+    'www.', '```', ':', ' ', 'a', 'b', '![', '](https://x.co "', '](https://x.co \'', '" onmouseover="', "' onclick='",
+    '](<https://x.co>', '")', "')"];
   let seed = 42;
   const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-  for (let k = 0; k < 400; k++) {
+  for (let k = 0; k < 1500; k++) {
     let s = '';
     const len = 5 + Math.floor(rnd() * 40);
     for (let j = 0; j < len; j++) s += pieces[Math.floor(rnd() * pieces.length)];

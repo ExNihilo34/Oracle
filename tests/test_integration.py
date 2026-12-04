@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
 import socket
+import sys
 import time
 from pathlib import Path
 
@@ -221,6 +224,116 @@ async def test_load_settings_on_a_download_survive_a_restart_and_delete(oracle_a
         assert MOCK_CACHE_MODEL not in app.config.get()["models"]
 
 
+SECOND_MODEL = "acme/second-GGUF:Q4_K_M"
+
+
+@pytest.fixture
+def slow_unload(monkeypatch):
+    """A model takes a while to leave memory, as with the real llama.cpp: until then it counts as
+    the one running model and a load of another one is refused."""
+    monkeypatch.setenv("MOCKLLAMA_UNLOAD_SECONDS", "1.5")
+
+
+async def _first_loaded_second_downloaded(c: Http) -> None:
+    await _wait(lambda: _server_running(c), 30, "the mock llama-server to run")
+    await _wait(lambda: _models_with(c, MOCK_CACHE_MODEL), 15, "the mock cache model")
+    await c.json("POST", "/api/models/select", {"id": MOCK_CACHE_MODEL}, expect=202)
+    await _wait(lambda: _model_state(c, "loaded"), 20, "the first model to load")
+    await c.json("POST", "/api/models/download", {"id": SECOND_MODEL}, expect=202)
+
+    async def downloaded():
+        listed = {m["id"]: m for m in (await c.json("GET", "/api/models"))["models"]}
+        return listed.get(SECOND_MODEL, {}).get("state") == "unloaded"
+
+    await _wait(downloaded, 30, "the second model to download")
+
+
+async def test_switching_to_another_model_loads_it(slow_unload, oracle_app):
+    """Pick another model while one is loaded: the old one goes, the new one loads, and nothing
+    is ever shown as failed (llama.cpp refuses a load that comes before the old model is gone)."""
+    app, port = oracle_app
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        await _first_loaded_second_downloaded(c)
+        await c.json("POST", "/api/models/select", {"id": SECOND_MODEL}, expect=202)
+        seen = []
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            model = (await c.status())["model"]
+            assert model["id"] == SECOND_MODEL
+            seen.append(model["state"] + ("!" if "message" in model else ""))
+            if model["state"] == "loaded":
+                break
+            await asyncio.sleep(0.05)
+        assert seen[-1] == "loaded" and set(seen) == {"loading", "loaded"}, sorted(set(seen))
+        listed = {m["id"]: m["state"] for m in (await c.json("GET", "/api/models"))["models"]}
+        assert listed[MOCK_CACHE_MODEL] == "unloaded" and listed[SECOND_MODEL] == "loaded"
+        assert "model limit reached" not in app.supervisor.log.tail(400), \
+            "Oracle asked for the load before the old model was gone"
+
+        # And back again, with the same result.
+        await c.json("POST", "/api/models/select", {"id": MOCK_CACHE_MODEL}, expect=202)
+        st = await _wait(lambda: _model_state(c, "loaded"), 30, "the first model to load again")
+        assert st["model"]["id"] == MOCK_CACHE_MODEL
+
+
+async def test_message_sent_right_after_a_switch_is_answered_by_the_new_model(slow_unload, oracle_app):
+    app, port = oracle_app
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        await _first_loaded_second_downloaded(c)
+        await c.json("POST", "/api/models/select", {"id": SECOND_MODEL}, expect=202)
+        chat = await c.json("POST", "/api/chats", {})
+        await c.json("POST", f"/api/chats/{chat['id']}/send", {"content": "hello"})
+
+        async def finished():
+            ch = await c.json("GET", f"/api/chats/{chat['id']}")
+            last = ch["messages"][-1]
+            return last if last["role"] == "assistant" and not last.get("pending") else None
+
+        last = await _wait(finished, 40, "the message to be answered", 0.2)
+        assert last["content"].strip() and not last.get("error"), last
+        assert last["modelId"] == SECOND_MODEL
+        st = await c.status()
+        assert st["model"]["id"] == SECOND_MODEL and st["model"]["state"] == "loaded"
+
+
+async def test_nothing_is_loaded_at_startup_when_that_is_switched_off(tmp_path):
+    from oracle.app import App
+
+    home = Paths.at(tmp_path / "home")
+    port = _free_port()
+    app = App(home, headless=True, port=port, server_path_override=str(MOCK))
+    await app.start()
+    try:
+        async with aiohttp.ClientSession() as s:
+            c = Http(s, port)
+            await _wait(lambda: _server_running(c), 30, "server")
+            await _wait(lambda: _models_with(c, MOCK_CACHE_MODEL), 15, "model list")
+            await c.json("POST", "/api/models/select", {"id": MOCK_CACHE_MODEL}, expect=202)
+            await _wait(lambda: _model_state(c, "loaded"), 20, "load")
+            settings = await c.json("GET", "/api/settings")
+            assert settings["autoLoadLastModel"] is True
+    finally:
+        await asyncio.wait_for(app.stop(), 30)
+
+    port2 = _free_port()
+    app2 = App(home, headless=True, port=port2, server_path_override=str(MOCK))
+    app2.config.update(lambda cfg: cfg["settings"].__setitem__("autoLoadLastModel", False))
+    await app2.start()
+    try:
+        async with aiohttp.ClientSession() as s:
+            c = Http(s, port2)
+            await _wait(lambda: _server_running(c), 30, "server")
+            await _wait(lambda: _models_with(c, MOCK_CACHE_MODEL), 15, "model list")
+            await asyncio.sleep(2.0)  # (a load would have begun by now: see test_restart_reloads_last_model)
+            st = await c.status()
+            assert st["model"]["id"] == MOCK_CACHE_MODEL and st["model"]["state"] == "unloaded"
+            assert "load: loading model" not in app2.supervisor.log.tail(400)
+    finally:
+        await asyncio.wait_for(app2.stop(), 30)
+
+
 async def _router_source(app, mid: str, source: str):
     rm = app._router_models.get(mid)
     sup = app.supervisor
@@ -241,3 +354,72 @@ async def _model_state(c: Http, state: str):
     st = await c.status()
     return st if st["model"].get("state") == state else None
 
+
+
+async def test_engine_says_where_the_classic_page_is(tmp_path):
+    """GET /api/engine names the address of llama.cpp's own chat page (Settings → llama.cpp links
+    to it), and says "" when Oracle couldn't serve it because another program has the port."""
+    from oracle.app import App
+
+    async def classic_url(home: Path, classic_port: int) -> tuple[str, int]:
+        port = _free_port()
+        app = App(Paths.at(home), headless=True, port=port, server_path_override=str(MOCK))
+        app.config.update(lambda cfg: cfg.__setitem__("classicPort", classic_port))
+        await app.start()
+        try:
+            async with aiohttp.ClientSession() as s:
+                url = (await Http(s, port).json("GET", "/api/engine"))["classicUrl"]
+                code = 0
+                if url:
+                    await _wait(lambda: _server_running(Http(s, port)), 30, "the mock llama-server to run")
+                    async with s.get(url) as r:
+                        code = r.status
+                return url, code
+        finally:
+            await asyncio.wait_for(app.stop(), 30)
+
+    free = _free_port()
+    assert await classic_url(tmp_path / "a", free) == (f"http://127.0.0.1:{free}/", 200)
+
+    with socket.socket() as taken:  # another program has the classic port
+        taken.bind(("127.0.0.1", 0))
+        taken.listen(1)
+        assert await classic_url(tmp_path / "b", taken.getsockname()[1]) == ("", 0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the helper process inherits the output pipe the POSIX way")
+async def test_the_proxy_gets_no_key_from_the_moment_llama_cpp_is_gone(tmp_path):
+    """llama-server's model processes can keep its output pipe open after it dies, and the
+    supervisor reads that output to the end (for up to 2 s) before it reports the crash. The port
+    is free for any program all that time, so /v1 and the classic page must not be handed the
+    key for it."""
+    from oracle.app import App
+
+    wrapper = tmp_path / "llama-with-helper.py"
+    wrapper.write_text(
+        "import runpy, subprocess, sys\n"
+        "if not {'--version', '--list-devices', '--help'} & set(sys.argv):\n"
+        "    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(6)'])  # inherits stdout\n"
+        f"sys.argv[0] = {str(MOCK)!r}\n"
+        f"runpy.run_path({str(MOCK)!r}, run_name='__main__')\n", encoding="utf-8")
+    app = App(Paths.at(tmp_path / "home"), headless=True, port=_free_port(), server_path_override=str(wrapper))
+    await app.start()
+    try:
+        async def running():
+            return app.supervisor is not None and app.supervisor.state == "running"
+        await _wait(running, 30, "the mock llama-server to run")
+        sup = app.supervisor
+        assert app.upstream() == (sup.base_url, sup.api_key)
+        os.kill(sup.pid, signal.SIGKILL)
+        seen: list[tuple[str, bool, bool]] = []
+        deadline = time.monotonic() + 10
+        while sup.state == "running" and time.monotonic() < deadline:
+            seen.append((sup.state, sup.client.suspended, app.upstream() is not None))
+            await asyncio.sleep(0.005)
+        assert sup.state != "running", "the crash was never noticed"
+        assert [s for s in seen if s[1] and s[2]] == []  # never the key once the process is gone
+        # ... and the window this test is about was really there:
+        assert sum(1 for s in seen if s[1]) > 20, seen[-5:]
+        assert app.upstream() is None
+    finally:
+        await asyncio.wait_for(app.stop(), 30)

@@ -859,7 +859,11 @@ def _win_phantom_display_keys() -> set[str]:
 
     phantoms: set[str] = set()
     prefix = DISPLAY_CLASS_GUID.lower() + "\\"
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PCI_ENUM_KEY) as pci:
+    try:
+        pci = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PCI_ENUM_KEY)
+    except FileNotFoundError:
+        return phantoms  # a PC without a PCI bus (some virtual machines): no card to remember
+    with pci:
         for dev in _win_subkeys(pci):
             try:
                 dk = winreg.OpenKey(pci, dev)

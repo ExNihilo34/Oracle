@@ -11,6 +11,9 @@ function shortHardware(text) {
 
 export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
   let renamingId = null;
+  let renameEl = null; // the name field while a chat is being renamed
+  let menuRow = null; // the row whose "More options" menu is open
+  let listStale = false; // the list changed while one of those was in use: rebuild afterwards
 
   const collapseBtn = iconButton('sidebar', 'Close sidebar', { cls: 'only-desktop', kbd: kbd('mod', 'B'), onClick: () => toggleSidebar() });
   const head = h('div', { class: 'sidebar-head' },
@@ -72,29 +75,42 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
 
   function rowMenu(anchor, c, rowEl) {
     rowEl.classList.add('menu-open');
+    menuRow = rowEl;
     openMenu(anchor, [
       { label: c.starred ? 'Unstar' : 'Star', icon: c.starred ? 'starFilled' : 'star', onSelect: () => setStarred(c.id, !c.starred) },
       { label: 'Rename', icon: 'pencil', keepFocus: true, onSelect: () => { renamingId = c.id; renderList(); } },
       { sep: true },
       { label: 'Delete', icon: 'trash', danger: true, onSelect: () => deleteChat(c.id) },
-    ], { placement: 'bottom-start', title: chatTitle(c), onClose: () => rowEl.classList.remove('menu-open') });
+    ], {
+      placement: 'bottom-start',
+      title: chatTitle(c),
+      onClose: () => {
+        rowEl.classList.remove('menu-open');
+        if (menuRow === rowEl) menuRow = null;
+        if (listStale) renderList();
+      },
+    });
   }
 
   function renameInput(c) {
     const input = h('input', { class: 'chat-rename', value: chatTitle(c), 'aria-label': 'Chat name', maxlength: '200' });
     let done = false;
-    const finish = (save) => {
+    const finish = (save, refocus = false) => {
       if (done) return;
       done = true;
       renamingId = null;
+      renameEl = null;
       if (save) renameChat(c.id, input.value);
       renderList();
+      // Enter and Esc leave the keyboard on the chat that was renamed, not at the top of the page.
+      if (refocus) list.querySelector(`.chat-row[data-id="${CSS.escape(c.id)}"] .chat-link`)?.focus({ preventScroll: true });
     };
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+      if (e.key === 'Enter') { e.preventDefault(); finish(true, true); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false, true); }
     });
     input.addEventListener('blur', () => finish(true));
+    renameEl = input;
     requestAnimationFrame(() => { input.focus(); input.select(); });
     return input;
   }
@@ -128,7 +144,27 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
   }
 
   function renderList() {
+    // The list is refreshed from the PC at any moment (a reply finished, another device did
+    // something). A name being typed or an open menu would be thrown away by a rebuild: wait.
+    if (renameEl?.isConnected || menuRow?.isConnected) {
+      listStale = true;
+      return;
+    }
+    listStale = false;
     const scrollTop = list.scrollTop;
+    // Keyboard focus stays on the same chat (and the same control of its row) across a rebuild.
+    const active = list.contains(document.activeElement) ? document.activeElement : null;
+    const focusId = active?.closest('.chat-row')?.dataset.id;
+    const focusSel = active?.classList.contains('chat-more') ? '.chat-more' : '.chat-link';
+    try {
+      buildList();
+    } finally {
+      list.scrollTop = scrollTop;
+      if (focusId && !renameEl) list.querySelector(`.chat-row[data-id="${CSS.escape(focusId)}"] ${focusSel}`)?.focus({ preventScroll: true });
+    }
+  }
+
+  function buildList() {
     clear(list);
     if (!state.chatsLoaded) {
       for (const w of [72, 88, 64, 80, 56]) list.appendChild(h('div', { class: 'chat-row', 'aria-hidden': 'true' }, h('span', { class: 'skeleton-line', style: { width: `${w}%`, margin: '0 10px' } })));
@@ -154,7 +190,6 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     const groups = new Map(DATE_GROUPS.map((g) => [g, []]));
     for (const c of chats) if (!c.starred) groups.get(dateGroup(c.updatedAt, now)).push(c);
     for (const [label, items] of groups) section(label, items);
-    list.scrollTop = scrollTop;
   }
 
   // ---- status + account ------------------------------------------------------------------

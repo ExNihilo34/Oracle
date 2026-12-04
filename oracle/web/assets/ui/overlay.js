@@ -160,12 +160,16 @@ function focusables(el) {
     .filter((x) => x.offsetParent !== null || x === document.activeElement);
 }
 
-/** Open a modal surface. el is the dialog element (already styled). Returns {close}. */
-export function openModal(el, { onClose, initialFocus, scrimClass = 'dialog-scrim', closeOnScrim = true } = {}) {
+/**
+ * Open a modal surface. el is the dialog element (already styled). Returns {close, requestClose}.
+ * canClose() may hold a close that the person asked for (Esc, a click outside, requestClose()):
+ * it resolves false to stay open, e.g. after asking about unsaved changes. close() always closes.
+ */
+export function openModal(el, { onClose, initialFocus, scrimClass = 'dialog-scrim', closeOnScrim = true, canClose } = {}) {
   closePopover();
   const prevFocus = document.activeElement;
   const scrim = h('div', { class: scrimClass });
-  if (closeOnScrim) scrim.addEventListener('click', () => close());
+  if (closeOnScrim) scrim.addEventListener('click', () => requestClose());
   el.setAttribute('role', el.getAttribute('role') || 'dialog');
   el.setAttribute('aria-modal', 'true');
   root().append(scrim, el);
@@ -174,7 +178,7 @@ export function openModal(el, { onClose, initialFocus, scrimClass = 'dialog-scri
     if (dialogStack[dialogStack.length - 1] !== api) return;
     if (e.key === 'Escape' && !current) {
       e.preventDefault();
-      close();
+      requestClose();
     } else if (e.key === 'Tab') {
       const f = focusables(el);
       if (!f.length) return;
@@ -197,7 +201,18 @@ export function openModal(el, { onClose, initialFocus, scrimClass = 'dialog-scri
     onClose?.();
     if (prevFocus && document.contains(prevFocus)) prevFocus.focus({ preventScroll: true });
   }
-  const api = { close, el };
+  let asking = false;
+  async function requestClose() {
+    if (closed || asking) return;
+    if (canClose) {
+      asking = true;
+      let ok = false;
+      try { ok = await canClose(); } finally { asking = false; }
+      if (!ok) return;
+    }
+    close();
+  }
+  const api = { close, requestClose, el };
   dialogStack.push(api);
   requestAnimationFrame(() => {
     const target = (typeof initialFocus === 'function' ? initialFocus() : initialFocus) || focusables(el)[0] || el;
@@ -224,6 +239,25 @@ export function confirmDialog({ title, message, confirm = 'OK', cancel = 'Cancel
     const modal = openModal(el, { onClose: () => resolve(result), initialFocus: danger ? cancelBtn : okBtn });
     cancelBtn.addEventListener('click', () => modal.close());
     okBtn.addEventListener('click', () => { result = true; modal.close(); });
+  });
+}
+
+/**
+ * A question with several answers, e.g. Save / Discard / Cancel.
+ * buttons: [{label, value, cls}] in the order shown; the last one gets focus. Resolves the chosen
+ * value, or null when the dialog is dismissed (Esc, a click outside).
+ */
+export function choiceDialog({ title, message, buttons }) {
+  return new Promise((resolve) => {
+    let result = null;
+    const id = `dlg-${Math.random().toString(36).slice(2, 8)}`;
+    const els = buttons.map((b) => h('button', { type: 'button', class: `btn ${b.cls || 'btn-secondary'}` }, b.label));
+    const el = h('div', { class: 'dialog', 'aria-labelledby': id, role: 'alertdialog' },
+      h('h2', { id }, title),
+      message ? h('p', {}, message) : null,
+      h('div', { class: 'dialog-actions' }, els));
+    const modal = openModal(el, { onClose: () => resolve(result), initialFocus: els[els.length - 1] });
+    els.forEach((b, i) => b.addEventListener('click', () => { result = buttons[i].value; modal.close(); }));
   });
 }
 

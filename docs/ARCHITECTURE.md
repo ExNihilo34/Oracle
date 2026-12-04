@@ -1,4 +1,4 @@
-# Oracle architecture (v1.0.0)
+# Oracle architecture
 
 Oracle is a Python app for Windows that makes llama.cpp feel like a polished chat app:
 
@@ -40,7 +40,13 @@ Oracle is a Python app for Windows that makes llama.cpp feel like a polished cha
 * llama.cpp's own **Llama Chat** UI stays available on the PC at `http://127.0.0.1:8485`
   (a loopback-only proxy that adds the secret key).
 * llama-server only listens on 127.0.0.1 and always requires a key only Oracle knows
-  (`--api-key-file`).
+  (`--api-key-file`). Before any request carries that key, Oracle checks that the program
+  listening on the port is the llama-server it started itself (`llamasrv.listener_owner`: the
+  port's owning process and Oracle's Job Object on Windows). If another program took the port,
+  the key is never sent to it: Oracle moves to another port, or the start fails with a plain
+  message. Requests with the key (Oracle's own and the ones it forwards for `/v1` and the
+  classic page) are also held back while llama-server starts, restarts or stops, from the
+  moment its process is gone.
 
 ## Why router mode
 
@@ -82,9 +88,31 @@ program folder. Linux/macOS run headless (no tray) for development and CI.
    `GET /models?reload=1` only if something changed), check Tailscale, check for llama.cpp
    updates (once a day).
 
+Oracle only updates llama.cpp. A newer Oracle is installed by running its Setup over the old
+copy (README, "Updating Oracle"): Setup closes the running Oracle (`Oracle.exe --quit`, then
+`taskkill`), removes the old `_internal` folder and copies the new files; the data folder is
+not touched.
+
+## Staying reachable
+
+A phone can only reach a PC that is awake, and Windows counts only keyboard and mouse use as
+activity. While remote access is on and the PC runs on mains power, and while a reply is being
+written, Oracle therefore holds a Windows power request (`winsys.KeepAwake`, decided by
+`main.wants_awake`) so the idle timer doesn't put the PC to sleep. The remote-access part can be
+switched off (Settings → Remote access → "Keep this PC awake", setting `keepAwake`, on by
+default). It never overrides the user: Start → Sleep, the power button and a closed laptop lid
+still put the PC to sleep. docs/SETUP.md, "Keeping the PC awake", tells owners what to change in
+Windows for those cases.
+
+The clients cope with the connection going away and coming back: the web app reads the chat list
+again every 15 seconds while it is visible and whenever it gets focus or the device wakes (so a
+chat changed from another device catches up), reconnects a reply stream that has been silent for
+50 seconds (the PC sends at least a `: ping` every 20), and retries a settings save once after a
+409 by loading the settings again.
+
 ## Security model
 
-* Gateway listens on 127.0.0.1 only (plus 0.0.0.0 in the optional "Home network" mode).
+* Gateway listens on 127.0.0.1 only (plus 0.0.0.0 in the optional "Home Wi-Fi only" mode).
 * Remote access = `tailscale serve` (tailnet-only HTTPS). Never Tailscale Funnel. The share
   outlives Oracle: Oracle removes it when remote access is turned off, and the uninstaller removes
   it too (`Oracle.exe --cleanup-remote`). Both only touch a share that points at Oracle's own port.
@@ -98,19 +126,24 @@ program folder. Linux/macOS run headless (no tray) for development and CI.
   in `/proc/net/tcp`. Where the system can't be asked at all, such as on macOS, which is used only
   for development, the address rules alone decide and a warning is logged.)
   `tailscale serve` keeps the `.ts.net` Host and adds `X-Forwarded-For`, so its requests always
-  need pairing. Settings → "Require pairing on this PC" turns local trust off.
+  need pairing. Settings → "Require pairing on this PC too" turns local trust off.
 * **Pairing**: the PC shows a code `ABCD-EFGH` (+ QR). Codes are random (40 bits), expire after
-  10 minutes, can be redeemed at most 3 times (Safari + Home Screen app + native app), and at
-  most 4 are open at once. Wrong codes are limited to 10 per IP address per 10 minutes. When
+  10 minutes, can be redeemed at most 3 times (Safari + Home Screen app + native app; a code
+  for an API key only once), and at most 4 are open at once. Wrong codes are limited to 10 per IP address per 10 minutes. When
   300 wrong codes arrive within 10 minutes from all addresses together (someone guessing from
   many addresses), every open code is cancelled; pairing itself is never blocked, and a new code
   made on the PC works at once. Redeeming yields a device token (32 random bytes; only its
-  SHA-256 is stored in `devices.json`), sent as an HttpOnly, SameSite=Strict cookie
+  SHA-256 is stored in `devices.json`), sent to a browser as an HttpOnly, SameSite=Strict cookie
   `oracle_token` (Secure on HTTPS) and returned in JSON for the native app
-  (`Authorization: Bearer <token>`).
+  (`Authorization: Bearer <token>`; the app and API keys are not handed the cookie).
+  A browser paired on the PC itself (possible when "Require pairing on this PC too" is on) gets a
+  token that is accepted only from this PC (`"localOnly": true` in `devices.json`), as a cookie
+  or as a Bearer token: browsers send a cookie for 127.0.0.1 to every local port, so another
+  account's web server on the PC could otherwise collect and reuse it. A browser paired on
+  the PC by Oracle 1.0.0 is tied to the PC the first time its cookie arrives from the PC.
 * **PC-only actions**: making pairing codes and API keys, renaming or removing other devices,
   remote access, installing llama.cpp, the llama.cpp program and version, "Start with Windows",
-  "Require pairing on this PC" and adding model folders can only be changed from the PC itself
+  "Require pairing on this PC too" and adding model folders can only be changed from the PC itself
   (a paired device gets 403). See docs/API.md, "PC-only actions".
 * **API keys** for other apps are devices of kind `api`, made on the PC and shown once. They may
   only use `/v1/*`, `GET /api/models` and `POST /api/logout`.
@@ -147,5 +180,6 @@ program folder. Linux/macOS run headless (no tray) for development and CI.
 | `oracle/main.py` | Command line + startup. |
 | `oracle/web/` | The web app (plain HTML/CSS/JS, no build step). |
 | `tools/mockllama.py` | Fake llama-server router for tests and UI work. |
+| `tools/e2e_real.py` | What CI runs against the real thing: a real llama.cpp build and model, llama.cpp's live release list (a download for every graphics card), the built Oracle.exe and the installer (install, upgrade, uninstall). |
 | `packaging/` | PyInstaller spec, Inno Setup installer, icons. |
 | `ios/` | Native SwiftUI iPhone app (Xcode project). |

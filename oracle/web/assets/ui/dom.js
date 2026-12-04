@@ -53,6 +53,52 @@ export function clear(el) {
   return el;
 }
 
+const focusName = (el) => `${el.tagName}|${el.dataset.focusKey || el.getAttribute('aria-label') || el.textContent.trim()}`;
+
+/**
+ * Run rebuild() (which replaces what is inside container) and put keyboard focus back on the
+ * control with the same name, so a view that redraws doesn't throw the keyboard to the top of the
+ * page. Controls can carry data-focus-key when their label changes between redraws.
+ */
+export function keepFocus(container, rebuild) {
+  const before = document.activeElement;
+  const key = before && before !== document.body && container.contains(before) ? focusName(before) : null;
+  rebuild();
+  if (key === null) return;
+  const now = document.activeElement;
+  if (now && now !== document.body && now.isConnected && container.contains(now)) return;
+  const match = [...container.querySelectorAll('button, a[href], input, textarea, select, [tabindex]')]
+    .find((el) => !el.disabled && focusName(el) === key);
+  match?.focus({ preventScroll: true });
+}
+
+/**
+ * Arrow keys and a single Tab stop for a group of role="radio" buttons (role="radiogroup"): the
+ * checked one (or the first) is in the Tab order, the arrows move to the next one and choose it.
+ * Call sync() after changing aria-checked from code.
+ */
+export function radioKeys(group) {
+  const radios = () => [...group.querySelectorAll('[role="radio"]')].filter((r) => !r.disabled);
+  const sync = () => {
+    const all = radios();
+    const stop = all.find((r) => r.getAttribute('aria-checked') === 'true') || all[0];
+    for (const r of all) r.tabIndex = r === stop ? 0 : -1;
+  };
+  group.addEventListener('keydown', (e) => {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    const all = radios();
+    const i = all.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    const next = all[(i + step + all.length) % all.length];
+    next.focus();
+    next.click();
+  });
+  sync();
+  return sync;
+}
+
 export function switchControl(checked, onChange, label) {
   const btn = h('button', { type: 'button', role: 'switch', class: 'switch', 'aria-checked': String(!!checked), 'aria-label': label });
   btn.addEventListener('click', () => {
@@ -92,8 +138,9 @@ export function segmented(options, value, onChange, { label = '', block = false 
   return group;
 }
 
-export function progressBar(fraction, cls = '') {
-  const bar = h('div', { class: `progress ${cls}`.trim(), role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('span'));
+/** A progress bar. label says what is progressing ("Downloading Gemma 4 12B") for screen readers. */
+export function progressBar(fraction, cls = '', label = '') {
+  const bar = h('div', { class: `progress ${cls}`.trim(), role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': label || 'Progress' }, h('span'));
   setProgress(bar, fraction);
   return bar;
 }
@@ -256,6 +303,12 @@ export async function copyText(text) {
   ta.remove();
   return ok;
 }
+
+let lastInput = 'pointer';
+document.addEventListener('keydown', (e) => { if (!e.metaKey && !e.ctrlKey && !e.altKey) lastInput = 'keyboard'; }, true);
+document.addEventListener('pointerdown', () => { lastInput = 'pointer'; }, true);
+/** True when the person's last action was a key press (they are driving the app with the keyboard). */
+export const usingKeyboard = () => lastInput === 'keyboard';
 
 export function announce(text) {
   const el = document.getElementById('announcer');

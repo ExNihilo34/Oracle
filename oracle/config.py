@@ -140,6 +140,7 @@ def default_settings() -> dict[str, Any]:
         "autoLoadLastModel": True,
         "modelFolders": default_model_folders(),
         "remoteMode": "off",
+        "keepAwake": True,
         "requireLoginOnPC": False,
         "idleUnloadMinutes": 0,
         "engineBackend": "auto",
@@ -183,11 +184,12 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     """Fill in anything missing or invalid, so older or hand-edited files work."""
     out = default_config()
     for k, v in cfg.items():
-        if k == "settings" and isinstance(v, dict):
-            out["settings"].update(v)
-        elif k == "engine" and isinstance(v, dict):
-            out["engine"].update(v)
-        elif k in out:
+        if k not in out:
+            continue
+        if k in ("settings", "engine"):
+            if isinstance(v, dict):  # (anything else: the defaults stay)
+                out[k].update(v)
+        else:
             out[k] = v
     s = out["settings"]
     d = default_settings()
@@ -204,8 +206,20 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
                 s[key] = default
     s["idleUnloadMinutes"] = max(0, min(MAX_IDLE_UNLOAD_MINUTES, s["idleUnloadMinutes"]))
     s["modelFolders"] = [str(f) for f in s["modelFolders"] if isinstance(f, str) and f.strip()]
-    if not isinstance(out["models"], dict):
-        out["models"] = {}
+    # Per-model settings: an object of objects (an entry of any other kind is dropped).
+    models = out["models"] if isinstance(out["models"], dict) else {}
+    out["models"] = {mid: ms for mid, ms in models.items() if isinstance(mid, str) and isinstance(ms, dict)}
+    e = out["engine"]
+    for key, default in default_config()["engine"].items():
+        if isinstance(default, str):
+            if not isinstance(e.get(key), str):
+                e[key] = default
+        elif isinstance(e.get(key), bool) or not isinstance(e.get(key), (int, float)) or not math.isfinite(e[key]):
+            e[key] = default  # lastUpdateCheck: a time in seconds
+    for key in ("version", "installedVersion"):
+        default = default_config()[key]
+        if type(out[key]) is not type(default):
+            out[key] = default
     dl = out.get("downloaded")
     out["downloaded"] = list(dict.fromkeys(x for x in dl if isinstance(x, str) and x)) if isinstance(dl, list) else []
     for key, default in (("port", DEFAULT_PORT), ("classicPort", DEFAULT_CLASSIC_PORT)):
@@ -237,7 +251,9 @@ class ConfigStore:
     """Thread-safe owner of config.json. get() returns a deep copy; update()
     applies a function to a copy and saves it atomically.
 
-    Only a damaged file (not JSON, not an object) is set aside and replaced by the defaults. When
+    Only a damaged file (not JSON, not an object, or contents Oracle can't make sense of) is set
+    aside and replaced by the defaults. A value of the wrong kind in an otherwise good file is
+    replaced by its default (see normalize). When
     the file exists but can't be read (on Windows usually another program holding it open for a
     moment), the read is retried; if it still fails, Oracle runs on the defaults in memory
     (``unreadable`` is True) and never writes them over the file, so nothing the user set up is
@@ -285,24 +301,32 @@ class ConfigStore:
             self.unreadable = False
             return default_config()
         except ValueError:
-            # Keep the broken file for inspection and start fresh so Oracle always opens.
-            try:
-                self.path.rename(self.path.with_name(f"{self.path.name}.broken-{int(time.time())}"))
-            except OSError:
-                pass
-            self.unreadable = False
-            return default_config()
+            return self._set_aside()
         except OSError as e:
             if not again:
                 log.error("Can't read %s (%s); using default settings until it can be read.", self.path, e)
             self.unreadable = True
             return default_config()
+        try:
+            cfg = normalize(raw)
+            _fill_in_folder_variables(cfg)
+        except Exception:  # noqa: BLE001 - a file Oracle can't make sense of must never stop it from starting
+            log.exception("%s has contents Oracle can't use; starting with default settings.", self.path)
+            return self._set_aside()
         if again:
             log.info("%s can be read again; using the settings in it.", self.path)
         self.unreadable = False
-        cfg = normalize(raw)
-        _fill_in_folder_variables(cfg)
         return cfg
+
+    def _set_aside(self) -> dict[str, Any]:
+        """Keep a damaged file for inspection (config.json.broken-<time>) and start fresh, so
+        Oracle always opens."""
+        try:
+            self.path.rename(self.path.with_name(f"{self.path.name}.broken-{int(time.time())}"))
+        except OSError:
+            pass
+        self.unreadable = False
+        return default_config()
 
     def _reload_if_unreadable(self) -> None:
         """With self._lock held: read a file that couldn't be read before, once and without

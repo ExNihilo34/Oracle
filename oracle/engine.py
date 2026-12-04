@@ -1296,7 +1296,8 @@ def vc_redist_url(machine: str = _platform.machine()) -> str:
 
 
 async def version(server_path: Path) -> str:
-    """The build tag of a llama-server ("version: 12939 (abc)" -> "b12939").
+    """The build tag of a llama-server ("version: 1.1.1-dev (build 12977, commit abc)" -> "b12977";
+    older builds: "version: 12939 (abc)" -> "b12939").
     Raises UserError (plain English) when it can't be started or answered oddly."""
     code, out = await _run_server(server_path, "--version")
     found = parse_version_output(out)
@@ -1363,7 +1364,14 @@ async def supports_router(server_path: Path) -> bool:
 
 
 def parse_version_output(text: str) -> str:
-    m = re.search(r"^\s*version:\s*b?(\d+)\b", text or "", re.MULTILINE | re.IGNORECASE)
+    """The build tag ("b12977") from ``llama-server --version``; "" if there is none.
+
+    Current builds print ``version: 1.1.1-dev (build 12977, commit abc1234)`` (the first number
+    is llama.cpp's own version, not the build), older ones ``version: 12939 (abc1234)``."""
+    text = text or ""
+    m = re.search(r"^\s*version:[^\n(]*\(build\s+(\d+)\b", text, re.MULTILINE | re.IGNORECASE)
+    if m is None:
+        m = re.search(r"^\s*version:\s*b?(\d+)\s*(?:\(|$)", text, re.MULTILINE | re.IGNORECASE)
     return f"b{m.group(1)}" if m else ""
 
 

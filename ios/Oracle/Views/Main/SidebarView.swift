@@ -4,7 +4,11 @@ import SwiftUI
 struct SidebarView: View {
     @Environment(AppModel.self) private var app
     var onNavigate: () -> Void
+    /// iPhone: the list is a drawer that closes when a chat is chosen, so the search ends with it
+    /// (on iPad the list stays next to the chat and keeps its search).
+    var endsSearchOnNavigate = false
     @State private var query = ""
+    @State private var isSearching = false
 
     var body: some View {
         List {
@@ -15,7 +19,7 @@ struct SidebarView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.sidebar)
         .environment(\.defaultMinListRowHeight, 28)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search chats")
+        .searchable(text: $query, isPresented: $isSearching, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search chats")
         .refreshable {
             await app.refreshChats()
         }
@@ -118,7 +122,7 @@ struct SidebarView: View {
         let ref = ChatRef(id: chat.id, title: chat.displayTitle)
         return Button {
             app.openChat(chat.id)
-            onNavigate()
+            didNavigate()
         } label: {
             ChatRow(chat: chat, isCurrent: isCurrent)
         }
@@ -176,6 +180,14 @@ struct SidebarView: View {
 
     private func startNewChat() {
         app.newChat()
+        didNavigate()
+    }
+
+    private func didNavigate() {
+        if endsSearchOnNavigate {
+            query = ""
+            isSearching = false
+        }
         onNavigate()
     }
 }

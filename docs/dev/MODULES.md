@@ -8,14 +8,19 @@ Each module below has a fixed public API so modules can be built and tested inde
 
 * Python ≥ 3.10 syntax (the Windows build uses 3.12). `from __future__ import annotations` at the
   top of each module. Type hints on public functions.
-* Runtime dependencies (already chosen; do not add others): `aiohttp`, `pystray`, `Pillow`,
-  `segno`. Dev: `pytest`, `pytest-asyncio` (asyncio_mode = auto), `ruff`. Everything else: stdlib.
-  Windows APIs via `ctypes` / `winreg` (no pywin32).
-* Use the shared venv: `/home/user/.venv-oracle/bin/python -m pytest tests/test_<module>.py -q`
-  and `/home/user/.venv-oracle/bin/ruff check <your files>`.
-* Only edit the files your task names. Never edit `oracle/schema.py`, `oracle/config.py`,
-  `oracle/procutil.py`, `pyproject.toml` or another task's files; if you need a change there,
-  say so in your final report.
+* Runtime dependencies: `aiohttp`, `pystray`, `Pillow`, `segno`, and nothing else without a good
+  reason (each one ends up inside Oracle.exe). Dev: `pytest`, `pytest-asyncio`
+  (asyncio_mode = auto), `ruff`, `pyinstaller`. Everything else: stdlib. Windows APIs via
+  `ctypes` / `winreg` (no pywin32). A new dependency goes into `requirements.txt` and
+  `pyproject.toml` (oldest version that works) and `requirements-lock.txt` (the exact version CI
+  and the release build install).
+* Setup: `python -m venv .venv`, activate it, `pip install -r requirements-dev.txt`. Before a
+  pull request run `pytest -q` (or `pytest tests/test_<module>.py -q` while working) and
+  `ruff check .`; CI runs both, on Linux and on Windows.
+* `oracle/schema.py` (the JSON shapes and the `Backend` protocol) and `oracle/config.py` (the
+  config keys and file names) are shared by every module, the web app and the iPhone app. A
+  change there is a change to the contracts in this file and in `docs/API.md`: update them in
+  the same pull request.
 * Windows-only code must import cleanly on Linux (guard with `sys.platform == "win32"`) and have
   a working fallback, so the test suite runs on Linux. Windows code paths are additionally run
   by CI on a Windows runner, so write them carefully (exact registry paths, ctypes signatures).
@@ -30,7 +35,7 @@ Each module below has a fixed public API so modules can be built and tested inde
 
 ---
 
-## oracle/config.py (done)
+## oracle/config.py
 `Paths` (`Paths.default()`, `Paths.standard()`, `Paths.at(dir)`, `.ensure()`), `custom_home()`,
 `ConfigStore(path)` with `.get()` (deep copy), `.update(fn)` and `.refresh()` (while config.json
 can't be read, `.unreadable` is True and the defaults stand in, never written over the file;
@@ -60,14 +65,16 @@ def custom_home() -> str   # ORACLE_LOCALAI_HOME; else ORACLE_HOME, but only if 
                            # Client set ORACLE_HOME to their program folder); else "" (standard folder)
 ```
 
-## oracle/procutil.py (done)
+## oracle/procutil.py
 `hidden_kwargs()`, `run(args, timeout)`, `await run_async(args, timeout, env, cwd) -> (code, output)`,
 `Job(kill_on_close=True)` with `.assign(pid)`, `.terminate()`, `.close()`; `app_job()`.
 
 ## oracle/hardware.py
 ```python
 async def detect() -> Hardware            # never raises; partial info is fine
-def recommend_backend(hw: Hardware) -> str  # "cuda" if NVIDIA; "vulkan" if AMD/Intel GPU; else "cpu"
+def recommend_backend(hw: Hardware) -> str  # "cuda": NVIDIA (compute capability 5.0+ or unknown);
+                                            # "vulkan": AMD, Intel Arc / discrete Intel, older NVIDIA;
+                                            # else "cpu" (also plain Intel integrated graphics, and macOS)
 def summary(hw: Hardware) -> str          # "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM"
 def parse_nvidia_smi_csv(text: str) -> list[GPU]   # --query-gpu=name,memory.total,memory.free,driver_version,compute_cap --format=csv,noheader,nounits (MiB)
 def parse_nvidia_cuda_version(text: str) -> str    # "CUDA Version: 13.0" in plain `nvidia-smi` output -> "13.0"
@@ -109,7 +116,7 @@ def select_assets(rel: Release, backend: str, hw: Hardware, platform: str, machi
 def backends_for(hw: Hardware) -> list[str]           # offered backends, best first
 def server_binary_name() -> str                       # "llama-server.exe" on Windows
 def find_existing() -> list[Path]                     # PATH, winget %LOCALAPPDATA%\Microsoft\WinGet\Packages\ggml.llamacpp_*, C:\llama.cpp, ~\llama.cpp
-async def version(server_path: Path) -> str           # parse `--version` ("version: 12939 (abc)" -> "b12939")
+async def version(server_path: Path) -> str           # parse `--version` ("version: 1.1.1-dev (build 12939, commit abc)" -> "b12939"; the older "version: 12939 (abc)" too)
 async def list_devices(server_path: Path) -> list[str]  # `--list-devices`, lines like "CUDA0: NVIDIA ... (12281 MiB, 11000 MiB free)"; [] for "(none)"
 async def supports_router(server_path: Path) -> bool    # `--help` mentions --models-preset
 def vc_runtime_ok() -> bool                            # Windows: vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll in System32; True elsewhere
@@ -251,7 +258,11 @@ class Supervisor:
                                      #   --port X --api-key-file K [--sleep-idle-seconds S] [extra]`, cwd = exe folder,
                                      #   own Job; return when GET /health == 200 (60 s timeout) or raise UserError with
                                      #   the last log lines if it exits. Key file: 32 random url-safe bytes, created once.
-                                     #   Port 0: first free of 18080..18099 on 127.0.0.1, else any free port.
+                                     #   Port 0: first free of 18080..18099 on 127.0.0.1, else any free port. No request
+                                     #   carries the key until listener_owner() says the listener on the port is
+                                     #   this llama-server; when it is another program and Oracle chose the port
+                                     #   itself, it tries another one (up to 3), else the start fails ("Another
+                                     #   program is using the port Oracle picked for llama.cpp. ...").
     async def stop(self) -> None     # best effort: unload loaded models, then terminate the Job, wait ≤ 10 s
     async def restart(self) -> None
     state: str; message: str         # stopped | starting | running | restarting | error
@@ -274,8 +285,12 @@ class RouterClient:
     def __init__(self, base_url: str, api_key: str, session: aiohttp.ClientSession | None = None)
     async def health(self) -> bool
     async def models(self, reload: bool = False) -> list[RouterModel]   # GET /models[?reload=1]
-    async def load(self, model_id: str) -> None      # POST /models/load (400 "already loaded" is fine)
-    async def unload(self, model_id: str) -> None
+    suspended: bool                                   # True while llama-server starts, restarts or stops: requests
+                                                      # that would carry the key raise UserError 503 instead
+    async def load(self, model_id: str) -> bool      # POST /models/load. False: it was running already; raises
+                                                      # ModelLimitReached (UserError 503) while llama.cpp has no room
+    async def unload(self, model_id: str) -> bool    # False: it wasn't running; returns at once, the model stays
+                                                      # "loaded" until its process exits (then an "unloaded" event)
     async def download(self, model_id: str) -> None  # POST /models {"model": id, "sidecars": ["mmproj"]}
     async def delete(self, model_id: str) -> None    # DELETE /models?model=
     async def events(self, on_open: Callable[[], None] | None = None) -> AsyncIterator[RouterEvent]
@@ -291,24 +306,36 @@ class RouterClient:
         # "stats": MessageStats from the final timings/usage}. Cancellation (asyncio.CancelledError)
         # closes the HTTP response promptly.
     async def close(self) -> None
+def listener_owner(port: int, pid: int, job=None) -> str
+    # who listens on 127.0.0.1:port: LISTENER_OURS (process pid, or on Windows a process in the Job
+    # Object job), LISTENER_OTHER, LISTENER_NONE or LISTENER_UNKNOWN (the system can't be asked).
+    # Windows: GetExtendedTcpTable; Linux: /proc.
 ```
+Switching models (`oracle/app.py`): one switch runs at a time and a newer pick supersedes the one
+in progress. With `--models-max 1` Oracle unloads the other models, waits until llama.cpp reports
+them gone, then loads; `ModelLimitReached` is retried, not shown as a failure. The picked model is
+reported as loading throughout.
 
 ## tools/mockllama.py
 A fake llama-server router (aiohttp) for tests and UI work: `python tools/mockllama.py
 --models-preset P --port N --api-key-file K ...` (accepts and ignores unknown flags; `--version`
-prints `version: 12939 (mock)`; `--list-devices` prints `Available devices:\n  CPU: Mock CPU (16384 MiB, 8192 MiB free)`;
+prints `version: 1.1.1-dev (build 12939, commit mock)`; `--list-devices` prints `Available devices:\n  CPU: Mock CPU (16384 MiB, 8192 MiB free)`;
 `--help` lists `--models-preset`). Reads sections from the preset INI as models (`source: "preset"`)
 plus a fake cache model `ggml-org/tiny-mock-GGUF:Q4_K_M`. Implements with llama-server's auth rules
 (`/health` public): `GET /health`, `GET /models` and `/v1/models` (router format), `POST /models/load`
-(returns at once; "loading" ~1.2 s with SSE progress 0→1 then "loaded"; LRU unload beyond
-`--models-max`), `POST /models/unload`, `GET /models/sse`, `POST /models` (fake download ~2 s with
+(returns at once; "loading" ~1.2 s with SSE progress 0→1 then "loaded"; like the real router it
+answers 500 "model limit reached, try again later" when `--models-max` models hold a slot and 400
+when the model is already running), `POST /models/unload` (returns at once; the model keeps its
+slot until its process has "exited", `MOCKLLAMA_UNLOAD_SECONDS`, default 0.3), `GET /models?reload=1`
+(unloads models whose preset changed), `GET /models/sse`, `POST /models` (fake download ~2 s with
 `download_progress` events, then it appears as a cache model), `DELETE /models`, `GET /props`,
 `POST /v1/chat/completions` (stream + non-stream; streams a reply word by word ~40 words/s,
 markdown-rich: a heading, a list, a code block, a table, depending on the prompt; streams
 `reasoning_content` first if the request text contains "think"; honours disconnects; final chunk
 `timings`, and `usage` when asked; routes by "model" and autoloads like the real router; 400 for
 unknown models), `/v1/completions` minimal. `MOCKLLAMA_FAIL_LOAD=<id>` makes that model fail
-(status unloaded + failed + exit_code 1). Also importable: `create_app(preset_path, api_key, models_max) -> aiohttp.web.Application`.
+(status unloaded + failed + exit_code 1). Also importable:
+`create_app(preset_path, api_key, models_max, *, ..., unload_seconds=None) -> aiohttp.web.Application`.
 
 ## oracle/chats.py
 ```python
@@ -331,22 +358,29 @@ Completer = Callable[[str, list[dict], Callable[[str, str], None]], Awaitable[di
 class ChatManager:
     def __init__(self, store: ChatStore, complete: Completer,
                  current_model: Callable[[], tuple[str, str]],      # (id, friendly name)
-                 ensure_loaded: Callable[[], Awaitable[None]])      # waits for the model or raises UserError
+                 ensure_loaded: Callable[[], Awaitable[None]],      # waits for the model or raises UserError
+                 *, sees_pictures: Callable[[str], bool] | None = None)  # can this model read pictures?
+                    # None: every model. For one that can't, pictures of earlier messages are sent as
+                    # a "[picture]" note, so a chat with a picture continues on a text-only model.
     async def send(self, chat_id, content: str, images: list[str] | None = None) -> tuple[Message, str]
     async def regenerate(self, chat_id) -> str
     async def stop(self, chat_id) -> None
     def stream(self, chat_id) -> AsyncIterator[StreamEvent]
     def generating(self, chat_id) -> bool
+    def busy(self) -> bool                         # a reply is being written in any chat (main.wants_awake)
     async def shutdown(self) -> None
 ```
 Chat ids: `uuid4().hex[:16]`; message ids `uuid4().hex[:12]`; validate ids (`^[a-f0-9]{8,32}$`) before
-touching files. Send: content or images required; ≤ 8 images, each `data:image/(png|jpeg|webp|gif);base64,`
-≤ 8 MB; appends the user message + a pending assistant message, saves, and generates in an
+touching files. Send: content or images required; ≤ 8 images, each `data:image/(png|jpeg|gif);base64,`
+≤ 8 MB (checked against the picture's first bytes; WebP is refused with a message that says to save
+it as PNG or JPEG); appends the user message + a pending assistant message, saves, and generates in an
 asyncio Task NOT tied to the HTTP request. Title = first line of the first user message (≤ 60 chars,
 cut at a word) when empty. Deltas update the in-memory pending message; save every 2 s and at the
 end. Subscribers (asyncio.Queue per stream, bounded; a full queue drops the subscriber's deltas and
 sends it a fresh snapshot instead) get `snapshot`, `delta`s, then `done`/`error`. Stop keeps partial
-text (`error: "Stopped"`). Failures keep partial text and set `error` (plain English). OpenAI messages
+text (`error: "Stopped"`). Failures keep partial text and set `error` (plain English). A reply
+that ends because the model's context is full (`finishReason == "length"` with text) is kept as a
+normal reply with `truncated: true`; clients show a note under it. OpenAI messages
 = system prompt (chat's, else empty) + history (skip pending and empty errored assistant messages);
 user images become `[{"type":"text",...},{"type":"image_url","image_url":{"url":...}}]` parts; trim the
 oldest turns when the text exceeds ~400k characters. Regenerate drops the last assistant message
@@ -405,6 +439,13 @@ ARCHITECTURE.md, including the PC-only actions and API keys (devices of kind `"a
 `GET /api/models`, `POST /api/logout` only). `Auth.on_paired: Callable[[Device], None] | None`
 is called on the event loop with a copy of the new Device after every successful pairing (e.g.
 to tell the person at the PC); an exception in it is logged and the pairing still succeeds.
+`Auth.pair(code, name, kind, ip, *, from_pc=False)`: a `browser` paired with `from_pc` is stored
+with `localOnly: true`; `Auth.authenticate`/`still_valid` accept such a token only when
+`AuthResult.from_pc` holds. `DeviceStore.add(..., local_only=False)`, `.local_only(id)`,
+`.keep_on_this_pc(id)` (a `browser` paired on the PC by 1.0.0 is tied to it the first time its
+cookie arrives from the PC). Only a `browser` pairing sets the cookie.
+SSE JSON is written by `_json_bytes`, which escapes U+0085, U+2028 and U+2029 (some clients end a
+line there).
 SSE: `text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`, a `: ping` comment
 every 20 s; it ends when the client's access is revoked. `/v1/*`: forward method, path, query and
 body to `backend.upstream()` with `Authorization: Bearer <internal key>` (only allowlisted client
@@ -430,7 +471,30 @@ def show_error(title: str, message: str) -> None     # MessageBoxW on Windows, s
 def show_info(title: str, message: str) -> None      # MessageBoxW (info icon) on Windows, stderr elsewhere (never the log)
 def taskbar_is_light() -> bool                       # HKCU\...\Themes\Personalize SystemUsesLightTheme == 1; False on error/elsewhere
 def is_frozen() -> bool
+def quiet_error_boxes() -> None                      # SetErrorMode(0x8003) once at start; helper programs inherit it
+def on_quit_request(name: str, callback) -> bool     # running Oracle: named event Local\<name>-quit, callback on its own thread
+def request_quit(name: str = "OracleLocalAI", timeout: float = 20.0) -> bool  # Oracle.exe --quit: set it, wait for the mutex to go
+def instance_running(name: str = "OracleLocalAI") -> bool
+def on_battery() -> bool
+class KeepAwake:                                     # PowerCreateRequest / PowerSetRequest(SystemRequired)
+    def set(self, on: bool) -> bool; def close(self) -> None; active: bool
 ```
+
+## oracle/main.py
+Command line and startup (`python -m oracle`, `Oracle.exe`): `--autostart`, `--headless`,
+`--no-window`, `--port`, `--home`, `--server-path`, `--verbose`, `--version` and `--quit` (asks the
+running Oracle to quit through `winsys.request_quit`, waits until it has, exit code 0; Setup and the
+uninstaller run it before touching files). `Runner` runs the app on its own thread and the tray on
+the main thread; `Runner.quit()` is safe at any time, also before the app exists and after its loop
+has closed. A start failure shows one plain message box: another Oracle on the port (asked through
+`/api/ping`), another program on the port, a port Windows refuses, or anything else with the log's
+path. `wants_awake(app, on_battery)` decides every 5 s whether `winsys.KeepAwake` is held: while a
+reply is being written (`ChatManager.busy()`), and while remote access is on unless the PC runs on
+battery or the `keepAwake` setting is off. `packaging/launcher.py` (the exe's entry point) also
+handles `--cleanup-remote` for the uninstaller: it removes Oracle's Tailscale share and clears
+`installedVersion` in `config.json`, so that installing the same version again registers "start
+with Windows" as a first install does. It catches any unexpected error and shows one message box
+instead of PyInstaller's traceback window.
 
 ## oracle/tray.py
 ```python
@@ -453,13 +517,28 @@ pystray menu (rebuilt on change via `icon.update_menu()`): **Open Oracle** (defa
 separator, **Connect iPhone…**, **Open classic Llama Chat**, **Settings…**, separator,
 **Start with Windows** (checkbox), **Quit Oracle**. Callbacks may be called from pystray's thread;
 the app marshals them onto its event loop. **Connect iPhone…** opens `#/settings/iphone`, except
-when "Require pairing on this PC" is on (the page itself would need a code): then a pairing code
+when "Require pairing on this PC too" is on (the page itself would need a code): then a pairing code
 is made with `Gateway.new_pair_code()` on the app's loop (`asyncio.run_coroutine_threadsafe`,
 from a separate thread, 15-second limit) and shown with `winsys.show_info` (one box at a time).
 
 ## oracle/web/  (the web app)
 Plain HTML/CSS/JS, no build step, no CDN, no external fonts; works offline. See
-docs/dev/WEB_UI.md.
+docs/dev/WEB_UI.md. `assets/ui/downloads.js` holds what Settings → Models and first-run setup share
+about model downloads: rows with progress written in place, a stopped download with its reason and
+"Continue download" / "Delete partial files", and the toast raised anywhere in the app when a
+download stops. `assets/ui/paircode.js` formats the pairing code as it is typed and places the
+caret (no DOM; `tests/web/paircode.test.mjs`).
+
+## tools/ui_preview.py
+Serves `oracle/web` and fakes the whole HTTP API in memory (`--first-run`, `--unauth`, `--remote`;
+see its docstring for the prompts that produce special replies). Pages get the gateway's own
+security headers (`oracle.gateway.auth.add_security_headers`). Test helpers, all POST, under
+`/__preview/`: `drop-events?seconds=N`, `finish-setup`, `delay?what=send|chat|create&seconds=N`,
+`stall-streams`, `restart`, `fail-downloads`, `engine-problem?kind=install|vc|fixed` (`fixed`: what
+kept llama.cpp from starting was put right, so the next `POST /api/server/restart` starts it).
+`tests/web/smoke.mjs`
+drives it with Playwright, and runs one part against the real `oracle.app.App` with
+`tools/mockllama.py`.
 
 ## ios/
 Native SwiftUI app; see docs/dev/IOS.md.

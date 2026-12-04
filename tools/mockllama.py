@@ -18,13 +18,21 @@ parses. The behaviour mirrors llama-server b12939 started without a model (route
   listed: a section named like a downloaded model merges into it and makes it a "preset" model
   only at startup; a reload applies the section's options but keeps the source, and removing the
   section drops only models that aren't downloaded. ``[*]`` options apply to every model.
-* ``POST /models/load`` returns at once; the model is "loading" for ~1.2 s (SSE progress 0 -> 1)
-  and then "loaded". Beyond ``--models-max`` the least recently used model is unloaded.
-* ``POST /models/unload`` (unloading a model that is still loading force-kills it: status
-  "unloaded" with ``exit_code`` 99 and ``failed: true`` until it is loaded again), ``POST /models``
-  (fake ~2 s download with ``download_progress`` events; the model then shows up as a cache
-  model), ``DELETE /models?model=`` (500 for a name the router doesn't list or a model that isn't
-  from the cache), ``GET /props``.
+* ``POST /models/load`` (400 "model is already running" for a model that is loading, loaded,
+  sleeping or still on its way out): the model is "loading" for ~1.2 s (SSE progress 0 -> 1) and
+  then "loaded". At ``--models-max`` the router first makes room like llama.cpp's scheduler: it
+  stops the least recently used model that is ready (loaded or sleeping), not answering a request
+  and not already stopping, and waits until that model's process is gone. When there is no such
+  model (every running one is loading, busy or already stopping), the load is refused with
+  500 "model limit reached, try again later".
+* ``POST /models/unload`` answers at once, but the model keeps its status (and its place under
+  ``--models-max``) until its process has exited: ~0.3 s for a loaded model, ~0.05 s for one that
+  is still loading, which is force-killed (status "unloaded" with ``exit_code`` 99 and
+  ``failed: true`` until it is loaded again). Only then does the "unloaded" event go out.
+  ``GET /models?reload=1`` stops running models whose preset options changed and answers once they
+  are gone. ``POST /models`` (fake ~2 s download with ``download_progress`` events; the model then
+  shows up as a cache model), ``DELETE /models?model=`` (500 for a name the router doesn't list or
+  a model that isn't from the cache; a running model is stopped first), ``GET /props``.
 * ``--sleep-idle-seconds N``: a loaded model unused for N seconds goes to "sleeping" and wakes on
   the next request.
 * ``GET /models/sse``: ``data: {"model":..,"event":..,"data":{..}}`` lines. Status changes use the
@@ -42,6 +50,8 @@ Test hooks (mock only):
   ``failed: true``, ``exit_code: 1``).
 * ``MOCKLLAMA_FAIL_DOWNLOAD=<id>[,<id>...]``: downloading that model fails (``download_failed``).
 * ``MOCKLLAMA_SPEED=<factor>``: divide every delay by this factor (e.g. 20 for fast tests).
+* ``MOCKLLAMA_UNLOAD_SECONDS=<seconds>``: how long a loaded model's process takes to exit after an
+  unload (default 0.3, before the speed factor), like a big model freeing its memory.
 * ``MOCKLLAMA_EXIT_AFTER=<seconds>``: exit abruptly (code 3) that long after starting, like a crash.
 * ``MOCKLLAMA_STATUS_EVENT=<name>``: SSE event name used for status changes.
 * ``MOCKLLAMA_CACHE_DIR=<folder>``: remember downloaded and unfinished downloads in
@@ -73,13 +83,18 @@ from typing import Any
 
 from aiohttp import web
 
-VERSION_LINE = "version: 12939 (mock)"
+BUILD_NUMBER = 12939
+# What `llama-server --version` prints: llama.cpp's own version, then the build number (the release tag).
+VERSION_LINE = f"version: 1.1.1-dev (build {BUILD_NUMBER}, commit mock)"
 BUILD_INFO = "b12939-mock"
 CACHE_MODEL_ID = "ggml-org/tiny-mock-GGUF:Q4_K_M"
 DEFAULT_PORT = 9931
 PUBLIC_PATHS = frozenset({"/health", "/v1/health", "/"})
 RUNNING = ("loaded", "loading", "sleeping")
 EXIT_FORCE_KILLED = 99  # what b12939 reports for a model instance it killed while it was loading
+UNLOAD_SECONDS = 0.3  # a loaded model's process exiting after an unload (see MOCKLLAMA_UNLOAD_SECONDS)
+KILL_SECONDS = 0.05  # a force-killed (still loading) model's process being noticed as gone
+MSG_MODEL_LIMIT = "model limit reached, try again later"
 CACHE_FILE = "mockllama-cache.json"
 INT_MAX = 2 ** 31 - 1  # llama.cpp reads integer options with std::stoi
 
@@ -250,6 +265,9 @@ class MockModel:
     download_task: asyncio.Task | None = None
     sidecars: list[str] = field(default_factory=list)
     cached: bool = False  # its files are in the download cache (survives losing its preset section)
+    stopping: bool = False  # asked to unload; still "running" until its process has exited
+    gone: asyncio.Event | None = None  # set when the process of a stopping model has exited
+    busy: int = 0  # requests it is answering right now (a busy model is never unloaded to make room)
 
 
 def _env_list(name: str) -> set[str]:
@@ -274,8 +292,10 @@ class MockRouter:
     def __init__(self, preset_path: str | None, api_keys: list[str], models_max: int, *,
                  speed: float = 1.0, fail_load: set[str] | None = None,
                  fail_download: set[str] | None = None, status_event: str = "status_change",
-                 cache_dir: str | None = None, sleep_idle_seconds: float = 0.0, strict: bool = False):
+                 cache_dir: str | None = None, sleep_idle_seconds: float = 0.0, strict: bool = False,
+                 unload_seconds: float = UNLOAD_SECONDS):
         self.preset_path = preset_path
+        self.unload_seconds = max(0.0, float(unload_seconds))
         self.api_keys = [k for k in api_keys if k]
         self.models_max = max(0, int(models_max))
         self.speed = speed if speed > 0 else 1.0
@@ -463,30 +483,48 @@ class MockRouter:
     # -- load / unload ------------------------------------------------------
 
     def start_load(self, m: MockModel) -> asyncio.Task:
+        """Start loading ``m`` now, whatever else is running (see load_model for the router's
+        own rules)."""
         if m.load_task is not None and not m.load_task.done():
             return m.load_task
         m.status = "loading"
         m.failed = False
         m.exit_code = 0
+        self._stopped(m)
         self.stats["loads"] += 1
-        self._evict_for(m)
         log_line(f"srv  load: loading model '{m.id}'")
         m.load_task = self.spawn(self._load(m))
         return m.load_task
 
-    def _evict_for(self, m: MockModel) -> None:
+    def _at_limit(self, m: MockModel) -> bool:
         if self.models_max <= 0:
+            return False
+        return sum(1 for x in self.models.values() if x is not m and x.status in RUNNING) >= self.models_max
+
+    async def _make_room(self, m: MockModel) -> None:
+        """llama.cpp's make_room(): while the limit is reached, stop the least recently used
+        model that is ready, idle and not already stopping, and wait until it is gone."""
+        while self._at_limit(m):
+            victims = [x for x in self.models.values() if x is not m and x.status in ("loaded", "sleeping")
+                       and not x.stopping and x.busy == 0]
+            if not victims:
+                return  # every running model is busy: load_model() reports the limit
+            victim = min(victims, key=lambda x: x.last_used)
+            log_line(f"srv  load: limits reached, removing LRU name={victim.id}")
+            self.request_stop(victim)
+            await self.wait_stopped(victim)
+
+    async def load_model(self, m: MockModel) -> None:
+        """llama.cpp's load(): make room, then start the load, or refuse it with
+        "model limit reached" when there is still no room."""
+        await self._make_room(m)
+        if m.status != "unloaded":
+            log_line(f"srv  load: model {m.id} is not ready")
             return
-        while True:
-            running = [x for x in self.models.values() if x is not m and x.status in RUNNING]
-            if len(running) < self.models_max:
-                return
-            idle = [x for x in running if x.status != "loading"]
-            if not idle:
-                return
-            victim = min(idle, key=lambda x: x.last_used)
-            log_line(f"srv  load: unloading least recently used model '{victim.id}'")
-            self.unload_now(victim)
+        if self._at_limit(m):
+            log_line(f"srv  load: {MSG_MODEL_LIMIT}")
+            raise ApiError(500, MSG_MODEL_LIMIT)
+        self.start_load(m)
 
     async def _load(self, m: MockModel) -> None:
         stages = ["text_model"] + (["mmproj_model"] if m.vision else [])
@@ -499,6 +537,7 @@ class MockRouter:
                     await asyncio.sleep(step_delay)
                 log_line(f"srv  load: model '{m.id}' failed to load (mock)")
                 m.status, m.failed, m.exit_code = "unloaded", True, 1
+                self._stopped(m)
                 self.notify_status(m, "unloaded")
                 return
             for stage in stages:
@@ -512,17 +551,19 @@ class MockRouter:
             self.notify_status(m, "loaded", info={"architecture": {
                 "input_modalities": ["text", "image"] if m.vision else ["text"], "output_modalities": ["text"]}})
         except asyncio.CancelledError:
-            if m.status == "loading":
+            if m.status == "loading" and not m.stopping:
                 m.status, m.exit_code = "unloaded", 0
                 self.notify_status(m, "unloaded")
             raise
 
     def unload_now(self, m: MockModel) -> None:
+        """The model's process is gone: report it as unloaded."""
         killed = m.status == "loading"
         if m.load_task is not None and not m.load_task.done():
             m.load_task.cancel()
         log_line(f"srv  unload: unloading model '{m.id}'")
         self.stats["unloads"] += 1
+        self._stopped(m)
         if killed:
             # b12939 force-kills an instance that is still loading: it reports a failure until the
             # model is loaded again.
@@ -531,6 +572,40 @@ class MockRouter:
             m.status, m.exit_code = "unloaded", 0
         self.notify_status(m, "unloaded")
 
+    def request_stop(self, m: MockModel) -> None:
+        """llama.cpp's unload(): ask the model's process to exit. Its status (and its place under
+        --models-max) stays as it is until the process is gone; a second request changes nothing."""
+        if m.stopping or m.status not in RUNNING:
+            return
+        m.stopping = True
+        m.gone = asyncio.Event()
+        log_line(f"srv  unload: stopping model instance name={m.id}")
+        self.spawn(self._exit_later(m, m.load_task))
+
+    async def _exit_later(self, m: MockModel, load_task: asyncio.Task | None) -> None:
+        if m.status == "loading":
+            # Still loading: the process is killed at once (no more progress), and noticed a moment later.
+            if load_task is not None and not load_task.done():
+                load_task.cancel()
+            await asyncio.sleep(self.d(KILL_SECONDS))
+        else:
+            await asyncio.sleep(self.d(self.unload_seconds))
+        if m.stopping and m.status in RUNNING:
+            self.unload_now(m)
+
+    async def wait_stopped(self, m: MockModel) -> None:
+        """Wait until a model that was asked to stop is gone (returns at once for any other)."""
+        gone = m.gone
+        if m.stopping and gone is not None:
+            await gone.wait()
+
+    @staticmethod
+    def _stopped(m: MockModel) -> None:
+        m.stopping = False
+        gone, m.gone = m.gone, None
+        if gone is not None:
+            gone.set()
+
     async def sleep_loop(self) -> None:
         """--sleep-idle-seconds: put models nobody used for that long to sleep."""
         idle = self.sleep_idle_seconds
@@ -538,25 +613,42 @@ class MockRouter:
             await asyncio.sleep(min(1.0, idle / 4))
             now = time.monotonic()
             for m in list(self.models.values()):
-                if m.status == "loaded" and now - m.last_used >= idle:
+                if m.status == "loaded" and not m.stopping and m.busy == 0 and now - m.last_used >= idle:
                     log_line(f"srv  sleep: model '{m.id}' is going to sleep")
                     m.status = "sleeping"
                     self.notify_status(m, "sleeping")
 
-    async def _unload_later(self, m: MockModel) -> None:
-        await asyncio.sleep(self.d(0.1))
-        if m.status in RUNNING:
-            self.unload_now(m)
-
     async def ensure_loaded(self, m: MockModel) -> None:
-        if m.status == "sleeping":
-            m.status = "loaded"
-            m.last_used = time.monotonic()
-            self.notify_status(m, "loaded")
+        """What a request for ``m`` waits for: the model being loaded. A model on its way out is
+        started again once it is gone; a load that finds no room is tried again for a while (like
+        llama.cpp's request queue); a load that fails or is stopped fails the request."""
         if m.status in ("downloading", "incomplete"):
             raise ApiError(400, "model is not loaded")
-        if m.status != "loaded":
-            task = self.start_load(m)
+        deadline = time.monotonic() + self.d(30.0)
+        tried = False
+        while True:
+            await self.wait_stopped(m)
+            if m.status == "sleeping":
+                m.status = "loaded"
+                m.last_used = time.monotonic()
+                self.notify_status(m, "loaded")
+            if m.status == "loaded":
+                break
+            if m.status == "unloaded":
+                if tried:
+                    break  # the load this request waited for failed or was stopped
+                try:
+                    await self.load_model(m)
+                except ApiError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    await asyncio.sleep(0.01)
+                continue
+            tried = True
+            task = m.load_task
+            if task is None or task.done():
+                await asyncio.sleep(0.005)
+                continue
             try:
                 await asyncio.shield(task)
             except asyncio.CancelledError:
@@ -640,7 +732,18 @@ class MockRouter:
                 sections = await asyncio.to_thread(self._read_presets)
             except PresetError as e:
                 raise ApiError(500, str(e)) from None
+            before = {mid: {**self.global_options, **m.options} for mid, m in self.models.items()
+                      if m.status in RUNNING}
             self._apply_presets(sections)
+            # Like llama.cpp: a running model whose preset changed is stopped, and the answer waits
+            # until it is gone.
+            changed = [m for mid, m in self.models.items()
+                       if mid in before and m.status in RUNNING and {**self.global_options, **m.options} != before[mid]]
+            for m in changed:
+                log_line(f"srv  load_models: (reload) unloading model name={m.id} (source updated or removed)")
+                self.request_stop(m)
+            for m in changed:
+                await self.wait_stopped(m)
             self.notify("models_reload", "*")
         now = int(time.time())
         return web.json_response({"data": [self.model_json(m, now) for m in self.models.values()],
@@ -655,7 +758,7 @@ class MockRouter:
             raise ApiError(400, "model is already running")
         if m.status in ("downloading", "incomplete"):
             raise ApiError(400, "model is not downloaded yet")
-        self.start_load(m)
+        await self.load_model(m)
         return web.json_response({"success": True})
 
     async def unload(self, request: web.Request) -> web.Response:
@@ -671,7 +774,7 @@ class MockRouter:
             self.notify("download_failed", m.id, {"stopped": True})
             self._save_cache_file()
         else:
-            self.spawn(self._unload_later(m))
+            self.request_stop(m)
         return web.json_response({"success": True})
 
     async def models_sse(self, request: web.Request) -> web.StreamResponse:
@@ -731,7 +834,8 @@ class MockRouter:
             m.download_task.cancel()
             self.notify("download_failed", m.id, {"stopped": True})
         elif m.status in RUNNING:
-            self.unload_now(m)
+            self.request_stop(m)
+            await self.wait_stopped(m)  # like llama.cpp: the files go once the process is gone
         self.models.pop(name, None)
         self._save_cache_file()
         self.notify("model_remove", name)
@@ -768,9 +872,17 @@ class MockRouter:
             raise ApiError(400, "image input is not supported - hint: if this is unexpected, "
                                 "you may need to provide the mmproj")
         await self.ensure_loaded(m)
+        m.busy += 1  # (a model that is answering is never unloaded to make room for another)
+        try:
+            return await self._chat(request, m, body, all_text, last_user, len(messages))
+        finally:
+            m.busy -= 1
+
+    async def _chat(self, request: web.Request, m: MockModel, body: dict[str, Any], all_text: str,
+                    last_user: str, n_messages: int) -> web.StreamResponse:
         reasoning, content = compose_reply(last_user, m.id, think="think" in all_text.lower())
         tokens = [("reasoning_content", t) for t in _tokens(reasoning)] + [("content", t) for t in _tokens(content)]
-        prompt_n = sum(len(t.split()) for t in all_text.splitlines()) + 4 * len(messages)
+        prompt_n = sum(len(t.split()) for t in all_text.splitlines()) + 4 * n_messages
         limit = _max_tokens(body)
         if body.get("stream"):
             opts = body.get("stream_options")
@@ -831,6 +943,8 @@ class MockRouter:
                     return resp
                 if drop_at is not None and n == drop_at:
                     return resp
+                if m.status not in ("loaded", "sleeping"):
+                    return resp  # the model was unloaded: its process is gone, the stream just ends
                 await asyncio.sleep(self.d(0.025))
                 await send(chunk({kind: text}))
                 n += 1
@@ -994,7 +1108,7 @@ def create_app(preset_path: str | None, api_key: str | list[str] | None, models_
                speed: float | None = None, fail_load: set[str] | None = None,
                fail_download: set[str] | None = None, status_event: str | None = None,
                cache_dir: str | None = None, sleep_idle_seconds: float = 0.0,
-               strict: bool | None = None) -> web.Application:
+               strict: bool | None = None, unload_seconds: float | None = None) -> web.Application:
     """Build the mock router app. Options default to the MOCKLLAMA_* environment variables.
 
     Raises PresetError if the preset file is missing or unreadable (llama-server would exit).
@@ -1007,7 +1121,9 @@ def create_app(preset_path: str | None, api_key: str | list[str] | None, models_
         fail_download=fail_download if fail_download is not None else _env_list("MOCKLLAMA_FAIL_DOWNLOAD"),
         status_event=status_event or os.environ.get("MOCKLLAMA_STATUS_EVENT") or "status_change",
         cache_dir=cache_dir if cache_dir is not None else os.environ.get("MOCKLLAMA_CACHE_DIR", ""),
-        sleep_idle_seconds=sleep_idle_seconds, strict=_strict() if strict is None else strict)
+        sleep_idle_seconds=sleep_idle_seconds, strict=_strict() if strict is None else strict,
+        unload_seconds=(unload_seconds if unload_seconds is not None
+                        else _env_float("MOCKLLAMA_UNLOAD_SECONDS", UNLOAD_SECONDS)))
     app = web.Application(middlewares=[router.middleware])
     app[ROUTER_KEY] = router
     app.on_shutdown.append(router.on_shutdown)
@@ -1111,7 +1227,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_devices:
         print("Available devices:\n  CPU: Mock CPU (16384 MiB, 8192 MiB free)")
         return 0
-    log_line(f"build: {VERSION_LINE.split(': ', 1)[1]} with Python {sys.version.split()[0]}")
+    log_line(f"build_info: b{BUILD_NUMBER}-mock, with Python {sys.version.split()[0]}")
     keys = [k for k in args.api_key.split(",") if k]
     if args.api_key_file:
         try:

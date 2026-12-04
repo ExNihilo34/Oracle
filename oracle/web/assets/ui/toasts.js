@@ -45,7 +45,9 @@ function watchDock(dock) {
 
 /**
  * toast('Switched to Qwen 3.6 35B', {kind: 'success'})
- * toast('Chat deleted', {action: {label: 'Undo', onClick}, duration: 5000})
+ * toast('Chat deleted', {action: {label: 'Undo', onClick, focus: true}, duration: 10000})
+ * action.focus puts keyboard focus on the action button; when the toast goes, focus returns to
+ * the message box.
  */
 export function toast(text, { kind = 'info', duration = 4000, action = null } = {}) {
   if (!box) {
@@ -70,18 +72,30 @@ export function toast(text, { kind = 'info', duration = 4000, action = null } = 
   let timer;
   const leave = () => {
     clearTimeout(timer);
+    const hadFocus = el.contains(document.activeElement);
     el.classList.add('is-leaving');
-    setTimeout(() => el.remove(), 180);
+    setTimeout(() => {
+      el.remove();
+      // Don't leave the keyboard on a button that no longer exists.
+      if (hadFocus && (!document.activeElement || document.activeElement === document.body)) {
+        document.dispatchEvent(new CustomEvent('oracle:focus-composer'));
+      }
+    }, 180);
   };
+  let actionBtn = null;
   if (action) {
     const btn = h('button', { type: 'button', class: 'toast-action' }, action.label);
+    actionBtn = btn;
     btn.addEventListener('click', () => {
       leave();
       action.onClick();
     });
+    // The key that confirmed the step before (Enter, held a moment too long) must not press this.
+    btn.addEventListener('keydown', (e) => { if (e.repeat) e.preventDefault(); });
     el.appendChild(btn);
   }
   box.appendChild(el);
+  if (actionBtn && action.focus) requestAnimationFrame(() => { if (actionBtn.isConnected) actionBtn.focus({ preventScroll: true }); });
   while (box.children.length > 3) box.firstElementChild.remove();
   el._restart = () => {
     clearTimeout(timer);

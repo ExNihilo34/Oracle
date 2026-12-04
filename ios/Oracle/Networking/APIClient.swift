@@ -12,7 +12,7 @@ enum APIError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .unreachable:
-            return "Can't reach your PC. Is Oracle running and Tailscale on?"
+            return "Can't reach your PC. Is it on and awake, Oracle running and Tailscale on?"
         case .insecureConnection:
             return "Your iPhone blocked this address because it isn't secure. Use the https:// address shown in Oracle → Settings → Connect iPhone."
         case .unauthorized:
@@ -36,6 +36,11 @@ enum APIError: LocalizedError, Equatable {
 }
 
 /// Talks to the Oracle server (docs/API.md) with `Authorization: Bearer <token>`.
+///
+/// The token is the only credential and lives in the Keychain. Cookies are switched off: the
+/// server also sets the token as a cookie when a device pairs (that is how the web app signs in),
+/// and a cookie kept here would outlive a sign-out that couldn't reach the PC. Pairing again is
+/// then refused, because the PC takes the request for one from a signed-in web page.
 actor APIClient {
     let baseURL: URL
     let token: String?
@@ -47,6 +52,7 @@ actor APIClient {
         self.token = token
 
         let config = URLSessionConfiguration.default
+        APIClient.refuseCookies(config)
         config.timeoutIntervalForRequest = 30
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
@@ -55,6 +61,7 @@ actor APIClient {
 
         // Event streams stay open for a long time; the server sends a ping every 20 s.
         let streamConfig = URLSessionConfiguration.default
+        APIClient.refuseCookies(streamConfig)
         streamConfig.timeoutIntervalForRequest = 75
         streamConfig.timeoutIntervalForResource = 60 * 60 * 24
         streamConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -90,14 +97,18 @@ actor APIClient {
         _ = try await perform(method, path, body: encoded)
     }
 
-    /// Sends a request without a meaningful body and ignores the answer.
-    func call(_ method: String, _ path: String) async throws {
+    /// Sends a request without a meaningful body and ignores the answer. `timeout` (seconds)
+    /// shortens the wait for a request that isn't worth 30 seconds, such as signing out.
+    func call(_ method: String, _ path: String, timeout: TimeInterval? = nil) async throws {
         let body: Data? = method == "GET" || method == "DELETE" ? nil : Data("{}".utf8)
-        _ = try await perform(method, path, body: body)
+        _ = try await perform(method, path, body: body, timeout: timeout)
     }
 
-    private func perform(_ method: String, _ path: String, body: Data?) async throws -> Data {
-        let request = try makeRequest(method, path, body: body, accept: "application/json")
+    private func perform(_ method: String, _ path: String, body: Data?, timeout: TimeInterval? = nil) async throws -> Data {
+        var request = try makeRequest(method, path, body: body, accept: "application/json")
+        if let timeout {
+            request.timeoutInterval = timeout
+        }
         let result: (Data, URLResponse)
         do {
             result = try await session.data(for: request)
@@ -110,9 +121,8 @@ actor APIClient {
 
     // MARK: Server-Sent Events
 
-    /// Opens an SSE endpoint and yields the payload of every `data:` line. `AsyncLineSequence`
-    /// drops empty lines, so every `data:` line is treated as one complete event (the server
-    /// sends single-line JSON events). Comments (`: ping`) and `event:` lines are skipped.
+    /// Opens an SSE endpoint and yields the payload of every `data:` line; each one is a complete
+    /// event (see `SSELineParser`, which also explains why this doesn't use `bytes.lines`).
     nonisolated func events(_ path: String) -> AsyncThrowingStream<String, Error> {
         let session = streamSession
         let prepared = Result { try makeRequest("GET", path, body: nil, accept: "text/event-stream") }
@@ -122,13 +132,10 @@ actor APIClient {
                     let request = try prepared.get()
                     let (bytes, response) = try await session.bytes(for: request)
                     try APIClient.check(response, data: nil)
-                    for try await line in bytes.lines {
-                        if line.hasPrefix("data:") {
-                            var payload = line.dropFirst(5)
-                            if payload.first == " " {
-                                payload = payload.dropFirst()
-                            }
-                            continuation.yield(String(payload))
+                    var parser = SSELineParser()
+                    for try await byte in bytes {
+                        if let payload = parser.consume(byte) {
+                            continuation.yield(payload)
                         }
                     }
                     continuation.finish()
@@ -146,6 +153,23 @@ actor APIClient {
     nonisolated func invalidate() {
         session.invalidateAndCancel()
         streamSession.invalidateAndCancel()
+    }
+
+    // MARK: Cookies
+
+    private static func refuseCookies(_ config: URLSessionConfiguration) {
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+    }
+
+    /// Deletes the cookies version 1.0.0 of the app let the system keep (a copy of the device
+    /// token, outside the Keychain). The app never uses cookies, so everything in its store goes.
+    static func forgetCookies() {
+        let storage = HTTPCookieStorage.shared
+        for cookie in storage.cookies ?? [] {
+            storage.deleteCookie(cookie)
+        }
     }
 
     // MARK: Helpers

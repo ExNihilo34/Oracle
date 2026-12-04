@@ -102,19 +102,21 @@ private struct DrawerShell: View {
                     ChatScreen(onOpenSidebar: openDrawer)
                 }
                 .offset(x: shown)
-                .overlay {
-                    scrim(width: width, shown: shown)
-                }
-                .overlay(alignment: .leading) {
-                    edgeHandle(width: width)
-                }
                 .accessibilityHidden(isOpen)
 
+                // Next to the chat, not an overlay on it: the chat is hidden from VoiceOver while
+                // the drawer is open, and that would hide the "Close chats" control with it.
+                scrim(width: width, shown: shown)
+                edgeHandle(width: width)
+
                 NavigationStack {
-                    SidebarView(onNavigate: closeDrawer)
+                    SidebarView(onNavigate: closeDrawer, endsSearchOnNavigate: true)
                 }
                 .frame(width: width)
                 .offset(x: shown - width)
+                // VoiceOver's "go back" gesture (a two-finger scrub) closes the drawer.
+                .accessibilityElement(children: .contain)
+                .accessibilityAction(.escape) { closeDrawer() }
                 .accessibilityHidden(!isOpen)
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
@@ -131,13 +133,19 @@ private struct DrawerShell: View {
         if shown > 0 {
             Color.black
                 .opacity(0.5 * Double(shown / width))
+                // Described before the offset, so VoiceOver outlines the part of the chat that is
+                // still showing. The action is spelled out because a tap at the middle of the
+                // element could land beside the screen.
+                .accessibilityElement()
+                .accessibilityLabel("Close chats")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { closeDrawer() }
+                .accessibilityHidden(!isOpen)
                 .offset(x: shown)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { closeDrawer() }
                 .gesture(closeDrag(width: width))
-                .accessibilityLabel("Close chats")
-                .accessibilityAddTraits(.isButton)
         }
     }
 
@@ -178,7 +186,6 @@ private struct DrawerShell: View {
     }
 
     private func openDrawer() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         settle(opened: true)
     }
 
@@ -187,6 +194,12 @@ private struct DrawerShell: View {
     }
 
     private func settle(opened: Bool) {
+        if opened != isOpen {
+            // The keyboard belongs to the side that is leaving: the message box when the chat
+            // list opens, the search field when it closes. Without this it stays up over the
+            // other side and typing goes into a field that is off screen.
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         withAnimation(reduceMotion ? .easeOut(duration: 0.12) : Theme.Motion.drawer) {
             isOpen = opened
             dragOffset = 0

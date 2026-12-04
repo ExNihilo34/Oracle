@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import hashlib
 import logging
 import logging.handlers
@@ -39,6 +40,30 @@ PAIR_CODE_TIMEOUT = 15.0  # seconds to wait for the event loop to make the code
 MSG_PAIR_FAILED = ("Oracle couldn't make a pairing code just now. Try again in a moment. "
                    "If it keeps happening, restart Oracle.")
 
+# Why Oracle couldn't start (message boxes; the owner may never have heard of a "port").
+MSG_OTHER_ORACLE = ("Oracle is already running on this PC, most likely in another Windows account "
+                    "that is still signed in. Only one account can run Oracle at a time.\n\n"
+                    "In that account, right-click the Oracle icon next to the clock and choose "
+                    "Quit Oracle (or sign that account out). Then start Oracle again.")
+MSG_PORT_BUSY = ("Oracle couldn't start because another program on this PC is already using "
+                 "the connection Oracle needs (port {port}).\n\n"
+                 "Close that program and start Oracle again. If you don't know which program "
+                 "it is, restart the PC.\n\nDetails are in the log:\n{log}")
+MSG_PORT_REFUSED = ("Oracle couldn't start because Windows didn't let it use the connection it "
+                    "needs (port {port}).\n\n"
+                    "Restart the PC, then start Oracle again. If it still doesn't start, details "
+                    "are in the log:\n{log}")
+MSG_START_FAILED = ("Oracle couldn't start.\n\n{reason}\n\n"
+                    "Restart the PC and try again. If it still doesn't start, details are in "
+                    "the log:\n{log}")
+MSG_CRASHED = "Oracle stopped because of an unexpected error. Details are in the log:\n{log}"
+PROBE_TIMEOUT = 2.0  # seconds to wait for whatever holds Oracle's port to say what it is
+
+# The PC is kept awake while a reply is being written and, unless the "keepAwake" setting is
+# off or the PC runs on battery, while remote access is on (see winsys.KeepAwake).
+KEEP_AWAKE_CHECK_SECONDS = 5.0
+KEEP_AWAKE_REASON = "Oracle is answering, or can be reached from your other devices"
+
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="oracle", description=f"{APP_NAME}: your private AI, powered by llama.cpp.")
@@ -50,6 +75,8 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     p.add_argument("--home", default="", help=f"data folder (default: per-user app data; env {ENV_HOME})")
     p.add_argument("--server-path", default="", help="use this llama-server program instead of the managed one")
     p.add_argument("--verbose", action="store_true", help="debug logging")
+    p.add_argument("--quit", action="store_true",
+                   help="ask the running Oracle to quit, wait until it has, and exit (Windows; used by Setup)")
     p.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     args = p.parse_args(argv)
     if args.port and not (1 <= args.port <= 65535):
@@ -191,6 +218,56 @@ def _first_launch_setup(paths: Paths) -> None:
     store.update(lambda c: c.__setitem__("installedVersion", __version__))
 
 
+def _port_in_use(exc: OSError) -> bool:
+    return exc.errno in (errno.EADDRINUSE, 10048) or getattr(exc, "winerror", None) == 10048
+
+
+def _port_refused(exc: OSError) -> bool:
+    """Windows wouldn't let Oracle listen (e.g. the port lies in a range it has reserved).
+    A file that can't be opened carries its name; a refused port doesn't."""
+    refused = exc.errno in (errno.EACCES, 10013) or getattr(exc, "winerror", None) == 10013
+    return refused and not exc.filename
+
+
+async def _oracle_answers(port: int) -> bool:
+    """Whether the program that holds 127.0.0.1:<port> is an Oracle (its /api/ping needs no sign-in)."""
+    try:
+        import aiohttp
+
+        timeout = aiohttp.ClientTimeout(total=PROBE_TIMEOUT)
+        async with (aiohttp.ClientSession(timeout=timeout, trust_env=False) as session,
+                    session.get(f"http://127.0.0.1:{int(port)}/api/ping") as resp):
+            data = await resp.json(content_type=None)
+        return isinstance(data, dict) and data.get("app") == "oracle"
+    except Exception:  # noqa: BLE001 - nothing answers, or it isn't an Oracle
+        return False
+
+
+async def start_failure_message(exc: OSError, port: int, log_path: Path) -> str:
+    """Plain words for an OSError that stopped Oracle from starting."""
+    if _port_in_use(exc):
+        if await _oracle_answers(port):
+            return MSG_OTHER_ORACLE
+        return MSG_PORT_BUSY.format(port=port, log=log_path)
+    if _port_refused(exc):
+        return MSG_PORT_REFUSED.format(port=port, log=log_path)
+    reason = exc.strerror or str(exc) or type(exc).__name__
+    if exc.filename:
+        reason = f"{reason}: {exc.filename}"
+    return MSG_START_FAILED.format(reason=reason, log=log_path)
+
+
+def wants_awake(app: Any, on_battery: bool = False) -> bool:
+    """Whether the PC should be kept from going to sleep by itself right now."""
+    busy = getattr(getattr(app, "chat_manager", None), "busy", None)
+    if callable(busy) and busy():
+        return True  # a reply is being written: let it finish
+    settings = app.config.get()["settings"]
+    if on_battery or not settings.get("keepAwake", True) or settings.get("remoteMode", "off") == "off":
+        return False
+    return (app.status().get("remote") or {}).get("state") == "on"  # other devices can reach Oracle
+
+
 # ---------------------------------------------------------------------------
 # the app thread
 # ---------------------------------------------------------------------------
@@ -208,6 +285,8 @@ class Runner:
         self.ready = threading.Event()
         self.error: Optional[BaseException] = None
         self.thread: Optional[threading.Thread] = None
+        self.keep_awake: Any = None  # winsys.KeepAwake, while the app runs
+        self._quit_asked = threading.Event()  # quit() was called (perhaps before the app existed)
         self._pair_box = threading.Lock()  # held while a "Connect a device" box is open
 
     # -- thread entry -----------------------------------------------------
@@ -240,17 +319,36 @@ class Runner:
             await self.app.start()
         except OSError as exc:
             port = self.app.config.get()["port"]
-            raise StartupError(
-                f"Oracle couldn't start because port {port} is already in use by another program.\n\n"
-                f"Close that program, or start Oracle with a different port (--port).") from exc
+            raise StartupError(await start_failure_message(
+                exc, port, self.paths.logs_dir / "oracle.log")) from exc
         self.ready.set()
-        if self._should_open_window():
+        if self._quit_asked.is_set():  # Quit came while Oracle was still starting
+            self.app.quit_event.set()
+        elif self._should_open_window():
             await asyncio.to_thread(self.open_ui, "")
+        awake = asyncio.ensure_future(self._keep_awake_loop())
         try:
             await self.app.quit_event.wait()
         finally:
             log.info("Oracle is shutting down")
+            awake.cancel()
+            await asyncio.wait({awake})
             await self.app.stop()
+
+    async def _keep_awake_loop(self) -> None:
+        """Keep the PC awake while it is needed (wants_awake), checked every few seconds."""
+        from oracle import winsys
+
+        self.keep_awake = winsys.KeepAwake(KEEP_AWAKE_REASON)
+        try:
+            while True:
+                try:
+                    self.keep_awake.set(wants_awake(self.app, winsys.on_battery()))
+                except Exception:  # noqa: BLE001 - never worth stopping Oracle for
+                    log.debug("keep-awake check failed", exc_info=True)
+                await asyncio.sleep(KEEP_AWAKE_CHECK_SECONDS)
+        finally:
+            self.keep_awake.close()
 
     def _should_open_window(self) -> bool:
         if self.args.headless or self.args.no_window:
@@ -351,8 +449,16 @@ class Runner:
             log.exception("could not open classic Llama Chat")
 
     def quit(self) -> None:
-        if self.app is not None:
-            self.app.quit()
+        """Stop Oracle. Safe from any thread, at any time: before the app exists (main()
+        then stops it as soon as it has started) and after it has stopped."""
+        self._quit_asked.set()
+        app = self.app
+        if app is not None:
+            try:
+                app.quit()
+            except RuntimeError:
+                # "Event loop is closed": the app has already stopped (or failed to start).
+                log.debug("quit: the app has already stopped")
         elif self.tray is not None:
             self.tray.stop()
 
@@ -375,7 +481,10 @@ def _make_tray(runner_ref: list[Runner]) -> Any:
     def call(name: str, *a: Any) -> None:
         app = r().app
         if app is not None:
-            app.call_soon(getattr(app, name), *a)
+            try:
+                app.call_soon(getattr(app, name), *a)
+            except RuntimeError:  # the event loop has closed: Oracle is quitting
+                log.debug("tray: %s ignored, Oracle is quitting", name)
 
     callbacks = tray_mod.TrayCallbacks(
         on_open=lambda: threading.Thread(target=r().open_ui, args=("",), daemon=True).start(),
@@ -405,11 +514,17 @@ def _make_tray(runner_ref: list[Runner]) -> Any:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
+    from oracle import winsys
+
+    winsys.quiet_error_boxes()  # before any helper program is started: they inherit it
     if args.home:
         os.environ[ENV_HOME] = str(Path(args.home).expanduser().resolve())
     if args.server_path:
         args.server_path = str(Path(args.server_path).expanduser().resolve())
     paths = Paths.default()
+    instance = _instance_name(paths, custom_home=bool(args.home or env_custom_home()))
+    if args.quit:
+        return 0 if winsys.request_quit(instance) else 1
     try:
         paths.ensure()
     except OSError as exc:
@@ -418,9 +533,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ring = setup_logging(paths, args.verbose)
     log.info("%s %s starting (data folder: %s)", APP_NAME, __version__, paths.data_dir)
 
-    from oracle import winsys
-
-    if not winsys.single_instance(_instance_name(paths, custom_home=bool(args.home or env_custom_home()))):
+    if not winsys.single_instance(instance):
         # Oracle is already running: bring up its window instead of starting twice.
         if not args.headless and not args.autostart:
             url, as_app = _local_url(paths, args.port)
@@ -438,6 +551,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.headless:
         runner = Runner(args, paths, ring)
+        winsys.on_quit_request(instance, runner.quit)
         try:
             asyncio.run(_headless(runner))
         except KeyboardInterrupt:
@@ -451,6 +565,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     tray = _make_tray(runner_ref)
     runner = Runner(args, paths, ring, tray)
     runner_ref.append(runner)
+    winsys.on_quit_request(instance, runner.quit)  # Oracle.exe --quit: Setup, before it replaces files
     runner.start_thread()
 
     if tray is None:
@@ -467,7 +582,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             tray.run()  # returns after tray.stop() (Quit, or the app stopped)
         except KeyboardInterrupt:
             pass
-        runner.quit()
+        runner.quit()  # nothing to do when the app has already stopped
         if runner.thread is not None:
             runner.thread.join(20)
 
@@ -475,8 +590,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         _fatal(str(runner.error))
         return 1
     if runner.error is not None:
-        _fatal("Oracle stopped because of an unexpected error. Details are in the log:\n"
-               f"{paths.logs_dir / 'oracle.log'}")
+        _fatal(MSG_CRASHED.format(log=paths.logs_dir / "oracle.log"))
         return 1
     return 0
 

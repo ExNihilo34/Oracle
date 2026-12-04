@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -472,16 +475,57 @@ exit 9
 """
 
 
-@pytest.fixture
-def fake_smi(tmp_path, monkeypatch):
+# The same program for Windows, where a shell script can't run. (cmd splits %1 at commas and "=",
+# so it looks at the whole command line instead.)
+FAKE_SMI_CMD = """@echo off
+setlocal
+set "ARGS=%*"
+if "%ARGS%"=="" goto header
+echo %ARGS% | findstr /C:"compute_cap" >nul
+if not errorlevel 1 goto current
+echo %ARGS% | findstr /C:"driver_version" >nul
+if not errorlevel 1 goto old
+exit /b 9
+:current
+if defined OLD_DRIVER goto refused
+echo NVIDIA GeForce RTX 4070, 12282, 11015, 581.57, 8.9
+exit /b 0
+:refused
+echo Field "compute_cap" is not a valid field to query.
+exit /b 2
+:old
+echo NVIDIA GeForce RTX 4070, 12282, 11015, 472.12
+exit /b 0
+:header
+echo NVIDIA-SMI 581.57    Driver Version: 581.57    CUDA Version: 13.0
+exit /b 0
+"""
+
+# (A loop inside cmd itself: a helper such as ping would outlive the kill and hold the output open.)
+HANGING_SMI = "#!/bin/sh\nexec sleep 30\n"
+HANGING_SMI_CMD = "@echo off\n:again\ngoto again\n"
+
+
+def put_fake_smi(tmp_path, monkeypatch, script: str, script_cmd: str) -> Path:
+    """Put a stand-in for nvidia-smi first on PATH and hide this machine's own graphics cards."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    exe = bin_dir / "nvidia-smi"
-    exe.write_text(FAKE_SMI)
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    if sys.platform == "win32":
+        exe = bin_dir / "nvidia-smi.cmd"
+        exe.write_bytes(script_cmd.replace("\n", "\r\n").encode("ascii"))
+        monkeypatch.setattr(hw_mod, "_win_display_adapters", lambda: [])
+    else:
+        exe = bin_dir / "nvidia-smi"
+        exe.write_text(script)
+        exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        monkeypatch.setattr(hw_mod, "_linux_drm_gpus", lambda root=None: [])
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
-    monkeypatch.setattr(hw_mod, "_linux_drm_gpus", lambda root=None: [])
     return exe
+
+
+@pytest.fixture
+def fake_smi(tmp_path, monkeypatch):
+    return put_fake_smi(tmp_path, monkeypatch, FAKE_SMI, FAKE_SMI_CMD)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises the Linux/macOS code path")
@@ -496,8 +540,8 @@ async def test_detect_on_this_machine():
     assert isinstance(summary(hw), str) and summary(hw)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="fake nvidia-smi is a shell script")
 async def test_detect_with_fake_nvidia_smi(fake_smi):
+    assert os.path.normcase(hw_mod._find_nvidia_smi() or "") == os.path.normcase(str(fake_smi))
     hw = await hw_mod.detect()
     [g] = hw["gpus"]
     assert g["name"] == "NVIDIA GeForce RTX 4070" and g["cuda"] == "13.0" and g["computeCap"] == "8.9"
@@ -505,7 +549,6 @@ async def test_detect_with_fake_nvidia_smi(fake_smi):
     assert hw["recommendedBackend"] == "cuda"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="fake nvidia-smi is a shell script")
 async def test_detect_old_driver_retries_without_compute_cap(fake_smi, monkeypatch):
     monkeypatch.setenv("OLD_DRIVER", "1")
     hw = await hw_mod.detect()
@@ -513,17 +556,12 @@ async def test_detect_old_driver_retries_without_compute_cap(fake_smi, monkeypat
     assert g["computeCap"] == "" and g["driver"] == "472.12" and g["cuda"] == "13.0"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="fake nvidia-smi is a shell script")
 async def test_detect_survives_hanging_nvidia_smi(tmp_path, monkeypatch):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    exe = bin_dir / "nvidia-smi"
-    exe.write_text("#!/bin/sh\nexec sleep 30\n")
-    exe.chmod(0o755)
-    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
-    monkeypatch.setattr(hw_mod, "NVIDIA_SMI_TIMEOUT", 0.3)
-    monkeypatch.setattr(hw_mod, "_linux_drm_gpus", lambda root=None: [])
+    put_fake_smi(tmp_path, monkeypatch, HANGING_SMI, HANGING_SMI_CMD)
+    monkeypatch.setattr(hw_mod, "NVIDIA_SMI_TIMEOUT", 0.3 if sys.platform != "win32" else 1.0)
+    t0 = time.monotonic()
     hw = await hw_mod.detect()
+    assert time.monotonic() - t0 < 15
     assert hw["gpus"] == [] and hw["recommendedBackend"] == "cpu" and hw["ramBytes"] > 0
 
 
@@ -577,3 +615,143 @@ def test_windows_system_info_partial_failures(monkeypatch):
         monkeypatch.setattr(hw_mod, fn, fail)
     info = hw_mod._system_info_windows()
     assert info == {"cpu": "", "cores": 0, "ramBytes": 0, "ramFreeBytes": 0, "gpus": []}
+
+
+class FakeRegistry:
+    """A stand-in for the winreg module over a nested dict: a dict is a key, anything else a value."""
+
+    HKEY_LOCAL_MACHINE = "HKLM"
+
+    def __init__(self, tree: dict):
+        self.tree = tree
+
+    class _Key:
+        def __init__(self, node: dict):
+            self.node = node
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def OpenKey(self, parent, path):  # noqa: N802 - winreg's names
+        node = self.tree if parent == self.HKEY_LOCAL_MACHINE else parent.node
+        for part in path.split("\\"):
+            node = node.get(part) if isinstance(node, dict) else None
+            if not isinstance(node, dict):
+                raise FileNotFoundError(2, "The system cannot find the file specified")
+        return self._Key(node)
+
+    def EnumKey(self, key, i):  # noqa: N802
+        names = [k for k, v in key.node.items() if isinstance(v, dict)]
+        if i >= len(names):
+            raise OSError(259, "No more data is available")
+        return names[i]
+
+    def QueryValueEx(self, key, name):  # noqa: N802
+        if name not in key.node or isinstance(key.node[name], dict):
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        return key.node[name], 1
+
+
+def fake_windows_devices(monkeypatch, tree: dict, present: set[str]) -> None:
+    """Make ``_win_phantom_display_keys`` read ``tree`` as HKLM; ``present`` are the device
+    instance ids Windows finds in the machine now."""
+    import ctypes
+
+    class Locate:
+        argtypes = restype = None
+
+        def __call__(self, devinst, instance_id, flags):
+            return 0 if instance_id in present else 0x0D  # CR_NO_SUCH_DEVNODE
+
+    monkeypatch.setitem(sys.modules, "winreg", FakeRegistry(tree))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: SimpleNamespace(CM_Locate_DevNodeW=Locate()),
+                        raising=False)
+
+
+def pci_tree(devices: dict) -> dict:
+    node: dict = {}
+    tree = node
+    for part in hw_mod.PCI_ENUM_KEY.split("\\")[:-1]:
+        node = node.setdefault(part, {})
+    node["PCI"] = devices
+    return tree
+
+
+def test_a_graphics_card_that_was_taken_out_is_recognised(monkeypatch):
+    guid = hw_mod.DISPLAY_CLASS_GUID
+    devices = {
+        "VEN_10DE&DEV_2786": {"3&1": {"ClassGUID": guid.upper(), "Driver": guid + "\\0001"}},
+        "VEN_1002&DEV_744C": {"3&2": {"ClassGUID": guid, "Driver": guid + "\\0000"}},
+        "VEN_8086&DEV_15F3": {"3&3": {"ClassGUID": "{4d36e972-e325-11ce-bfc1-08002be10318}",
+                                      "Driver": "{4d36e972-e325-11ce-bfc1-08002be10318}\\0002"}},
+        "VEN_8086&DEV_0000": {"3&4": {}},  # no values at all
+    }
+    fake_windows_devices(monkeypatch, pci_tree(devices), present={"PCI\\VEN_1002&DEV_744C\\3&2"})
+    assert hw_mod._win_phantom_display_keys() == {"0001"}
+
+
+def test_a_pc_without_a_pci_bus_has_no_removed_graphics_cards(monkeypatch, caplog):
+    """Some virtual machines have no HKLM\\...\\Enum\\PCI key at all. That is not a failed read."""
+    tree = pci_tree({})
+    node = tree
+    for part in hw_mod.PCI_ENUM_KEY.split("\\")[:-1]:
+        node = node[part]
+    del node["PCI"]
+    fake_windows_devices(monkeypatch, tree, present=set())
+    assert hw_mod._win_phantom_display_keys() == set()
+    for fn, value in (("_win_memory", (16 * GiB, 8 * GiB)), ("_win_cpu_name", "CPU"),
+                      ("_win_physical_cores", 4), ("_win_display_adapters", [REG_RX7900XTX])):
+        monkeypatch.setattr(hw_mod, fn, lambda value=value: value)
+    with caplog.at_level(logging.INFO, logger=hw_mod.log.name):
+        info = hw_mod._system_info_windows()
+    assert [g["name"] for g in info["gpus"]] == ["AMD Radeon RX 7900 XTX"]
+    assert [r.getMessage() for r in caplog.records if "could not" in r.getMessage()] == []
+
+
+# ---------------------------------------------------------------------------
+# On Windows itself: what Oracle reads from this PC (the rest of this file feeds
+# the Windows code made-up values, which would also pass if a read always failed)
+# ---------------------------------------------------------------------------
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="reads this Windows PC")
+
+
+@windows_only
+def test_windows_memory_is_read():
+    total, free = hw_mod._win_memory()
+    assert total >= GiB and 0 < free <= total
+
+
+@windows_only
+def test_windows_processor_is_read():
+    assert hw_mod._win_cpu_name().strip()
+    cores = hw_mod._win_physical_cores()
+    assert 1 <= cores <= (os.cpu_count() or 1)
+
+
+@windows_only
+def test_windows_graphics_cards_are_read():
+    adapters = hw_mod._win_display_adapters()
+    assert isinstance(adapters, list)
+    for vals in adapters:
+        assert isinstance(vals, dict) and len(vals["key"]) == 4
+        gpu = gpu_from_class_values(vals)  # (None for a virtual adapter)
+        assert gpu is None or gpu["name"]
+    phantoms = hw_mod._win_phantom_display_keys()
+    assert isinstance(phantoms, set) and all(len(key) == 4 for key in phantoms)
+
+
+@windows_only
+async def test_detect_on_windows_reads_every_part(caplog):
+    with caplog.at_level(logging.INFO, logger=hw_mod.log.name):
+        hw = await hw_mod.detect()
+    assert hw["os"] == "win32" and hw["cpu"]
+    assert hw["cores"] >= 1 and hw["threads"] >= hw["cores"]
+    assert hw["ramBytes"] >= GiB and 0 < hw["ramFreeBytes"] <= hw["ramBytes"]
+    assert isinstance(hw["gpus"], list) and hw["recommendedBackend"] in ("cuda", "vulkan", "cpu")
+    assert isinstance(summary(hw), str) and summary(hw)
+    failed = [r.getMessage() for r in caplog.records if "could not" in r.getMessage()]
+    assert failed == []

@@ -1176,8 +1176,25 @@ async def test_version_parsing(tmp_path):
                     "echo 'version: 12939 (abc1234)'\necho 'built with MSVC 19.44 for x64'\n")
     assert await version(exe) == "b12939"
     assert engine.parse_version_output("version: b5000 (x)") == "b5000"
+    assert engine.parse_version_output("version: 5000") == "b5000"
     assert engine.parse_version_output("no version here") == ""
     assert engine.parse_version_output("subversion: 12 (x)") == ""
+
+
+@posix_only
+async def test_version_parsing_of_current_builds(tmp_path):
+    """llama.cpp now prints its own version number first and the build number in the brackets:
+    the build number is the release tag, never the "1" of "1.1.1"."""
+    exe = write_exe(tmp_path / "a" / "llama-server", "#!/bin/sh\n"
+                    "echo 'load_backend: loaded CPU backend from /x/libggml-cpu.so'\n"
+                    "echo 'version: 1.1.1-dev (build 12977, commit abc1234)'\n"
+                    "echo 'built with MSVC 19.44 for x64'\n")
+    assert await version(exe) == "b12977"
+    parse = engine.parse_version_output
+    assert parse("version: 1.1.1 (build 13001, commit 0123abc)") == "b13001"
+    assert parse("version: 2.0.0-dev (build 7, commit unknown)\r\nbuilt with clang") == "b7"
+    assert parse("version: 1.1.1-dev (abc1234)") == ""  # no build number: nothing to compare with the release
+    assert parse("version: 1.1.1-dev\nbuild 12977") == ""
 
 
 @posix_only

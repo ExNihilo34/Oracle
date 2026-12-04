@@ -7,19 +7,27 @@ This guide assumes no technical background. Each part takes a few minutes.
 * [3. Optional: the native iPhone app](#3-optional-the-native-iphone-app)
 * [4. Optional: use Oracle from other apps](#4-optional-use-oracle-from-other-apps)
 * [5. Good to know](#5-good-to-know)
+* [6. Updating Oracle](#6-updating-oracle)
+* [7. Removing Oracle](#7-removing-oracle)
 
 ## 1. Install Oracle on your PC
 
 1. Go to the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest) and download
-   **Oracle-Setup-v1.0.0.exe** (the number may be higher).
-2. Open the file. Because Oracle is new and not signed with a paid certificate, Windows shows
-   *"Windows protected your PC"*. Click **More info**, then **Run anyway**. Oracle installs just
-   for you; it does not need administrator rights.
+   the file whose name starts with **Oracle-Setup** and ends in `.exe`.
+   * Oracle is new and its installer is not signed with a paid certificate, so your browser may
+     hold the download back and say the file *"isn't commonly downloaded"*. The file is then
+     listed with a warning and can't be opened yet. Open the browser's list of downloads
+     (`Ctrl+J`), move the mouse over the file, click **…** and choose **Keep**. Microsoft Edge
+     asks once more: click **Show more**, then **Keep anyway**.
+2. Open the file. For the same reason Windows shows *"Windows protected your PC"*. Click
+   **More info**, then **Run anyway**. Oracle installs just for you; it does not need
+   administrator rights.
 3. Oracle opens a welcome screen:
    * **Your PC**: Oracle shows the graphics card and memory it found.
-   * **Install llama.cpp**: click **Install**. Oracle downloads the right version for your
-     graphics card (about 1–2 minutes). If it asks for the *Microsoft Visual C++ runtime*, click
-     the link it shows, install it, and click **Try again**.
+   * **Install the AI engine**: click **Install llama.cpp**. Oracle downloads the right version for your
+     graphics card (about 1–2 minutes). If it says the *Microsoft Visual C++ Redistributable* is
+     missing, click **Download it from Microsoft**, install it, and click **Try again**. If
+     something else goes wrong, **Show details** opens the log.
    * **Choose a model**: Oracle lists models already on your PC (it looks in your Downloads,
      Models and LM Studio folders) and good models to download, each marked with how well it will
      run on your PC. Pick one marked **Fits your GPU** if you can.
@@ -62,26 +70,50 @@ private, encrypted connection. Nothing is opened to the public internet.
 3. Tap the **Share** button (the square with an arrow), then **Add to Home Screen**, then **Add**.
 4. Open Oracle from the Home Screen. It connects itself with the same code, so do this within the
    10 minutes. If the code has expired, make a new one on the PC and type it in.
+5. Back on the PC, the iPhone is now listed under **Paired devices** on the same page (the
+   Home Screen app counts as a device of its own). A code works up to three times within its
+   10 minutes, so have a look at that list and remove anything you don't recognise.
 
-You can now chat from anywhere with an internet connection, as long as the PC is on, Oracle is
-running and Tailscale is on on both devices. Replies keep being written on the PC even if you
-lock the phone; open the chat again to see the rest.
+You can now chat from anywhere with an internet connection, as long as the PC is on and awake
+(not asleep), Oracle is running and Tailscale is on on both devices. Replies keep being written
+on the PC even if you lock the phone; open the chat again to see the rest.
 
 **No Tailscale?** At home you can choose **Home Wi-Fi only** in *Settings → Remote access*
 instead. It works only on the same Wi-Fi network as the PC and uses a plain (unencrypted)
 connection, so Tailscale is the better choice.
 
+### 2d. Keeping the PC awake
+
+Your iPhone can only reach a PC that is awake. To the phone, a PC that has gone to sleep looks
+switched off: Oracle on the iPhone says it can't reach your PC, and nothing on the phone can
+wake it up.
+
+* While remote access is on and the PC is plugged in, Oracle asks Windows not to put the PC to
+  sleep by itself. The screen may still turn off; that is fine. The switch for this is
+  **Settings → Remote access → Keep this PC awake**; it is on unless you turn it off.
+* Oracle does not stop a sleep you ask for: **Sleep** in the Start menu, the power button, or
+  closing a laptop's lid. On battery, Oracle lets Windows sleep as usual so the battery isn't
+  drained.
+* **A laptop you want to reach with the lid closed**: keep it plugged in, then open the Start
+  menu, type *lid*, open **Change what closing the lid does** and set **When I close the lid**
+  (under *Plugged in*) to **Do nothing**.
+* **If the PC still falls asleep while you're away**: open Windows **Settings → System → Power**
+  (called *Power & battery* or *Power & sleep* on some PCs) and set **When plugged in, put my
+  device to sleep after** to **Never**.
+
 ## 3. Optional: the native iPhone app
 
-The folder [`ios/`](../ios/README.md) contains a native iPhone app with the same features as the
-Home Screen app. Building it needs a Mac with Xcode (free from the Mac App Store). The full steps
-are in [ios/README.md](../ios/README.md); in short:
+The folder [`ios/`](../ios/README.md) contains a native iPhone app for chatting and switching
+models. Downloading models and the other settings stay in the Home Screen app or on the PC, so
+keep the Home Screen app too. Building the native app needs a Mac with Xcode (free from the Mac
+App Store). The full steps are in [ios/README.md](../ios/README.md); in short:
 
 * **Free**: sign in to Xcode with your Apple ID, plug in the iPhone, turn on *Developer Mode* on
   the iPhone, and press **Run**. Apps installed this way stop opening after **7 days**; plug in
   and press Run again to refresh them.
-* **Paid** ($99 per year, Apple Developer Program): install through TestFlight and keep each build
-  for 90 days. Not needed for personal use.
+* **Paid** ($99 per year, Apple Developer Program): installed from Xcode the app keeps working
+  for a year; installed through TestFlight each build lasts 90 days. This costs money and is
+  not needed for everyday use.
 
 ## 4. Optional: use Oracle from other apps
 
@@ -101,7 +133,10 @@ let you choose your own server. They can use the models on your PC too. You give
    * **From your other devices**: your PC's Tailscale address followed by `/v1`, for example
      `https://my-pc.tail1234.ts.net/v1` (remote access must be on).
 5. If the app asks for a model name, any name works: Oracle answers with the model you have
-   selected.
+   selected. One exception: if the app names one of your installed models exactly (some apps
+   show a list to pick from), Oracle loads that model for the app and unloads yours, because
+   only one model is loaded at a time. Your own next message in Oracle then waits a moment
+   while your model loads again.
 
 An API key only works with this API. It can't read your chats, see your settings or connect
 other devices. Your keys are listed with your other devices under **Paired devices**; remove a key
@@ -123,10 +158,63 @@ there and it stops working at once.
   access, installing llama.cpp and adding model folders. Your iPhone can still chat, switch
   models and change everyday settings.
 * **Where things are kept**: chats and settings in `%LOCALAPPDATA%\Oracle`, downloaded models in
-  `%USERPROFILE%\.cache\huggingface`. Uninstalling Oracle (Windows Settings → Apps) keeps both, so
-  reinstalling picks up where you left off. Delete those folders to remove them for good.
-* **Uninstalling and Tailscale**: uninstalling Oracle also turns off its Tailscale share, so your
-  PC's private Oracle address stops working. Tailscale itself, and anything else you share with
-  it, stays as it is.
-* **Help**: **Settings → Logs** shows what Oracle and llama.cpp are doing. Copy it into an issue
-  on GitHub if something goes wrong.
+  `%USERPROFILE%\.cache\huggingface`. To open one of these folders, paste its name into the
+  address bar of File Explorer.
+* **Help**: **Settings → Logs** shows what Oracle and llama.cpp are doing. If something goes
+  wrong you can copy it into an issue on GitHub. Issues are public, and the log can contain your
+  Windows user name, folder names, network addresses and the names of your devices: read it
+  through and remove what you'd rather not share before you post it.
+
+## 6. Updating Oracle
+
+Oracle keeps llama.cpp up to date for you (**Settings → llama.cpp**), but it does not update
+itself, and it does not tell you when a new version of Oracle is out.
+
+1. See which version you have: **Settings → About**.
+2. Open the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest). If its number
+   is higher, download its **Oracle-Setup** file, as in [part 1](#1-install-oracle-on-your-pc)
+   (the browser and Windows show the same warnings again).
+3. Open the file. You don't need to uninstall the old version or quit Oracle first: Setup closes
+   Oracle, replaces the program and offers to open it again when it has finished. If Setup
+   reports that files are still in use, quit Oracle yourself (right-click the tray icon →
+   **Quit Oracle**) and run Setup again.
+
+Everything is kept: your chats, settings, models, llama.cpp, your paired iPhone and other
+devices, API keys and remote access. Nothing has to be connected again.
+
+* **Hearing about new versions**: if you have a GitHub account, open the
+  [project page](https://github.com/ExNihilo34/Oracle), click **Watch → Custom**, tick
+  **Releases** and click **Apply**. GitHub then emails you when a new version is published.
+* **The portable copy**: quit Oracle (tray icon → **Quit Oracle**), delete the old folder, unzip
+  the new zip in the same place and start `Oracle.exe`. Your chats and settings are not in that
+  folder, so nothing is lost.
+
+## 7. Removing Oracle
+
+**Installed with Setup**: open Windows **Settings → Apps → Installed apps** (*Apps & features* on
+Windows 10), find **Oracle** and choose **Uninstall**. You don't need to quit Oracle first: the
+uninstaller closes it for you. It removes the program, its shortcuts and its start-with-Windows
+entry, and turns off Oracle's Tailscale share, so your PC's private Oracle address stops working.
+Tailscale itself, and anything else you share with it, stays as it is.
+
+Your chats and settings (`%LOCALAPPDATA%\Oracle`) and downloaded models
+(`%USERPROFILE%\.cache\huggingface`) are kept, so installing Oracle again picks up where you left
+off. Delete those two folders to remove them for good. (Other AI programs may keep their models
+in the second folder too.)
+
+### Removing a portable copy
+
+A portable copy (the zip) does not appear in Windows' list of apps and has no uninstaller, but it
+does the same things as an installed one: it starts with Windows, keeps its data in the folders
+above and, if you turned remote access on, set up a Tailscale share. Tidy these up **before** you
+delete its folder:
+
+1. In Oracle, open **Settings → Remote access** and choose **Off**. This removes Oracle's
+   Tailscale share; it would otherwise stay behind.
+2. Open **Settings → General** and switch **Start with Windows** off.
+3. Right-click the tray icon and choose **Quit Oracle**.
+4. Delete the folder you unzipped, and the two data folders above if you want your chats,
+   settings and models gone too.
+
+Already deleted the folder? Unzip the portable copy once more, start `Oracle.exe` and follow the
+steps above.

@@ -36,7 +36,7 @@ BACKENDS = ("cuda", "vulkan", "cpu", "hip", "sycl")
 
 class AppInfo(TypedDict):
     name: str  # "Oracle"
-    version: str  # "1.0.0"
+    version: str  # "1.0.1"
     os: str  # sys.platform: "win32" | "linux" | "darwin"
 
 
@@ -199,6 +199,7 @@ class Message(TypedDict, total=False):
     stats: MessageStats
     pending: bool  # assistant reply still being written
     error: str  # set when generation failed or was stopped
+    truncated: bool  # True: the reply was cut off because the model's context filled up while it was written
 
 
 class Chat(TypedDict, total=False):
@@ -252,6 +253,7 @@ class Settings(TypedDict, total=False):
     autoLoadLastModel: bool
     modelFolders: list[str]
     remoteMode: RemoteMode
+    keepAwake: bool  # keep the PC from going to sleep by itself while remote access is on (default True)
     requireLoginOnPC: bool  # False: the PC's own browser is trusted without pairing
     idleUnloadMinutes: int  # free GPU memory after idle minutes (0 = never)
     engineBackend: str  # auto | cuda | vulkan | cpu | hip | sycl | custom
@@ -290,6 +292,7 @@ class EngineInfo(TypedDict, total=False):
     installed: list[str]  # e.g. ["b12939-cuda"]
     devices: list[str]  # llama-server --list-devices lines
     vcRuntimeOk: bool  # Windows: Microsoft Visual C++ runtime present
+    classicUrl: str  # llama.cpp's own chat page on this PC ("http://127.0.0.1:8485/"); "" when it isn't being served
 
 
 # ---------------------------------------------------------------------------
@@ -361,7 +364,8 @@ class Backend(Protocol):
     def logs(self, source: str, tail: int) -> str: ...
 
     def upstream(self) -> Optional[tuple[str, str]]:
-        """(base_url, api_key) of the running llama-server router, or None."""
+        """(base_url, api_key) of the running llama-server router, or None (also while it starts,
+        restarts or stops, when the key must not be sent to its port)."""
 
     def resolve_model_for_api(self, requested: str) -> str:
         """Map an OpenAI request's "model" to a router model id (unknown -> current)."""

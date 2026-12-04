@@ -14,7 +14,8 @@ oracle/web/assets/api.js         (fetch + SSE helpers, auth, reconnect)
 oracle/web/assets/markdown.js    (safe markdown renderer, see below)
 oracle/web/assets/rain.js        (the quiet background animation for sign-in and setup screens)
 oracle/web/assets/icons.js       (one consistent inline-SVG icon set)
-oracle/web/assets/ui/*.js        (components: sidebar, chat, composer, model picker, settings, pairing, toasts)
+oracle/web/assets/ui/*.js        (components: sidebar, chat, composer, model picker, settings, pairing, toasts;
+                                  access.js and paircode.js have no DOM and are unit-tested in tests/web/)
 oracle/web/icons/*               (icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png (180),
                                   favicon-32.png, favicon.svg, tray.png)
 ```
@@ -105,8 +106,10 @@ Dark appearance only. Define these as CSS custom properties on `:root` and use n
   digits drifting slowly downward in `--accent` at very low alpha (overall ≈ 6–8% visibility),
   heads only slightly brighter, a radial mask that fades it out behind the centre content so text
   stays perfectly clean. ≤ 24 fps, devicePixelRatio aware, pauses when hidden. Only on the pairing
-  screen and first-run setup. Off when `prefers-reduced-motion` or Settings → General →
-  "Background animation" (`digitalRain`) is off.
+  screen and first-run setup. In setup, which is a tall column and not a small centred card, the
+  mask covers the whole column, and on windows narrower than 760 px (phones), where the column
+  fills the screen, the animation is not shown at all. Off when `prefers-reduced-motion` or
+  Settings → General → "Background animation" (`digitalRain`) is off.
 * **Greeting decode**: on a new chat the greeting's characters resolve from random glyphs into
   the final text once, left to right, within ~450 ms (mono glyphs during the scramble, final text
   in the sans font). Instant when reduced motion is on.
@@ -149,7 +152,11 @@ Desktop (≥ 900 px):
     cursor); auto-scroll only if the user is already at the bottom; otherwise a round "↓" button
     (surface-raised, 32 px) above the composer.
     Errors: an inline notice under the reply (`--danger` icon, plain sentence, Retry button).
-    "Stopped" shown quietly as tertiary text.
+    "Stopped" shown quietly as tertiary text. A reply the PC marks `truncated` (the model's
+    context filled up in the middle of it) is a normal reply with one quiet line under it
+    (13 px `--text-secondary`, no icon, no alert role): "This reply was cut off because the chat
+    reached the model’s context size. Start a new chat or raise the context size in the model’s
+    settings."
   * **Composer** (bottom, sticky; centred on the empty state): `--surface`, 1 px `--border`, radius
     22, soft shadow; on focus the border becomes `--border-strong` (no glow, no ring around the
     whole composer). Auto-growing textarea (max ~40% of viewport, 16 px) with placeholder "How
@@ -189,7 +196,9 @@ Desktop (≥ 900 px):
     CPU", "Too big for this PC") with a Download button and a slim progress bar from
     `Status.downloads`, plus a field to paste any Hugging Face `user/repo:QUANT`.
   * **Connect iPhone**: QR code on a white rounded tile (scanners need contrast), the code
-    `ABCD-EFGH` in large mono with letter-spacing, an expiry countdown and "Generate new code";
+    `ABCD-EFGH` in large mono with letter-spacing, an expiry countdown and "Generate new code".
+    The QR code and the pairing code are shown only while remote access is on (a code is of no use
+    to a phone that can't reach the PC); until then a note says to turn remote access on first;
     numbered steps (1. Install Tailscale on the PC and iPhone and sign in with the same account.
     2. Turn on remote access below. 3. Scan this code with the iPhone camera. 4. In Safari tap
     Share → Add to Home Screen). Paired devices list with rename/remove. An **Other apps** group
@@ -200,11 +209,16 @@ Desktop (≥ 900 px):
     remote access is on). The dialog doesn't close on a click beside it; the key is never stored.
   * **Remote access**: segmented control (Off / Tailscale (recommended) / Home Wi-Fi only) with
     the RemoteStatus state as a status line, message, URL (copy button) and the actionUrl as a
-    button.
+    button. Below it, a group "This PC" with the switch "Keep this PC awake" (`keepAwake`): while
+    remote access is on and the PC is plugged in, Windows won't put it to sleep by itself. Any
+    device may change it; on a paired device the group reads "Your PC" / "Keep the PC awake".
   * **llama.cpp**: installed version + backend, "Update available" badge, "Install / Update" with
     backend choice (Recommended, CUDA, Vulkan, CPU, ...), devices list, VC++ runtime warning with
     download link, Restart server, open classic Llama Chat (PC only).
-  * **Logs**: server/app log viewer (mono 12 px on `--code-bg`, auto-refresh while open, copy).
+  * **Logs**: server/app log viewer (mono 12 px on `--code-bg`, auto-refresh while open, copy),
+    with one tertiary line under it saying what a log can contain (Windows user name, folder
+    names, network addresses, device names) before it is posted publicly. First-run setup opens
+    the same viewer as a dialog from "Show details" next to an install problem.
   * **About**: mark + version, links to the GitHub repo and docs.
   * **On a paired device** (`/api/auth` `local` is false, or unknown) the controls only the PC may
     use are hidden, each replaced by one muted line ("You can … on the PC running Oracle."): "Start
@@ -217,11 +231,30 @@ Desktop (≥ 900 px):
   hardware, (2) install llama.cpp (one primary button, recommended backend preselected, progress
   bar with plain-English status), (3) pick a model: models found on disk, or recommended downloads
   with fit labels, (4) done → chat. On a paired device step 2 waits for llama.cpp to be installed
-  on the PC instead of offering Install. When `Status.firstRun` turns false because setup was
+  on the PC instead of offering Install. When llama.cpp is installed but can't start
+  (`Status.server.state` is `error`: a missing Visual C++ runtime, the antivirus), step 2 shows the
+  reason and its primary button is **Try again** (`POST /api/server/restart`; "Starting…" until the
+  status says running or gives the reason again) instead of Continue, because nothing further on
+  works without it. Back and the step's primary button sit in a bar that stays at the bottom edge
+  of the window when a step is taller than the window; the list fades out above it and never
+  shows below it. When `Status.firstRun` turns false because setup was
   finished somewhere else (the PC, another tab), setup closes into the chat with a toast "Oracle is
   set up and ready."; if this page started an install or download itself, its own steps carry on.
 * **Toasts** (bottom centre above the composer, `--surface-raised`, 14 px, icon + text, auto-hide
-  4 s), e.g. "Switched to Qwen 3.6 35B".
+  4 s), e.g. "Switched to Qwen 3.6 35B". A toast is at most 520 px wide; a longer message (an
+  error from the PC) wraps, with the icon on its first line. "Chat deleted" with **Undo** stays
+  for 10 s (the delete reaches the PC only then); when the keyboard is in use Undo takes focus,
+  and focus returns to the composer afterwards. A download that stops while its card isn't on
+  screen gives "<name> wasn't downloaded." with **Show**, which opens Settings → Models →
+  Download, where the reason and "Continue download" are.
+* **Busy buttons keep the keyboard**: a button that was just pressed and has to wait for the PC
+  (Install, Download, Cancel download, Try again) is marked `aria-disabled="true"` and ignores
+  clicks; it is never given the `disabled` attribute, which would make the browser drop focus to
+  the page. When a redraw replaces it, focus goes to the control in the same place (`keepFocus`
+  in `ui/dom.js`, `data-focus-key` when the label changes; `downloadSlot` in `ui/downloads.js`).
+* **Unsaved model settings** ask "Save your changes?" (Save / Discard / Cancel) on every way out
+  of the page: Done, the X, Esc, a click outside, another tab, Ctrl+Shift+O, and the browser's
+  Back (the address is put back first, see `holdSettingsRoute` in `app.js`).
 * **Connection lost**: a slim banner at the top of the main column ("Reconnecting…" with a small
   spinner) when `/api/events` drops; auto-reconnect with backoff; the sidebar status dot turns
   warning/danger.
@@ -232,7 +265,9 @@ Phone (< 900 px): sidebar becomes a slide-over drawer (hamburger at top-left, sw
 edge to open, dimmed scrim, tap outside to close); top bar shows menu button, title, new-chat
 button; composer pinned to the bottom above the keyboard (use `visualViewport` to keep it visible;
 `env(safe-area-inset-*)` padding; `viewport-fit=cover`); 16 px inputs to avoid iOS zoom; tap
-targets ≥ 44 px; message actions always visible; settings as a full-screen sheet; menus as bottom
+targets ≥ 44 px (small icon buttons keep their drawn size and get the area from a `::before`
+expander; the code-block Copy button is 40 px high, clipped by its block); message actions always
+visible; settings as a full-screen sheet; menus as bottom
 sheets.
 
 ## Behaviour details
@@ -240,7 +275,10 @@ sheets.
 * State comes from `GET /api/events` (status) + REST calls. Chat streams use `GET
   /api/chats/{id}/stream` via `fetch` + ReadableStream parsing of SSE (so cookies/Bearer work the
   same) and resume automatically after network hiccups or when the app returns to the foreground
-  (`visibilitychange`).
+  (`visibilitychange`). A stream that has been silent for 50 s is reconnected (the PC sends at
+  least a ping every 20 s). The chat list is read again every 15 s while the page is visible and
+  on focus or wake, and the open chat is loaded again when the list has news about it that isn't
+  this page's own doing. A settings save that gets 409 loads the settings again and retries once.
 * Routing with the URL hash: `#/chat/<id>`, `#/new`, `#/settings/<tab>`; `#pair=CODE` triggers
   pairing. Back button works.
 * Pairing screen (when `/api/auth` says not authenticated): faint background animation, centred
@@ -248,7 +286,7 @@ sheets.
   (mono, auto-uppercase, accepts with/without dash, formats as ABCD-EFGH), device name prefilled
   ("iPhone" / "Browser"), and a full-width primary Connect button; on success go to chat. The
   hint under the code says where to find one: Settings → Connect iPhone on the PC, or, on the PC
-  itself ("Require pairing on this PC" on), the tray icon's "Connect iPhone…". If the
+  itself ("Require pairing on this PC too" on), the tray icon's "Connect iPhone…". If the
   URL had `#pair=CODE`, pair automatically and then show a hint "Tip: tap Share → Add to Home
   Screen to use Oracle like an app" on iOS Safari (not standalone). Keep `#pair=CODE` in the URL
   until the first chat loads so that "Add to Home Screen" captures it (the home-screen app has

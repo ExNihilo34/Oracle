@@ -1,9 +1,11 @@
 """Windows integration: start at login, opening the chat window, single instance,
+asking a running Oracle to quit, keeping the PC awake, Windows' own error boxes,
 message boxes, the taskbar colour.
 
 Everything imports cleanly on Linux/macOS and has a fallback there (no start at
-login, the default browser, a lock file, stderr, a dark taskbar), so the test
-suite runs anywhere. Windows APIs are reached through ``winreg`` and ``ctypes`` only.
+login, the default browser, a lock file, stderr, a dark taskbar, nothing to keep
+awake), so the test suite runs anywhere. Windows APIs are reached through
+``winreg`` and ``ctypes`` only.
 
 The functions here are synchronous and quick, except ``open_ui`` (may wait a
 moment for the browser) and ``show_error`` / ``show_info`` (wait until the box
@@ -12,14 +14,17 @@ is closed): call those from a thread of their own, not from the event loop.
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import ntpath
 import os
 import re
 import subprocess
 import sys
+import threading
+import time
 import webbrowser
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -50,8 +55,27 @@ MB_TOPMOST = 0x00040000
 
 _INSTANCE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,200}$")
 
+# SetErrorMode: no "System Error" / crash boxes from Windows itself (see quiet_error_boxes).
+SEM_FAILCRITICALERRORS = 0x0001
+SEM_NOGPFAULTERRORBOX = 0x0002
+SEM_NOOPENFILEERRORBOX = 0x8000
+ERROR_MODE = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
+
+# Asking a running Oracle to quit: a named event next to the single-instance mutex.
+EVENT_MODIFY_STATE = 0x0002
+SYNCHRONIZE = 0x00100000
+INFINITE = 0xFFFFFFFF
+WAIT_OBJECT_0 = 0
+QUIT_WAIT_SECONDS = 20.0  # how long request_quit() waits for the running Oracle to end
+
+# Power requests (keep the PC awake).
+POWER_REQUEST_CONTEXT_VERSION = 0
+POWER_REQUEST_CONTEXT_SIMPLE_STRING = 0x1
+POWER_REQUEST_SYSTEM_REQUIRED = 1  # POWER_REQUEST_TYPE: the system stays awake, the screen may still turn off
+AC_LINE_OFFLINE = 0  # SYSTEM_POWER_STATUS.ACLineStatus: running on battery
+_INVALID_HANDLE = ctypes.c_void_p(-1).value
+
 if IS_WINDOWS:  # pragma: no cover - exercised on the Windows CI runner
-    import ctypes
     import winreg
     from ctypes import wintypes
 
@@ -64,6 +88,28 @@ if IS_WINDOWS:  # pragma: no cover - exercised on the Windows CI runner
     _kernel32.CloseHandle.restype = wintypes.BOOL
     _user32.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
     _user32.MessageBoxW.restype = ctypes.c_int
+
+    def _declare(name: str, restype: Any, argtypes: list[Any]) -> None:
+        """Set a kernel32 function's prototype (handles are 64-bit: the default ``int`` would
+        cut them). A function this Windows doesn't have is left alone: its callers cope."""
+        try:
+            fn = getattr(_kernel32, name)
+        except AttributeError:
+            log.debug("kernel32.%s is not available", name)
+            return
+        fn.restype = restype
+        fn.argtypes = argtypes
+
+    _declare("SetErrorMode", wintypes.UINT, [wintypes.UINT])
+    _declare("OpenMutexW", wintypes.HANDLE, [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR])
+    _declare("CreateEventW", wintypes.HANDLE, [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR])
+    _declare("OpenEventW", wintypes.HANDLE, [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR])
+    _declare("SetEvent", wintypes.BOOL, [wintypes.HANDLE])
+    _declare("WaitForSingleObject", wintypes.DWORD, [wintypes.HANDLE, wintypes.DWORD])
+    _declare("PowerCreateRequest", wintypes.HANDLE, [ctypes.c_void_p])
+    _declare("PowerSetRequest", wintypes.BOOL, [wintypes.HANDLE, ctypes.c_int])
+    _declare("PowerClearRequest", wintypes.BOOL, [wintypes.HANDLE, ctypes.c_int])
+    _declare("GetSystemPowerStatus", wintypes.BOOL, [ctypes.c_void_p])
 
     def _set_last_error(value: int) -> None:
         ctypes.set_last_error(value)
@@ -320,11 +366,13 @@ def find_edge() -> Optional[str]:
 def _launch_edge_app(edge: str, url: str) -> None:
     # Not hidden_kwargs(): its SW_HIDE start-up flag would hide Edge's first window.
     # CREATE_NO_WINDOW only stops a console from flashing. Edge is deliberately not
-    # put in the app's kill-on-close job: it may become the user's main Edge process.
+    # put in the app's kill-on-close job: it may become the user's main Edge process
+    # (which is also why it doesn't inherit Oracle's error mode, see quiet_error_boxes).
     proc = subprocess.Popen(
         [edge, f"--app={url}", "--new-window"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, close_fds=True,
-        creationflags=procutil.CREATE_NO_WINDOW | procutil.CREATE_NEW_PROCESS_GROUP)
+        creationflags=(procutil.CREATE_NO_WINDOW | procutil.CREATE_NEW_PROCESS_GROUP
+                       | procutil.CREATE_DEFAULT_ERROR_MODE))
     _CHILDREN[:] = [p for p in _CHILDREN if p.poll() is None]
     _CHILDREN.append(proc)
 
@@ -419,6 +467,232 @@ def _single_instance_lockfile(name: str) -> bool:
         pass
     _INSTANCE[name] = fd
     return True
+
+
+# ---------------------------------------------------------------------------
+# Asking a running Oracle to quit
+# ---------------------------------------------------------------------------
+#
+# Oracle's only window is the tray icon's hidden one, which ignores WM_CLOSE, so nothing could
+# close a running Oracle except its own "Quit Oracle" or killing it. The running copy therefore
+# waits on a named event; ``Oracle.exe --quit`` (the installer and uninstaller run it) sets it.
+
+
+def _quit_event_name(name: str) -> str:
+    return f"Local\\{name}-quit"
+
+
+def on_quit_request(name: str, callback: Callable[[], None]) -> bool:
+    """Call ``callback`` (on a thread of its own) when request_quit() asks the Oracle
+    named ``name`` to quit. Call once, in the running Oracle, after single_instance().
+    True if it is listening. Windows only: does nothing and returns False elsewhere."""
+    if not isinstance(name, str) or not _INSTANCE_NAME_RE.match(name):
+        raise ValueError("instance name may only contain letters, digits, '.', '_' and '-'")
+    if not IS_WINDOWS:
+        return False
+    try:
+        handle = _kernel32.CreateEventW(None, True, False, _quit_event_name(name))  # manual reset, not set
+    except Exception:  # noqa: BLE001
+        log.warning("could not listen for a request to quit", exc_info=True)
+        return False
+    if not handle:
+        log.warning("could not listen for a request to quit (error %s)", _get_last_error())
+        return False
+    _INSTANCE[f"{name}-quit"] = handle  # kept open for the life of the process
+    threading.Thread(target=_wait_for_quit_request, args=(handle, callback),
+                     name="oracle-quit-request", daemon=True).start()
+    return True
+
+
+def _wait_for_quit_request(handle: Any, callback: Callable[[], None]) -> None:
+    try:
+        if _kernel32.WaitForSingleObject(handle, INFINITE) != WAIT_OBJECT_0:
+            return
+        log.info("asked to quit (Oracle.exe --quit, or Oracle's installer)")
+        callback()
+    except Exception:  # noqa: BLE001
+        log.exception("could not act on a request to quit")
+
+
+def instance_running(name: str = "OracleLocalAI") -> bool:
+    """True while an Oracle named ``name`` runs in this Windows session (its
+    single-instance mutex exists). Always False on other systems."""
+    if not isinstance(name, str) or not _INSTANCE_NAME_RE.match(name):
+        raise ValueError("instance name may only contain letters, digits, '.', '_' and '-'")
+    if not IS_WINDOWS:
+        return False
+    try:
+        handle = _kernel32.OpenMutexW(SYNCHRONIZE, False, f"Local\\{name}")
+    except Exception:  # noqa: BLE001
+        log.debug("could not look for a running Oracle", exc_info=True)
+        return False
+    if not handle:
+        return False
+    _kernel32.CloseHandle(handle)
+    return True
+
+
+def request_quit(name: str = "OracleLocalAI", timeout: float = QUIT_WAIT_SECONDS) -> bool:
+    """Ask the running Oracle named ``name`` to quit, as its "Quit Oracle" does, and wait
+    up to ``timeout`` seconds until it has gone. True when no such Oracle runs any more
+    (also when none was running); False if it is still there, or on other systems than
+    Windows. Call from another process, never from the running Oracle itself."""
+    if not isinstance(name, str) or not _INSTANCE_NAME_RE.match(name):
+        raise ValueError("instance name may only contain letters, digits, '.', '_' and '-'")
+    if not IS_WINDOWS:
+        return False
+    try:
+        handle = _kernel32.OpenEventW(EVENT_MODIFY_STATE, False, _quit_event_name(name))
+        if handle:
+            try:
+                _kernel32.SetEvent(handle)
+            finally:
+                _kernel32.CloseHandle(handle)
+        elif instance_running(name):
+            return False  # an Oracle that doesn't listen (version 1.0.0): it can't be asked
+    except Exception:  # noqa: BLE001
+        log.debug("could not ask the running Oracle to quit", exc_info=True)
+        return not instance_running(name)
+    deadline = time.monotonic() + max(0.0, timeout)
+    while instance_running(name):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Windows' own error boxes
+# ---------------------------------------------------------------------------
+
+
+def quiet_error_boxes() -> None:
+    """Stop Windows from showing its own error boxes for this process and for the
+    programs it starts (they inherit the setting). Without this, a llama-server that
+    can't find a DLL (no Visual C++ runtime, a broken CUDA install) puts up a
+    "llama-server.exe - System Error" box and only exits, with the status Oracle
+    explains in plain words, once somebody closes it. Call once at start. No-op elsewhere."""
+    if not IS_WINDOWS:
+        return
+    try:
+        previous = _kernel32.SetErrorMode(ERROR_MODE)
+        if isinstance(previous, int) and previous & ~ERROR_MODE:
+            _kernel32.SetErrorMode(previous | ERROR_MODE)  # keep what was already set
+    except Exception:  # noqa: BLE001
+        log.debug("could not set the Windows error mode", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Keeping the PC awake
+# ---------------------------------------------------------------------------
+
+
+class _ReasonDetailed(ctypes.Structure):
+    _fields_ = [("LocalizedReasonModule", ctypes.c_void_p), ("LocalizedReasonId", ctypes.c_uint32),
+                ("ReasonStringCount", ctypes.c_uint32), ("ReasonStrings", ctypes.c_void_p)]
+
+
+class _ReasonUnion(ctypes.Union):
+    _fields_ = [("Detailed", _ReasonDetailed), ("SimpleReasonString", ctypes.c_wchar_p)]
+
+
+class _ReasonContext(ctypes.Structure):  # REASON_CONTEXT
+    _fields_ = [("Version", ctypes.c_uint32), ("Flags", ctypes.c_uint32), ("Reason", _ReasonUnion)]
+
+
+class _SystemPowerStatus(ctypes.Structure):  # SYSTEM_POWER_STATUS
+    _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                ("BatteryLifeTime", ctypes.c_uint32), ("BatteryFullLifeTime", ctypes.c_uint32)]
+
+
+def on_battery() -> bool:
+    """True when the PC runs on battery right now. False when it is plugged in, has no
+    battery, Windows can't tell, and on other systems."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        status = _SystemPowerStatus()
+        if not _kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+            return False
+        return status.ACLineStatus == AC_LINE_OFFLINE
+    except Exception:  # noqa: BLE001
+        log.debug("could not read the power status", exc_info=True)
+        return False
+
+
+class KeepAwake:
+    """Keeps Windows from putting the PC to sleep on its idle timer while switched on.
+
+    Windows counts only keyboard and mouse use as activity: answering an iPhone over
+    remote access, or writing a long reply, does not stop the PC from going to sleep.
+    This holds a power request (``PowerSetRequest``, "system required": the screen may
+    still turn off) that says the PC is in use; ``powercfg /requests`` shows it with
+    ``reason``. It can't override the user: closing a laptop lid, the power button and
+    Start → Sleep still put the PC to sleep.
+
+    ``set()`` and ``close()`` may be called from any thread. Does nothing on other systems."""
+
+    def __init__(self, reason: str = f"{APP_NAME} is in use") -> None:
+        self._reason = str(reason).replace("\x00", "") or APP_NAME
+        self._lock = threading.Lock()
+        self._handle: Any = None
+        self._failed = False  # Windows refused once: don't ask again every few seconds
+        self._on = False
+
+    @property
+    def active(self) -> bool:
+        """True while Windows is being asked to stay awake."""
+        return self._on
+
+    def set(self, on: bool) -> bool:
+        """Switch the request on or off (cheap to call again with the same value).
+        Returns ``active``: False when off, when Windows refused, and on other systems."""
+        on = bool(on)
+        with self._lock:
+            if on == self._on or not IS_WINDOWS or (on and self._failed):
+                return self._on
+            try:
+                if on:
+                    self._on = self._request()
+                    if self._on:
+                        log.info("keeping this PC awake (%s)", self._reason)
+                    else:
+                        self._failed = True
+                        log.warning("Windows refused to keep this PC awake (error %s)", _get_last_error())
+                else:
+                    _kernel32.PowerClearRequest(self._handle, POWER_REQUEST_SYSTEM_REQUIRED)
+                    self._on = False
+                    log.info("no longer keeping this PC awake")
+            except Exception:  # noqa: BLE001
+                self._failed = True
+                self._on = False
+                log.warning("could not change the keep-awake request", exc_info=True)
+            return self._on
+
+    def close(self) -> None:
+        """Let the PC sleep again and release the request. set() may be called again later."""
+        self.set(False)
+        with self._lock:
+            handle, self._handle = self._handle, None
+            self._failed = False
+        if handle is not None and IS_WINDOWS:
+            try:
+                _kernel32.CloseHandle(handle)
+            except Exception:  # noqa: BLE001
+                log.debug("could not close the keep-awake request", exc_info=True)
+
+    def _request(self) -> bool:
+        if self._handle is None:
+            context = _ReasonContext()
+            context.Version = POWER_REQUEST_CONTEXT_VERSION
+            context.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING
+            context.Reason.SimpleReasonString = self._reason
+            handle = _kernel32.PowerCreateRequest(ctypes.byref(context))
+            if not handle or handle == _INVALID_HANDLE:
+                return False
+            self._handle = handle
+        return bool(_kernel32.PowerSetRequest(self._handle, POWER_REQUEST_SYSTEM_REQUIRED))
 
 
 # ---------------------------------------------------------------------------

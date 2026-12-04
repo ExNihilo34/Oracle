@@ -5,13 +5,14 @@
 // On a paired device (not the PC itself) the controls only the PC may use are left out, with one
 // short line saying where to change them instead (see access.js for the list).
 import { api } from '../api.js';
-import { h, icon, mark, iconButton, switchControl, segmented, progressBar, fmtBytes, fmtGB, timeAgo, copyText, pct, isPhone, metaLine, fitInfo } from './dom.js';
+import { h, icon, mark, iconButton, switchControl, segmented, progressBar, setProgress, keepFocus, fmtBytes, fmtGB, timeAgo, copyText, pct, isPhone, metaLine, fitInfo } from './dom.js';
 import { state, set, on, navigate } from './store.js';
-import { openModal, openMenu, confirmDialog, promptDialog } from './overlay.js';
+import { openModal, openMenu, confirmDialog, promptDialog, choiceDialog } from './overlay.js';
 import { toast } from './toasts.js';
 import { refreshModels, unloadModel, sortedModels } from './modelpicker.js';
 import { onPC, canManageDevice, reachableFromOtherDevices, PC_ONLY_NOTE, PC_ONLY_SETTINGS } from './access.js';
 import { openApiKeyDialog } from './apikey.js';
+import { downloadSlot, downloadState } from './downloads.js';
 
 const REPO_URL = 'https://github.com/ExNihilo34/oracle';
 const DOCS_URL = 'https://github.com/ExNihilo34/oracle/tree/main/docs';
@@ -50,6 +51,20 @@ export function settingsOpen() {
 
 export function closeSettings() {
   dlg?.modal.close();
+}
+
+/** Resolves true when Settings may be left now (asks first when a page has unsaved changes). */
+export async function settingsMayClose() {
+  return !dlg || dlg.mayLeave();
+}
+
+/**
+ * The page ({tab, sub}) that wants to be asked before it is left (a model's settings), or null.
+ * Its own ways out ask by themselves; the app asks for the ones it can't see coming (the
+ * browser's Back).
+ */
+export function settingsGuardedPage() {
+  return dlg && dlg.guard ? { tab: dlg.tab || '', sub: dlg.sub || '' } : null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -138,12 +153,28 @@ function copyButton(getText, label = 'Copy') {
   return btn;
 }
 
+/** Load the settings from the PC again (after a reconnect: Oracle may have restarted meanwhile). */
+export async function loadSettings() {
+  const settings = await api.get('/api/settings');
+  // Nothing new: leave the pages that show the settings (and what is being typed in them) alone.
+  if (settings && typeof settings === 'object' && JSON.stringify(settings) !== JSON.stringify(state.settings)) set({ settings });
+  return settings;
+}
+
 async function saveSettings(patch) {
-  const prev = state.settings || {};
-  const next = { ...prev, ...patch };
-  set({ settings: next });
+  let prev = state.settings || {};
+  set({ settings: { ...prev, ...patch } });
   try {
-    const saved = await api.put('/api/settings', next);
+    let saved;
+    try {
+      saved = await api.put('/api/settings', { ...prev, ...patch });
+    } catch (err) {
+      if (err.status !== 409) throw err;
+      // The PC no longer knows the settings this page loaded (Oracle restarted or was updated, or
+      // they were changed a lot somewhere else): load them again and make just this change to them.
+      prev = await api.get('/api/settings');
+      saved = await api.put('/api/settings', { ...prev, ...patch });
+    }
     if (saved && typeof saved === 'object') set({ settings: saved });
   } catch (err) {
     set({ settings: prev });
@@ -213,50 +244,82 @@ function modelMeta(m, cls = 'model-meta') {
   return metaLine(m, { cls, params: true });
 }
 
-function stateBadge(m, cur) {
+/** {cls, text} of the state badge for a model row, or null when it has none. */
+function badgeSpec(m, cur) {
   const isCur = m.id === cur.id;
   const st = isCur ? cur.state : m.state;
-  if (st === 'loaded') return h('span', { class: 'badge accent' }, 'Loaded');
-  if (st === 'loading') return h('span', { class: 'badge warning tnum' }, `Loading ${pct(isCur ? cur.progress : m.progress)}`);
-  if (st === 'failed') return h('span', { class: 'badge danger' }, 'Failed');
-  if (st === 'sleeping') return h('span', { class: 'badge' }, 'Sleeping');
+  if (st === 'loaded') return { cls: 'badge accent', text: 'Loaded' };
+  if (st === 'loading') return { cls: 'badge warning tnum', text: `Loading ${pct(isCur ? cur.progress : m.progress)}` };
+  if (st === 'failed') return { cls: 'badge danger', text: 'Failed' };
+  if (st === 'sleeping') return { cls: 'badge', text: 'Sleeping' };
   return null;
 }
 
+/**
+ * The Installed view. Each part redraws only itself: the model list when the list changes, the
+ * state badges when a model loads (in place), the folder rows when a folder is added or removed.
+ * The page is never rebuilt as a whole, so the folder field keeps what is typed in it and keyboard
+ * focus stays where it is while a model loads.
+ */
 function modelsInstalled(ctx) {
-  const models = state.models?.models;
-  if (!models) return h('div', { class: 'page-loading' }, h('div', { class: 'skeleton-block', style: { height: '64px' } }), h('div', { class: 'skeleton-block', style: { height: '64px' } }));
-  const cur = state.status?.model || {};
-  const rows = sortedModels(models).map((m) => row({
-    label: h('div', { class: 'model-row-name' }, h('span', {}, m.name), stateBadge(m, cur)),
-    desc: h('div', {}, modelMeta(m), m.usable === false && m.problem ? h('div', { class: 'model-problem' }, m.problem) : null),
-    control: icon('chevronRight', 16, 'chev'),
-    cls: m.usable === false || m.fit === 'too-big' ? 'is-muted' : '',
-    onClick: () => ctx.show('models', `model:${m.id}`),
-  }));
-  const s = state.settings || {};
-  const folders = Array.isArray(s.modelFolders) ? s.modelFolders : [];
+  const pc = !isRemoteClient();
+
+  // ---- models on this PC
+  const listBox = h('div', {});
+  let names = new Map(); // model id -> {model, nameEl, badge}
+  function renderBadges() {
+    const cur = state.status?.model || {};
+    for (const entry of names.values()) {
+      const spec = badgeSpec(entry.model, cur);
+      if (!spec) {
+        entry.badge?.remove();
+        entry.badge = null;
+        continue;
+      }
+      if (!entry.badge) {
+        entry.badge = h('span', {});
+        entry.nameEl.appendChild(entry.badge);
+      }
+      if (entry.badge.className !== spec.cls) entry.badge.className = spec.cls;
+      if (entry.badge.textContent !== spec.text) entry.badge.textContent = spec.text;
+    }
+  }
+  function renderList() {
+    const models = state.models?.models;
+    if (!models) {
+      listBox.replaceChildren(h('div', { class: 'page-loading', style: { marginBottom: '24px' } },
+        h('div', { class: 'skeleton-block', style: { height: '64px' } }), h('div', { class: 'skeleton-block', style: { height: '64px' } })));
+      return;
+    }
+    const focused = listBox.contains(document.activeElement) ? document.activeElement.closest('[data-model]')?.dataset.model : null;
+    names = new Map();
+    const rows = sortedModels(models).map((m) => {
+      const nameEl = h('div', { class: 'model-row-name' }, h('span', {}, m.name));
+      names.set(m.id, { model: m, nameEl, badge: null });
+      const r = row({
+        label: nameEl,
+        desc: h('div', {}, modelMeta(m), m.usable === false && m.problem ? h('div', { class: 'model-problem' }, m.problem) : null),
+        control: icon('chevronRight', 16, 'chev'),
+        cls: m.usable === false || m.fit === 'too-big' ? 'is-muted' : '',
+        onClick: () => ctx.show('models', `model:${m.id}`),
+      });
+      r.dataset.model = m.id;
+      return r;
+    });
+    listBox.replaceChildren(group('On this PC', rows.length ? rows : [row({ label: 'No models yet', desc: pc ? 'Download one from the Download tab, or add a folder with .gguf files below.' : 'Download one from the Download tab.' })]));
+    renderBadges();
+    if (focused) listBox.querySelector(`[data-model="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  }
+  renderList();
+  ctx.watch('models', renderList);
+  ctx.watch('status', renderBadges);
+
+  // ---- folders
+  const currentFolders = () => (Array.isArray(state.settings?.modelFolders) ? state.settings.modelFolders : []);
   const addInput = h('input', { class: 'input mono', type: 'text', placeholder: 'Add a folder, e.g. D:\\AI\\Models', 'aria-label': 'Folder path', spellcheck: 'false' });
   const addBtn = h('button', { type: 'submit', class: 'btn btn-secondary' }, 'Add');
   const addForm = h('form', { class: 'add-row' }, addInput, addBtn);
-  addForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const v = addInput.value.trim();
-    if (!v) return;
-    if (folders.includes(v)) { toast('That folder is already in the list.', { kind: 'info' }); return; }
-    try {
-      await saveSettings({ modelFolders: [...folders, v] });
-      api.post('/api/models/rescan', {}).catch(() => {});
-      toast('Folder added. Looking for models…', { kind: 'success' });
-      ctx.rerender();
-    } catch { /* toast shown */ }
-  });
-  const folderRows = folders.map((f) => row({
-    label: h('div', { class: 'folder-path', title: f }, f),
-    control: iconButton('x', `Remove ${f}`, { size: 16, cls: 'sm', tip: 'Remove folder', onClick: async () => {
-      try { await saveSettings({ modelFolders: folders.filter((x) => x !== f) }); ctx.rerender(); } catch { /* toast shown */ }
-    } }),
-  }));
+  const addRow = h('div', { class: 'row' }, addForm);
   const rescan = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, icon('refresh', 14), 'Rescan');
   rescan.addEventListener('click', async () => {
     try {
@@ -265,19 +328,70 @@ function modelsInstalled(ctx) {
       setTimeout(refreshModels, 1200);
     } catch (err) { toast(err.message, { kind: 'error' }); }
   });
+  // Adding a folder is PC-only (a folder is something the PC opens); removing one works anywhere.
+  const folderNote = 'Oracle looks for .gguf files in these folders. It never changes or deletes your own files.';
+  const folderBox = h('div', {});
+  let folderKey = null;
+  function folderRow(f) {
+    const r = row({
+      label: h('div', { class: 'folder-path', title: f }, f),
+      control: iconButton('x', `Remove ${f}`, { size: 16, cls: 'sm', tip: 'Remove folder', onClick: async () => {
+        const all = [...folderBox.querySelectorAll('.folder-row .icon-btn')];
+        const at = all.findIndex((b) => r.contains(b));
+        try { await saveSettings({ modelFolders: currentFolders().filter((x) => x !== f) }); } catch { return; /* toast shown */ }
+        renderFolders();
+        // Keep the keyboard's place: the next folder's button, else the last one, else the field.
+        const left = [...folderBox.querySelectorAll('.folder-row .icon-btn')];
+        (left[Math.min(at, left.length - 1)] || (pc ? addInput : rescan)).focus({ preventScroll: true });
+      } }),
+      cls: 'folder-row',
+    });
+    return r;
+  }
+  function renderFolders() {
+    const folders = currentFolders();
+    const key = JSON.stringify(folders);
+    if (key === folderKey) return;
+    const rows = folders.map(folderRow);
+    if (pc && folderKey !== null) {
+      // The row with the field stays where it is (it may have focus and half a path in it).
+      for (const old of folderBox.querySelectorAll('.folder-row')) old.remove();
+      addRow.before(...rows);
+    } else if (pc) {
+      folderBox.replaceChildren(group('Model folders', [...rows, addRow], { action: rescan, note: folderNote }));
+    } else if (rows.length) {
+      folderBox.replaceChildren(group('Model folders', rows, { action: rescan, note: pcOnlyNote(`${folderNote} You can add folders on the PC running Oracle.`) }));
+    } else {
+      folderBox.replaceChildren(pcOnlySection('Model folders', 'You can add folders on the PC running Oracle.', { action: rescan }));
+    }
+    folderKey = key;
+  }
+  addForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const v = addInput.value.trim();
+    if (!v) return;
+    if (currentFolders().includes(v)) { toast('That folder is already in the list.', { kind: 'info' }); return; }
+    addBtn.disabled = true;
+    try {
+      await saveSettings({ modelFolders: [...currentFolders(), v] });
+      if (addInput.value.trim() === v) addInput.value = '';
+      api.post('/api/models/rescan', {}).catch(() => {});
+      toast('Folder added. Looking for models…', { kind: 'success' });
+      renderFolders();
+    } catch { /* toast shown */ }
+    addBtn.disabled = false;
+  });
+  renderFolders();
+  ctx.watch('settings', renderFolders);
+
+  // ---- memory
+  const s = state.settings || {};
   const idle = selectControl([
     { value: 0, label: 'Never' }, { value: 10, label: 'After 10 minutes' }, { value: 30, label: 'After 30 minutes' }, { value: 60, label: 'After 1 hour' },
   ], s.idleUnloadMinutes || 0, (v) => saveSettings({ idleUnloadMinutes: Number(v) }).catch(() => {}), 'Free GPU memory when idle');
-  // Adding a folder is PC-only (a folder is something the PC opens); removing one works anywhere.
-  const pc = !isRemoteClient();
-  const folderNote = 'Oracle looks for .gguf files in these folders. It never changes or deletes your own files.';
-  let folderGroup;
-  if (pc) folderGroup = group('Model folders', [...folderRows, h('div', { class: 'row' }, addForm)], { action: rescan, note: folderNote });
-  else if (folderRows.length) folderGroup = group('Model folders', folderRows, { action: rescan, note: pcOnlyNote(`${folderNote} You can add folders on the PC running Oracle.`) });
-  else folderGroup = pcOnlySection('Model folders', 'You can add folders on the PC running Oracle.', { action: rescan });
   return h('div', {},
-    group('On this PC', rows.length ? rows : [row({ label: 'No models yet', desc: pc ? 'Download one from the Download tab, or add a folder with .gguf files below.' : 'Download one from the Download tab.' })]),
-    folderGroup,
+    listBox,
+    folderBox,
     group('Memory', [
       row({ label: 'Load the last model at startup', desc: 'So you can chat right after turning on your PC.', control: settingSwitch('autoLoadLastModel', 'Load the last model at startup') }),
       row({ label: 'Free GPU memory when idle', desc: 'Unload the model when Oracle hasn’t been used for a while.', control: idle }),
@@ -351,18 +465,32 @@ function modelSettingsView(ctx, modelId) {
   prompt.value = s.systemPrompt || '';
   prompt.addEventListener('input', () => { s.systemPrompt = prompt.value; changed(); });
 
-  cancel.addEventListener('click', () => ctx.show('models'));
-  save.addEventListener('click', async () => {
+  /** Save the changes. Resolves true when the PC has them. */
+  async function saveNow() {
     save.disabled = true;
     try {
       await api.post('/api/models/settings', { id: m.id, settings: cleaned() });
       toast(m.state === 'loaded' ? `Saved. Reloading ${m.name}…` : 'Saved', { kind: 'success' });
       await refreshModels();
-      ctx.show('models');
+      return true;
     } catch (err) {
       toast(err.message, { kind: 'error' });
       changed();
+      return false;
     }
+  }
+  cancel.addEventListener('click', () => ctx.leave('models'));
+  save.addEventListener('click', async () => { if (await saveNow()) ctx.leave('models'); });
+  // Done, the X, Esc and Back would otherwise drop the changes without a word.
+  ctx.guard(async () => {
+    if (sig(cleaned()) === original) return true;
+    const choice = await choiceDialog({
+      title: 'Save your changes?',
+      message: `You changed the settings for ${m.name}, but they aren’t saved yet.`,
+      buttons: [{ label: 'Cancel', value: 'stay', cls: 'btn-ghost' }, { label: 'Discard', value: 'discard' }, { label: 'Save', value: 'save', cls: 'btn-primary' }],
+    });
+    if (choice === 'save') return saveNow();
+    return choice === 'discard';
   });
   let removeGroup = null;
   if (m.source === 'cache') {
@@ -374,7 +502,7 @@ function modelSettingsView(ctx, modelId) {
         await api.del(`/api/models?id=${encodeURIComponent(m.id)}`);
         toast(`${m.name} deleted`, { kind: 'success' });
         await refreshModels();
-        ctx.show('models');
+        ctx.leave('models');
       } catch (err) { toast(err.message, { kind: 'error' }); }
     });
     removeGroup = group('', [row({ label: 'Delete this model', desc: `Frees ${fmtBytes(m.sizeBytes)}. You can download it again later.`, control: del })]);
@@ -413,6 +541,8 @@ function modelsDownload(ctx) {
     } catch (err) { toast(err.message, { kind: 'error' }); }
   });
   const grid = h('div', { class: 'cards' });
+  // Downloads without a card above (started by name): their progress, and what is left of them.
+  const others = h('div', { class: 'dl-others' });
   // The by-name field is for people who know Hugging Face; it stays folded away under the catalog.
   const advancedBody = h('div', { id: 'dl-by-name', hidden: true },
     group('', [h('div', { class: 'row stack' }, form)], {
@@ -429,61 +559,107 @@ function modelsDownload(ctx) {
   const box = h('div', {},
     h('div', { class: 'group-label' }, h('span', {}, 'Recommended for this PC')),
     grid,
+    others,
     h('div', { class: 'advanced' }, toggle, advancedBody));
   let catalog = null;
   let failed = '';
-  const renderGrid = () => {
-    grid.replaceChildren();
-    if (failed) { grid.appendChild(errorBox(failed, load)); return; }
-    if (!catalog) { for (let i = 0; i < 4; i++) grid.appendChild(h('div', { class: 'skeleton-block', style: { height: '164px' } })); return; }
-    const downloads = state.status?.downloads || [];
-    for (const c of catalog) {
-      const dl = downloads.find((d) => d.id === c.id);
-      let action;
-      if (dl && dl.state === 'downloading') {
-        const frac = dl.total ? dl.done / dl.total : 0;
-        const cancel = iconButton('x', `Cancel download of ${c.name}`, { size: 16, cls: 'sm', tip: 'Cancel download' });
-        cancel.addEventListener('click', () => api.post('/api/models/download/cancel', { id: c.id }).catch((err) => toast(err.message, { kind: 'error' })));
-        action = h('div', { class: 'dl-progress' },
-          h('div', { class: 'card-progress' },
-            h('div', { class: 'card-progress-text' }, h('span', {}, `${fmtBytes(dl.done)} of ${fmtBytes(dl.total || c.sizeBytes)}`), h('span', {}, pct(frac))),
-            progressBar(frac)),
-          cancel);
-      } else if (c.installed || (dl && dl.state === 'done')) {
-        action = h('span', { class: 'installed-label' }, icon('check', 14), 'On this PC');
-      } else {
-        const tooBig = fitInfo(c).blocked;
-        const b = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', disabled: tooBig, 'data-tip': tooBig ? 'This model needs more memory than this PC has.' : undefined }, icon('download', 14), 'Download');
-        b.addEventListener('click', async () => {
-          b.disabled = true;
-          try { await api.post('/api/models/download', { id: c.id }); } catch (err) { toast(err.message, { kind: 'error' }); b.disabled = false; }
-        });
-        action = b;
-      }
-      const meta = h('div', { class: 'card-meta' }, h('span', { class: 'mono' }, fmtBytes(c.sizeBytes)));
-      const fit = fitInfo(c);
-      grid.appendChild(h('article', { class: 'card' },
-        h('div', { class: 'card-title' }, h('span', {}, c.name), c.params ? h('span', { class: 'card-params' }, c.params) : null),
-        h('p', { class: 'card-desc' }, c.description || ''),
-        fit.text ? h('div', { class: `fit-label ${fit.cls}`, title: fit.detail || undefined }, h('span', { class: 'dot' }), fit.text) : null,
-        h('div', { class: 'card-foot' }, dl && dl.state === 'downloading' ? null : meta, action)));
-    }
+  const slots = new Map(); // catalog id -> download slot
+  const otherSlots = new Map(); // other download id -> download slot
+  const doneSeen = new Set();
+
+  /**
+   * Rebuild `into` and put focus back on the control of the same card or row, if it had it. A card
+   * with nothing left to press (its model is on this PC now) keeps the keyboard at its place; when
+   * the row itself is gone (a download by name was cancelled), focus goes to the next control below.
+   */
+  const keepingFocus = (into, build) => {
+    const id = into.contains(document.activeElement) ? document.activeElement.closest('[data-id]')?.dataset.id : null;
+    build();
+    if (!id) return;
+    const home = into.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    const target = home ? home.querySelector('button:not(:disabled)') || home.querySelector('.dl-slot') : toggle;
+    if (!target) return;
+    if (target.classList.contains('dl-slot')) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
   };
+
+  function renderGrid() {
+    keepingFocus(grid, () => {
+      grid.replaceChildren();
+      slots.clear();
+      if (failed) { grid.appendChild(errorBox(failed, load)); return; }
+      if (!catalog) { for (let i = 0; i < 4; i++) grid.appendChild(h('div', { class: 'skeleton-block', style: { height: '164px' } })); return; }
+      for (const c of catalog) {
+        const meta = h('div', { class: 'card-meta' }, h('span', { class: 'mono' }, fmtBytes(c.sizeBytes)));
+        const fit = fitInfo(c);
+        const slot = downloadSlot({
+          id: c.id, name: c.name, sizeBytes: c.sizeBytes,
+          idle: (d, start) => {
+            if (c.installed || downloadState(d) === 'done') return h('span', { class: 'installed-label' }, icon('check', 14), 'On this PC');
+            const b = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', disabled: fit.blocked, 'data-tip': fit.blocked ? 'This model needs more memory than this PC has.' : undefined }, icon('download', 14), 'Download');
+            b.addEventListener('click', () => start(b));
+            return b;
+          },
+          onState: (k) => { meta.hidden = k === 'downloading' || k === 'failed'; },
+        });
+        slots.set(c.id, slot);
+        grid.appendChild(h('article', { class: 'card', 'data-id': c.id },
+          h('div', { class: 'card-title' }, h('span', {}, c.name), c.params ? h('span', { class: 'card-params' }, c.params) : null),
+          h('p', { class: 'card-desc' }, c.description || ''),
+          fit.text ? h('div', { class: `fit-label ${fit.cls}`, title: fit.detail || undefined }, h('span', { class: 'dot' }), fit.text) : null,
+          slot.note,
+          h('div', { class: 'card-foot' }, meta, slot.el)));
+      }
+    });
+    sync();
+  }
+
+  let otherKey = '';
+  function sync() {
+    const downloads = state.status?.downloads || [];
+    for (const [id, slot] of slots) slot.update(downloads.find((d) => d.id === id));
+    // Until the catalog is here, nobody knows which downloads have a card.
+    const extra = catalog || failed ? downloads.filter((d) => !slots.has(d.id) && ['downloading', 'failed'].includes(downloadState(d))) : [];
+    const key = extra.map((d) => d.id).join('\n');
+    if (key !== otherKey) {
+      otherKey = key;
+      keepingFocus(others, () => {
+        for (const id of [...otherSlots.keys()]) if (!extra.some((d) => d.id === id)) otherSlots.delete(id);
+        const rows = extra.map((d) => {
+          const name = d.name || d.id;
+          let slot = otherSlots.get(d.id);
+          if (!slot) {
+            slot = downloadSlot({ id: d.id, name, idle: () => null });
+            otherSlots.set(d.id, slot);
+          }
+          return h('div', { class: 'row dl-row', 'data-id': d.id },
+            h('div', { class: 'row-text' }, h('div', { class: 'row-label' }, name),
+              name !== d.id ? h('div', { class: 'row-desc mono dl-id', title: d.id }, d.id) : null, slot.note),
+            slot.el);
+        });
+        others.replaceChildren(...(rows.length ? [group('Other downloads', rows)] : []));
+      });
+    }
+    for (const d of extra) otherSlots.get(d.id)?.update(d);
+    // A download that just finished: the model list and the "On this PC" marks need to catch up.
+    const fresh = downloads.filter((d) => d.state === 'done' && !doneSeen.has(d.id));
+    for (const id of [...doneSeen]) if (!downloads.some((d) => d.id === id)) doneSeen.delete(id);
+    if (fresh.length) {
+      for (const d of fresh) doneSeen.add(d.id);
+      refreshModels();
+      api.get('/api/catalog').then((c) => { catalog = c; failed = ''; renderGrid(); }).catch(() => {});
+    }
+  }
   async function load() {
     failed = '';
     renderGrid();
     try { catalog = await api.get('/api/catalog'); } catch (err) { failed = err.message; }
     renderGrid();
   }
+  // Finished downloads that were already there when the page opened need no catching up.
+  for (const d of state.status?.downloads || []) if (d.state === 'done') doneSeen.add(d.id);
   load();
-  let lastKey = '';
-  ctx.watch('status', () => {
-    const key = JSON.stringify((state.status?.downloads || []).map((d) => [d.id, d.state, d.done]));
-    if (key === lastKey) return;
-    const finished = lastKey && (state.status?.downloads || []).some((d) => d.state === 'done');
-    lastKey = key;
-    if (finished) { refreshModels(); api.get('/api/catalog').then((c) => { catalog = c; renderGrid(); }).catch(() => {}); } else renderGrid();
-  });
+  ctx.watch('status', sync);
   return box;
 }
 
@@ -493,19 +669,7 @@ function modelsPage(ctx, sub) {
   const seg = segmented([{ value: 'installed', label: 'Installed' }, { value: 'download', label: 'Download' }], view, (v) => ctx.show('models', v === 'download' ? 'download' : ''), { label: 'Models view' });
   const body = view === 'download' ? modelsDownload(ctx) : modelsInstalled(ctx);
   seg.classList.add('models-view');
-  if (view === 'installed') {
-    ctx.watch('models', () => ctx.rerender());
-    const modelKey = () => {
-      const m = state.status?.model || {};
-      return `${m.id}|${m.state}|${Math.round((m.progress || 0) * 20)}`;
-    };
-    let last = modelKey();
-    ctx.watch('status', () => {
-      const key = modelKey();
-      if (key !== last) { last = key; ctx.rerender(); }
-    });
-    if (ctx.firstRender) refreshModels(); // once per visit; re-renders reuse the list
-  }
+  if (view === 'installed') refreshModels();
   return h('div', {}, pageHead('Models'), h('div', { class: 'page-tabs' }, seg), body);
 }
 
@@ -569,7 +733,7 @@ function devicesPage() {
 
 function iphonePage(ctx) {
   if (isRemoteClient()) return devicesPage(ctx);
-  const qr = h('div', { class: 'qr-tile is-loading', 'aria-label': 'Pairing QR code' });
+  const qr = h('div', { class: 'qr-tile is-loading' });
   const code = h('div', { class: 'pair-code', 'aria-live': 'polite' }, '····-····');
   const expiry = h('div', { class: 'pair-expiry' });
   const regen = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, icon('refresh', 14), 'Generate new code');
@@ -599,6 +763,20 @@ function iphonePage(ctx) {
     }
   }
 
+  // While remote access is off the iPhone can't reach this PC, and a code made now would point at
+  // an address only this PC can open (127.0.0.1): show where the code will be instead of a code.
+  function showOff() {
+    pc = null;
+    qr.className = 'qr-tile is-off';
+    qr.style.opacity = '';
+    qr.replaceChildren(icon('phone', 28));
+    code.textContent = '····-····';
+    code.style.opacity = '';
+    code.classList.add('is-off');
+    expiry.replaceChildren('Your code appears here once remote access is on.');
+    regen.hidden = true;
+  }
+
   const tick = () => {
     if (!pc) return;
     const left = Math.max(0, Math.round((Date.parse(pc.expiresAt) - Date.now()) / 1000));
@@ -611,12 +789,22 @@ function iphonePage(ctx) {
     expiry.replaceChildren(icon('clock', 14), `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
   };
   async function newCode() {
+    if (!remoteOn()) { showOff(); return; }
+    regen.hidden = false;
     regen.disabled = true;
+    if (!pc) {
+      qr.className = 'qr-tile is-loading';
+      qr.replaceChildren();
+      expiry.replaceChildren();
+    }
     try {
-      pc = await api.post('/api/devices/pair-code', {});
+      const made = await api.post('/api/devices/pair-code', {});
+      if (!remoteOn()) { showOff(); return; } // it was turned off meanwhile
+      pc = made;
       code.textContent = pc.code;
       code.style.opacity = '';
-      qr.classList.remove('is-loading');
+      code.classList.remove('is-off');
+      qr.className = 'qr-tile';
       qr.style.opacity = '';
       qr.replaceChildren(pc.qr && pc.qr.startsWith('data:image/') ? h('img', { src: pc.qr, alt: `QR code for pairing code ${pc.code}` }) : h('span', {}));
       renderReach();
@@ -637,7 +825,8 @@ function iphonePage(ctx) {
     const on = remoteOn();
     if (on === wasOn) return;
     wasOn = on;
-    if (on) newCode(); else renderReach();
+    if (on) newCode();
+    else { showOff(); renderReach(); }
   });
 
   const devices = pairedDevices();
@@ -706,7 +895,9 @@ function remotePage(ctx) {
   return h('div', {}, pageHead('Remote access'),
     h('p', { class: 'page-intro' }, 'Reach Oracle from your iPhone or another computer. Tailscale is a free private network between your own devices: nothing is opened to the public internet.'),
     seg ? h('div', { style: { marginBottom: '24px' } }, seg) : null,
-    statusBox);
+    statusBox,
+    // On a phone "this PC" would be the wrong word for the computer at home.
+    group(pc ? 'This PC' : 'Your PC', [row({ label: pc ? 'Keep this PC awake' : 'Keep the PC awake', desc: 'While remote access is on and the PC is plugged in, Windows won’t put it to sleep by itself. Closing a laptop’s lid or choosing Sleep still stops access.', control: settingSwitch('keepAwake', pc ? 'Keep this PC awake' : 'Keep the PC awake') })]));
 }
 
 // ---- llama.cpp ------------------------------------------------------------------------------
@@ -729,31 +920,43 @@ function enginePage(ctx) {
   let info = null;
   let backend = 'auto';
   let lastKey = '';
+  let installing = null; // {msg, percent, bar} while an install shows its progress
 
   function render() {
     if (!info) return;
     // Installing or updating llama.cpp is PC-only: elsewhere the page shows what's installed.
     const pc = !isRemoteClient();
     const es = { ...(info.status || {}), ...(state.status?.engine || {}) };
-    const installing = es.state === 'installing';
+    const isInstalling = es.state === 'installing';
+    installing = isInstalling ? { msg: h('span', {}, es.message || 'Installing…'), percent: h('span', {}, pct(es.progress)), bar: progressBar(es.progress, 'thick', 'Installing llama.cpp') } : null;
     const ready = es.state === 'ready';
     const options = [{ value: 'auto', label: `Recommended${info.backends?.[0] ? ` · ${(BACKEND_LABELS[info.backends[0]] || info.backends[0]).replace(/\s*\(.*\)$/, '')}` : ''}` },
       ...(info.backends || []).map((b) => ({ value: b, label: BACKEND_LABELS[b] || b }))];
-    const install = h('button', { type: 'button', class: 'btn btn-primary btn-sm', disabled: installing }, installing ? 'Installing…' : ready ? (es.updateAvailable ? 'Update' : 'Reinstall') : 'Install');
+    // While it installs the button keeps keyboard focus (so it is not "disabled"); it just does nothing.
+    const install = h('button', { type: 'button', class: 'btn btn-primary btn-sm', 'aria-disabled': isInstalling ? 'true' : undefined, 'data-focus-key': 'engine-install' },
+      isInstalling ? 'Installing…' : ready ? (es.updateAvailable ? 'Update' : 'Reinstall') : 'Install');
     install.addEventListener('click', async () => {
+      if (install.getAttribute('aria-disabled') === 'true') return;
+      install.setAttribute('aria-disabled', 'true');
+      let ok = true;
       try {
         await api.post('/api/engine/install', { backend });
         toast(ready ? 'Updating llama.cpp…' : 'Installing llama.cpp…', { kind: 'info' });
-      } catch (err) { toast(err.message, { kind: 'error' }); }
+      } catch (err) {
+        ok = false;
+        toast(err.message, { kind: 'error' });
+      }
+      // The PC answers with a status update, which redraws this page. If none comes, give the button back.
+      setTimeout(() => { if (install.isConnected) install.removeAttribute('aria-disabled'); }, ok ? 4000 : 0);
     });
     const versionLabel = ready ? `${es.version || 'Installed'}${es.backend ? ` · ${BACKEND_LABELS[es.backend] || es.backend}` : ''}` : es.state === 'missing' ? 'Not installed' : es.state === 'error' ? 'Problem' : 'Installing';
     const versionRow = row({
-      label: h('div', { class: 'model-row-name' }, h('span', {}, versionLabel), es.updateAvailable ? h('span', { class: 'badge accent' }, `Update available: ${es.updateAvailable}`) : null),
+      label: h('div', { class: 'model-row-name engine-version' }, h('span', {}, versionLabel), es.updateAvailable ? h('span', { class: 'badge accent' }, `Update available: ${es.updateAvailable}`) : null),
       desc: es.state === 'error' ? h('span', { style: { color: 'var(--danger)' } }, es.message || 'llama.cpp has a problem.') : es.path ? h('div', { class: 'row-desc mono row-path', title: es.path }, es.path) : (info.latest ? `Latest version: ${info.latest}` : ''),
     });
     const installRow = !pc ? null : row({
       label: 'Install or update',
-      desc: installing ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' } }, h('div', { class: 'card-progress-text' }, h('span', {}, es.message || 'Installing…'), h('span', {}, pct(es.progress))), progressBar(es.progress, 'thick'))
+      desc: installing ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' } }, h('div', { class: 'card-progress-text' }, installing.msg, installing.percent), installing.bar)
         : 'Downloads the right llama.cpp build for this PC. Your models and chats are kept.',
       control: h('div', { style: { display: 'flex', gap: '8px' } }, selectControl(options, backend, (v) => { backend = v; }, 'Engine build'), install),
       cls: 'wrap-control',
@@ -781,10 +984,13 @@ function enginePage(ctx) {
       { note: pc ? undefined : pcOnlyNote('You can install or update llama.cpp on the PC running Oracle.') }));
     parts.push(group('Server', [row({ label: h('div', { class: 'model-row-name' }, h('span', { class: `dot ${sDot}` }), h('span', {}, sLabel)), desc: serverState.message || 'The background program that runs the model.', control: restart })]));
     parts.push(group('Graphics devices', deviceRows.length ? deviceRows : [row({ label: 'No graphics card found', desc: 'Models will run on the processor, which is slower.' })]));
-    if (pc) {
-      parts.push(group('Classic Llama Chat', [row({ label: 'llama.cpp’s own chat page', desc: 'The original web page that comes with llama.cpp. Only on this PC.', control: externalButton('Open', 'http://127.0.0.1:8485/') })]));
+    // The PC says where its classic page is ("" when it couldn't be started, e.g. the port is in use
+    // by another program). A PC that doesn't say yet uses the usual address.
+    const classic = typeof info.classicUrl === 'string' ? info.classicUrl : 'http://127.0.0.1:8485/';
+    if (pc && /^https?:\/\//.test(classic)) {
+      parts.push(group('Classic Llama Chat', [row({ label: 'llama.cpp’s own chat page', desc: 'The original web page that comes with llama.cpp. Only on this PC.', control: externalButton('Open', classic) })]));
     }
-    box.replaceChildren(...parts);
+    keepFocus(box, () => box.replaceChildren(...parts));
   }
   async function load() {
     try {
@@ -798,8 +1004,18 @@ function enginePage(ctx) {
   ctx.watch('status', () => {
     const es = state.status?.engine || {};
     const sv = state.status?.server || {};
-    const key = `${es.state}|${es.progress}|${es.message}|${sv.state}`;
-    if (key === lastKey) return;
+    // The page is rebuilt when something changes state. An install's progress (several updates a
+    // second) is written into the row that shows it, so the rest of the page stays usable.
+    const key = `${es.state}|${es.state === 'installing' ? '' : es.message}|${es.updateAvailable || ''}|${sv.state}|${sv.message || ''}`;
+    if (key === lastKey) {
+      if (es.state === 'installing' && installing) {
+        const msg = es.message || 'Installing…';
+        if (installing.msg.textContent !== msg) installing.msg.textContent = msg;
+        installing.percent.textContent = pct(es.progress);
+        setProgress(installing.bar, es.progress);
+      }
+      return;
+    }
     const wasInstalling = lastKey.startsWith('installing');
     lastKey = key;
     if (wasInstalling && es.state !== 'installing') load();
@@ -810,8 +1026,9 @@ function enginePage(ctx) {
 
 // ---- Logs -----------------------------------------------------------------------------------
 
-function logsPage(ctx) {
-  let source = 'server';
+/** The log viewer's toolbar and text box (Settings → Logs, and "Show details" in first-run setup). */
+function logsView(cleanup, first = 'server') {
+  let source = first;
   const pre = h('pre', { class: 'logs-box scroll', tabindex: '0', 'aria-label': 'Log' }, 'Loading…');
   const seg = segmented([{ value: 'server', label: 'llama.cpp' }, { value: 'app', label: 'Oracle' }], source, (v) => { source = v; pre.textContent = 'Loading…'; load(true); }, { label: 'Log source' });
   const copy = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, icon('copy', 14), 'Copy');
@@ -837,14 +1054,32 @@ function logsPage(ctx) {
   }
   load(true);
   const timer = setInterval(() => load(), 2000);
-  ctx.cleanup(() => clearInterval(timer));
-  return h('div', { class: 'logs-page' }, pageHead('Logs'), h('div', { class: 'logs-toolbar' }, seg, copy, live), pre);
+  cleanup(() => clearInterval(timer));
+  // People paste logs into public bug reports: say what is in them before they copy.
+  const note = h('p', { class: 'logs-note' }, 'The log can contain your Windows user name, folder names, network addresses and device names. Read it through before posting it publicly.');
+  return [h('div', { class: 'logs-toolbar' }, seg, copy, live), pre, note];
+}
+
+function logsPage(ctx) {
+  return h('div', { class: 'logs-page' }, pageHead('Logs'), ...logsView(ctx.cleanup));
+}
+
+/** The logs in a dialog of their own, for places where Settings can't be opened (first-run setup). */
+export function openLogsDialog({ source = 'app' } = {}) {
+  const cleanups = [];
+  const close = iconButton('x', 'Close', { tip: 'Close', kbd: 'Esc' });
+  const el = h('div', { class: 'dialog logs-dialog', 'aria-labelledby': 'logs-dialog-title' },
+    h('div', { class: 'logs-dialog-head' }, h('h2', { id: 'logs-dialog-title' }, 'Logs'), close),
+    ...logsView((f) => cleanups.push(f), source));
+  const modal = openModal(el, { onClose: () => cleanups.forEach((f) => f()), initialFocus: close });
+  close.addEventListener('click', () => modal.close());
+  return modal;
 }
 
 // ---- About ----------------------------------------------------------------------------------
 
 function aboutPage() {
-  const v = state.status?.app?.version || '1.0.0';
+  const v = state.status?.app?.version || '1.0.1';
   const es = state.status?.engine || {};
   return h('div', {}, pageHead('About'),
     h('div', { class: 'about' }, h('div', { class: 'about-brand' }, mark(36), h('span', { class: 'wordmark' }, 'Oracle')), h('div', { class: 'about-version' }, `Version ${v}`)),
@@ -868,25 +1103,45 @@ const PAGES = { general: generalPage, models: modelsPage, iphone: iphonePage, re
  */
 export function openSettings(tab, sub, { navigateTo, onClose }) {
   if (!dlg) {
+    // Leaving a page with changes that weren't saved asks first (see ctx.guard in showPage).
+    // One question at a time, however many ways of leaving are tried while it is open.
+    let asking = null;
+    const mayLeave = async () => {
+      if (!dlg?.guard) return true;
+      const guard = dlg.guard;
+      asking = asking || Promise.resolve(guard()).finally(() => { asking = null; });
+      const ok = await asking;
+      // Answered: whoever asked leaves the page now, and nothing on the way out asks again.
+      if (ok && dlg?.guard === guard) dlg.guard = null;
+      return ok;
+    };
+    const go = async (t, s) => { if (await mayLeave()) navigateTo(t, s || ''); };
     const done = h('button', { type: 'button', class: 'btn btn-ghost settings-done' }, 'Done');
+    // The tab list holds the tabs and nothing else; one of them is in the Tab order, the arrow
+    // keys move between them.
+    const tablist = h('div', { class: 'settings-tabs', role: 'tablist', 'aria-orientation': 'vertical', 'aria-labelledby': 'settings-title' });
     const nav = h('nav', { class: 'settings-nav', 'aria-label': 'Settings' },
-      h('div', { class: 'settings-nav-head' }, h('h2', { id: 'settings-title' }, 'Settings'), done));
+      h('div', { class: 'settings-nav-head' }, h('h2', { id: 'settings-title' }, 'Settings'), done), tablist);
     const tabs = {};
     for (const t of TABS) {
-      const b = h('button', { type: 'button', class: 'settings-tab', role: 'tab', 'aria-selected': 'false', 'data-tab': t.id }, icon(t.icon, 16), h('span', {}, tabLabel(t)), icon('chevronRight', 16, 'chev'));
-      b.addEventListener('click', () => navigateTo(t.id, ''));
+      const b = h('button', { type: 'button', class: 'settings-tab', role: 'tab', id: `settings-tab-${t.id}`, 'aria-selected': 'false', 'aria-controls': 'settings-panel', 'data-tab': t.id },
+        icon(t.icon, 16), h('span', {}, tabLabel(t)), icon('chevronRight', 16, 'chev'));
+      b.addEventListener('click', () => go(t.id, ''));
       tabs[t.id] = b;
-      nav.appendChild(b);
+      tablist.appendChild(b);
     }
-    nav.setAttribute('role', 'tablist');
-    nav.setAttribute('aria-orientation', 'vertical');
-    nav.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    tablist.addEventListener('keydown', (e) => {
       const list = Object.values(tabs);
       const i = list.indexOf(document.activeElement);
       if (i < 0) return;
+      let next = null;
+      if (e.key === 'ArrowDown') next = list[(i + 1) % list.length];
+      else if (e.key === 'ArrowUp') next = list[(i - 1 + list.length) % list.length];
+      else if (e.key === 'Home') next = list[0];
+      else if (e.key === 'End') next = list[list.length - 1];
+      if (!next) return;
       e.preventDefault();
-      list[(i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length].focus();
+      next.focus();
     });
     // Desktop: an X in each page's title row. Phone: "‹ Settings" (or "‹ Models") and "Done" in a bar.
     const closeBtn = iconButton('x', 'Close settings', { cls: 'settings-close', tip: 'Close', kbd: 'Esc' });
@@ -894,7 +1149,7 @@ export function openSettings(tab, sub, { navigateTo, onClose }) {
     const back = h('button', { type: 'button', class: 'btn btn-ghost sheet-back' }, icon('chevronLeft', 18), backLabel);
     const pageDone = h('button', { type: 'button', class: 'btn btn-ghost settings-done' }, 'Done');
     const sheetHead = h('div', { class: 'settings-sheet-head' }, back, pageDone);
-    const page = h('div', { class: 'settings-page scroll', role: 'tabpanel' });
+    const page = h('div', { class: 'settings-page scroll', role: 'tabpanel', id: 'settings-panel' });
     page.addEventListener('scroll', () => page.classList.toggle('is-scrolled', page.scrollTop > 2), { passive: true });
     // Pages that finish loading later rebuild their title row: keep the close button in it.
     new MutationObserver(() => {
@@ -909,17 +1164,21 @@ export function openSettings(tab, sub, { navigateTo, onClose }) {
         dlg = null;
         onClose();
       },
+      canClose: mayLeave, // Esc and a click outside ask too
       initialFocus: () => (isPhone() ? (dlg?.tab ? back : done) : tabs[dlg?.tab]) || closeBtn,
     });
-    closeBtn.addEventListener('click', () => modal.close());
-    done.addEventListener('click', () => modal.close());
-    pageDone.addEventListener('click', () => modal.close());
+    closeBtn.addEventListener('click', () => modal.requestClose());
+    done.addEventListener('click', () => modal.requestClose());
+    pageDone.addEventListener('click', () => modal.requestClose());
     back.addEventListener('click', () => {
       // Inside a model's settings, "back" goes to the Models list; otherwise to the settings list.
-      if (dlg?.tab === 'models' && dlg.sub.startsWith('model:')) navigateTo('models', '');
-      else navigateTo('', '');
+      if (dlg?.tab === 'models' && dlg.sub.startsWith('model:')) go('models', '');
+      else go('', '');
     });
-    dlg = { modal, el, nav, tabs, page, back, backLabel, sheetHead, closeBtn, tab: null, sub: null, cleanups: [], cleanupPage() { this.cleanups.forEach((f) => f()); this.cleanups = []; } };
+    dlg = {
+      modal, el, nav, tabs, page, back, backLabel, sheetHead, closeBtn, go, mayLeave, tab: null, sub: null, guard: null, cleanups: [],
+      cleanupPage() { this.guard = null; this.cleanups.forEach((f) => f()); this.cleanups = []; },
+    };
   }
   showPage(tab, sub, navigateTo);
 }
@@ -929,7 +1188,12 @@ function showPage(tab, sub, navigateTo) {
   const phone = isPhone();
   if (!tab && !phone) tab = 'general';
   d.el.classList.toggle('show-page', !!tab);
-  for (const [id, b] of Object.entries(d.tabs)) b.setAttribute('aria-selected', String(id === tab));
+  const first = Object.keys(d.tabs)[0];
+  for (const [id, b] of Object.entries(d.tabs)) {
+    b.setAttribute('aria-selected', String(id === tab));
+    b.tabIndex = id === (tab || first) ? 0 : -1;
+  }
+  if (d.tabs[tab]) d.page.setAttribute('aria-labelledby', d.tabs[tab].id);
   if (d.tab === tab && d.sub === sub && d.page.firstChild) return;
   d.cleanupPage();
   d.tab = tab;
@@ -938,24 +1202,23 @@ function showPage(tab, sub, navigateTo) {
   d.backLabel.textContent = tab === 'models' && d.sub.startsWith('model:') ? 'Models' : 'Settings';
   const fn = PAGES[tab] || PAGES.general;
   const ctx = {
-    show: (t, s) => navigateTo(t, s || ''),
-    rerender: () => { if (dlg === d && d.tab === tab) { d.cleanupPage(); d.page.replaceChildren(...build()); } },
+    /** Go to another settings page; asks first when this page has changes that weren't saved. */
+    show: (t, s) => d.go(t, s),
+    /** Go there without asking (the page saved, or the owner chose to drop the changes). */
+    leave: (t, s) => { d.guard = null; navigateTo(t, s || ''); },
     watch: (keys, f) => d.cleanups.push(on(keys, f)),
     cleanup: (f) => d.cleanups.push(f),
-    firstRender: true,
+    /** f() resolves true when the page may be left (nothing unsaved, saved now, or discarded). */
+    guard: (f) => { d.guard = f; },
   };
-  const build = () => {
-    const content = fn(ctx, d.sub);
-    ctx.firstRender = false;
-    // The close button lives in the page's title row (centred on the title, sticky with it).
-    const head = content.querySelector('.page-head');
-    if (head) head.appendChild(d.closeBtn);
-    return phone ? [d.sheetHead, content] : [content];
-  };
+  const content = fn(ctx, d.sub);
+  // The close button lives in the page's title row (centred on the title, sticky with it).
+  const head = content.querySelector('.page-head');
+  if (head) head.appendChild(d.closeBtn);
   const scroll = d.page.scrollTop;
   const sameTab = d.page.dataset.tab === tab && !sub;
   d.page.dataset.tab = tab;
-  d.page.replaceChildren(...build());
+  d.page.replaceChildren(...(phone ? [d.sheetHead, content] : [content]));
   d.page.scrollTop = sameTab ? scroll : 0;
   d.page.classList.toggle('is-scrolled', d.page.scrollTop > 2);
 }

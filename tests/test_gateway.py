@@ -419,6 +419,155 @@ async def test_system_that_cannot_tell_falls_back_to_loopback(client, monkeypatc
     assert (await client.get("/api/status")).status == 200
 
 
+@contextlib.contextmanager
+def as_another_user(monkeypatch):
+    """Inside the block, every connection looks as if another account on this PC opened it."""
+    with monkeypatch.context() as m:
+        m.setattr(auth_mod, "_same_user_peer", lambda *ends: False)
+        auth_mod._owner_cache.clear()  # the verdict is remembered per connection
+        try:
+            yield
+        finally:
+            auth_mod._owner_cache.clear()
+
+
+DEVICE_KEYS = {"id", "name", "kind", "createdAt", "lastSeen", "lastIp", "current"}
+PRIVATE_PATHS = ("/api/chats", "/api/settings", "/api/devices", "/api/logs", "/api/status")
+
+
+def stored_devices(devices_path) -> dict[str, dict]:
+    return {d["id"]: d for d in json.loads(devices_path.read_text(encoding="utf-8"))["devices"]}
+
+
+async def test_token_of_a_browser_on_this_pc_only_works_from_this_pc(client, backend, devices_path, monkeypatch,
+                                                                     caplog):
+    """Browsers send a cookie for 127.0.0.1 to every port. With "Require pairing on
+    this PC" on, a web server that another account runs on this PC can therefore
+    read the cookie of the PC's own browser. That token must be worthless to it:
+    as a Bearer token or a cookie, from that account or from any other device."""
+    backend._settings["requireLoginOnPC"] = True
+    auth = get_auth(client.server.app)
+    code, _ = auth.new_pair_code()  # shown by the tray
+    r = await client.post("/api/pair", json={"code": code, "name": "PC", "kind": "browser"}, headers=local(client))
+    assert r.status == 200
+    body = await r.json()
+    tok, dev = body["token"], body["device"]
+    assert set(dev) == DEVICE_KEYS  # what the API shows of a device is unchanged
+    assert token_cookie(r).split(";")[0] == f"{COOKIE_NAME}={tok}"
+    pc_cookie, pc_bearer = {"Cookie": f"{COOKIE_NAME}={tok}"}, {"Authorization": f"Bearer {tok}"}
+
+    # The PC's own browser (and the owner's own programs) are signed in.
+    for h in (pc_cookie, pc_bearer):
+        for path in PRIVATE_PATHS:
+            assert (await client.get(path, headers=h)).status == 200, (h, path)
+
+    # The same token from another device, through tailscale serve: no sign-in at all.
+    auth_mod._owner_log_times.clear()
+    with caplog.at_level(logging.WARNING, logger="oracle.gateway.auth"):
+        for h in (bearer(tok), cookie(tok)):
+            for path in PRIVATE_PATHS:
+                assert (await client.get(path, headers=h)).status == 401, (h, path)
+    assert caplog.text.count("Oracle refused it") == 1  # said once, not once per request
+    assert tok not in caplog.text
+    r = await client.get("/api/auth", headers=bearer(tok))
+    assert await r.json() == {"authenticated": False, "local": False, "device": None, "pairingRequired": True}
+    r = await client.post("/api/logout", headers=bearer(tok))
+    assert r.status == 401 and dev["id"] in auth.devices  # nor can it sign the browser out
+    # Anything that went through a proxy isn't this PC.
+    for name in ("X-Forwarded-For", "Via", "Tailscale-User-Login"):
+        assert (await client.get("/api/chats", headers={**pc_bearer, name: "x"})).status == 401, name
+    assert (await client.get("/api/chats", headers={**pc_cookie, "Host": TS_HOST})).status == 401
+
+    # Another account on this PC (where the token would have been collected): the same.
+    with as_another_user(monkeypatch):
+        for h in (pc_cookie, pc_bearer):
+            for path in PRIVATE_PATHS:
+                assert (await client.get(path, headers=h)).status == 401, (h, path)
+        r = await client.get("/api/auth", headers=pc_bearer)
+        assert await r.json() == {"authenticated": False, "local": False, "device": None, "pairingRequired": True}
+        assert not auth.still_valid(auth_mod.AuthResult("bearer", dev["id"], False))
+
+    # The owner's browser was never affected, and the rule survives a restart.
+    assert (await client.get("/api/chats", headers=pc_cookie)).status == 200
+    assert stored_devices(devices_path)[dev["id"]]["localOnly"] is True
+    again = Auth(devices_path)
+    assert again.devices.find_by_token(tok) == dev["id"] and again.devices.local_only(dev["id"])
+
+
+async def test_tokens_of_other_devices_and_accounts_work_as_before(client, devices_path, monkeypatch):
+    auth = get_auth(client.server.app)
+    # A phone's browser, the iPhone app and an API key, paired through tailscale serve.
+    tokens = {kind: await paired(client, kind=kind) for kind in ("browser", "app", "api")}
+    for kind, (tok, dev) in tokens.items():
+        assert not auth.devices.local_only(dev["id"]), kind
+        assert (await client.get("/api/models", headers=bearer(tok))).status == 200, kind
+        assert (await client.get("/api/models", headers=cookie(tok, Origin=TS_ORIGIN))).status == 200, kind
+        assert (await client.get("/api/models", headers={"Authorization": f"Bearer {tok}"})).status == 200, kind
+        assert not auth.devices.local_only(dev["id"]), kind  # using it never ties it to the PC
+    # A program on this PC that pairs as an app or makes an API key keeps a token it can use anywhere.
+    for kind in ("app", "api"):
+        code, _ = auth.new_pair_code(api_only=kind == "api")
+        r = await client.post("/api/pair", json={"code": code, "kind": kind}, headers=local(client))
+        tok = (await r.json())["token"]
+        assert (await client.get("/api/models", headers=bearer(tok))).status == 200, kind
+    # Another account on this PC that the owner gave a code: its browser isn't "this PC",
+    # so its token isn't tied to it (it could never use it otherwise).
+    code, _ = auth.new_pair_code()
+    with as_another_user(monkeypatch):
+        r = await client.post("/api/pair", json={"code": code, "name": "Sam", "kind": "browser"},
+                              headers=local(client))
+        assert r.status == 200
+        tok = (await r.json())["token"]
+        sam = {"Cookie": f"{COOKIE_NAME}={tok}"}
+        assert (await client.get("/api/chats", headers=sam)).status == 200
+        assert (await client.get("/api/chats", headers=sam)).status == 200
+    assert all("localOnly" not in d for d in stored_devices(devices_path).values())
+
+
+async def test_browser_paired_on_this_pc_before_the_rule_is_tied_to_it_on_next_use(client, backend, devices_path,
+                                                                                   monkeypatch):
+    """Oracle 1.0.0 paired the PC's browser without ``localOnly``. Its cookie can
+    only arrive from the PC out of a browser on the PC, so the first time it does,
+    the token is tied to the PC; a copy someone collected stops working."""
+    monkeypatch.setattr(server_mod, "SSE_PING_SECONDS", 0.05)
+    backend._settings["requireLoginOnPC"] = True
+    auth = get_auth(client.server.app)
+    tok, dev = await auth.devices.add("PC", "browser", "127.0.0.1")  # as 1.0.0 stored it
+    assert "localOnly" not in stored_devices(devices_path)[dev["id"]]
+    pc_cookie, pc_bearer = {"Cookie": f"{COOKIE_NAME}={tok}"}, {"Authorization": f"Bearer {tok}"}
+    # A Bearer token says nothing about where it is kept: nothing changes.
+    assert (await client.get("/api/chats", headers=pc_bearer)).status == 200
+    assert (await client.get("/api/chats", headers=bearer(tok))).status == 200
+    events = await client.get("/api/events", headers=bearer(tok))  # a collected copy, in use
+    sse = SSE(events)
+    assert (await sse.block()).startswith("event: status")
+    # The browser on the PC comes back.
+    assert (await client.get("/api/chats", headers=pc_cookie)).status == 200
+    assert auth.devices.local_only(dev["id"])
+    for h in (bearer(tok), cookie(tok)):
+        assert (await client.get("/api/chats", headers=h)).status == 401
+    for _ in range(50):  # and its open stream ends
+        if await sse.block() is None:
+            break
+    else:
+        raise AssertionError("stream did not end")
+    for h in (pc_cookie, pc_bearer):
+        assert (await client.get("/api/chats", headers=h)).status == 200
+    await auth.devices.flush()
+    assert stored_devices(devices_path)[dev["id"]]["localOnly"] is True
+
+
+def test_device_store_reads_local_only_strictly(tmp_path, clock):
+    path = tmp_path / "devices.json"
+    entries = [{"id": f"{i:016x}", "name": "PC", "kind": "browser", "tokenHash": f"{i:064x}", **extra}
+               for i, extra in enumerate([{"localOnly": True}, {}, {"localOnly": "yes"}, {"localOnly": 1}])]
+    path.write_text(json.dumps({"version": 1, "devices": entries}), encoding="utf-8")
+    store = DeviceStore(path, clock=clock)
+    assert [store.local_only(e["id"]) for e in entries] == [True, False, False, False]
+    assert not store.local_only("f" * 16) and not store.local_only(None)
+    assert all(set(d) == DEVICE_KEYS for d in store.list())
+
+
 def _connected_pair():
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
@@ -667,7 +816,7 @@ async def test_pair_device_limit(client, monkeypatch):
 
 
 async def test_cookie_flags_https(client):
-    r = await pair(client, await new_code(client))
+    r = await pair(client, await new_code(client), kind="browser")
     c = token_cookie(r)
     attrs = cookie_attrs(c)
     assert "httponly" in attrs and "secure" in attrs
@@ -675,6 +824,16 @@ async def test_cookie_flags_https(client):
     assert attrs["path"] == "/"
     assert int(attrs["max-age"]) >= 365 * 24 * 3600
     assert c.split(";")[0] == f"{COOKIE_NAME}={(await r.json())['token']}"
+
+
+@pytest.mark.parametrize("kind", ["app", "api"])
+async def test_only_a_browser_is_handed_the_cookie(client, kind):
+    """The native app and API keys send the token themselves (Authorization: Bearer). A cookie
+    they never asked for would stay behind in the app's cookie store after it signs out."""
+    made = await client.post("/api/devices/pair-code", json={"kind": kind}, headers=local(client))
+    r = await pair(client, (await made.json())["code"], kind=kind)
+    assert r.status == 200 and (await r.json())["device"]["kind"] == kind
+    assert not [v for v in r.headers.getall("Set-Cookie", []) if v.startswith(f"{COOKIE_NAME}=")]
 
 
 async def test_cookie_not_secure_on_plain_http(client, backend):
@@ -1676,6 +1835,19 @@ async def test_chat_stream(client, backend, monkeypatch):
     assert content == FAKE_REPLY and reasoning == "Thinking about it."
     assert done["message"]["content"] == FAKE_REPLY and done["message"]["pending"] is False
     assert backend.chat_subscribers(cid) == 0
+
+
+def test_sse_json_never_contains_a_character_some_clients_treat_as_a_line_break():
+    """The 1.0.0 iPhone app split the stream at U+2028, U+2029 and U+0085 too, so a reply with one
+    of them never finished there. They are sent as JSON escapes, which every client reads back."""
+    from oracle.gateway.server import _json_bytes
+
+    value = {"type": "delta", "content": "a\u2028b\u2029c\u0085d\né \\u2028 as text"}
+    data = _json_bytes(value)
+    assert json.loads(data) == value
+    for sep in (b"\n", b"\r", b"\x0b", b"\x0c", b"\xc2\x85", b"\xe2\x80\xa8", b"\xe2\x80\xa9"):
+        assert sep not in data
+    assert "é".encode() in data  # other characters still go out as they are
 
 
 async def test_chat_stream_idle_and_missing(client, backend):
