@@ -248,8 +248,13 @@ def chat_once(c: Client, prompt: str, t0: Optional[float] = None) -> dict:
     assistant_id = sent["assistantId"]
     first_token_at = None
     text = ""
+    seen: dict = {}
+    reasoning_chars = 0
+    started = time.monotonic()
     for ev in c.stream(f"/api/chats/{chat['id']}/stream"):
         t = ev.get("type")
+        seen[t] = seen.get(t, 0) + 1
+        reasoning_chars += len(ev.get("reasoning") or "") if t == "delta" else 0
         if t == "delta":
             if ev.get("content") and first_token_at is None:
                 first_token_at = time.monotonic()
@@ -264,7 +269,15 @@ def chat_once(c: Client, prompt: str, t0: Optional[float] = None) -> dict:
         elif t == "error":
             raise Fail(f"chat error: {ev.get('error')}")
     if not text.strip():
-        raise Fail("the model replied with nothing")
+        detail = {"events": seen, "reasoningChars": reasoning_chars,
+                  "seconds": round(time.monotonic() - started, 1)}
+        try:
+            saved = c.ok("GET", f"/api/chats/{chat['id']}")["messages"][-1]
+            detail["saved"] = {k: (v if k != "reasoning" else f"{len(v)} chars, ends: {v[-300:]!r}")
+                               for k, v in saved.items() if k not in ("content", "id")}
+        except (OSError, Fail, KeyError, IndexError, TypeError) as exc:
+            detail["saved"] = repr(exc)
+        raise Fail(f"the model replied with nothing: {json.dumps(detail)[:3000]}")
     return {"reply": text[:200], "firstTokenS": None if t0 is None or first_token_at is None
             else round(first_token_at - t0, 2), "chatId": chat["id"]}
 
@@ -416,6 +429,8 @@ def run(args: argparse.Namespace) -> dict:
         summary["error"] = f"{type(exc).__name__}: {exc}"
     finally:
         stop_oracle(proc)
+        if not summary.get("ok"):
+            print_log_tails(home)
         logs = home / "logs"
         if logs.is_dir():
             dest = Path(args.logs_out) if args.logs_out else None
@@ -426,6 +441,19 @@ def run(args: argparse.Namespace) -> dict:
         if not args.keep:
             shutil.rmtree(home, ignore_errors=True)
     return summary
+
+
+def print_log_tails(home: Path, lines: int = 80) -> None:
+    """Print the end of each log in the data folder, so a failed CI run explains itself in the job
+    log (the logs are also uploaded as an artifact, but that is slower to reach)."""
+    for f in sorted([*(home / "logs").glob("*.log"), *home.glob("*.log")]):
+        try:
+            tail = f.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]
+        except OSError:
+            continue
+        print(f"----- last {len(tail)} lines of {f.name} -----", flush=True)
+        for ln in tail:
+            print(ln[:500], flush=True)
 
 
 def main() -> int:
