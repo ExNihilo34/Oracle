@@ -48,7 +48,7 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       publish: ${{ steps.plan.outputs.publish }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       # The files of a release are named after the version in oracle/__init__.py, the release
@@ -92,7 +92,7 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         id: py
         with:
           python-version: "3.12"
@@ -105,7 +105,7 @@ jobs:
         run: ruff check .
       - name: Python tests
         run: pytest -q
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
       # Node 22 doesn't accept a folder here: list the test files (bash expands the glob).
@@ -134,7 +134,7 @@ jobs:
           ORACLE_SMOKE_ONLY: phone
           ORACLE_PYTHON: ${{ steps.py.outputs.python-path }}
           ORACLE_SHOTS: ${{ runner.temp }}/oracle-shots/webkit
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ui-screenshots
@@ -152,10 +152,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -175,7 +175,7 @@ jobs:
         run: python tools/e2e_real.py --backend cpu --logs-out e2e-logs
         env:
           ORACLE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: e2e-logs
@@ -217,7 +217,7 @@ jobs:
         run: python tools/e2e_real.py --installer "dist/Oracle-Setup-v${{ steps.ver.outputs.version }}.exe" --logs-out installer-logs
         env:
           ORACLE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: installer-logs
@@ -226,7 +226,7 @@ jobs:
       - name: Portable zip
         shell: pwsh
         run: Compress-Archive -Path dist\Oracle\* -DestinationPath "dist\Oracle-v${{ steps.ver.outputs.version }}-portable.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Oracle-v${{ steps.ver.outputs.version }}-windows
           path: |
@@ -255,10 +255,10 @@ jobs:
     steps:
       # Only docs/RELEASE_NOTES.md is read. The job's write token is given to gh alone (GH_TOKEN
       # below), not left in the checkout's git settings.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: Oracle-v*-windows
           path: out
