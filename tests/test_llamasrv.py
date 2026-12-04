@@ -688,7 +688,7 @@ def test_key_file_created_once_and_repaired(tmp_path):
     k1 = llamasrv._read_or_create_key(path)
     assert re.fullmatch(r"[A-Za-z0-9_\-]{43}", k1)
     assert llamasrv._read_or_create_key(path) == k1
-    Path(path).write_text(f"# comment\n{k1}\n\n")
+    Path(path).write_text(f"# comment\n{k1}\n\n", newline="")  # LF only: CRLF counts as damaged (see below)
     assert llamasrv._read_or_create_key(path) == k1
     for bad in ("", "short\n", f"{k1}\n{k1}x\n", f"{k1} \n", f"{k1}\r\n"):
         Path(path).write_text(bad, newline="")

@@ -405,10 +405,10 @@ async def test_install_note_is_shown_until_a_normal_install(make_app, monkeypatc
 
 async def test_a_note_about_a_build_that_is_gone_is_dropped(make_app, tmp_path: Path) -> None:
     app = (await make_app(server=None)).app
-    exe = app.paths.engine_dir / "b9000-cpu" / "llama-server"
+    exe = app.paths.engine_dir / "b9000-cpu" / engine_mod.server_binary_name()
     exe.parent.mkdir(parents=True)
     exe.write_text("")
-    app.config.update(lambda c: c["engine"].update(serverPath=str(tmp_path / "gone" / "llama-server"),
+    app.config.update(lambda c: c["engine"].update(serverPath=str(tmp_path / "gone" / engine_mod.server_binary_name()),
                                                    tag="b8000", backend="vulkan", note=NOTE))
     app._refresh_engine_status()  # falls back to the build still installed
     st = app.status()["engine"]

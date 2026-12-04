@@ -489,9 +489,13 @@ async def test_scan_cloud_only_files(tmp_path: Path, monkeypatch: pytest.MonkeyP
     cloud = mk(tmp_path / "gemma-4-12b-it-Q4_K_M.gguf")
     mk(tmp_path / "local-Q8_0.gguf")
     mkproj(tmp_path / "mmproj-F16.gguf")
+    # Mark the "cloud" file by an unusual modification time: a directory listing on Windows
+    # reports st_ino as 0, so the inode can't identify it there.
+    cloud_mtime = 1_000_000_000
+    os.utime(cloud, (cloud_mtime, cloud_mtime))
     real_attrs = models._file_attrs
     monkeypatch.setattr(models, "_file_attrs", lambda st: (
-        models._FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS if st.st_ino == cloud.stat().st_ino else real_attrs(st)))
+        models._FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS if int(st.st_mtime) == cloud_mtime else real_attrs(st)))
     real_read = models.read_meta
 
     def guarded_read(path: Any) -> GGUFMeta:
