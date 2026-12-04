@@ -105,7 +105,7 @@ jobs:
         run: ruff check .
       - name: Python tests
         run: pytest -q
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
       # Node 22 doesn't accept a folder here: list the test files (bash expands the glob).
