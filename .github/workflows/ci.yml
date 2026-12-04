@@ -134,7 +134,7 @@ jobs:
           ORACLE_SMOKE_ONLY: phone
           ORACLE_PYTHON: ${{ steps.py.outputs.python-path }}
           ORACLE_SHOTS: ${{ runner.temp }}/oracle-shots/webkit
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ui-screenshots
@@ -175,7 +175,7 @@ jobs:
         run: python tools/e2e_real.py --backend cpu --logs-out e2e-logs
         env:
           ORACLE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: e2e-logs
@@ -217,7 +217,7 @@ jobs:
         run: python tools/e2e_real.py --installer "dist/Oracle-Setup-v${{ steps.ver.outputs.version }}.exe" --logs-out installer-logs
         env:
           ORACLE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: installer-logs
@@ -226,7 +226,7 @@ jobs:
       - name: Portable zip
         shell: pwsh
         run: Compress-Archive -Path dist\Oracle\* -DestinationPath "dist\Oracle-v${{ steps.ver.outputs.version }}-portable.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Oracle-v${{ steps.ver.outputs.version }}-windows
           path: |
