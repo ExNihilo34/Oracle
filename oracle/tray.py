@@ -1,0 +1,428 @@
+"""The tray icon (notification area) with Oracle's menu, built on pystray.
+
+The menu is described by ``build_menu`` (pure data, easy to test) and turned
+into pystray objects by ``to_pystray``. ``Tray`` owns the icon: ``run()``
+blocks the main thread until ``stop()``; the ``set_*`` methods may be called
+from any thread. Menu callbacks run on pystray's thread; the app marshals them
+onto its event loop.
+
+pystray is imported only inside ``run()``: on Linux without a display,
+importing it fails, and Oracle then runs without a tray icon.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import sys
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+from PIL import Image, ImageDraw
+
+from oracle import APP_NAME
+
+log = logging.getLogger(__name__)
+
+MAX_MENU_MODELS = 30  # longer lists end with "More models in Oracle…"
+MAX_TOOLTIP = 127  # Windows notification-area tooltips hold 127 characters
+MAX_ITEM_TEXT = 60
+
+TEXT_OPEN = "Open Oracle"
+TEXT_MODEL = "Model"
+TEXT_NO_MODELS = "No models yet"
+TEXT_MORE_MODELS = "More models in Oracle…"
+TEXT_UNLOAD = "Unload model (free GPU)"
+TEXT_PAIR = "Connect iPhone…"
+TEXT_CLASSIC = "Open classic Llama Chat"
+TEXT_SETTINGS = "Settings…"
+TEXT_START_AT_LOGIN = "Start with Windows"
+TEXT_QUIT = "Quit Oracle"
+
+GREEN = (0, 255, 65, 255)  # phosphor green
+BLACK = (0, 0, 0, 255)
+
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+@dataclass
+class TrayCallbacks:
+    """What the menu items do. Called on pystray's thread; must not block for long."""
+
+    on_open: Callable[[], None]
+    on_pair: Callable[[], None]
+    on_classic: Callable[[], None]
+    on_settings: Callable[[], None]
+    on_unload: Callable[[], None]
+    on_quit: Callable[[], None]
+    on_select_model: Callable[[str], None]
+    on_toggle_start_at_login: Callable[[bool], None]
+
+
+@dataclass(frozen=True)
+class MenuEntry:
+    """One menu line, independent of pystray. ``checked`` None = not a check item."""
+
+    text: str = ""
+    action: Optional[Callable[[], None]] = None
+    checked: Optional[bool] = None
+    radio: bool = False
+    default: bool = False
+    enabled: bool = True
+    submenu: Optional[tuple[MenuEntry, ...]] = None
+    separator: bool = False
+
+
+SEPARATOR = MenuEntry(separator=True)
+
+
+# ---------------------------------------------------------------------------
+# Pure menu description
+# ---------------------------------------------------------------------------
+
+
+def _clean_text(value: Any, limit: int = MAX_ITEM_TEXT) -> str:
+    text = _CONTROL_RE.sub(" ", str(value)).strip()
+    text = re.sub(r"\s{2,}", " ", text)
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def normalize_models(models: Any) -> tuple[tuple[str, str, bool], ...]:
+    """Clean a ``[(id, name, current), ...]`` list: drops malformed or duplicate
+    entries, uses the id when the name is empty, keeps at most one current."""
+    out: list[tuple[str, str, bool]] = []
+    seen: set[str] = set()
+    have_current = False
+    if not isinstance(models, (list, tuple)):
+        return ()
+    for item in models:
+        if not isinstance(item, (list, tuple)) or len(item) != 3:
+            continue
+        mid, name, current = item
+        if not isinstance(mid, str) or not mid.strip() or mid in seen:
+            continue
+        seen.add(mid)
+        label = _clean_text(name) if isinstance(name, str) else ""
+        is_current = bool(current) and not have_current
+        have_current = have_current or is_current
+        out.append((mid, label or _clean_text(mid), is_current))
+    return tuple(out)
+
+
+def build_menu(models: Sequence[tuple[str, str, bool]], start_at_login: bool,
+               callbacks: TrayCallbacks) -> list[MenuEntry]:
+    """The tray menu as plain data, top to bottom:
+
+    Open Oracle (default: left click) · Model ▸ (radio items, current checked;
+    "No models yet" when empty) · Unload model (free GPU) · — · Connect iPhone… ·
+    Open classic Llama Chat · Settings… · — · Start with Windows (checkbox) · Quit Oracle
+    """
+    cb = callbacks
+    clean = normalize_models(list(models))
+    sub: list[MenuEntry] = []
+    for mid, name, current in clean[:MAX_MENU_MODELS]:
+        sub.append(MenuEntry(name, _bind(cb.on_select_model, mid), checked=current, radio=True))
+    if len(clean) > MAX_MENU_MODELS:
+        sub.append(SEPARATOR)
+        sub.append(MenuEntry(TEXT_MORE_MODELS, cb.on_open))
+    if not sub:
+        sub.append(MenuEntry(TEXT_NO_MODELS, None, enabled=False))
+    enabled = bool(start_at_login)
+    return [
+        MenuEntry(TEXT_OPEN, cb.on_open, default=True),
+        MenuEntry(TEXT_MODEL, submenu=tuple(sub)),
+        MenuEntry(TEXT_UNLOAD, cb.on_unload),
+        SEPARATOR,
+        MenuEntry(TEXT_PAIR, cb.on_pair),
+        MenuEntry(TEXT_CLASSIC, cb.on_classic),
+        MenuEntry(TEXT_SETTINGS, cb.on_settings),
+        SEPARATOR,
+        MenuEntry(TEXT_START_AT_LOGIN, _bind(cb.on_toggle_start_at_login, not enabled), checked=enabled),
+        MenuEntry(TEXT_QUIT, cb.on_quit),
+    ]
+
+
+def _bind(fn: Callable[[Any], None], value: Any) -> Callable[[], None]:
+    def call() -> None:
+        fn(value)
+    return call
+
+
+# ---------------------------------------------------------------------------
+# pystray conversion
+# ---------------------------------------------------------------------------
+
+
+def _safe_action(fn: Callable[[], None], text: str) -> Callable[[Any, Any], None]:
+    # Exactly two parameters: pystray inspects the argument count.
+    def action(icon: Any, item: Any) -> None:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - never let a callback kill the tray thread
+            log.exception("tray menu action %r failed", text)
+    return action
+
+
+def _const(value: Any) -> Callable[[Any], Any]:
+    def get(item: Any) -> Any:
+        return value
+    return get
+
+
+def to_pystray(entries: Sequence[MenuEntry], pystray: Any, *, escape_ampersands: Optional[bool] = None) -> list[Any]:
+    """Convert menu entries to pystray MenuItems (``pystray.Menu.SEPARATOR`` for
+    separators). On Windows "&" is doubled so it isn't read as a keyboard shortcut."""
+    if escape_ampersands is None:
+        escape_ampersands = sys.platform == "win32"
+    out: list[Any] = []
+    for e in entries:
+        if e.separator:
+            out.append(pystray.Menu.SEPARATOR)
+            continue
+        text = e.text.replace("&", "&&") if escape_ampersands else e.text
+        if e.submenu is not None:
+            sub = pystray.Menu(*to_pystray(e.submenu, pystray, escape_ampersands=escape_ampersands))
+            out.append(pystray.MenuItem(text, sub, enabled=e.enabled))
+            continue
+        action = _safe_action(e.action, e.text) if e.action is not None else None
+        checked = _const(e.checked) if e.checked is not None else None
+        out.append(pystray.MenuItem(text, action, checked=checked, radio=e.radio, default=e.default,
+                                    enabled=e.enabled and e.action is not None))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Icon image
+# ---------------------------------------------------------------------------
+
+
+def default_icon_image(size: int = 64) -> Image.Image:
+    """Oracle's fallback icon: a green "O" ring on black."""
+    size = max(16, min(int(size), 512))
+    img = Image.new("RGBA", (size, size), BLACK)
+    draw = ImageDraw.Draw(img)
+    inset = round(size * 0.14)
+    width = max(2, round(size * 0.14))
+    draw.ellipse((inset, inset, size - 1 - inset, size - 1 - inset), outline=GREEN, width=width)
+    return img
+
+
+def load_icon_image(path: Any) -> Image.Image:
+    """The tray image from a PNG/ICO file (largest size), or default_icon_image()
+    if the file is missing or unreadable."""
+    try:
+        with Image.open(path) as im:
+            im.load()
+            img = im.convert("RGBA")
+        if max(img.size) > 256:
+            img.thumbnail((256, 256))
+        return img
+    except Exception as e:  # noqa: BLE001 - OSError, Pillow errors, decompression bombs
+        log.info("tray icon %s not usable (%s); drawing the default icon", path, e)
+        return default_icon_image()
+
+
+# ---------------------------------------------------------------------------
+# Tray
+# ---------------------------------------------------------------------------
+
+
+def _clean_tooltip(text: Any) -> str:
+    t = str(text).replace("\x00", "").strip()
+    if not t:
+        return APP_NAME
+    return t if len(t) <= MAX_TOOLTIP else t[: MAX_TOOLTIP - 1] + "…"
+
+
+def _tray_possible() -> bool:
+    if sys.platform in ("win32", "darwin"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _load_pystray() -> Any:
+    """The pystray module, or None when no tray can be shown (e.g. headless Linux)."""
+    if not _tray_possible():
+        log.info("no desktop session: running without a tray icon")
+        return None
+    try:
+        import pystray
+    except Exception as e:  # noqa: BLE001 - Xlib raises its own errors on import
+        log.warning("tray icon unavailable: %s", e)
+        return None
+    return pystray
+
+
+class Tray:
+    """Oracle's notification-area icon and menu."""
+
+    def __init__(self, icon_path: Path, callbacks: TrayCallbacks):
+        self._icon_path = Path(icon_path)
+        self._user_cb = callbacks
+        # _state_lock guards the fields below and is never held while calling pystray.
+        self._state_lock = threading.Lock()
+        # _update_lock serialises native menu/title updates (pystray rebuilds menus in place).
+        self._update_lock = threading.RLock()
+        self._models: tuple[tuple[str, str, bool], ...] = ()
+        self._tooltip = APP_NAME
+        self._start_at_login = False
+        self._version = 0
+        self._items_cache: Optional[tuple[int, tuple[Any, ...]]] = None
+        self._icon: Any = None
+        self._pystray: Any = None
+        self._stop = threading.Event()
+        self._menu_cb = TrayCallbacks(
+            on_open=callbacks.on_open, on_pair=callbacks.on_pair, on_classic=callbacks.on_classic,
+            on_settings=callbacks.on_settings, on_unload=callbacks.on_unload, on_quit=callbacks.on_quit,
+            on_select_model=self._select_model, on_toggle_start_at_login=self._toggle_start_at_login)
+
+    # -- public API ----------------------------------------------------------
+
+    def run(self) -> None:
+        """Show the icon and block (call on the main thread) until stop().
+        Without a desktop (or if the tray fails) it just waits for stop()."""
+        if self._stop.is_set():
+            return
+        pystray = _load_pystray()
+        icon = None
+        if pystray is not None:
+            try:
+                image = load_icon_image(self._icon_path)
+                with self._state_lock:
+                    self._pystray = pystray
+                    title = self._tooltip
+                icon = pystray.Icon("oracle", image, title, menu=pystray.Menu(self._menu_items))
+                self._serialize_menu_updates(icon)
+            except Exception:  # noqa: BLE001
+                log.exception("could not create the tray icon")
+                icon = None
+        if icon is not None:
+            with self._state_lock:
+                self._icon = icon
+            try:
+                if not self._stop.is_set():
+                    icon.run(setup=self._setup)
+            except Exception:  # noqa: BLE001
+                log.exception("the tray icon stopped unexpectedly")
+            finally:
+                with self._state_lock:
+                    self._icon = None
+        self._stop.wait()
+
+    def stop(self) -> None:
+        """Make run() return. Safe from any thread, before or during run()."""
+        self._stop.set()
+        with self._state_lock:
+            icon = self._icon
+        if icon is not None:
+            try:
+                icon.stop()
+            except Exception:  # noqa: BLE001
+                log.debug("tray stop failed", exc_info=True)
+
+    def set_status(self, tooltip: str) -> None:
+        """Set the icon's tooltip (cut to 127 characters)."""
+        text = _clean_tooltip(tooltip)
+        with self._state_lock:
+            if text == self._tooltip:
+                return
+            self._tooltip = text
+            icon = self._icon
+        if icon is not None:
+            with self._update_lock:
+                try:
+                    icon.title = text
+                except Exception:  # noqa: BLE001
+                    log.debug("tray tooltip update failed", exc_info=True)
+
+    def set_models(self, models: list[tuple[str, str, bool]]) -> None:
+        """Replace the Model submenu: ``[(id, name, current), ...]``."""
+        clean = normalize_models(models)
+        with self._state_lock:
+            if clean == self._models:
+                return
+            self._models = clean
+            self._version += 1
+        self._refresh_menu()
+
+    def set_start_at_login(self, enabled: bool) -> None:
+        """Tick or untick "Start with Windows"."""
+        with self._state_lock:
+            if bool(enabled) == self._start_at_login:
+                return
+            self._start_at_login = bool(enabled)
+            self._version += 1
+        self._refresh_menu()
+
+    # -- internals -------------------------------------------------------------
+
+    def menu_entries(self) -> list[MenuEntry]:
+        """The current menu as plain data (for tests and debugging)."""
+        with self._state_lock:
+            models, sal = self._models, self._start_at_login
+        return build_menu(models, sal, self._menu_cb)
+
+    def _menu_items(self) -> tuple[Any, ...]:
+        """pystray's dynamic menu source: rebuilt only after a change."""
+        with self._state_lock:
+            cache = self._items_cache
+            if cache is not None and cache[0] == self._version:
+                return cache[1]
+            version = self._version
+            entries = build_menu(self._models, self._start_at_login, self._menu_cb)
+            items = tuple(to_pystray(entries, self._pystray))
+            self._items_cache = (version, items)
+            return items
+
+    def _refresh_menu(self) -> None:
+        with self._state_lock:
+            icon = self._icon
+        if icon is None:
+            return
+        with self._update_lock:
+            try:
+                icon.update_menu()
+            except Exception:  # noqa: BLE001
+                log.debug("tray menu update failed", exc_info=True)
+
+    def _serialize_menu_updates(self, icon: Any) -> None:
+        """pystray also rebuilds the menu on its own thread after each click; make
+        those rebuilds and ours take turns."""
+        native = getattr(icon, "_update_menu", None)
+        if native is None:
+            return
+        lock = self._update_lock
+
+        def update_menu() -> None:
+            with lock:
+                native()
+        try:
+            icon._update_menu = update_menu
+        except Exception:  # noqa: BLE001
+            log.debug("could not wrap the tray menu update", exc_info=True)
+
+    def _setup(self, icon: Any) -> None:
+        try:
+            icon.visible = True
+        except Exception:  # noqa: BLE001
+            log.exception("could not show the tray icon")
+        if self._stop.is_set():  # stop() came before the icon was running
+            icon.stop()
+
+    def _select_model(self, model_id: str) -> None:
+        with self._state_lock:
+            self._models = tuple((mid, name, mid == model_id) for mid, name, _ in self._models)
+            self._version += 1
+        self._refresh_menu()
+        self._user_cb.on_select_model(model_id)
+
+    def _toggle_start_at_login(self, enabled: bool) -> None:
+        with self._state_lock:
+            self._start_at_login = bool(enabled)
+            self._version += 1
+        self._refresh_menu()
+        self._user_cb.on_toggle_start_at_login(bool(enabled))

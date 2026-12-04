@@ -1,0 +1,1637 @@
+"""Oracle's core: wires every module together and implements schema.Backend.
+
+Threading model: everything here runs on one asyncio event loop. The tray icon
+(oracle.tray) runs on the main thread and calls back through ``call_soon``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import logging
+import math
+import os
+import re
+import sys
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any, Optional
+
+from oracle import APP_NAME, __version__
+from oracle import chats as chats_mod
+from oracle import engine as engine_mod
+from oracle import hardware as hardware_mod
+from oracle import llamasrv
+from oracle import models as models_mod
+from oracle import remote as remote_mod
+from oracle.config import CHOICES, MAX_IDLE_UNLOAD_MINUTES, ConfigStore, Paths, default_settings
+from oracle.schema import (
+    CatalogEntry,
+    Chat,
+    ChatSummary,
+    EngineInfo,
+    Hardware,
+    Message,
+    Model,
+    ModelSettings,
+    NotFound,
+    RemoteStatus,
+    Settings,
+    Status,
+    StreamEvent,
+    UserError,
+)
+
+log = logging.getLogger(__name__)
+
+# How long a chat waits for its model to finish loading before giving up.
+LOAD_WAIT_SECONDS = 15 * 60
+# How often a waiting chat starts loading its model again when it was unloaded meanwhile (a crash,
+# llama.cpp restarting, another program asking for another model).
+LOAD_KICKS = 3
+UPDATE_CHECK_INTERVAL = 24 * 3600
+# A model Oracle unloads itself: a non-zero exit code reported within this time is not a crash
+# (llama.cpp force-kills a model that is still loading).
+ORACLE_UNLOAD_GRACE = 60.0
+
+MSG_DOWNLOAD_INTERRUPTED = ("The download stopped because llama.cpp restarted. Download it again to continue "
+                            "where it stopped.")
+MSG_DOWNLOAD_UNFINISHED = ("This download didn't finish. Download it again to continue where it stopped, or "
+                           "cancel it to delete the partial files.")
+MSG_SETTINGS_STALE = ("These settings were changed somewhere else (another device or the tray icon) since this "
+                      "page loaded them. Reload the page and try again.")
+_LOG_TAIL_MARK = "\n\nLast lines of its log:"
+
+_SETTINGS_KEYS = set(default_settings().keys())
+_SETTING_LABELS = {
+    "openAs": "Open chats in", "remoteMode": "Remote access", "engineBackend": "The llama.cpp version",
+    "startAtLogin": "Start with Windows", "openChatOnStartup": "Open the chat on startup",
+    "autoLoadLastModel": "Load the last model on startup", "requireLoginOnPC": "Require pairing on this PC",
+    "checkUpdates": "Check for updates", "digitalRain": "Digital rain", "sendWithEnter": "Send with Enter",
+}
+_MODEL_SETTINGS_KEYS = {
+    "contextSize", "gpuLayers", "thinking", "temperature", "topP", "topK", "minP",
+    "presencePenalty", "vision", "systemPrompt",
+}
+
+
+class _Subscription:
+    """Async iterator of Status snapshots; only the newest one is kept."""
+
+    def __init__(self, app: App):
+        self._app = app
+        self._queue: asyncio.Queue[Status] = asyncio.Queue(maxsize=1)
+        self._closed = False
+        self.push(app.status())
+
+    def push(self, status: Status) -> None:
+        if self._closed:
+            return
+        if self._queue.full():
+            try:
+                self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        self._queue.put_nowait(status)
+
+    def __aiter__(self) -> AsyncIterator[Status]:
+        return self._gen()
+
+    async def _gen(self) -> AsyncIterator[Status]:
+        while not self._closed:
+            yield await self._queue.get()
+
+    def close(self) -> None:
+        self._closed = True
+        self._app._subs.discard(self)
+
+
+class App:
+    """The running Oracle instance. Create it, ``await start()``, and
+    ``await stop()`` on exit."""
+
+    def __init__(self, paths: Optional[Paths] = None, *, headless: bool = False,
+                 port: Optional[int] = None, server_path_override: Optional[str] = None,
+                 tray: Any = None):
+        self.paths = paths or Paths.default()
+        self.paths.ensure()
+        self.config = ConfigStore(self.paths.config)
+        if port:
+            self.config.update(lambda c: c.__setitem__("port", port))
+        self.headless = headless
+        self.tray = tray
+        self._server_path_override = server_path_override
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.quit_event = asyncio.Event()
+        self.server_log = llamasrv.RingLog(2000, str(self.paths.logs_dir / "llama-server.log"))
+        self.app_log = llamasrv.RingLog(2000, None)
+
+        # State shown in Status
+        self._hw: Hardware = hardware_mod.load_cached(self.paths.hardware) or {}
+        self._local: list[models_mod.LocalModel] = models_mod.load_scan_cache(self.paths.models_cache)
+        self._router_models: dict[str, llamasrv.RouterModel] = {}
+        self._engine_status: dict[str, Any] = {"state": "missing"}
+        self._server_status: dict[str, Any] = {"state": "stopped"}
+        self._model_status: dict[str, Any] = {}
+        self._downloads: dict[str, dict[str, Any]] = {}
+        self._remote_status: RemoteStatus = {"mode": "off", "state": "off"}
+        self._subs: set[_Subscription] = set()
+        self._emit_handle: Optional[asyncio.TimerHandle] = None
+        self._model_changed = asyncio.Event()
+
+        self.installer = engine_mod.Installer(self.paths.engine_dir, self.paths.temp_dir)
+        self.supervisor: Optional[llamasrv.Supervisor] = None
+        self._supervisor_lock = asyncio.Lock()
+        self._install_task: Optional[asyncio.Task] = None
+        self._tasks: list[asyncio.Task] = []
+        self._events_task: Optional[asyncio.Task] = None
+        self._presets_sig = ""
+        self._presets_lock = threading.Lock()
+        self._devices_cache: Optional[tuple[str, float, list[str]]] = None
+        self._engine_present = False  # a llama-server program exists (whatever the install state)
+        self._custom_engine_missing = ""  # the custom llama-server path, when it no longer exists
+        self._pending_load = False  # load lastModelId as soon as llama.cpp runs
+        self._booting = False  # the first start of llama.cpp hasn't begun yet
+        self._reload_after_recovery = ""  # the model that was in use when llama.cpp crashed
+        self._oracle_unloads: dict[str, float] = {}  # model id -> when Oracle asked to unload it
+        self._unload_gen = 0  # counts the user's "Unload" presses
+        self._download_sent: dict[str, float] = {}  # model id -> when the router accepted the download
+        self._sse_connected = False
+        self._poll_wake = asyncio.Event()
+        self._rescan_lock = asyncio.Lock()
+        self._remote_applying = 0
+        self._remote_listen_error = ""  # home network mode: the gateway couldn't listen on 0.0.0.0
+        self._sizes: dict[str, tuple[float, int]] = {}  # downloaded model id -> (checked at, bytes)
+        # Settings revisions: GET /api/settings includes "revision"; a PUT that carries an older one
+        # applies only the fields that client changed (see update_settings).
+        self._settings_rev = int(time.time() * 1000)
+        self._settings_snaps: OrderedDict[int, dict] = OrderedDict()
+        self._settings_snaps[self._settings_rev] = copy.deepcopy(self.config.get()["settings"])
+
+        self.chat_store = chats_mod.ChatStore(self.paths.chats_dir)
+        self.chat_manager = chats_mod.ChatManager(self.chat_store, self._complete, self._current_model,
+                                           self._ensure_loaded)
+        cfg = self.config.get()
+        self.remote = remote_mod.RemoteManager(remote_mod.Tailscale(), cfg["port"])
+        self.gateway = None  # created in start()
+
+    # ------------------------------------------------------------------
+    # lifecycle
+    # ------------------------------------------------------------------
+
+    async def start(self) -> None:
+        from oracle.gateway import Gateway
+
+        self.loop = asyncio.get_running_loop()
+        cfg = self.config.get()
+        web_dir = Path(__file__).with_name("web")
+        self.gateway = Gateway(self, port=cfg["port"], classic_port=cfg["classicPort"],
+                               devices_path=self.paths.devices, web_dir=web_dir, version=__version__)
+        await self.gateway.start()  # first: the window can open right away
+        log.info("Oracle %s listening on %s", __version__, self.gateway.local_url())
+
+        self._sync_start_at_login()
+        self._refresh_engine_status()
+        self._spawn(self._detect_hardware())
+        self._booting = self._engine_present
+        self._spawn(self._boot_server())
+        self._spawn(self._rescan_loop_once())
+        # Also when "off": removes a Tailscale share a crash may have left behind.
+        self._spawn(self._apply_remote(cfg["settings"]["remoteMode"], quiet=True))
+        self._spawn(self._remote_watch_loop())
+        self._spawn(self._update_check_loop())
+        self._emit()
+
+    async def stop(self) -> None:
+        for t in self._tasks:
+            t.cancel()
+        if self._events_task:
+            self._events_task.cancel()
+        try:
+            await asyncio.wait_for(self.chat_manager.shutdown(), 5)
+        except Exception:  # noqa: BLE001
+            log.exception("saving chats on exit failed")
+        if self.supervisor:
+            try:
+                await asyncio.wait_for(self.supervisor.stop(), 15)
+            except Exception:  # noqa: BLE001
+                log.exception("stopping llama-server failed")
+        try:
+            await asyncio.wait_for(self.remote.close(), 5)
+        except Exception:  # noqa: BLE001
+            log.debug("closing remote access helper failed", exc_info=True)
+        if self.gateway:
+            await self.gateway.stop()
+
+    def quit(self) -> None:
+        if self.loop:
+            self.loop.call_soon_threadsafe(self.quit_event.set)
+        else:
+            self.quit_event.set()
+
+    def call_soon(self, fn: Callable[..., Any], *args: Any) -> None:
+        """Run fn on the event loop from any thread (used by the tray)."""
+        if self.loop is None:
+            return
+
+        def runner() -> None:
+            res = fn(*args)
+            if asyncio.iscoroutine(res):
+                self._spawn(res)
+
+        self.loop.call_soon_threadsafe(runner)
+
+    def _spawn(self, coro) -> asyncio.Task:
+        task = asyncio.ensure_future(coro)
+        self._tasks.append(task)
+        task.add_done_callback(self._task_done)
+        return task
+
+    def _task_done(self, task: asyncio.Task) -> None:
+        try:
+            self._tasks.remove(task)
+        except ValueError:
+            pass
+        if not task.cancelled() and task.exception() is not None:
+            exc = task.exception()
+            log.error("background task failed: %r", exc, exc_info=exc)
+
+    # ------------------------------------------------------------------
+    # status
+    # ------------------------------------------------------------------
+
+    def _has_models(self, cfg: dict) -> bool:
+        """Lasting facts only (not whether llama.cpp is running right now): models in the folders,
+        a model picked before, or models Oracle downloaded."""
+        if self._local or cfg["lastModelId"] or cfg.get("downloaded"):
+            return True
+        return any(_is_download_id(mid) and rm.status not in ("downloading", "incomplete")
+                   for mid, rm in self._router_models.items())
+
+    def status(self) -> Status:
+        cfg = self.config.get()
+        engine_ready = self._engine_present or self._engine_status.get("state") == "ready"
+        has_models = self._has_models(cfg)
+        return {
+            "app": {"name": APP_NAME, "version": __version__, "os": sys.platform},
+            "engine": dict(self._engine_status),
+            "server": dict(self._server_status),
+            "model": self._current_model_status(cfg),
+            "downloads": [dict(d) for d in self._downloads.values()],
+            "remote": dict(self._remote_status),
+            "hardware": {"text": hardware_mod.summary(self._hw) if self._hw else "Checking your PC…"},
+            "firstRun": not (engine_ready and has_models),
+        }
+
+    def subscribe(self) -> _Subscription:
+        sub = _Subscription(self)
+        self._subs.add(sub)
+        return sub
+
+    def _emit(self) -> None:
+        """Push a fresh status to subscribers (coalesced to at most every 100 ms)."""
+        if self.loop is None:
+            return
+        if self._emit_handle is not None:
+            return
+
+        def fire() -> None:
+            self._emit_handle = None
+            st = self.status()
+            for sub in list(self._subs):
+                sub.push(st)
+            self._update_tray(st)
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self.loop:
+            self._emit_handle = self.loop.call_later(0.1, fire)
+        else:
+            self.loop.call_soon_threadsafe(self._emit)
+
+    def _update_tray(self, st: Status) -> None:
+        if not self.tray:
+            return
+        try:
+            m = st["model"]
+            text = f"{APP_NAME}"
+            if m.get("name"):
+                state = {"loaded": "ready", "loading": f"loading {int(100 * m.get('progress', 0))}%"}.get(
+                    m.get("state", ""), m.get("state", ""))
+                text += f" · {m['name']} ({state})" if state else f" · {m['name']}"
+            self.tray.set_status(text[:120])
+            current = self.config.get()["lastModelId"]
+            items = [(mid, name, mid == current) for mid, name in self._model_names()]
+            self.tray.set_models(items)
+        except Exception:  # noqa: BLE001
+            log.exception("tray update failed")
+
+    def _current_model(self) -> tuple[str, str]:
+        mid = self.config.get()["lastModelId"]
+        return mid, self._model_name(mid) if mid else ""
+
+    def _current_model_status(self, cfg: dict) -> dict:
+        mid = cfg["lastModelId"]
+        if not mid:
+            return {}
+        out = {"id": mid, "name": self._model_name(mid)}
+        rm = self._router_models.get(mid)
+        state = "unloaded"
+        if rm:
+            state = _router_state(rm)
+            if state == "loading":
+                out["progress"] = round(rm.load_progress, 3)
+            if rm.failed:
+                out["message"] = (
+                    "The model stopped while loading. It may need more memory than your PC has free, "
+                    "or the file may be damaged. Try a smaller model or see Settings → Logs.")
+        out["state"] = state
+        out["vision"] = self._model_vision(mid)
+        return out
+
+    # ------------------------------------------------------------------
+    # hardware + engine
+    # ------------------------------------------------------------------
+
+    async def hardware(self) -> Hardware:
+        if not self._hw:
+            await self._detect_hardware()
+        return dict(self._hw)  # type: ignore[return-value]
+
+    async def _detect_hardware(self) -> None:
+        try:
+            hw = await hardware_mod.detect()
+        except Exception:  # noqa: BLE001
+            log.exception("hardware detection failed")
+            return
+        self._hw = hw
+        try:
+            hardware_mod.save_cache(self.paths.hardware, hw)
+        except OSError:
+            pass
+        self._emit()
+        # The CPU "Auto" context depends on the RAM size. Apply a change now unless a model is in
+        # use (llama.cpp reloads a running model whose settings changed); the next model list
+        # reload or restart picks it up otherwise.
+        changed = await asyncio.to_thread(self._write_presets)
+        sup = self.supervisor
+        busy = any(rm.status in ("loading", "loaded", "sleeping") for rm in self._router_models.values())
+        if changed and not busy and sup and sup.state == "running" and sup.client:
+            await self._refresh_router_models(reload=True)
+
+    def _server_path(self) -> Optional[str]:
+        if self._server_path_override:
+            return self._server_path_override
+        cfg = self.config.get()
+        s = cfg["settings"]
+        self._custom_engine_missing = ""
+        if s["engineBackend"] == "custom" and s.get("enginePath"):
+            custom = models_mod.clean_folder(s["enginePath"])
+            if os.path.isfile(custom):
+                return custom
+            # The program the user chose is gone: fall back to Oracle's own llama.cpp, if any.
+            self._custom_engine_missing = custom
+        p = cfg["engine"].get("serverPath")
+        if p and os.path.isfile(p):
+            return p
+        installed = self.installer.list_installed()
+        if installed:
+            inst = installed[0]
+            self.config.update(lambda c: c["engine"].update(
+                tag=inst.tag, backend=inst.backend, serverPath=str(inst.server_path)))
+            return str(inst.server_path)
+        return None
+
+    def _refresh_engine_status(self) -> None:
+        path = self._server_path()
+        self._engine_present = path is not None
+        if self._engine_status.get("state") == "installing":
+            self._emit()
+            return
+        cfg = self.config.get()
+        if not path:
+            msg = "llama.cpp (the engine that runs AI models) isn't installed yet."
+            if self._custom_engine_missing:
+                msg = (f"The llama-server program you chose ({self._custom_engine_missing}) isn't there any "
+                       "more. Choose it again in Settings → llama.cpp, or install llama.cpp.")
+            self._engine_status = {"state": "missing", "message": msg}
+        else:
+            st: dict[str, Any] = {"state": "ready", "path": path,
+                                  "version": cfg["engine"].get("tag", ""),
+                                  "backend": cfg["engine"].get("backend", "")}
+            if self._server_path_override:
+                st["backend"] = "custom"
+            if self._custom_engine_missing:
+                st["message"] = (f"The llama-server program you chose ({self._custom_engine_missing}) isn't there "
+                                 "any more, so Oracle uses its own llama.cpp.")
+            latest = cfg["engine"].get("latest", "")
+            if latest and st["version"] and _tag_num(latest) > _tag_num(st["version"]):
+                st["updateAvailable"] = latest
+            self._engine_status = st
+        self._emit()
+
+    async def engine(self) -> EngineInfo:
+        cfg = self.config.get()
+        path = self._server_path()
+        devices: list[str] = []
+        if path:
+            cached = self._devices_cache
+            if cached and cached[0] == path and time.monotonic() - cached[1] < 600:
+                devices = cached[2]
+            else:
+                try:
+                    devices = await engine_mod.list_devices(Path(path))
+                except Exception:  # noqa: BLE001
+                    devices = []
+                self._devices_cache = (path, time.monotonic(), devices)
+        return {
+            "status": dict(self._engine_status),
+            "latest": cfg["engine"].get("latest", ""),
+            "backends": engine_mod.backends_for(self._hw) if self._hw else ["cpu"],
+            "installed": [f"{i.tag}-{i.backend}" for i in self.installer.list_installed()],
+            "devices": devices,
+            "vcRuntimeOk": engine_mod.vc_runtime_ok(),
+        }
+
+    async def install_engine(self, backend: str = "auto") -> None:
+        if self._install_task and not self._install_task.done():
+            raise UserError("llama.cpp is already being installed. Please wait for it to finish.", 409)
+        backend = (backend or "auto").lower()
+        if backend not in ("auto", "cuda", "vulkan", "cpu", "hip", "sycl"):
+            raise UserError("Unknown llama.cpp build type.")
+        self._engine_status = {"state": "installing", "progress": 0.0,
+                               "message": "Looking for the newest llama.cpp…"}
+        self._emit()
+        self._install_task = self._spawn(self._install(backend))
+
+    async def _install(self, backend: str) -> None:
+        try:
+            if not self._hw:
+                await self._detect_hardware()
+            rel = await self.installer.latest()
+
+            def progress(done: int, total: int, msg: str) -> None:
+                self._engine_status = {"state": "installing",
+                                       "progress": (done / total) if total else 0.0, "message": msg}
+                self._emit()
+
+            inst = await self.installer.install(rel, backend, self._hw, progress)
+
+            def save(c: dict) -> None:
+                c["engine"].update(tag=inst.tag, backend=inst.backend, serverPath=str(inst.server_path),
+                                   installedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), latest=rel.tag)
+                s = c["settings"]
+                if s["engineBackend"] == "custom" and not os.path.isfile(models_mod.clean_folder(s["enginePath"])):
+                    s["engineBackend"] = "auto"  # the program chosen earlier is gone: use the new install
+
+            self.config.update(save)
+            self._engine_status = {}  # let refresh recompute details
+            self._refresh_engine_status()
+            try:
+                await asyncio.to_thread(self.installer.prune, 2)
+            except Exception:  # noqa: BLE001
+                log.warning("could not remove old llama.cpp builds", exc_info=True)
+            await self._restart_server(load_last=True)
+        except UserError as e:
+            self._install_failed(e.message)
+        except Exception:  # noqa: BLE001
+            log.exception("llama.cpp install failed")
+            self._install_failed("Installing llama.cpp failed. Check your internet connection and try again. "
+                                 "Details are in Settings → Logs.")
+
+    def _install_failed(self, message: str) -> None:
+        """After a failed install or update: an older llama.cpp that is still there keeps
+        working (state "ready", with the problem in ``message``); otherwise state "error"."""
+        self._engine_status = {}
+        self._refresh_engine_status()
+        if self._engine_status.get("state") == "ready":
+            self._engine_status["message"] = f"{message} The llama.cpp that was already installed keeps working."
+        else:
+            self._engine_status = {"state": "error", "message": message}
+        self._emit()
+
+    async def _update_check_loop(self) -> None:
+        while True:
+            cfg = self.config.get()
+            due = time.time() - float(cfg["engine"].get("lastUpdateCheck") or 0) > UPDATE_CHECK_INTERVAL
+            if cfg["settings"]["checkUpdates"] and due and self._engine_status.get("state") == "ready" \
+                    and not self._server_path_override:
+                try:
+                    rel = await self.installer.latest()
+                    tag = rel.tag
+                    self.config.update(lambda c, tag=tag: c["engine"].update(latest=tag, lastUpdateCheck=time.time()))
+                    self._refresh_engine_status()
+                except Exception:  # noqa: BLE001
+                    log.info("update check failed", exc_info=True)
+            await asyncio.sleep(3600)
+
+    # ------------------------------------------------------------------
+    # llama-server
+    # ------------------------------------------------------------------
+
+    async def _boot_server(self) -> None:
+        try:
+            if not self._server_path():
+                return
+            # The cached scan may be days old: a model file that was deleted or turned into an
+            # online-only OneDrive placeholder must not reach llama.cpp (it reads every listed file).
+            try:
+                self._local = await asyncio.to_thread(models_mod.recheck_models, self._local)
+            except Exception:  # noqa: BLE001
+                log.exception("checking the cached model list failed")
+            await self._restart_server(load_last=self.config.get()["settings"]["autoLoadLastModel"])
+        finally:
+            self._booting = False
+
+    async def restart_server(self) -> None:
+        if not self._server_path():
+            raise UserError("Install llama.cpp first (Settings → llama.cpp).")
+        self._spawn(self._restart_server(load_last=True))
+
+    async def _restart_server(self, load_last: bool) -> None:
+        async with self._supervisor_lock:
+            self._booting = False  # (a model picked from now on is loaded by this start: _pending_load)
+            path = self._server_path()
+            if not path:
+                return
+            if self.supervisor:
+                await self.supervisor.stop()
+                self.supervisor = None
+            if self._events_task:
+                self._events_task.cancel()
+                self._events_task = None
+            self._router_models = {}
+            self._interrupt_downloads()
+            await asyncio.to_thread(self._write_presets)
+            cfg = self.config.get()
+            idle = cfg["settings"]["idleUnloadMinutes"] * 60
+            self.supervisor = llamasrv.Supervisor(
+                path, str(self.paths.preset), str(self.paths.key), models_max=1,
+                sleep_idle_seconds=idle, log=self.server_log, on_state=self._on_server_state)
+            try:
+                await self.supervisor.start()
+            except UserError as e:
+                self._server_status = {"state": "error", "message": _brief(e.message)}
+                self._emit()
+                return
+            except Exception:  # noqa: BLE001
+                log.exception("llama-server failed to start")
+                self._server_status = {"state": "error",
+                                       "message": "llama.cpp didn't start. Details are in Settings → Logs."}
+                self._emit()
+                return
+            self._events_task = asyncio.ensure_future(self._router_watch())
+            await self._refresh_router_models()
+            if load_last or self._pending_load:
+                self._pending_load = False
+                mid = self.config.get()["lastModelId"]
+                if mid and mid in self._router_models:
+                    await self._load(mid)
+
+    def _on_server_state(self, state: str, message: str) -> None:
+        prev = self._server_status.get("state")
+        message = _brief(message)
+        self._server_status = {"state": state, "message": message} if message else {"state": state}
+        if state in ("stopped", "error", "restarting"):
+            if state == "restarting":
+                # llama.cpp crashed: load the model in use again once it is back.
+                mid = self.config.get()["lastModelId"]
+                rm = self._router_models.get(mid)
+                if mid and ((rm is not None and rm.status in ("loading", "loaded", "sleeping")) or self._pending_load):
+                    self._reload_after_recovery = mid
+            for rm in self._router_models.values():
+                if rm.status in ("loading", "loaded", "sleeping"):
+                    rm.status = "unloaded"
+            self._interrupt_downloads()
+            self._model_changed.set()
+        if state == "running" and prev == "restarting":
+            self._spawn(self._after_recovery())
+        self._emit()
+
+    async def _after_recovery(self) -> None:
+        """llama.cpp is running again after a crash: reload the model that was in use."""
+        await self._refresh_router_models()
+        mid = self._reload_after_recovery
+        self._reload_after_recovery = ""
+        if self._pending_load:
+            self._pending_load = False
+            mid = self.config.get()["lastModelId"]
+        if mid and mid == self.config.get()["lastModelId"] and mid in self._router_models:
+            await self._load(mid)
+
+    def _interrupt_downloads(self) -> None:
+        """llama.cpp stopped: its downloads stopped with it, without telling anyone."""
+        changed = False
+        for d in self._downloads.values():
+            if d.get("state") == "downloading":
+                d.update(state="failed", error=MSG_DOWNLOAD_INTERRUPTED)
+                changed = True
+        self._download_sent.clear()
+        if changed:
+            self._emit()
+
+    def _global_preset_args(self, backend: str, has_gpu: bool) -> dict[str, str]:
+        """The "Auto" context for every model without its own setting, downloaded ones included
+        (llama.cpp applies [*] to them without turning them into preset models): with a GPU,
+        --fit picks the context but keeps at least 16384 tokens; on the CPU a fixed size that
+        suits the RAM. Without this llama.cpp would use the model's full trained context."""
+        if has_gpu:
+            return {"fit-ctx": str(llamasrv.AUTO_CTX_GPU_MAX)}
+        return {"c": str(models_mod.auto_context(0, self._hw))}
+
+    def _write_presets(self) -> bool:
+        """Write presets.ini from the scanned models + per-model settings.
+        Returns True if the file content changed."""
+        with self._presets_lock:
+            return self._write_presets_locked()
+
+    def _write_presets_locked(self) -> bool:
+        cfg = self.config.get()
+        backend = cfg["engine"].get("backend") or "cpu"
+        has_gpu = backend not in ("cpu", "")
+        entries: list[llamasrv.PresetEntry] = []
+        seen: set[str] = set()
+
+        def add(entry: llamasrv.PresetEntry) -> bool:
+            try:
+                llamasrv.check_preset_entry(entry)
+            except ValueError as e:
+                log.warning("leaving a model out of llama.cpp's model list: %s", e)
+                return False
+            entries.append(entry)
+            return True
+
+        for m in self._local:
+            if not m.usable:
+                continue
+            s: ModelSettings = cfg["models"].get(m.id, {})
+            args = llamasrv.build_args(s, backend, m.context_max, has_gpu,
+                                       models_mod.auto_context(m.context_max, self._hw))
+            mmproj = m.mmproj if (m.mmproj and s.get("vision", True)) else ""
+            # (llama.cpp finds the other shards of a split model itself from the first one's name.)
+            if add(llamasrv.PresetEntry(id=m.id, model=m.path, mmproj=mmproj, args=args)):
+                seen.add(m.id)
+            elif mmproj and add(llamasrv.PresetEntry(id=m.id, model=m.path, args=args)):
+                m.mmproj = ""  # only the projector's path was the problem
+                seen.add(m.id)
+            else:  # one bad path must not keep every other model out of the list
+                m.usable = False
+                m.problem = ("llama.cpp can't read this model's file path. Rename the file or folder so the path "
+                             "has no ; or # and no unusual characters, then rescan.")
+        for mid, s in cfg["models"].items():
+            if mid in seen or not _is_download_id(mid):
+                continue
+            # A downloaded model gets a section only for settings that must be set when it loads.
+            # Such a section makes llama.cpp list it as a "preset" model from its next start on
+            # (delete_model copes with that); sampling settings are sent with each request instead.
+            args = _cache_load_args(s, backend, has_gpu, models_mod.auto_context(0, self._hw))
+            if args:
+                add(llamasrv.PresetEntry(id=mid, args=args))
+        global_args = self._global_preset_args(backend, has_gpu)
+        sig = repr((sorted(global_args.items()), [(e.id, e.model, e.mmproj, sorted(e.args.items()))
+                                                  for e in entries]))
+        try:
+            llamasrv.write_preset(str(self.paths.preset), global_args, entries)
+        except ValueError as e:
+            log.error("could not write presets: %s", e)
+            return False
+        changed = sig != self._presets_sig
+        self._presets_sig = sig
+        return changed
+
+    async def _router_watch(self) -> None:
+        """Follow /models/sse; poll /models all along (often while the stream is down)."""
+        poller = asyncio.ensure_future(self._poll_router())
+        try:
+            backoff = 1.0
+            while True:
+                sup = self.supervisor
+                client = sup.client if sup else None
+                if client is None:
+                    await asyncio.sleep(1)
+                    continue
+                try:
+                    async for ev in client.events(on_open=self._on_sse_open):
+                        backoff = 1.0
+                        await self._on_router_event(ev)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    log.debug("router events disconnected", exc_info=True)
+                finally:
+                    if self._sse_connected:
+                        self._sse_connected = False
+                        self._poll_wake.set()
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 10)
+        finally:
+            poller.cancel()
+
+    def _on_sse_open(self) -> None:
+        self._sse_connected = True
+        # Changes made while the stream was down only show up in the model list.
+        self._spawn(self._refresh_router_models())
+
+    async def _poll_router(self) -> None:
+        while True:
+            busy = any(rm.status in ("loading", "downloading") for rm in self._router_models.values()) \
+                or any(d.get("state") == "downloading" for d in self._downloads.values())
+            interval = 2 if busy or not self._sse_connected else 15
+            self._poll_wake.clear()
+            try:
+                await asyncio.wait_for(self._poll_wake.wait(), interval)
+            except asyncio.TimeoutError:
+                pass
+            await self._refresh_router_models()
+
+    async def _refresh_router_models(self, reload: bool = False) -> None:
+        sup = self.supervisor
+        if not sup or not sup.client:
+            return
+        asked = time.monotonic()
+        try:
+            rms = await sup.client.models(reload=reload)
+        except Exception:  # noqa: BLE001
+            log.debug("listing router models failed", exc_info=True)
+            return
+        now = time.monotonic()
+        for mid, t in list(self._oracle_unloads.items()):
+            if now - t > ORACLE_UNLOAD_GRACE:
+                del self._oracle_unloads[mid]
+        for rm in rms:
+            if rm.failed and rm.id in self._oracle_unloads:
+                rm.failed, rm.exit_code = False, None  # Oracle unloaded it while it was loading
+        self._router_models = {rm.id: rm for rm in rms}
+        self._reconcile_downloads(asked)
+        self._remember_downloads()
+        self._model_changed.set()
+        self._emit()
+
+    def _reconcile_downloads(self, asked: float) -> None:
+        """Status.downloads vs. the router's list: a download the router no longer runs (llama.cpp
+        restarted, or an event was missed) is marked finished or stopped; an unfinished download
+        from an earlier session is shown so it can be continued or cancelled."""
+        for mid, d in self._downloads.items():
+            if d.get("state") != "downloading":
+                continue
+            sent = self._download_sent.get(mid)
+            if sent is None or sent >= asked:
+                continue  # the router may not have known about it yet when it answered
+            rm = self._router_models.get(mid)
+            if rm is not None and rm.status == "downloading":
+                continue
+            if rm is not None and rm.status != "incomplete":
+                d.update(state="done", done=d.get("total") or d.get("done", 0))
+                d.pop("error", None)
+                self._spawn(self._forget_download_later(mid))
+            else:
+                d.update(state="failed", error=MSG_DOWNLOAD_INTERRUPTED)
+            self._download_sent.pop(mid, None)
+        for mid, rm in self._router_models.items():
+            if rm.status == "incomplete" and mid not in self._downloads:
+                done = sum(p[0] for p in rm.download.values())
+                total = sum(p[1] for p in rm.download.values())
+                self._downloads[mid] = {"id": mid, "name": self._model_name(mid), "done": done, "total": total,
+                                        "state": "failed", "error": MSG_DOWNLOAD_UNFINISHED}
+
+    def _remember_downloads(self) -> None:
+        """Keep config "downloaded" in step with the router's list (it lists every download)."""
+        listed = {mid for mid, rm in self._router_models.items()
+                  if _is_download_id(mid) and rm.status not in ("downloading", "incomplete")}
+        known = self.config.get()["downloaded"]
+        keep = [mid for mid in known if mid in listed]
+        keep += sorted(listed - set(keep))
+        if keep != known:
+            self.config.update(lambda c: c.__setitem__("downloaded", keep))
+
+    async def _on_router_event(self, ev: llamasrv.RouterEvent) -> None:
+        if ev.event in ("models_reload", "model_remove", "download_finished"):
+            if ev.event == "download_finished" and ev.model in self._downloads:
+                d = self._downloads[ev.model]
+                d.update(state="done", done=d.get("total", 0))
+                d.pop("error", None)
+                self._download_sent.pop(ev.model, None)
+                self._spawn(self._forget_download_later(ev.model))
+            await self._refresh_router_models()
+            return
+        if ev.event == "download_failed":
+            d = self._downloads.setdefault(ev.model, {"id": ev.model, "name": self._model_name(ev.model)})
+            stopped = bool(ev.raw.get("data", {}).get("stopped")) if isinstance(ev.raw.get("data"), dict) else False
+            d.update(state="cancelled" if stopped else "failed",
+                     error="" if stopped else "The download failed. Check your internet connection and try again.")
+            self._download_sent.pop(ev.model, None)
+            self._spawn(self._forget_download_later(ev.model))
+            self._emit()
+            return
+        if ev.event == "download_progress":
+            done = sum(p[0] for p in ev.download.values())
+            total = sum(p[1] for p in ev.download.values())
+            d = self._downloads.setdefault(ev.model, {"id": ev.model, "name": self._model_name(ev.model)})
+            d.update(done=done, total=total, state="downloading")
+            d.pop("error", None)
+            self._emit()
+            return
+        if ev.event in ("model_status", "status_change"):
+            rm = self._router_models.get(ev.model)
+            if rm is None:
+                await self._refresh_router_models()
+                rm = self._router_models.get(ev.model)
+                if rm is None:
+                    return
+            if ev.status:
+                rm.status = ev.status
+            if ev.status == "loading":
+                rm.failed = False
+                if ev.progress:
+                    rm.load_progress = ev.progress
+            elif ev.status == "loaded":
+                rm.load_progress = 1.0
+                self._oracle_unloads.pop(ev.model, None)
+            elif ev.status == "unloaded":
+                rm.load_progress = 0.0
+                crashed = ev.failed or (ev.exit_code not in (None, 0))
+                t = self._oracle_unloads.get(ev.model)
+                if crashed and not (t is not None and time.monotonic() - t <= ORACLE_UNLOAD_GRACE):
+                    rm.failed = True
+                    rm.exit_code = ev.exit_code
+            self._model_changed.set()
+            self._emit()
+
+    async def _forget_download_later(self, mid: str) -> None:
+        await asyncio.sleep(8)
+        d = self._downloads.get(mid)
+        rm = self._router_models.get(mid)
+        if rm is not None and rm.status == "incomplete" and d and d.get("state") == "failed":
+            return  # partial files are still there: keep offering to continue or cancel
+        if d and d.get("state") != "downloading":
+            self._downloads.pop(mid, None)
+            self._emit()
+
+    # ------------------------------------------------------------------
+    # models
+    # ------------------------------------------------------------------
+
+    def _model_names(self) -> list[tuple[str, str]]:
+        out: dict[str, str] = {}
+        for m in self._local:
+            if m.usable:
+                out[m.id] = m.name
+        for mid, rm in self._router_models.items():
+            if mid not in out and rm.status not in ("downloading", "incomplete"):
+                out[mid] = self._model_name(mid)
+        return sorted(out.items(), key=lambda kv: kv[1].lower())
+
+    def _model_name(self, mid: str) -> str:
+        for m in self._local:
+            if m.id == mid:
+                return m.name
+        name, quant = models_mod.friendly_from_router_id(mid)
+        return f"{name} {quant}".strip() if quant and ":" in mid else name
+
+    def _model_vision(self, mid: str) -> bool:
+        cfg = self.config.get()
+        if cfg["models"].get(mid, {}).get("vision") is False:
+            return False
+        rm = self._router_models.get(mid)
+        if rm and "image" in (rm.input_modalities or []):
+            return True
+        return any(m.id == mid and bool(m.mmproj) for m in self._local)
+
+    async def models(self) -> list[Model]:
+        cfg = self.config.get()
+        current = cfg["lastModelId"]
+        out: dict[str, Model] = {}
+        for m in self._local:
+            fit, fit_text = models_mod.fit_verdict(m.size_bytes, m.moe, self._hw) if self._hw else ("unknown", "")
+            out[m.id] = {
+                "id": m.id, "name": m.name, "quant": m.quant, "params": m.params, "arch": m.arch,
+                "sizeBytes": m.size_bytes, "contextMax": m.context_max, "vision": bool(m.mmproj),
+                "source": "folder", "path": m.path, "state": "unloaded", "current": m.id == current,
+                "settings": cfg["models"].get(m.id, {}), "fit": fit, "fitText": fit_text,
+                "usable": m.usable, "problem": m.problem,
+            }
+        for mid, rm in list(self._router_models.items()):
+            if rm.status in ("downloading", "incomplete"):
+                continue
+            entry = out.get(mid)
+            if entry is None:
+                name, quant = models_mod.friendly_from_router_id(mid)
+                size = _file_size(rm.path) or await self._download_size(mid)
+                cat = models_mod.catalog_entry(mid)
+                moe = "a3b" in mid.lower() or "moe" in mid.lower() or bool(cat and "moe" in cat.get("tags", []))
+                fit, fit_text = models_mod.fit_verdict(size, moe, self._hw) if (self._hw and size) else ("unknown", "")
+                # Downloads are "cache" models whatever the router's source says: a preset section
+                # with the same name (a setting that applies when the model loads) makes llama.cpp
+                # call it "preset", but it is still Oracle's download.
+                entry = {
+                    "id": mid, "name": name, "quant": quant, "sizeBytes": size, "source": "cache",
+                    "path": rm.path, "current": mid == current, "settings": cfg["models"].get(mid, {}),
+                    "fit": fit, "fitText": fit_text, "usable": True,
+                    "contextMax": rm.context_length,
+                }
+                if cat and cat.get("params"):
+                    entry["params"] = cat["params"]
+                out[mid] = entry
+            entry["state"] = _router_state(rm)  # type: ignore[typeddict-item]
+            if entry["state"] == "loading":
+                entry["progress"] = round(rm.load_progress, 3)
+            entry["vision"] = self._model_vision(mid)
+            if rm.context_length and not entry.get("contextMax"):
+                entry["contextMax"] = rm.context_length
+        items = list(out.values())
+        items.sort(key=lambda m: (not m.get("current"), m.get("name", "").lower()))
+        return items
+
+    async def _download_size(self, mid: str) -> int:
+        """Size of a downloaded model: its files in llama.cpp's cache (the router lists
+        downloads by repo, not by file), else the catalog's size; 0 if unknown."""
+        hit = self._sizes.get(mid)
+        if hit is not None and time.monotonic() - hit[0] < 60:
+            return hit[1]
+        try:
+            size = await asyncio.to_thread(models_mod.hf_cache_size, mid)
+        except Exception:  # noqa: BLE001
+            log.debug("sizing %s failed", mid, exc_info=True)
+            size = 0
+        if not size:
+            cat = models_mod.catalog_entry(mid)
+            size = int(cat.get("sizeBytes", 0)) if cat else 0
+        self._sizes[mid] = (time.monotonic(), size)
+        return size
+
+    async def _known_model(self, mid: str) -> bool:
+        if any(m.id == mid and m.usable for m in self._local):
+            return True
+        if mid in self._router_models:
+            return True
+        sup = self.supervisor
+        if not sup or sup.state != "running" or not sup.client:
+            # llama.cpp is (re)starting and can't list its downloads yet: trust what Oracle knows.
+            cfg = self.config.get()
+            return _is_download_id(mid) and (mid in cfg["downloaded"] or mid == cfg["lastModelId"])
+        await self._refresh_router_models()
+        return mid in self._router_models
+
+    async def select_model(self, model_id: str) -> None:
+        model_id = (model_id or "").strip()
+        if not model_id or not await self._known_model(model_id):
+            raise NotFound("That model isn't on this PC any more. Try Rescan in Settings → Models.")
+        self.config.update(lambda c: c.__setitem__("lastModelId", model_id))
+        self._emit()
+        if not self._server_path():
+            raise UserError("Install llama.cpp first (Settings → llama.cpp).", 409)
+        sup = self.supervisor
+        state = sup.state if sup else "stopped"
+        if state != "running":
+            # Loaded as soon as llama.cpp runs. Start it only if nothing is starting it already.
+            self._pending_load = True
+            if state not in ("starting", "restarting") and not self._supervisor_lock.locked() \
+                    and not self._booting:
+                self._spawn(self._restart_server(load_last=True))
+            return
+        if model_id not in self._router_models:
+            # A model folder changed since the server started: rewrite presets and reload the list.
+            await asyncio.to_thread(self._write_presets)
+            await self._refresh_router_models(reload=True)
+        self._spawn(self._load(model_id))
+
+    def _mark_oracle_unload(self, mid: str) -> None:
+        self._oracle_unloads[mid] = time.monotonic()
+
+    async def _load(self, model_id: str) -> None:
+        sup = self.supervisor
+        if not sup or not sup.client:
+            return
+        for mid, rm in list(self._router_models.items()):
+            if mid != model_id and rm.status in ("loaded", "loading", "sleeping"):
+                self._mark_oracle_unload(mid)
+                try:
+                    await sup.client.unload(mid)
+                except Exception:  # noqa: BLE001
+                    log.info("unload of %s failed", mid, exc_info=True)
+        rm = self._router_models.get(model_id)
+        if rm and rm.status in ("loaded", "loading"):
+            return
+        if rm:
+            rm.status = "loading"
+            rm.failed = False
+            rm.load_progress = 0.0
+        self._emit()
+        try:
+            await sup.client.load(model_id)
+        except UserError as e:
+            if rm:
+                rm.status = "unloaded"
+                rm.failed = True
+            log.warning("load failed: %s", e.message)
+            self._emit()
+
+    async def unload_model(self) -> None:
+        self._unload_gen += 1
+        sup = self.supervisor
+        if not sup or not sup.client:
+            return
+        for mid, rm in list(self._router_models.items()):
+            if rm.status in ("loaded", "loading", "sleeping"):
+                self._mark_oracle_unload(mid)
+                try:
+                    await sup.client.unload(mid)
+                except Exception:  # noqa: BLE001
+                    log.info("unload of %s failed", mid, exc_info=True)
+        await self._refresh_router_models()
+
+    async def _ensure_loaded(self) -> None:
+        """Called by the chat manager before generating: wait until the selected model (read
+        again on every pass, since the user may pick another one meanwhile) is ready."""
+        if not self.config.get()["lastModelId"]:
+            raise UserError("No model is selected yet. Pick one with the model button next to Send.")
+        if not self._server_path():
+            raise UserError("llama.cpp isn't installed yet. Open Settings → llama.cpp to install it.")
+        deadline = time.monotonic() + LOAD_WAIT_SECONDS
+        kicks: dict[str, int] = {}  # model id -> loads started for this message
+        kicked_at: dict[str, int] = {}  # model id -> self._unload_gen when it was last started
+        while time.monotonic() < deadline:
+            mid = self.config.get()["lastModelId"]
+            if not mid:
+                raise UserError("No model is selected yet. Pick one with the model button next to Send.")
+            sup = self.supervisor
+            if sup and sup.state == "error":
+                raise UserError(_brief(sup.message)
+                                or "llama.cpp has stopped. Try Settings → llama.cpp → Restart.")
+            rm = self._router_models.get(mid)
+            if rm and rm.status in ("loaded", "sleeping"):
+                return  # (the router wakes a sleeping model on the request)
+            n = kicks.get(mid, 0)
+            if rm and rm.failed and n and rm.status not in ("loading", "loaded"):
+                raise UserError(f"{self._model_name(mid)} couldn't be loaded. It may need more memory than "
+                                "your PC has free. Try a smaller model, or see Settings → Logs.")
+            if sup and sup.state == "running" and sup.client and (rm is None or rm.status != "loading"):
+                if rm is None:
+                    await self._refresh_router_models(reload=True)
+                    rm = self._router_models.get(mid)
+                    if rm is None:
+                        raise UserError("The selected model can't be found any more. Pick another model.")
+                if rm.status not in ("loading", "loaded", "sleeping"):
+                    if n and kicked_at.get(mid) != self._unload_gen:
+                        raise UserError("The model was unloaded before it finished loading. Send your message "
+                                        "again to load it.")
+                    if n >= LOAD_KICKS:
+                        raise UserError(f"{self._model_name(mid)} stopped loading several times. Try again, or "
+                                        "see Settings → Logs.")
+                    kicks[mid] = n + 1
+                    kicked_at[mid] = self._unload_gen
+                    await self._load(mid)
+                    continue
+            self._model_changed.clear()
+            try:
+                await asyncio.wait_for(self._model_changed.wait(), 2.0)
+            except asyncio.TimeoutError:
+                await self._refresh_router_models()
+        raise UserError("The model is taking too long to load. Try again, or pick a smaller model.")
+
+    def _request_options(self, model_id: str) -> dict[str, Any]:
+        """Sampling settings sent with each chat request: the catalog's recommended values for a
+        downloaded catalog model, overridden by the user's own settings for the model. (Folder
+        models also have them in their preset; downloaded models don't, see _write_presets.)"""
+        s: dict[str, Any] = models_mod.catalog_defaults(model_id) if _is_download_id(model_id) else {}
+        s.update(self.config.get()["models"].get(model_id, {}))
+        out: dict[str, Any] = {}
+        for key, field in (("temperature", "temperature"), ("topP", "top_p"), ("topK", "top_k"),
+                           ("minP", "min_p"), ("presencePenalty", "presence_penalty")):
+            v = s.get(key)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                continue
+            out[field] = int(v) if key == "topK" else float(v)
+        return out
+
+    async def _complete(self, model_id: str, messages: list[dict],
+                        on_delta: Callable[[str, str], None]) -> dict:
+        sup = self.supervisor
+        if not sup or not sup.client:
+            raise UserError("llama.cpp isn't running. Try Settings → llama.cpp → Restart.")
+        return await sup.client.chat_stream(model_id, messages, options=self._request_options(model_id),
+                                            on_delta=on_delta)
+
+    async def set_model_settings(self, model_id: str, settings: ModelSettings) -> Model:
+        if not isinstance(settings, dict):
+            raise UserError("Settings must be an object.")
+        clean = _clean_model_settings(settings)
+        if not await self._known_model(model_id):
+            raise NotFound("That model isn't on this PC any more.")
+        self.config.update(lambda c: c["models"].__setitem__(model_id, clean))
+        changed = await asyncio.to_thread(self._write_presets)
+        sup = self.supervisor
+        if changed and sup and sup.client:
+            was_loaded = self._router_models.get(model_id)
+            was = was_loaded.status if was_loaded else ""
+            if was in ("loaded", "loading", "sleeping"):
+                self._mark_oracle_unload(model_id)  # llama.cpp reloads a running model whose settings changed
+            await self._refresh_router_models(reload=True)
+            if was in ("loaded", "loading") and model_id == self.config.get()["lastModelId"]:
+                self._spawn(self._load(model_id))
+        for m in await self.models():
+            if m["id"] == model_id:
+                return m
+        raise NotFound()
+
+    async def rescan_models(self) -> None:
+        self._spawn(self._rescan(force_reload=True))
+
+    async def _rescan_loop_once(self) -> None:
+        await asyncio.sleep(0.5)
+        await self._rescan(force_reload=False)
+
+    async def _rescan(self, force_reload: bool) -> None:
+        # One scan at a time, each with the folder list current when it starts: an older, slower
+        # scan can't overwrite the result of a newer one.
+        async with self._rescan_lock:
+            cfg = self.config.get()
+            folders = cfg["settings"]["modelFolders"]
+            try:
+                found = await models_mod.scan(folders, [models_mod.hf_cache_dir()])
+            except Exception:  # noqa: BLE001
+                log.exception("model scan failed")
+                return
+            self._local = found
+            try:
+                models_mod.save_scan_cache(self.paths.models_cache, found)
+            except (OSError, ValueError):
+                log.warning("could not save the model list", exc_info=True)
+            changed = await asyncio.to_thread(self._write_presets)
+            if (changed or force_reload) and self.supervisor and self.supervisor.client:
+                await self._refresh_router_models(reload=True)
+            self._emit()
+
+    async def catalog(self) -> list[CatalogEntry]:
+        installed = {m["id"] for m in await self.models()}
+        return models_mod.catalog_for(self._hw, installed)
+
+    async def download_model(self, model_id: str) -> None:
+        model_id = (model_id or "").strip()
+        if not _valid_hf_id(model_id):
+            raise UserError('Use the form "user/repo:QUANT", for example unsloth/gemma-4-12b-it-GGUF:Q4_K_M.')
+        sup = self.supervisor
+        if not sup or not sup.client or sup.state != "running":
+            raise UserError("llama.cpp needs to be running to download models. Install it first.", 409)
+        current = self._downloads.get(model_id)
+        if current and current.get("state") == "downloading":
+            return  # already on its way (e.g. a double click)
+        self._downloads[model_id] = {"id": model_id, "name": self._model_name(model_id), "done": 0,
+                                     "total": 0, "state": "downloading"}
+        self._emit()
+        try:
+            await sup.client.download(model_id)
+        except UserError as e:
+            self._downloads[model_id].update(state="failed", error=e.message)
+            self._spawn(self._forget_download_later(model_id))
+            self._emit()
+            raise
+        self._download_sent[model_id] = time.monotonic()
+
+    async def cancel_download(self, model_id: str) -> None:
+        sup = self.supervisor
+        if not sup or not sup.client:
+            return
+        try:
+            await sup.client.delete(model_id)  # drops partial files and stops the download
+        except UserError:
+            rm = self._router_models.get(model_id)
+            if rm is not None and rm.status in ("downloading", "incomplete"):
+                raise
+            # llama.cpp doesn't know this download any more (it restarted): nothing left to stop.
+            log.info("cancelling the download of %s: llama.cpp no longer has it", model_id, exc_info=True)
+        finally:
+            d = self._downloads.get(model_id)
+            self._download_sent.pop(model_id, None)
+            if d:
+                d.update(state="cancelled")
+                d.pop("error", None)
+                self._spawn(self._forget_download_later(model_id))
+            self._emit()
+
+    async def delete_model(self, model_id: str) -> None:
+        model_id = (model_id or "").strip()
+        if not _is_download_id(model_id):
+            raise UserError("Oracle only deletes models it downloaded. Delete your own files in File Explorer.")
+        sup = self.supervisor
+        if not sup or not sup.client or sup.state != "running":
+            raise UserError("llama.cpp isn't running.", 409)
+        rm = self._router_models.get(model_id)
+        if rm is None:
+            await self._refresh_router_models()
+            rm = self._router_models.get(model_id)
+            if rm is None:
+                raise NotFound("That model isn't on this PC any more.")
+        if rm.status == "downloading":
+            raise UserError("This model is still downloading. Cancel the download instead.", 409)
+        # Forget its settings first, so no preset section brings it back as a model without files.
+
+        def forget(c: dict) -> None:
+            c["models"].pop(model_id, None)
+            c["downloaded"] = [x for x in c["downloaded"] if x != model_id]
+            if c["lastModelId"] == model_id:
+                c["lastModelId"] = ""
+
+        self.config.update(forget)
+        if rm.status in ("loaded", "loading", "sleeping"):
+            self._mark_oracle_unload(model_id)
+            await sup.client.unload(model_id)
+            await asyncio.sleep(0.5)
+        changed = await asyncio.to_thread(self._write_presets)
+        if rm.source not in ("cache", ""):
+            # llama.cpp started while the model had a preset section, so it lists it as a preset
+            # model and refuses to delete it. Without the section, a restart lists it as a download.
+            await self._restart_server(load_last=True)
+            sup = self.supervisor
+            if not sup or not sup.client or sup.state != "running":
+                raise UserError("llama.cpp didn't restart, so the model couldn't be deleted. Try again.", 503)
+            if model_id not in self._router_models:
+                return  # its files were already gone
+        elif changed:
+            await self._refresh_router_models(reload=True)
+        await sup.client.delete(model_id)
+        self._sizes.pop(model_id, None)
+        await self._refresh_router_models(reload=True)
+
+    def resolve_model_for_api(self, requested: str) -> str:
+        requested = (requested or "").strip()
+        if requested and (requested in self._router_models or any(m.id == requested for m in self._local)):
+            return requested
+        return self.config.get()["lastModelId"] or requested
+
+    def upstream(self) -> Optional[tuple[str, str]]:
+        sup = self.supervisor
+        if sup and sup.state == "running" and sup.base_url and sup.api_key:
+            return sup.base_url, sup.api_key
+        return None
+
+    # ------------------------------------------------------------------
+    # chats
+    # ------------------------------------------------------------------
+
+    async def chats(self) -> list[ChatSummary]:
+        out = self.chat_store.list()
+        for c in out:
+            c["generating"] = self.chat_manager.generating(c["id"])
+        return out
+
+    async def create_chat(self, title: str = "", system_prompt: str = "") -> Chat:
+        if not system_prompt:
+            mid = self.config.get()["lastModelId"]
+            system_prompt = self.config.get()["models"].get(mid, {}).get("systemPrompt", "") if mid else ""
+        return self.chat_store.create(title or "", system_prompt or "")
+
+    async def get_chat(self, chat_id: str) -> Chat:
+        chat = await self.chat_store.get_async(chat_id)
+        chat["generating"] = self.chat_manager.generating(chat_id)
+        return chat
+
+    async def update_chat(self, chat_id: str, title: Optional[str] = None,
+                          system_prompt: Optional[str] = None, starred: Optional[bool] = None) -> Chat:
+        return await self.chat_store.update_async(chat_id, title=title, system_prompt=system_prompt,
+                                                  starred=starred)
+
+    async def delete_chat(self, chat_id: str) -> None:
+        if self.chat_manager.generating(chat_id):
+            await self.chat_manager.stop(chat_id)
+        self.chat_store.delete(chat_id)
+
+    async def send_message(self, chat_id: str, content: str,
+                           images: Optional[list[str]] = None) -> tuple[Message, str]:
+        if images and not self._model_vision(self.config.get()["lastModelId"]):
+            raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
+        return await self.chat_manager.send(chat_id, content, images or [])
+
+    async def regenerate(self, chat_id: str) -> str:
+        return await self.chat_manager.regenerate(chat_id)
+
+    async def stop_generation(self, chat_id: str) -> None:
+        await self.chat_manager.stop(chat_id)
+
+    def stream_chat(self, chat_id: str) -> AsyncIterator[StreamEvent]:
+        return self.chat_manager.stream(chat_id)
+
+    # ------------------------------------------------------------------
+    # settings
+    # ------------------------------------------------------------------
+
+    SETTINGS_REVISIONS_KEPT = 50
+
+    def settings(self) -> Settings:
+        """The settings plus "revision", which a client sends back with a whole Settings object so
+        that only the fields it changed are applied (see update_settings)."""
+        return {**self.config.get()["settings"], "revision": self._settings_revision()}  # type: ignore[typeddict-item]
+
+    def _settings_revision(self) -> int:
+        """The revision of the current settings, a new one whenever they changed (from any page,
+        the tray icon or Oracle itself)."""
+        current = self.config.get()["settings"]
+        if self._settings_snaps.get(self._settings_rev) != current:
+            self._settings_rev = max(self._settings_rev + 1, int(time.time() * 1000))
+            self._settings_snaps[self._settings_rev] = copy.deepcopy(current)
+            while len(self._settings_snaps) > self.SETTINGS_REVISIONS_KEPT:
+                self._settings_snaps.popitem(last=False)
+        return self._settings_rev
+
+    async def update_settings(self, settings: Settings) -> Settings:
+        if not isinstance(settings, dict):
+            raise UserError("Settings must be an object.")
+        old = copy.deepcopy(self.config.get()["settings"])
+        incoming = {k: v for k, v in settings.items() if k in _SETTINGS_KEYS}
+        rev = settings.get("revision")
+        if rev is not None:
+            current_rev = self._settings_revision()
+            if rev != current_rev:
+                base = self._settings_snaps.get(rev) if isinstance(rev, int) and not isinstance(rev, bool) else None
+                if base is None:
+                    raise UserError(MSG_SETTINGS_STALE, 409)
+                # The page loaded older settings: apply only what it changed, so it doesn't undo
+                # changes made meanwhile somewhere else.
+                incoming = {k: v for k, v in incoming.items() if k not in base or v != base[k]}
+        incoming = await self._check_settings(incoming, old)
+        new = self.config.update(lambda c: c["settings"].update(incoming))["settings"]
+
+        if new["startAtLogin"] != old["startAtLogin"]:
+            self._apply_start_at_login(new["startAtLogin"])
+        if new["remoteMode"] != old["remoteMode"]:
+            await self._apply_remote(new["remoteMode"])
+        if new["modelFolders"] != old["modelFolders"]:
+            self._spawn(self._rescan(force_reload=True))
+        if (new["idleUnloadMinutes"] != old["idleUnloadMinutes"]
+                or (new["engineBackend"] == "custom") != (old["engineBackend"] == "custom")
+                or new.get("enginePath") != old.get("enginePath")):
+            self._refresh_engine_status()
+            if self._server_path():
+                self._spawn(self._restart_server(load_last=True))
+        self._emit()
+        return self.settings()
+
+    async def _check_settings(self, incoming: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
+        """Validate the fields of a settings change, raising UserError (400) for a wrong one
+        instead of quietly putting the default back. Returns the cleaned fields."""
+        defaults = default_settings()
+        out: dict[str, Any] = {}
+        for key, v in incoming.items():
+            default = defaults[key]
+            if key in CHOICES:
+                if v not in CHOICES[key]:
+                    raise UserError(f"{_SETTING_LABELS.get(key, key)} must be one of: "
+                                    f"{', '.join(CHOICES[key])}.")
+            elif isinstance(default, bool):
+                if not isinstance(v, bool):
+                    raise UserError(f"{_SETTING_LABELS.get(key, key)} must be on or off (true or false).")
+            elif key == "idleUnloadMinutes":
+                if (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                        or v != int(v) or not 0 <= v <= MAX_IDLE_UNLOAD_MINUTES):
+                    raise UserError(f"Unload after idle must be a whole number of minutes from 0 (never) to "
+                                    f"{MAX_IDLE_UNLOAD_MINUTES} (a week).")
+                v = int(v)
+            elif key == "modelFolders":
+                if not isinstance(v, list) or not all(isinstance(f, str) for f in v):
+                    raise UserError("Model folders must be a list of folder paths.")
+                v = list(dict.fromkeys(f for f in (models_mod.clean_folder(f) for f in v) if f))[:20]
+            elif key == "userName":
+                if not isinstance(v, str):
+                    raise UserError("Your name must be text.")
+                v = v[:40]
+            elif key == "enginePath":
+                if not isinstance(v, str):
+                    raise UserError("The llama.cpp program path must be text.")
+                v = models_mod.clean_folder(v)
+                if v and v != old.get("enginePath") and not await asyncio.to_thread(os.path.isfile, v):
+                    raise UserError("That llama-server file doesn't exist.")
+            elif type(v) is not type(default):
+                raise UserError(f"{_SETTING_LABELS.get(key, key)} has the wrong type.")
+            out[key] = v
+        return out
+
+    def _sync_start_at_login(self) -> None:
+        """Show the real "start with Windows" state (the user can also switch it
+        off in Task Manager → Startup apps, which Oracle must respect)."""
+        if sys.platform == "win32":
+            from oracle import winsys
+            try:
+                if winsys.is_frozen():
+                    real = winsys.start_at_login_enabled()
+                    if real != self.config.get()["settings"]["startAtLogin"]:
+                        self.config.update(lambda c: c["settings"].__setitem__("startAtLogin", real))
+            except Exception:  # noqa: BLE001
+                log.debug("could not read the start-with-Windows state", exc_info=True)
+        if self.tray:
+            self.tray.set_start_at_login(bool(self.config.get()["settings"]["startAtLogin"]))
+
+    def _apply_start_at_login(self, enabled: bool) -> None:
+        if sys.platform != "win32":
+            return
+        from oracle import winsys
+        try:
+            winsys.set_start_at_login(enabled, winsys.app_command(autostart=True))
+        except (OSError, UserError):
+            log.exception("could not change start-at-login")
+        if self.tray:
+            self.tray.set_start_at_login(enabled)
+
+    # ------------------------------------------------------------------
+    # remote access
+    # ------------------------------------------------------------------
+
+    # How often remote access is checked again: often while it is turning on or has a problem,
+    # rarely while it works (Tailscale can log out, the PC's address can change).
+    REMOTE_CHECK_SECONDS = 15.0
+    REMOTE_ON_CHECK_SECONDS = 300.0
+
+    async def remote_status(self) -> RemoteStatus:
+        st = await self.remote.status()
+        self._set_remote_status(st)
+        return dict(self._remote_status)  # type: ignore[return-value]
+
+    def _set_remote_status(self, st: RemoteStatus) -> None:
+        """Keep a fresh remote-access status and tell the windows and the tray when it changed."""
+        if self._remote_applying:
+            return  # _apply_remote reports the outcome itself
+        st = dict(st)  # type: ignore[assignment]
+        if self._remote_listen_error and st.get("mode") == "lan" and st.get("state") == "on":
+            st = {"mode": "lan", "state": "error", "message": self._remote_listen_error}  # type: ignore[assignment]
+        if st != self._remote_status:
+            self._remote_status = st
+            self._emit()
+
+    async def _remote_watch_loop(self) -> None:
+        while True:
+            state = self._remote_status.get("state")
+            await asyncio.sleep(self.REMOTE_ON_CHECK_SECONDS if state in ("on", "off")
+                                else self.REMOTE_CHECK_SECONDS)
+            if self.remote.mode == "off" or self._remote_applying:
+                continue
+            try:
+                await self.remote_status()
+            except Exception:  # noqa: BLE001
+                log.info("checking remote access failed", exc_info=True)
+
+    async def set_remote_mode(self, mode: str) -> RemoteStatus:
+        if mode not in ("off", "tailscale", "lan"):
+            raise UserError("Remote access must be off, tailscale or lan.")
+        self.config.update(lambda c: c["settings"].__setitem__("remoteMode", mode))
+        return await self._apply_remote(mode)
+
+    async def _apply_remote(self, mode: str, quiet: bool = False) -> RemoteStatus:
+        self._remote_applying += 1
+        try:
+            if not (quiet and mode == "off"):
+                self._remote_status = {"mode": mode, "state": "starting"}  # type: ignore[typeddict-item]
+                self._emit()
+            try:
+                st = await self.remote.apply(mode)
+            except Exception:  # noqa: BLE001
+                log.exception("remote access change failed")
+                st = {"mode": mode, "state": "error",
+                      "message": "Oracle couldn't change remote access. Details are in Settings → Logs."}
+            self._remote_status = st
+            self._remote_listen_error = ""
+            if self.gateway:
+                try:
+                    await self.gateway.set_extra_hosts(self.remote.bind_addrs())
+                except (OSError, ValueError):
+                    log.exception("could not listen on the home network")
+                    self._remote_listen_error = (
+                        f"Oracle couldn't listen on your home network. Another program may be using port "
+                        f"{self.config.get()['port']}, or Windows blocked it. Details are in Settings → Logs.")
+                    self._remote_status = {"mode": mode, "state": "error", "message": self._remote_listen_error}
+        finally:
+            self._remote_applying -= 1
+        self._emit()
+        return dict(self._remote_status)  # type: ignore[return-value]
+
+    async def remote_urls(self) -> list[str]:
+        try:
+            urls = await self.remote.urls()
+        except Exception:  # noqa: BLE001
+            return [self.gateway.local_url().rstrip("/")] if self.gateway else []
+        try:
+            self._set_remote_status(await self.remote.status())  # (urls() just checked it)
+        except Exception:  # noqa: BLE001
+            log.debug("remote status after urls failed", exc_info=True)
+        return urls
+
+    # ------------------------------------------------------------------
+    # misc
+    # ------------------------------------------------------------------
+
+    def logs(self, source: str, tail: int) -> str:
+        tail = max(1, min(int(tail or 500), 5000))
+        if source == "server":
+            return self.server_log.tail(tail)
+        return self.app_log.tail(tail)
+
+
+# ----------------------------------------------------------------------
+# helpers
+# ----------------------------------------------------------------------
+
+
+def _brief(message: str) -> str:
+    """A llama.cpp status message without the raw log lines the supervisor appends to it (people
+    see those in Settings → Logs, not in a status line or a chat)."""
+    if not message:
+        return ""
+    head, sep, _ = message.partition(_LOG_TAIL_MARK)
+    head = head.strip()
+    if sep:
+        head += " Details are in Settings → Logs."
+    return head
+
+
+def _is_download_id(mid: str) -> bool:
+    """A model llama.cpp downloaded ("user/repo:QUANT"), as opposed to a model found in a folder
+    (whose ids never contain "/"). llama.cpp may list either kind as a "preset" model."""
+    return isinstance(mid, str) and "/" in mid
+
+
+_SAMPLING_KEYS = ("temperature", "topP", "topK", "minP", "presencePenalty")
+
+
+def _cache_load_args(s: ModelSettings, backend: str, has_gpu: bool, auto_ctx: int) -> dict[str, str]:
+    """The settings of a downloaded model that llama.cpp needs when it loads the model: a context
+    size the user chose, GPU layers, thinking and "vision off". An "Auto" context comes from the
+    [*] section and sampling settings are sent with each request, so a model with only those
+    gets no section of its own."""
+    load = {k: v for k, v in (s or {}).items() if k not in _SAMPLING_KEYS}
+    args = llamasrv.build_args(load, backend, 0, has_gpu, auto_ctx)  # type: ignore[arg-type]
+    auto = llamasrv.build_args({}, backend, 0, has_gpu, auto_ctx)
+    ctx_only = llamasrv.build_args({"contextSize": load.get("contextSize")},  # type: ignore[typeddict-item]
+                                   backend, 0, has_gpu, auto_ctx)
+    if ctx_only == auto:
+        for key in auto:
+            args.pop(key, None)
+    return args
+
+
+def _router_state(rm: llamasrv.RouterModel) -> str:
+    if rm.status in ("loaded", "loading", "sleeping", "downloading"):
+        return rm.status
+    if rm.failed:
+        return "failed"
+    return "unloaded"
+
+
+def _file_size(path: str) -> int:
+    try:
+        return os.path.getsize(path) if path else 0
+    except OSError:
+        return 0
+
+
+def _tag_num(tag: str) -> int:
+    try:
+        return int(tag.lstrip("bB"))
+    except ValueError:
+        return 0
+
+
+def _valid_hf_id(mid: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9][\w.-]*/[\w.-]+(:[\w.-]+)?", mid)) and len(mid) <= 200
+
+
+def _clean_model_settings(s: dict) -> ModelSettings:
+    out: dict[str, Any] = {}
+    for k, v in s.items():
+        if k not in _MODEL_SETTINGS_KEYS or v is None or v == "":
+            continue
+        if k == "contextSize":
+            v = int(v)
+            if v < -1 or v > 4_194_304:
+                raise UserError("Context size is out of range.")
+        elif k == "gpuLayers":
+            if isinstance(v, bool) or not isinstance(v, (str, int)):
+                raise UserError('GPU layers must be "auto", "all" or a number.')
+            v = str(v).strip().lower()
+            if v not in ("auto", "all") and not (v.isascii() and v.isdigit()):
+                raise UserError('GPU layers must be "auto", "all" or a number.')
+            if v not in ("auto", "all"):
+                if len(v) > 9 or int(v) > llamasrv.MAX_GPU_LAYERS:
+                    raise UserError(f"GPU layers must be {llamasrv.MAX_GPU_LAYERS} or less. "
+                                    'Choose "all" to put the whole model on the GPU.')
+                v = str(int(v))
+        elif k == "thinking":
+            v = str(v).lower()
+            if v not in ("auto", "on", "off"):
+                raise UserError('Thinking must be "auto", "on" or "off".')
+        elif k in ("temperature", "topP", "minP", "presencePenalty"):
+            v = float(v)
+            if not (-2.0 <= v <= 5.0):
+                raise UserError(f"{k} is out of range.")
+        elif k == "topK":
+            v = int(v)
+            if not (0 <= v <= 1000):
+                raise UserError("Top-K is out of range.")
+        elif k == "vision":
+            v = bool(v)
+        elif k == "systemPrompt":
+            v = str(v)[:20000]
+        out[k] = v
+    return out  # type: ignore[return-value]

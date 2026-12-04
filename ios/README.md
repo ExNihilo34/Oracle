@@ -1,0 +1,119 @@
+# Oracle for iPhone
+
+The native iPhone (and iPad) app for Oracle. It talks to Oracle on your Windows PC, so your chats
+stay on your own computer. It looks and works like the Oracle web app: a chat list on the left,
+a new chat with a greeting, the model picker in the message box, and replies that appear as they
+are written.
+
+You don't need this app to use Oracle on your iPhone. The **Home Screen web app** is free, works
+today and does the same job (see "The free alternative" at the end). This app is for when you want
+a real App Store-style app.
+
+---
+
+## What you need
+
+* **A Mac with Xcode 26 or 27.** Xcode is Apple's free app for building iPhone apps. It only runs
+  on a Mac. Get it from the Mac App Store (it is large, so allow an hour for the download).
+* **Your iPhone** and its cable (USB-C or Lightning). With Xcode 27.2 or later you can also
+  connect the iPhone over Wi-Fi from Xcode's Device Hub after the first time.
+* **Your Apple ID** (the one you use for the App Store). A free account is enough.
+* **Oracle running on your PC**, with remote access turned on (Oracle → Settings → Remote access →
+  Tailscale) and Tailscale installed on both the PC and the iPhone.
+
+## Install it for free (Personal Team)
+
+You do this once, then about once a week (see "Every 7 days" below).
+
+1. **Get the code onto the Mac.** Download or clone this project, then open the folder
+   `ios` and double-click **`Oracle.xcodeproj`**. Xcode opens.
+2. **Sign in to Xcode.** In the menu bar choose **Xcode → Settings… → Accounts**, click **+**,
+   choose **Apple ID** and sign in.
+3. **Choose your team.** In Xcode's left column click the blue **Oracle** project icon, then the
+   **Oracle** target, then the **Signing & Capabilities** tab. Leave **Automatically manage
+   signing** ticked and pick **Team: (your name) (Personal Team)**.
+   * If Xcode says the bundle identifier is not available, change **Bundle Identifier** to
+     something unique, for example `com.yourname.oracle`.
+4. **Connect the iPhone** with its cable and unlock it. If the iPhone asks "Trust This
+   Computer?", tap **Trust** and enter your passcode.
+5. **Turn on Developer Mode on the iPhone.** Open **Settings → Privacy & Security → Developer
+   Mode** (at the bottom), switch it on, and restart the iPhone when asked. After the restart,
+   tap **Turn On** and enter your passcode.
+   * The Developer Mode switch only appears after the iPhone has been connected to Xcode once,
+     so do step 4 first.
+6. **Pick the iPhone in Xcode.** At the top of the Xcode window, click the device menu (next to
+   "Oracle") and choose your iPhone.
+7. **Press Run** (the ▶ button, or Command-R). The first build takes a few minutes. Oracle opens
+   on the iPhone.
+8. **The first time only**, the iPhone may say "Untrusted Developer". Open **Settings → General →
+   VPN & Device Management**, tap your Apple ID under "Developer App", tap **Trust**, then open
+   Oracle again.
+
+### Every 7 days
+
+Apps installed with a free Personal Team stop opening after **7 days**. That is an Apple rule,
+not a problem with Oracle. To refresh it, connect the iPhone to the Mac, open `Oracle.xcodeproj`
+and press **Run** again. Your chats are not affected: they live on your PC.
+
+Free accounts can have up to 3 apps installed this way on one iPhone at a time.
+
+## Connect the app to Oracle
+
+1. On the PC, open Oracle and go to **Settings → Connect iPhone**. A QR code and a pairing code
+   like `ABCD-EFGH` appear.
+2. On the iPhone, open Oracle and tap **Scan QR code**, then point the camera at the QR code.
+   Or type the **Server address** (shown on the same page, for example
+   `https://your-pc.tailnet.ts.net`) and the **Pairing code**, then tap **Connect**.
+3. That's it. The iPhone remembers the connection. If you ever sign out (Settings → Sign out) or
+   remove the iPhone on the PC, make a new code and connect again.
+
+If it says **"Can't reach your PC"**: check that Oracle is running on the PC, that Tailscale is
+on (on both devices), and that remote access is turned on in Oracle.
+
+## The paid option ($99 per year)
+
+Apple's **Developer Program** costs **99 US dollars per year**. With it:
+
+* the app keeps working for a year instead of 7 days, and
+* you can install it through **TestFlight** (Apple's beta-testing app) without a cable.
+
+**This costs money, so the owner must be asked and agree before anyone signs up or pays.** The
+free options above and below are enough for everyday use.
+
+## The free alternative: the Home Screen web app
+
+No Mac needed, nothing expires:
+
+1. On the PC, open Oracle → **Settings → Connect iPhone**.
+2. Scan the QR code with the iPhone's **Camera** app and open the link in **Safari**.
+3. In Safari tap **Share → Add to Home Screen**.
+
+Oracle now has its own icon on the Home Screen and opens full-screen like an app.
+
+---
+
+## For developers
+
+* Project: `Oracle.xcodeproj` (hand-written, Xcode 16+ format with a synchronized `Oracle/`
+  folder, so new Swift files are picked up automatically). One app target, bundle id
+  `com.exnihilo34.oracle`, iOS 17.0+, iPhone and iPad, Swift 5 language mode, no third-party
+  packages.
+* `Oracle-Info.plist` (next to the project, outside the synchronized folder) only holds the App
+  Transport Security exceptions for plain-HTTP fallback addresses (Tailscale `100.64.0.0/10`
+  and home-network ranges); all other Info.plist keys come from `INFOPLIST_KEY_*` build settings.
+* Command-line build (no signing):
+
+  ```
+  xcodebuild -project ios/Oracle.xcodeproj -scheme Oracle -sdk iphonesimulator \
+    -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+  ```
+
+* If Xcode ever refuses to open the project, regenerate it with XcodeGen from `project.yml`:
+  `brew install xcodegen && cd ios && xcodegen generate`.
+* CI: `.github/workflows/ios.yml` builds for the simulator on a `macos-26` runner. It runs only
+  when started by hand (Actions → iOS app → Run workflow) or when a `v*` tag is pushed, because
+  macOS minutes are expensive.
+* Code map: `App/` (app entry, `AppModel`, `ChatController`), `Networking/` (`APIClient` actor,
+  tolerant `Codable` models, Keychain, address parsing), `Design/` (tokens in `Theme`, logo,
+  falling-glyph background, shared components), `Views/` (Connect, sidebar/drawer, chat,
+  composer, markdown, model picker, settings), `Support/` (image encoding, formatting).

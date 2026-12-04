@@ -10,7 +10,8 @@ Oracle is a Python app for Windows that makes llama.cpp feel like a polished cha
   paired once with a code.
 * **iPhone**: a Home Screen web app (free, works today) and a native SwiftUI app (Xcode project
   in `ios/`, needs a Mac to install).
-* **Look and feel**: Matrix colors (phosphor green on black, digital rain), and a chat layout
+* **Look and feel**: professional, modern and understated: a calm dark theme with a quiet
+  phosphor-green accent as the Matrix nod (design tokens in docs/dev/WEB_UI.md), and a chat layout
   modeled on the Claude app (sidebar of chats, centered composer, model picker in the composer,
   rich markdown, collapsible "thinking"). Oracle uses its own name, logo and artwork.
 

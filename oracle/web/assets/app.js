@@ -1,0 +1,500 @@
+// Oracle web app entry: boot (auth → pairing / first-run setup / app), hash routing, the sidebar
+// and phone drawer, keyboard shortcuts, the on-screen-keyboard aware viewport, and the service
+// worker. Components live in ./ui/*.js; this file only wires them together.
+import { api, connectEvents, onUnauthorized } from './api.js';
+import { h, mark, isPhone, coarsePointer, storage } from './ui/dom.js';
+import { state, set, on, navigate } from './ui/store.js';
+import { initTooltips, closePopover, popoverOpen, dialogOpen } from './ui/overlay.js';
+import { createSidebar } from './ui/sidebar.js';
+import { createMain } from './ui/chat.js';
+import { refreshChats, chatTitle } from './ui/chatops.js';
+import { refreshModels, initModelWatch, openModelPicker } from './ui/modelpicker.js';
+import { openSettings, closeSettings, settingsOpen } from './ui/settings.js';
+import { mountPairing } from './ui/pairing.js';
+import { mountOnboarding } from './ui/onboarding.js';
+
+const appEl = document.getElementById('app');
+const skeleton = [...appEl.childNodes].map((n) => n.cloneNode(true));
+
+let phase = 'boot'; // boot | pairing | loading | onboarding | app | error
+let events = null;
+let screen = null; // the mounted full-screen view (pairing / onboarding), {destroy()}
+let shell = null; // {sidebar, main, scrim}
+let pairedViaLink = false;
+let lastBaseHash = '#/new';
+let settingsPushed = false;
+let closingSettings = false;
+let routedOnce = false;
+let retryTimer = 0;
+
+// ---------------------------------------------------------------------------------------------
+// Routing
+// ---------------------------------------------------------------------------------------------
+
+function parseRoute(hash = location.hash) {
+  let raw = hash.replace(/^#/, '');
+  try { raw = decodeURIComponent(raw); } catch { /* keep raw */ }
+  const pair = /^\/?pair=([A-Za-z0-9 -]{1,20})/i.exec(raw);
+  if (pair) return { name: 'new', pair: pair[1] };
+  const parts = raw.replace(/^\/+/, '').split('/').filter(Boolean);
+  if (parts[0] === 'chat' && parts[1]) return { name: 'chat', id: parts[1] };
+  if (parts[0] === 'settings') return { name: 'settings', tab: parts[1] || '', sub: parts.slice(2).join('/') };
+  return { name: 'new' };
+}
+
+const settingsHash = (tab, sub) => `#/settings${tab ? `/${tab}` : ''}${tab && sub ? `/${sub}` : ''}`;
+
+function applyRoute() {
+  if (!shell) return;
+  const r = parseRoute();
+  if (r.name === 'settings' && closingSettings) {
+    // "Back" from settings landed on another settings entry: leave settings for good.
+    navigate(lastBaseHash, { replace: true });
+    return;
+  }
+  closingSettings = false;
+  if (r.name === 'settings') {
+    if (!settingsOpen()) {
+      // Opened from inside the app (a pushed history entry) → closing goes back to it.
+      settingsPushed = routedOnce;
+      if (!routedOnce) applyBase(parseRoute(lastBaseHash));
+    }
+    routedOnce = true;
+    closeDrawer();
+    openSettings(r.tab, r.sub, {
+      navigateTo: (tab, sub) => navigate(settingsHash(tab, sub), { replace: true }),
+      onClose: onSettingsClosed,
+    });
+    return;
+  }
+  routedOnce = true;
+  lastBaseHash = location.hash || '#/new';
+  if (settingsOpen()) closeSettings();
+  applyBase(r);
+}
+
+function applyBase(r) {
+  closeDrawer();
+  closePopover();
+  if (r.name === 'chat') {
+    if (state.route.name !== 'chat' || state.route.id !== r.id) set({ route: { name: 'chat', id: r.id } });
+    shell.main.openChat(r.id);
+  } else {
+    if (state.route.name !== 'new') set({ route: { name: 'new' } });
+    shell.main.openNew();
+  }
+}
+
+function onSettingsClosed() {
+  if (parseRoute().name !== 'settings') return; // closed because the route moved on
+  if (settingsPushed) {
+    closingSettings = true;
+    history.back();
+  } else {
+    navigate(lastBaseHash, { replace: true });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sidebar (desktop) and drawer (phone)
+// ---------------------------------------------------------------------------------------------
+
+function toggleSidebar() {
+  if (isPhone()) {
+    set({ drawerOpen: !state.drawerOpen });
+    return;
+  }
+  const collapsed = !state.sidebarCollapsed;
+  storage('sidebarCollapsed', collapsed ? '1' : '0');
+  set({ sidebarCollapsed: collapsed });
+}
+
+function openDrawer() {
+  if (isPhone()) set({ drawerOpen: true });
+}
+
+function closeDrawer() {
+  if (state.drawerOpen) set({ drawerOpen: false });
+}
+
+function syncSidebar() {
+  if (!shell) return;
+  const phone = isPhone();
+  const hidden = phone ? !state.drawerOpen : state.sidebarCollapsed;
+  const { sidebar, main } = shell;
+  const hadFocus = sidebar.el.contains(document.activeElement);
+  appEl.classList.toggle('sidebar-collapsed', !phone && state.sidebarCollapsed);
+  appEl.classList.toggle('drawer-open', phone && state.drawerOpen);
+  sidebar.setCollapsedLabel(state.sidebarCollapsed);
+  sidebar.el.inert = hidden;
+  sidebar.el.toggleAttribute('aria-hidden', hidden);
+  main.el.inert = phone && state.drawerOpen;
+  if (hidden && hadFocus) {
+    const target = main.el.querySelector(phone ? '.topbar-left .only-phone' : '.topbar-left .only-desktop');
+    target?.focus({ preventScroll: true });
+  }
+}
+
+function initDrawerGestures(sidebarEl, scrim) {
+  let g = null;
+  document.addEventListener('touchstart', (e) => {
+    g = null;
+    if (!shell || phase !== 'app' || !isPhone() || e.touches.length !== 1 || dialogOpen() || popoverOpen()) return;
+    const t = e.touches[0];
+    const open = state.drawerOpen;
+    if (!open && t.clientX > 20) return;
+    g = { x: t.clientX, y: t.clientY, t: performance.now(), open, dragging: false, dx: 0, p: open ? 1 : 0 };
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!g) return;
+    const t = e.touches[0];
+    const dx = t.clientX - g.x;
+    const dy = t.clientY - g.y;
+    if (!g.dragging) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx) || (g.open ? dx > 0 : dx < 0)) { g = null; return; }
+      g.dragging = true;
+      appEl.classList.add('is-dragging');
+    }
+    const w = sidebarEl.getBoundingClientRect().width || 300;
+    const offset = Math.max(-w, Math.min(0, g.open ? dx : dx - w));
+    g.p = 1 + offset / w;
+    g.dx = dx;
+    sidebarEl.style.transform = `translateX(${offset}px)`;
+    scrim.style.opacity = String(g.p);
+    scrim.style.pointerEvents = 'auto';
+  }, { passive: true });
+  const end = () => {
+    if (!g) return;
+    const s = g;
+    g = null;
+    if (!s.dragging) return;
+    const v = s.dx / Math.max(1, performance.now() - s.t); // px per ms
+    const open = s.open ? !(s.p < 0.6 || v < -0.4) : (s.p > 0.4 || v > 0.4);
+    appEl.classList.remove('is-dragging');
+    sidebarEl.style.transform = '';
+    scrim.style.opacity = '';
+    scrim.style.pointerEvents = '';
+    if (open !== state.drawerOpen) set({ drawerOpen: open });
+  };
+  document.addEventListener('touchend', end, { passive: true });
+  document.addEventListener('touchcancel', end, { passive: true });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Viewport: keep the app (and the composer) above the on-screen keyboard
+// ---------------------------------------------------------------------------------------------
+
+function syncViewport() {
+  const vv = window.visualViewport;
+  const root = document.documentElement.style;
+  if (!vv || vv.scale > 1.01) {
+    root.removeProperty('--app-h');
+    root.removeProperty('--app-y');
+    appEl.classList.remove('kb-open');
+    return;
+  }
+  const full = document.documentElement.clientHeight || window.innerHeight;
+  const height = Math.round(vv.height);
+  // Keep the conversation pinned to its latest message when the keyboard opens or closes.
+  const scroller = shell?.main.el.querySelector('.scroller');
+  const pinned = scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+  root.setProperty('--app-h', `${height}px`);
+  root.setProperty('--app-y', `${Math.max(0, Math.round(vv.offsetTop))}px`);
+  if (pinned) scroller.scrollTop = scroller.scrollHeight;
+  const kb = full - height > 120;
+  if (kb !== appEl.classList.contains('kb-open')) {
+    appEl.classList.toggle('kb-open', kb);
+    document.dispatchEvent(new CustomEvent('oracle:keyboard', { detail: { open: kb } }));
+  }
+}
+
+let lastPhone = isPhone();
+let resizeTimer = 0;
+function onResize() {
+  syncViewport();
+  const phone = isPhone();
+  if (phone !== lastPhone) {
+    lastPhone = phone;
+    appEl.classList.add('is-resizing');
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => appEl.classList.remove('is-resizing'), 120);
+    if (!phone) closeDrawer();
+    syncSidebar();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keyboard shortcuts
+// ---------------------------------------------------------------------------------------------
+
+function isTyping(el) {
+  if (!el) return false;
+  return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+}
+
+function onKeyDown(e) {
+  if (!shell || phase !== 'app' || e.defaultPrevented || e.isComposing) return;
+  const mod = e.ctrlKey || e.metaKey;
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (mod && !e.altKey) {
+    if (key === 'b' && !e.shiftKey && !dialogOpen()) {
+      e.preventDefault();
+      toggleSidebar();
+    } else if (key === 'o' && e.shiftKey) {
+      e.preventDefault();
+      if (settingsOpen()) closeSettings();
+      closePopover();
+      shell.main.newChat();
+    } else if (key === ',' && !e.shiftKey) {
+      e.preventDefault();
+      if (!settingsOpen()) navigate('#/settings/general');
+    } else if (key === 'k' && !e.shiftKey && !dialogOpen()) {
+      e.preventDefault();
+      if (isPhone()) openDrawer();
+      else if (state.sidebarCollapsed) toggleSidebar();
+      requestAnimationFrame(() => shell.sidebar.focusSearch());
+    }
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (dialogOpen() || popoverOpen()) return;
+    if (state.drawerOpen) { e.preventDefault(); closeDrawer(); return; }
+    if (shell.main.generating) { e.preventDefault(); shell.main.stop(); }
+    return;
+  }
+  // Start typing anywhere to write in the composer (desktop).
+  if (!e.altKey && e.key.length === 1 && e.key !== ' ' && !isTyping(document.activeElement) &&
+      !dialogOpen() && !popoverOpen() && !coarsePointer()) {
+    shell.main.composer.forceFocus();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Screens: boot error, pairing, first run, app
+// ---------------------------------------------------------------------------------------------
+
+function resetToSkeleton() {
+  appEl.className = 'app is-booting';
+  appEl.setAttribute('aria-busy', 'true');
+  appEl.replaceChildren(...skeleton.map((n) => n.cloneNode(true)));
+  prepareSkeleton();
+}
+
+function prepareSkeleton() {
+  appEl.classList.toggle('skel-chat', parseRoute().name === 'chat');
+}
+
+function settle() {
+  appEl.className = 'app';
+  appEl.removeAttribute('aria-busy');
+}
+
+function stopEvents() {
+  events?.stop();
+  events = null;
+}
+
+function startEvents() {
+  stopEvents();
+  events = connectEvents({
+    onStatus: (status) => set({ status }),
+    onConnection: (connection) => set({ connection }),
+  });
+}
+
+function showBootError(err) {
+  phase = 'error';
+  stopEvents();
+  screen?.destroy?.();
+  screen = null;
+  settle();
+  const offline = !err || !err.status;
+  const retry = h('button', { type: 'button', class: 'btn btn-primary' }, 'Try again');
+  const note = h('p', { class: 'boot-note' }, offline ? 'Trying again automatically…' : '');
+  const view = h('div', { class: 'screen', role: 'main' },
+    h('div', { class: 'screen-inner boot-error' },
+      mark(40),
+      h('h1', {}, offline ? 'Can’t reach Oracle' : 'Oracle couldn’t start'),
+      h('p', {}, offline ? 'Make sure Oracle is running on your PC and that this device is online.' : err.message),
+      retry,
+      offline ? note : null));
+  appEl.replaceChildren(view);
+  const again = () => {
+    clearTimeout(retryTimer);
+    resetToSkeleton();
+    boot();
+  };
+  retry.addEventListener('click', again);
+  if (offline) {
+    const probe = async () => {
+      if (phase !== 'error') return;
+      try {
+        await api.get('/api/ping');
+        again();
+      } catch {
+        retryTimer = setTimeout(probe, 5000);
+      }
+    };
+    retryTimer = setTimeout(probe, 5000);
+  }
+}
+
+function showPairing() {
+  phase = 'pairing';
+  stopEvents();
+  closePopover();
+  if (settingsOpen()) closeSettings();
+  screen?.destroy?.();
+  const code = parseRoute().pair || '';
+  settle();
+  screen = mountPairing(appEl, {
+    code,
+    autoSubmit: !!code,
+    rain: storage('digitalRain') !== '0',
+    onPaired: () => {
+      screen?.destroy?.();
+      screen = null;
+      if (shell) {
+        location.reload(); // the old views are still subscribed to the store; start clean
+        return;
+      }
+      if (code) pairedViaLink = true;
+      resetToSkeleton();
+      boot();
+    },
+  });
+}
+
+async function boot() {
+  phase = 'boot';
+  prepareSkeleton();
+  let auth;
+  try {
+    auth = await api.get('/api/auth');
+  } catch (err) {
+    showBootError(err);
+    return;
+  }
+  set({ auth });
+  if (!auth || !auth.authenticated) {
+    showPairing();
+    return;
+  }
+  await startApp();
+}
+
+async function startApp() {
+  phase = 'loading';
+  startEvents();
+  try {
+    await Promise.all([
+      api.get('/api/settings').then((settings) => {
+        set({ settings });
+        storage('digitalRain', settings && settings.digitalRain === false ? '0' : '1');
+      }),
+      api.get('/api/status').then((status) => { if (!state.status) set({ status }); }),
+    ]);
+  } catch (err) {
+    if (phase !== 'loading') return; // a 401 already switched to pairing
+    showBootError(err);
+    return;
+  }
+  // Chats and models: wait briefly so the first frame is complete, but never block on them.
+  await Promise.race([Promise.allSettled([refreshChats(), refreshModels()]), new Promise((r) => setTimeout(r, 1500))]);
+  if (phase !== 'loading') return;
+  if (state.status && state.status.firstRun) {
+    phase = 'onboarding';
+    settle();
+    screen = mountOnboarding(appEl, {
+      onDone: () => {
+        screen?.destroy?.();
+        screen = null;
+        refreshModels();
+        refreshChats();
+        buildShell();
+      },
+    });
+    return;
+  }
+  buildShell();
+}
+
+function buildShell() {
+  phase = 'app';
+  if (!shell) {
+    const sidebar = createSidebar({ openModelPicker, toggleSidebar, closeDrawer });
+    const main = createMain({
+      openModelPicker,
+      toggleSidebar,
+      openDrawer,
+      pairTip: () => pairedViaLink || !!parseRoute().pair,
+    });
+    const scrim = h('div', { class: 'drawer-scrim', 'aria-hidden': 'true' });
+    scrim.addEventListener('click', closeDrawer);
+    shell = { sidebar, main, scrim };
+    initModelWatch();
+    initDrawerGestures(sidebar.el, scrim);
+    on('sidebarCollapsed drawerOpen', syncSidebar);
+    on('drawerOpen', () => {
+      if (state.drawerOpen) {
+        requestAnimationFrame(() => sidebar.el.querySelector('.nav-row')?.focus({ preventScroll: true }));
+      }
+    });
+    on('chat route', updateTitle);
+    window.addEventListener('hashchange', applyRoute);
+    document.addEventListener('keydown', onKeyDown);
+  }
+  settle();
+  appEl.replaceChildren(shell.sidebar.el, shell.scrim, shell.main.el);
+  syncSidebar();
+  applyRoute();
+  syncViewport();
+}
+
+function updateTitle() {
+  const chat = state.chat;
+  const title = chat && state.route.name === 'chat' ? chatTitle(chat) : '';
+  document.title = title ? `${title} – Oracle` : 'Oracle';
+}
+
+// ---------------------------------------------------------------------------------------------
+// Start
+// ---------------------------------------------------------------------------------------------
+
+set({ sidebarCollapsed: storage('sidebarCollapsed') === '1' });
+initTooltips();
+
+onUnauthorized(() => {
+  if (phase === 'loading' || phase === 'onboarding' || phase === 'app') showPairing();
+});
+
+document.addEventListener('oracle:focus-composer', () => {
+  requestAnimationFrame(() => shell?.main.composer.focus());
+});
+
+const wake = () => {
+  if (phase === 'app' || phase === 'onboarding') {
+    events?.retryNow();
+    if (phase === 'app') {
+      shell?.main.resume();
+      refreshChats();
+    }
+  }
+};
+document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+window.addEventListener('online', wake);
+window.addEventListener('pageshow', (e) => { if (e.persisted) wake(); });
+
+window.addEventListener('resize', onResize);
+window.visualViewport?.addEventListener('resize', syncViewport);
+window.visualViewport?.addEventListener('scroll', syncViewport);
+syncViewport();
+
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => { /* the app works without it */ });
+  });
+}
+
+boot();

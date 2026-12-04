@@ -251,7 +251,7 @@ class Settings(TypedDict, total=False):
     engineBackend: str  # auto | cuda | vulkan | cpu | hip | sycl | custom
     enginePath: str  # used when engineBackend == "custom"
     checkUpdates: bool
-    digitalRain: bool  # animated Matrix rain on the welcome screen
+    digitalRain: bool  # faint falling-glyph animation on the sign-in and setup screens
     sendWithEnter: bool  # Enter sends, Shift+Enter = new line (default True)
 
 

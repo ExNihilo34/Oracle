@@ -1,0 +1,1463 @@
+"""Run llama.cpp's ``llama-server`` in router mode and talk to it.
+
+* ``write_preset`` / ``build_args``: the preset INI that lists the models and their options
+  (``--models-preset``). llama.cpp reads values up to ``;`` or ``#``, so such values are refused.
+* ``RingLog``: the server's recent output, kept in memory and mirrored to a rotating file.
+* ``Supervisor``: starts the router (hidden window, own Job Object), waits for ``/health``,
+  restarts it after a crash and stops it (unloading models first).
+* ``RouterClient``: the router's model endpoints, its ``/models/sse`` event stream and streamed
+  chat completions.
+
+See docs/dev/research/llamacpp-server.md for the router's endpoints and JSON shapes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import codecs
+import contextlib
+import json
+import logging
+import math
+import os
+import re
+import secrets
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import aiohttp
+
+from oracle import procutil
+from oracle.config import write_bytes_atomic
+from oracle.schema import MessageStats, ModelSettings, UserError
+
+log = logging.getLogger(__name__)
+
+IS_WINDOWS = sys.platform == "win32"
+
+# ---------------------------------------------------------------------------
+# Preset INI
+# ---------------------------------------------------------------------------
+
+# Characters llama.cpp's INI parser (common/preset.cpp) can't carry inside a value: ';' and '#'
+# start a comment (even without a space before them) and line breaks end the line. Brackets
+# are ordinary characters inside a value; only a section name can't hold them.
+_INI_FORBIDDEN = {";": "';'", "#": "'#'", "\r": "a line break", "\n": "a line break"}
+_INI_FORBIDDEN_NAME = {**_INI_FORBIDDEN, "[": "'['", "]": "']'"}
+_INI_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]*\Z")
+_PATH_HELP = "Rename the file or folder so the path has none of these characters: ; #"
+
+
+@dataclass
+class PresetEntry:
+    """One ``[section]`` of the preset INI, i.e. one model the router can load."""
+
+    id: str  # section name = router model id
+    model: str = ""  # absolute path of the first shard; "" for cache models
+    mmproj: str = ""
+    args: dict[str, str] = field(default_factory=dict)  # long option names without dashes
+
+
+def _ini_problem(text: str, forbidden: Mapping[str, str] = _INI_FORBIDDEN) -> str:
+    """Describe the first character llama.cpp's INI parser can't hold, or ""."""
+    for ch in text:
+        if ch in forbidden:
+            return forbidden[ch]
+        if ord(ch) < 32 and ch != "\t" or ord(ch) == 127:
+            return "a control character"
+        if 0xD800 <= ord(ch) <= 0xDFFF:
+            return "a character that isn't valid text"
+    return ""
+
+
+def _fmt_number(x: float) -> str:
+    """Short decimal text for a float ("0.7", "1", "1e-05")."""
+    return format(x, ".6g")
+
+
+def _ini_value(value: Any, where: str, key: str) -> str:
+    if isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, int):
+        text = str(value)
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{where}: the setting '{key}' is not a valid number.")
+        text = _fmt_number(value)
+    elif isinstance(value, (str, os.PathLike)):
+        text = os.fspath(value)
+    else:
+        raise ValueError(f"{where}: the setting '{key}' must be text, not {type(value).__name__}.")
+    problem = _ini_problem(text)
+    if problem:
+        if key in ("model", "mmproj"):
+            raise ValueError(f"{where}: its file path contains {problem}, which llama.cpp can't read "
+                             f"from its model list. {_PATH_HELP}")
+        raise ValueError(f"{where}: the setting '{key}' contains {problem}, which llama.cpp can't read "
+                         "from its model list.")
+    if text != text.strip(" \t"):
+        raise ValueError(f"{where}: the setting '{key}' starts or ends with a space, which llama.cpp "
+                         "would drop.")
+    return text
+
+
+def _kv_lines(where: str, args: Mapping[str, Any]) -> list[str]:
+    lines = []
+    for key, value in args.items():
+        if not isinstance(key, str) or not _INI_KEY.match(key) or key == "version":
+            raise ValueError(f"{where}: '{key}' is not a valid llama.cpp option name.")
+        lines.append(f"{key} = {_ini_value(value, where, key)}")
+    return lines
+
+
+def _canonical_section(name: str) -> str:
+    """llama.cpp rewrites the ':TAG' of a section name to its canonical quant ("q4_k_m" -> "Q4_K_M")."""
+    if ":" not in name:
+        return name
+    head, _, tag = name.rpartition(":")
+    m = re.search(r"[-.]([A-Z0-9_]+)$", tag, re.IGNORECASE)
+    return f"{head}:{(m.group(1) if m else tag).upper()}"
+
+
+def _check_entry_id(entry_id: Any) -> str:
+    if not isinstance(entry_id, str) or not entry_id:
+        raise ValueError("A model in the list has no name, so llama.cpp can't list it.")
+    problem = _ini_problem(entry_id, _INI_FORBIDDEN_NAME)
+    where = f"Model {ascii(entry_id)}" if problem else f"Model '{entry_id}'"
+    if entry_id == "*":
+        raise ValueError("'*' is reserved for llama.cpp's global settings and can't be a model name.")
+    if problem:
+        raise ValueError(f"{where}: its name contains {problem}, which llama.cpp can't read from its "
+                         "model list. Rename the file so its name has none of these characters: ; # [ ]")
+    if entry_id != entry_id.strip():
+        raise ValueError(f"{where}: its name starts or ends with a space, which llama.cpp would drop.")
+    return entry_id
+
+
+def write_preset(path: str | os.PathLike, global_args: Mapping[str, Any], entries: list[PresetEntry]) -> None:
+    """Write llama-server's ``--models-preset`` INI file atomically.
+
+    Layout: ``version = 1``, a ``[*]`` section with ``global_args``, then one section per entry
+    sorted by id (``model``, ``mmproj``, then ``args``). Raises ValueError naming the entry when
+    an id, key or value can't be represented: llama.cpp treats ``;`` and ``#`` as comments, so
+    values must not contain ``;``, ``#``, line breaks or other control characters (and section
+    names no ``[ ]``); duplicate ids are refused too. The file
+    is UTF-8 without a BOM and is not touched when a ValueError is raised.
+    """
+    lines = ["version = 1", "", "[*]"]
+    lines += _kv_lines("Global llama.cpp settings", global_args or {})
+    for e in entries:
+        _check_entry_id(e.id)
+    seen: dict[str, str] = {}
+    for e in sorted(entries, key=lambda x: x.id):
+        canon = _canonical_section(e.id)
+        if canon in seen:
+            raise ValueError(f"Model '{e.id}': two models in the list have the same name ('{seen[canon]}' and "
+                             f"'{e.id}').")
+        seen[canon] = e.id
+        if canon != e.id:
+            log.warning("llama.cpp will list the preset model %r as %r", e.id, canon)
+        lines += ["", *_entry_lines(e)]
+    data = "\n".join(lines) + "\n"
+    write_bytes_atomic(path, data.encode("utf-8"))
+
+
+def _entry_lines(e: PresetEntry) -> list[str]:
+    """The ``[section]`` and its lines for one entry; ValueError naming the entry if it can't be
+    written."""
+    _check_entry_id(e.id)
+    where = f"Model '{e.id}'"
+    lines = [f"[{e.id}]"]
+    args = dict(e.args or {})
+    for key, value in (("model", e.model), ("mmproj", e.mmproj)):
+        if value:
+            if key in args:
+                raise ValueError(f"{where}: '{key}' is given twice.")
+            lines.append(f"{key} = {_ini_value(value, where, key)}")
+    return lines + _kv_lines(where, args)
+
+
+def check_preset_entry(entry: PresetEntry) -> None:
+    """Raise ValueError (plain English, naming the model) if ``entry`` can't be written into the
+    preset file, so a caller can leave out just that model instead of failing the whole file."""
+    _entry_lines(entry)
+
+
+def _as_int(value: Any) -> int | None:
+    """An int from JSON-ish input (int, integral float, digit string); None otherwise."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value == int(value):
+        return int(value)
+    if isinstance(value, str) and re.fullmatch(r"\s*-?\d+\s*", value):
+        return int(value)
+    return None
+
+
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if math.isfinite(f) else None
+
+
+_SAMPLING = (("temperature", "temp"), ("topP", "top-p"), ("topK", "top-k"), ("minP", "min-p"),
+             ("presencePenalty", "presence-penalty"))
+AUTO_CTX_GPU_MAX = 16384
+MAX_GPU_LAYERS = 9999
+INT_MAX = 2 ** 31 - 1  # llama.cpp reads integer options with std::stoi
+
+
+def build_args(s: ModelSettings, backend: str, context_max: int, has_gpu: bool, auto_ctx: int) -> dict[str, str]:
+    """Translate a model's settings into preset options (long flag names without dashes).
+
+    Context (``contextSize``): Auto (0/None) on a GPU leaves ``c`` unset so ``--fit`` picks it, with
+    ``fit-ctx`` = min(16384, context_max) as the floor; Auto without a GPU (or with the CPU build)
+    sets ``c`` = ``auto_ctx``. -1 means the model's maximum (``c`` = "0"), > 0 is used as is.
+    ``gpuLayers`` "all" or digits -> ``n-gpu-layers`` ("" and "auto" leave it to llama.cpp).
+    ``thinking`` on/off -> ``reasoning``. Sampling knobs map to temp/top-p/top-k/min-p/
+    presence-penalty. ``vision`` False -> ``no-mmproj`` = "true" (the caller also omits mmproj).
+    Invalid values are ignored, so llama.cpp's defaults apply.
+    """
+    s = s or {}
+    out: dict[str, str] = {}
+    gpu = bool(has_gpu) and str(backend or "").strip().lower() != "cpu"
+    cmax = _as_int(context_max) or 0
+    cmax = cmax if cmax > 0 else 0
+
+    ctx = _as_int(s.get("contextSize"))
+    if ctx is None or ctx == 0 or ctx < -1:
+        if gpu:
+            out["fit-ctx"] = str(min(AUTO_CTX_GPU_MAX, cmax or AUTO_CTX_GPU_MAX))
+        else:
+            a = _as_int(auto_ctx) or 0
+            out["c"] = str(a if a > 0 else min(8192, cmax or 8192))
+    elif ctx == -1:
+        out["c"] = "0"
+    else:
+        out["c"] = str(ctx)
+
+    gl = s.get("gpuLayers")
+    if isinstance(gl, int) and not isinstance(gl, bool) and gl >= 0:
+        gl = str(gl)
+    if isinstance(gl, str):
+        gl = gl.strip().lower()
+        if gl == "all":
+            out["n-gpu-layers"] = "all"
+        elif gl.isascii() and gl.isdigit() and len(gl) <= 9:
+            # llama.cpp parses this with std::stoi; no model has more layers than this
+            out["n-gpu-layers"] = str(min(int(gl), MAX_GPU_LAYERS))
+
+    thinking = s.get("thinking")
+    if isinstance(thinking, str) and thinking.strip().lower() in ("on", "off"):
+        out["reasoning"] = thinking.strip().lower()
+
+    for key, flag in _SAMPLING:
+        num = _as_float(s.get(key))
+        if num is None:
+            continue
+        out[flag] = str(int(num)) if key == "topK" else _fmt_number(num)
+
+    if s.get("vision") is False:
+        out["no-mmproj"] = "true"
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Server output log
+# ---------------------------------------------------------------------------
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _clean_line(line: str) -> str:
+    """One display line: drop colour codes, keep what a terminal would show after a '\\r'."""
+    line = _ANSI.sub("", line.rstrip("\r"))
+    if "\r" in line:
+        parts = [p for p in line.split("\r") if p.strip()]
+        line = parts[-1] if parts else ""
+    return line
+
+
+class RingLog:
+    """Thread-safe buffer of the last ``lines`` lines, optionally mirrored to a file.
+
+    The file rotates at ``max_bytes`` (5 MB) keeping ``backups`` (3) old files (``.1`` newest).
+    File problems never raise: the mirror is switched off and a warning is logged.
+    """
+
+    MAX_BYTES = 5 * 1024 * 1024
+    BACKUPS = 3
+    MAX_LINE = 16 * 1024
+
+    def __init__(self, lines: int = 2000, file_path: str | None = None):
+        self._lines: deque[str] = deque(maxlen=max(1, int(lines)))
+        self._lock = threading.Lock()
+        self.file_path = os.fspath(file_path) if file_path else None
+        self.max_bytes = self.MAX_BYTES
+        self.backups = self.BACKUPS
+        self._fh: Any = None
+        self._size = 0
+        self._file_failed = False
+
+    def write(self, line: str) -> None:
+        """Add a line (text with line breaks is split into several lines)."""
+        text = line if isinstance(line, str) else str(line)
+        parts = text.split("\n")
+        if len(parts) > 1 and parts[-1] == "":
+            parts.pop()
+        with self._lock:
+            for part in parts:
+                part = _clean_line(part)
+                if len(part) > self.MAX_LINE:
+                    part = part[: self.MAX_LINE] + " [...]"
+                self._lines.append(part)
+                if self.file_path and not self._file_failed:
+                    self._write_file(part)
+
+    def tail(self, n: int = 500) -> str:
+        """The last ``n`` lines joined with newlines ("" when n <= 0)."""
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            n = 500
+        if n <= 0:
+            return ""
+        with self._lock:
+            count = len(self._lines)
+            items = [self._lines[i] for i in range(max(0, count - n), count)]
+        return "\n".join(items)
+
+    def close(self) -> None:
+        """Close the mirror file (it is reopened by the next write)."""
+        with self._lock:
+            self._close_file()
+
+    # -- file mirror (called with the lock held) --
+
+    def _close_file(self) -> None:
+        if self._fh is not None:
+            try:
+                self._fh.close()
+            except OSError:
+                pass
+            self._fh = None
+
+    def _open_file(self, truncate: bool = False) -> None:
+        assert self.file_path
+        os.makedirs(os.path.dirname(os.path.abspath(self.file_path)), exist_ok=True)
+        self._fh = open(self.file_path, "wb" if truncate else "ab")  # noqa: SIM115 - kept open
+        self._size = self._fh.seek(0, os.SEEK_END)
+
+    def _rotate(self) -> None:
+        assert self.file_path
+        self._close_file()
+        base = self.file_path
+        try:
+            if self.backups > 0:
+                for i in range(self.backups - 1, 0, -1):
+                    if os.path.exists(f"{base}.{i}"):
+                        os.replace(f"{base}.{i}", f"{base}.{i + 1}")
+                os.replace(base, f"{base}.1")
+            self._open_file(truncate=True)
+        except OSError:
+            # e.g. another program has an old log open on Windows: start the file over instead.
+            self._open_file(truncate=True)
+
+    def _write_file(self, text: str) -> None:
+        try:
+            if self._fh is None:
+                self._open_file()
+            data = (text + "\n").encode("utf-8", "replace")
+            if self._size and self._size + len(data) > self.max_bytes:
+                self._rotate()
+            self._fh.write(data)
+            self._fh.flush()
+            self._size += len(data)
+        except OSError as e:
+            self._file_failed = True
+            self._close_file()
+            log.warning("Can't write the llama.cpp log to %s: %s", self.file_path, e)
+
+
+# ---------------------------------------------------------------------------
+# Supervisor
+# ---------------------------------------------------------------------------
+
+# Environment variables that would turn the router into a single-model server or move its API.
+_ENV_DROP = frozenset({"LLAMA_ARG_MODEL", "LLAMA_ARG_MODEL_URL", "LLAMA_ARG_HF_REPO", "LLAMA_ARG_DOCKER_REPO",
+                       "LLAMA_ARG_API_PREFIX"})
+_KEY_FORMAT = re.compile(r"[A-Za-z0-9_\-]{32,256}\Z")
+
+MSG_STARTING = "Starting llama.cpp..."
+MSG_RUNNING = "llama.cpp is running."
+MSG_RESTARTING = "Restarting llama.cpp..."
+MSG_CRASHED = "llama.cpp stopped unexpectedly. Restarting it..."
+MSG_CRASH_LOOP = ("llama.cpp keeps stopping. Check the server log in Settings for the reason, then press "
+                  "Restart. Updating or reinstalling llama.cpp in Settings may help.")
+
+# (text in the log, plain-English hint) for common start-up failures.
+_START_HINTS = (
+    ("couldn't bind", "Another program is using the port Oracle picked. Press Restart to try again."),
+    ("address already in use", "Another program is using the port Oracle picked. Press Restart to try again."),
+    ("failed to parse server config", "llama.cpp couldn't read Oracle's model list. Rescan your models, then "
+                                      "press Restart."),
+    ("not recognized in preset", "This llama.cpp build doesn't know a setting Oracle uses. Update llama.cpp "
+                                 "in Settings."),
+    ("invalid argument", "This llama.cpp build doesn't know an option Oracle uses. Update llama.cpp in Settings."),
+)
+# Windows NTSTATUS exit codes seen when a build can't run on this PC.
+_EXIT_HINTS = {
+    0xC0000135: "A file llama.cpp needs is missing (often the Microsoft Visual C++ runtime or a CUDA file). "
+                "Reinstall llama.cpp in Settings.",
+    0xC000001D: "This llama.cpp build doesn't run on this processor. Choose the CPU build in Settings.",
+    0xC0000409: "llama.cpp crashed while starting. Updating it or choosing a different build in Settings may help.",
+}
+
+
+def _read_or_create_key(path: str) -> str:
+    """The API key shared with llama-server: one url-safe line, created once (32 random bytes).
+
+    A missing, unreadable or odd file (several keys, stray spaces) is replaced by a new key.
+    """
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read(4096)
+        keys = [ln for ln in text.split("\n") if ln and not ln.startswith("#")]
+        if len(keys) == 1 and _KEY_FORMAT.match(keys[0]):
+            return keys[0]
+        log.warning("The llama.cpp key file %s looks wrong; making a new key.", path)
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeDecodeError) as e:
+        log.warning("Can't read the llama.cpp key file %s (%s); making a new key.", path, e)
+    key = secrets.token_urlsafe(32)
+    write_bytes_atomic(path, (key + "\n").encode("ascii"))
+    if not IS_WINDOWS:
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
+    return key
+
+
+def _port_free(port: int) -> bool:
+    """True if nothing listens on 127.0.0.1:port (probe bind, closed at once)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if IS_WINDOWS and exclusive is not None:
+            s.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        elif not IS_WINDOWS:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # like llama-server's own bind
+        s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _any_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _display_command(cmd: list[str]) -> str:
+    return subprocess.list2cmdline(cmd) if IS_WINDOWS else shlex.join(cmd)
+
+
+class _Run:
+    """One llama-server process and the tasks that watch it."""
+
+    def __init__(self, proc: asyncio.subprocess.Process, job: procutil.Job, port: int):
+        self.proc = proc
+        self.job: procutil.Job | None = job
+        self.port = port
+        self.healthy = False  # reached /health == 200
+        self.expected_exit = False  # Oracle is stopping it
+        self.exited = asyncio.Event()
+        self.returncode: int | None = None
+        self.recent: deque[str] = deque(maxlen=40)
+        self.reader: asyncio.Task | None = None
+        self.watcher: asyncio.Task | None = None
+
+    def kill(self) -> None:
+        """Kill the router and every model process it started (idempotent, never raises)."""
+        job, self.job = self.job, None
+        if job is not None:
+            try:
+                job.terminate()
+            except Exception:  # noqa: BLE001 - fall back to killing the router itself
+                log.debug("Job terminate failed", exc_info=True)
+            with contextlib.suppress(Exception):
+                job.close()
+        if self.proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                self.proc.kill()
+
+
+class Supervisor:
+    """Owns the llama-server router process.
+
+    States (``state``, with a plain-English ``message``): stopped | starting | running |
+    restarting | error. ``on_state(state, message)`` is called on every change, on the event
+    loop. ``base_url``, ``api_key`` and ``client`` are set while a server runs (or is being
+    restarted). Use from one asyncio event loop only.
+
+    Test hook: a ``server_path`` ending in ``.py`` is run with the current Python interpreter
+    (``tools/mockllama.py``).
+    """
+
+    PORT_RANGE = range(18080, 18100)
+    START_TIMEOUT = 60.0
+    STOP_TIMEOUT = 10.0
+    UNLOAD_TIMEOUT = 5.0
+    RESTART_DELAYS = (1.0, 3.0, 10.0)
+    CRASH_LIMIT = 3
+    CRASH_WINDOW = 300.0
+
+    def __init__(self, server_path: str, preset_path: str, key_path: str, *, port: int = 0,
+                 models_max: int = 1, sleep_idle_seconds: int = 0, extra_args: list[str] | None = None,
+                 env: dict[str, str] | None = None, log: RingLog | None = None,
+                 on_state: Callable[[str, str], None] | None = None):
+        self.server_path = os.fspath(server_path)
+        self.preset_path = os.path.abspath(os.fspath(preset_path))
+        self.key_path = os.path.abspath(os.fspath(key_path))
+        self.port = int(port) if port else 0
+        self.models_max = max(0, int(models_max))
+        self.sleep_idle_seconds = max(0, min(INT_MAX, int(sleep_idle_seconds or 0)))
+        self.extra_args = [str(a) for a in (extra_args or [])]
+        self.env = dict(env or {})
+        self.log = log if log is not None else RingLog()
+        self.on_state = on_state
+
+        self.state = "stopped"
+        self.message = ""
+        self.base_url: str | None = None
+        self.api_key: str | None = None
+        self.client: RouterClient | None = None
+
+        self._run: _Run | None = None
+        self._lock = asyncio.Lock()
+        self._crashes: deque[float] = deque()
+        self._recover_task: asyncio.Task | None = None
+        self._stop_requested = False
+        self._last_port: int | None = None
+
+    # -- public API -----------------------------------------------------------
+
+    @property
+    def pid(self) -> int | None:
+        """Process id of the running router, if any."""
+        run = self._run
+        return run.proc.pid if run is not None and run.proc.returncode is None else None
+
+    async def start(self) -> None:
+        """Start the router and wait until ``GET /health`` answers 200 (60 s at most).
+
+        Does nothing if it is already running. Raises UserError (and enters state "error") if
+        the server can't be started, exits while starting (the message includes its last log
+        lines) or doesn't answer in time.
+        """
+        self._stop_requested = False
+        self._cancel_recovery()
+        async with self._lock:
+            if self.state == "running" and self._run is not None and not self._run.exited.is_set():
+                return
+            self._crashes.clear()
+            self._set_state("starting", MSG_STARTING)
+            await self._launch_or_fail()
+
+    async def stop(self) -> None:
+        """Stop the router: unload loaded models (best effort), then end its Job and wait ≤ 10 s."""
+        self._stop_requested = True
+        self._cancel_recovery()
+        run = self._run
+        if run is not None and not run.healthy:
+            run.expected_exit = True  # still starting: end it now so start() returns at once
+            run.kill()
+        async with self._lock:
+            await self._shutdown(unload=True)
+            await self._close_client()
+            self._set_state("stopped", "")
+
+    async def restart(self) -> None:
+        """Stop (unloading models) and start again; clears the crash history."""
+        self._stop_requested = False
+        self._cancel_recovery()
+        async with self._lock:
+            self._crashes.clear()
+            self._set_state("restarting", MSG_RESTARTING)
+            await self._shutdown(unload=True)
+            await self._launch_or_fail()
+
+    # -- state ----------------------------------------------------------------
+
+    def _set_state(self, state: str, message: str = "") -> None:
+        if state == self.state and message == self.message:
+            return
+        self.state, self.message = state, message
+        log.info("llama.cpp server: %s%s", state, f" ({message.splitlines()[0]})" if message else "")
+        if self.on_state is not None:
+            try:
+                self.on_state(state, message)
+            except Exception:
+                log.exception("on_state callback failed")
+
+    def _cancel_recovery(self) -> None:
+        task = self._recover_task
+        self._recover_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    async def _close_client(self) -> None:
+        client, self.client = self.client, None
+        self.base_url = None
+        self.api_key = None
+        if client is not None:
+            await client.close()
+
+    async def _use_client(self, base_url: str, api_key: str) -> RouterClient:
+        """Keep the client across restarts on the same port, so references to it stay valid."""
+        client = self.client
+        if client is None or client.base_url != base_url or client.api_key != api_key:
+            if client is not None:
+                await client.close()
+            client = RouterClient(base_url, api_key)
+            self.client = client
+        self.base_url, self.api_key = base_url, api_key
+        return client
+
+    # -- starting -------------------------------------------------------------
+
+    async def _launch_or_fail(self) -> None:
+        """Start a process (lock held); on failure enter "error" and raise UserError."""
+        try:
+            await self._spawn_and_wait()
+        except UserError as e:
+            if not self._stop_requested:
+                self._set_state("error", e.message)
+            raise
+        self._set_state("running", MSG_RUNNING)
+
+    def _choose_port(self) -> int:
+        if self.port:
+            return self.port
+        candidates = list(self.PORT_RANGE)
+        if self._last_port is not None:
+            candidates.insert(0, self._last_port)  # keep the same URL across restarts when possible
+        for p in candidates:
+            if _port_free(p):
+                return p
+        return _any_free_port()
+
+    def _command(self, port: int) -> list[str]:
+        exe = self.server_path
+        cmd = [sys.executable, "-u", exe] if exe.lower().endswith(".py") else [exe]
+        cmd += ["--models-preset", self.preset_path, "--models-max", str(self.models_max),
+                "--host", "127.0.0.1", "--port", str(port), "--api-key-file", self.key_path]
+        if self.sleep_idle_seconds > 0:
+            cmd += ["--sleep-idle-seconds", str(self.sleep_idle_seconds)]
+        return cmd + self.extra_args
+
+    def _environment(self) -> dict[str, str]:
+        env = {k: v for k, v in os.environ.items() if k.upper() not in _ENV_DROP}
+        env.update(self.env)
+        return env
+
+    def _prepare(self) -> tuple[str, int, list[str], str]:
+        """Blocking checks before a start (run in a thread): (key, port, command, cwd)."""
+        exe = self.server_path
+        if not os.path.isfile(exe):
+            raise UserError(f"Oracle can't find llama.cpp at {exe}. Reinstall it in Settings.", 503)
+        if not os.path.isfile(self.preset_path):
+            raise UserError("Oracle's model list for llama.cpp is missing. Rescan your models in Settings, "
+                            "then press Restart.", 503)
+        try:
+            key = _read_or_create_key(self.key_path)
+        except OSError as e:
+            raise UserError(f"Oracle couldn't save its llama.cpp key file ({e.strerror or e}). Check that "
+                            "Oracle's data folder is writable.", 503) from e
+        port = self._choose_port()
+        return key, port, self._command(port), os.path.dirname(os.path.abspath(exe))
+
+    async def _spawn_and_wait(self) -> None:
+        key, port, cmd, cwd = await asyncio.to_thread(self._prepare)
+        self.log.write(f"[oracle] Starting llama.cpp: {_display_command(cmd)}")
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT, cwd=cwd or None, env=self._environment(),
+                **procutil.hidden_kwargs())
+        except OSError as e:
+            raise UserError(f"Oracle couldn't start llama.cpp ({e.strerror or e}). Reinstall it in Settings.",
+                            503) from e
+        job = procutil.Job(kill_on_close=True)
+        try:
+            job.assign(proc.pid)
+        except Exception:  # noqa: BLE001 - the process still runs; Run.kill falls back to proc.kill
+            log.warning("Couldn't add llama.cpp to its job object", exc_info=True)
+        run = _Run(proc, job, port)
+        self._run = run
+        self._last_port = port
+        run.reader = asyncio.ensure_future(self._read_output(run))
+        run.watcher = asyncio.ensure_future(self._watch(run))
+        client = await self._use_client(f"http://127.0.0.1:{port}", key)
+        try:
+            await self._wait_healthy(run, client)
+        except BaseException:
+            await self._kill_run(run)
+            raise
+        run.healthy = True
+        self.log.write(f"[oracle] llama.cpp is ready on port {port}")
+
+    async def _wait_healthy(self, run: _Run, client: RouterClient) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.START_TIMEOUT
+        while True:
+            if self._stop_requested:
+                raise UserError("llama.cpp was stopped before it finished starting.", 503)
+            if run.exited.is_set():
+                raise UserError(self._exit_message(run), 503)
+            if await client.health():
+                return
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise UserError(f"llama.cpp didn't finish starting within {self.START_TIMEOUT:g} seconds. "
+                                "Press Restart to try again; if it keeps happening, check the server log in "
+                                "Settings.", 504)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(run.exited.wait(), min(0.1, remaining))
+
+    def _exit_message(self, run: _Run) -> str:
+        code = run.returncode
+        lines = [ln for ln in run.recent if ln.strip() and not ln.startswith("[oracle]")][-12:]
+        msg = f"llama.cpp stopped while starting (exit code {code})."
+        hint = _EXIT_HINTS.get(code & 0xFFFFFFFF) if isinstance(code, int) else None
+        if hint is None:
+            joined = "\n".join(lines).lower()
+            hint = next((h for needle, h in _START_HINTS if needle in joined), None)
+        if hint:
+            msg += " " + hint
+        if lines:
+            tail = "\n".join(lines)
+            msg += "\n\nLast lines of its log:\n" + (tail if len(tail) <= 1500 else "..." + tail[-1500:])
+        return msg
+
+    # -- watching -------------------------------------------------------------
+
+    async def _read_output(self, run: _Run) -> None:
+        stream = run.proc.stdout
+        if stream is None:
+            return
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        pending = ""
+        try:
+            while True:
+                chunk = await stream.read(65536)
+                if not chunk:
+                    break
+                pending += decoder.decode(chunk)
+                if "\n" in pending:
+                    *lines, pending = pending.split("\n")
+                    for line in lines:
+                        self._output_line(run, line)
+                if len(pending) > RingLog.MAX_LINE * 4:
+                    self._output_line(run, pending)
+                    pending = ""
+            pending += decoder.decode(b"", final=True)
+            if pending:
+                self._output_line(run, pending)
+        except (OSError, ValueError, asyncio.IncompleteReadError):
+            log.debug("Reading llama.cpp output failed", exc_info=True)
+
+    def _output_line(self, run: _Run, line: str) -> None:
+        self.log.write(line)
+        clean = _clean_line(line)
+        if clean.strip():
+            run.recent.append(clean[:2000])
+
+    async def _watch(self, run: _Run) -> None:
+        rc = await run.proc.wait()
+        if run.reader is not None:
+            await asyncio.wait({run.reader}, timeout=2.0)  # let the last lines reach the log
+        run.returncode = rc
+        run.exited.set()
+        if run.expected_exit:
+            return
+        self.log.write(f"[oracle] llama.cpp exited with code {rc}")
+        if run is not self._run or not run.healthy or self._stop_requested:
+            return  # start-up failures are reported by start()
+        run.kill()  # model processes it started would otherwise keep their memory
+        self._run = None
+        self._crashed()
+
+    def _crashed(self) -> None:
+        """Count a crash and schedule a restart, or give up after too many."""
+        now = time.monotonic()
+        self._crashes.append(now)
+        while self._crashes and now - self._crashes[0] > self.CRASH_WINDOW:
+            self._crashes.popleft()
+        n = len(self._crashes)
+        if n >= self.CRASH_LIMIT:
+            self.log.write(f"[oracle] llama.cpp stopped {n} times within {self.CRASH_WINDOW:g} s; not restarting")
+            self._set_state("error", MSG_CRASH_LOOP)
+            return
+        delay = self.RESTART_DELAYS[min(n - 1, len(self.RESTART_DELAYS) - 1)]
+        self._set_state("restarting", MSG_CRASHED)
+        self._recover_task = asyncio.ensure_future(self._recover(delay))
+
+    async def _recover(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+        async with self._lock:
+            if self._stop_requested or self.state != "restarting":
+                return
+            try:
+                await self._spawn_and_wait()
+            except UserError as e:
+                self.log.write(f"[oracle] Restart failed: {e.message.splitlines()[0]}")
+                if not self._stop_requested:
+                    self._crashed()
+                return
+            self._set_state("running", MSG_RUNNING)
+
+    # -- stopping -------------------------------------------------------------
+
+    async def _kill_run(self, run: _Run) -> None:
+        run.expected_exit = True
+        run.kill()
+        try:
+            await asyncio.wait_for(run.proc.wait(), self.STOP_TIMEOUT)
+        except asyncio.TimeoutError:
+            log.warning("llama.cpp (pid %s) did not exit within %.0f s", run.proc.pid, self.STOP_TIMEOUT)
+        tasks = {t for t in (run.reader, run.watcher) if t is not None and not t.done()}
+        if tasks:
+            await asyncio.wait(tasks, timeout=3.0)
+        if self._run is run:
+            self._run = None
+
+    async def _unload_all(self, client: RouterClient) -> None:
+        models = await client.models()
+        busy = [m.id for m in models if m.status in ("loaded", "loading", "sleeping")]
+        for model_id in busy:
+            await client.unload(model_id)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 3.0
+        while busy and loop.time() < deadline:  # give model processes a moment to exit cleanly
+            await asyncio.sleep(0.1)
+            busy = [m.id for m in await client.models() if m.status in ("loaded", "loading", "sleeping")]
+
+    async def _shutdown(self, unload: bool) -> None:
+        run = self._run
+        if run is None:
+            return
+        client = self.client
+        if unload and run.healthy and not run.exited.is_set() and client is not None:
+            try:
+                await asyncio.wait_for(self._unload_all(client), self.UNLOAD_TIMEOUT)
+            except (UserError, asyncio.TimeoutError, aiohttp.ClientError, OSError) as e:
+                log.info("Unloading models before stopping llama.cpp failed: %s", e)
+        self.log.write("[oracle] Stopping llama.cpp")
+        await self._kill_run(run)
+
+
+# ---------------------------------------------------------------------------
+# Router client
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class RouterModel:
+    """One entry of the router's ``GET /models`` list."""
+
+    id: str
+    path: str = ""
+    source: str = ""  # preset | cache | models_dir
+    status: str = ""  # downloading|incomplete|downloaded|unloaded|loading|loaded|sleeping
+    failed: bool = False
+    exit_code: int | None = None
+    load_progress: float = 0.0
+    download: dict[str, tuple[int, int]] = field(default_factory=dict)  # url -> (done, total) bytes
+    input_modalities: list[str] = field(default_factory=list)
+    context_length: int = 0
+    can_remove: bool = False
+
+
+@dataclass
+class RouterEvent:
+    """One ``GET /models/sse`` event.
+
+    ``event``: model_status (newer builds send it as "status_change"; both arrive as
+    "model_status"), download_progress, download_finished, download_failed, model_remove,
+    models_reload (model "*"), model_memory, or whatever else the router sends. A cancelled
+    download arrives as download_failed with ``failed`` False.
+    """
+
+    model: str
+    event: str
+    status: str = ""
+    progress: float = 0.0  # 0..1 (loading or downloading)
+    download: dict[str, tuple[int, int]] = field(default_factory=dict)
+    failed: bool = False
+    exit_code: int | None = None
+    raw: dict = field(default_factory=dict)
+
+
+def _clamp01(x: float) -> float:
+    return 0.0 if x < 0 else 1.0 if x > 1 else x
+
+
+def _stage_progress(p: Any) -> float:
+    """Overall 0..1 from llama.cpp's load progress {stages: [...], current: "...", value: 0..1}."""
+    num = _as_float(p)
+    if num is not None:
+        return _clamp01(num)
+    if not isinstance(p, dict):
+        return 0.0
+    value = _clamp01(_as_float(p.get("value")) or 0.0)
+    stages = [s for s in p.get("stages") or [] if isinstance(s, str)] if isinstance(p.get("stages"), list) else []
+    current = p.get("current")
+    if stages and current in stages:
+        return _clamp01((stages.index(current) + value) / len(stages))
+    return value
+
+
+def _parse_download(data: Any) -> dict[str, tuple[int, int]]:
+    """{url: (done, total)} from {url: {done, total}} or {"progress": {url: {...}}}."""
+    if not isinstance(data, dict):
+        return {}
+    src = data["progress"] if isinstance(data.get("progress"), dict) else data
+    out: dict[str, tuple[int, int]] = {}
+    for url, v in src.items():
+        if isinstance(v, dict) and ("done" in v or "total" in v):
+            out[str(url)] = (max(0, _as_int(v.get("done")) or 0), max(0, _as_int(v.get("total")) or 0))
+    return out
+
+
+def _download_fraction(download: dict[str, tuple[int, int]]) -> float:
+    total = sum(t for _, t in download.values())
+    done = sum(d for d, _ in download.values())
+    return _clamp01(done / total) if total > 0 else 0.0
+
+
+_PRESET_MODEL = re.compile(r"^(?:model|m)[ \t]*=[ \t]*([^;#\r\n]*?)[ \t]*(?:[;#].*)?$", re.MULTILINE)
+
+
+def _model_path(args: Any, preset: Any) -> str:
+    if isinstance(args, list):
+        for i, a in enumerate(args):
+            if not isinstance(a, str):
+                continue
+            if a in ("--model", "-m") and i + 1 < len(args) and isinstance(args[i + 1], str):
+                return args[i + 1]
+            if a.startswith("--model="):
+                return a.split("=", 1)[1]
+    if isinstance(preset, str):
+        m = _PRESET_MODEL.search(preset)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def parse_router_model(obj: Any) -> RouterModel | None:
+    """A RouterModel from one ``/models`` entry; None if it has no usable id."""
+    if not isinstance(obj, dict):
+        return None
+    model_id = obj.get("id")
+    if not isinstance(model_id, str) or not model_id:
+        return None
+    st = obj.get("status")
+    st_dict = st if isinstance(st, dict) else {}
+    status = st if isinstance(st, str) else st_dict.get("value")
+    status = status if isinstance(status, str) else ""
+    arch = obj.get("architecture")
+    mods = arch.get("input_modalities") if isinstance(arch, dict) else None
+    ctx = _as_int(obj.get("context_length"))
+    exit_code = _as_int(st_dict.get("exit_code"))
+    return RouterModel(
+        id=model_id,
+        path=_model_path(st_dict.get("args"), st_dict.get("preset")),
+        source=obj.get("source") if isinstance(obj.get("source"), str) else "",
+        status=status,
+        failed=st_dict.get("failed") is True,
+        exit_code=exit_code,
+        load_progress=1.0 if status == "loaded" else _stage_progress(st_dict.get("progress")),
+        download=_parse_download(obj.get("progress")),
+        input_modalities=[m for m in mods if isinstance(m, str)] if isinstance(mods, list) else [],
+        context_length=ctx if ctx is not None and ctx > 0 else 0,
+        can_remove=obj.get("can_remove") is True,
+    )
+
+
+_EVENT_ALIASES = {"status_change": "model_status"}
+
+
+def parse_router_event(obj: Any) -> RouterEvent | None:
+    """A RouterEvent from one ``/models/sse`` JSON object; None if it isn't one."""
+    if not isinstance(obj, dict):
+        return None
+    name = obj.get("event")
+    if not isinstance(name, str) or not name:
+        return None
+    event = _EVENT_ALIASES.get(name, name)
+    model = obj.get("model") if isinstance(obj.get("model"), str) else ""
+    data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+    ev = RouterEvent(model=model, event=event, raw=obj)
+    if event == "model_status":
+        ev.status = data.get("status") if isinstance(data.get("status"), str) else ""
+        ev.exit_code = _as_int(data.get("exit_code"))
+        if ev.status == "loading":
+            ev.progress = _stage_progress(data.get("progress"))
+        elif ev.status == "loaded":
+            ev.progress = 1.0
+        ev.failed = data.get("failed") is True or (ev.status == "unloaded" and ev.exit_code not in (None, 0))
+    elif event == "download_progress":
+        ev.status = "downloading"
+        ev.download = _parse_download(data)
+        ev.progress = _download_fraction(ev.download)
+    elif event == "download_finished":
+        ev.status = "downloaded"
+        ev.progress = 1.0
+    elif event == "download_failed":
+        ev.failed = data.get("stopped") is not True
+    return ev
+
+
+async def _iter_sse(chunks: AsyncIterator[bytes], max_event: int = 8 * 1024 * 1024) -> AsyncIterator[str]:
+    """Yield the ``data`` of each Server-Sent Event (several data lines are joined with "\\n").
+
+    Comment lines (``:`` pings) and other fields are skipped. Raises UserError if one line or
+    event grows beyond ``max_event`` bytes.
+    """
+    buf = bytearray()
+    data: list[str] = []
+    size = 0
+
+    def feed(line: bytes) -> str | None:
+        nonlocal size
+        if line.endswith(b"\r"):
+            line = line[:-1]
+        if not line:
+            if not data:
+                return None
+            payload = "\n".join(data)
+            data.clear()
+            size = 0
+            return payload
+        if line.startswith(b":"):
+            return None
+        name, sep, value = line.partition(b":")
+        if sep and value.startswith(b" "):
+            value = value[1:]
+        if name == b"data":
+            size += len(value)
+            if size > max_event:
+                raise UserError("llama.cpp sent a message that is too large.", 502)
+            data.append(value.decode("utf-8", "replace"))
+        return None
+
+    async for chunk in chunks:
+        buf += chunk
+        start = 0
+        while True:
+            nl = buf.find(b"\n", start)
+            if nl < 0:
+                break
+            payload = feed(bytes(buf[start:nl]))
+            start = nl + 1
+            if payload is not None:
+                yield payload
+        del buf[:start]
+        if len(buf) > max_event:
+            raise UserError("llama.cpp sent a message that is too large.", 502)
+    if buf:
+        payload = feed(bytes(buf))
+        if payload is not None:
+            yield payload
+    if data:
+        yield "\n".join(data)
+
+
+MSG_UNREACHABLE = ("Oracle can't reach llama.cpp. It may still be starting, or it may have stopped. "
+                   "Try again in a moment.")
+MSG_LOST = "The connection to llama.cpp was lost while the reply was being written. Try again."
+MSG_CONTEXT_FULL = ("This chat is longer than the model's context size. Start a new chat, or raise the context "
+                    "size in the model's settings.")
+MSG_NO_VISION = "This model can't read images. Pick a model with vision, or send text only."
+MSG_LOAD_FAILED = ("llama.cpp couldn't load this model. Try a smaller context size in the model's settings, or "
+                   "check the server log in Settings.")
+
+
+def _error_fields(err: Any) -> tuple[str, str]:
+    """(message, type) from llama.cpp's {"error": {...}} payload (or a bare string)."""
+    if isinstance(err, dict):
+        msg = err.get("message")
+        kind = err.get("type")
+        return (msg.strip() if isinstance(msg, str) else ""), (kind if isinstance(kind, str) else "")
+    if isinstance(err, str):
+        return err.strip(), ""
+    return "", ""
+
+
+def _error_details(text: str) -> tuple[str, str]:
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return text.strip()[:500], ""
+    if isinstance(obj, dict) and "error" in obj:
+        return _error_fields(obj["error"])
+    if isinstance(obj, dict) and isinstance(obj.get("message"), str):
+        return obj["message"].strip(), ""
+    return text.strip()[:500], ""
+
+
+def _special_error(msg: str, kind: str) -> UserError | None:
+    low = msg.lower()
+    if kind == "exceed_context_size_error" or "exceeds the available context size" in low \
+            or "exceed_context_size" in low:
+        return UserError(MSG_CONTEXT_FULL, 400)
+    if "image input is not supported" in low:
+        return UserError(MSG_NO_VISION, 400)
+    if re.search(r"model name=.* failed to load", msg):
+        return UserError(MSG_LOAD_FAILED, 502)
+    return None
+
+
+def _http_error(status: int, msg: str, kind: str, action: str) -> UserError:
+    if status in (401, 403):
+        return UserError("llama.cpp refused Oracle's key. Press Restart in Settings to fix it.", 502)
+    special = _special_error(msg, kind)
+    if special is not None:
+        return special
+    if status == 503:
+        return UserError(f"llama.cpp is busy and couldn't {action} yet. Try again in a moment.", 503)
+    detail = msg or f"error {status}"
+    return UserError(f"llama.cpp couldn't {action}: {detail}", status if status in (400, 404, 409) else 502)
+
+
+async def _read_limited(resp: aiohttp.ClientResponse, limit: int) -> str:
+    chunks = bytearray()
+    async for chunk in resp.content.iter_chunked(65536):
+        chunks += chunk
+        if len(chunks) > limit:
+            raise UserError("llama.cpp sent an answer that is too large.", 502)
+    return chunks.decode("utf-8", "replace")
+
+
+class _ChatState:
+    """Accumulates one streamed chat completion."""
+
+    def __init__(self, t0: float):
+        self.t0 = t0
+        self.content: list[str] = []
+        self.reasoning: list[str] = []
+        self.finish = ""
+        self.usage: dict = {}
+        self.timings: dict = {}
+        self.t_reasoning: float | None = None
+        self.t_content: float | None = None
+
+    def feed(self, obj: dict, on_delta: Callable[[str, str], None], now: float) -> None:
+        choices = obj.get("choices")
+        if isinstance(choices, list):
+            for ch in choices:
+                if not isinstance(ch, dict) or (_as_int(ch.get("index")) or 0) != 0:
+                    continue
+                delta = ch.get("delta")
+                if not isinstance(delta, dict):
+                    delta = ch.get("message") if isinstance(ch.get("message"), dict) else {}
+                c = delta.get("content")
+                r = delta.get("reasoning_content")
+                c = c if isinstance(c, str) else ""
+                r = r if isinstance(r, str) else ""
+                if r and self.t_reasoning is None:
+                    self.t_reasoning = now
+                if c and self.t_content is None:
+                    self.t_content = now
+                if c or r:
+                    self.content.append(c)
+                    self.reasoning.append(r)
+                    on_delta(c, r)
+                fr = ch.get("finish_reason")
+                if isinstance(fr, str) and fr:
+                    self.finish = fr
+        if isinstance(obj.get("usage"), dict):
+            self.usage = obj["usage"]
+        if isinstance(obj.get("timings"), dict):
+            self.timings = obj["timings"]
+
+    def result(self, end: float) -> dict[str, Any]:
+        stats: MessageStats = {}
+        u, t = self.usage, self.timings
+        prompt = _as_int(u.get("prompt_tokens"))
+        if prompt is None and t:
+            pn, cn = _as_int(t.get("prompt_n")), _as_int(t.get("cache_n"))
+            prompt = None if pn is None else pn + (cn or 0)
+        completion = _as_int(u.get("completion_tokens"))
+        if completion is None:
+            completion = _as_int(t.get("predicted_n"))
+        if prompt is not None:
+            stats["promptTokens"] = prompt
+        if completion is not None:
+            stats["completionTokens"] = completion
+        tps = _as_float(t.get("predicted_per_second"))
+        first = min((x for x in (self.t_reasoning, self.t_content) if x is not None), default=None)
+        if tps is None and completion and first is not None and end > first:
+            tps = completion / (end - first)
+        if tps is not None:
+            stats["tokensPerSecond"] = round(tps, 2)
+        pms, gms = _as_float(t.get("prompt_ms")), _as_float(t.get("predicted_ms"))
+        duration = (pms + gms) if pms is not None and gms is not None else (end - self.t0) * 1000.0
+        stats["durationMs"] = max(0, int(round(duration)))
+        if self.t_reasoning is not None:
+            stats["thinkingMs"] = max(0, int(round(((self.t_content or end) - self.t_reasoning) * 1000.0)))
+        return {"content": "".join(self.content), "reasoning": "".join(self.reasoning),
+                "finishReason": self.finish, "stats": stats}
+
+
+class RouterClient:
+    """HTTP client for the llama-server router (``Authorization: Bearer <key>``).
+
+    Every failure is raised as UserError with a plain-English message. Pass ``session`` to share
+    an aiohttp session (it is not closed by ``close()``); otherwise one is created on first use.
+    """
+
+    REQUEST_TIMEOUT = 30.0
+    MAX_BODY = 16 * 1024 * 1024
+
+    def __init__(self, base_url: str, api_key: str, session: aiohttp.ClientSession | None = None):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self._session = session
+        self._own_session = session is None
+        self._closed = False
+
+    def _sess(self) -> aiohttp.ClientSession:
+        if self._closed:
+            raise UserError(MSG_UNREACHABLE, 503)
+        if self._session is None:
+            self._session = aiohttp.ClientSession()
+        if self._session.closed:
+            raise UserError(MSG_UNREACHABLE, 503)
+        return self._session
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+
+    async def close(self) -> None:
+        """Close the client's own session (a shared session is left open)."""
+        self._closed = True
+        session, self._session = self._session, None
+        if session is not None and self._own_session and not session.closed:
+            await session.close()
+
+    async def _call(self, method: str, path: str, *, action: str, body: Any = None,
+                    params: dict[str, str] | None = None, timeout: float | None = None,
+                    ok_400: tuple[str, ...] = (), not_found: str = "") -> Any:
+        try:
+            async with self._sess().request(
+                    method, self.base_url + path, json=body, params=params, headers=self._headers(),
+                    timeout=aiohttp.ClientTimeout(total=timeout or self.REQUEST_TIMEOUT, sock_connect=10)) as resp:
+                text = await _read_limited(resp, self.MAX_BODY)
+                if resp.status >= 400:
+                    msg, kind = _error_details(text)
+                    if resp.status == 400 and any(s in msg.lower() for s in ok_400):
+                        return None
+                    if resp.status == 404 and not_found:
+                        raise UserError(not_found, 404)
+                    raise _http_error(resp.status, msg, kind, action)
+                if not text.strip():
+                    return {}
+                try:
+                    return json.loads(text)
+                except ValueError:
+                    raise UserError(f"llama.cpp sent an unexpected answer when asked to {action}.", 502) from None
+        except asyncio.TimeoutError as e:
+            raise UserError(f"llama.cpp took too long to {action}. Try again in a moment.", 504) from e
+        except (aiohttp.ClientError, OSError) as e:
+            raise UserError(MSG_UNREACHABLE, 503) from e
+
+    async def health(self) -> bool:
+        """True if ``GET /health`` answers 200 (the router is listening). Never raises."""
+        try:
+            async with self._sess().get(self.base_url + "/health",
+                                        timeout=aiohttp.ClientTimeout(total=3, sock_connect=2)) as resp:
+                await resp.read()
+                return resp.status == 200
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError, UserError):
+            return False
+
+    async def models(self, reload: bool = False) -> list[RouterModel]:
+        """``GET /models`` (``?reload=1`` rescans the presets and the download cache)."""
+        data = await self._call("GET", "/models", params={"reload": "1"} if reload else None,
+                                action="list the models", timeout=120.0 if reload else None)
+        items = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise UserError("llama.cpp sent an unexpected model list.", 502)
+        return [m for m in (parse_router_model(it) for it in items) if m is not None]
+
+    @staticmethod
+    def _check_id(model_id: Any) -> str:
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise UserError("No model was chosen.", 400)
+        return model_id
+
+    async def load(self, model_id: str) -> None:
+        """``POST /models/load``. Returns at once; progress arrives as events. Already loaded is fine."""
+        self._check_id(model_id)
+        await self._call("POST", "/models/load", body={"model": model_id}, action=f"load {model_id}",
+                         ok_400=("already running", "already loaded"),
+                         not_found=f"llama.cpp doesn't know the model '{model_id}'. Rescan your models and try "
+                                   "again.")
+
+    async def unload(self, model_id: str) -> None:
+        """``POST /models/unload``. A model that isn't running is fine."""
+        self._check_id(model_id)
+        await self._call("POST", "/models/unload", body={"model": model_id}, action=f"unload {model_id}",
+                         ok_400=("not running", "not loaded"))
+
+    async def download(self, model_id: str) -> None:
+        """``POST /models {"model": id, "sidecars": ["mmproj"]}``: start a download from Hugging Face."""
+        self._check_id(model_id)
+        await self._call("POST", "/models", body={"model": model_id, "sidecars": ["mmproj"]},
+                         action=f"download {model_id}", timeout=120.0)
+
+    async def delete(self, model_id: str) -> None:
+        """``DELETE /models?model=``: remove a downloaded model (or cancel its download)."""
+        self._check_id(model_id)
+        await self._call("DELETE", "/models", params={"model": model_id}, action=f"delete {model_id}",
+                         timeout=120.0)
+
+    async def events(self, on_open: Callable[[], None] | None = None) -> AsyncIterator[RouterEvent]:
+        """Iterate ``GET /models/sse`` events. Ends quietly when the server disconnects; raises
+        UserError if the stream can't be opened. ``on_open()`` is called once the stream is
+        open (before the first event), e.g. to refresh state that changed while disconnected."""
+        try:
+            resp = await self._sess().get(
+                self.base_url + "/models/sse", headers={**self._headers(), "Accept": "text/event-stream"},
+                timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=None))
+        except asyncio.TimeoutError as e:
+            raise UserError(MSG_UNREACHABLE, 503) from e
+        except (aiohttp.ClientError, OSError) as e:
+            raise UserError(MSG_UNREACHABLE, 503) from e
+        try:
+            if resp.status != 200:
+                msg, kind = _error_details(await _read_limited(resp, 65536))
+                raise _http_error(resp.status, msg, kind, "send model updates")
+            if on_open is not None:
+                on_open()
+            async with contextlib.aclosing(_iter_sse(resp.content.iter_any())) as stream:
+                while True:
+                    try:
+                        payload = await stream.__anext__()
+                    except StopAsyncIteration:
+                        return
+                    except (aiohttp.ClientError, OSError, asyncio.IncompleteReadError):
+                        return  # disconnected
+                    try:
+                        obj = json.loads(payload)
+                    except ValueError:
+                        log.debug("Ignoring a malformed router event: %.200s", payload)
+                        continue
+                    ev = parse_router_event(obj)
+                    if ev is not None:
+                        yield ev
+        finally:
+            resp.close()
+
+    async def chat_stream(self, model: str, messages: list[dict], *, options: dict | None = None,
+                          on_delta: Callable[[str, str], None]) -> dict:
+        """Stream ``POST /v1/chat/completions`` for ``model``.
+
+        ``on_delta(content, reasoning)`` gets only the new text of each chunk. ``options`` are
+        extra request fields (temperature, max_tokens, ...). Returns ``{"content", "reasoning",
+        "finishReason", "stats": MessageStats}``. Raises UserError for HTTP errors (with the
+        server's message), errors sent mid-stream and lost connections; exceptions from
+        ``on_delta`` propagate unchanged. Cancelling the task closes the HTTP response at once,
+        which makes llama.cpp stop generating.
+        """
+        if not isinstance(model, str) or not model:
+            raise UserError("No model is selected. Pick a model first.", 400)
+        if not isinstance(messages, list):
+            raise TypeError("messages must be a list of OpenAI-style message dicts")
+        body: dict[str, Any] = dict(options or {})
+        stream_options = body.get("stream_options")
+        stream_options = dict(stream_options) if isinstance(stream_options, dict) else {}
+        stream_options["include_usage"] = True
+        body.update(model=model, messages=messages, stream=True, stream_options=stream_options,
+                    timings_per_token=False)
+        loop = asyncio.get_running_loop()
+        state = _ChatState(loop.time())
+        try:
+            resp = await self._sess().post(
+                self.base_url + "/v1/chat/completions", json=body,
+                headers={**self._headers(), "Accept": "text/event-stream"},
+                timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=None))
+        except asyncio.TimeoutError as e:
+            raise UserError(MSG_UNREACHABLE, 503) from e
+        except (aiohttp.ClientError, OSError) as e:
+            raise UserError(MSG_UNREACHABLE, 503) from e
+        done = False
+        try:
+            if resp.status != 200:
+                msg, kind = _error_details(await _read_limited(resp, 256 * 1024))
+                raise _http_error(resp.status, msg, kind, "write a reply")
+            if "text/event-stream" not in resp.headers.get("Content-Type", ""):
+                # Not streamed (e.g. an older proxy): take the whole answer at once.
+                try:
+                    obj = json.loads(await _read_limited(resp, self.MAX_BODY))
+                except ValueError:
+                    raise UserError("llama.cpp sent an unexpected answer.", 502) from None
+                if isinstance(obj, dict) and "error" in obj:
+                    raise _stream_error(obj["error"])
+                if isinstance(obj, dict):
+                    state.feed(obj, on_delta, loop.time())
+                done = True
+            else:
+                async with contextlib.aclosing(_iter_sse(resp.content.iter_any())) as stream:
+                    while True:
+                        try:
+                            payload = await stream.__anext__()
+                        except StopAsyncIteration:
+                            break
+                        except (aiohttp.ClientError, OSError, asyncio.IncompleteReadError) as e:
+                            raise UserError(MSG_LOST, 502) from e
+                        if payload.strip() == "[DONE]":
+                            done = True
+                            break
+                        try:
+                            obj = json.loads(payload)
+                        except ValueError:
+                            log.debug("Ignoring a malformed chat chunk: %.200s", payload)
+                            continue
+                        if not isinstance(obj, dict):
+                            continue
+                        if "error" in obj:
+                            raise _stream_error(obj["error"])
+                        state.feed(obj, on_delta, loop.time())
+                if not done and not state.finish:
+                    raise UserError(MSG_LOST, 502)
+        finally:
+            if done:
+                resp.release()
+            else:
+                resp.close()  # abort: llama.cpp notices the closed socket and stops generating
+        return state.result(loop.time())
+
+
+def _stream_error(err: Any) -> UserError:
+    msg, kind = _error_fields(err)
+    special = _special_error(msg, kind)
+    if special is not None:
+        return special
+    return UserError(f"The model stopped with an error: {msg}" if msg else "The model stopped with an error.", 502)

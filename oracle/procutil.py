@@ -150,8 +150,12 @@ class Job:
         import signal
         for pid in self._pids:
             try:
-                os.killpg(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
+                if IS_WINDOWS:
+                    # No job handle (creation failed or already closed): kill the tree.
+                    run(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=10)
+                else:
+                    os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError, subprocess.SubprocessError):
                 pass
 
     def close(self) -> None:

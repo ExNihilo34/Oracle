@@ -8,114 +8,218 @@ fonts. Files:
 oracle/web/index.html
 oracle/web/manifest.webmanifest
 oracle/web/sw.js                 (tiny: caches the app shell for instant start; never caches /api or /v1)
-oracle/web/assets/app.css
+oracle/web/assets/app.css        (design tokens at the top as CSS custom properties, see below)
 oracle/web/assets/app.js         (entry; imports the modules below)
 oracle/web/assets/api.js         (fetch + SSE helpers, auth, reconnect)
 oracle/web/assets/markdown.js    (safe markdown renderer, see below)
-oracle/web/assets/rain.js        (Matrix digital rain canvas)
+oracle/web/assets/rain.js        (the quiet background animation for sign-in and setup screens)
+oracle/web/assets/icons.js       (one consistent inline-SVG icon set)
 oracle/web/assets/ui/*.js        (components: sidebar, chat, composer, model picker, settings, pairing, toasts)
-oracle/web/icons/*               (icon-192.png, icon-512.png, apple-touch-icon.png (180), favicon.svg, mask-icon)
+oracle/web/icons/*               (icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png (180),
+                                  favicon-32.png, favicon.svg, tray.png)
 ```
 
-## Look: Matrix
+## Design direction: modern, clean, understated, professional
 
-* Background near-black `#020703`, panels `#05100a` / `#081a0f`, borders `#0f3d1f`.
-* Primary phosphor green `#00ff41` (accents, focus rings, send button, links), mid green `#00c03a`,
-  dim `#008f11`, deep `#003b00`. Body text on dark: soft green-white `#c9f7d2` (readable for long
-  answers; pure neon only for accents). Muted text `#6fae7f`. Errors `#ff5f56` style but tinted.
-* Font: UI chrome and headings in a monospace stack (`"Cascadia Mono", "Cascadia Code", Consolas,
-  "SF Mono", ui-monospace, Menlo, monospace`); message bodies in a clean sans stack (`"Segoe UI
-  Variable", "Segoe UI", -apple-system, system-ui, sans-serif`) at 16px/1.65 so long answers are
-  comfortable. Code blocks monospace.
-* Subtle glow (`text-shadow`/`box-shadow` with green at low alpha) on the logo, focused composer
-  and primary buttons only. Thin green scrollbars. Optional CRT scanline overlay at very low
-  opacity on the welcome screen only.
-* Digital rain (`rain.js`, `<canvas>`): falling half-width katakana + digits in green, head glyph
-  brighter; shown full-screen behind the welcome screen, pairing screen and loading screen at
-  ~25% opacity; pauses when the tab is hidden; disabled when `prefers-reduced-motion` or when
-  Settings → "Digital rain" is off. ≤ 30 fps, devicePixelRatio aware, cheap on phones.
-* Logo: an "O" ring made of glowing green with a small vertical rain streak through it (SVG,
-  in `icons/favicon.svg`, also inline in the sidebar header next to the word "ORACLE" in
-  letter-spaced monospace). Must not resemble Anthropic/Claude marks.
-* Dark only; respects `prefers-reduced-motion` and `prefers-contrast: more` (stronger borders).
+**The top priority is that Oracle looks like a professionally designed product**, on the level of
+the Claude app, Linear or Raycast: calm, precise, consistent and quiet. The Matrix theme is a
+*nod*, not a costume. It shows up in four restrained places only:
+
+1. The **accent colour**: a soft phosphor green, used sparingly (send button, focus ring, the
+   current-model check, links, small status dots). Never large green areas, never neon text.
+2. The **logo**: a minimal geometric ring with a short vertical "falling glyph" stroke.
+3. **Small monospace details**: the wordmark, metadata (stats line, quant/size labels, code
+   language labels, keyboard hints). Everything else uses the system sans font.
+4. A **very faint background animation** of falling glyphs on the sign-in (pairing) and first-run
+   setup screens only, plus a brief "decode" reveal of the greeting on a new chat.
+
+Not allowed: glows, text-shadows, neon outlines, CRT scanlines, gradients on text, green body text,
+heavy borders, busy textures, emoji in the UI chrome, novelty easter eggs, all-caps headings.
+
+Principles: generous whitespace; one clear primary action per screen; hierarchy through size,
+weight and the three text greys rather than colour; everything aligned to a 4 px grid; consistent
+radii and icon stroke widths; every interactive element has hover, active, focus-visible and
+disabled states; every view has designed loading, empty and error states (no blank panels, no raw
+error text, no layout jumps).
+
+## Design tokens (shared with the iPhone app)
+
+Dark appearance only. Define these as CSS custom properties on `:root` and use nothing else.
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--bg` | `#0d0f0e` | main column background |
+| `--sidebar` | `#111412` | sidebar / drawer background |
+| `--surface` | `#161a17` | composer, user bubbles, cards, inputs |
+| `--surface-raised` | `#1b201c` | menus, popovers, dialogs, toasts |
+| `--code-bg` | `#0a0c0b` | code blocks |
+| `--hover` | `rgba(255,255,255,0.05)` | hover fill |
+| `--active` | `rgba(255,255,255,0.08)` | pressed / selected fill |
+| `--border` | `rgba(255,255,255,0.08)` | hairlines, dividers, card borders |
+| `--border-strong` | `rgba(255,255,255,0.14)` | focused composer, inputs on hover |
+| `--text` | `#e8ece9` | primary text (16:1 on bg) |
+| `--text-secondary` | `#a7b0aa` | secondary text, icons (8.6:1) |
+| `--text-tertiary` | `#828d86` | placeholders, timestamps, section labels (5.6:1) |
+| `--accent` | `#3dd68c` | primary actions, focus, links, "on" states |
+| `--accent-hover` | `#5fe0a2` | |
+| `--accent-pressed` | `#2fbf7a` | |
+| `--accent-subtle` | `rgba(61,214,140,0.12)` | selected item tint, badges |
+| `--on-accent` | `#06140d` | icons/text on an accent fill |
+| `--focus-ring` | `0 0 0 2px var(--bg), 0 0 0 4px rgba(61,214,140,0.6)` | `:focus-visible` only |
+| `--warning` | `#e5b454` | loading / "runs partly on CPU" |
+| `--danger` | `#f07a72` | errors, destructive actions |
+
+* **Type**: sans `-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
+  system-ui, sans-serif`; mono `ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas,
+  monospace`. Scale: 12 / 13 / 14 / 15 / 16 / 20 / 24 / 30 px. UI text 14 px; message text 16 px
+  with line-height 1.65; headings in messages 20/17/16 px weight 600; greeting 30 px weight 500
+  with letter-spacing -0.01em. Weights 400/500/600 only. `font-feature-settings: "tnum"` for
+  numbers that change (progress, stats). `-webkit-font-smoothing: antialiased`.
+* **Spacing** (4 px grid): 4, 8, 12, 16, 20, 24, 32, 48, 64.
+* **Radii**: 6 (small buttons, inline code), 8 (rows, inputs, chips), 12 (menus, cards, code
+  blocks), 16 (dialogs), 22 (composer), 999 (pills, round buttons).
+* **Elevation**: only menus, popovers, dialogs and toasts are elevated: `--surface-raised`,
+  1 px `--border`, shadow `0 12px 32px rgba(0,0,0,0.45), 0 2px 6px rgba(0,0,0,0.3)`. The composer
+  gets a soft `0 4px 20px rgba(0,0,0,0.25)`. Nothing else has a shadow.
+* **Motion**: hovers 120 ms, menus/popovers 160 ms (fade + 4 px rise), drawer/dialog 220 ms,
+  easing `cubic-bezier(0.2, 0, 0, 1)`. All non-essential motion off under
+  `prefers-reduced-motion`.
+* **Icons**: one hand-drawn inline SVG set in `icons.js` (24 px viewBox, 1.75 px stroke,
+  round caps/joins, `currentColor`), shown at 16 or 18 px. Consistent, no mixing styles.
+* **Scrollbars**: thin (8 px), transparent track, thumb `rgba(255,255,255,0.12)`, appears on hover.
+* `prefers-contrast: more`: borders use `--border-strong`, tertiary text becomes secondary.
+
+## Brand
+
+* **Logo mark**: a thin, perfectly round ring (stroke ≈ 9% of the size) in `--accent`, with a
+  short vertical stroke that enters through the top of the ring and fades out downward (like one
+  falling glyph). Flat, no glow, no gradients except that one fade. Original design; must not
+  resemble Anthropic/Claude marks. In `icons/favicon.svg` and inline in the sidebar header.
+* **Wordmark**: "Oracle" in the mono stack, 15 px, weight 500, `--text`, letter-spacing 0.02em,
+  next to an 18 px mark.
+* **App icon** (PWA, iOS, Windows .ico, tray): the mark centred on a dark rounded tile
+  (`#0d0f0e` to `#131815` subtle top-to-bottom gradient), ring at ~52% of the tile, optically
+  centred, crisp at 16 px (simplify the stroke at small sizes; tray icon: ring + stroke only, no
+  tile, readable on light and dark taskbars).
+* **Background animation** (`rain.js`, `<canvas>`): sparse columns of half-width katakana and
+  digits drifting slowly downward in `--accent` at very low alpha (overall ≈ 6–8% visibility),
+  heads only slightly brighter, a radial mask that fades it out behind the centre content so text
+  stays perfectly clean. ≤ 24 fps, devicePixelRatio aware, pauses when hidden. Only on the pairing
+  screen and first-run setup. Off when `prefers-reduced-motion` or Settings → General →
+  "Background animation" (`digitalRain`) is off.
+* **Greeting decode**: on a new chat the greeting's characters resolve from random glyphs into
+  the final text once, left to right, within ~450 ms (mono glyphs during the scramble, final text
+  in the sans font). Instant when reduced motion is on.
 
 ## Layout and behaviour: modeled on the Claude app
 
 Desktop (≥ 900 px):
-* **Left sidebar** (260 px, collapsible with a button and `Ctrl+B`/`Cmd+B`; collapsed state
-  remembered): logo + "ORACLE" at top, **New chat** button (`Ctrl+Shift+O` / `Cmd+Shift+O`),
-  a search box filtering chat titles, **Starred** section, then **Recents** grouped by Today,
-  Yesterday, Previous 7 days, Previous 30 days, Older. Each row: title (ellipsis), a pulsing dot
-  when that chat is generating, and a "…" menu on hover (Star/Unstar, Rename, Delete with confirm).
-  Bottom: a status card (model name + state dot + hardware summary, click = model picker) and a
-  **Settings** button (gear) with the user's initial.
-* **Main column** (max width ~768 px, centered):
-  * Top bar: chat title (click to rename inline) with a dropdown (Star, Rename, Delete), and on the
-    right the connection/remote indicator.
-  * **Empty state / new chat**: digital rain behind, a centered greeting in monospace with a
-    blinking cursor typed in once ("Good evening, Jake." using Settings.userName and local time;
-    "Wake up, Neo…" easter egg only if userName is "Neo"), the composer centered under it, and 3-4
-    suggestion chips ("Explain a concept", "Write code", "Summarize text", "Brainstorm ideas") that
-    prefill the composer.
-  * **Conversation**: user messages in a rounded bubble (panel color, right-aligned, max 80%
-    width, images shown as thumbnails above the text); assistant messages full-width, no bubble,
-    rendered markdown, with a small model label above the first reply that used a different model.
-    Under each assistant message (visible on hover on desktop, always on touch): Copy, Retry (last
-    message only), and a quiet stats line ("42 tok/s · 1,204 tokens · Gemma 4 12B").
-    A **Thinking** block (collapsed by default, header "Thought for 12s" or "Thinking…" with an
-    animated shimmer while it streams; click to expand; content in muted monospace).
-    While streaming: a blinking block cursor at the end of the text; auto-scroll only if the user
-    is already at the bottom; a "↓" jump-to-bottom button otherwise.
-    Errors: an inline notice under the reply with a Retry button. "Stopped" shown quietly.
-  * **Composer** (bottom, sticky; centered on the empty state): rounded rectangle with a glow on
-    focus; auto-growing textarea (max ~40% of viewport) with placeholder "How can I help you
-    today?"; bottom row: **+** button (attach images; only enabled when the current model has
-    vision; also drag & drop and paste images; previews with ✕; images are downscaled in the browser
-    to max 1600 px JPEG/PNG before upload), the **model picker** button (current model name +
-    chevron) on the right next to the **Send** button (green circle with an up arrow; becomes a
-    **Stop** square while generating). Enter sends, Shift+Enter new line (configurable), `Esc`
-    stops. Disabled send with a hint when there is no model. If the model is still loading, sending
-    is allowed: the message shows immediately and the reply starts when the model is ready (the
-    server waits); the composer shows "Loading Gemma 4 12B… 64%".
-* **Model picker** (popover above the composer button, like Claude's): list of installed models,
-  each with name, a one-line detail ("Q4_K_M · 7.3 GB · fits your GPU" from fit/fitText), the
-  current one checked, a spinner/progress on the loading one. Selecting switches immediately
-  (POST /api/models/select) and shows progress in the button. Footer items: "Get more models…"
-  (opens Settings → Models → Download tab) and "Unload (free GPU memory)".
-* **Settings** (modal dialog with left tabs on desktop; full-screen sheet with a list on phones):
+* **Left sidebar** (272 px, `--sidebar`, separated from the main column by background tone, not a
+  border; collapsible with a button and `Ctrl+B`/`Cmd+B`; collapsed state remembered): mark +
+  wordmark at top with the collapse button on the right, **New chat** row (icon + label, shortcut
+  `Ctrl+Shift+O` / `Cmd+Shift+O` shown as a mono hint on hover), a compact search field filtering
+  chat titles, **Starred** section, then **Recents** grouped by Today, Yesterday, Previous 7 days,
+  Previous 30 days, Older (section labels 12 px weight 500 `--text-tertiary`). Rows: 34 px high,
+  radius 8, 14 px title in `--text-secondary` (current chat: `--active` fill and `--text`),
+  ellipsis, a small pulsing accent dot when that chat is generating, and a "…" button revealed on
+  hover/focus opening a menu (Star/Unstar, Rename, Delete with a confirm dialog). Bottom: a quiet
+  status row (model name, a 6 px state dot, hardware summary in 12 px tertiary; click = model
+  picker) and an account/settings row (circle with the user's initial, name, gear icon).
+* **Main column** (content max width 768 px, centered):
+  * Top bar (52 px, no border; a hairline appears only once content scrolls under it): chat title
+    (14 px, weight 500; click to rename inline) with a chevron menu (Star, Rename, Delete); on the
+    right a small connection indicator (only visible when not perfectly connected, or as a remote
+    badge when signed in from another device).
+  * **New chat / empty state**: no background animation. Vertically centred block (slightly above
+    centre): 28 px logo mark, greeting "Good evening, Jake" (Settings.userName and local time;
+    "Good evening" alone if no name) with the decode reveal, the composer under it (max width
+    680 px), and 4 suggestion chips below ("Explain a concept", "Write code", "Summarize text",
+    "Brainstorm ideas"; each with a 16 px icon, 13 px `--text-secondary`, 1 px `--border`, radius
+    999, hover `--hover`) that prefill the composer.
+  * **Conversation**: user messages in a `--surface` bubble (radius 18, padding 10/16, right-
+    aligned, max 80% width, images as rounded thumbnails above the text); assistant messages
+    full-width, no bubble, rendered markdown, with a small 12 px model label above the first reply
+    after a model change. Under each assistant message (visible on hover on desktop, always on
+    touch): icon buttons Copy and Retry (last message only) with tooltips, and a 12 px mono
+    `--text-tertiary` stats line ("42 tok/s · 1,204 tokens · Gemma 4 12B").
+    **Thinking** block above the answer: a single row "Thinking…" (with a gentle text shimmer
+    while streaming) or "Thought for 12 s" with a chevron; collapsed by default; expanded content
+    in 14 px `--text-secondary` with a 2 px `--border-strong` left rule.
+    While streaming: a small 8 px accent dot that pulses gently at the end of the text (no block
+    cursor); auto-scroll only if the user is already at the bottom; otherwise a round "↓" button
+    (surface-raised, 32 px) above the composer.
+    Errors: an inline notice under the reply (`--danger` icon, plain sentence, Retry button).
+    "Stopped" shown quietly as tertiary text.
+  * **Composer** (bottom, sticky; centred on the empty state): `--surface`, 1 px `--border`, radius
+    22, soft shadow; on focus the border becomes `--border-strong` (no glow, no ring around the
+    whole composer). Auto-growing textarea (max ~40% of viewport, 16 px) with placeholder "How
+    can I help you today?". Bottom row: **+** icon button (attach images; only enabled when the
+    current model has vision, otherwise a tooltip explains why; also drag & drop with a dashed
+    accent drop overlay, and paste; previews as 56 px rounded thumbnails with a ✕; images are
+    downscaled in the browser to max 1600 px JPEG/PNG before upload); on the right the **model
+    picker** button (13 px model name + chevron, ghost style) and the **Send** button (32 px
+    `--accent` circle, `--on-accent` up-arrow icon; disabled: `--active` fill, tertiary arrow;
+    while generating it becomes a **Stop** button: `--text` circle with a dark square). Enter
+    sends, Shift+Enter new line (configurable), `Esc` stops. With no model, Send is disabled and a
+    one-line hint sits under the composer. If the model is still loading, sending is allowed: the
+    message shows immediately and the reply starts when the model is ready (the server waits); a
+    slim line under the composer reads "Loading Gemma 4 12B · 64%" with a 2 px progress bar.
+    A one-line 12 px tertiary disclaimer under the composer on the empty state only: "Runs
+    privately on your PC."
+* **Model picker** (popover above the composer button, 340 px, like Claude's): installed models,
+  each row with name (14 px, 500) and a detail line (12 px tertiary: "Q4_K_M · 7.3 GB" in mono,
+  then "· Fits your GPU" coloured by fit: accent / warning / danger), an accent check on the
+  current one, a thin progress bar on the loading one. Selecting switches immediately (POST
+  /api/models/select) and shows progress in the button. Footer (separated by a hairline):
+  "Get more models…" (opens Settings → Models → Download) and "Unload model (free GPU memory)".
+* **Settings** (centred dialog 880 × 640 max on desktop with a 200 px left nav; a full-screen
+  sheet with a grouped list on phones). Each page: 20 px title, then groups of rows; each row has
+  a label (14 px), an optional description (13 px secondary) and the control right-aligned
+  (switch, select, segmented control, button); rows separated by hairlines. Switches 36 × 20,
+  accent when on. Buttons: primary (accent fill), secondary (`--surface` + border), ghost, and
+  destructive (danger text; danger fill only inside confirm dialogs).
   * **General**: your name, open chat at startup, start with Windows, open as app window vs
-    browser, Enter to send, digital rain on/off.
-  * **Models**: installed list (rename-free; shows size, quant, fit, state; per-model settings
-    sheet: context size select [Auto, 4K, 8K, 16K, 32K, 64K, 128K, Max], GPU layers [Auto, All,
-    number], thinking [Auto, On, Off], temperature/top-p/top-k/min-p sliders with "Default"
-    reset, system prompt, vision toggle when available; Delete for downloaded models), model folders
-    (add path text field, remove, "Rescan"), and a **Download** tab showing the catalog with
-    fit badges ("Runs great on your GPU", "Runs, partly on CPU", "Too big for this PC") and a
-    Download button with progress bars from `Status.downloads`, plus a field to paste any Hugging Face
-    `user/repo:QUANT`.
-  * **Connect iPhone**: big QR code + code `ABCD-EFGH` + expiry countdown + "Generate new code";
-    step-by-step text (1. Install Tailscale on PC and iPhone, sign in with the same account. 2.
-    Turn on remote access below. 3. Scan this code with the iPhone camera. 4. In Safari tap Share →
-    Add to Home Screen). Paired devices list with rename/remove.
-  * **Remote access**: mode radio (Off / Tailscale (recommended) / Home Wi-Fi only) with the
-    RemoteStatus state, message, URL (copy button) and the actionUrl as a button.
-  * **llama.cpp**: installed version + backend, update available badge, "Install / Update" with
+    browser, Enter to send, background animation.
+  * **Models**: installed list (size, quant, fit, state; per-model settings sheet: context size
+    select [Auto, 4K, 8K, 16K, 32K, 64K, 128K, Max], GPU layers [Auto, All, number], thinking
+    [Auto, On, Off], temperature/top-p/top-k/min-p sliders with a "Reset" link, system prompt,
+    vision toggle when available; Delete for downloaded models), model folders (add path text
+    field, remove, "Rescan"), and a **Download** tab showing the catalog as clean cards (name,
+    one-line description, size, a small fit label: "Runs great on your GPU", "Runs, partly on
+    CPU", "Too big for this PC") with a Download button and a slim progress bar from
+    `Status.downloads`, plus a field to paste any Hugging Face `user/repo:QUANT`.
+  * **Connect iPhone**: QR code on a white rounded tile (scanners need contrast), the code
+    `ABCD-EFGH` in large mono with letter-spacing, an expiry countdown and "Generate new code";
+    numbered steps (1. Install Tailscale on the PC and iPhone and sign in with the same account.
+    2. Turn on remote access below. 3. Scan this code with the iPhone camera. 4. In Safari tap
+    Share → Add to Home Screen). Paired devices list with rename/remove.
+  * **Remote access**: segmented control (Off / Tailscale (recommended) / Home Wi-Fi only) with
+    the RemoteStatus state as a status line, message, URL (copy button) and the actionUrl as a
+    button.
+  * **llama.cpp**: installed version + backend, "Update available" badge, "Install / Update" with
     backend choice (Recommended, CUDA, Vulkan, CPU, ...), devices list, VC++ runtime warning with
     download link, Restart server, open classic Llama Chat (PC only).
-  * **Logs**: server/app log viewer (monospace, auto-refresh while open, copy button).
-  * **About**: version, links to the GitHub repo and docs.
-* **First run** (Status.firstRun): a full-screen onboarding over the rain: (1) welcome + detected
-  hardware, (2) install llama.cpp (one button, recommended backend preselected, progress), (3) pick
-  a model: models found on disk, or recommended downloads with fit badges, (4) done → chat.
-* **Toasts** for transient messages (bottom center), e.g. "Switched to Qwen 3.6 35B".
-* **Connection lost** banner when `/api/events` drops; auto-reconnect with backoff; status dot in
-  the top bar turns amber/red.
+  * **Logs**: server/app log viewer (mono 12 px on `--code-bg`, auto-refresh while open, copy).
+  * **About**: mark + version, links to the GitHub repo and docs.
+* **First run** (Status.firstRun): a full-screen, centred, card-less flow over the faint background
+  animation with a 4-step progress indicator (small dots/segments): (1) welcome + detected
+  hardware, (2) install llama.cpp (one primary button, recommended backend preselected, progress
+  bar with plain-English status), (3) pick a model: models found on disk, or recommended downloads
+  with fit labels, (4) done → chat.
+* **Toasts** (bottom centre above the composer, `--surface-raised`, 14 px, icon + text, auto-hide
+  4 s), e.g. "Switched to Qwen 3.6 35B".
+* **Connection lost**: a slim banner at the top of the main column ("Reconnecting…" with a small
+  spinner) when `/api/events` drops; auto-reconnect with backoff; the sidebar status dot turns
+  warning/danger.
+* **Loading** (first paint before status arrives): the sidebar and composer skeletons in final
+  position (subtle `--surface` shimmer), never a blank page or spinner-only screen.
 
 Phone (< 900 px): sidebar becomes a slide-over drawer (hamburger at top-left, swipe from the left
-edge to open, tap outside to close); top bar shows title + new-chat button; composer pinned to the
-bottom above the keyboard (use `visualViewport` to keep it visible; `env(safe-area-inset-*)`
-padding; `viewport-fit=cover`); 16 px inputs to avoid iOS zoom; tap targets ≥ 44 px; message
-actions always visible; settings as a full-screen sheet.
+edge to open, dimmed scrim, tap outside to close); top bar shows menu button, title, new-chat
+button; composer pinned to the bottom above the keyboard (use `visualViewport` to keep it visible;
+`env(safe-area-inset-*)` padding; `viewport-fit=cover`); 16 px inputs to avoid iOS zoom; tap
+targets ≥ 44 px; message actions always visible; settings as a full-screen sheet; menus as bottom
+sheets.
 
 ## Behaviour details
 
@@ -125,27 +229,45 @@ actions always visible; settings as a full-screen sheet.
   (`visibilitychange`).
 * Routing with the URL hash: `#/chat/<id>`, `#/new`, `#/settings/<tab>`; `#pair=CODE` triggers
   pairing. Back button works.
-* Pairing screen (when `/api/auth` says not authenticated): rain background, logo, a code input
-  (auto-uppercase, accepts with/without dash), device name prefilled ("iPhone" / "Browser"), and
-  a Connect button; on success go to chat. If the URL had `#pair=CODE`, pair automatically and then
-  show a hint "Tip: tap Share → Add to Home Screen to use Oracle like an app" on iOS Safari (not
-  standalone). Keep `#pair=CODE` in the URL until the first chat loads so that "Add to Home Screen"
-  captures it (the home-screen app has separate storage and pairs itself with the same code).
+* Pairing screen (when `/api/auth` says not authenticated): faint background animation, centred
+  column (max 380 px): mark, "Connect to Oracle" (24 px), one sentence of help, a code input
+  (mono, auto-uppercase, accepts with/without dash, formats as ABCD-EFGH), device name prefilled
+  ("iPhone" / "Browser"), and a full-width primary Connect button; on success go to chat. If the
+  URL had `#pair=CODE`, pair automatically and then show a hint "Tip: tap Share → Add to Home
+  Screen to use Oracle like an app" on iOS Safari (not standalone). Keep `#pair=CODE` in the URL
+  until the first chat loads so that "Add to Home Screen" captures it (the home-screen app has
+  separate storage and pairs itself with the same code).
 * Markdown (`markdown.js`): escape ALL HTML first, then render: headings, paragraphs, bold,
-  italic, strikethrough, inline code, fenced code blocks (language label + Copy button; light
-  keyword highlighting for common languages is optional), block quotes, ordered/unordered/task
-  lists (nested), tables (GFM), horizontal rules, links (only http/https/mailto; `target=_blank
-  rel=noopener noreferrer`), autolinks. Incremental-friendly: re-render the message on each
-  animation frame while streaming (throttled), never `innerHTML` raw model text. Math: render
-  `$...$`/`$$...$$` as monospace code (no library). Unit-testable as an ES module exporting
+  italic, strikethrough, inline code (`--surface` fill, radius 6, 0.9em mono), fenced code blocks
+  (`--code-bg`, 1 px border, radius 12, a header row with the language label in 12 px mono
+  tertiary and a ghost Copy button that briefly shows "Copied"; light keyword highlighting for
+  common languages in muted, harmonious colours is optional), block quotes, ordered/unordered/task
+  lists (nested), tables (GFM; hairline borders, header row on `--surface`, horizontally
+  scrollable), horizontal rules, links (accent, underline on hover; only http/https/mailto;
+  `target=_blank rel=noopener noreferrer`), autolinks. Incremental-friendly: re-render the message
+  on each animation frame while streaming (throttled), never `innerHTML` raw model text. Math:
+  render `$...$`/`$$...$$` as monospace code (no library). Unit-testable as an ES module exporting
   `renderMarkdown(text) -> htmlString`.
 * Accessibility: semantic landmarks, focus-visible rings, aria-live polite region for the
-  streaming reply's completion, labelled buttons, keyboard navigable menus, contrast ≥ 4.5:1.
+  streaming reply's completion, labelled icon buttons (aria-label + tooltip), keyboard navigable
+  menus (arrow keys, Esc, focus return), contrast ≥ 4.5:1.
 * PWA: manifest (`name` "Oracle", `short_name` "Oracle", `display` "standalone", `background_color`
-  and `theme_color` `#020703`, icons 192/512 + maskable) WITHOUT `start_url` (so a Home Screen
+  and `theme_color` `#0d0f0e`, icons 192/512 + maskable) WITHOUT `start_url` (so a Home Screen
   install keeps the current URL incl. `#pair=`), `apple-touch-icon`, `apple-mobile-web-app-title`,
-  `theme-color` meta, `viewport-fit=cover`.
+  `apple-mobile-web-app-status-bar-style` `black-translucent`, `theme-color` meta,
+  `viewport-fit=cover`.
 * CSP-friendly: no inline scripts or inline event handlers (the server sends
   `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'`).
 * Performance: first paint < 300 ms on the PC; no layout shift when the model status changes;
   virtualize nothing (chats are small) but render long chats incrementally.
+
+## Quality bar (check before calling it done)
+
+Review screenshots of every screen at 1440 × 900 and on an iPhone 15 Pro viewport and fix anything
+that fails: consistent spacing and alignment on the 4 px grid; no text touching edges; no
+overflowing or clipped labels (long chat titles, long model names, long code lines); balanced
+empty states; every icon button has a tooltip and the same visual weight; hover/focus/disabled
+states visible but subtle; nothing looks like a default browser control (selects, sliders,
+checkboxes, scrollbars, file inputs are all styled); colours only from the token table; the
+Matrix nod is noticeable but quiet. If something would look out of place in a polished commercial
+app, it is wrong.

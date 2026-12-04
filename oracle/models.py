@@ -1,0 +1,1125 @@
+"""Models: find GGUF files on disk, name them, and judge what fits this PC.
+
+* ``scan()`` walks the model folders from Settings (in a worker thread),
+  groups split files, pairs image projectors (mmproj) with their model and
+  flags files llama-server could not use.
+* ``friendly_name()`` / ``friendly_from_router_id()`` turn file names, GGUF
+  metadata and Hugging Face ids into names like "Gemma 4 12B".
+* ``CATALOG`` is the curated list of downloads; ``catalog_for()`` adds a
+  plain-English fit verdict for this PC (``fit_verdict()``).
+* ``auto_context()`` picks a context size when llama.cpp runs on the CPU.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import hashlib
+import json
+import logging
+import os
+import re
+import sys
+import threading
+from collections import OrderedDict
+from dataclasses import asdict, dataclass, field
+from typing import Any, Optional
+
+from oracle.config import read_json, write_bytes_atomic
+from oracle.gguf import GGUFMeta, read_meta
+from oracle.schema import CatalogEntry, Hardware
+
+log = logging.getLogger(__name__)
+
+IS_WINDOWS = sys.platform == "win32"
+GiB = 1024 ** 3
+
+MAX_DEPTH = 4  # folder levels below each model folder
+MAX_DIRS = 20_000  # safety net for huge trees (e.g. a whole drive added as a model folder)
+MAX_GGUF_FILES = 5_000
+CACHE_VERSION = 1
+
+# llama-server's INI parser (common/preset.cpp) ends a value at ';' or '#' (comments) and at a
+# line break. Brackets are ordinary characters inside a value. Other control characters (DEL
+# included) are refused by Oracle's preset writer too (llamasrv._ini_problem).
+_BAD_INI_CHARS = (";", "#", "\n", "\r")
+_DRAFT_PREFIXES = ("mtp-", "dflash-", "dspark-", "eagle3-")  # speculative-decoding sidecars
+_SKIP_DIR_NAMES = frozenset({"node_modules", "$recycle.bin", "system volume information"})
+
+# Windows file attributes (st_file_attributes)
+_FILE_ATTRIBUTE_HIDDEN = 0x2
+_FILE_ATTRIBUTE_OFFLINE = 0x1000
+_FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x40000
+_FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x400000
+_CLOUD_ONLY = _FILE_ATTRIBUTE_OFFLINE | _FILE_ATTRIBUTE_RECALL_ON_OPEN | _FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+
+_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_SPLIT_RE = re.compile(r"^(?P<prefix>.+)-(?P<idx>\d{5})-of-(?P<cnt>\d{5})\.gguf$", re.IGNORECASE)
+_SPLIT_SUFFIX_RE = re.compile(r"-\d{5}-of-\d{5}$", re.IGNORECASE)
+
+# Quantization tokens in file names, e.g. Q4_K_M, UD-Q4_K_XL, IQ3_XXS, Q8_0, BF16, MXFP4_MOE.
+_QUANT_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?P<ud>UD[-_])?(?P<q>"
+    r"IQ[1-4]_(?:XXS|XS|NL|S|M)"
+    r"|Q[1-8]_K(?:_(?:XXL|XL|XS|S|M|L))?"
+    r"|Q[1-8]_[01](?:_[48]_[48])?"
+    r"|TQ[12]_0"
+    r"|MXFP4(?:_MOE)?"
+    r"|NVFP4"
+    r"|F8_E4M3"
+    r"|BF16|FP16|F16|FP32|F32"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_PRECISION_RE = re.compile(r"(?<![a-z0-9])(bf16|fp16|f16|q8_0|fp32|f32)(?![a-z0-9])")
+
+# Parameter-count tokens: 12B, 0.6B, 270M, 8x7B, A3B (active), E4B (effective).
+_SIZE_RE = re.compile(r"^\d+(?:\.\d+)?[BMT]$", re.IGNORECASE)
+_MOE_SIZE_RE = re.compile(r"^\d+x\d+(?:\.\d+)?[BMT]$", re.IGNORECASE)
+_ACTIVE_RE = re.compile(r"^A\d+(?:\.\d+)?[BM]$", re.IGNORECASE)
+_EFFECTIVE_RE = re.compile(r"^E\d+(?:\.\d+)?[BM]$", re.IGNORECASE)
+_NAME_VERSION_RE = re.compile(r"^([A-Za-z]{3,})(\d+(?:\.\d+)*)$")  # Qwen3.6 -> Qwen 3.6
+_HEX_RE = re.compile(r"^[0-9a-f]{12,}$", re.IGNORECASE)
+_WORD_SPLIT_RE = re.compile(r"[\s_\-]+|(?<!\d)\.|\.(?!\d)")
+
+_ACRONYMS = {
+    "gpt": "GPT", "oss": "OSS", "glm": "GLM", "moe": "MoE", "vl": "VL", "hf": "HF", "llm": "LLM",
+    "ai": "AI", "lm": "LM", "ud": "UD", "mtp": "MTP", "qat": "QAT", "sft": "SFT", "dpo": "DPO",
+}
+_GENERIC_TAIL = frozenset({"it", "instruct", "chat", "gguf", "hf", "i1", "imat", "imatrix"})
+_GENERIC_FINETUNE = frozenset({"it", "instruct", "chat", "hf"})
+_JUNK_LABELS = frozenset({
+    "model", "models", "hf", "workspace", "merged", "output", "out", "tmp", "temp", "llm", "gguf",
+    "unknown", "converted", "none", "null", "untitled", "checkpoint", "pytorch_model",
+})
+
+_FTYPE_NAMES: dict[int, str] = {
+    0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 4: "Q4_1_F16", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1",
+    10: "Q2_K", 11: "Q3_K_S", 12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S", 15: "Q4_K_M",
+    16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K", 19: "IQ2_XXS", 20: "IQ2_XS", 21: "Q2_K_S",
+    22: "IQ3_XS", 23: "IQ3_XXS", 24: "IQ1_S", 25: "IQ4_NL", 26: "IQ3_S", 27: "IQ3_M",
+    28: "IQ2_S", 29: "IQ2_M", 30: "IQ4_XS", 31: "IQ1_M", 32: "BF16", 33: "Q4_0_4_4",
+    34: "Q4_0_4_8", 35: "Q4_0_8_8", 36: "TQ1_0", 37: "TQ2_0", 38: "MXFP4", 39: "NVFP4",
+    40: "Q1_0", 41: "Q2_0", 42: "F8_E4M3",
+}
+_FTYPE_GUESSED = 1024
+
+
+@dataclass
+class LocalModel:
+    """A model file (or split set) found in one of the user's folders."""
+
+    id: str  # slug of the file name without .gguf / -0000N-of-0000M; unique; only [A-Za-z0-9._-]
+    name: str  # "Gemma 4 12B"
+    path: str  # first shard
+    shards: list[str]  # other shards in order
+    mmproj: str  # projector path or ""
+    size_bytes: int  # all shards
+    quant: str
+    params: str
+    arch: str
+    context_max: int
+    moe: bool
+    mtime: float
+    usable: bool = True
+    problem: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Names
+# ---------------------------------------------------------------------------
+
+
+def quant_name(file_type: int) -> str:
+    """llama_ftype (GGUF ``general.file_type``) -> "Q4_K_M", "Q8_0", "F16", "BF16", "MXFP4", ...
+
+    Returns "" for unknown values (and for -1, "not set")."""
+    if isinstance(file_type, bool) or not isinstance(file_type, int) or file_type < 0:
+        return ""
+    return _FTYPE_NAMES.get(file_type & ~_FTYPE_GUESSED, "")
+
+
+def quant_from_filename(name: str) -> str:
+    """The quantization named in a file name, upper-cased: "Q4_K_M", "UD-Q4_K_XL",
+    "IQ3_XXS", "Q8_0", "F16", "BF16", "MXFP4", "Q4_0" ... or "" if none.
+    FP16/FP32 are reported as F16/F32. The last match wins."""
+    m = _last_quant_match(_basename(name))
+    return _quant_text(m) if m else ""
+
+
+def _last_quant_match(text: str) -> Optional[re.Match[str]]:
+    last = None
+    for m in _QUANT_RE.finditer(text):
+        last = m
+    return last
+
+
+def _quant_text(m: re.Match[str]) -> str:
+    q = m.group("q").upper()
+    q = {"FP16": "F16", "FP32": "F32"}.get(q, q)
+    return ("UD-" + q) if m.group("ud") else q
+
+
+def _strip_quant(text: str) -> str:
+    m = _last_quant_match(text)
+    if not m:
+        return text
+    return (text[:m.start()] + text[m.end():]).strip(" -_.")
+
+
+def _basename(path: str) -> str:
+    """Last path component for both Windows and POSIX separators."""
+    return re.split(r"[\\/]", str(path or ""))[-1]
+
+
+def _model_stem(file_name: str) -> str:
+    """File name without folder, ``.gguf`` and the split suffix."""
+    base = _basename(file_name)
+    if base.lower().endswith(".gguf"):
+        base = base[:-5]
+    return _SPLIT_SUFFIX_RE.sub("", base)
+
+
+def _clean(text: str) -> str:
+    return "".join(ch for ch in (text or "") if ch >= " " and ch != "\x7f").strip()
+
+
+def _is_size(tok: str) -> bool:
+    return bool(_SIZE_RE.match(tok) or _MOE_SIZE_RE.match(tok))
+
+
+def _pretty_token(tok: str) -> str:
+    low = tok.lower()
+    if low in _ACRONYMS:
+        return _ACRONYMS[low]
+    if _MOE_SIZE_RE.match(tok):
+        return low[:-1] + low[-1].upper()  # 8x7b -> 8x7B
+    if _SIZE_RE.match(tok) or _ACTIVE_RE.match(tok) or _EFFECTIVE_RE.match(tok):
+        return tok.upper()
+    m = _NAME_VERSION_RE.match(tok)
+    if m:
+        return f"{_pretty_token(m.group(1))} {m.group(2)}"
+    if tok.islower():
+        return tok[:1].upper() + tok[1:]
+    return tok
+
+
+def _words(text: str) -> list[str]:
+    """Split a label into display words, e.g. "gemma-4-12b-it" -> ["Gemma", "4", "12B", "It"],
+    "Qwen3.6-35B-A3B" -> ["Qwen 3.6", "35B-A3B"]."""
+    # Split on spaces, '-', '_' and on dots that are not inside a version number
+    # ("Instruct.i1" splits, "3.1" and "Qwen3.6" don't).
+    toks = [t for t in _WORD_SPLIT_RE.split(_strip_quant(_clean(text))) if t and t.strip(".")]
+    out: list[str] = []
+    for tok in toks:
+        tok = tok.strip(".")
+        pretty = _pretty_token(tok)
+        if out and _ACTIVE_RE.match(tok) and _is_size(out[-1]):
+            out[-1] = f"{out[-1]}-{pretty}"  # 35B A3B -> 35B-A3B
+        else:
+            out.append(pretty)
+    return out
+
+
+def _drop_generic_tail(words: list[str]) -> list[str]:
+    out = list(words)
+    while len(out) > 1 and out[-1].lower() in _GENERIC_TAIL:
+        out.pop()
+    return out
+
+
+def _usable_label(text: str) -> bool:
+    t = _clean(text)
+    if not t or len(t) > 80 or any(c in t for c in "/\\:"):
+        return False
+    if _HEX_RE.match(t) or t.lower() in _JUNK_LABELS:
+        return False
+    return any(c.isalpha() for c in t)
+
+
+def _contains_words(words: list[str], extra: list[str]) -> bool:
+    have = " ".join(words).lower().replace("-", " ").split()
+    want = " ".join(extra).lower().replace("-", " ").split()
+    return all(w in have for w in want)
+
+
+def _pretty_size_label(label: str) -> str:
+    """"35b-a3b" -> "35B-A3B", "12B" -> "12B"; "" unless every part is a size token."""
+    text = _clean(label)
+    if not text or len(text) > 24:
+        return ""
+    parts = [p for p in re.split(r"[\s_\-]+", text) if p]
+    ok = all(_is_size(p) or _ACTIVE_RE.match(p) or _EFFECTIVE_RE.match(p) for p in parts)
+    return "-".join(_pretty_token(p) for p in parts) if parts and ok else ""
+
+
+def friendly_name(meta: GGUFMeta | None, file_name: str) -> str:
+    """A short display name, e.g. "Gemma 4 12B", from GGUF metadata (basename +
+    size label + finetune, or general.name) with the file name as fallback.
+    Junk metadata (paths, commit hashes, "models") is ignored and generic
+    suffixes like "It"/"Instruct" are dropped."""
+    meta = meta if isinstance(meta, GGUFMeta) else GGUFMeta()
+    words: list[str] = []
+    label = _pretty_size_label(meta.size_label)
+    size = [label] if label else []
+    if _usable_label(meta.basename):
+        words = _words(meta.basename)
+        if size and not _contains_words(words, size):
+            words += size
+        if _usable_label(meta.finetune):
+            ft = [w for w in _words(meta.finetune) if w.lower() not in _GENERIC_FINETUNE]
+            if ft and not _contains_words(words, ft):
+                words += ft
+    elif _usable_label(meta.name):
+        words = _words(meta.name)
+        if size and not _contains_words(words, size):
+            words += size
+    if not words:
+        words = _words(_model_stem(file_name))
+    words = _drop_generic_tail(words)
+    name = " ".join(words).strip()[:80].strip()
+    return name or _model_stem(file_name)[:80] or "Model"
+
+
+def friendly_from_router_id(model_id: str) -> tuple[str, str]:
+    """Name and quant for a router model id.
+
+    "unsloth/gemma-4-12b-it-GGUF:Q4_K_M" -> ("Gemma 4 12B It", "Q4_K_M"). Ids
+    without a ":QUANT" tag (e.g. Oracle's own folder ids such as
+    "gemma-4-12b-it-Q4_K_M") take the quant from the name."""
+    mid = _clean(str(model_id or ""))
+    repo, sep, tag = mid.rpartition(":")
+    if not sep or "/" in tag:
+        repo, tag = mid, ""
+    tail = repo.rsplit("/", 1)[-1]
+    if tail.lower().endswith(".gguf"):
+        tail = tail[:-5]
+    tail = re.sub(r"[-_.]gguf$", "", tail, flags=re.IGNORECASE)
+    quant = tag.strip().upper() if tag.strip() else quant_from_filename(tail)
+    words = _words(_SPLIT_SUFFIX_RE.sub("", tail))
+    name = " ".join(words).strip()[:80].strip()
+    return (name or tail or mid or "Model"), quant
+
+
+def _params_from(meta: GGUFMeta, stem: str) -> str:
+    label = _pretty_size_label(meta.size_label)
+    if label:
+        return label
+    for word in _words(stem):
+        for part in word.split(" "):
+            head = part.split("-")[0]
+            if _is_size(head) or _EFFECTIVE_RE.match(head):
+                return part
+    return ""
+
+
+def _slug(stem: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-.")
+    return s[:100].strip("-.") or "model"
+
+
+# ---------------------------------------------------------------------------
+# Scan
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _File:
+    path: str
+    name: str
+    size: int
+    mtime: float
+    attrs: int = 0
+
+
+@dataclass
+class _Candidate:
+    first: _File
+    others: list[_File] = field(default_factory=list)
+    meta: Optional[GGUFMeta] = None
+    problems: list[str] = field(default_factory=list)
+    mmproj: str = ""
+
+
+_CLOUD_PROBLEM = ("This file is in OneDrive (or another cloud folder) but isn't downloaded to this PC. "
+                  "In File Explorer, right-click it and choose \"Always keep on this device\", then rescan.")
+
+
+# (path, size, mtime) -> metadata, or None for a file that couldn't be read (so a damaged or
+# hostile file is parsed once per change, not on every rescan).
+_meta_cache: OrderedDict[tuple[str, int, float], Optional[GGUFMeta]] = OrderedDict()
+_meta_lock = threading.Lock()
+_META_CACHE_MAX = 1024
+
+
+def _norm(p: str) -> str:
+    return os.path.normcase(os.path.normpath(os.path.abspath(p)))
+
+
+def _is_within(path: str, parent: str) -> bool:
+    if path == parent:
+        return True
+    parent = parent.rstrip("\\/")
+    return path.startswith(parent + os.sep) or (os.altsep is not None and path.startswith(parent + os.altsep))
+
+
+def _dir_key(path: str) -> Any:
+    try:
+        st = os.stat(path)
+        if st.st_ino:
+            return (st.st_dev, st.st_ino)
+    except OSError:
+        pass
+    return _norm(os.path.realpath(path))
+
+
+def _file_attrs(st: os.stat_result) -> int:
+    return int(getattr(st, "st_file_attributes", 0) or 0)
+
+
+def _is_cloud_only(attrs: int) -> bool:
+    """True for OneDrive/Dropbox "online-only" placeholders: reading them would
+    start a multi-gigabyte download."""
+    return bool(attrs & _CLOUD_ONLY)
+
+
+def _skip_dir(entry: os.DirEntry, skip: set[str]) -> bool:
+    name = entry.name
+    if name.startswith(".") or name.lower() in _SKIP_DIR_NAMES:
+        return True
+    if IS_WINDOWS:
+        try:
+            if _file_attrs(entry.stat(follow_symlinks=False)) & _FILE_ATTRIBUTE_HIDDEN:
+                return True
+        except OSError:
+            return True
+    return _norm(entry.path) in skip
+
+
+def clean_folder(text: str) -> str:
+    """A folder or file path as typed or pasted: surrounding spaces and the quotes Windows
+    Explorer's "Copy as path" adds are removed (a '"' can't be part of a Windows path)."""
+    if not isinstance(text, str):
+        return ""
+    out = text.strip()
+    while len(out) >= 2 and out[0] == out[-1] and out[0] in "\"'":
+        out = out[1:-1].strip()
+    return out.strip('"').strip()
+
+
+def _walk(folders: list[str], skip_dirs: list[str]) -> list[tuple[str, list[_File]]]:
+    """Collect .gguf files per folder (folders in discovery order, files sorted)."""
+    skip = {_norm(os.path.expanduser(d)) for d in skip_dirs if isinstance(d, str) and d.strip()}
+    by_dir: dict[str, list[_File]] = {}
+    order: list[str] = []
+    seen_dirs: set[Any] = set()
+    seen_files: set[str] = set()
+    n_dirs = 0
+    for root in folders:
+        root = clean_folder(root) if isinstance(root, str) else ""
+        if not root or "\x00" in root:
+            continue
+        root = os.path.abspath(os.path.expandvars(os.path.expanduser(root)))
+        if not os.path.isdir(root):
+            log.info("model scan: the folder %s doesn't exist (or can't be opened)", root)
+            continue
+        nroot = _norm(root)
+        if any(_is_within(nroot, s) for s in skip):
+            log.info("model scan: skipping %s (it is inside llama.cpp's download cache)", root)
+            continue
+        stack: list[tuple[str, int]] = [(root, 0)]
+        while stack:
+            d, depth = stack.pop()
+            key = _dir_key(d)
+            if key in seen_dirs:
+                continue
+            seen_dirs.add(key)
+            n_dirs += 1
+            if n_dirs > MAX_DIRS:
+                log.warning("model scan: stopped after %d folders; add a more specific model folder", MAX_DIRS)
+                return [(k, by_dir[k]) for k in order]
+            try:
+                with os.scandir(d) as it:
+                    entries = sorted(it, key=lambda e: e.name.lower())
+            except OSError as e:
+                log.debug("model scan: cannot list %s: %s", d, e)
+                continue
+            subdirs: list[str] = []
+            for entry in entries:
+                try:
+                    if entry.is_dir():
+                        if depth < MAX_DEPTH and not _skip_dir(entry, skip):
+                            subdirs.append(entry.path)
+                        continue
+                    name = entry.name
+                    if not name.lower().endswith(".gguf") or name.startswith(".") or not entry.is_file():
+                        continue
+                    np = _norm(entry.path)
+                    if np in seen_files:
+                        continue
+                    st = entry.stat()
+                except OSError:
+                    continue
+                if len(seen_files) >= MAX_GGUF_FILES:
+                    log.warning("model scan: stopped after %d GGUF files", MAX_GGUF_FILES)
+                    return [(k, by_dir[k]) for k in order]
+                seen_files.add(np)
+                if d not in by_dir:
+                    by_dir[d] = []
+                    order.append(d)
+                by_dir[d].append(_File(entry.path, name, int(st.st_size), float(st.st_mtime), _file_attrs(st)))
+            stack.extend((p, depth + 1) for p in reversed(subdirs))
+    return [(k, by_dir[k]) for k in order]
+
+
+def _meta_for(f: _File) -> Optional[GGUFMeta]:
+    """Read (or reuse) a file's metadata; None if it can't be read. Failures are remembered too
+    (until the file changes), and no error from one file can stop the scan."""
+    key = (_norm(f.path), f.size, f.mtime)
+    with _meta_lock:
+        if key in _meta_cache:
+            _meta_cache.move_to_end(key)
+            return _meta_cache[key]
+    meta: Optional[GGUFMeta]
+    try:
+        meta = read_meta(f.path)
+    except (OSError, ValueError) as e:
+        log.info("model scan: skipping %s: %s", f.path, e)
+        meta = None
+        if isinstance(e, OSError) and not isinstance(e, (FileNotFoundError, IsADirectoryError)):
+            return None  # possibly temporary (file in use): try again next time
+    except MemoryError:
+        log.warning("model scan: skipping %s: it needs too much memory to read", f.path)
+        meta = None
+    except Exception:  # noqa: BLE001 - one odd file must not break the whole scan
+        log.exception("model scan: skipping %s", f.path)
+        meta = None
+    with _meta_lock:
+        _meta_cache[key] = meta
+        while len(_meta_cache) > _META_CACHE_MAX:
+            _meta_cache.popitem(last=False)
+    return meta
+
+
+def _bad_chars(path: str) -> list[str]:
+    """The characters of ``path`` that Oracle can't write into llama-server's preset file."""
+    out = [c for c in _BAD_INI_CHARS if c in path]
+    for ch in path:
+        o = ord(ch)
+        if (o < 32 and ch not in "\t\r\n") or o == 127:
+            out.append("\x00")  # stands for "a control character"
+            break
+    for ch in path:
+        if 0xD800 <= ord(ch) <= 0xDFFF:
+            out.append("\ud800")  # stands for "a character that isn't valid text"
+            break
+    return out
+
+
+def _describe_chars(chars: list[str]) -> str:
+    names = []
+    for c in chars:
+        if c in "\r\n":
+            label = "a line break"
+        elif c == "\x00":
+            label = "a control character"
+        elif c == "\ud800":
+            label = "a character Windows can't show as text"
+        else:
+            label = f"'{c}'"
+        if label not in names:
+            names.append(label)
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def path_problem(path: str) -> str:
+    """Plain-English problem for a path llama-server's preset file can't hold, or "".
+
+    Refused: ';' and '#' (llama.cpp reads them as the start of a comment), line breaks, other
+    control characters and text that can't be written as UTF-8 (e.g. a broken file name)."""
+    bad = _bad_chars(path)
+    if not bad:
+        return ""
+    cut = max(path.rfind("/"), path.rfind("\\"))
+    folder, name = path[:cut + 1], path[cut + 1:]
+    if _bad_chars(name) and not _bad_chars(folder):
+        return (f"The file name contains {_describe_chars(_bad_chars(name))}, which llama.cpp can't read. "
+                "Rename the file, then rescan.")
+    return (f"The folder name contains {_describe_chars(_bad_chars(folder))}, which llama.cpp can't read. "
+            "Rename the folder (or move the model to another folder), then rescan.")
+
+
+def _projector_rank(f: _File, meta: Optional[GGUFMeta]) -> int:
+    m = _PRECISION_RE.search(f.name.lower())
+    tok = m.group(1) if m else ""
+    if tok in ("f16", "fp16"):
+        return 0
+    if tok == "bf16":
+        return 1
+    if tok == "q8_0":
+        return 2
+    if not tok and meta is not None:
+        return {1: 0, 32: 1, 7: 2}.get(meta.file_type, 3)
+    return 3
+
+
+def _alnum(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+
+
+def _file_family(stem: str) -> str:
+    return _alnum(_strip_quant(stem))
+
+
+def _meta_family(meta: Optional[GGUFMeta]) -> str:
+    if meta is None:
+        return ""
+    if _usable_label(meta.basename):
+        return _alnum(meta.basename + meta.size_label)
+    return _alnum(meta.name) if _usable_label(meta.name) else ""
+
+
+def _projector_family(f: _File) -> str:
+    stem = _model_stem(f.name).lower().replace("mmproj", " ")
+    stem = _PRECISION_RE.sub(" ", stem)
+    stem = re.sub(r"(?<![a-z0-9])model(?![a-z0-9])", " ", stem)
+    return _file_family(stem)
+
+
+def _pair_projectors(cands: list[_Candidate], projectors: list[tuple[_File, GGUFMeta]]) -> None:
+    usable = [(f, m) for f, m in projectors if not path_problem(f.path)]
+    if not cands or not usable:
+        return
+    file_fams = {_file_family(_model_stem(c.first.name)) for c in cands}
+    meta_fams = {_meta_family(c.meta) for c in cands}
+    one_family = len(cands) == 1 or len(file_fams) == 1 or (len(meta_fams) == 1 and "" not in meta_fams)
+    for c in cands:
+        fam = _file_family(_model_stem(c.first.name))
+        mfam = _meta_family(c.meta)
+        scored: list[tuple[int, int, str, str]] = []  # (-match strength, rank, name, path)
+        for f, m in usable:
+            strength = 0
+            pfam = _projector_family(f)
+            if len(pfam) >= 4 and pfam in fam:
+                strength = len(pfam)
+            pmeta = _meta_family(m)
+            if len(mfam) >= 4 and pmeta == mfam:
+                strength = max(strength, 1000)
+            if strength or one_family:
+                scored.append((-strength, _projector_rank(f, m), f.name.lower(), f.path))
+        if scored:
+            c.mmproj = min(scored)[3]
+
+
+def _candidates_in_dir(files: list[_File]) -> list[_Candidate]:
+    singles: list[_Candidate] = []
+    projectors: list[tuple[_File, GGUFMeta]] = []
+    splits: dict[tuple[str, int], dict[int, _File]] = {}
+    for f in files:
+        low = f.name.lower()
+        if low.startswith(_DRAFT_PREFIXES):
+            continue  # draft / multi-token-prediction sidecars, not chat models
+        sm = _SPLIT_RE.match(f.name)
+        if "mmproj" in low:
+            if sm or _is_cloud_only(f.attrs):
+                continue
+            meta = _meta_for(f)
+            if meta is not None:
+                projectors.append((f, meta))
+            continue
+        if sm:
+            idx, cnt = int(sm.group("idx")), int(sm.group("cnt"))
+            if 1 <= idx <= cnt:
+                splits.setdefault((sm.group("prefix").lower(), cnt), {})[idx] = f
+            continue
+        if _is_cloud_only(f.attrs):
+            singles.append(_Candidate(f, problems=[_CLOUD_PROBLEM]))
+            continue
+        meta = _meta_for(f)
+        if meta is None:
+            continue
+        if meta.is_projector:
+            projectors.append((f, meta))
+            continue
+        if meta.type in ("adapter", "imatrix") or meta.tensor_count == 0:
+            continue  # LoRA adapters, importance matrices, vocabulary-only files
+        singles.append(_Candidate(f, meta=meta))
+
+    for (_prefix, cnt), parts in splits.items():
+        first = parts.get(1)
+        if first is None:
+            log.info("model scan: split model without its first part ignored: %s", next(iter(parts.values())).path)
+            continue
+        others = [parts[i] for i in sorted(parts) if i != 1]
+        cand = _Candidate(first, others)
+        if any(_is_cloud_only(p.attrs) for p in parts.values()):
+            cand.problems.append(_CLOUD_PROBLEM)
+        else:
+            meta = _meta_for(first)
+            if meta is None:
+                continue
+            if meta.is_projector or meta.type in ("adapter", "imatrix"):
+                continue
+            cand.meta = meta
+        if len(parts) < cnt:
+            cand.problems.append(
+                f"This model is split into {cnt} files but only {len(parts)} are in the folder. "
+                "Download the missing parts into the same folder, then rescan.")
+        singles.append(cand)
+
+    _pair_projectors([c for c in singles if c.meta is not None], projectors)  # not cloud-only ones
+    return singles
+
+
+def _to_model(c: _Candidate) -> LocalModel:
+    meta = c.meta or GGUFMeta()
+    stem = _model_stem(c.first.name)
+    quant = quant_from_filename(c.first.name) or quant_name(meta.file_type)
+    problems = list(c.problems)
+    for p in [c.first.path] + [o.path for o in c.others]:
+        prob = path_problem(p)
+        if prob:
+            problems.insert(0, prob)
+            break
+    return LocalModel(
+        id=_slug(stem),
+        name=friendly_name(meta, c.first.name),
+        path=c.first.path,
+        shards=[o.path for o in c.others],
+        mmproj=c.mmproj,
+        size_bytes=c.first.size + sum(o.size for o in c.others),
+        quant=quant,
+        params=_params_from(meta, stem),
+        arch=meta.arch,
+        context_max=meta.context_length,
+        moe=meta.expert_count > 0,
+        mtime=c.first.mtime,
+        usable=not problems,
+        problem=problems[0] if problems else "",
+    )
+
+
+def _assign_ids(models: list[LocalModel]) -> None:
+    """Make ids unique (case-insensitively). The first file keeps the plain
+    slug; later duplicates get a short hash of their path, which stays the
+    same between scans."""
+    used: set[str] = set()
+    for m in models:
+        mid = m.id
+        if mid.lower() in used:
+            digest = hashlib.sha1(_norm(m.path).encode("utf-8", "replace")).hexdigest()
+            mid = f"{m.id[:90]}-{digest[:6]}"
+            n = 2
+            while mid.lower() in used:
+                mid = f"{m.id[:90]}-{digest[:6]}-{n}"
+                n += 1
+        m.id = mid
+        used.add(mid.lower())
+
+
+def scan_sync(folders: list[str], skip_dirs: list[str]) -> list[LocalModel]:
+    """Blocking version of ``scan()``."""
+    models: list[LocalModel] = []
+    for _d, files in _walk(list(folders or []), list(skip_dirs or [])):
+        for cand in _candidates_in_dir(files):
+            try:
+                models.append(_to_model(cand))
+            except Exception:  # noqa: BLE001 - one odd file must not break the whole scan
+                log.exception("model scan: could not describe %s", cand.first.path)
+    _assign_ids(models)
+    models.sort(key=lambda m: (m.name.lower(), m.quant, m.id.lower()))
+    return models
+
+
+async def scan(folders: list[str], skip_dirs: list[str]) -> list[LocalModel]:
+    """Find GGUF models in ``folders`` (runs in a worker thread).
+
+    Walks up to 4 folder levels deep, skipping hidden folders, ``node_modules``,
+    ``$RECYCLE.BIN``, ``System Volume Information`` and ``skip_dirs`` (pass the
+    Hugging Face cache: the router lists those models itself). Split models are
+    grouped (``path`` = part 1, ``shards`` = the rest); image projectors in the
+    same folder are paired (F16 preferred, then BF16, then Q8_0); projector,
+    draft (``mtp-``, ``dflash-``, ``dspark-``, ``eagle3-``), adapter and
+    vocabulary-only files are not listed; unreadable files are skipped. Paths
+    llama-server can't use are listed with ``usable=False`` and a ``problem``.
+    Sorted by name."""
+    return await asyncio.to_thread(scan_sync, list(folders or []), list(skip_dirs or []))
+
+
+# ---------------------------------------------------------------------------
+# Scan cache
+# ---------------------------------------------------------------------------
+
+
+def save_scan_cache(path: str | os.PathLike, models: list[LocalModel]) -> None:
+    """Write the scan result atomically (``models-cache.json``). ASCII JSON, so even a file
+    name that isn't valid text (possible on NTFS and Linux) can be stored."""
+    data = json.dumps({"version": CACHE_VERSION, "models": [asdict(m) for m in models]}, indent=2,
+                      ensure_ascii=True) + "\n"
+    write_bytes_atomic(path, data.encode("ascii"))
+
+
+def recheck_models(models: list[LocalModel]) -> list[LocalModel]:
+    """Cheap re-check of cached scan results before llama.cpp reads them (blocking: run it in a
+    thread): a model whose file is gone or is now an online-only OneDrive/Dropbox placeholder
+    (reading it would start a download of the whole file) is marked unusable; such a projector
+    is dropped. Returns new objects; the list order is kept."""
+    out: list[LocalModel] = []
+    for m in models:
+        m = copy.copy(m)
+        if m.usable:
+            for p in [m.path, *m.shards]:
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    m.usable, m.problem = False, ("The model file isn't there any more. Rescan your model "
+                                                  "folders.")
+                    break
+                if _is_cloud_only(_file_attrs(st)):
+                    m.usable, m.problem = False, _CLOUD_PROBLEM
+                    break
+        if m.mmproj:
+            try:
+                if _is_cloud_only(_file_attrs(os.stat(m.mmproj))):
+                    m.mmproj = ""
+            except OSError:
+                m.mmproj = ""
+        out.append(m)
+    return out
+
+
+def _model_from_dict(d: Any) -> Optional[LocalModel]:
+    if not isinstance(d, dict):
+        return None
+
+    def s(key: str) -> str:
+        v = d.get(key, "")
+        return v if isinstance(v, str) else ""
+
+    def i(key: str) -> int:
+        v = d.get(key, 0)
+        return max(0, v) if isinstance(v, int) and not isinstance(v, bool) else 0
+
+    mid, path = s("id"), s("path")
+    if not _ID_RE.match(mid) or not path:
+        return None
+    shards = d.get("shards", [])
+    if not isinstance(shards, list) or not all(isinstance(x, str) and x for x in shards):
+        return None
+    mtime = d.get("mtime", 0.0)
+    m = LocalModel(
+        id=mid, name=s("name") or friendly_name(None, _basename(path)), path=path, shards=list(shards),
+        mmproj=s("mmproj"), size_bytes=i("size_bytes"), quant=s("quant"), params=s("params"),
+        arch=s("arch"), context_max=i("context_max"), moe=d.get("moe") is True,
+        mtime=float(mtime) if isinstance(mtime, (int, float)) and not isinstance(mtime, bool) else 0.0,
+        usable=d.get("usable", True) is not False, problem=s("problem"),
+    )
+    if m.mmproj and path_problem(m.mmproj):
+        m.mmproj = ""
+    prob = next((p for p in (path_problem(x) for x in [m.path, *m.shards]) if p), "")
+    if prob:
+        m.usable, m.problem = False, prob
+    if not m.usable and not m.problem:
+        m.problem = "Oracle can't use this model. Rescan your model folders."
+    return m
+
+
+def load_scan_cache(path: str | os.PathLike) -> list[LocalModel]:
+    """Read the last scan result; [] if the file is missing or damaged.
+    Bad entries are dropped and paths are re-checked for characters
+    llama-server can't read."""
+    data = read_json(path, None)
+    if not isinstance(data, dict) or data.get("version") != CACHE_VERSION or not isinstance(data.get("models"), list):
+        return []
+    out: list[LocalModel] = []
+    seen: set[str] = set()
+    for item in data["models"]:
+        m = _model_from_dict(item)
+        if m is None or m.id.lower() in seen:
+            continue
+        seen.add(m.id.lower())
+        out.append(m)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Hugging Face cache
+# ---------------------------------------------------------------------------
+
+
+def hf_cache_files(model_id: str, cache_dir: Optional[str] = None) -> list[str]:
+    """The GGUF files of a downloaded model "user/repo:TAG" in llama.cpp's Hugging Face cache
+    (``<cache>/models--user--repo/snapshots/*/``): the model file(s) whose name ends with TAG
+    (llama.cpp's rule: the last "-" or "."-separated part, any case; all parts of a split
+    model) followed by the image projector, if one was downloaded. [] if nothing is found.
+    Blocking (a few stat calls)."""
+    key = _router_key(model_id) if isinstance(model_id, str) else None
+    if key is None:
+        return []
+    repo = model_id.rpartition(":")[0].strip()
+    user, _, name = repo.partition("/")
+    root = os.path.join(cache_dir or hf_cache_dir(), f"models--{user}--{name}", "snapshots")
+    tag = key[1]
+    try:
+        snaps = sorted((e for e in os.scandir(root) if e.is_dir()), key=lambda e: e.stat().st_mtime,
+                       reverse=True)
+    except OSError:
+        return []
+    for snap in snaps:
+        models: list[str] = []
+        projectors: list[str] = []
+        try:
+            for dirpath, _dirs, files in os.walk(snap.path):
+                for fn in sorted(files):
+                    if not fn.lower().endswith(".gguf"):
+                        continue
+                    full = os.path.join(dirpath, fn)
+                    if "mmproj" in fn.lower():
+                        projectors.append(full)
+                        continue
+                    stem = _SPLIT_SUFFIX_RE.sub("", fn[:-5])
+                    if re.split(r"[-.]", stem)[-1].upper() == tag:
+                        models.append(full)
+        except OSError:
+            continue
+        if models:
+            return models + projectors[:1]
+    return []
+
+
+def hf_cache_size(model_id: str, cache_dir: Optional[str] = None) -> int:
+    """Bytes on disk of a downloaded model (see hf_cache_files); 0 if unknown."""
+    total = 0
+    for f in hf_cache_files(model_id, cache_dir):
+        try:
+            total += os.path.getsize(f)
+        except OSError:
+            pass
+    return total
+
+
+def hf_cache_dir() -> str:
+    """Where llama.cpp keeps downloaded models (same order as llama.cpp's
+    hf-cache.cpp): LLAMA_CACHE, HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE,
+    HF_HOME/hub, XDG_CACHE_HOME/huggingface/hub, then ~/.cache/huggingface/hub
+    (USERPROFILE on Windows)."""
+    env = os.environ
+    for var, sub in (("LLAMA_CACHE", ()), ("HF_HUB_CACHE", ()), ("HUGGINGFACE_HUB_CACHE", ()),
+                     ("HF_HOME", ("hub",)), ("XDG_CACHE_HOME", ("huggingface", "hub"))):
+        value = env.get(var)
+        if value:
+            return os.path.join(value, *sub)
+    home = env.get("USERPROFILE" if IS_WINDOWS else "HOME") or os.path.expanduser("~")
+    return os.path.join(home, ".cache", "huggingface", "hub")
+
+
+# ---------------------------------------------------------------------------
+# Fit and context
+# ---------------------------------------------------------------------------
+
+FIT_TEXT = {
+    "gpu": "Runs great on your GPU",
+    "partial": "Runs, partly on CPU (slower)",
+    "partial-moe": "Runs, partly on CPU (still quick)",
+    "cpu": "Runs on your CPU",
+    "cpu-slow": "Runs on your CPU, but slowly",
+    "cpu-moe": "Runs on your CPU, fairly quick",
+    "too-big": "Too big for this PC",
+}
+_CPU_QUICK_LIMIT = 5 * GiB  # dense models up to this size are still pleasant on a CPU
+
+
+def _num(v: Any) -> int:
+    """A positive whole number from JSON-ish input; 0 for anything else."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v <= 0:  # v != v: NaN
+        return 0
+    return int(min(v, 1 << 62))
+
+
+def _best_gpu_vram(hw: Hardware) -> int:
+    gpus = hw.get("gpus")
+    if not isinstance(gpus, list):
+        return 0
+    best = 0
+    for g in gpus:
+        if isinstance(g, dict) and not g.get("integrated"):
+            best = max(best, _num(g.get("vramBytes")))
+    return best
+
+
+def needed_bytes(size_bytes: int) -> int:
+    """Memory a model needs to run: about its size x 1.15 + 1 GiB (context and buffers)."""
+    return int(size_bytes * 1.15) + GiB
+
+
+def fit_verdict(size_bytes: int, moe: bool, hw: Hardware) -> tuple[str, str]:
+    """Will a model of ``size_bytes`` run well on this PC?
+
+    Returns (fit, text): "gpu" if the best (non-integrated) GPU's memory holds
+    it; "partial" if GPU memory + 70% of RAM does (MoE models get a friendlier
+    text because their experts run fine on the CPU); "cpu" when there is no
+    usable GPU but RAM is enough; "too-big" otherwise; "unknown" (empty text)
+    when the size or the hardware is unknown."""
+    if not _num(size_bytes) or not isinstance(hw, dict) or not hw:
+        return "unknown", ""
+    need = needed_bytes(size_bytes)
+    vram = _best_gpu_vram(hw)
+    ram = _num(hw.get("ramBytes"))
+    if vram and vram >= need:
+        return "gpu", FIT_TEXT["gpu"]
+    if not ram:
+        return "unknown", ""
+    if vram:
+        if vram + 0.7 * ram >= need:
+            return "partial", FIT_TEXT["partial-moe" if moe else "partial"]
+        return "too-big", FIT_TEXT["too-big"]
+    if 0.7 * ram >= need:
+        if moe:
+            return "cpu", FIT_TEXT["cpu-moe"]
+        return "cpu", FIT_TEXT["cpu" if size_bytes <= _CPU_QUICK_LIMIT else "cpu-slow"]
+    return "too-big", FIT_TEXT["too-big"]
+
+
+_BIG_RAM = 28 * GiB  # PCs sold as "32 GB" report a little less (reserved / shared graphics memory)
+
+
+def auto_context(context_max: int, hw: Hardware) -> int:
+    """Context size for "Auto" when llama.cpp runs on the CPU: 8192 tokens, or
+    16384 with 32 GB of RAM or more; never above the model's maximum
+    (``context_max`` 0 = unknown). With a GPU, llama.cpp's --fit picks the
+    context instead, so this value is only used for CPU runs."""
+    ram = _num(hw.get("ramBytes")) if isinstance(hw, dict) else 0
+    ctx = 16384 if ram >= _BIG_RAM else 8192
+    cmax = _num(context_max)
+    return min(ctx, cmax) if cmax else ctx
+
+
+# ---------------------------------------------------------------------------
+# Catalog (see docs/dev/research/models-windows.md; checked 2026-12-04)
+# ---------------------------------------------------------------------------
+# Ids use a single-token tag (":Q4_K_M", never ":UD-Q4_K_M"): llama-server lists
+# cached downloads as "<repo>:<last token of the file name>", so these ids stay
+# the same before and after the download. ":Q4_K_M" also selects Unsloth's
+# "UD-Q4_K_M" file in repos that only have that one. Sizes = model file + the
+# image projector that is downloaded with it.
+
+CATALOG: list[CatalogEntry] = [
+    {
+        "id": "unsloth/gemma-4-12b-it-GGUF:Q4_K_M",
+        "name": "Gemma 4 12B",
+        "description": "Fast everyday model from Google, great for chat and writing. Can look at pictures.",
+        "sizeBytes": 7_121_861_440 + 175_115_840,
+        "params": "12B",
+        "tags": ["fast", "vision"],
+        "defaults": {"temperature": 1.0, "topP": 0.95, "topK": 64},
+    },
+    {
+        "id": "unsloth/Qwen3.8-27B-GGUF:Q4_K_M",
+        "name": "Qwen 3.8 27B",
+        "description": "Smart and thorough. Best for hard questions, coding and long documents. "
+                       "Can look at pictures. Quick only with a 24 GB graphics card.",
+        "sizeBytes": 16_564_259_744 + 931_146_432,
+        "params": "27B",
+        "tags": ["smart", "coding", "vision"],
+        "defaults": {"temperature": 1.0, "topP": 0.95, "topK": 20, "minP": 0.0, "presencePenalty": 0.0},
+    },
+    {
+        "id": "unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M",
+        "name": "Qwen 3.6 35B-A3B",
+        "description": "Very capable and still quick: it uses only a small part of itself for each word, "
+                       "so it runs well even when it doesn't fit on the graphics card. Can look at pictures.",
+        "sizeBytes": 22_100_000_000 + 903_000_000,
+        "params": "35B-A3B",
+        "tags": ["smart", "coding", "vision", "moe"],
+        "defaults": {"temperature": 1.0, "topP": 0.95, "topK": 20, "minP": 0.0, "presencePenalty": 1.5},
+    },
+    {
+        "id": "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
+        "name": "Gemma 4 E4B",
+        "description": "Small, quick model from Google for laptops and older PCs. "
+                       "Good for chat and writing. Can look at pictures.",
+        "sizeBytes": 4_977_171_584 + 990_372_672,
+        "params": "E4B",
+        "tags": ["small", "fast", "vision"],
+        "defaults": {"temperature": 1.0, "topP": 0.95, "topK": 64},
+    },
+    {
+        "id": "unsloth/Qwen3.5-4B-GGUF:Q4_K_M",
+        "name": "Qwen 3.5 4B",
+        "description": "The smallest pick: quick answers on almost any PC, even without a graphics card. "
+                       "Can look at pictures.",
+        "sizeBytes": 2_740_937_888 + 672_423_616,
+        "params": "4B",
+        "tags": ["small", "fast", "vision"],
+        "defaults": {"temperature": 0.7, "topP": 0.8, "topK": 20, "minP": 0.0, "presencePenalty": 1.5},
+    },
+]
+
+# Local file names (without .gguf) of the catalog downloads, so a copy the
+# user already keeps in a model folder counts as installed.
+_CATALOG_FILES: dict[str, str] = {
+    "unsloth/gemma-4-12b-it-GGUF:Q4_K_M": "gemma-4-12b-it-Q4_K_M",
+    "unsloth/Qwen3.8-27B-GGUF:Q4_K_M": "Qwen3.8-27B-UD-Q4_K_M",
+    "unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M": "Qwen3.6-35B-A3B-UD-Q4_K_M",
+    "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M": "gemma-4-E4B-it-Q4_K_M",
+    "unsloth/Qwen3.5-4B-GGUF:Q4_K_M": "Qwen3.5-4B-Q4_K_M",
+}
+
+
+def _router_key(model_id: str) -> Optional[tuple[str, str]]:
+    """("user/repo" lower-cased, tag as llama-server lists it) for "user/repo:TAG".
+    The router names cached files by the last "-"/"."-separated token, so
+    "UD-Q4_K_XL" and "Q4_K_XL" are the same download."""
+    repo, sep, tag = model_id.rpartition(":")
+    if not sep or "/" not in repo or not tag:
+        return None
+    return repo.strip().lower(), re.split(r"[-.]", tag.strip())[-1].upper()
+
+
+def catalog_entry(model_id: str) -> Optional[CatalogEntry]:
+    """The CATALOG entry for a downloaded model id (same repo and quant), or None."""
+    key = _router_key(model_id) if isinstance(model_id, str) else None
+    if key is None:
+        return None
+    for entry in CATALOG:
+        if _router_key(entry["id"]) == key:
+            return entry
+    return None
+
+
+def catalog_defaults(model_id: str) -> dict[str, Any]:
+    """The recommended settings (temperature, topK, ...) of a catalog model; {} for others."""
+    entry = catalog_entry(model_id)
+    return dict(entry.get("defaults") or {}) if entry else {}
+
+
+def _is_installed(entry_id: str, installed: set[str]) -> bool:
+    key = _router_key(entry_id)
+    local = _slug(_CATALOG_FILES.get(entry_id, "")).lower() if entry_id in _CATALOG_FILES else ""
+    for mid in installed:
+        if not isinstance(mid, str) or not mid:
+            continue
+        if ":" in mid:
+            if key is not None and _router_key(mid) == key:
+                return True
+        elif local and mid.lower() == local:
+            return True
+    return False
+
+
+def catalog_for(hw: Hardware, installed_ids: set[str]) -> list[CatalogEntry]:
+    """The catalog (curated order) with ``fit``/``fitText`` for this PC and
+    ``installed`` set when a model with the same repo and quant is already
+    downloaded (router id) or the same file is in a model folder (folder id).
+    Returns copies; ``CATALOG`` itself is never changed."""
+    installed = {m for m in (installed_ids or ()) if isinstance(m, str)}
+    hw = hw if isinstance(hw, dict) else {}
+    out: list[CatalogEntry] = []
+    for entry in CATALOG:
+        e: CatalogEntry = copy.deepcopy(entry)
+        fit, text = fit_verdict(e.get("sizeBytes", 0), "moe" in e.get("tags", []), hw)
+        e["fit"] = fit  # type: ignore[typeddict-item]
+        e["fitText"] = text
+        e["installed"] = _is_installed(e["id"], installed)
+        out.append(e)
+    return out

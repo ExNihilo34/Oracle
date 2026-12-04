@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import math
 import os
 import sys
 import tempfile
@@ -16,9 +18,15 @@ from collections.abc import Callable
 
 from oracle import APP_ID
 
+log = logging.getLogger(__name__)
+
 DEFAULT_PORT = 8484  # gateway: web app + API on 127.0.0.1
 DEFAULT_CLASSIC_PORT = 8485  # loopback-only proxy for llama.cpp's own "Llama Chat" UI
-ENV_HOME = "ORACLE_HOME"  # overrides the data folder (tests, portable use)
+ENV_HOME = "ORACLE_LOCALAI_HOME"  # overrides the data folder (tests, portable use)
+# The old name. It is also the standard variable of Oracle Database / Instant Client, so it is
+# honoured only when it can't be a database home (see _legacy_home).
+LEGACY_ENV_HOME = "ORACLE_HOME"
+MAX_IDLE_UNLOAD_MINUTES = 7 * 24 * 60  # a week; llama.cpp reads --sleep-idle-seconds as a 32-bit int
 
 
 @dataclass(frozen=True)
@@ -55,10 +63,19 @@ class Paths:
     @classmethod
     def default(cls) -> Paths:
         """%LOCALAPPDATA%\\Oracle on Windows; ~/.config/oracle (or the OS
-        equivalent) elsewhere; ORACLE_HOME overrides both."""
-        env = os.environ.get(ENV_HOME)
+        equivalent) elsewhere; ORACLE_LOCALAI_HOME overrides both.
+
+        The old variable ORACLE_HOME is still honoured, but only for a folder that doesn't
+        exist yet or holds nothing but Oracle's own files: Oracle Database and Instant Client
+        set ORACLE_HOME to their own program folder."""
+        env = custom_home()
         if env:
             return cls.at(env)
+        return cls.standard()
+
+    @classmethod
+    def standard(cls) -> Paths:
+        """The per-user data folder, ignoring the environment overrides."""
         if sys.platform == "win32":
             base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
             return cls.at(Path(base) / "Oracle")
@@ -70,6 +87,41 @@ class Paths:
     def ensure(self) -> None:
         for d in (self.data_dir, self.chats_dir, self.logs_dir, self.engine_dir, self.temp_dir):
             d.mkdir(parents=True, exist_ok=True)
+
+
+_OWN_NAMES = frozenset(Path(f).name for f in Paths.at("x").__dict__.values()) - {"x"}
+_OWN_SUFFIXES = (".lock", ".broken", ".tmp")
+
+
+def _legacy_home(value: str) -> str:
+    """``value`` if the old ORACLE_HOME variable can be used as Oracle's data folder, else "":
+    the folder doesn't exist yet, or holds nothing but Oracle's own files (and a config.json in it
+    is Oracle's)."""
+    p = Path(value).expanduser()
+    try:
+        if not p.exists() or not p.is_dir():
+            return value  # not created yet (or not a folder: Paths.ensure() reports that)
+        cfg = p / "config.json"
+        if cfg.is_file():
+            data = read_json(cfg, None)
+            if not (isinstance(data, dict) and isinstance(data.get("settings"), dict)):
+                return ""
+        with os.scandir(p) as it:
+            names = [e.name for e in it]
+        ours = all(n in _OWN_NAMES or n.lower().endswith(_OWN_SUFFIXES) for n in names)
+        return value if ours else ""
+    except OSError:
+        return ""
+
+
+def custom_home() -> str:
+    """The data folder named by the environment (ORACLE_LOCALAI_HOME, or a usable legacy
+    ORACLE_HOME), or "" for the standard per-user folder."""
+    env = os.environ.get(ENV_HOME, "").strip()
+    if env:
+        return env
+    legacy = os.environ.get(LEGACY_ENV_HOME, "").strip()
+    return _legacy_home(legacy) if legacy else ""
 
 
 def default_model_folders() -> list[str]:
@@ -113,10 +165,11 @@ def default_config() -> dict[str, Any]:
         "port": DEFAULT_PORT,
         "classicPort": DEFAULT_CLASSIC_PORT,
         "installedVersion": "",
+        "downloaded": [],  # ids of models Oracle downloaded into llama.cpp's cache ("user/repo:QUANT")
     }
 
 
-_CHOICES = {
+CHOICES = _CHOICES = {
     "openAs": ("app", "browser"),
     "remoteMode": ("off", "tailscale", "lan"),
     "engineBackend": ("auto", "cuda", "vulkan", "cpu", "hip", "sycl", "custom"),
@@ -142,14 +195,16 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
         if type(s.get(key)) is not type(default):
             # bools must stay bools, lists lists, etc.
             if isinstance(default, int) and not isinstance(default, bool) and isinstance(s.get(key), (int, float)) \
-                    and not isinstance(s.get(key), bool):
+                    and not isinstance(s.get(key), bool) and math.isfinite(s[key]):
                 s[key] = int(s[key])
             else:
                 s[key] = default
-    s["idleUnloadMinutes"] = max(0, s["idleUnloadMinutes"])
+    s["idleUnloadMinutes"] = max(0, min(MAX_IDLE_UNLOAD_MINUTES, s["idleUnloadMinutes"]))
     s["modelFolders"] = [str(f) for f in s["modelFolders"] if isinstance(f, str) and f.strip()]
     if not isinstance(out["models"], dict):
         out["models"] = {}
+    dl = out.get("downloaded")
+    out["downloaded"] = list(dict.fromkeys(x for x in dl if isinstance(x, str) and x)) if isinstance(dl, list) else []
     for key, default in (("port", DEFAULT_PORT), ("classicPort", DEFAULT_CLASSIC_PORT)):
         p = out.get(key)
         if not isinstance(p, int) or isinstance(p, bool) or not (1 <= p <= 65535):
@@ -163,28 +218,63 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
 
 class ConfigStore:
     """Thread-safe owner of config.json. get() returns a deep copy; update()
-    applies a function to a copy and saves it atomically."""
+    applies a function to a copy and saves it atomically.
+
+    Only a damaged file (not JSON, not an object) is set aside and replaced by the defaults. When
+    the file exists but can't be read (on Windows usually another program holding it open for a
+    moment), the read is retried; if it still fails, Oracle runs on the defaults in memory and
+    never writes them over the file, so nothing the user set up is lost. The next update() tries
+    to read the file again first."""
+
+    READ_ATTEMPTS = 8
+    READ_RETRY_SECONDS = 0.15
 
     def __init__(self, path: Path):
         self.path = Path(path)
         self._lock = threading.Lock()
+        self.unreadable = False  # True while config.json exists but can't be read
         self._cfg = self._load()
-        write_json_atomic(self.path, self._cfg)
+        if not self.unreadable:
+            write_json_atomic(self.path, self._cfg)
 
-    def _load(self) -> dict[str, Any]:
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+    def _read_raw(self, attempts: int) -> Any:
+        """The parsed file. Raises FileNotFoundError, ValueError (damaged) or OSError (unreadable
+        after ``attempts`` tries)."""
+        last: OSError | None = None
+        for attempt in range(attempts):
+            try:
+                text = self.path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                raise
+            except OSError as e:  # e.g. PermissionError: a scanner or backup tool has it open
+                last = e
+                if attempt + 1 < attempts:
+                    time.sleep(self.READ_RETRY_SECONDS)
+                continue
+            raw = json.loads(text)  # ValueError (UnicodeDecodeError is one too) = damaged
             if not isinstance(raw, dict):
                 raise ValueError("config is not an object")
+            return raw
+        assert last is not None
+        raise last
+
+    def _load(self, attempts: int = 0) -> dict[str, Any]:
+        try:
+            raw = self._read_raw(attempts or self.READ_ATTEMPTS)
         except FileNotFoundError:
             return default_config()
-        except (ValueError, OSError):
+        except ValueError:
             # Keep the broken file for inspection and start fresh so Oracle always opens.
             try:
                 self.path.rename(self.path.with_name(f"{self.path.name}.broken-{int(time.time())}"))
             except OSError:
                 pass
             return default_config()
+        except OSError as e:
+            log.error("Can't read %s (%s); using default settings until it can be read.", self.path, e)
+            self.unreadable = True
+            return default_config()
+        self.unreadable = False
         return normalize(raw)
 
     def get(self) -> dict[str, Any]:
@@ -193,10 +283,15 @@ class ConfigStore:
 
     def update(self, fn: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         with self._lock:
+            if self.unreadable:
+                loaded = self._load(attempts=1)  # (no waiting here: update() runs on the event loop)
+                if not self.unreadable:
+                    self._cfg = loaded
             nxt = copy.deepcopy(self._cfg)
             fn(nxt)
             nxt = normalize(nxt)
-            write_json_atomic(self.path, nxt)
+            if not self.unreadable:
+                write_json_atomic(self.path, nxt)
             self._cfg = nxt
             return copy.deepcopy(nxt)
 

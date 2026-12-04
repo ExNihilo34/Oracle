@@ -1,0 +1,205 @@
+// Sidebar: brand, New chat, search, Starred + Recents grouped by date, model status, account.
+import { h, icon, mark, iconButton, clear, dateGroup, DATE_GROUPS, kbd, isPhone } from './dom.js';
+import { state, set, on, navigate } from './store.js';
+import { openMenu } from './overlay.js';
+import { chatTitle, setStarred, renameChat, deleteChat } from './chatops.js';
+
+/** "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM" → "RTX 4070 (12 GB) · 32 GB RAM" (fits the row). */
+function shortHardware(text) {
+  return text.replace(/\b(NVIDIA|AMD|Intel)\s+/gi, '').replace(/\b(GeForce|Radeon)\s+(?=[A-Z0-9])/g, '').replace(/\((R|TM)\)/gi, '').replace(/\s{2,}/g, ' ').trim();
+}
+
+export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
+  let renamingId = null;
+
+  const collapseBtn = iconButton('sidebar', 'Close sidebar', { cls: 'only-desktop', kbd: kbd('mod', 'B'), onClick: () => toggleSidebar() });
+  const head = h('div', { class: 'sidebar-head' },
+    h('a', { class: 'sidebar-brand', href: '#/new', 'aria-label': 'Oracle, new chat' }, mark(18), h('span', { class: 'wordmark' }, 'Oracle')),
+    collapseBtn);
+
+  const newChat = h('button', { type: 'button', class: 'nav-row', 'aria-keyshortcuts': 'Control+Shift+O' },
+    h('span', { class: 'new-chat-icon' }, icon('plus', 14)), h('span', {}, 'New chat'), h('span', { class: 'kbd' }, kbd('mod', 'shift', 'O')));
+  newChat.addEventListener('click', () => {
+    closeDrawer();
+    navigate('#/new');
+    document.dispatchEvent(new CustomEvent('oracle:focus-composer'));
+  });
+
+  const searchInput = h('input', { type: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search' });
+  const clearBtn = iconButton('x', 'Clear search', { size: 14, cls: 'xs search-clear', onClick: () => { searchInput.value = ''; set({ search: '' }); searchInput.focus(); } });
+  clearBtn.hidden = true;
+  searchInput.addEventListener('input', () => {
+    clearBtn.hidden = !searchInput.value;
+    set({ search: searchInput.value });
+  });
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && searchInput.value) {
+      e.stopPropagation();
+      searchInput.value = '';
+      clearBtn.hidden = true;
+      set({ search: '' });
+    }
+  });
+  const search = h('div', { class: 'search', role: 'search' }, icon('search', 16), searchInput, clearBtn);
+
+  const list = h('nav', { class: 'chat-list scroll', 'aria-label': 'Chat history' });
+
+  // Bottom: model status + account
+  const statusDot = h('span', { class: 'dot' });
+  const statusName = h('span', {});
+  const statusHw = h('span', { class: 'status-hw' });
+  const statusRow = h('button', { type: 'button', class: 'status-row', 'aria-haspopup': 'dialog', 'data-tip': 'Choose a model' },
+    h('span', { class: 'status-text' }, h('span', { class: 'status-model' }, statusDot, statusName), statusHw),
+    icon('chevronUp', 16));
+  statusRow.addEventListener('click', () => openModelPicker(statusRow, { placement: 'top-start' }));
+
+  const avatar = h('span', { class: 'avatar', 'aria-hidden': 'true' });
+  const accountName = h('span', { class: 'account-name' });
+  const accountRow = h('button', { type: 'button', class: 'account-row', 'aria-label': 'Settings', 'data-tip': 'Settings', 'data-kbd': kbd('mod', ',') },
+    avatar, accountName, icon('gear', 18));
+  accountRow.addEventListener('click', () => {
+    closeDrawer();
+    navigate(isPhone() ? '#/settings' : '#/settings/general');
+  });
+
+  const el = h('aside', { class: 'sidebar', id: 'sidebar', 'aria-label': 'Chats' },
+    head,
+    h('div', { class: 'sidebar-nav' }, newChat, search),
+    list,
+    h('div', { class: 'sidebar-foot' }, statusRow, accountRow));
+
+  // ---- chat list -------------------------------------------------------------------------
+
+  function rowMenu(anchor, c, rowEl) {
+    rowEl.classList.add('menu-open');
+    openMenu(anchor, [
+      { label: c.starred ? 'Unstar' : 'Star', icon: c.starred ? 'starFilled' : 'star', onSelect: () => setStarred(c.id, !c.starred) },
+      { label: 'Rename', icon: 'pencil', keepFocus: true, onSelect: () => { renamingId = c.id; renderList(); } },
+      { sep: true },
+      { label: 'Delete', icon: 'trash', danger: true, onSelect: () => deleteChat(c.id) },
+    ], { placement: 'bottom-start', title: chatTitle(c), onClose: () => rowEl.classList.remove('menu-open') });
+  }
+
+  function renameInput(c) {
+    const input = h('input', { class: 'chat-rename', value: chatTitle(c), 'aria-label': 'Chat name', maxlength: '200' });
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      renamingId = null;
+      if (save) renameChat(c.id, input.value);
+      renderList();
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+    });
+    input.addEventListener('blur', () => finish(true));
+    requestAnimationFrame(() => { input.focus(); input.select(); });
+    return input;
+  }
+
+  function row(c) {
+    const current = state.route.name === 'chat' && state.route.id === c.id;
+    const title = chatTitle(c);
+    const rowEl = h('div', { class: `chat-row${current ? ' is-current' : ''}${c.generating ? ' has-dot' : ''}`, role: 'listitem', 'data-id': c.id });
+    if (renamingId === c.id) {
+      rowEl.appendChild(renameInput(c));
+      return rowEl;
+    }
+    const link = h('a', { class: 'chat-link', href: `#/chat/${c.id}`, 'aria-current': current ? 'page' : undefined, draggable: 'false' },
+      h('span', { class: 'chat-title' }, title));
+    link.addEventListener('click', () => closeDrawer());
+    link.addEventListener('dblclick', (e) => {
+      if (isPhone()) return;
+      e.preventDefault();
+      renamingId = c.id;
+      renderList();
+    });
+    rowEl.appendChild(link);
+    if (c.generating) rowEl.appendChild(h('span', { class: 'dot ok pulse gen-dot', role: 'img', 'aria-label': 'Writing a reply' }));
+    const more = iconButton('more', `More options for ${title}`, { size: 16, cls: 'sm chat-more', tip: 'More options', attrs: { 'aria-haspopup': 'menu' } });
+    more.addEventListener('click', (e) => {
+      e.preventDefault();
+      rowMenu(more, c, rowEl);
+    });
+    rowEl.appendChild(more);
+    return rowEl;
+  }
+
+  function renderList() {
+    const scrollTop = list.scrollTop;
+    clear(list);
+    if (!state.chatsLoaded) {
+      for (const w of [72, 88, 64, 80, 56]) list.appendChild(h('div', { class: 'chat-row', 'aria-hidden': 'true' }, h('span', { class: 'skeleton-line', style: { width: `${w}%`, margin: '0 10px' } })));
+      return;
+    }
+    const q = state.search.trim().toLowerCase();
+    const chats = q ? state.chats.filter((c) => chatTitle(c).toLowerCase().includes(q)) : state.chats;
+    if (!chats.length) {
+      list.appendChild(h('div', { class: 'list-empty' },
+        icon(q ? 'search' : 'compose', 18),
+        q ? `No chats match “${state.search.trim()}”.` : 'No chats yet. Your conversations will appear here.'));
+      return;
+    }
+    const section = (label, items, iconName) => {
+      if (!items.length) return;
+      list.appendChild(h('div', { class: 'list-label' }, iconName ? icon(iconName, 12) : null, label));
+      const group = h('div', { role: 'list', 'aria-label': label });
+      for (const c of items) group.appendChild(row(c));
+      list.appendChild(group);
+    };
+    section('Starred', chats.filter((c) => c.starred));
+    const now = Date.now();
+    const groups = new Map(DATE_GROUPS.map((g) => [g, []]));
+    for (const c of chats) if (!c.starred) groups.get(dateGroup(c.updatedAt, now)).push(c);
+    for (const [label, items] of groups) section(label, items);
+    list.scrollTop = scrollTop;
+  }
+
+  // ---- status + account ------------------------------------------------------------------
+
+  function renderStatus() {
+    const st = state.status;
+    const m = st?.model || {};
+    let dot = '';
+    let name = m.name || 'No model selected';
+    // The banner over the conversation explains connection problems; here only the dot changes.
+    if (state.connection === 'reconnecting') dot = 'warn pulse';
+    else if (state.connection === 'offline') dot = 'err';
+    else if (!m.id) dot = '';
+    else if (m.state === 'loaded') dot = 'ok';
+    else if (m.state === 'loading') { dot = 'warn pulse'; name = `${m.name} · ${Math.round((m.progress || 0) * 100)}%`; }
+    else if (m.state === 'failed') dot = 'err';
+    else if (m.state === 'downloading') dot = 'warn';
+    statusDot.className = `dot ${dot}`.trim();
+    statusName.textContent = name;
+    statusHw.textContent = shortHardware(st?.hardware?.text || '');
+    const conn = state.connection === 'reconnecting' ? ' Reconnecting to your PC.' : state.connection === 'offline' ? ' Can’t reach your PC.' : '';
+    statusRow.setAttribute('aria-label', `Model: ${name}.${conn} Choose a model`);
+  }
+
+  function renderAccount() {
+    const n = (state.settings?.userName || '').trim();
+    avatar.textContent = n ? n[0].toUpperCase() : '';
+    if (!n) avatar.appendChild(icon('users', 14));
+    accountName.textContent = n || 'Settings';
+    accountName.classList.toggle('is-placeholder', !n);
+  }
+
+  on('chats chatsLoaded route search', renderList);
+  on('status connection', renderStatus);
+  on('settings', renderAccount);
+  renderList();
+  renderStatus();
+  renderAccount();
+
+  return {
+    el,
+    focusSearch() { searchInput.focus(); },
+    setCollapsedLabel(collapsed) {
+      collapseBtn.setAttribute('aria-label', collapsed ? 'Open sidebar' : 'Close sidebar');
+      collapseBtn.dataset.tip = collapsed ? 'Open sidebar' : 'Close sidebar';
+    },
+  };
+}

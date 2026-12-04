@@ -1,7 +1,8 @@
 # Oracle for iPhone (ios/)
 
 A native SwiftUI app that talks to the Oracle server on the PC over the same HTTP API as the web
-app (docs/API.md). Same Matrix look, same Claude-app-style flow.
+app (docs/API.md). Same understated Matrix-inspired look (design tokens in WEB_UI.md), same
+Claude-app-style flow.
 
 ## Project
 
@@ -13,7 +14,7 @@ ios/Oracle.xcodeproj/project.pbxproj    hand-written, Xcode 16+ format (objectVe
                                         automatic signing, DEVELOPMENT_TEAM empty (user picks it).
 ios/Oracle/OracleApp.swift              @main App
 ios/Oracle/Info.plist (or generated keys in build settings: INFOPLIST_KEY_*)
-ios/Oracle/Assets.xcassets              AppIcon (1024 single-size), AccentColor (#00FF41)
+ios/Oracle/Assets.xcassets              AppIcon (1024 single-size), AccentColor (#3DD68C)
 ios/Oracle/...                          sources (see below)
 ios/project.yml                         optional XcodeGen spec mirroring the project (fallback)
 ios/README.md                           plain-English install steps (see "Getting it onto the iPhone")
@@ -21,12 +22,13 @@ ios/README.md                           plain-English install steps (see "Gettin
 
 No third-party packages. Must build with
 `xcodebuild -project ios/Oracle.xcodeproj -scheme Oracle -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`
-(CI runs this on a macOS runner). A shared scheme lives at
+(CI runs this on a `macos-26` GitHub runner, manually or on version tags only, because macOS
+minutes are expensive). A shared scheme lives at
 `ios/Oracle.xcodeproj/xcshareddata/xcschemes/Oracle.xcscheme`.
 
 ## Features (v1.0.0)
 
-* **Connect screen** (first launch or after sign-out): Matrix rain background, logo, fields for
+* **Connect screen** (first launch or after sign-out): faint falling-glyph background, logo, fields for
   *Server address* (e.g. `https://kathr-ftis.tail1234.ts.net`) and *Pairing code*, plus **Scan
   QR code** (VisionKit `DataScannerViewController` when supported; parses the pairing URL
   `<server>/#pair=ABCD-EFGH` into both fields). Calls `POST /api/pair` with `kind: "app"` and the
@@ -52,21 +54,40 @@ No third-party packages. Must build with
   state); reconnecting banner.
 * **Settings sheet**: server address, signed-in device name, Sign out (calls `/api/logout`,
   clears Keychain), model list with Unload, About (version).
-* Look: Matrix colors from docs/dev/WEB_UI.md (`Color(hex:)` helper), monospace (`.monospaced()`)
-  for chrome, SF Pro body text; digital rain view via `TimelineView(.animation)` + `Canvas`,
-  paused when reduce-motion is on. Dark appearance forced (`.preferredColorScheme(.dark)`).
+* **Look** (top priority: it must feel like a polished, professional App Store app, as calm and
+  precise as the Claude app): use the exact design tokens and brand rules from
+  docs/dev/WEB_UI.md ("Design tokens", "Brand") via a `Theme` enum of `Color(hex:)` constants;
+  dark appearance forced (`.preferredColorScheme(.dark)`); SF Pro (system font) everywhere with
+  Dynamic Type; `.monospaced()` only for the wordmark, stats line, quant/size labels and code;
+  SF Symbols for all icons (one weight, `.medium`); native components (List, Menu, sheets with
+  detents, `.searchable`, swipe actions, `ContentUnavailableView` for empty states) styled with
+  the tokens so it feels native, not like a web page; bars use `.toolbarBackground(.visible)` with
+  the background token; accent only on primary actions, the send button, toggles, links and the
+  current-model check. No glows, neon text or scanlines. The quiet falling-glyph background
+  (`TimelineView(.animation(minimumInterval: 1/24))` + `Canvas`, ≈ 6–8% visibility, faded behind
+  the centre) appears only on the Connect screen, paused under Reduce Motion. The new-chat greeting
+  uses the same brief "decode" reveal as the web app (instant under Reduce Motion). Haptics: light
+  impact on send, success notification on pairing.
 * Networking: one `APIClient` actor; base URL normalisation (adds https:// if missing, strips
   trailing slash and `#pair=` fragments); JSON with camelCase keys; ISO 8601 dates with fractional
   seconds tolerant decoding; 401 → back to the Connect screen.
-* ATS: HTTPS `*.ts.net` works without exceptions. To allow plain-HTTP fallback addresses
-  (`http://100.x.y.z:8484`, LAN IPs), set `NSAppTransportSecurity` → `NSAllowsLocalNetworking`
-  = YES and `NSAllowsArbitraryLoads` = YES with an explanation comment, plus
-  `NSLocalNetworkUsageDescription` ("Oracle connects to your PC on your home network.") and
-  `NSCameraUsageDescription` ("Scan the pairing QR code shown by Oracle on your PC.").
+* ATS: HTTPS `*.ts.net` works without exceptions. For plain-HTTP fallback addresses
+  (`http://100.x.y.z:8484`, LAN IPs) use an `Info.plist` kept OUTSIDE the synchronized `Oracle/`
+  folder (e.g. `ios/Oracle-Info.plist`, referenced by `INFOPLIST_FILE`, merged with the generated
+  keys) containing `NSAppTransportSecurity` → `NSAllowsLocalNetworking` = YES and
+  `NSExceptionDomains` for the CIDR ranges `100.64.0.0/10`, `192.168.0.0/16`, `10.0.0.0/8`,
+  `172.16.0.0/12`, each with `NSExceptionAllowsInsecureHTTPLoads` = YES (iOS 17+ needs explicit
+  IP/CIDR exceptions; do NOT add `NSAllowsArbitraryLoads`: it is ignored when other ATS keys are
+  present). Plus `NSLocalNetworkUsageDescription` ("Oracle connects to your PC on your home
+  network.") and `NSCameraUsageDescription` ("Scan the pairing QR code shown by Oracle on your
+  PC."). The system may deny the first local-network request while it asks permission: retry.
+* SSE parsing: `AsyncLineSequence` drops empty lines, so treat every `data:` line as one complete
+  event (the server sends single-line JSON events).
 
 ## Getting it onto the iPhone (README content)
 
-* Needs a Mac with Xcode (Jake's Mac mini arrives Dec 8-15).
+* Needs a Mac with Xcode 26 or 27 (Jake's Mac mini arrives Dec 8-15). Xcode 27.2 can also pair
+  the iPhone over Wi-Fi from its Device Hub.
 * Free: open `ios/Oracle.xcodeproj`, Xcode → Settings → Accounts → add Apple ID, select the
   "Personal Team" under Signing & Capabilities, plug in the iPhone, enable Developer Mode on the
   iPhone (Settings → Privacy & Security → Developer Mode), press Run. Apps signed this way stop

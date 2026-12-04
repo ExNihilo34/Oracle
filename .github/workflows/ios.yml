@@ -1,0 +1,148 @@
+# Builds the native iPhone app (ios/) for the iOS Simulator, without code signing.
+# macOS runner minutes are expensive, so this runs only by hand or when a version tag is pushed.
+name: iOS app
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Simulator build
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Show available Xcode versions
+        run: |
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Select the newest Xcode 26 or 27
+        run: |
+          candidates="$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_27*.app 2>/dev/null || true)"
+          # Prefer final releases over betas and release candidates.
+          newest="$(printf '%s\n' "$candidates" | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -n 1 || true)"
+          if [ -z "$newest" ]; then
+            newest="$(printf '%s\n' "$candidates" | sort -V | tail -n 1 || true)"
+          fi
+          if [ -n "$newest" ]; then
+            echo "Selecting $newest"
+            sudo xcode-select -s "$newest/Contents/Developer"
+          else
+            echo "No Xcode 26/27 bundle found; keeping the default."
+          fi
+          xcodebuild -version
+
+      - name: Make sure the iOS platform is installed
+        run: |
+          sdks="$(xcodebuild -showsdks 2>/dev/null || true)"
+          echo "$sdks"
+          case "$sdks" in
+            *iphonesimulator*) echo "iOS Simulator SDK present." ;;
+            *)
+              echo "No iOS Simulator SDK found; downloading the iOS platform."
+              sudo xcodebuild -downloadPlatform iOS
+              ;;
+          esac
+
+      - name: Check that the hand-written project loads
+        id: load
+        continue-on-error: true
+        working-directory: ios
+        run: xcodebuild -list -project Oracle.xcodeproj
+
+      - name: Build (hand-written project)
+        id: handwritten
+        if: steps.load.outcome == 'success'
+        continue-on-error: true
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Oracle.xcodeproj \
+            -scheme Oracle \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd-handwritten" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/build-handwritten.log"
+
+      - name: Fallback - regenerate the project with XcodeGen
+        id: xcodegen
+        if: steps.load.outcome != 'success' || steps.handwritten.outcome != 'success'
+        continue-on-error: true
+        working-directory: ios
+        run: |
+          set -o pipefail
+          brew install xcodegen
+          xcodegen --version || true
+          rm -rf Oracle.xcodeproj
+          xcodegen generate --spec project.yml
+          xcodebuild \
+            -project Oracle.xcodeproj \
+            -scheme Oracle \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd-xcodegen" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/build-xcodegen.log"
+
+      - name: Report which project worked
+        if: always()
+        run: |
+          {
+            echo "## iOS simulator build"
+            echo ""
+            echo "| Step | Result |"
+            echo "| --- | --- |"
+            echo "| Hand-written project loads | ${{ steps.load.outcome }} |"
+            echo "| Build with hand-written project | ${{ steps.handwritten.outcome }} |"
+            echo "| Fallback: XcodeGen project build | ${{ steps.xcodegen.outcome }} |"
+            echo ""
+            if [ "${{ steps.handwritten.outcome }}" = "success" ]; then
+              echo "Result: **the hand-written Oracle.xcodeproj builds.**"
+            elif [ "${{ steps.xcodegen.outcome }}" = "success" ]; then
+              echo "Result: **only the XcodeGen-generated project builds.** Regenerate ios/Oracle.xcodeproj from ios/project.yml."
+            else
+              echo "Result: **both builds failed.** See the compiler errors below and in the logs."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          for log in "$RUNNER_TEMP"/build-*.log; do
+            [ -f "$log" ] || continue
+            echo "== Errors in $(basename "$log") =="
+            grep -E "error:|\*\* BUILD" "$log" | head -n 60 || true
+          done
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: ${{ runner.temp }}/build-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Fail if no project built
+        if: steps.handwritten.outcome != 'success' && steps.xcodegen.outcome != 'success'
+        run: |
+          echo "Neither the hand-written nor the XcodeGen project built."
+          exit 1

@@ -1,0 +1,136 @@
+# Oracle CI
+# * Every push and pull request: lint + unit/integration tests on Linux, web UI tests in Chromium.
+# * Pushes to main, version tags (v*) and manual runs: Windows tests, a real end-to-end run with a
+#   real llama.cpp build and a tiny model, then the Windows installer and portable zip.
+# * Version tags also publish a GitHub release with the versioned files.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check .
+      - name: Python tests
+        run: pytest -q
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: Markdown renderer tests
+        run: node --test tests/web/
+      - name: Web UI smoke test (Chromium, desktop + iPhone viewport)
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install --with-deps chromium
+          node tests/web/smoke.mjs
+        env:
+          ORACLE_PYTHON: python
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-screenshots
+          path: /tmp/claude-0/oracle-shots/
+          if-no-files-found: ignore
+
+  windows:
+    name: Windows (tests, real llama.cpp, installer)
+    needs: linux
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    # Each end-to-end run may wait once (up to 20 minutes) for GitHub's API rate limit to reset.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Python tests (Windows code paths)
+        run: pytest -q
+      # ORACLE_GITHUB_TOKEN lets Oracle's llama.cpp release lookup authenticate to the GitHub API
+      # (shared runner IPs often use up the 60 unauthenticated requests per hour). CI only: normal
+      # installs don't set it. If the limit is hit anyway, e2e_real.py waits for it once and retries.
+      - name: End-to-end with a real llama.cpp build
+        run: python tools/e2e_real.py --backend cpu --logs-out e2e-logs
+        env:
+          ORACLE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-logs
+          path: e2e-logs/
+          if-no-files-found: ignore
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = python -c "import oracle; print(oracle.__version__)"
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Build Oracle.exe (PyInstaller)
+        run: pyinstaller packaging/oracle.spec --noconfirm --clean
+      - name: Smoke-test the built app
+        run: python tools/e2e_real.py --exe dist/Oracle/Oracle.exe --backend cpu --logs-out e2e-exe-logs
+        env:
+          ORACLE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1
+          & $iscc.FullName "/DAppVersion=${{ steps.ver.outputs.version }}" packaging\installer.iss
+      - name: Portable zip
+        shell: pwsh
+        run: Compress-Archive -Path dist\Oracle\* -DestinationPath "dist\Oracle-v${{ steps.ver.outputs.version }}-portable.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Oracle-v${{ steps.ver.outputs.version }}-windows
+          path: |
+            dist/Oracle-Setup-v${{ steps.ver.outputs.version }}.exe
+            dist/Oracle-v${{ steps.ver.outputs.version }}-portable.zip
+
+  release:
+    name: Publish release
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Oracle-v*-windows
+          path: out
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -la out
+          gh release create "$GITHUB_REF_NAME" out/* --title "Oracle $GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md
