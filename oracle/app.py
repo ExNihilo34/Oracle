@@ -29,6 +29,7 @@ from oracle import models as models_mod
 from oracle import remote as remote_mod
 from oracle.config import CHOICES, MAX_IDLE_UNLOAD_MINUTES, ConfigStore, Paths, default_settings
 from oracle.schema import (
+    MSG_SETTINGS_STALE,
     CatalogEntry,
     Chat,
     ChatSummary,
@@ -56,13 +57,15 @@ UPDATE_CHECK_INTERVAL = 24 * 3600
 # A model Oracle unloads itself: a non-zero exit code reported within this time is not a crash
 # (llama.cpp force-kills a model that is still loading).
 ORACLE_UNLOAD_GRACE = 60.0
+# How long stop() waits for cancelled background tasks to end (each time it waits).
+STOP_TASKS_SECONDS = 5.0
 
 MSG_DOWNLOAD_INTERRUPTED = ("The download stopped because llama.cpp restarted. Download it again to continue "
                             "where it stopped.")
 MSG_DOWNLOAD_UNFINISHED = ("This download didn't finish. Download it again to continue where it stopped, or "
                            "cancel it to delete the partial files.")
-MSG_SETTINGS_STALE = ("These settings were changed somewhere else (another device or the tray icon) since this "
-                      "page loaded them. Reload the page and try again.")
+MSG_SETTINGS_UNREADABLE = ("Oracle can't open its settings file right now (another program may be using it), "
+                           "so it can't save changes. Try again in a moment.")
 _LOG_TAIL_MARK = "\n\nLast lines of its log:"
 
 _SETTINGS_KEYS = set(default_settings().keys())
@@ -147,6 +150,7 @@ class App:
         self._supervisor_lock = asyncio.Lock()
         self._install_task: Optional[asyncio.Task] = None
         self._tasks: list[asyncio.Task] = []
+        self._stopping = False  # stop() has begun
         self._events_task: Optional[asyncio.Task] = None
         self._presets_sig = ""
         self._presets_lock = threading.Lock()
@@ -175,7 +179,10 @@ class App:
         self.chat_manager = chats_mod.ChatManager(self.chat_store, self._complete, self._current_model,
                                            self._ensure_loaded)
         cfg = self.config.get()
-        self.remote = remote_mod.RemoteManager(remote_mod.Tailscale(), cfg["port"])
+        # remote.json remembers the port last shared through Tailscale, so that share is still
+        # recognised as Oracle's own after the port changes (--port).
+        self.remote = remote_mod.RemoteManager(remote_mod.Tailscale(), cfg["port"],
+                                               state_path=self.paths.remote_state)
         self.gateway = None  # created in start()
 
     # ------------------------------------------------------------------
@@ -206,25 +213,57 @@ class App:
         self._emit()
 
     async def stop(self) -> None:
-        for t in self._tasks:
-            t.cancel()
-        if self._events_task:
-            self._events_task.cancel()
+        self._stopping = True  # from now on _spawn() starts no new work
+        await self._cancel_background(STOP_TASKS_SECONDS)
         try:
             await asyncio.wait_for(self.chat_manager.shutdown(), 5)
         except Exception:  # noqa: BLE001
             log.exception("saving chats on exit failed")
-        if self.supervisor:
-            try:
-                await asyncio.wait_for(self.supervisor.stop(), 15)
-            except Exception:  # noqa: BLE001
-                log.exception("stopping llama-server failed")
+        stopped = await self._stop_supervisor(None)
         try:
             await asyncio.wait_for(self.remote.close(), 5)
         except Exception:  # noqa: BLE001
             log.debug("closing remote access helper failed", exc_info=True)
         if self.gateway:
             await self.gateway.stop()
+        # Anything started meanwhile (a request that was still coming in, the tray icon) was
+        # cancelled by _spawn(): wait for it too, and stop a llama.cpp a request had already
+        # begun to start again.
+        await self._cancel_background(STOP_TASKS_SECONDS)
+        await self._stop_supervisor(stopped)
+        if self._emit_handle is not None:
+            self._emit_handle.cancel()
+            self._emit_handle = None
+
+    async def _stop_supervisor(self, already: Optional[llamasrv.Supervisor]) -> Optional[llamasrv.Supervisor]:
+        """Stop llama-server unless ``already`` is the one running; returns the one stopped."""
+        sup = self.supervisor
+        if sup is None or sup is already:
+            return already
+        try:
+            await asyncio.wait_for(sup.stop(), 15)
+        except Exception:  # noqa: BLE001
+            log.exception("stopping llama-server failed")
+        return sup
+
+    async def _cancel_background(self, timeout: float) -> None:
+        """Cancel the background tasks and wait, at most ``timeout`` seconds, until they have
+        ended (including tasks they start while ending)."""
+        deadline = time.monotonic() + timeout
+        while True:
+            tasks = [t for t in (*self._tasks, self._events_task) if t is not None and not t.done()]
+            self._events_task = None
+            if not tasks:
+                return
+            for t in tasks:
+                t.cancel()
+            left = deadline - time.monotonic()
+            pending = set(tasks)
+            if left > 0:
+                _done, pending = await asyncio.wait(tasks, timeout=left)
+            if pending:
+                log.warning("%d background task(s) didn't stop in time", len(pending))
+                return
 
     def quit(self) -> None:
         if self.loop:
@@ -248,6 +287,8 @@ class App:
         task = asyncio.ensure_future(coro)
         self._tasks.append(task)
         task.add_done_callback(self._task_done)
+        if self._stopping:
+            task.cancel()  # Oracle is quitting: the task ends before it starts
         return task
 
     def _task_done(self, task: asyncio.Task) -> None:
@@ -402,8 +443,9 @@ class App:
         installed = self.installer.list_installed()
         if installed:
             inst = installed[0]
+            # (A note about the build that was there before doesn't describe this one.)
             self.config.update(lambda c: c["engine"].update(
-                tag=inst.tag, backend=inst.backend, serverPath=str(inst.server_path)))
+                tag=inst.tag, backend=inst.backend, serverPath=str(inst.server_path), note=""))
             return str(inst.server_path)
         return None
 
@@ -429,6 +471,11 @@ class App:
             if self._custom_engine_missing:
                 st["message"] = (f"The llama-server program you chose ({self._custom_engine_missing}) isn't there "
                                  "any more, so Oracle uses its own llama.cpp.")
+            # Why the install used another build than planned (e.g. Vulkan because the CUDA build
+            # couldn't use the graphics card): only about Oracle's own llama.cpp, not one chosen by hand.
+            note = cfg["engine"].get("note")
+            if note and isinstance(note, str) and "message" not in st and path == cfg["engine"].get("serverPath"):
+                st["message"] = note
             latest = cfg["engine"].get("latest", "")
             if latest and st["version"] and _tag_num(latest) > _tag_num(st["version"]):
                 st["updateAvailable"] = latest
@@ -483,8 +530,10 @@ class App:
             inst = await self.installer.install(rel, backend, self._hw, progress)
 
             def save(c: dict) -> None:
+                # note: why another build than planned was installed ("" clears an older one).
                 c["engine"].update(tag=inst.tag, backend=inst.backend, serverPath=str(inst.server_path),
-                                   installedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), latest=rel.tag)
+                                   installedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), latest=rel.tag,
+                                   note=inst.note)
                 s = c["settings"]
                 if s["engineBackend"] == "custom" and not os.path.isfile(models_mod.clean_folder(s["enginePath"])):
                     s["engineBackend"] = "auto"  # the program chosen earlier is gone: use the new install
@@ -556,6 +605,8 @@ class App:
     async def _restart_server(self, load_last: bool) -> None:
         async with self._supervisor_lock:
             self._booting = False  # (a model picked from now on is loaded by this start: _pending_load)
+            if self._stopping:
+                return  # Oracle is quitting: don't start llama.cpp again
             path = self._server_path()
             if not path:
                 return
@@ -706,7 +757,7 @@ class App:
 
     async def _router_watch(self) -> None:
         """Follow /models/sse; poll /models all along (often while the stream is down)."""
-        poller = asyncio.ensure_future(self._poll_router())
+        poller = self._spawn(self._poll_router())  # (tracked, so stop() also waits for it)
         try:
             backoff = 1.0
             while True:
@@ -1324,7 +1375,13 @@ class App:
 
     def settings(self) -> Settings:
         """The settings plus "revision", which a client sends back with a whole Settings object so
-        that only the fields it changed are applied (see update_settings)."""
+        that only the fields it changed are applied (see update_settings).
+
+        If config.json couldn't be read at startup, it is read again first: once it can be, its
+        settings (with a new revision) are shown instead of the stand-in defaults, and a page that
+        loaded the defaults has only the fields it changed applied. The gateway's checks for
+        paired devices start here too, so they compare against the real settings."""
+        self.config.refresh()
         return {**self.config.get()["settings"], "revision": self._settings_revision()}  # type: ignore[typeddict-item]
 
     def _settings_revision(self) -> int:
@@ -1341,6 +1398,10 @@ class App:
     async def update_settings(self, settings: Settings) -> Settings:
         if not isinstance(settings, dict):
             raise UserError("Settings must be an object.")
+        if not self.config.refresh():
+            # Oracle is running on stand-in defaults: a change made now would be made against them,
+            # and lost (or written over the user's real settings) once the file can be read.
+            raise UserError(MSG_SETTINGS_UNREADABLE, 503)
         old = copy.deepcopy(self.config.get()["settings"])
         incoming = {k: v for k, v in settings.items() if k in _SETTINGS_KEYS}
         rev = settings.get("revision")
@@ -1394,7 +1455,16 @@ class App:
             elif key == "modelFolders":
                 if not isinstance(v, list) or not all(isinstance(f, str) for f in v):
                     raise UserError("Model folders must be a list of folder paths.")
-                v = list(dict.fromkeys(f for f in (models_mod.clean_folder(f) for f in v) if f))[:20]
+                # Variables like %USERPROFILE% are filled in once, in a folder being added (only the PC
+                # can add folders, see gateway); folders already in the list are kept as they are.
+                stored = set(old.get("modelFolders") or [])
+                folders: list[str] = []
+                for f in v:
+                    f = models_mod.clean_folder(f)
+                    f = f if f in stored else models_mod.expand_folder(f)
+                    if f and f not in folders:
+                        folders.append(f)
+                v = folders[:20]
             elif key == "userName":
                 if not isinstance(v, str):
                     raise UserError("Your name must be text.")
@@ -1412,12 +1482,14 @@ class App:
 
     def _sync_start_at_login(self) -> None:
         """Show the real "start with Windows" state (the user can also switch it
-        off in Task Manager → Startup apps, which Oracle must respect)."""
+        off in Task Manager → Startup apps, which Oracle must respect). When it is on but
+        starts another copy of Oracle (e.g. one that was moved or deleted), it is pointed
+        at the command this copy registers."""
         if sys.platform == "win32":
             from oracle import winsys
             try:
                 if winsys.is_frozen():
-                    real = winsys.start_at_login_enabled()
+                    real = winsys.refresh_start_at_login(winsys.app_command(autostart=True))
                     if real != self.config.get()["settings"]["startAtLogin"]:
                         self.config.update(lambda c: c["settings"].__setitem__("startAtLogin", real))
             except Exception:  # noqa: BLE001

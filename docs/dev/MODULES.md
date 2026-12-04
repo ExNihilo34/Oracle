@@ -31,11 +31,34 @@ Each module below has a fixed public API so modules can be built and tested inde
 ---
 
 ## oracle/config.py (done)
-`Paths` (`Paths.default()`, `Paths.at(dir)`, `.ensure()`), `ConfigStore(path)` with `.get()`
-(deep copy) and `.update(fn)`, `default_config()`, `default_settings()`, `normalize()`,
-`write_json_atomic`, `write_bytes_atomic`, `read_json`, `DEFAULT_PORT=8484`,
-`DEFAULT_CLASSIC_PORT=8485`. Config keys: `settings`, `lastModelId`, `models` (id → ModelSettings),
-`engine` {tag, backend, serverPath, installedAt, lastUpdateCheck, latest}, `port`, `classicPort`.
+`Paths` (`Paths.default()`, `Paths.standard()`, `Paths.at(dir)`, `.ensure()`), `custom_home()`,
+`ConfigStore(path)` with `.get()` (deep copy), `.update(fn)` and `.refresh()` (while config.json
+can't be read, `.unreadable` is True and the defaults stand in, never written over the file;
+`refresh()` reads it again and returns True once the config is the file's; model folders saved
+with variables, `%USERPROFILE%\AI`, are filled in as the file is read), `default_config()`,
+`default_settings()`, `normalize()`, `write_json_atomic`, `write_bytes_atomic`, `read_json`,
+`DEFAULT_PORT=8484`, `DEFAULT_CLASSIC_PORT=8485`, `ENV_HOME="ORACLE_LOCALAI_HOME"`,
+`LEGACY_ENV_HOME="ORACLE_HOME"`. Config keys: `settings`, `lastModelId`, `models`
+(id → ModelSettings), `engine` {tag, backend, serverPath, installedAt, lastUpdateCheck, latest,
+note},
+`port`, `classicPort`, `installedVersion`, `downloaded` (ids `user/repo:QUANT` of the models Oracle
+downloaded into llama.cpp's cache, without duplicates; the app keeps it in step with the router's
+list).
+`Paths` fields: `data_dir`, `config` (config.json), `devices` (devices.json), `preset`
+(presets.ini), `key` (internal.key), `hardware` (hardware.json), `models_cache`
+(models-cache.json), `remote_state` (remote.json: the port last shared through Tailscale),
+`chats_dir`, `logs_dir`, `engine_dir`, `temp_dir`. Every file Oracle keeps in the data folder is a
+field here: `custom_home()` uses these names to tell an old ORACLE_HOME data folder from someone
+else's.
+```python
+Paths.default() -> Paths   # custom_home() if set, else Paths.standard()
+Paths.standard() -> Paths  # the per-user folder, ignoring the environment: %LOCALAPPDATA%\Oracle on
+                           # Windows, ~/Library/Application Support/Oracle on macOS, $XDG_CONFIG_HOME
+                           # (or ~/.config)/<APP_ID> elsewhere
+def custom_home() -> str   # ORACLE_LOCALAI_HOME; else ORACLE_HOME, but only if that folder doesn't exist
+                           # yet or holds nothing but Oracle's own files (Oracle Database and Instant
+                           # Client set ORACLE_HOME to their program folder); else "" (standard folder)
+```
 
 ## oracle/procutil.py (done)
 `hidden_kwargs()`, `run(args, timeout)`, `await run_async(args, timeout, env, cwd) -> (code, output)`,
@@ -68,6 +91,9 @@ Linux: `/proc/meminfo`, `/proc/cpuinfo`, `nvidia-smi` if present. macOS: `sysctl
 ```python
 @dataclass class Asset: name: str; url: str; size: int
 @dataclass class Release: tag: str; published_at: str; assets: list[Asset]
+    older: list[Release]   # the other recent releases with a build for this PC, newest first (from
+                           # latest()); install() uses the newest one that has the chosen build when
+                           # this release doesn't (its files may still be uploading)
 @dataclass class Installed: tag: str; backend: str; dir: Path; server_path: Path
 
 class Installer:
@@ -89,10 +115,14 @@ async def supports_router(server_path: Path) -> bool    # `--help` mentions --mo
 def vc_runtime_ok() -> bool                            # Windows: vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll in System32; True elsewhere
 VC_REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
 ```
-Release lookup (see research notes!): `GET /repos/{repo}/releases?per_page=15` (no auth, header
-`User-Agent: Oracle/<version>`, `Accept: application/vnd.github+json`) and take the newest entry
+Release lookup (see research notes!): `GET /repos/{repo}/releases?per_page=15` (headers
+`User-Agent: Oracle/<version>`, `Accept: application/vnd.github+json`; no auth, except that when
+the environment variable `ORACLE_GITHUB_TOKEN` (`GITHUB_TOKEN_ENV`) is set, as in CI, it is sent as
+`Authorization: Bearer <token>` to the GitHub API only: never with downloads, never logged, and
+removed from the environment of the llama.cpp programs Oracle runs) and take the newest entry
 whose tag matches `^b\d+$` and that has a `-bin-win-` asset; for non-Windows platforms the
-matching `-bin-ubuntu-`/`-bin-macos-` assets. Handle 403/429 rate limits with a clear message.
+matching `-bin-ubuntu-`/`-bin-macos-` assets. The other matching releases go into `Release.older`.
+Handle 403/429 rate limits with a clear message.
 Asset patterns: `llama-{tag}-bin-win-cpu-x64.zip`, `...-win-vulkan-x64.zip`,
 `...-win-cuda-{X.Y}-x64.zip` + `cudart-llama-bin-win-cuda-{X.Y}-x64.zip` (no tag in the name!),
 `...-win-rocm-{X.Y}-x64.zip` (backend name "hip"), `...-win-sycl-x64.zip`, arm64 variants. Match with
@@ -117,8 +147,11 @@ rename to `engine_dir/<tag>-<backend>/`. On failure keep the old install and rai
     has_chat_template: bool = False
     is_projector: bool = False  # arch == "clip" or type == "mmproj" or projector keys present
 def read_meta(path) -> GGUFMeta   # header + KV section only; supports GGUF v2/v3, little-endian;
-                                  # skips arrays (except reading tokenizer.chat_template presence);
-                                  # caps string length (1 MB) and KV count (100k); raises ValueError on bad files
+                                  # skips arrays; tokenizer.chat_template is only checked for presence;
+                                  # string values over 4 KB (MAX_STRING = 4096 bytes) are skipped, not
+                                  # read (names and labels are short); more than 100k entries
+                                  # (MAX_KV), arrays of arrays or lists of more than 4M texts count
+                                  # as damage; raises ValueError (plain English) on bad files
 ```
 
 ## oracle/models.py
@@ -143,8 +176,27 @@ def quant_from_filename(name: str) -> str      # Q4_K_M / UD-Q4_K_XL / IQ3_XXS /
 def friendly_name(meta: GGUFMeta, file_name: str) -> str
 def friendly_from_router_id(model_id: str) -> tuple[str, str]   # "unsloth/gemma-4-12b-it-GGUF:Q4_K_M" -> ("Gemma 4 12B It", "Q4_K_M")
 def hf_cache_dir() -> str     # LLAMA_CACHE, HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, HF_HOME/hub, XDG_CACHE_HOME/huggingface/hub, ~/.cache/huggingface/hub
+def hf_cache_files(model_id: str, cache_dir: str | None = None) -> list[str]
+    # GGUF files of a downloaded "user/repo:TAG" in <cache>/models--user--repo/snapshots/*/ (newest
+    # snapshot first): the model file(s) whose name ends with TAG (all parts of a split model), then
+    # the projector if one was downloaded; [] if none. Blocking (a few stat calls).
+def hf_cache_size(model_id: str, cache_dir: str | None = None) -> int   # bytes of those files; 0 if unknown
+def clean_folder(text: str) -> str    # a typed/pasted path without surrounding spaces and the quotes of
+                                      # Explorer's "Copy as path"; "" for non-text
+def expand_folder(text: str) -> str   # clean_folder() plus %VARIABLES% and ~ filled in; only for a folder
+                                      # just added on the PC (stored folders are used as they are; ones
+                                      # saved with variables by Oracle 1.0 are filled in when config.json
+                                      # is read, see config.py)
+def recheck_models(models: list[LocalModel]) -> list[LocalModel]
+    # cheap re-check of cached scan results before llama.cpp reads them (blocking: run in a thread):
+    # a model whose file is gone or is now an online-only OneDrive/Dropbox placeholder becomes
+    # usable=False with a problem; such a projector is dropped. Returns copies, same order.
 CATALOG: list[CatalogEntry]   # curated downloads (see research notes models-windows.md)
 def catalog_for(hw: Hardware, installed_ids: set[str]) -> list[CatalogEntry]  # fills fit/fitText/installed
+def catalog_entry(model_id: str) -> CatalogEntry | None   # the CATALOG entry with the same repo and quant
+                                                          # as a downloaded id ("user/repo:QUANT"), or None
+def catalog_defaults(model_id: str) -> dict   # a copy of that entry's recommended settings
+                                              # (temperature, topK, ...); {} for other models
 def fit_verdict(size_bytes: int, moe: bool, hw: Hardware) -> tuple[str, str]  # gpu|partial|cpu|too-big|unknown + plain English
 def auto_context(context_max: int, hw: Hardware) -> int   # CPU-only: 8192 (16384 if RAM ≥ 32 GB), never above context_max
 ```
@@ -152,8 +204,10 @@ Scan: max depth 4, skip hidden dirs, `node_modules`, `$RECYCLE.BIN`, `System Vol
 and `skip_dirs` (the HF cache, which the router lists itself); group split shards; pair
 projector files in the same folder (prefer F16, BF16, then Q8_0); ignore projector and draft
 (`mtp-`, `dflash-`, `dspark-`, `eagle3-`) files as models; unreadable files skipped; sort by name.
-A path containing `;`, `#`, `[`, `]` or a newline can't be written into llama-server's INI: mark
-`usable=False` with a helpful `problem`.
+A path containing `;`, `#`, a line break or another control character can't be written into
+llama-server's INI: mark `usable=False` with a helpful `problem` (`path_problem(path)`). Brackets
+are fine in paths. Scan folders are used as stored (no `%VARIABLE%` expansion; `~` still works);
+a relative folder is skipped.
 Fit: needs ≈ size × 1.15 + 1 GiB of memory. "gpu" if the best GPU's VRAM ≥ that; "partial" if
 VRAM + 70% of RAM ≥ that (MoE models get a friendlier text: experts run on the CPU, still
 quick); "cpu" when there's no usable GPU but RAM is enough; else "too-big".
@@ -166,12 +220,20 @@ quick); "cpu" when there's no usable GPU but RAM is enough; else "too-big".
     mmproj: str = ""
     args: dict[str, str] = field(default_factory=dict)  # long option names without dashes
 def write_preset(path, global_args: dict[str, str], entries: list[PresetEntry]) -> None
-    # atomic; "version = 1", "[*]", then sections sorted by id. Values must not contain ; # [ ] \r \n
-    # (llama.cpp's INI parser treats ; and # as comments) -> ValueError naming the entry.
+    # atomic; "version = 1", "[*]", then sections sorted by id. Values must not contain ; # \r \n or
+    # other control characters (llama.cpp's INI parser treats ; and # as comments); brackets are
+    # fine in values, but a section name (model id) can't hold [ ] -> ValueError naming the entry.
+def check_preset_entry(entry: PresetEntry) -> None
+    # ValueError (plain English, naming the model) if write_preset() couldn't write this entry, so
+    # the caller can leave out just that model instead of failing the whole file.
+MAX_GPU_LAYERS = 9999          # build_args caps gpuLayers digits here (llama.cpp parses with std::stoi);
+                               # the app refuses larger values in model settings
+INT_MAX = 2 ** 31 - 1          # Supervisor caps sleep_idle_seconds here (llama.cpp reads ints with std::stoi)
 def build_args(s: ModelSettings, backend: str, context_max: int, has_gpu: bool, auto_ctx: int) -> dict[str, str]
     # contextSize 0/None (Auto): GPU -> omit "c", set "fit-ctx" = str(min(16384, context_max or 16384));
     #                             CPU -> "c" = str(auto_ctx).  -1 -> "c" = "0". >0 -> that.
-    # gpuLayers "", "auto" -> omit; "all"/digits -> "n-gpu-layers". thinking on/off -> "reasoning".
+    # gpuLayers "", "auto" -> omit; "all"/digits -> "n-gpu-layers" (digits at most MAX_GPU_LAYERS).
+    # thinking on/off -> "reasoning".
     # temperature/topP/topK/minP/presencePenalty -> "temp","top-p","top-k","min-p","presence-penalty".
     # vision False -> "no-mmproj" = "true" (and the caller omits mmproj).
 
@@ -216,7 +278,10 @@ class RouterClient:
     async def unload(self, model_id: str) -> None
     async def download(self, model_id: str) -> None  # POST /models {"model": id, "sidecars": ["mmproj"]}
     async def delete(self, model_id: str) -> None    # DELETE /models?model=
-    async def events(self) -> AsyncIterator[RouterEvent]   # GET /models/sse, `data: {...}` lines; ends on disconnect
+    async def events(self, on_open: Callable[[], None] | None = None) -> AsyncIterator[RouterEvent]
+        # GET /models/sse, `data: {...}` lines; ends on disconnect; UserError if it can't be opened.
+        # on_open() is called once the stream is open, before the first event (e.g. to refresh
+        # state that changed while disconnected).
     async def chat_stream(self, model: str, messages: list[dict], *, options: dict | None = None,
                           on_delta: Callable[[str, str], None]) -> dict
         # POST /v1/chat/completions stream=true, stream_options.include_usage=true, timings_per_token=false.
@@ -251,8 +316,14 @@ class ChatStore:
     def __init__(self, dir: Path)
     def list(self) -> list[ChatSummary]            # starred first? no: newest first (UI groups starred)
     def get(self, chat_id: str) -> Chat            # raises NotFound
+    async def get_async(self, chat_id: str) -> Chat   # like get(), but a chat that isn't in memory is read
+                                                   # and parsed in a worker thread (pictures are stored
+                                                   # inline, so files can be big)
     def create(self, title: str = "", system_prompt: str = "") -> Chat
     def update(self, chat_id, title=None, system_prompt=None, starred=None) -> Chat
+    async def update_async(self, chat_id, title=None, system_prompt=None, starred=None) -> Chat
+        # like update(), but the file is read and written in a worker thread; the chat is held in
+        # memory meanwhile, so a send or a reply in progress works on the same object
     def delete(self, chat_id: str) -> None
     def save(self, chat: Chat) -> None             # atomic write chats/<id>.json
 Completer = Callable[[str, list[dict], Callable[[str, str], None]], Awaitable[dict]]
@@ -297,7 +368,11 @@ class Tailscale:
 def find_tailscale() -> str | None   # PATH, C:\Program Files\Tailscale\tailscale.exe, /usr/bin/tailscale, /Applications/Tailscale.app/Contents/MacOS/Tailscale
 def lan_addresses() -> list[str]     # private IPv4s (10/8, 172.16/12, 192.168/16) of this PC, excluding 100.64/10
 class RemoteManager:
-    def __init__(self, ts: Tailscale, port: int)
+    def __init__(self, ts: Tailscale, port: int, *, state_path: str | PathLike | None = None)
+        # state_path (e.g. <data folder>/remote.json, {"servedPort": N}) remembers the port Oracle
+        # last shared: the share outlives Oracle, so after a port change (--port) the old
+        # http://127.0.0.1:<old port> share is still known as Oracle's own (removed when remote
+        # access is turned off, replaced when Tailscale is turned on)
     async def apply(self, mode: str) -> RemoteStatus   # see states in schema.RemoteStatus
     async def status(self) -> RemoteStatus             # cached ≤ 10 s
     async def urls(self) -> list[str]                  # best first: https://<dns>, http://<lan>:<port> (LAN mode), http://127.0.0.1:<port>
@@ -312,7 +387,8 @@ when turning off (compare the target).
 
 ## oracle/gateway/  (aiohttp)
 ```python
-def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path, version: str) -> web.Application
+def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path, version: str,
+               auth: Auth | None = None, clock: Callable[[], float] = time.time) -> web.Application
 def create_classic_app(backend: Backend, *, auth: Auth) -> web.Application
 class Gateway:
     def __init__(self, backend: Backend, *, port: int, classic_port: int, devices_path: Path, web_dir: Path, version: str)
@@ -323,11 +399,17 @@ class Gateway:
     def new_pair_code(self, urls: list[str]) -> PairCode
 ```
 Files: `oracle/gateway/__init__.py`, `server.py` (routes, static, SSE), `auth.py` (DeviceStore,
-pairing codes, local trust, CSRF, rate limits), `proxy.py` (`/v1/*` and classic UI). Implements every
-route in docs/API.md and the security model in ARCHITECTURE.md. SSE: `text/event-stream`,
-`Cache-Control: no-cache`, `X-Accel-Buffering: no`, a `: ping` comment every 20 s. `/v1/*`: forward
-method, path, query and body to `backend.upstream()` with `Authorization: Bearer <internal key>`
-(drop the client's Authorization/Cookie), rewrite the JSON `"model"` of POST bodies via
+pairing codes, local trust with the same-user check, Host check, CSRF, rate limits), `proxy.py`
+(`/v1/*` and classic UI). Implements every route in docs/API.md and the security model in
+ARCHITECTURE.md, including the PC-only actions and API keys (devices of kind `"api"`: `/v1/*`,
+`GET /api/models`, `POST /api/logout` only). `Auth.on_paired: Callable[[Device], None] | None`
+is called on the event loop with a copy of the new Device after every successful pairing (e.g.
+to tell the person at the PC); an exception in it is logged and the pairing still succeeds.
+SSE: `text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`, a `: ping` comment
+every 20 s; it ends when the client's access is revoked. `/v1/*`: forward method, path, query and
+body to `backend.upstream()` with `Authorization: Bearer <internal key>` (only allowlisted client
+headers are passed on: never Authorization, Cookie or Origin), re-check access every 2 s while
+streaming, rewrite the JSON `"model"` of POST bodies via
 `backend.resolve_model_for_api`, stream responses chunk-by-chunk, 503 JSON error when not running.
 Classic app: everything proxied to the upstream (including `/`, assets, `/v1/*`, `/models/*`), key
 injected, requires local trust or a valid cookie. Static: serve `web_dir`; `index.html`, `sw.js`,
@@ -343,19 +425,25 @@ def start_at_login_enabled() -> bool
 def app_command(autostart: bool = True) -> str  # quoted exe path (+ " --autostart"); frozen: sys.executable; source: pythonw -m oracle
 def open_ui(url: str, as_app: bool = True) -> None   # Edge app window (msedge --app=URL --new-window), else webbrowser.open
 def single_instance(name: str = "OracleLocalAI") -> bool   # True if we are the first; Windows named mutex (keep handle), else lock file
+def refresh_start_at_login(command: str) -> bool     # at start-up (packaged app): point an existing Run value at this copy
 def show_error(title: str, message: str) -> None     # MessageBoxW on Windows, stderr elsewhere
+def show_info(title: str, message: str) -> None      # MessageBoxW (info icon) on Windows, stderr elsewhere (never the log)
+def taskbar_is_light() -> bool                       # HKCU\...\Themes\Personalize SystemUsesLightTheme == 1; False on error/elsewhere
 def is_frozen() -> bool
 ```
 
 ## oracle/tray.py
 ```python
 class Tray:
-    def __init__(self, icon_path: Path, callbacks: TrayCallbacks)
+    def __init__(self, icon_path: Path, callbacks: TrayCallbacks, *,
+                 light_icon_path: Optional[Path] = None,           # tray-light.png, for a light taskbar
+                 light_taskbar: Optional[Callable[[], bool]] = None)  # e.g. winsys.taskbar_is_light
     def run(self) -> None              # blocks (main thread) until stop()
     def stop(self) -> None
     def set_status(self, tooltip: str) -> None
     def set_models(self, models: list[tuple[str, str, bool]]) -> None   # (id, name, current)
     def set_start_at_login(self, enabled: bool) -> None
+    def update_theme(self) -> bool     # show the image for the taskbar colour now; run() re-checks every 60 s
 @dataclass class TrayCallbacks:
     on_open, on_pair, on_classic, on_settings, on_unload, on_quit: Callable[[], None]
     on_select_model: Callable[[str], None]; on_toggle_start_at_login: Callable[[bool], None]
@@ -364,7 +452,10 @@ pystray menu (rebuilt on change via `icon.update_menu()`): **Open Oracle** (defa
 **Model ▸** (radio items, current checked; "No models yet" when empty), **Unload model (free GPU)**,
 separator, **Connect iPhone…**, **Open classic Llama Chat**, **Settings…**, separator,
 **Start with Windows** (checkbox), **Quit Oracle**. Callbacks may be called from pystray's thread;
-the app marshals them onto its event loop.
+the app marshals them onto its event loop. **Connect iPhone…** opens `#/settings/iphone`, except
+when "Require pairing on this PC" is on (the page itself would need a code): then a pairing code
+is made with `Gateway.new_pair_code()` on the app's loop (`asyncio.run_coroutine_threadsafe`,
+from a separate thread, 15-second limit) and shown with `winsys.show_info` (one box at a time).
 
 ## oracle/web/  (the web app)
 Plain HTML/CSS/JS, no build step, no CDN, no external fonts; works offline. See

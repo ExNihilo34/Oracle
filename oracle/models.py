@@ -407,6 +407,16 @@ def clean_folder(text: str) -> str:
     return out.strip('"').strip()
 
 
+def expand_folder(text: str) -> str:
+    """A folder the user just typed on the PC, ready to store: cleaned like clean_folder(),
+    with environment variables (``%USERPROFILE%\\Models``) and ``~`` filled in. Only for new
+    entries: stored folders are used as they are (the scan never expands variables)."""
+    out = clean_folder(text)
+    if not out or "\x00" in out:
+        return out
+    return os.path.expanduser(os.path.expandvars(out))
+
+
 def _walk(folders: list[str], skip_dirs: list[str]) -> list[tuple[str, list[_File]]]:
     """Collect .gguf files per folder (folders in discovery order, files sorted)."""
     skip = {_norm(os.path.expanduser(d)) for d in skip_dirs if isinstance(d, str) and d.strip()}
@@ -419,7 +429,15 @@ def _walk(folders: list[str], skip_dirs: list[str]) -> list[tuple[str, list[_Fil
         root = clean_folder(root) if isinstance(root, str) else ""
         if not root or "\x00" in root:
             continue
-        root = os.path.abspath(os.path.expandvars(os.path.expanduser(root)))
+        # Environment variables are not expanded here: a stored folder is used as it is (see
+        # expand_folder() for what the user types in; folders Oracle 1.0 saved with variables are
+        # filled in when config.json is read). A relative path would depend on the folder Oracle
+        # happened to start in, so it is skipped.
+        root = os.path.expanduser(root)
+        if not os.path.isabs(root):
+            log.info("model scan: skipping %s (not a full folder path)", root)
+            continue
+        root = os.path.abspath(root)
         if not os.path.isdir(root):
             log.info("model scan: the folder %s doesn't exist (or can't be opened)", root)
             continue

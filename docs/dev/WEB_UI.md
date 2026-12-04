@@ -131,7 +131,7 @@ Desktop (≥ 900 px):
     right a small connection indicator (only visible when not perfectly connected, or as a remote
     badge when signed in from another device).
   * **New chat / empty state**: no background animation. Vertically centred block (slightly above
-    centre): 28 px logo mark, greeting "Good evening, Jake" (Settings.userName and local time;
+    centre): 28 px logo mark, greeting "Good evening, Alex" (Settings.userName and local time;
     "Good evening" alone if no name) with the decode reveal, the composer under it (max width
     680 px), and 4 suggestion chips below ("Explain a concept", "Write code", "Summarize text",
     "Brainstorm ideas"; each with a 16 px icon, 13 px `--text-secondary`, 1 px `--border`, radius
@@ -192,7 +192,12 @@ Desktop (≥ 900 px):
     `ABCD-EFGH` in large mono with letter-spacing, an expiry countdown and "Generate new code";
     numbered steps (1. Install Tailscale on the PC and iPhone and sign in with the same account.
     2. Turn on remote access below. 3. Scan this code with the iPhone camera. 4. In Safari tap
-    Share → Add to Home Screen). Paired devices list with rename/remove.
+    Share → Add to Home Screen). Paired devices list with rename/remove. An **Other apps** group
+    (PC only) has "Create an API key": a dialog asks for a name ("API key" by default), makes an
+    API-only code and redeems it at once (`POST /api/devices/pair-code` `{"kind":"api"}`, then
+    `POST /api/pair`; no cookie is set), then shows the key once with Copy, a warning that it
+    won't be shown again, and the base URL(s) (this PC's `/v1`, plus the remote address while
+    remote access is on). The dialog doesn't close on a click beside it; the key is never stored.
   * **Remote access**: segmented control (Off / Tailscale (recommended) / Home Wi-Fi only) with
     the RemoteStatus state as a status line, message, URL (copy button) and the actionUrl as a
     button.
@@ -201,11 +206,20 @@ Desktop (≥ 900 px):
     download link, Restart server, open classic Llama Chat (PC only).
   * **Logs**: server/app log viewer (mono 12 px on `--code-bg`, auto-refresh while open, copy).
   * **About**: mark + version, links to the GitHub repo and docs.
+  * **On a paired device** (`/api/auth` `local` is false, or unknown) the controls only the PC may
+    use are hidden, each replaced by one muted line ("You can … on the PC running Oracle."): "Start
+    with Windows", adding model folders (removing still works), the remote-access switch (status
+    and address still show), "Install or update" llama.cpp, pairing codes and API keys, and
+    Rename/Remove on other devices (a device may rename or remove itself). The rules live in
+    `ui/access.js` (no DOM, unit-tested). The gateway refuses these with 403 anyway.
 * **First run** (Status.firstRun): a full-screen, centred, card-less flow over the faint background
   animation with a 4-step progress indicator (small dots/segments): (1) welcome + detected
   hardware, (2) install llama.cpp (one primary button, recommended backend preselected, progress
   bar with plain-English status), (3) pick a model: models found on disk, or recommended downloads
-  with fit labels, (4) done → chat.
+  with fit labels, (4) done → chat. On a paired device step 2 waits for llama.cpp to be installed
+  on the PC instead of offering Install. When `Status.firstRun` turns false because setup was
+  finished somewhere else (the PC, another tab), setup closes into the chat with a toast "Oracle is
+  set up and ready."; if this page started an install or download itself, its own steps carry on.
 * **Toasts** (bottom centre above the composer, `--surface-raised`, 14 px, icon + text, auto-hide
   4 s), e.g. "Switched to Qwen 3.6 35B".
 * **Connection lost**: a slim banner at the top of the main column ("Reconnecting…" with a small
@@ -232,7 +246,9 @@ sheets.
 * Pairing screen (when `/api/auth` says not authenticated): faint background animation, centred
   column (max 380 px): mark, "Connect to Oracle" (24 px), one sentence of help, a code input
   (mono, auto-uppercase, accepts with/without dash, formats as ABCD-EFGH), device name prefilled
-  ("iPhone" / "Browser"), and a full-width primary Connect button; on success go to chat. If the
+  ("iPhone" / "Browser"), and a full-width primary Connect button; on success go to chat. The
+  hint under the code says where to find one: Settings → Connect iPhone on the PC, or, on the PC
+  itself ("Require pairing on this PC" on), the tray icon's "Connect iPhone…". If the
   URL had `#pair=CODE`, pair automatically and then show a hint "Tip: tap Share → Add to Home
   Screen to use Oracle like an app" on iOS Safari (not standalone). Keep `#pair=CODE` in the URL
   until the first chat loads so that "Add to Home Screen" captures it (the home-screen app has

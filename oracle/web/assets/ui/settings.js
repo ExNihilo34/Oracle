@@ -1,12 +1,17 @@
 // Settings: a centred dialog with a left nav on desktop; a full-screen sheet with a grouped list on
 // phones. Pages: General, Models (installed, per-model settings, folders, Download), Connect
 // iPhone (called Devices on other devices), Remote access, llama.cpp, Logs, About.
+//
+// On a paired device (not the PC itself) the controls only the PC may use are left out, with one
+// short line saying where to change them instead (see access.js for the list).
 import { api } from '../api.js';
 import { h, icon, mark, iconButton, switchControl, segmented, progressBar, fmtBytes, fmtGB, timeAgo, copyText, pct, isPhone, metaLine, fitInfo } from './dom.js';
 import { state, set, on, navigate } from './store.js';
 import { openModal, openMenu, confirmDialog, promptDialog } from './overlay.js';
 import { toast } from './toasts.js';
 import { refreshModels, unloadModel, sortedModels } from './modelpicker.js';
+import { onPC, canManageDevice, reachableFromOtherDevices, PC_ONLY_NOTE, PC_ONLY_SETTINGS } from './access.js';
+import { openApiKeyDialog } from './apikey.js';
 
 const REPO_URL = 'https://github.com/ExNihilo34/oracle';
 const DOCS_URL = 'https://github.com/ExNihilo34/oracle/tree/main/docs';
@@ -36,7 +41,7 @@ const REMOTE_STATES = {
 let dlg = null;
 
 /** True when this browser is another device (an iPhone, a laptop) rather than the PC itself. */
-const isRemoteClient = () => !!(state.auth && state.auth.local === false);
+const isRemoteClient = () => !onPC(state.auth);
 const tabLabel = (t) => (isRemoteClient() && t.remoteLabel ? t.remoteLabel : t.label);
 
 export function settingsOpen() {
@@ -70,7 +75,17 @@ function group(label, rows, { note, action } = {}) {
   return h('section', { class: 'group' },
     label || action ? h('div', { class: 'group-label' }, h('span', {}, label || ''), action || null) : null,
     h('div', { class: 'group-body' }, rows.filter(Boolean)),
-    note ? h('p', { class: 'group-note' }, note) : null);
+    note ? (note instanceof Element && note.classList.contains('group-note') ? note : h('p', { class: 'group-note' }, note)) : null);
+}
+
+/** The muted line shown instead of a control only the PC may use. */
+function pcOnlyNote(text = PC_ONLY_NOTE) {
+  return h('p', { class: 'group-note pc-only-note' }, text);
+}
+
+/** A section whose controls are all PC-only: its label and one muted line, no empty box. */
+function pcOnlySection(label, text = PC_ONLY_NOTE, { action } = {}) {
+  return h('section', { class: 'group' }, h('div', { class: 'group-label' }, h('span', {}, label), action || null), pcOnlyNote(text));
 }
 
 /** The page title row. The dialog adds its close button to it (see showPage). */
@@ -138,6 +153,7 @@ async function saveSettings(patch) {
 }
 
 function settingSwitch(key, label) {
+  if (PC_ONLY_SETTINGS.includes(key) && isRemoteClient()) return null; // the PC would refuse it (403)
   return switchControl(state.settings?.[key] !== false && !!state.settings?.[key], (v, el) => {
     saveSettings({ [key]: v }).catch(() => el.setAttribute('aria-checked', String(!v)));
   }, label);
@@ -166,10 +182,10 @@ function generalPage() {
   const el = h('div', {}, pageHead('General'),
     group('Profile', [row({ label: 'Your name', id: 'set-name', desc: 'Used in the greeting on a new chat.', control: nameInput, cls: 'wrap-control' })]),
     group('On your PC', [
-      row({ label: 'Start with Windows', desc: 'Oracle starts quietly when you sign in, so it’s ready in seconds.', control: settingSwitch('startAtLogin', 'Start with Windows') }),
+      isRemoteClient() ? null : row({ label: 'Start with Windows', desc: 'Oracle starts quietly when you sign in, so it’s ready in seconds.', control: settingSwitch('startAtLogin', 'Start with Windows') }),
       row({ label: 'Open chat at startup', desc: 'Show the chat window when Oracle starts.', control: settingSwitch('openChatOnStartup', 'Open chat at startup') }),
       row({ label: 'Open Oracle as', desc: 'An app window has no browser toolbars.', control: openAs, cls: 'wrap-control' }),
-    ]),
+    ], { note: isRemoteClient() ? pcOnlyNote('You can change “Start with Windows” on the PC running Oracle.') : undefined }),
     group('Chat', [
       row({ label: 'Enter to send', desc: s.sendWithEnter === false ? 'Press Ctrl+Enter to send. Enter adds a new line.' : 'Shift+Enter adds a new line.', control: switchControl(s.sendWithEnter !== false, (v, sw) => {
         saveSettings({ sendWithEnter: v }).then(() => { sw.closest('.row').querySelector('.row-desc').textContent = v ? 'Shift+Enter adds a new line.' : 'Press Ctrl+Enter to send. Enter adds a new line.'; }).catch(() => sw.setAttribute('aria-checked', String(!v)));
@@ -177,7 +193,7 @@ function generalPage() {
       row({ label: 'Background animation', desc: 'Faint falling glyphs on the sign-in and setup screens.', control: settingSwitch('digitalRain', 'Background animation') }),
     ]));
 
-  if (state.auth && state.auth.local === false) {
+  if (isRemoteClient()) {
     const out = h('button', { type: 'button', class: 'btn btn-danger btn-sm' }, icon('logout', 14), 'Sign out');
     out.addEventListener('click', async () => {
       const ok = await confirmDialog({ title: 'Sign out of this device?', message: 'You’ll need a new pairing code from your PC to use Oracle here again.', confirm: 'Sign out', danger: true });
@@ -252,9 +268,16 @@ function modelsInstalled(ctx) {
   const idle = selectControl([
     { value: 0, label: 'Never' }, { value: 10, label: 'After 10 minutes' }, { value: 30, label: 'After 30 minutes' }, { value: 60, label: 'After 1 hour' },
   ], s.idleUnloadMinutes || 0, (v) => saveSettings({ idleUnloadMinutes: Number(v) }).catch(() => {}), 'Free GPU memory when idle');
+  // Adding a folder is PC-only (a folder is something the PC opens); removing one works anywhere.
+  const pc = !isRemoteClient();
+  const folderNote = 'Oracle looks for .gguf files in these folders. It never changes or deletes your own files.';
+  let folderGroup;
+  if (pc) folderGroup = group('Model folders', [...folderRows, h('div', { class: 'row' }, addForm)], { action: rescan, note: folderNote });
+  else if (folderRows.length) folderGroup = group('Model folders', folderRows, { action: rescan, note: pcOnlyNote(`${folderNote} You can add folders on the PC running Oracle.`) });
+  else folderGroup = pcOnlySection('Model folders', 'You can add folders on the PC running Oracle.', { action: rescan });
   return h('div', {},
-    group('On this PC', rows.length ? rows : [row({ label: 'No models yet', desc: 'Download one from the Download tab, or add a folder with .gguf files below.' })]),
-    group('Model folders', [...folderRows, h('div', { class: 'row' }, addForm)], { action: rescan, note: 'Oracle looks for .gguf files in these folders. It never changes or deletes your own files.' }),
+    group('On this PC', rows.length ? rows : [row({ label: 'No models yet', desc: pc ? 'Download one from the Download tab, or add a folder with .gguf files below.' : 'Download one from the Download tab.' })]),
+    folderGroup,
     group('Memory', [
       row({ label: 'Load the last model at startup', desc: 'So you can chat right after turning on your PC.', control: settingSwitch('autoLoadLastModel', 'Load the last model at startup') }),
       row({ label: 'Free GPU memory when idle', desc: 'Unload the model when Oracle hasn’t been used for a while.', control: idle }),
@@ -488,13 +511,12 @@ function modelsPage(ctx, sub) {
 
 // ---- Connect iPhone (on the PC) / Devices (on other devices) ---------------------------------
 
-const LOOPBACK = /^(localhost|127(\.\d+){3}|\[?::1\]?)$/i;
-/** False for addresses only the PC itself can open (127.0.0.1, localhost). */
-function reachableFromPhone(url) {
-  try { return !LOOPBACK.test(new URL(url).hostname); } catch { return false; }
-}
+const KIND_LABELS = { app: 'Oracle app', api: 'Other app', browser: 'Browser' };
 
-/** The "Paired devices" group, loaded from the PC. */
+/**
+ * The "Paired devices" group, loaded from the PC. On the PC every device has Rename and Remove;
+ * on a paired device only its own entry does (the PC refuses the others). box.reload() loads it again.
+ */
 function pairedDevices() {
   const box = h('div', {});
   async function load() {
@@ -503,6 +525,10 @@ function pairedDevices() {
     try { devices = await api.get('/api/devices'); } catch (err) { box.replaceChildren(errorBox(err.message, load)); return; }
     devices = [...devices].sort((a, b) => (b.current ? 1 : 0) - (a.current ? 1 : 0));
     const rows = devices.map((d) => {
+      const kind = KIND_LABELS[d.kind] || KIND_LABELS.browser;
+      const label = h('div', { class: 'model-row-name' }, h('span', {}, d.name), d.current ? h('span', { class: 'badge accent' }, 'This device') : null);
+      const desc = `${kind} · last used ${timeAgo(d.lastSeen || d.createdAt)}`;
+      if (!canManageDevice(state.auth, d)) return row({ label, desc, cls: 'device-row' });
       const more = iconButton('more', `Options for ${d.name}`, { size: 16, cls: 'sm', tip: 'Options' });
       more.addEventListener('click', () => openMenu(more, [
         { label: 'Rename', icon: 'pencil', onSelect: async () => {
@@ -517,16 +543,14 @@ function pairedDevices() {
           try { await api.del(`/api/devices?id=${encodeURIComponent(d.id)}`); toast(`${d.name} removed`, { kind: 'success' }); if (d.current) location.reload(); else load(); } catch (err) { toast(err.message, { kind: 'error' }); }
         } },
       ], { placement: 'bottom-end', title: d.name }));
-      const kind = d.kind === 'app' ? 'Oracle app' : d.kind === 'api' ? 'Other app' : 'Browser';
-      return row({
-        label: h('div', { class: 'model-row-name' }, h('span', {}, d.name), d.current ? h('span', { class: 'badge accent' }, 'This device') : null),
-        desc: `${kind} · last used ${timeAgo(d.lastSeen || d.createdAt)}`,
-        control: more,
-      });
+      return row({ label, desc, control: more, cls: 'device-row' });
     });
-    box.replaceChildren(group('Paired devices', rows.length ? rows : [row({ label: 'No devices yet', desc: 'Devices you connect with a code appear here.' })]));
+    const others = devices.some((d) => !canManageDevice(state.auth, d));
+    box.replaceChildren(group('Paired devices', rows.length ? rows : [row({ label: 'No devices yet', desc: 'Devices you connect with a code appear here.' })],
+      { note: others ? pcOnlyNote('Other devices can be renamed or removed on the PC running Oracle.') : undefined }));
   }
   load();
+  box.reload = load;
   return box;
 }
 
@@ -567,7 +591,7 @@ function iphonePage(ctx) {
       h('div', { style: { flex: '1', minWidth: '0' } }, h('div', {}, 'Remote access is off, so your iPhone can’t reach this PC yet. Turn it on first, then scan the code.'),
         h('div', { style: { marginTop: '12px' } }, goRemote('Turn on remote access')))));
     const url = pc?.serverUrl || state.status?.remote?.url || '';
-    if (remoteOn() && url && reachableFromPhone(url)) {
+    if (remoteOn() && url && reachableFromOtherDevices(url)) {
       const text = h('code', {}, url);
       serverBox.replaceChildren(h('div', { class: 'url-row' }, text, copyButton(() => url, 'Copy address')));
     } else {
@@ -616,6 +640,10 @@ function iphonePage(ctx) {
     if (on) newCode(); else renderReach();
   });
 
+  const devices = pairedDevices();
+  const createKey = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, 'Create an API key');
+  createKey.addEventListener('click', () => openApiKeyDialog({ onCreated: () => devices.reload() }));
+
   const steps = [
     'Install Tailscale on this PC and on your iPhone, and sign in with the same account on both.',
     'Turn on remote access in Settings → Remote access.',
@@ -629,7 +657,8 @@ function iphonePage(ctx) {
     h('section', { class: 'group', style: { marginTop: '24px' } }, h('div', { class: 'group-label' }, h('span', {}, 'How to connect')),
       h('div', { class: 'group-body' }, h('ol', { class: 'steps' }, steps.map((s, i) => h('li', {}, h('span', { class: 'step-num' }, String(i + 1)), h('span', {}, s)))))),
     group('Using the Oracle iPhone app?', [h('div', { class: 'row stack' }, h('div', { class: 'row-desc', style: { marginTop: '0' } }, 'Enter this server address in the app, then the pairing code above.'), serverBox)]),
-    pairedDevices(),
+    devices,
+    group('Other apps', [row({ label: 'API keys', desc: 'For other apps on your network that speak the OpenAI API, like editors or scripts.', control: createKey, cls: 'api-keys-row' })]),
     group('Security', [row({ label: 'Require pairing on this PC too', desc: 'Normally this PC’s own browser is trusted automatically.', control: settingSwitch('requireLoginOnPC', 'Require pairing on this PC') })]));
 }
 
@@ -638,8 +667,10 @@ function iphonePage(ctx) {
 function remotePage(ctx) {
   const remote = () => state.status?.remote || {};
   const statusBox = h('div', {});
+  // Only the PC may turn remote access on or off: elsewhere the page shows the status alone.
+  const pc = !isRemoteClient();
   let busy = false;
-  const seg = segmented([
+  const seg = !pc ? null : segmented([
     { value: 'off', label: 'Off' }, { value: 'tailscale', label: 'Tailscale (recommended)' }, { value: 'lan', label: 'Home Wi-Fi only' },
   ], remote().mode || state.settings?.remoteMode || 'off', async (mode) => {
     busy = true;
@@ -667,14 +698,14 @@ function remotePage(ctx) {
       const code = h('code', {}, rs.url);
       rows.push(row({ label: 'Address for your other devices', desc: h('div', { class: 'url-row' }, code), control: copyButton(() => rs.url, 'Copy address') }));
     }
-    statusBox.replaceChildren(group('Status', rows));
+    statusBox.replaceChildren(group('Status', rows, { note: pc ? undefined : pcOnlyNote() }));
   }
   renderStatus(remote());
-  ctx.watch('status', () => { if (!busy) { renderStatus(remote()); seg.setValue(remote().mode || 'off'); } });
+  ctx.watch('status', () => { if (!busy) { renderStatus(remote()); seg?.setValue(remote().mode || 'off'); } });
 
   return h('div', {}, pageHead('Remote access'),
     h('p', { class: 'page-intro' }, 'Reach Oracle from your iPhone or another computer. Tailscale is a free private network between your own devices: nothing is opened to the public internet.'),
-    h('div', { style: { marginBottom: '24px' } }, seg),
+    seg ? h('div', { style: { marginBottom: '24px' } }, seg) : null,
     statusBox);
 }
 
@@ -701,6 +732,8 @@ function enginePage(ctx) {
 
   function render() {
     if (!info) return;
+    // Installing or updating llama.cpp is PC-only: elsewhere the page shows what's installed.
+    const pc = !isRemoteClient();
     const es = { ...(info.status || {}), ...(state.status?.engine || {}) };
     const installing = es.state === 'installing';
     const ready = es.state === 'ready';
@@ -718,7 +751,7 @@ function enginePage(ctx) {
       label: h('div', { class: 'model-row-name' }, h('span', {}, versionLabel), es.updateAvailable ? h('span', { class: 'badge accent' }, `Update available: ${es.updateAvailable}`) : null),
       desc: es.state === 'error' ? h('span', { style: { color: 'var(--danger)' } }, es.message || 'llama.cpp has a problem.') : es.path ? h('div', { class: 'row-desc mono row-path', title: es.path }, es.path) : (info.latest ? `Latest version: ${info.latest}` : ''),
     });
-    const installRow = row({
+    const installRow = !pc ? null : row({
       label: 'Install or update',
       desc: installing ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' } }, h('div', { class: 'card-progress-text' }, h('span', {}, es.message || 'Installing…'), h('span', {}, pct(es.progress))), progressBar(es.progress, 'thick'))
         : 'Downloads the right llama.cpp build for this PC. Your models and chats are kept.',
@@ -739,13 +772,16 @@ function enginePage(ctx) {
     const parts = [pageHead('llama.cpp'),
       h('p', { class: 'page-intro' }, 'llama.cpp is the free, open-source engine that runs models on your PC. Oracle installs and updates it for you.')];
     if (info.vcRuntimeOk === false) {
-      parts.push(h('div', { class: 'warn-card', role: 'alert' }, icon('warning', 16), h('div', {}, 'llama.cpp needs the Microsoft Visual C++ runtime, which isn’t installed on this PC. ',
-        h('a', { class: 'link-btn', href: VC_REDIST_URL, target: '_blank', rel: 'noopener noreferrer' }, 'Download it from Microsoft'), ', run it, then restart Oracle.')));
+      parts.push(h('div', { class: 'warn-card', role: 'alert' }, icon('warning', 16), pc
+        ? h('div', {}, 'llama.cpp needs the Microsoft Visual C++ runtime, which isn’t installed on this PC. ',
+          h('a', { class: 'link-btn', href: VC_REDIST_URL, target: '_blank', rel: 'noopener noreferrer' }, 'Download it from Microsoft'), ', run it, then restart Oracle.')
+        : h('div', {}, 'llama.cpp needs the Microsoft Visual C++ runtime, which isn’t installed on the PC running Oracle. Install it on the PC, then restart Oracle.')));
     }
-    parts.push(group('Engine', [versionRow, installRow, row({ label: 'Check for updates', desc: 'Look for a newer llama.cpp once a day.', control: settingSwitch('checkUpdates', 'Check for updates') })]));
+    parts.push(group('Engine', [versionRow, installRow, row({ label: 'Check for updates', desc: 'Look for a newer llama.cpp once a day.', control: settingSwitch('checkUpdates', 'Check for updates') })],
+      { note: pc ? undefined : pcOnlyNote('You can install or update llama.cpp on the PC running Oracle.') }));
     parts.push(group('Server', [row({ label: h('div', { class: 'model-row-name' }, h('span', { class: `dot ${sDot}` }), h('span', {}, sLabel)), desc: serverState.message || 'The background program that runs the model.', control: restart })]));
     parts.push(group('Graphics devices', deviceRows.length ? deviceRows : [row({ label: 'No graphics card found', desc: 'Models will run on the processor, which is slower.' })]));
-    if (state.auth?.local) {
+    if (pc) {
       parts.push(group('Classic Llama Chat', [row({ label: 'llama.cpp’s own chat page', desc: 'The original web page that comes with llama.cpp. Only on this PC.', control: externalButton('Open', 'http://127.0.0.1:8485/') })]));
     }
     box.replaceChildren(...parts);

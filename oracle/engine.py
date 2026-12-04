@@ -55,6 +55,9 @@ log = logging.getLogger(__name__)
 VC_REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
 VC_REDIST_URL_ARM64 = "https://aka.ms/vc14/vc_redist.arm64.exe"
 USER_AGENT = f"Oracle/{__version__}"
+# A GitHub token for the releases lookup only (CI machines share GitHub's anonymous rate limit).
+# Sent to the GitHub API, never with downloads; never logged or shown.
+GITHUB_TOKEN_ENV = "ORACLE_GITHUB_TOKEN"
 
 API_TIMEOUT = 30.0  # seconds for the releases list
 RUN_TIMEOUT = 30.0  # seconds for `llama-server --version` and friends
@@ -153,6 +156,10 @@ class Installer:
         url = f"{self.api_base}/repos/{self.repo}/releases?per_page=15"
         headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json",
                    "X-GitHub-Api-Version": "2022-11-28"}
+        token = os.environ.get(GITHUB_TOKEN_ENV, "").strip()
+        if token:
+            # (aiohttp drops it if GitHub redirects to another host.)
+            headers["Authorization"] = f"Bearer {token}"
         try:
             async with self._session_factory() as session, session.get(
                     url, headers=headers, timeout=aiohttp.ClientTimeout(total=API_TIMEOUT)) as resp:
@@ -162,7 +169,9 @@ class Installer:
         except UserError:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-            log.info("release check failed: %r", e)
+            # str(), not repr(): the repr of some aiohttp errors includes the request headers.
+            detail = f"{type(e).__name__}: {e}"
+            log.info("release check failed: %s", detail.replace(token, "***") if token else detail)
             raise UserError("Oracle couldn't reach GitHub to look for llama.cpp. Check your internet "
                             "connection and try again.", 503) from e
         except ValueError as e:
@@ -1383,8 +1392,9 @@ async def _run_server(server_path: Path, *args: str, timeout: Optional[float] = 
     timeout = RUN_TIMEOUT if timeout is None else timeout
     if not await asyncio.to_thread(p.is_file):
         raise UserError(f"llama-server wasn't found at {p}. Reinstall llama.cpp from Settings.", 404)
+    env = {k: v for k, v in os.environ.items() if k.upper() != GITHUB_TOKEN_ENV}  # (it's not llama.cpp's)
     try:
-        return await procutil.run_async([str(p), *args], timeout=timeout, cwd=str(p.parent))
+        return await procutil.run_async([str(p), *args], timeout=timeout, cwd=str(p.parent), env=env)
     except asyncio.TimeoutError as e:
         raise UserError("llama.cpp took too long to answer. Your antivirus may be scanning it; wait a "
                         "minute and try again.", 504) from e

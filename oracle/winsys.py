@@ -1,13 +1,13 @@
 """Windows integration: start at login, opening the chat window, single instance,
-error boxes.
+message boxes, the taskbar colour.
 
 Everything imports cleanly on Linux/macOS and has a fallback there (no start at
-login, the default browser, a lock file, stderr), so the test suite runs
-anywhere. Windows APIs are reached through ``winreg`` and ``ctypes`` only.
+login, the default browser, a lock file, stderr, a dark taskbar), so the test
+suite runs anywhere. Windows APIs are reached through ``winreg`` and ``ctypes`` only.
 
 The functions here are synchronous and quick, except ``open_ui`` (may wait a
-moment for the browser) and ``show_error`` (waits until the box is closed):
-call those from a thread, not from the event loop.
+moment for the browser) and ``show_error`` / ``show_info`` (wait until the box
+is closed): call those from a thread of their own, not from the event loop.
 """
 
 from __future__ import annotations
@@ -35,12 +35,16 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 # Task Manager's "Startup apps" switch: a REG_BINARY whose first byte is odd when disabled.
 STARTUP_APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 APP_PATHS_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe"
+# Settings → Personalization → Colors: "Choose your default Windows mode" (taskbar, Start).
+PERSONALIZE_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+LIGHT_TASKBAR_VALUE = "SystemUsesLightTheme"  # REG_DWORD: 1 light, 0 (or missing) dark
 RUN_VALUE = APP_NAME  # "Oracle"
 RUN_COMMAND_MAX = 260  # Windows ignores longer Run entries
 
 ERROR_ALREADY_EXISTS = 183
 MB_OK = 0x00000000
 MB_ICONERROR = 0x00000010
+MB_ICONINFORMATION = 0x00000040
 MB_SETFOREGROUND = 0x00010000
 MB_TOPMOST = 0x00040000
 
@@ -146,7 +150,7 @@ def refresh_start_at_login(command: str) -> bool:
     before Oracle was installed, or a folder that was moved or deleted), the value
     is rewritten to ``command``. Nothing changes when start at login is off or
     switched off in Task Manager. Returns start_at_login_enabled(). Call it at
-    start-up in the packaged app (extra; not in MODULES.md). False elsewhere."""
+    start-up in the packaged app. False elsewhere."""
     command = _check_command(command)
     if not IS_WINDOWS:
         return False
@@ -418,18 +422,50 @@ def _single_instance_lockfile(name: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Error box
+# Taskbar colour
+# ---------------------------------------------------------------------------
+
+
+def taskbar_is_light() -> bool:
+    """True when Windows shows a light taskbar (``SystemUsesLightTheme`` = 1 under
+    ``HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize``).
+    False (dark, Windows' default) on other systems, when the value is missing,
+    and on any error. Quick: a single registry read."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PERSONALIZE_KEY, 0, winreg.KEY_QUERY_VALUE) as key:
+            value, kind = winreg.QueryValueEx(key, LIGHT_TASKBAR_VALUE)
+        return kind == winreg.REG_DWORD and type(value) is int and value == 1
+    except Exception:  # noqa: BLE001 - OSError, or anything odd from the registry: assume dark
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Message boxes
 # ---------------------------------------------------------------------------
 
 
 def show_error(title: str, message: str) -> None:
     """Show an error to the user: a Windows message box (waits until it is
     closed), or a line on stderr elsewhere."""
+    _message_box(title, message, MB_ICONERROR)
+
+
+def show_info(title: str, message: str) -> None:
+    """Show a message to the user: a Windows message box with an "i" icon and an
+    OK button (waits until it is closed: call it from a thread of its own), or a
+    line on stderr elsewhere. Not written to the log, which paired devices can
+    read."""
+    _message_box(title, message, MB_ICONINFORMATION)
+
+
+def _message_box(title: str, message: str, icon: int) -> None:
     title = str(title).replace("\x00", "")
     message = str(message).replace("\x00", "")
     if IS_WINDOWS:
         try:
-            _user32.MessageBoxW(None, message, title, MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST)
+            _user32.MessageBoxW(None, message, title, MB_OK | icon | MB_SETFOREGROUND | MB_TOPMOST)
             return
         except Exception:  # noqa: BLE001 - fall back to stderr
             log.exception("could not show a message box")

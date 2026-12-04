@@ -4,12 +4,14 @@
 //
 // Starts the preview server on free ports, drives Chromium at 1440x900 (desktop) and as an
 // iPhone 15 Pro, and checks: no console errors, pairing (wrong code, then #pair=ABCD-EFGH),
-// first-run setup, streaming markdown (code block + copy, table), thinking collapse/expand, Stop,
-// errors, model switch with progress, sidebar search/rename/star/delete, every settings tab, the
-// connection banner, the phone drawer (button + edge swipe) and the composer above the on-screen
-// keyboard. Screenshots go to $ORACLE_SHOTS (default /tmp/claude-0/oracle-shots/). Exits non-zero
-// on any failure. Needs Playwright with Chromium already installed and Python with aiohttp + segno
-// ($ORACLE_PYTHON to pick the interpreter).
+// first-run setup, setup closing by itself when it was finished elsewhere, streaming markdown (code
+// block + copy, table), thinking collapse/expand, Stop, errors, model switch with progress, sidebar
+// search/rename/star/delete, every settings tab, the PC-only controls (shown on the PC, hidden on a
+// paired device, which may only rename or remove itself), creating an API key (shown once, no
+// cookie), the connection banner, the phone drawer (button + edge swipe) and the composer above the
+// on-screen keyboard. Screenshots go to $ORACLE_SHOTS (default /tmp/claude-0/oracle-shots/). Exits
+// non-zero on any failure. Needs Playwright with Chromium already installed and Python with
+// aiohttp + segno ($ORACLE_PYTHON to pick the interpreter).
 import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -154,6 +156,25 @@ async function clickMenuItem(page, label) {
   await page.locator('.popover, .sheet').getByRole('menuitem', { name: label, exact: true }).click();
 }
 
+/** POST to a preview dev helper or the API from outside the page (the preview trusts it as the PC). */
+async function postJSON(base, urlPath, body = {}) {
+  const res = await fetch(`${base}${urlPath}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error(`${urlPath}: ${res.status}`);
+  return res.json();
+}
+
+async function openSettingsTab(page, tab) {
+  if (!(await page.locator('.settings').count())) {
+    await page.locator('.account-row').click();
+    await page.locator('.settings').waitFor();
+  }
+  await page.locator(`.settings-tab[data-tab="${tab}"]`).click();
+  await page.waitForURL(new RegExp(`#/settings/${tab}`));
+  await page.locator('.settings-page h1').first().waitFor();
+}
+
+const pageText = (page) => page.locator('.settings-page').innerText();
+
 // ---------------------------------------------------------------------------------------------
 // Desktop: pairing + first run
 // ---------------------------------------------------------------------------------------------
@@ -180,6 +201,9 @@ async function desktopSetup(browser, base) {
 
   await step(page, P, 'pairing screen + wrong code', async () => {
     await page.locator('#pair-code').waitFor();
+    // This is the PC itself (pairing required): the page can't make a code, the tray icon can.
+    const hint = await page.locator('#pair-msg .field-hint').innerText();
+    assert(/right-click the Oracle icon in the taskbar/.test(hint), `the PC is not told where to get a code: ${hint}`);
     await shot(page, P, 'pairing');
     con.allow.push(/status of 400/);
     await page.locator('#pair-code').fill('zzzz9999');
@@ -431,6 +455,70 @@ async function desktopApp(browser, base) {
     assert(!/settings/.test(page.url()), 'closing settings should leave the settings URL');
   });
 
+  await step(page, P, 'PC-only controls on the PC', async () => {
+    await openSettingsTab(page, 'general');
+    await page.getByRole('switch', { name: 'Start with Windows' }).waitFor();
+    assert(await page.locator('.settings-page .pc-only-note').count() === 0, 'the PC should not see "change this on the PC" notes');
+    await openSettingsTab(page, 'models');
+    await page.locator('.settings-page form.add-row input[aria-label="Folder path"]').waitFor();
+    await openSettingsTab(page, 'iphone');
+    await page.locator('.pair-code').filter({ hasText: /^[A-Z0-9]{4}-[A-Z0-9]{4}$/ }).waitFor();
+    await page.getByRole('button', { name: 'Create an API key' }).waitFor();
+    await page.getByRole('switch', { name: 'Require pairing on this PC' }).waitFor();
+    // Every paired device can be renamed or removed from the PC.
+    await page.locator('.settings-page .device-row').first().waitFor();
+    const rows = await page.locator('.settings-page .device-row').count();
+    const menus = await page.locator('.settings-page .device-row [aria-label^="Options for"]').count();
+    assert(rows >= 2 && menus === rows, `the PC should have options for all ${rows} devices, found ${menus}`);
+    await openSettingsTab(page, 'remote');
+    await page.locator('.settings-page .segmented [data-value="tailscale"]').waitFor();
+    await openSettingsTab(page, 'engine');
+    await page.locator('.settings-page').getByText('Install or update', { exact: true }).waitFor();
+    assert(await page.locator('.settings-page .pc-only-note').count() === 0, 'llama.cpp page shows a PC-only note on the PC');
+  });
+
+  await step(page, P, 'create an API key (shown once)', async () => {
+    // Remote access on (the fake asks for HTTPS first, then it's on), so the key comes with both addresses.
+    await postJSON(base, '/api/remote', { mode: 'tailscale' });
+    await postJSON(base, '/api/remote', { mode: 'tailscale' });
+    await openSettingsTab(page, 'iphone');
+    await page.locator('.settings-page .warn-card').waitFor({ state: 'detached' }); // "Remote access is off" is gone
+    await page.getByRole('button', { name: 'Create an API key' }).click();
+    const dlg = page.locator('.api-key-dialog');
+    await dlg.waitFor();
+    assert(await dlg.locator('input').inputValue() === 'API key', 'the key name should default to "API key"');
+    await shot(page, P, 'api-key-name');
+    await dlg.locator('input').fill('VS Code');
+    await dlg.getByRole('button', { name: 'Create key' }).click();
+    const secret = dlg.locator('.secret');
+    await secret.waitFor();
+    const token = (await secret.innerText()).trim();
+    assert(/^[A-Za-z0-9_-]{32,}$/.test(token), `unexpected key "${token}"`);
+    assert(/You won.t see this key again\. Anyone with it can use your AI\./.test(await dlg.innerText()), 'the one-time warning is missing');
+    const here = await dlg.locator('.url-item[data-url="pc"] code').innerText();
+    assert(here === `${base}/v1`, `base URL on this PC is "${here}"`);
+    const there = await dlg.locator('.url-item[data-url="remote"] code').innerText();
+    assert(there === 'https://jake-pc.tail1234.ts.net/v1', `base URL for other devices is "${there}"`);
+    await page.mouse.move(0, 0);
+    await shot(page, P, 'api-key');
+    await dlg.getByRole('button', { name: 'Copy API key' }).click();
+    await dlg.getByRole('button', { name: 'Copy API key' }).filter({ hasText: 'Copied' }).waitFor();
+    assert(await page.evaluate(() => navigator.clipboard.readText()) === token, 'Copy did not copy the key');
+    // The PC stays itself: making a key must not sign this browser in as the key.
+    const cookies = await page.context().cookies();
+    assert(!cookies.some((c) => c.name === 'oracle_token'), 'creating an API key set a sign-in cookie on the PC');
+    const auth = await page.evaluate(() => fetch('/api/auth').then((r) => r.json()));
+    assert(auth.local === true && !auth.device, `the PC is now signed in as a device: ${JSON.stringify(auth)}`);
+    await dlg.getByRole('button', { name: 'Done' }).click();
+    await dlg.waitFor({ state: 'detached' });
+    assert(!(await page.content()).includes(token), 'the key is still on the page after closing the dialog');
+    const keyRow = page.locator('.settings-page .device-row', { hasText: 'VS Code' });
+    await keyRow.waitFor();
+    assert(/Other app/.test(await keyRow.innerText()), 'the new key should be listed as "Other app"');
+    await page.keyboard.press('Escape');
+    await page.locator('.settings').waitFor({ state: 'detached' });
+  });
+
   await step(page, P, 'collapse sidebar', async () => {
     await page.locator('.main').click({ position: { x: 600, y: 300 } });
     await page.keyboard.press('Control+b');
@@ -451,6 +539,144 @@ async function desktopApp(browser, base) {
   });
 
   await step(page, P, 'no console errors', async () => {
+    assert(con.errors.length === 0, `console errors: ${con.errors.join(' | ')}`);
+  });
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Desktop: a paired device (another computer) sees no PC-only controls
+// ---------------------------------------------------------------------------------------------
+
+async function desktopPaired(browser, base) {
+  const P = 'paired';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+
+  await step(page, P, 'pair as another device (?as=device)', async () => {
+    await page.goto(`${base}/?as=device#pair=${PAIR_CODE}`);
+    await composer(page).waitFor({ timeout: 10000 });
+    const auth = await page.evaluate(() => fetch('/api/auth').then((r) => r.json()));
+    assert(auth.local === false && auth.device, `expected a paired device, got ${JSON.stringify(auth)}`);
+  });
+
+  await step(page, P, 'settings hide PC-only controls', async () => {
+    await openSettingsTab(page, 'general');
+    assert(await page.getByRole('switch', { name: 'Start with Windows' }).count() === 0, '"Start with Windows" is shown on a paired device');
+    await page.locator('.settings-page .pc-only-note', { hasText: 'You can change “Start with Windows” on the PC running Oracle.' }).waitFor();
+    await page.getByRole('button', { name: 'Sign out' }).waitFor();
+    await shot(page, P, 'settings-general');
+
+    await openSettingsTab(page, 'models');
+    await page.locator('.settings-page .row.is-clickable').first().waitFor();
+    assert(await page.locator('.settings-page form.add-row').count() === 0, 'the add-folder field is shown on a paired device');
+    assert(await page.locator('.settings-page [aria-label^="Remove C:"]').count() > 0, 'removing a model folder should still work');
+    assert(/You can add folders on the PC running Oracle\./.test(await pageText(page)), 'missing the add-folders note');
+    await shot(page, P, 'settings-models');
+
+    await openSettingsTab(page, 'iphone');
+    assert(await page.locator('.settings-page h1').first().innerText() === 'Devices', 'the tab should be called Devices');
+    await page.locator('.settings-page .device-row').first().waitFor();
+    assert(await page.locator('.pair-code, .qr-tile').count() === 0, 'a pairing code is shown on a paired device');
+    assert(await page.getByRole('button', { name: 'Create an API key' }).count() === 0, '"Create an API key" is shown on a paired device');
+    assert(await page.getByRole('switch', { name: 'Require pairing on this PC' }).count() === 0, '"Require pairing" is shown on a paired device');
+    const menus = page.locator('.settings-page .device-row [aria-label^="Options for"]');
+    assert(await menus.count() === 1, `only this device should have options, found ${await menus.count()}`);
+    const own = page.locator('.settings-page .device-row', { hasText: 'This device' });
+    assert(await own.locator('[aria-label^="Options for"]').count() === 1, 'the options button is not on this device\'s row');
+    assert(/Other devices can be renamed or removed on the PC running Oracle\./.test(await pageText(page)), 'missing the other-devices note');
+    await page.waitForTimeout(200);
+    await shot(page, P, 'settings-devices');
+
+    await openSettingsTab(page, 'remote');
+    assert(await page.locator('.settings-page .segmented').count() === 0, 'the remote access switch is shown on a paired device');
+    await page.locator('.settings-page .pc-only-note', { hasText: 'You can change this on the PC running Oracle.' }).waitFor();
+    await page.locator('.settings-page .status-card').waitFor();
+    await shot(page, P, 'settings-remote');
+
+    await openSettingsTab(page, 'engine');
+    await page.locator('.settings-page .pc-only-note', { hasText: 'You can install or update llama.cpp on the PC running Oracle.' }).waitFor();
+    assert(await page.locator('.settings-page').getByText('Install or update', { exact: true }).count() === 0, 'install/update is shown on a paired device');
+    assert(await page.getByRole('switch', { name: 'Check for updates' }).count() === 1, '"Check for updates" should still be there');
+    await shot(page, P, 'settings-engine');
+  });
+
+  await step(page, P, 'rename this device', async () => {
+    await openSettingsTab(page, 'iphone');
+    const own = page.locator('.settings-page .device-row', { hasText: 'This device' });
+    await own.locator('[aria-label^="Options for"]').click();
+    await clickMenuItem(page, 'Rename');
+    const input = page.locator('.dialog input');
+    await input.fill('Work laptop');
+    await page.locator('.dialog').getByRole('button', { name: 'Save' }).click();
+    await page.locator('.settings-page .device-row', { hasText: 'Work laptop' }).waitFor();
+  });
+
+  await step(page, P, 'removing a folder still works', async () => {
+    await openSettingsTab(page, 'models');
+    const before = await page.locator('.settings-page [aria-label^="Remove C:"]').count();
+    await page.locator('.settings-page [aria-label^="Remove C:"]').last().click();
+    await page.waitForFunction((n) => document.querySelectorAll('.settings-page [aria-label^="Remove C:"]').length === n - 1, before);
+    await page.keyboard.press('Escape');
+    await page.locator('.settings').waitFor({ state: 'detached' });
+  });
+
+  await step(page, P, 'no console errors', async () => {
+    assert(con.errors.length === 0, `console errors: ${con.errors.join(' | ')}`);
+  });
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------------------------------------
+// First run finished somewhere else (the tray, another tab): setup closes into the chat
+// ---------------------------------------------------------------------------------------------
+
+async function setupFinishedElsewhere(browser, base) {
+  const P = 'desktop';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+
+  await step(page, P, 'setup closes when firstRun turns false', async () => {
+    await page.goto(`${base}/`);
+    await page.getByRole('button', { name: 'Get started' }).waitFor();
+    await postJSON(base, '/__preview/finish-setup');
+    await page.locator('.onboard').waitFor({ state: 'detached' });
+    await composer(page).waitFor();
+    await page.locator('.toast', { hasText: 'Oracle is set up and ready.' }).waitFor();
+    await page.locator('.composer .model-btn', { hasText: 'Gemma 4 12B' }).waitFor();
+    await shot(page, P, 'setup-finished-elsewhere');
+  });
+
+  await step(page, P, 'no console errors (setup elsewhere)', async () => {
+    assert(con.errors.length === 0, `console errors: ${con.errors.join(' | ')}`);
+  });
+  await ctx.close();
+}
+
+async function pairedSetup(browser, base) {
+  const P = 'paired';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+
+  await step(page, P, 'setup waits for the PC to install llama.cpp', async () => {
+    await page.goto(`${base}/#pair=${PAIR_CODE}`);
+    await page.getByRole('button', { name: 'Get started' }).click();
+    await page.getByText('Waiting for llama.cpp to be installed on the PC…').waitFor();
+    assert(await page.getByRole('button', { name: /Install llama\.cpp|Try again/ }).count() === 0, 'a paired device is offered the Install button');
+    await page.waitForTimeout(300);
+    await shot(page, P, 'onboarding-engine');
+    await postJSON(base, '/__preview/finish-setup');
+    await page.locator('.onboard').waitFor({ state: 'detached' });
+    await composer(page).waitFor();
+  });
+
+  await step(page, P, 'no console errors (setup)', async () => {
     assert(con.errors.length === 0, `console errors: ${con.errors.join(' | ')}`);
   });
   await ctx.close();
@@ -484,6 +710,8 @@ async function phone(browser, base) {
   await step(page, P, 'pairing screen', async () => {
     await page.goto(`${base}/`);
     await page.locator('#pair-code').waitFor();
+    const hint = await page.locator('#pair-msg .field-hint').innerText();
+    assert(/Settings → Connect iPhone/.test(hint) && !/taskbar/.test(hint), `wrong hint on another device: ${hint}`);
     await page.waitForTimeout(400);
     await shot(page, P, 'pairing');
   });
@@ -586,6 +814,13 @@ async function phone(browser, base) {
       await page2.locator('.settings.show-page .settings-page h1').first().waitFor();
       await page2.waitForTimeout(tab === 'iphone' || tab === 'logs' ? 700 : 300);
       await shot(page2, P, `settings-${tab}`);
+      // The phone is a paired device: none of the PC-only controls.
+      if (tab === 'general') {
+        assert(await page2.getByRole('switch', { name: 'Start with Windows' }).count() === 0, '"Start with Windows" on the phone');
+        assert(await page2.locator('.settings-page .pc-only-note', { hasText: 'Start with Windows' }).count() === 1, 'no line saying where to change "Start with Windows" on the phone');
+      }
+      if (tab === 'iphone') assert(await page2.locator('.pair-code').count() === 0, 'a pairing code on the phone');
+      if (tab === 'remote') assert(await page2.locator('.settings-page .segmented').count() === 0, 'the remote access switch on the phone');
       await page2.locator('.settings-sheet-head .sheet-back').tap();
       await page2.locator('.settings:not(.show-page)').waitFor();
     }
@@ -604,19 +839,26 @@ async function phone(browser, base) {
 
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
-  for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
+  for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|paired)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
   const python = findPython();
-  const [setupBase, appBase, phoneBase] = await Promise.all([
-    startPreview(python, ['--unauth', '--first-run']),
+  const [setupBase, appBase, phoneBase, elsewhereBase, pairedSetupBase] = await Promise.all([
+    startPreview(python, ['--unauth', '--first-run']), // this PC with "Require pairing on this PC" on
     startPreview(python, []),
-    startPreview(python, ['--unauth']),
+    startPreview(python, ['--remote']), // the phone is a paired device
+    startPreview(python, ['--first-run']),
+    startPreview(python, ['--remote', '--first-run']),
   ]);
   const browser = await chromium.launch();
   try {
     log('Desktop (1440x900): pairing and first run');
     await desktopSetup(browser, setupBase);
+    log('Desktop (1440x900): first run finished elsewhere');
+    await setupFinishedElsewhere(browser, elsewhereBase);
     log('Desktop (1440x900): app');
     await desktopApp(browser, appBase);
+    log('Desktop (1440x900): paired device');
+    await pairedSetup(browser, pairedSetupBase);
+    await desktopPaired(browser, appBase);
     log('Phone (iPhone 15 Pro)');
     await phone(browser, phoneBase);
   } finally {

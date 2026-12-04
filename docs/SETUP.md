@@ -5,7 +5,8 @@ This guide assumes no technical background. Each part takes a few minutes.
 * [1. Install Oracle on your PC](#1-install-oracle-on-your-pc)
 * [2. Use Oracle on your iPhone, at home or anywhere](#2-use-oracle-on-your-iphone-at-home-or-anywhere)
 * [3. Optional: the native iPhone app](#3-optional-the-native-iphone-app)
-* [4. Good to know](#4-good-to-know)
+* [4. Optional: use Oracle from other apps](#4-optional-use-oracle-from-other-apps)
+* [5. Good to know](#5-good-to-know)
 
 ## 1. Install Oracle on your PC
 
@@ -47,10 +48,10 @@ private, encrypted connection. Nothing is opened to the public internet.
 1. In Oracle on the PC, open **Settings → Remote access** and choose **Tailscale (recommended)**.
 2. The first time, Tailscale needs your permission to give your PC a secure web address. Oracle
    shows an **Open Tailscale settings** button: click it, sign in if asked, and confirm. (Tailscale
-   publishes the PC's name, such as `kathreftis`, in a public list of web certificates; this is
+   publishes the PC's name, such as `my-pc`, in a public list of web certificates; this is
    normal and reveals nothing else.)
 3. Oracle now shows your PC's private address, something like
-   `https://kathreftis.tail1234.ts.net`. Only your own Tailscale devices can open it.
+   `https://my-pc.tail1234.ts.net`. Only your own Tailscale devices can open it.
 
 ### 2c. Connect the iPhone (once per device)
 
@@ -82,7 +83,31 @@ are in [ios/README.md](../ios/README.md); in short:
 * **Paid** ($99 per year, Apple Developer Program): install through TestFlight and keep each build
   for 90 days. Not needed for personal use.
 
-## 4. Good to know
+## 4. Optional: use Oracle from other apps
+
+Many apps can talk to an AI through the "OpenAI API": code editors, scripts, and chat apps that
+let you choose your own server. They can use the models on your PC too. You give each app its own
+**API key**, a password just for that app.
+
+1. In Oracle on the PC, open **Settings → Connect iPhone**. Under **Other apps**, click
+   **Create an API key**.
+2. Type a name you'll recognise later, such as the app's name, and click **Create key**.
+3. Oracle shows the new key. Click **Copy** and paste it into the other app where it asks for an
+   API key. **Oracle shows the key only this once.** If you lose it, remove it (see below) and
+   create a new one.
+4. In the other app, set the **base URL** (sometimes called "server address" or "endpoint") to
+   the address Oracle shows under **Base URL**:
+   * **On this PC**: `http://127.0.0.1:8484/v1`
+   * **From your other devices**: your PC's Tailscale address followed by `/v1`, for example
+     `https://my-pc.tail1234.ts.net/v1` (remote access must be on).
+5. If the app asks for a model name, any name works: Oracle answers with the model you have
+   selected.
+
+An API key only works with this API. It can't read your chats, see your settings or connect
+other devices. Your keys are listed with your other devices under **Paired devices**; remove a key
+there and it stops working at once.
+
+## 5. Good to know
 
 * **Quitting**: right-click the tray icon → **Quit Oracle**. Closing the chat window keeps Oracle
   running so your phone can still reach it.
@@ -92,10 +117,16 @@ are in [ios/README.md](../ios/README.md); in short:
   Hugging Face in the form `user/repo:Q4_K_M`.
 * **Starting with Windows**: on by default; switch it off in **Settings → General** or from the
   tray menu.
-* **Paired devices**: listed in **Settings → Connect iPhone**. Remove any device you no longer
-  use; it will need a new code to connect again.
+* **Paired devices**: listed in **Settings → Connect iPhone**, together with your API keys. Remove
+  any device or key you no longer use; a device will need a new code to connect again.
+* **Changes only the PC can make**: connecting new devices, creating API keys, changing remote
+  access, installing llama.cpp and adding model folders. Your iPhone can still chat, switch
+  models and change everyday settings.
 * **Where things are kept**: chats and settings in `%LOCALAPPDATA%\Oracle`, downloaded models in
   `%USERPROFILE%\.cache\huggingface`. Uninstalling Oracle (Windows Settings → Apps) keeps both, so
   reinstalling picks up where you left off. Delete those folders to remove them for good.
+* **Uninstalling and Tailscale**: uninstalling Oracle also turns off its Tailscale share, so your
+  PC's private Oracle address stops working. Tailscale itself, and anything else you share with
+  it, stays as it is.
 * **Help**: **Settings → Logs** shows what Oracle and llama.cpp are doing. Copy it into an issue
   on GitHub if something goes wrong.

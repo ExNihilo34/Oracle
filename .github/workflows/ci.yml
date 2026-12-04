@@ -3,6 +3,7 @@
 # * Pushes to main, version tags (v*) and manual runs: Windows tests, a real end-to-end run with a
 #   real llama.cpp build and a tiny model, then the Windows installer and portable zip.
 # * Version tags also publish a GitHub release with the versioned files.
+# Permissions: read-only by default; only the release job may write (to create the release).
 name: CI
 
 on:
@@ -24,9 +25,14 @@ jobs:
     name: Tests (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
+        id: py
         with:
           python-version: "3.12"
           cache: pip
@@ -39,20 +45,24 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - name: Markdown renderer tests
-        run: node --test tests/web/
+      # Node 22 doesn't accept a folder here: list the test files (bash expands the glob).
+      - name: Web unit tests
+        shell: bash
+        run: node --test tests/web/*.test.mjs
       - name: Web UI smoke test (Chromium, desktop + iPhone viewport)
         run: |
           npm install --no-save --no-package-lock playwright
           npx playwright install --with-deps chromium
           node tests/web/smoke.mjs
         env:
-          ORACLE_PYTHON: python
+          # The interpreter setup-python made, which has the requirements installed.
+          ORACLE_PYTHON: ${{ steps.py.outputs.python-path }}
+          ORACLE_SHOTS: ${{ runner.temp }}/oracle-shots
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ui-screenshots
-          path: /tmp/claude-0/oracle-shots/
+          path: ${{ runner.temp }}/oracle-shots/
           if-no-files-found: ignore
 
   windows:
@@ -62,8 +72,12 @@ jobs:
     runs-on: windows-latest
     # Each end-to-end run may wait once (up to 20 minutes) for GitHub's API rate limit to reset.
     timeout-minutes: 90
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -73,8 +87,10 @@ jobs:
       - name: Python tests (Windows code paths)
         run: pytest -q
       # ORACLE_GITHUB_TOKEN lets Oracle's llama.cpp release lookup authenticate to the GitHub API
-      # (shared runner IPs often use up the 60 unauthenticated requests per hour). CI only: normal
-      # installs don't set it. If the limit is hit anyway, e2e_real.py waits for it once and retries.
+      # (shared runner IPs often use up the 60 unauthenticated requests per hour). e2e_real.py passes
+      # it on to the Oracle it starts. CI only: normal installs don't set it. The job's token can
+      # only read this repository. If the limit is hit anyway, e2e_real.py waits for it once and
+      # retries.
       - name: End-to-end with a real llama.cpp build
         run: python tools/e2e_real.py --backend cpu --logs-out e2e-logs
         env:

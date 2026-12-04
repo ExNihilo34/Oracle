@@ -383,6 +383,7 @@ class FakeGitHub:
         self.files: dict[str, bytes] = {}
         self.releases: list[dict] = []
         self.requests: list[tuple[str, str | None]] = []
+        self.download_auth: list[str | None] = []  # the Authorization header of each download
         self.api_calls: list[dict[str, str]] = []
         self.api_status = 200
         self.api_body: bytes | None = None
@@ -422,6 +423,7 @@ class FakeGitHub:
         key = f"{request.match_info['tag']}/{request.match_info['name']}"
         rng = request.headers.get("Range")
         self.requests.append((request.match_info["name"], rng))
+        self.download_auth.append(request.headers.get("Authorization"))
         if key in self.status:
             return web.Response(status=self.status[key])
         data = self.files.get(key)
@@ -525,6 +527,67 @@ async def test_latest_offline(tmp_path, unused_tcp_port):
     with pytest.raises(UserError, match="internet connection") as ei:
         await inst.latest()
     assert ei.value.status == 503
+
+
+TOKEN = "ghp_test0123456789secret"
+
+
+@posix_only
+async def test_github_token_goes_only_to_the_releases_api(tmp_path, gh, monkeypatch):
+    monkeypatch.setenv(engine.GITHUB_TOKEN_ENV, f"  {TOKEN}\n")
+    gh.add_release("b100", {"llama-b100-bin-ubuntu-x64.zip": cpu_zip("100")})
+    inst = make_installer(tmp_path, gh)
+    rel = await inst.latest()
+    assert gh.api_calls[0]["Authorization"] == f"Bearer {TOKEN}"
+    await inst.install(rel, "cpu", hw())
+    assert gh.download_auth == [None]  # downloads never carry it
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+async def test_no_github_token_no_authorization_header(tmp_path, gh, monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv(engine.GITHUB_TOKEN_ENV, raising=False)
+    else:
+        monkeypatch.setenv(engine.GITHUB_TOKEN_ENV, value)
+    gh.add_release("b100", {"llama-b100-bin-ubuntu-x64.zip": b"x"})
+    await make_installer(tmp_path, gh).latest()
+    assert "Authorization" not in gh.api_calls[0]
+
+
+class _LeakySession:
+    """A session whose request fails with an aiohttp error whose repr() includes the request
+    headers (as TooManyRedirects does)."""
+
+    async def __aenter__(self) -> _LeakySession:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    def get(self, url: str, headers: dict[str, str], **kw: object) -> object:
+        from multidict import CIMultiDict, CIMultiDictProxy
+        from yarl import URL
+        info = aiohttp.RequestInfo(URL(url), "GET", CIMultiDictProxy(CIMultiDict(headers)), URL(url))
+        raise aiohttp.TooManyRedirects(info, ())
+
+
+async def test_github_token_stays_out_of_errors_and_logs(tmp_path, gh, monkeypatch, caplog):
+    caplog.set_level("DEBUG", logger="oracle.engine")
+    monkeypatch.setenv(engine.GITHUB_TOKEN_ENV, TOKEN)
+    gh.api_status = 403
+    gh.api_headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(time.time()) + 60)}
+    with pytest.raises(UserError) as ei:
+        await make_installer(tmp_path, gh).latest()
+    assert TOKEN not in ei.value.message
+    inst = Installer(tmp_path / "e", tmp_path / "t", session_factory=_LeakySession, api_base="http://127.0.0.1:9",
+                     platform="linux", machine="x86_64")
+    with pytest.raises(aiohttp.TooManyRedirects) as trap:
+        _LeakySession().get("http://x/", {"Authorization": TOKEN})
+    assert TOKEN in repr(trap.value)  # the trap works
+    with pytest.raises(UserError, match="internet connection") as ei:
+        await inst.latest()
+    assert TOKEN not in ei.value.message and TOKEN not in str(ei.value.__cause__)
+    assert "release check failed: TooManyRedirects" in caplog.text and TOKEN not in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -1115,6 +1178,16 @@ async def test_version_parsing(tmp_path):
     assert engine.parse_version_output("version: b5000 (x)") == "b5000"
     assert engine.parse_version_output("no version here") == ""
     assert engine.parse_version_output("subversion: 12 (x)") == ""
+
+
+@posix_only
+async def test_llama_server_checks_do_not_get_the_github_token(tmp_path, monkeypatch):
+    monkeypatch.setenv(engine.GITHUB_TOKEN_ENV, TOKEN)
+    monkeypatch.setenv("ORACLE_TEST_VAR", "kept")
+    exe = write_exe(tmp_path / "a" / "llama-server", "#!/bin/sh\n"
+                    'echo "token=${ORACLE_GITHUB_TOKEN:-none} other=${ORACLE_TEST_VAR:-none}"\n')
+    code, out = await engine._run_server(exe, "--version")
+    assert code == 0 and out.strip() == "token=none other=kept"
 
 
 @posix_only

@@ -63,13 +63,16 @@ finds on disk plus your per-model settings. See `docs/dev/research/llamacpp-serv
 | Downloaded models | llama.cpp's cache = Hugging Face hub cache (`%USERPROFILE%\.cache\huggingface\hub` unless `LLAMA_CACHE`/`HF_HOME` say otherwise) |
 | Your own GGUF files | folders in Settings (defaults: `%USERPROFILE%\Models`, `%USERPROFILE%\.lmstudio\models`, `%USERPROFILE%\Downloads`) |
 
-`ORACLE_HOME` overrides the data folder (tests, portable use). Linux/macOS run headless (no tray)
-for development and CI.
+`ORACLE_LOCALAI_HOME` (or `--home`) overrides the data folder (tests, portable use). The old
+name `ORACLE_HOME` still works, but only for a folder that doesn't exist yet or holds nothing but
+Oracle's own files, because Oracle Database and Instant Client set `ORACLE_HOME` to their own
+program folder. Linux/macOS run headless (no tray) for development and CI.
 
 ## Startup sequence (the 60-second promise)
 
 1. Windows login runs `Oracle.exe --autostart` (HKCU `Run` value `Oracle`).
-2. Single-instance check (named mutex `Local\OracleLocalAI`). A second copy opens the window and exits.
+2. Single-instance check (named mutex `Local\OracleLocalAI`; a custom data folder gets its own
+   name). A second copy opens the window and exits.
 3. Load `config.json`, start the gateway on 127.0.0.1:8484 **immediately**.
 4. Open the chat window (Edge `--app` window, else the default browser). The page works at once;
    a message typed before the model is ready is queued and sent automatically.
@@ -82,21 +85,46 @@ for development and CI.
 ## Security model
 
 * Gateway listens on 127.0.0.1 only (plus 0.0.0.0 in the optional "Home network" mode).
-* Remote access = `tailscale serve` (tailnet-only HTTPS). Never Tailscale Funnel.
+* Remote access = `tailscale serve` (tailnet-only HTTPS). Never Tailscale Funnel. The share
+  outlives Oracle: Oracle removes it when remote access is turned off, and the uninstaller removes
+  it too (`Oracle.exe --cleanup-remote`). Both only touch a share that points at Oracle's own port.
 * **Local trust**: a request counts as "this PC" only if it comes from a loopback address, its
-  Host header is `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>`, and it has none of
-  `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `Tailscale-User-Login`.
+  Host header is `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (the port it arrived
+  on), it has no proxy or forwarding header (`X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `Via`,
+  `Tailscale-*`), **and** the program that opened the connection runs as the same Windows user
+  as Oracle. Loopback is shared by every account and service on the PC, so Oracle looks up the
+  connecting process (`GetExtendedTcpTable`) and compares its user with its own; a program of
+  another user or a service must pair like any other device. (Linux checks the socket's owner
+  in `/proc/net/tcp`. Where the system can't be asked at all, such as on macOS, which is used only
+  for development, the address rules alone decide and a warning is logged.)
   `tailscale serve` keeps the `.ts.net` Host and adds `X-Forwarded-For`, so its requests always
-  need pairing.
+  need pairing. Settings → "Require pairing on this PC" turns local trust off.
 * **Pairing**: the PC shows a code `ABCD-EFGH` (+ QR). Codes are random (40 bits), expire after
-  10 minutes, can be redeemed at most 3 times (Safari + Home Screen app + native app), and
-  failures are rate-limited (10 per IP per 10 minutes, 30 overall). Redeeming yields a device
-  token (32 random bytes; only its SHA-256 is stored in `devices.json`), sent as an HttpOnly,
-  SameSite=Strict cookie `oracle_token` (Secure on HTTPS) and returned in JSON for the native
-  app (`Authorization: Bearer <token>`).
-* Devices can be renamed or revoked in Settings.
-* CSRF: unsafe methods authenticated by cookie or local trust must carry an `Origin` equal to
-  the request's own origin, and a JSON content type.
+  10 minutes, can be redeemed at most 3 times (Safari + Home Screen app + native app), and at
+  most 4 are open at once. Wrong codes are limited to 10 per IP address per 10 minutes. When
+  300 wrong codes arrive within 10 minutes from all addresses together (someone guessing from
+  many addresses), every open code is cancelled; pairing itself is never blocked, and a new code
+  made on the PC works at once. Redeeming yields a device token (32 random bytes; only its
+  SHA-256 is stored in `devices.json`), sent as an HttpOnly, SameSite=Strict cookie
+  `oracle_token` (Secure on HTTPS) and returned in JSON for the native app
+  (`Authorization: Bearer <token>`).
+* **PC-only actions**: making pairing codes and API keys, renaming or removing other devices,
+  remote access, installing llama.cpp, the llama.cpp program and version, "Start with Windows",
+  "Require pairing on this PC" and adding model folders can only be changed from the PC itself
+  (a paired device gets 403). See docs/API.md, "PC-only actions".
+* **API keys** for other apps are devices of kind `api`, made on the PC and shown once. They may
+  only use `/v1/*`, `GET /api/models` and `POST /api/logout`.
+* Devices and API keys can be renamed or revoked in Settings. Revoking ends that device's open
+  streams too: `/v1` responses re-check access every 2 seconds and stop (dropping the connection
+  to llama-server, which stops generating), and Oracle's own event streams stop at their next
+  event or keep-alive ping (within 20 seconds).
+* **DNS rebinding**: a request on loopback whose Host names Oracle's port under another name
+  (a web page that pointed its own domain at 127.0.0.1) is refused with 403 on every route.
+* **Cross-site requests**: requests authenticated by cookie or local trust are refused (403)
+  when they carry a foreign `Origin` or the browser marks them as started by another site
+  (`Sec-Fetch-Site: cross-site` or `same-site`), even a plain GET. Unsafe methods must also
+  carry an `Origin` equal to the request's own origin and a JSON content type (programs on the
+  PC may leave out `Origin` on `/v1/*`). Bearer requests can't be forged by a web page and pass.
 * Headers: strict CSP (`default-src 'self'`), `X-Frame-Options: DENY`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
 

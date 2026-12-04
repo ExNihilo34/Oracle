@@ -29,7 +29,7 @@ minutes are expensive). A shared scheme lives at
 ## Features (v1.0.0)
 
 * **Connect screen** (first launch or after sign-out): faint falling-glyph background, logo, fields for
-  *Server address* (e.g. `https://kathr-ftis.tail1234.ts.net`) and *Pairing code*, plus **Scan
+  *Server address* (e.g. `https://my-pc.tail1234.ts.net`) and *Pairing code*, plus **Scan
   QR code** (VisionKit `DataScannerViewController` when supported; parses the pairing URL
   `<server>/#pair=ABCD-EFGH` into both fields). Calls `POST /api/pair` with `kind: "app"` and the
   device name (`UIDevice.current.name`). Stores server URL in UserDefaults and the token in the
@@ -86,7 +86,7 @@ minutes are expensive). A shared scheme lives at
 
 ## Getting it onto the iPhone (README content)
 
-* Needs a Mac with Xcode 26 or 27 (Jake's Mac mini arrives Dec 8-15). Xcode 27.2 can also pair
+* Needs a Mac with Xcode 26 or 27. Xcode 27.2 can also pair
   the iPhone over Wi-Fi from its Device Hub.
 * Free: open `ios/Oracle.xcodeproj`, Xcode → Settings → Accounts → add Apple ID, select the
   "Personal Team" under Signing & Capabilities, plug in the iPhone, enable Developer Mode on the

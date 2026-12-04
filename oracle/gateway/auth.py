@@ -110,6 +110,10 @@ MSG_NOT_OBJECT = "The request couldn't be read (expected a JSON object)."
 MSG_TOO_LARGE = "That request is too large. If you attached images, try fewer or smaller ones."
 MSG_SAVE_FAILED = ("Oracle couldn't save its list of paired devices. Check that there is free disk "
                    "space, then try again.")
+MSG_DEVICES_READ_ONLY = ("Oracle couldn't open its list of paired devices, so it can't save changes to it "
+                         "right now. Restart Oracle and try again.")
+MSG_DEVICES_UNREADABLE = ("Oracle couldn't open its list of paired devices, so it can't show them right now. "
+                          "Restart Oracle and try again.")
 MSG_API_ONLY = ("This key only works with the OpenAI-compatible API (/v1). To use the Oracle app on this "
                 "device, pair it with a new code from your PC.")
 GENERIC_ERROR = "Something went wrong inside Oracle. Details are in the log."
@@ -292,7 +296,8 @@ class PairingCodes:
     def redeem(self, text: object) -> Optional[_Code]:
         """Use one redemption of the code typed by the user. Constant-time compare
         against every live code. Returns the code (truthy), or None when nothing
-        matches."""
+        matches. A code made for API keys works once: the page that made it
+        redeems it straight away, so nothing else may use it after that."""
         self._prune()
         wanted = normalize_code(text)
         if not wanted:
@@ -305,6 +310,8 @@ class PairingCodes:
         if match is None:
             return None
         match.uses += 1
+        if match.api_only:
+            match.uses = self.max_uses
         self._prune()
         return match
 
@@ -347,8 +354,18 @@ class DeviceStore:
     ``{"version": 1, "devices": [{id, name, kind, createdAt, lastSeen, lastIp, tokenHash}]}``.
 
     Lookups and changes happen in memory on the event loop; file writes run in a
-    worker thread. A broken file is set aside and every device must pair again
-    (fail closed)."""
+    worker thread. A damaged file (not JSON, or not the expected shape) is set
+    aside and every device must pair again (fail closed).
+
+    A file that exists but can't be opened (a virus scanner or OneDrive has it
+    locked, a permission problem) is not damage: the read is retried a few
+    times, and if it still fails the store stays empty and read-only until
+    Oracle restarts. Paired devices can't sign in meanwhile (fail closed), but
+    the file is never renamed, deleted or written over, and changes are refused
+    with ``MSG_DEVICES_READ_ONLY``."""
+
+    READ_ATTEMPTS = 5
+    READ_RETRY_SECONDS = 0.05  # doubled after each failed try: 0.75 s of waiting at most
 
     def __init__(self, path: Path, *, clock: Callable[[], float] = time.time):
         self.path = Path(path)
@@ -359,6 +376,8 @@ class DeviceStore:
         self._dirty = False
         self._last_save = clock()
         self._save_lock = asyncio.Lock()
+        # True when devices.json exists but couldn't be read: nothing may be written over it.
+        self.read_only = False
         # Called with the device id right after a device is revoked (Auth uses it
         # to cancel the pairing codes that device asked for).
         self.on_revoke: list[Callable[[str], None]] = []
@@ -366,15 +385,38 @@ class DeviceStore:
 
     # -- loading -----------------------------------------------------------
 
+    def _read_text(self) -> Optional[str]:
+        """The file's text, or None when there is no file. An OSError (the file is
+        locked or can't be opened right now) is retried with a short backoff and
+        raised if it lasts. A UnicodeDecodeError (damage) is raised at once."""
+        delay = self.READ_RETRY_SECONDS
+        for attempt in range(1, self.READ_ATTEMPTS + 1):
+            try:
+                return self.path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return None
+            except OSError:
+                if attempt >= self.READ_ATTEMPTS:
+                    raise
+                time.sleep(delay)
+                delay *= 2
+        return None  # pragma: no cover - the loop always returns or raises
+
     def _load(self) -> None:
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            text = self._read_text()
+            if text is None:
+                return
+            raw = json.loads(text)
             if not isinstance(raw, dict) or not isinstance(raw.get("devices", []), list):
                 raise ValueError("devices.json has an unexpected shape")
-        except FileNotFoundError:
+        except OSError as exc:
+            self.read_only = True
+            log.warning("devices.json could not be opened (%s). Until Oracle restarts, paired devices can't "
+                        "sign in and no device can be paired; the file is left as it is.", exc)
             return
-        except (OSError, ValueError) as exc:
-            log.warning("devices.json could not be read (%s); all devices must pair again", exc)
+        except (ValueError, RecursionError) as exc:  # json.JSONDecodeError and UnicodeDecodeError are ValueErrors
+            log.warning("devices.json is damaged (%s); all devices must pair again", exc)
             try:
                 self.path.rename(self.path.with_name(f"{self.path.name}.broken-{int(time.time())}"))
             except OSError:
@@ -457,6 +499,7 @@ class DeviceStore:
         here; afterwards only its hash exists."""
         if kind not in DEVICE_KINDS:
             raise UserError("Unknown device kind.", 400)
+        self.check_writable()
         token = secrets.token_urlsafe(32)
         dev_id = secrets.token_hex(8)
         while dev_id in self._devices:
@@ -476,7 +519,9 @@ class DeviceStore:
         return token, self.public(dev_id, dev_id)  # type: ignore[return-value]
 
     async def rename(self, device_id: str, name: str) -> Device:
-        """Rename a device; raises a 404 UserError for unknown ids."""
+        """Rename a device; raises a 404 UserError for unknown ids (a 503 one first while the
+        list couldn't be read: every device looks unknown then)."""
+        self.check_writable()
         dev = self._devices.get(device_id)
         if dev is None:
             raise UserError("That device isn't paired any more.", 404)
@@ -488,7 +533,9 @@ class DeviceStore:
         return self.public(device_id)  # type: ignore[return-value]
 
     async def revoke(self, device_id: str) -> bool:
-        """Forget a device (its token stops working at once). False if unknown."""
+        """Forget a device (its token stops working at once). False if unknown. Raises a 503
+        UserError while the list couldn't be read (every device looks unknown then)."""
+        self.check_writable()
         if device_id not in self._devices:
             return False
         self._remove(device_id)
@@ -503,6 +550,12 @@ class DeviceStore:
             # Already revoked in memory; it would come back after a restart.
             raise UserError(MSG_SAVE_FAILED, 500) from exc
         return True
+
+    def check_writable(self) -> None:
+        """Raise a 503 UserError when devices.json couldn't be read at startup:
+        writing now would replace it with this (empty) list."""
+        if self.read_only:
+            raise UserError(MSG_DEVICES_READ_ONLY, 503)
 
     def _remove(self, device_id: str) -> None:
         dev = self._devices.pop(device_id, None)
@@ -527,10 +580,11 @@ class DeviceStore:
 
     async def flush(self) -> None:
         """Write pending lastSeen changes, if any."""
-        if self._dirty:
+        if self._dirty and not self.read_only:
             await self._save()
 
     async def _save(self) -> None:
+        self.check_writable()  # never write over a file that couldn't be read
         async with self._save_lock:
             snapshot = {"version": 1, "devices": [dict(d) for d in self._devices.values()]}
             self._dirty = False
@@ -1155,7 +1209,9 @@ class Auth:
     def new_pair_code(self, *, api_only: bool = False, minted_by: Optional[str] = None) -> tuple[str, float]:
         """(``"ABCD-EFGH"``, expiry Unix time). ``api_only``: the code pairs an
         API key (kind "api", ``/v1`` only). ``minted_by``: the device asking
-        (its codes are cancelled if it is revoked)."""
+        (its codes are cancelled if it is revoked). Raises a 503 UserError
+        while the device list is read-only (the code couldn't be used)."""
+        self.devices.check_writable()
         return self.codes.new(api_only=api_only, minted_by=minted_by)
 
     def check_pair_rate(self, ip: str) -> None:
@@ -1183,10 +1239,12 @@ class Auth:
         """Redeem a pairing code and create a device. Returns (token, device).
         A code made for API keys always makes an ``"api"`` device, whatever
         ``kind`` the client asked for. Raises 429 when rate-limited, 400 for a
-        wrong/expired code."""
+        wrong/expired code, 503 while the device list is read-only (before the
+        code is used up)."""
         self.check_pair_rate(ip)
         if kind not in DEVICE_KINDS:
             raise UserError("Unknown device kind.", 400)
+        self.devices.check_writable()
         if len(self.devices) >= MAX_DEVICES:
             raise UserError(MSG_TOO_MANY_DEVICES, 409)
         match = self.codes.redeem(code)

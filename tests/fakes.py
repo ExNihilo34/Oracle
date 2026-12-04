@@ -1,8 +1,9 @@
 """In-memory fakes shared by the test suite.
 
 * ``FakeBackend``: a complete ``oracle.schema.Backend`` with fake models (one
-  of them loading), chats with a streaming fake generation (asyncio), settings,
-  engine and remote state. Devices are handled by the gateway itself.
+  of them loading), chats with a streaming fake generation (asyncio), settings
+  (with revisions, as oracle.app keeps them), engine and remote state. Devices
+  are handled by the gateway itself.
 * ``create_echo_app()``: a tiny aiohttp app that stands in for llama-server.
   It echoes every request as JSON and streams ``/v1/chat/completions`` when
   asked to; point ``FakeBackend.upstream_value`` at it.
@@ -26,7 +27,7 @@ from collections.abc import AsyncIterator
 from aiohttp import web
 
 from oracle.config import default_settings, normalize
-from oracle.schema import NotFound, UserError
+from oracle.schema import MSG_SETTINGS_STALE, NotFound, UserError
 
 FAKE_REPLY = "Hello from the **fake** model. It streams word by word."
 CURRENT_MODEL = "gemma-3-4b-it-Q4_K_M"
@@ -100,6 +101,9 @@ class FakeBackend:
         self.remote_urls_value: list[str] = list(remote_urls or ["http://127.0.0.1:8484"])
         cfg = normalize({"settings": {**default_settings(), "modelFolders": ["/tmp/models"], **(settings or {})}})
         self._settings: dict[str, Any] = cfg["settings"]
+        # Settings revisions, as oracle.app keeps them (tests may change _settings directly).
+        self._settings_rev = 1000
+        self._settings_snaps: dict[int, dict[str, Any]] = {1000: copy.deepcopy(self._settings)}
         self._models = _models()
         self._downloads: list[dict[str, Any]] = []
         self._remote: dict[str, Any] = {"mode": "off", "state": "off", "url": "", "message": "Remote access is off."}
@@ -404,15 +408,32 @@ class FakeBackend:
 
     # -- settings, engine, remote -----------------------------------------
 
+    def _settings_revision(self) -> int:
+        if self._settings_snaps.get(self._settings_rev) != self._settings:
+            self._settings_rev += 1
+            self._settings_snaps[self._settings_rev] = copy.deepcopy(self._settings)
+        return self._settings_rev
+
+    def _settings_out(self) -> dict[str, Any]:
+        return {**copy.deepcopy(self._settings), "revision": self._settings_revision()}
+
     def settings(self) -> dict[str, Any]:
         self._call("settings")
-        return copy.deepcopy(self._settings)
+        return self._settings_out()
 
     async def update_settings(self, settings: dict[str, Any]) -> dict[str, Any]:
+        """Like oracle.app: a PUT from an older revision applies only the fields that page
+        changed; an unknown revision gets 409."""
         self._call("update_settings", settings)
-        merged = {**self._settings, **{k: v for k, v in settings.items() if k in self._settings}}
-        self._settings = normalize({"settings": merged})["settings"]
-        return copy.deepcopy(self._settings)
+        incoming = {k: v for k, v in settings.items() if k in self._settings}
+        rev = settings.get("revision")
+        if rev is not None and rev != self._settings_revision():
+            base = self._settings_snaps.get(rev) if isinstance(rev, int) and not isinstance(rev, bool) else None
+            if base is None:
+                raise UserError(MSG_SETTINGS_STALE, 409)
+            incoming = {k: v for k, v in incoming.items() if k not in base or v != base[k]}
+        self._settings = normalize({"settings": {**self._settings, **incoming}})["settings"]
+        return self._settings_out()
 
     async def engine(self) -> dict[str, Any]:
         self._call("engine")

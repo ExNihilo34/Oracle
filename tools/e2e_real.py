@@ -7,15 +7,20 @@ the outside exactly as the web app and the iPhone app talk to it.
     python tools/e2e_real.py [--backend cpu] [--model user/repo:QUANT] [--exe dist/Oracle/Oracle.exe]
 
 Steps:
- 1. start Oracle headless in a fresh data folder on a free port
+ 1. start Oracle headless in a fresh data folder on a free port (ORACLE_GITHUB_TOKEN, if set, is
+    passed on to it)
  2. install llama.cpp through the API and wait until the engine is ready (if GitHub's API
     rate limit stops it, wait for the limit to reset and try once more; set
     ORACLE_GITHUB_TOKEN so Oracle's release lookup is authenticated, as CI does)
  3. download a tiny model through the API (first candidate that exists)
  4. select it, chat with it over the streaming API, check the reply
- 5. check the OpenAI-compatible passthrough (/v1/models, /v1/chat/completions)
- 6. check that a request that looks remote is refused without pairing
- 7. restart Oracle and time "launch → first word of a reply" (the 60-second promise)
+ 5. check the OpenAI-compatible passthrough (/v1/models, /v1/chat/completions) the way another
+    program on this PC uses it: no Origin header, no key
+ 6. check that a request that looks remote is refused without pairing (401) and that a foreign
+    Host header is refused (403, DNS-rebinding protection)
+ 7. create an API key the way Settings → Connect iPhone → "Create an API key" does, check that
+    it works for /v1 (and GET /api/models) but not for the rest of /api, then sign it out
+ 8. restart Oracle and time "launch → first word of a reply" (the 60-second promise)
 
 Prints a JSON summary and exits non-zero on failure.
 """
@@ -35,6 +40,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Optional
+from collections.abc import Mapping
 
 ROOT = Path(__file__).resolve().parent.parent
 TINY_MODELS = [
@@ -48,6 +54,8 @@ GITHUB_API = "https://api.github.com"
 TOKEN_ENV = "ORACLE_GITHUB_TOKEN"  # CI: Oracle's release lookup authenticates with it
 RATE_LIMIT_MAX_WAIT_S = 20 * 60  # longest wait for GitHub's API limit to reset (then fail)
 RATE_LIMIT_FALLBACK_WAIT_S = 60.0  # when GitHub doesn't say when (secondary limits)
+# Any of the proxy headers makes a request "not from this PC" (tailscale serve adds this one).
+REMOTE_LOOKING = {"X-Forwarded-For": "100.101.102.103"}
 
 
 class Fail(Exception):
@@ -61,17 +69,31 @@ def free_port() -> int:
 
 
 class Client:
-    """Talks to Oracle as the PC's own browser would (local trust + same-origin)."""
+    """Talks to Oracle as the PC's own browser would (local trust + same-origin Origin header).
 
-    def __init__(self, port: int):
+    ``origin=False``: like another program on the PC (an OpenAI-compatible app or a script),
+    which sends no Origin header. ``token``: sent as ``Authorization: Bearer`` (an API key)."""
+
+    def __init__(self, port: int, *, origin: bool = True, token: Optional[str] = None):
         self.base = f"http://127.0.0.1:{port}"
+        self.origin = origin
+        self.token = token
+
+    def headers(self, extra: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+        h = {"Accept": "application/json"}
+        if self.origin:
+            h["Origin"] = self.base
+        if self.token:
+            h["Authorization"] = f"Bearer {self.token}"
+        h.update(extra or {})
+        return h
 
     def req(self, method: str, path: str, body: Any = None, headers: Optional[dict] = None,
             timeout: float = 30) -> tuple[int, Any]:
         data = None if body is None else json.dumps(body).encode()
-        h = {"Origin": self.base, "Accept": "application/json"}
+        h = self.headers()
         if data is not None:
-            h["Content-Type"] = "application/json"
+            h["Content-Type"] = "application/json"  # Oracle refuses changes without it (415)
         h.update(headers or {})
         r = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
         try:
@@ -85,15 +107,16 @@ class Client:
         except ValueError:
             return code, raw.decode(errors="replace")
 
-    def ok(self, method: str, path: str, body: Any = None, timeout: float = 30) -> Any:
-        code, out = self.req(method, path, body, timeout=timeout)
+    def ok(self, method: str, path: str, body: Any = None, timeout: float = 30,
+           headers: Optional[dict] = None) -> Any:
+        code, out = self.req(method, path, body, headers=headers, timeout=timeout)
         if code >= 300:
             raise Fail(f"{method} {path} -> {code}: {out}")
         return out
 
     def stream(self, path: str, timeout: float = 600):
         """Yield parsed SSE `data:` payloads."""
-        r = urllib.request.Request(self.base + path, headers={"Accept": "text/event-stream", "Origin": self.base})
+        r = urllib.request.Request(self.base + path, headers=self.headers({"Accept": "text/event-stream"}))
         with urllib.request.urlopen(r, timeout=timeout) as resp:
             for raw in resp:
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -119,6 +142,17 @@ def wait_until(fn, timeout: float, what: str, interval: float = 1.0):
     raise Fail(f"timed out after {timeout:.0f}s waiting for {what} (last: {last!r})")
 
 
+def oracle_env(base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """The environment Oracle is started with: this script's own, with ORACLE_GITHUB_TOKEN
+    passed on (trimmed) when it is set, so Oracle's llama.cpp release lookup authenticates to
+    GitHub's API. A blank value is left out."""
+    env = dict(os.environ if base is None else base)
+    token = env.pop(TOKEN_ENV, "").strip()
+    if token:
+        env[TOKEN_ENV] = token
+    return env
+
+
 def start_oracle(exe: Optional[str], home: Path, port: int) -> subprocess.Popen:
     if exe:
         cmd = [exe]
@@ -126,7 +160,7 @@ def start_oracle(exe: Optional[str], home: Path, port: int) -> subprocess.Popen:
         cmd = [sys.executable, "-m", "oracle"]
     cmd += ["--headless", "--no-window", "--home", str(home), "--port", str(port), "--verbose"]
     log = open(home / "e2e-oracle-stdout.log", "ab")  # noqa: SIM115
-    kw: dict[str, Any] = {"cwd": str(ROOT), "stdout": log, "stderr": subprocess.STDOUT}
+    kw: dict[str, Any] = {"cwd": str(ROOT), "stdout": log, "stderr": subprocess.STDOUT, "env": oracle_env()}
     if sys.platform == "win32":
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     return subprocess.Popen(cmd, **kw)
@@ -235,6 +269,65 @@ def chat_once(c: Client, prompt: str, t0: Optional[float] = None) -> dict:
             else round(first_token_at - t0, 2), "chatId": chat["id"]}
 
 
+def _expect(code: int, allowed: tuple[int, ...], what: str) -> None:
+    if code not in allowed:
+        raise Fail(f"{what} got {code} instead of {' or '.join(map(str, allowed))}")
+
+
+def check_openai(c: Client, headers: Optional[dict] = None, max_tokens: int = 16) -> None:
+    """GET /v1/models and a short POST /v1/chat/completions must both work for ``c``."""
+    v1 = c.ok("GET", "/v1/models", headers=headers)
+    if not isinstance(v1, dict) or not v1.get("data"):
+        raise Fail(f"/v1/models returned no models: {v1}")
+    comp = c.ok("POST", "/v1/chat/completions", {
+        "model": "anything", "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": "Say hi."}]}, timeout=120, headers=headers)
+    if not isinstance(comp, dict) or not comp.get("choices"):
+        raise Fail(f"/v1/chat/completions returned no choices: {comp}")
+
+
+def check_remote_refused(c: Client, port: int) -> None:
+    """A request with a proxy header (as through tailscale serve) is not "this PC": it needs
+    pairing (401). A Host that names Oracle's port under another name is refused (403: DNS
+    rebinding protection; older versions answered 401)."""
+    code, _ = c.req("GET", "/api/status", headers=REMOTE_LOOKING)
+    _expect(code, (401,), "a forwarded (remote) request")
+    code, _ = c.req("GET", "/v1/models", headers=REMOTE_LOOKING)
+    _expect(code, (401,), "a forwarded (remote) request to /v1 without a key")
+    code, _ = c.req("GET", "/api/status", headers={"Host": f"evil.example:{port}"})
+    _expect(code, (401, 403), "a request with a foreign Host header")
+
+
+def check_api_key(c: Client, port: int, max_tokens: int = 16) -> dict:
+    """Create an API key the way Settings → Connect iPhone → "Create an API key" does (an
+    API-only pairing code from the PC, redeemed at once), then check what it may use: /v1,
+    GET /api/models and POST /api/logout; the rest of /api is refused (403). Its requests look
+    remote, so local trust can't stand in for the key. Signs the key out at the end and checks
+    that it stops working. Returns the key's device entry."""
+    code = c.ok("POST", "/api/devices/pair-code", {"kind": "api"})
+    paired = c.ok("POST", "/api/pair", {"code": code["code"], "name": "e2e API key", "kind": "api"})
+    token, device = paired.get("token"), paired.get("device") or {}
+    if not token or device.get("kind") != "api":
+        raise Fail(f"/api/pair didn't make an API key: {device}")
+    key = Client(port, origin=False, token=token)  # another app: no Origin header, Bearer key
+    check_openai(key, REMOTE_LOOKING, max_tokens)
+    models = key.ok("GET", "/api/models", headers=REMOTE_LOOKING)
+    if not isinstance(models, dict) or "models" not in models:
+        raise Fail(f"GET /api/models with an API key returned {models}")
+    for method, path, body in (("GET", "/api/status", None), ("GET", "/api/chats", None),
+                               ("POST", "/api/chats", {"title": "", "systemPrompt": ""})):
+        status, _ = key.req(method, path, body, headers=REMOTE_LOOKING)
+        _expect(status, (403,), f"{method} {path} with an API key")
+    if not any(d.get("id") == device.get("id") for d in c.ok("GET", "/api/devices")):
+        raise Fail("the new API key isn't in the list of paired devices")
+    key.ok("POST", "/api/logout", {}, headers=REMOTE_LOOKING)
+    status, _ = key.req("GET", "/v1/models", headers=REMOTE_LOOKING)
+    _expect(status, (401,), "a signed-out API key")
+    if any(d.get("id") == device.get("id") for d in c.ok("GET", "/api/devices")):
+        raise Fail("a signed-out API key is still in the list of paired devices")
+    return device
+
+
 def run(args: argparse.Namespace) -> dict:
     summary: dict[str, Any] = {"steps": []}
     home = Path(tempfile.mkdtemp(prefix="oracle-e2e-"))
@@ -292,27 +385,19 @@ def run(args: argparse.Namespace) -> dict:
         if len(chat["messages"]) < 2 or chat["messages"][-1].get("pending"):
             raise Fail("the chat was not saved with the finished reply")
 
-        # 5. OpenAI passthrough
-        v1 = c.ok("GET", "/v1/models")
-        if not v1.get("data"):
-            raise Fail(f"/v1/models returned no models: {v1}")
-        comp = c.ok("POST", "/v1/chat/completions", {
-            "model": "anything", "max_tokens": 16,
-            "messages": [{"role": "user", "content": "Say hi."}]}, timeout=120)
-        if not comp.get("choices"):
-            raise Fail(f"/v1/chat/completions returned no choices: {comp}")
+        # 5. OpenAI passthrough, as another program on this PC uses it (no Origin header, no key)
+        check_openai(Client(port, origin=False))
         step("openai passthrough")
 
-        # 6. remote-looking request must need pairing
-        code, _ = c.req("GET", "/api/status", headers={"X-Forwarded-For": "100.101.102.103"})
-        if code != 401:
-            raise Fail(f"a forwarded (remote) request got {code} instead of 401")
-        code, _ = c.req("GET", "/api/status", headers={"Host": f"evil.example:{port}"})
-        if code != 401:
-            raise Fail(f"a request with a foreign Host header got {code} instead of 401")
+        # 6. remote-looking requests must need pairing; a foreign Host is refused
+        check_remote_refused(c, port)
         step("remote requests need pairing")
 
-        # 7. restart and time launch -> first token
+        # 7. an API key works for /v1 only, and stops working once signed out
+        check_api_key(c, port)
+        step("api key")
+
+        # 8. restart and time launch -> first token
         stop_oracle(proc)
         port2 = free_port()
         c = Client(port2)

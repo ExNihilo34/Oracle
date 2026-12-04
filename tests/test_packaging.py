@@ -289,3 +289,65 @@ def test_launcher_cleanup_flag_does_not_start_oracle(monkeypatch):
     monkeypatch.setattr(oracle.main, "main", lambda argv=None: started.append(argv) or 0)
     assert launcher.run(["--no-window"]) == 0
     assert started == [["--no-window"]]
+
+
+# ---------------------------------------------------------------------------
+# CI: web tests, the smoke test's Python, permissions; e2e passes the GitHub token on
+# ---------------------------------------------------------------------------
+
+
+def _ci_text() -> str:
+    return (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+
+def _ci_jobs(text: str) -> dict[str, str]:
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([A-Za-z0-9_-]+):\n", body, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def _job_permissions(job: str) -> dict[str, str]:
+    m = re.search(r"^ {4}permissions:\n((?: {6}\S+: \S+\n)+)", job, re.M)
+    return dict(re.findall(r"^ {6}(\S+): (\S+)$", m.group(1), re.M)) if m else {}
+
+
+def test_ci_runs_the_web_unit_tests_by_file():
+    steps = [s for s in _workflow_steps(_ci_text()) if "node --test" in s]
+    assert steps
+    for s in steps:
+        assert "node --test tests/web/*.test.mjs" in s  # Node 22 refuses a folder
+        assert "shell: bash" in s  # bash expands the glob
+
+
+def test_ci_smoke_test_uses_the_python_that_has_the_requirements():
+    text = _ci_text()
+    assert re.search(r"^ {6}- uses: actions/setup-python@\S+\n {8}id: py$", text, re.M)
+    smoke = next(s for s in _workflow_steps(text) if "node tests/web/smoke.mjs" in s)
+    assert "ORACLE_PYTHON: ${{ steps.py.outputs.python-path }}" in smoke
+
+
+def test_ci_permissions_are_read_only_except_for_the_release():
+    text = _ci_text()
+    assert re.search(r"^permissions:\n  contents: read\n", text, re.M)
+    jobs = _ci_jobs(text)
+    assert set(jobs) >= {"linux", "windows", "release"}
+    for name, job in jobs.items():
+        if name == "release":
+            assert _job_permissions(job) == {"contents": "write"}
+        else:
+            assert _job_permissions(job) in ({}, {"contents": "read"}), name
+
+
+def test_e2e_passes_the_github_token_on_to_oracle(monkeypatch, tmp_path):
+    assert e2e.TOKEN_ENV == engine.GITHUB_TOKEN_ENV
+    assert e2e.oracle_env({"PATH": "/bin", e2e.TOKEN_ENV: "  ghp_x\n"}) == {"PATH": "/bin", e2e.TOKEN_ENV: "ghp_x"}
+    assert e2e.oracle_env({"PATH": "/bin", e2e.TOKEN_ENV: "  "}) == {"PATH": "/bin"}
+    assert e2e.oracle_env({"PATH": "/bin"}) == {"PATH": "/bin"}
+
+    started: dict[str, Any] = {}
+    monkeypatch.setenv(e2e.TOKEN_ENV, "ghp_y")
+    monkeypatch.setattr(e2e.subprocess, "Popen", lambda cmd, **kw: started.update(kw, cmd=cmd) or object())
+    e2e.start_oracle(None, tmp_path, 1234)
+    started["stdout"].close()
+    assert started["env"][e2e.TOKEN_ENV] == "ghp_y"
+    assert started["cmd"][-5:] == ["--home", str(tmp_path), "--port", "1234", "--verbose"]

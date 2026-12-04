@@ -17,6 +17,7 @@ the settings in ``PC_ONLY_SETTINGS`` (plus adding model folders). API keys
 from __future__ import annotations
 
 import asyncio
+import copy
 import ipaddress
 import json
 import logging
@@ -24,6 +25,7 @@ import math
 import os
 import re
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -35,11 +37,11 @@ from aiohttp import web
 
 from oracle.gateway import proxy
 from oracle.gateway.auth import (
-    AUTH_RESULT, DEVICE_KINDS, GENERIC_ERROR, MSG_API_ONLY, MSG_CSRF, MSG_NEED_JSON, MSG_PAIRING_REQUIRED, Auth,
-    AuthResult, add_security_headers, error_middleware, for_log, is_json_request, json_response,
-    read_json_object, utc_iso,
+    AUTH_RESULT, DEVICE_KINDS, GENERIC_ERROR, MSG_API_ONLY, MSG_CSRF, MSG_DEVICES_UNREADABLE, MSG_NEED_JSON,
+    MSG_PAIRING_REQUIRED, Auth, AuthResult, add_security_headers, error_middleware, for_log, is_json_request,
+    json_response, read_json_object, utc_iso,
 )
-from oracle.schema import BACKENDS, Backend, PairCode, UserError
+from oracle.schema import BACKENDS, MSG_SETTINGS_STALE, Backend, PairCode, UserError
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +97,9 @@ MSG_PC_ONLY_ENGINE = "For your security, llama.cpp can only be installed or upda
 MSG_PC_ONLY_FOLDERS = ("For your security, model folders can only be added on the PC itself. "
                        "You can remove folders here.")
 MSG_FOLDERS_TYPE = "Model folders must be a list of folder paths."
+# More than the backend keeps (oracle.app keeps 50), so every revision it still knows and
+# this gateway handed out is known here too.
+SETTINGS_REVISIONS_KEPT = 64
 
 # What an API key (device kind "api") may use besides /v1/* and the public routes.
 API_KEY_ROUTES = frozenset({("GET", "/api/models"), ("HEAD", "/api/models"), ("POST", "/api/logout")})
@@ -412,16 +417,59 @@ def _number(v: object) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
-def _check_folders_not_added(new: object, current: object) -> None:
+def _folder_set(folders: object) -> set[str]:
+    return {f.strip() for f in folders if isinstance(f, str)} if isinstance(folders, list) else set()
+
+
+def _check_folders_not_added(new: object, current: object, loaded: object = None) -> None:
     """For paired devices: model folders may be removed but not added. A folder
     is something the PC opens and reads, and a network path (``\\\\host\\share``)
     would make Windows sign in to that host with the user's credentials. The
-    check is purely by text: nothing is opened before it passes."""
+    check is purely by text: nothing is opened before it passes.
+
+    ``loaded``: the folders as the device's page loaded them, when that was an
+    older revision. Folders it still lists that were removed on the PC since
+    then are not something it added: it gets "reload the page" (409)."""
     if not isinstance(new, list) or not all(isinstance(f, str) for f in new):
         raise UserError(MSG_FOLDERS_TYPE, 400)
-    have = {f.strip() for f in current if isinstance(f, str)} if isinstance(current, list) else set()
-    if any(f.strip() and f.strip() not in have for f in new):
-        raise UserError(MSG_PC_ONLY_FOLDERS, 403)
+    added = {f.strip() for f in new if f.strip()} - _folder_set(current)
+    if not added:
+        return
+    if loaded is not None and added <= _folder_set(loaded):
+        raise UserError(MSG_SETTINGS_STALE, 409)
+    raise UserError(MSG_PC_ONLY_FOLDERS, 403)
+
+
+class SettingsHistory:
+    """The settings as they were at each recent revision this gateway handed out
+    (GET and PUT /api/settings are the only ways a page gets them). A page sends
+    its revision back with the whole Settings object, and the backend applies
+    only the fields that differ from the settings at that revision; the checks
+    for paired devices need those same settings."""
+
+    def __init__(self, keep: int = SETTINGS_REVISIONS_KEPT):
+        self._keep = keep
+        self._snaps: OrderedDict[int, dict[str, Any]] = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._snaps)
+
+    def note(self, settings: object) -> None:
+        """Remember settings that are about to be handed out (with their "revision")."""
+        if not isinstance(settings, dict):
+            return
+        rev = settings.get("revision")
+        if not isinstance(rev, int) or isinstance(rev, bool) or rev in self._snaps:
+            return
+        self._snaps[rev] = {k: copy.deepcopy(v) for k, v in settings.items() if k != "revision"}
+        while len(self._snaps) > self._keep:
+            self._snaps.popitem(last=False)
+
+    def at(self, revision: object) -> Optional[dict[str, Any]]:
+        """The settings at that revision, or None if it is unknown (or not a revision)."""
+        if not isinstance(revision, int) or isinstance(revision, bool):
+            return None
+        return self._snaps.get(revision)
 
 
 _SETTING_RULES: dict[str, tuple[Callable[[Any], bool], str]] = {
@@ -472,6 +520,7 @@ class _Api:
         self.state = state
         self.backend = state.backend
         self.auth = state.auth
+        self.settings_history = SettingsHistory()
 
     # -- public ------------------------------------------------------------
 
@@ -510,6 +559,8 @@ class _Api:
 
     async def devices(self, request: web.Request) -> web.Response:
         r: AuthResult = request[AUTH_RESULT]
+        if self.auth.devices.read_only:  # the list stays empty until Oracle restarts: say why
+            raise UserError(MSG_DEVICES_UNREADABLE, 503)
         return json_response(self.auth.devices.list(r.device_id))
 
     async def rename_device(self, request: web.Request) -> web.Response:
@@ -718,20 +769,54 @@ class _Api:
     # -- settings, engine, remote -----------------------------------------
 
     async def get_settings(self, request: web.Request) -> web.Response:
-        return json_response(self.backend.settings())
+        settings = self.backend.settings()
+        self.settings_history.note(settings)
+        return json_response(settings)
 
     async def put_settings(self, request: web.Request) -> web.Response:
         r: AuthResult = request[AUTH_RESULT]
         body = await read_json_object(request, MAX_JSON_BODY)
         if not r.from_pc:
-            # Paired devices send the whole Settings object back: unchanged values are fine.
-            current = self.backend.settings()
-            for key, label in PC_ONLY_SETTINGS.items():
-                if key in body and body[key] != current.get(key):
-                    raise UserError(f"{label} can only be changed on the PC itself.", 403)
-            if "modelFolders" in body:
-                _check_folders_not_added(body["modelFolders"], current.get("modelFolders"))
-        return json_response(await self.backend.update_settings(body))  # type: ignore[arg-type]
+            body = self._check_device_settings(body)
+        saved = await self.backend.update_settings(body)  # type: ignore[arg-type]
+        self.settings_history.note(saved)
+        return json_response(saved)
+
+    def _check_device_settings(self, body: dict[str, Any]) -> dict[str, Any]:
+        """What a paired device may not change (``PC_ONLY_SETTINGS``, adding model folders).
+        Returns the body to hand to the backend.
+
+        Pages send the whole Settings object back with the "revision" they loaded,
+        and the backend applies only the fields that differ from the settings at
+        that revision (all of them without a revision, or with the current one).
+        So a value the page loaded and sent back unchanged is never refused, even
+        when it was changed on the PC since. A PC-only field the page did change
+        is refused unless it equals the current value (then nothing changes).
+
+        A body without a revision is checked against the current settings and
+        gets their revision. The settings can still change before the backend
+        applies it (config.json, unreadable at startup, can be read again at any
+        moment); the backend then applies only the fields that differ from what
+        was checked here."""
+        current: dict[str, Any] = dict(self.backend.settings())
+        self.settings_history.note(current)
+        rev = body.get("revision")
+        if rev is None and current.get("revision") is not None:
+            body = {**body, "revision": current["revision"]}
+        loaded = current if rev is None or rev == current.get("revision") else self.settings_history.at(rev)
+        if loaded is None:  # a revision this gateway never handed out, or long gone: the backend refuses it too
+            raise UserError(MSG_SETTINGS_STALE, 409)
+
+        def sent_changed(key: str) -> bool:
+            return key in body and (key not in loaded or body[key] != loaded[key])
+
+        for key, label in PC_ONLY_SETTINGS.items():
+            if sent_changed(key) and body[key] != current.get(key):
+                raise UserError(f"{label} can only be changed on the PC itself.", 403)
+        if sent_changed("modelFolders"):
+            _check_folders_not_added(body["modelFolders"], current.get("modelFolders"),
+                                     None if loaded is current else loaded.get("modelFolders"))
+        return body
 
     async def engine(self, request: web.Request) -> web.Response:
         return json_response(await self.backend.engine())

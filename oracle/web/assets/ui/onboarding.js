@@ -1,10 +1,16 @@
 // First-run setup: (1) welcome + detected hardware, (2) install llama.cpp, (3) pick a model,
 // (4) done. Card-less, centred, over the faint background animation.
+//
+// Setup closes by itself (into the chat) when the server says it is done (Status.firstRun turns
+// false) and this page didn't do it: setup was finished from the tray or another tab, or a model
+// became ready. On a paired device llama.cpp can't be installed (the PC refuses it), so step 2
+// waits for the PC instead of offering the Install button.
 import { api } from '../api.js';
 import { h, icon, mark, fmtGB, progressBar, setProgress, pct, metaLine, iconButton } from './dom.js';
 import { state, on } from './store.js';
 import { startRain } from '../rain.js';
 import { toast } from './toasts.js';
+import { onPC, setupDoneElsewhere } from './access.js';
 
 const BACKEND_INFO = {
   cuda: ['CUDA', 'Fastest on NVIDIA graphics cards'],
@@ -34,6 +40,11 @@ export function mountOnboarding(container, { onDone }) {
   let models = null;
   let chosen = '';
   let installError = '';
+  // True once this page started an install or a download: then reaching "set up" is this page's own
+  // doing, and its steps carry on instead of closing.
+  let ownAction = false;
+  let left = false;
+  const pc = onPC(state.auth);
   const subs = [];
 
   let entering = true; // animate a step only when it first appears, not on progress updates
@@ -96,6 +107,14 @@ export function mountOnboarding(container, { onDone }) {
     const installing = es.state === 'installing';
     const backends = engine?.backends || [];
     if (!backend) backend = backends[0] || 'cpu';
+    if (!pc && !installing) {
+      // Only the PC may install llama.cpp: say so, and move on by itself once it is installed there.
+      return frame(1, 'Install the AI engine on your PC', 'Oracle uses llama.cpp, a free and open-source engine, to run models. For your security, it can only be installed on the PC running Oracle.',
+        h('div', { class: 'install-status pc-only-wait' },
+          h('div', { class: 'wait-line' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', {}, 'Waiting for llama.cpp to be installed on the PC…')),
+          es.state === 'error' && es.message ? h('div', { class: 'form-error', role: 'alert' }, icon('alert', 16), h('span', {}, es.message)) : null),
+        [back, h('p', { class: 'onboard-hint', role: 'status' }, 'This page moves on by itself once it’s installed.')]);
+    }
     let body;
     if (installing) {
       body = h('div', { class: 'install-status' },
@@ -121,9 +140,12 @@ export function mountOnboarding(container, { onDone }) {
       installing ? [h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Installing…'] : (installError || es.state === 'error' ? 'Try again' : 'Install llama.cpp'));
     install.addEventListener('click', async () => {
       installError = '';
+      const before = ownAction;
+      ownAction = true; // before the request: the install may finish before its answer arrives
       try {
         await api.post('/api/engine/install', { backend: backend === (engine?.backends || [])[0] ? 'auto' : backend });
       } catch (err) {
+        ownAction = before;
         installError = err.message;
         render();
       }
@@ -176,7 +198,11 @@ export function mountOnboarding(container, { onDone }) {
             const btn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', disabled: c.fit === 'too-big' }, icon('download', 14), 'Download');
             btn.addEventListener('click', async () => {
               btn.disabled = true;
-              try { await api.post('/api/models/download', { id: c.id }); } catch (err) { toast(err.message, { kind: 'error' }); btn.disabled = false; }
+              const before = ownAction;
+              ownAction = true;
+              try {
+                await api.post('/api/models/download', { id: c.id });
+              } catch (err) { ownAction = before; toast(err.message, { kind: 'error' }); btn.disabled = false; }
             });
             side = btn;
           }
@@ -193,6 +219,7 @@ export function mountOnboarding(container, { onDone }) {
     const next = h('button', { type: 'button', class: 'btn btn-primary btn-lg', disabled: !chosen }, 'Continue', icon('chevronRight', 16));
     next.addEventListener('click', async () => {
       next.disabled = true;
+      ownAction = true; // from here on this page finishes setup itself
       try {
         if (state.status?.model?.id !== chosen) await api.post('/api/models/select', { id: chosen });
         go(3);
@@ -217,7 +244,7 @@ export function mountOnboarding(container, { onDone }) {
     start.addEventListener('click', () => finish());
     return frame(3, 'You’re all set', `Oracle starts with your PC and loads ${name} automatically. You can switch models any time from the model button in the message box.`,
       h('div', { class: 'hw-list' },
-        hwItem('phone', 'Use Oracle on your iPhone', 'Settings → Connect iPhone'),
+        pc ? hwItem('phone', 'Use Oracle on your iPhone', 'Settings → Connect iPhone') : null,
         hwItem('cube', 'Add more models', 'Settings → Models → Download')),
       [h('div', { class: 'grow' }), start]);
   }
@@ -235,7 +262,16 @@ export function mountOnboarding(container, { onDone }) {
     onDone();
   }
 
+  /** Setup was finished somewhere else: close and go to the chat. */
+  function leave() {
+    if (left) return;
+    destroy();
+    toast('Oracle is set up and ready.', { kind: 'success' });
+    onDone();
+  }
+
   function destroy() {
+    left = true;
     anim.stop();
     subs.forEach((off) => off());
   }
@@ -253,6 +289,7 @@ export function mountOnboarding(container, { onDone }) {
   let lastEngine = '';
   let lastDownloads = '';
   subs.push(on('status', () => {
+    if (setupDoneElsewhere(state.status, { ownAction })) { leave(); return; }
     const es = state.status?.engine || {};
     const ek = `${es.state}|${es.progress}|${es.message}`;
     const dk = JSON.stringify((state.status?.downloads || []).map((d) => [d.id, d.state, Math.round((d.done / (d.total || 1)) * 100)]));

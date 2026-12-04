@@ -155,7 +155,7 @@ async def new_code(c: TestClient) -> str:
 
 
 async def pair(c: TestClient, code: str, *, ip: str = "100.101.102.103", kind: str = "app",
-               name: str = "Jake's iPhone", headers: dict | None = None) -> aiohttp.ClientResponse:
+               name: str = "Alex's iPhone", headers: dict | None = None) -> aiohttp.ClientResponse:
     return await c.post("/api/pair", json={"code": code, "name": name, "kind": kind},
                         headers=headers if headers is not None else remote(ip))
 
@@ -535,7 +535,7 @@ async def test_pair_happy_path_case_and_dash_insensitive(client, devices_path):
     body = await r.json()
     token, device = body["token"], body["device"]
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", token)  # 32 random bytes
-    assert device["kind"] == "app" and device["name"] == "Jake's iPhone" and device["current"] is True
+    assert device["kind"] == "app" and device["name"] == "Alex's iPhone" and device["current"] is True
     assert device["lastIp"] == "100.101.102.103"
     # Only the SHA-256 of the token is stored.
     text = devices_path.read_text(encoding="utf-8")
@@ -652,8 +652,8 @@ async def test_pair_requires_json_and_same_origin(client):
 
 
 async def test_pair_cleans_device_name(client):
-    _, dev = await paired(client, name="  Jake's\x07   iPhone\u202e " + "x" * 200)
-    assert dev["name"].startswith("Jake's iPhone")
+    _, dev = await paired(client, name="  Alex's\x07   iPhone\u202e " + "x" * 200)
+    assert dev["name"].startswith("Alex's iPhone")
     assert len(dev["name"]) <= 64 and "\x07" not in dev["name"] and "\u202e" not in dev["name"]
     _, dev = await paired(client, name=None, kind="browser")
     assert dev["name"] == "Browser"
@@ -827,6 +827,163 @@ async def test_paired_devices_cannot_add_model_folders(client, backend):
     assert r.status == 200
 
 
+async def test_stale_page_on_a_paired_device_may_send_back_the_pc_only_values_it_loaded(client, backend):
+    """The page sends the whole Settings object back with the revision it loaded, and only
+    the fields it changed are applied. PC-only values changed on the PC since then are
+    not this device changing them."""
+    backend._settings["modelFolders"] = ["C:/Models", "D:/AI"]
+    token, _ = await paired(client)
+    r = await client.get("/api/settings", headers=bearer(token))
+    page = await r.json()
+    assert isinstance(page["revision"], int)
+    # Meanwhile, at the PC: remote access, the llama.cpp program, start with Windows, folders.
+    r = await client.put("/api/settings", json={
+        "remoteMode": "lan", "engineBackend": "custom", "enginePath": "C:/llama/llama-server.exe",
+        "startAtLogin": False, "modelFolders": ["C:/Models", "E:/New"]}, headers=local(client))
+    assert r.status == 200 and (await r.json())["revision"] != page["revision"]
+    # The phone's page, still showing the old values, changes only the name.
+    r = await client.put("/api/settings", json={**page, "userName": "Neo"}, headers=bearer(token))
+    assert r.status == 200, await r.text()
+    saved = await r.json()
+    assert saved["userName"] == "Neo"
+    # Nothing the PC chose was undone, and no folder came back.
+    assert (saved["remoteMode"], saved["engineBackend"], saved["enginePath"], saved["startAtLogin"]) == (
+        "lan", "custom", "C:/llama/llama-server.exe", False)
+    assert saved["modelFolders"] == ["C:/Models", "E:/New"]
+    # The revision from that answer works too (it is the current one).
+    r = await client.put("/api/settings", json={**saved, "sendWithEnter": False}, headers=bearer(token))
+    assert r.status == 200 and (await r.json())["sendWithEnter"] is False
+
+
+async def test_stale_page_on_a_paired_device_still_cannot_change_pc_only_settings(client, backend):
+    backend._settings["modelFolders"] = ["C:/Models", "D:/AI"]
+    token, _ = await paired(client)
+    page = await (await client.get("/api/settings", headers=bearer(token))).json()
+    r = await client.put("/api/settings", json={"userName": "Alex", "modelFolders": ["C:/Models"]},
+                         headers=local(client))
+    assert r.status == 200
+    for key, value in (("enginePath", "C:/Users/Public/x.exe"), ("engineBackend", "custom"), ("remoteMode", "lan"),
+                       ("requireLoginOnPC", True), ("startAtLogin", False)):
+        r = await client.put("/api/settings", json={**page, key: value}, headers=bearer(token))
+        assert r.status == 403, key
+        assert "can only be changed on the PC itself" in (await r.json())["error"]
+    # Adding a folder is refused; listing again one that was removed on the PC meanwhile
+    # asks for a reload (the page didn't add it, but it would come back).
+    r = await client.put("/api/settings", json={**page, "modelFolders": ["C:/Models", "D:/AI", "\\\\nas\\m"]},
+                         headers=bearer(token))
+    assert r.status == 403 and "can only be added on the PC itself" in (await r.json())["error"]
+    r = await client.put("/api/settings", json={**page, "modelFolders": ["D:/AI"]}, headers=bearer(token))
+    assert r.status == 409 and "Reload the page" in (await r.json())["error"]
+    assert not backend.called("update_settings")[1:]  # only the PC's change went through
+    assert backend.settings()["modelFolders"] == ["C:/Models"] and backend.settings()["userName"] == "Alex"
+    # Choosing what the PC already has changes nothing, so it is fine.
+    await client.put("/api/settings", json={"remoteMode": "lan"}, headers=local(client))
+    r = await client.put("/api/settings", json={**page, "remoteMode": "lan"}, headers=bearer(token))
+    assert r.status == 200 and (await r.json())["remoteMode"] == "lan"
+
+
+async def test_unknown_settings_revision_gets_409(client, backend):
+    token, _ = await paired(client)
+    page = await (await client.get("/api/settings", headers=bearer(token))).json()
+    for rev in (page["revision"] - 999, "1000", 1.5, True, [page["revision"]]):
+        for key, value in (("userName", "Neo"), ("remoteMode", "lan")):
+            r = await client.put("/api/settings", json={**page, "revision": rev, key: value}, headers=bearer(token))
+            assert r.status == 409, (rev, key)
+            assert "changed somewhere else" in (await r.json())["error"]
+    assert not backend.called("update_settings")
+    # The PC gets the same answer (from the backend).
+    r = await client.put("/api/settings", json={**page, "revision": page["revision"] - 999, "userName": "Neo"},
+                         headers=local(client))
+    assert r.status == 409 and "changed somewhere else" in (await r.json())["error"]
+    assert backend.settings()["userName"] == ""
+    # Without a revision (older apps), the whole object is compared with the current settings.
+    no_rev = {k: v for k, v in page.items() if k != "revision"}
+    assert (await client.put("/api/settings", json={**no_rev, "userName": "Neo"}, headers=bearer(token))).status == 200
+    assert (await client.put("/api/settings", json={**no_rev, "remoteMode": "lan"},
+                             headers=bearer(token))).status == 403
+
+
+async def test_a_device_change_without_a_revision_applies_only_against_what_was_checked(client, backend,
+                                                                                       monkeypatch):
+    """The settings can change between the gateway's check and the backend applying the change
+    (config.json, unreadable at startup, is read again at that moment). The device's body then
+    counts from the settings it was checked against, so its old values don't overwrite the new ones."""
+    token, _ = await paired(client)
+    body = {k: v for k, v in backend.settings().items() if k != "revision"}  # an older app: no revision
+    assert body["requireLoginOnPC"] is False and body["userName"] == ""
+    real_update = backend.update_settings
+
+    async def update(settings):
+        backend._settings.update(requireLoginOnPC=True, userName="Jo")  # the real file, read just now
+        return await real_update(settings)
+
+    monkeypatch.setattr(backend, "update_settings", update)
+    r = await client.put("/api/settings", json={**body, "sendWithEnter": False}, headers=bearer(token))
+    assert r.status == 200, await r.text()
+    saved = await r.json()
+    assert saved["sendWithEnter"] is False
+    assert saved["requireLoginOnPC"] is True and saved["userName"] == "Jo"
+
+
+async def test_settings_revisions_with_the_real_app(make_client, tmp_path, devices_path, web_dir, clock):
+    """The gateway's check and oracle.app's revision handling agree."""
+    from oracle.app import App
+    from oracle.config import Paths
+
+    app = App(Paths.at(tmp_path / "home"), headless=True)
+    app.loop = asyncio.get_running_loop()
+    try:
+        client = await make_client(create_app(app, port=8484, devices_path=devices_path, web_dir=web_dir,
+                                              version="1.0.0", clock=clock))
+        token, _ = await paired(client)
+        page = await (await client.get("/api/settings", headers=bearer(token))).json()
+        assert page["engineBackend"] == "auto"
+        # (A PC-only setting that changes nothing else on the PC, unlike start with Windows.)
+        r = await client.put("/api/settings", json={"engineBackend": "cpu"}, headers=local(client))
+        assert r.status == 200 and (await r.json())["revision"] != page["revision"]
+        r = await client.put("/api/settings", json={**page, "userName": "Neo"}, headers=bearer(token))
+        assert r.status == 200, await r.text()
+        assert (await r.json())["userName"] == "Neo" and app.settings()["engineBackend"] == "cpu"
+        r = await client.put("/api/settings", json={**page, "requireLoginOnPC": True}, headers=bearer(token))
+        assert r.status == 403
+        r = await client.put("/api/settings", json={**page, "revision": 1, "userName": "X"}, headers=bearer(token))
+        assert r.status == 409
+        r = await client.put("/api/settings", json={**page, "revision": 1, "userName": "X"}, headers=local(client))
+        assert r.status == 409
+        assert app.settings()["userName"] == "Neo" and app.settings()["requireLoginOnPC"] is False
+    finally:
+        for t in list(app._tasks):
+            t.cancel()
+        if app._emit_handle is not None:
+            app._emit_handle.cancel()
+
+
+def test_settings_history_is_bounded_and_keeps_copies():
+    hist = server_mod.SettingsHistory(keep=3)
+    folders = ["C:/Models"]
+    hist.note({"revision": 1, "modelFolders": folders})
+    folders.append("D:/AI")
+    assert hist.at(1) == {"modelFolders": ["C:/Models"]}
+    hist.note({"revision": 1, "modelFolders": ["other"]})  # a revision never changes
+    assert hist.at(1) == {"modelFolders": ["C:/Models"]}
+    for bad in (None, [], {"userName": "x"}, {"revision": "2"}, {"revision": True}, {"revision": 2.0}):
+        hist.note(bad)
+    assert len(hist) == 1
+    for rev in range(2, 10):
+        hist.note({"revision": rev, "userName": str(rev)})
+    assert len(hist) == 3 and hist.at(1) is None and hist.at(9) == {"userName": "9"}
+    assert hist.at("9") is None and hist.at(None) is None and hist.at(True) is None
+    assert server_mod.SETTINGS_REVISIONS_KEPT > 50  # more than oracle.app keeps
+
+
+def test_settings_schema_matches_the_api():
+    from oracle.config import default_settings
+    from oracle.schema import Settings
+
+    assert set(Settings.__annotations__) == set(default_settings()) | {"revision"}
+    assert "revision" in Settings.__optional_keys__ and not Settings.__required_keys__
+
+
 async def test_only_the_pc_makes_codes_and_manages_other_devices(client, backend):
     token, me = await paired(client, name="Phone")
     _, other = await paired(client, name="Tablet")
@@ -883,6 +1040,55 @@ async def test_api_keys_only_reach_the_openai_api(client, backend, echo):
     assert (await client.post("/api/devices/pair-code", json={"kind": "root"}, headers=local(client))).status == 400
     assert (await client.post("/api/logout", headers=bearer(token))).status == 200
     assert (await client.get("/v1/models", headers=bearer(token))).status == 401
+
+
+async def test_a_code_for_an_api_key_works_only_once(client):
+    """The page that makes an API-only code redeems it at once; nothing may use it again, and it
+    doesn't keep a slot among the codes shown on the PC."""
+    shown = (await (await client.post("/api/devices/pair-code", json={}, headers=local(client))).json())["code"]
+    for _ in range(auth_mod.MAX_ACTIVE_CODES + 1):  # more keys than there are code slots
+        r = await client.post("/api/devices/pair-code", json={"kind": "api"}, headers=local(client))
+        code = (await r.json())["code"]
+        r = await pair(client, code, kind="api", name="Editor")
+        assert r.status == 200 and (await r.json())["device"]["kind"] == "api"
+        r = await pair(client, code, kind="api", name="Someone else")
+        assert r.status == 400, "an API-only code must be used up by its first use"
+    r = await pair(client, shown, kind="browser", name="Laptop")  # the code shown on the page still works
+    assert r.status == 200 and (await r.json())["device"]["kind"] == "browser"
+
+
+async def test_api_keys_reach_only_v1_the_model_list_logout_and_public_routes(client, classic, backend, echo):
+    token, dev = await paired(client, kind="api")
+    h = bearer(token)
+    for method, path in (("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("POST", "/v1/completions"),
+                         ("POST", "/v1/embeddings"), ("GET", "/api/models"), ("HEAD", "/api/models"),
+                         ("GET", "/api/ping"), ("GET", "/api/auth"), ("GET", "/"), ("GET", "/assets/app.js"),
+                         ("GET", "/manifest.webmanifest")):
+        r = await client.request(method, path, json={} if method == "POST" else None, headers=h)
+        assert r.status == 200, (method, path)
+    auth_info = await (await client.get("/api/auth", headers=h)).json()
+    assert auth_info["authenticated"] and auth_info["device"]["kind"] == "api"
+    # Pairing stays public (a wrong code is a 400, not "API only").
+    assert (await client.post("/api/pair", json={"code": "nope"}, headers=h)).status == 400
+    for method, path in (("POST", "/api/models/select"), ("DELETE", "/api/models?id=x"), ("POST", "/api/models/unload"),
+                         ("POST", "/api/models/download"), ("POST", "/api/models/settings"), ("GET", "/api/catalog"),
+                         ("GET", "/api/status"), ("GET", "/api/hardware"), ("GET", "/api/settings"),
+                         ("PUT", "/api/settings"), ("GET", "/api/engine"), ("POST", "/api/server/restart"),
+                         ("GET", "/api/remote"), ("PATCH", f"/api/devices?id={dev['id']}"),
+                         ("DELETE", f"/api/devices?id={dev['id']}"), ("POST", "/api/chats"),
+                         ("GET", "/api/chats/abcdef12"), ("GET", "/api/chats/abcdef12/stream"),
+                         ("HEAD", "/api/status"), ("GET", "/api/nothing-here")):
+        r = await client.request(method, path, json={} if method not in ("GET", "HEAD") else None, headers=h)
+        assert r.status == 403, (method, path)
+    assert not backend.called("select_model") and not backend.called("update_settings")
+    assert not backend.called("unload_model") and not backend.called("restart_server")
+    # The same token as a cookie gets no more, and the classic proxy refuses API keys altogether.
+    assert (await client.get("/api/chats", headers=cookie(token))).status == 403
+    assert (await classic.get("/", headers={"Cookie": f"{COOKIE_NAME}={token}"})).status == 401
+    assert (await classic.get("/v1/models", headers={"Authorization": f"Bearer {token}"})).status == 401
+    # And the key can sign itself out.
+    assert (await client.post("/api/logout", headers=h)).status == 200
+    assert (await client.get("/v1/models", headers=h)).status == 401
 
 
 async def test_revoking_a_device_cancels_the_codes_it_made(client, backend):
@@ -1238,9 +1444,9 @@ async def test_settings_routes(client, backend):
     h = local(client)
     s = await (await client.get("/api/settings")).json()
     assert s["requireLoginOnPC"] is False
-    r = await client.put("/api/settings", json={"userName": "Jake", "enginePath": "C:/llama/llama-server.exe"},
+    r = await client.put("/api/settings", json={"userName": "Alex", "enginePath": "C:/llama/llama-server.exe"},
                          headers=h)
-    assert r.status == 200 and (await r.json())["userName"] == "Jake"
+    assert r.status == 200 and (await r.json())["userName"] == "Alex"
     token, _ = await paired(client)
     r = await client.put("/api/settings", json={"enginePath": "C:/evil.exe"}, headers=bearer(token))
     assert r.status == 403
@@ -1605,6 +1811,30 @@ async def test_v1_csrf_for_local_trust(client, echo):
     assert (await client.post("/v1/chat/completions", json={}, headers=local(client))).status == 200
 
 
+async def test_only_v1_and_only_local_trust_go_without_origin(client, classic, echo):
+    """allow_no_origin is for /v1 on the main gateway, and only for local trust:
+    programs on the PC send no Origin; a browser always does on unsafe requests."""
+    assert (await client.get("/v1/models")).status == 200
+    assert (await client.post("/v1/chat/completions", json={"messages": []})).status == 200
+    assert echo.app[ECHO_REQUESTS][-1]["path"] == "/v1/chat/completions"
+    # The Oracle API: reads are fine, changes need the app's own Origin.
+    assert (await client.get("/api/models")).status == 200
+    assert (await client.post("/api/models/unload", json={})).status == 403
+    assert (await client.put("/api/settings", json={})).status == 403
+    # A paired browser's cookie needs its Origin, on /v1 too (a Bearer token doesn't).
+    token, _ = await paired(client, kind="browser")
+    assert (await client.post("/v1/chat/completions", json={}, headers=cookie(token))).status == 403
+    assert (await client.post("/v1/chat/completions", json={}, headers=cookie(token, Origin=TS_ORIGIN))).status == 200
+    assert (await client.post("/v1/chat/completions", json={}, headers=bearer(token))).status == 200
+    # The classic proxy works for local trust without Origin (its UI and reads), but
+    # changes there need the classic page's own Origin, /v1 included.
+    assert (await classic.get("/")).status == 200
+    assert (await classic.get("/v1/models")).status == 200
+    assert (await classic.post("/v1/chat/completions", json={})).status == 403
+    r = await classic.post("/v1/chat/completions", json={}, headers={"Origin": origin(classic)})
+    assert r.status == 200
+
+
 @pytest.mark.parametrize("target", ["/v1/%2e%2e/models/unload", "/v1/..%2fmodels", "/v1/a%5c..%5cb",
                                     "/v1/%252e%252e/models"])
 async def test_v1_rejects_dot_segments(client, echo, target):
@@ -1793,6 +2023,129 @@ async def test_device_store_save_failure_rolls_back(tmp_path, clock, monkeypatch
     with pytest.raises(UserError) as info:
         await store.add("Phone", "app", "1.2.3.4")
     assert info.value.status == 500 and len(store) == 0
+
+
+def lock_file(monkeypatch, path, failures: float = float("inf")) -> list[int]:
+    """Make reading ``path`` fail with PermissionError (as when a virus scanner or
+    OneDrive has it open) the first ``failures`` times. Returns the read count."""
+    reads = [0]
+    real = type(path).read_text
+
+    def read_text(self, *a, **k):
+        if self == path:
+            reads[0] += 1
+            if reads[0] <= failures:
+                raise PermissionError(13, "The process cannot access the file because it is being used "
+                                          "by another process", str(path))
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(type(path), "read_text", read_text)
+    return reads
+
+
+def new_store_with_sleeps(monkeypatch, path, clock) -> tuple[DeviceStore, list[float]]:
+    sleeps: list[float] = []
+    with monkeypatch.context() as m:
+        m.setattr(auth_mod.time, "sleep", sleeps.append)
+        store = DeviceStore(path, clock=clock)
+    return store, sleeps
+
+
+async def test_device_store_retries_a_file_that_is_briefly_locked(tmp_path, clock, monkeypatch):
+    path = tmp_path / "devices.json"
+    token, dev = await DeviceStore(path, clock=clock).add("Phone", "app", "100.64.0.1")
+    reads = lock_file(monkeypatch, path, failures=2)
+    store, sleeps = new_store_with_sleeps(monkeypatch, path, clock)
+    assert reads[0] == 3 and sleeps == [0.05, 0.1]  # short, growing waits
+    assert not store.read_only and store.find_by_token(token) == dev["id"]
+    assert not list(tmp_path.glob("devices.json.broken-*"))
+    _, other = await store.add("Tablet", "app", "100.64.0.2")  # and it saves normally
+    assert {d["id"] for d in json.loads(path.read_bytes())["devices"]} == {dev["id"], other["id"]}
+
+
+async def test_device_store_that_cant_read_its_file_never_writes_over_it(tmp_path, clock, monkeypatch, caplog):
+    path = tmp_path / "devices.json"
+    token, dev = await DeviceStore(path, clock=clock).add("Phone", "app", "100.64.0.1")
+    before, mtime = path.read_bytes(), path.stat().st_mtime_ns
+    reads = lock_file(monkeypatch, path)
+    writes = []
+    monkeypatch.setattr(auth_mod, "write_json_atomic", lambda *a: writes.append(a))
+    with caplog.at_level(logging.WARNING, logger="oracle.gateway.auth"):
+        store, sleeps = new_store_with_sleeps(monkeypatch, path, clock)
+    assert reads[0] == DeviceStore.READ_ATTEMPTS == 5 and sleeps == [0.05, 0.1, 0.2, 0.4]
+    assert store.read_only and len(store) == 0 and store.find_by_token(token) is None  # fails closed
+    assert "could not be opened" in caplog.text and "left as it is" in caplog.text
+    # Changes are refused with a clear message, and nothing is written.
+    with pytest.raises(UserError) as info:
+        await store.add("Tablet", "app", "100.64.0.2")
+    assert info.value.status == 503 and info.value.message == auth_mod.MSG_DEVICES_READ_ONLY
+    assert "Restart Oracle" in info.value.message
+    assert len(store) == 0
+    # Every device looks unknown while the list can't be read: renaming or removing one says why
+    # (503), not "That device isn't paired any more" (404).
+    for change in (lambda: store.revoke(dev["id"]), lambda: store.rename(dev["id"], "x")):
+        with pytest.raises(UserError) as info:
+            await change()
+        assert info.value.status == 503 and info.value.message == auth_mod.MSG_DEVICES_READ_ONLY
+    store._dirty = True
+    await store.flush()
+    with pytest.raises(UserError):
+        await store._save()
+    assert writes == []
+    # The file is exactly as it was, and nothing was set aside.
+    assert path.read_bytes() == before and path.stat().st_mtime_ns == mtime
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["devices.json"]
+    # Once it can be read again (next start), every device is still paired.
+    monkeypatch.undo()
+    assert DeviceStore(path, clock=clock).find_by_token(token) == dev["id"]
+
+
+@pytest.mark.parametrize("content", [b"{not json", b"\xff\xfe\x00garbage", b"[]", b'{"devices": {}}',
+                                     b"[" * 100_000])
+async def test_device_store_damaged_file_is_set_aside(tmp_path, clock, content):
+    path = tmp_path / "devices.json"
+    path.write_bytes(content)
+    store = DeviceStore(path, clock=clock)
+    assert not store.read_only and len(store) == 0
+    assert [p.read_bytes() for p in tmp_path.glob("devices.json.broken-*")] == [content]
+    await store.add("Phone", "app", "100.64.0.1")  # pairing works again at once
+    assert len(json.loads(path.read_bytes())["devices"]) == 1
+
+
+async def test_pairing_is_refused_clearly_while_the_device_list_cant_be_read(make_client, devices_path,
+                                                                            monkeypatch):
+    devices_path.parent.mkdir(parents=True)
+    devices_path.write_text(json.dumps({"version": 1, "devices": [
+        {"id": "0123456789abcdef", "name": "Phone", "kind": "app", "tokenHash": hashlib.sha256(b"tok").hexdigest()},
+    ]}), encoding="utf-8")
+    before = devices_path.read_bytes()
+    lock_file(monkeypatch, devices_path)
+    monkeypatch.setattr(DeviceStore, "READ_RETRY_SECONDS", 0.0)
+    client = await make_client()
+    auth = get_auth(client.server.app)
+    assert auth.devices.read_only
+    # The PC itself still works; the paired phone can't sign in for now.
+    assert (await client.get("/api/status")).status == 200
+    assert (await client.get("/api/status", headers=bearer("tok"))).status == 401
+    # Making a code says why it can't work.
+    r = await client.post("/api/devices/pair-code", json={}, headers=local(client))
+    assert r.status == 503 and (await r.json())["error"] == auth_mod.MSG_DEVICES_READ_ONLY
+    assert len(auth.codes) == 0
+    # A code shown earlier isn't used up by a pairing that can't be saved.
+    auth.codes._codes.append(auth_mod._Code("ABCDEFGH", auth.clock() + 600))
+    r = await pair(client, "ABCD-EFGH")
+    assert r.status == 503 and (await r.json())["error"] == auth_mod.MSG_DEVICES_READ_ONLY
+    assert auth.codes._codes[0].uses == 0
+    # The PC's list of devices says it can't be read (not an empty list), and renaming or removing
+    # a device says why it can't be done (not "isn't paired any more").
+    r = await client.get("/api/devices", headers=local(client))
+    assert r.status == 503 and (await r.json())["error"] == auth_mod.MSG_DEVICES_UNREADABLE
+    assert "Restart Oracle" in auth_mod.MSG_DEVICES_UNREADABLE
+    r = await client.patch("/api/devices?id=0123456789abcdef", json={"name": "x"}, headers=local(client))
+    assert r.status == 503 and (await r.json())["error"] == auth_mod.MSG_DEVICES_READ_ONLY
+    r = await client.delete("/api/devices?id=0123456789abcdef", headers=local(client, **{"Content-Type": "application/json"}))
+    assert r.status == 503 and (await r.json())["error"] == auth_mod.MSG_DEVICES_READ_ONLY
+    assert devices_path.read_bytes() == before
 
 
 async def test_last_seen_is_throttled(tmp_path, clock, monkeypatch):

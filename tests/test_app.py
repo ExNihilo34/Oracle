@@ -4,7 +4,9 @@ stand-in for the supervisor), or with no llama.cpp at all."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +15,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 
+from oracle import engine as engine_mod
 from oracle import llamasrv
 from oracle import models as models_mod
 from oracle.app import (
@@ -22,7 +25,7 @@ from oracle.app import (
     _brief,
     _clean_model_settings,
 )
-from oracle.config import MAX_IDLE_UNLOAD_MINUTES, Paths
+from oracle.config import MAX_IDLE_UNLOAD_MINUTES, ConfigStore, Paths
 from oracle.llamasrv import RouterClient
 from oracle.models import LocalModel
 from oracle.schema import NotFound, UserError
@@ -348,6 +351,117 @@ async def test_missing_custom_engine_falls_back_to_the_installed_build(make_app,
     assert st["state"] == "ready" and "isn't there any more" in st["message"]
 
 
+NOTE = ("Oracle installed llama.cpp's Vulkan build because the CUDA 13.x build couldn't use your graphics card "
+        "on this PC. Updating your graphics driver and then reinstalling llama.cpp in Settings may let Oracle use it.")
+
+
+async def test_install_note_is_shown_until_a_normal_install(make_app, monkeypatch, tmp_path: Path) -> None:
+    app = (await make_app(server=None)).app
+    restarts = await no_restart(app, monkeypatch)
+    app._hw = {"os": "linux", "cpu": "Test CPU", "ramBytes": 16 << 30, "gpus": []}
+    results: list[engine_mod.Installed] = []
+
+    def build(tag: str, backend: str, note: str = "") -> engine_mod.Installed:
+        exe = tmp_path / "engine" / f"{tag}-{backend}" / "llama-server"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("")
+        return engine_mod.Installed(tag, backend, exe.parent, exe, note)
+
+    async def latest() -> engine_mod.Release:
+        return engine_mod.Release(results[0].tag, "", [])
+
+    async def install(rel: engine_mod.Release, backend: str, hw: dict, progress: Any) -> engine_mod.Installed:
+        return results.pop(0)
+
+    monkeypatch.setattr(app.installer, "latest", latest)
+    monkeypatch.setattr(app.installer, "install", install)
+    monkeypatch.setattr(app.installer, "prune", lambda keep: None)
+
+    results.append(build("b9000", "vulkan", NOTE))  # the CUDA build couldn't use the graphics card
+    await app._install("auto")
+    st = app.status()["engine"]
+    assert st["state"] == "ready" and st["backend"] == "vulkan" and st["message"] == NOTE
+    assert restarts == [True]
+    app._engine_status = {}
+    app._refresh_engine_status()  # e.g. the next time Oracle starts
+    assert app.status()["engine"]["message"] == NOTE
+
+    # Not about a llama-server chosen by hand.
+    own = tmp_path / "mine" / "llama-server"
+    own.parent.mkdir()
+    own.write_text("")
+    app.config.update(lambda c: c["settings"].update(engineBackend="custom", enginePath=str(own)))
+    app._refresh_engine_status()
+    st = app.status()["engine"]
+    assert st["path"] == str(own) and "message" not in st
+    app.config.update(lambda c: c["settings"].update(engineBackend="auto", enginePath=""))
+
+    results.append(build("b9001", "cuda"))  # e.g. after a driver update
+    await app._install("auto")
+    st = app.status()["engine"]
+    assert st["state"] == "ready" and st["backend"] == "cuda" and "message" not in st
+    assert app.config.get()["engine"]["note"] == ""
+
+
+async def test_a_note_about_a_build_that_is_gone_is_dropped(make_app, tmp_path: Path) -> None:
+    app = (await make_app(server=None)).app
+    exe = app.paths.engine_dir / "b9000-cpu" / "llama-server"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    app.config.update(lambda c: c["engine"].update(serverPath=str(tmp_path / "gone" / "llama-server"),
+                                                   tag="b8000", backend="vulkan", note=NOTE))
+    app._refresh_engine_status()  # falls back to the build still installed
+    st = app.status()["engine"]
+    assert st["state"] == "ready" and st["path"] == str(exe) and "message" not in st
+    assert app.config.get()["engine"]["note"] == ""
+
+
+class FakeTray:
+    def __init__(self) -> None:
+        self.start_at_login: list[bool] = []
+
+    def set_start_at_login(self, on: bool) -> None:
+        self.start_at_login.append(on)
+
+    def set_status(self, text: str) -> None:
+        pass
+
+    def set_models(self, items: list) -> None:
+        pass
+
+
+async def test_start_with_windows_is_read_for_the_command_oracle_registers(make_app, monkeypatch) -> None:
+    from oracle import winsys  # (imported before sys.platform says Windows below)
+
+    app = (await make_app()).app
+    app.tray = FakeTray()
+    command = '"C:\\Program Files\\Oracle\\Oracle.exe" --autostart'
+    asked: list[str] = []
+    registered = {"on": False}
+
+    def refresh(cmd: str) -> bool:
+        asked.append(cmd)
+        return registered["on"]
+
+    monkeypatch.setattr(winsys, "is_frozen", lambda: True)
+    monkeypatch.setattr(winsys, "app_command", lambda autostart=True: command if autostart else command[:-12])
+    monkeypatch.setattr(winsys, "refresh_start_at_login", refresh)
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        app._sync_start_at_login()  # switched off in Task Manager (or not registered)
+        assert asked == [command]
+        assert app.settings()["startAtLogin"] is False and app.tray.start_at_login == [False]
+        registered["on"] = True
+        app._sync_start_at_login()
+        assert asked == [command, command]
+        assert app.settings()["startAtLogin"] is True and app.tray.start_at_login == [False, True]
+        # Run from source, Oracle leaves the registry and the setting alone.
+        monkeypatch.setattr(winsys, "is_frozen", lambda: False)
+        registered["on"] = False
+        app._sync_start_at_login()
+        assert asked == [command, command] and app.settings()["startAtLogin"] is True
+
+
 async def test_picking_a_model_while_llama_cpp_starts_does_not_start_it_twice(make_app, monkeypatch) -> None:
     app = (await make_app()).app
     restarts = await no_restart(app, monkeypatch)
@@ -518,6 +632,112 @@ async def test_settings_from_an_unknown_revision_are_refused(make_app, monkeypat
     assert app.settings()["digitalRain"] is True
 
 
+MY_SETTINGS = {"userName": "Jo", "requireLoginOnPC": True, "startAtLogin": False, "remoteMode": "tailscale"}
+WEB_DIR = Path(__file__).resolve().parents[1] / "oracle" / "web"
+
+
+def locked_config(monkeypatch: pytest.MonkeyPatch, path: Path, settings: dict) -> list[bool]:
+    """config.json holds ``settings`` but can't be read (a virus scanner or OneDrive has it open,
+    as often happens right after Windows starts) until the returned flag is cleared."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"settings": settings}), encoding="utf-8")
+    locked = [True]
+    real = Path.read_text
+
+    def read_text(self: Path, *a: Any, **kw: Any) -> str:
+        if self == path and locked[0]:
+            raise PermissionError(13, "The process cannot access the file")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(ConfigStore, "READ_RETRY_SECONDS", 0.0)
+    return locked
+
+
+async def started_with_locked_config(make_app, monkeypatch, tmp_path: Path) -> tuple[App, Path, list[bool], list]:
+    config = tmp_path / "home0" / "config.json"  # the folder make_app() uses first
+    locked = locked_config(monkeypatch, config, MY_SETTINGS)
+    app = (await make_app()).app
+    assert app.config.unreadable
+    await no_restart(app, monkeypatch)
+    applied: list = []
+
+    async def apply_remote(mode: str, **kw: Any) -> None:
+        applied.append(mode)
+
+    monkeypatch.setattr(app, "_apply_remote", apply_remote)
+    monkeypatch.setattr(app, "_apply_start_at_login", lambda enabled: applied.append(("startAtLogin", enabled)))
+    return app, config, locked, applied
+
+
+def on_disk(config: Path) -> dict:
+    return json.loads(config.read_bytes())["settings"]
+
+
+async def test_settings_locked_at_startup_are_not_saved_over(make_app, monkeypatch, tmp_path: Path) -> None:
+    app, config, locked, applied = await started_with_locked_config(make_app, monkeypatch, tmp_path)
+    page = app.settings()  # the settings page loads while the file still can't be read
+    assert page["userName"] == "" and page["requireLoginOnPC"] is False  # the stand-in defaults
+    before = config.read_bytes()
+    with pytest.raises(UserError) as ei:
+        await app.update_settings({**page, "digitalRain": False})
+    assert ei.value.status == 503 and "Try again in a moment" in ei.value.message
+    assert config.read_bytes() == before
+    locked[0] = False  # the other program lets go of the file
+    # The page sends back the whole (default) object it loaded, changing one switch: only that
+    # switch is applied, on top of the user's own settings.
+    saved = await app.update_settings({**page, "digitalRain": False})
+    assert saved["digitalRain"] is False and saved["revision"] != page["revision"]
+    assert {k: saved[k] for k in MY_SETTINGS} == MY_SETTINGS
+    assert {k: on_disk(config)[k] for k in MY_SETTINGS} == MY_SETTINGS and on_disk(config)["digitalRain"] is False
+    assert applied == []  # nothing the user chose was switched off
+
+
+async def test_settings_show_the_file_as_soon_as_it_can_be_read(make_app, monkeypatch, tmp_path: Path) -> None:
+    app, config, locked, _ = await started_with_locked_config(make_app, monkeypatch, tmp_path)
+    page = app.settings()
+    locked[0] = False
+    now = app.settings()
+    assert {k: now[k] for k in MY_SETTINGS} == MY_SETTINGS and now["revision"] != page["revision"]
+    # The page that loaded the defaults is still answered (only what it changed is applied).
+    saved = await app.update_settings({**page, "userName": "Sam"})
+    assert saved["userName"] == "Sam" and saved["requireLoginOnPC"] is True and saved["remoteMode"] == "tailscale"
+
+
+async def test_a_paired_device_cant_switch_off_pc_only_settings_after_a_locked_start(
+        make_app, monkeypatch, tmp_path: Path) -> None:
+    """The gateway checks a paired device against the real settings, not the stand-in defaults,
+    and nothing it didn't change is written over the file."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from oracle.gateway import create_app
+    from tests.test_gateway import bearer
+
+    app, config, locked, applied = await started_with_locked_config(make_app, monkeypatch, tmp_path)
+    devices = tmp_path / "devices.json"
+    devices.write_text(json.dumps({"version": 1, "devices": [
+        {"id": "0123456789abcdef", "name": "Phone", "kind": "app", "tokenHash": hashlib.sha256(b"tok").hexdigest()},
+    ]}), encoding="utf-8")
+    gateway = create_app(app, port=8484, devices_path=devices, web_dir=WEB_DIR, version="1.0.0")
+    async with TestClient(TestServer(gateway)) as c:
+        page = await (await c.get("/api/settings", headers=bearer("tok"))).json()
+        assert page["requireLoginOnPC"] is False  # the stand-in defaults
+        r = await c.put("/api/settings", json={**page, "userName": "Phone"}, headers=bearer("tok"))
+        assert r.status == 503
+        locked[0] = False
+        # The phone's page sends back the whole object it loaded, changing only the name.
+        r = await c.put("/api/settings", json={**page, "userName": "Phone"}, headers=bearer("tok"))
+        assert r.status == 200, await r.text()
+        assert {k: on_disk(config)[k] for k in MY_SETTINGS} == {**MY_SETTINGS, "userName": "Phone"}
+        # Without a revision every field counts, and is checked against the real settings.
+        no_rev = {k: v for k, v in page.items() if k != "revision"}
+        r = await c.put("/api/settings", json=no_rev, headers=bearer("tok"))
+        assert r.status == 403 and "can only be changed on the PC itself" in (await r.json())["error"]
+    assert {k: on_disk(config)[k] for k in ("requireLoginOnPC", "startAtLogin", "remoteMode")} == {
+        "requireLoginOnPC": True, "startAtLogin": False, "remoteMode": "tailscale"}
+    assert applied == []
+
+
 @pytest.mark.parametrize("patch, words", [
     ({"openAs": "window"}, "Open chats in must be one of"),
     ({"remoteMode": "internet"}, "Remote access must be one of"),
@@ -555,6 +775,18 @@ async def test_pasted_paths_lose_their_quotes(make_app, monkeypatch, tmp_path: P
     assert restarts == [True]
 
 
+async def test_variables_are_filled_in_only_in_folders_being_added(make_app, monkeypatch, tmp_path: Path) -> None:
+    app = (await make_app()).app
+    await no_restart(app, monkeypatch)
+    monkeypatch.setenv("ORACLE_TEST_SOMEWHERE", str(tmp_path / "x"))
+    app.config.update(lambda c: c["settings"].__setitem__("modelFolders", ["$ORACLE_TEST_SOMEWHERE/old"]))
+    saved = await app.update_settings({"modelFolders": ["$ORACLE_TEST_SOMEWHERE/old", '"${ORACLE_TEST_SOMEWHERE}/new"',
+                                                        str(tmp_path / "x") + "/new"]})
+    # The folder already stored stays as it is (the scan doesn't expand it either); the new one is
+    # filled in once, and the same folder typed twice is listed once.
+    assert saved["modelFolders"] == ["$ORACLE_TEST_SOMEWHERE/old", str(tmp_path / "x") + "/new"]
+
+
 # ---------------------------------------------------------------------------
 # Remote access
 # ---------------------------------------------------------------------------
@@ -583,6 +815,16 @@ class FakeRemote:
 
     async def close(self) -> None:
         return None
+
+
+async def test_remote_access_remembers_its_share_in_the_data_folder(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "remote.json").write_text(json.dumps({"servedPort": 9123}))  # shared before a port change
+    app = App(Paths.at(home), headless=True, port=free_port())
+    assert app.remote._state_path == app.paths.remote_state == app.paths.data_dir / "remote.json"
+    assert app.remote._served_port == 9123
+    assert app.remote._is_ours("http://127.0.0.1:9123")  # so turning it off removes that old share
 
 
 async def test_remote_access_is_rechecked_and_pushed(make_app, monkeypatch) -> None:
@@ -628,4 +870,60 @@ async def test_remote_errors_are_plain_english(make_app) -> None:
     assert st["state"] == "error" and "Errno" not in st["message"] and "home network" in st["message"]
     # A later check (remote access itself is fine) doesn't hide that Oracle isn't listening.
     assert (await app.remote_status())["state"] == "error"
+    app.gateway = None
+
+
+# ---------------------------------------------------------------------------
+# Quitting
+# ---------------------------------------------------------------------------
+
+
+async def test_stop_leaves_no_background_work_running(make_app) -> None:
+    app = (await make_app()).app
+    ended: list[str] = []
+
+    async def forever(name: str) -> None:
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            ended.append(name)
+            if name == "a":
+                app._spawn(forever("late"))  # started while Oracle quits: never runs
+
+    a = app._spawn(forever("a"))
+    events = app._events_task = asyncio.ensure_future(forever("events"))
+    await asyncio.sleep(0)
+    app._emit()
+    assert app._emit_handle is not None
+    await app.stop()
+    assert a.done() and events.done() and app._tasks == [] and app._events_task is None
+    assert sorted(ended) == ["a", "events"]
+    assert app._emit_handle is None
+    after = app._spawn(forever("after"))
+    await asyncio.sleep(0)
+    assert after.cancelled() and "after" not in ended
+    await app._restart_server(load_last=True)  # e.g. a request that was still being answered
+    assert app.supervisor is None  # llama.cpp isn't started again
+
+
+async def test_stop_also_stops_a_llama_cpp_started_meanwhile(make_app) -> None:
+    app = (await make_app()).app
+
+    class Sup:
+        def __init__(self) -> None:
+            self.stops = 0
+
+        async def stop(self) -> None:
+            self.stops += 1
+
+    first, second = Sup(), Sup()
+    app.supervisor = first  # type: ignore[assignment]
+
+    async def gateway_stop() -> None:
+        app.supervisor = second  # type: ignore[assignment]  # a request restarted llama.cpp meanwhile
+
+    app.gateway = SimpleNamespace(stop=gateway_stop)
+    await app.stop()
+    assert first.stops == 1 and second.stops == 1
+    app.supervisor = None
     app.gateway = None

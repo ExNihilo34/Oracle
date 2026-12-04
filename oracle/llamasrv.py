@@ -394,9 +394,10 @@ class RingLog:
 # Supervisor
 # ---------------------------------------------------------------------------
 
-# Environment variables that would turn the router into a single-model server or move its API.
+# Environment variables that would turn the router into a single-model server or move its API,
+# and Oracle's own GitHub token (engine.GITHUB_TOKEN_ENV), which llama-server has no use for.
 _ENV_DROP = frozenset({"LLAMA_ARG_MODEL", "LLAMA_ARG_MODEL_URL", "LLAMA_ARG_HF_REPO", "LLAMA_ARG_DOCKER_REPO",
-                       "LLAMA_ARG_API_PREFIX"})
+                       "LLAMA_ARG_API_PREFIX", "ORACLE_GITHUB_TOKEN"})
 _KEY_FORMAT = re.compile(r"[A-Za-z0-9_\-]{32,256}\Z")
 
 MSG_STARTING = "Starting llama.cpp..."

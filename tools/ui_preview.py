@@ -5,18 +5,29 @@ Lets anyone work on the web app without llama.cpp, a GPU or Windows:
     python tools/ui_preview.py                 # http://127.0.0.1:8484, this PC is trusted
     python tools/ui_preview.py --port 9000
     python tools/ui_preview.py --first-run     # fresh install: no llama.cpp, no models, no chats
-    python tools/ui_preview.py --unauth        # require pairing; the code ABCD-EFGH always works
+    python tools/ui_preview.py --unauth        # "Require pairing on this PC" is on; ABCD-EFGH always works
+    python tools/ui_preview.py --remote        # the browser is a paired device (an iPhone, a laptop)
+
+The browser counts as the PC itself (``/api/auth`` answers ``"local": true``) unless ``--remote`` is
+given or the page was opened once with ``?as=device`` (``?as=pc`` switches back; the choice is kept in
+a cookie, so one preview can show both). Like the real gateway, other devices always pair first and
+get 403 for what only the PC may do: pairing codes, renaming or removing other devices, remote
+access, installing llama.cpp, adding model folders and the PC-only settings (startAtLogin,
+remoteMode, requireLoginOnPC, engineBackend, enginePath).
 
 What it fakes: status + SSE events, models (one with vision, one too big for the PC, one with a
 problem), loading that takes ~2 s after selecting a model, the download catalog with fit labels,
 downloads with progress, chats across all date groups (one starred, one with a very long title),
 streaming replies (snapshot / delta / done) with markdown (code block, table, list), "thinking"
 when the prompt contains "think", errors when it contains "fail", a long reply when it contains
-"long", settings, devices, pairing codes with a QR (segno), llama.cpp engine info and install,
-remote access, and logs.
+"long", settings, devices, pairing codes with a QR (segno), API keys (an API-only code redeemed by
+POST /api/pair, which sets no cookie for them), llama.cpp engine info and install, remote access,
+and logs.
 
-Dev-only helper for tests: POST /__preview/drop-events?seconds=N closes every /api/events stream
-and refuses new ones for N seconds (to show the "Reconnecting…" banner).
+Dev-only helpers for tests: POST /__preview/drop-events?seconds=N closes every /api/events stream
+and refuses new ones for N seconds (to show the "Reconnecting…" banner). POST
+/__preview/finish-setup finishes first-run setup at once, as if done from the tray or another tab
+(llama.cpp installed, models found).
 """
 
 from __future__ import annotations
@@ -43,6 +54,27 @@ GIB = 1024**3
 VERSION = "1.0.0"
 CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
 PAIR_FIXED = "ABCDEFGH"
+VIEW_COOKIE = "oracle_preview_as"  # "device" or "pc": see the module docstring
+
+# What only the PC may do (the same words as oracle/gateway/server.py).
+PC_ONLY_SETTINGS = {
+    "enginePath": "The llama.cpp program path",
+    "engineBackend": "The llama.cpp version",
+    "remoteMode": "Remote access",
+    "requireLoginOnPC": "“Require pairing on this PC”",
+    "startAtLogin": "“Start with Windows”",
+}
+MSG_PC_ONLY_CODES = ("For your security, pairing codes can only be made on the PC itself: "
+                     "open Oracle there, then Settings → Connect iPhone.")
+MSG_PC_ONLY_DEVICES = ("For your security, other devices can only be renamed or removed on the PC itself. "
+                       "You can sign out this device here.")
+MSG_PC_ONLY_REMOTE = "For your security, remote access can only be changed on the PC itself."
+MSG_PC_ONLY_ENGINE = "For your security, llama.cpp can only be installed or updated on the PC itself."
+MSG_PC_ONLY_FOLDERS = ("For your security, model folders can only be added on the PC itself. "
+                       "You can remove folders here.")
+MSG_SETTINGS_STALE = ("These settings were changed somewhere else (another device or the tray icon) since this "
+                      "page loaded them. Reload the page and try again.")
+SETTINGS_REVISIONS_KEPT = 50
 HW_TEXT = "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM"
 
 
@@ -81,7 +113,7 @@ def greet(name: str) -> str:
     # f-strings keep it short
     return f"Hello, {name}! You have {3 * 7} new ideas."
 
-print(greet("Jake"))
+print(greet("Alex"))
 ```
 
 | Model | Size | Speed on your PC |
@@ -148,24 +180,25 @@ total = sum(item["price"] for item in items)
 
 
 class Fake:
-    def __init__(self, *, first_run: bool, unauth: bool) -> None:
-        self.unauth = unauth
+    def __init__(self, *, first_run: bool, unauth: bool, remote: bool = False) -> None:
+        self.remote_view = remote  # every browser is another device unless its page said ?as=pc
         self.tokens: dict[str, str] = {}  # token -> device id
-        self.pair_codes: dict[str, float] = {PAIR_FIXED: time.time() + 10 * 365 * 86400}
+        # code -> {"expires": unix time, "api": API keys only}
+        self.pair_codes: dict[str, dict[str, Any]] = {PAIR_FIXED: {"expires": time.time() + 10 * 365 * 86400, "api": False}}
         self.status_subs: set[asyncio.Queue] = set()
         self.chat_subs: dict[str, set[asyncio.Queue]] = {}
         self.tasks: dict[str, asyncio.Task] = {}
         self.events_blocked_until = 0.0
         self.remote_tries = 0
         self.settings: dict[str, Any] = {
-            "userName": "Jake",
+            "userName": "Alex",
             "startAtLogin": True,
             "openChatOnStartup": True,
             "openAs": "app",
             "autoLoadLastModel": True,
-            "modelFolders": ["C:\\Users\\Jake\\Models", "C:\\Users\\Jake\\.lmstudio\\models", "C:\\Users\\Jake\\Downloads"],
+            "modelFolders": ["C:\\Users\\Alex\\Models", "C:\\Users\\Alex\\.lmstudio\\models", "C:\\Users\\Alex\\Downloads"],
             "remoteMode": "off",
-            "requireLoginOnPC": False,
+            "requireLoginOnPC": unauth,
             "idleUnloadMinutes": 0,
             "engineBackend": "auto",
             "enginePath": "",
@@ -173,13 +206,22 @@ class Fake:
             "digitalRain": True,
             "sendWithEnter": True,
         }
+        # Settings revisions, as in oracle.app: GET /api/settings carries "revision", and a PUT from an
+        # older one applies only the fields that page changed.
+        self.settings_rev = 1
+        self.settings_snaps: dict[int, dict[str, Any]] = {}
         self.devices: list[dict[str, Any]] = [
-            {"id": "dev1a2b3c", "name": "Jake's iPhone", "kind": "app", "createdAt": now_iso(-dt.timedelta(days=9)),
+            {"id": "dev1a2b3c", "name": "Alex's iPhone", "kind": "app", "createdAt": now_iso(-dt.timedelta(days=9)),
              "lastSeen": now_iso(-dt.timedelta(minutes=14)), "lastIp": "100.101.12.7"},
             {"id": "dev4d5e6f", "name": "iPhone (Safari)", "kind": "browser", "createdAt": now_iso(-dt.timedelta(days=9)),
              "lastSeen": now_iso(-dt.timedelta(days=2)), "lastIp": "100.101.12.7"},
         ]
         self.remote: dict[str, Any] = {"mode": "off", "state": "off", "message": "Only this PC can use Oracle."}
+        if remote:  # another device can only reach the PC with remote access on
+            self.remote_tries = 1  # already set up: turning Tailscale on again goes straight to "on"
+            self.settings["remoteMode"] = "tailscale"
+            self.remote = {"mode": "tailscale", "state": "on", "url": "https://jake-pc.tail1234.ts.net",
+                           "message": "Your iPhone can reach Oracle from anywhere through Tailscale."}
         self.downloads: dict[str, dict[str, Any]] = {}
         self.models: dict[str, dict[str, Any]] = {}
         self.current = ""
@@ -188,12 +230,24 @@ class Fake:
             self.engine: dict[str, Any] = {"state": "missing", "message": "llama.cpp isn't installed yet."}
         else:
             self.engine = {"state": "ready", "version": "b12939", "backend": "cuda",
-                           "path": "C:\\Users\\Jake\\AppData\\Local\\Oracle\\engine\\b12939-cuda\\llama-server.exe",
+                           "path": "C:\\Users\\Alex\\AppData\\Local\\Oracle\\engine\\b12939-cuda\\llama-server.exe",
                            "updateAvailable": "b13020"}
             self._seed_models()
             self._seed_chats()
             self.current = "gemma-4-12b-it-Q4_K_M"
             self.models[self.current]["state"] = "loaded"
+
+    def settings_revision(self) -> int:
+        """The revision of the current settings, a new one whenever they changed."""
+        if self.settings_snaps.get(self.settings_rev) != self.settings:
+            self.settings_rev += 1
+            self.settings_snaps[self.settings_rev] = copy.deepcopy(self.settings)
+            for old in sorted(self.settings_snaps)[:-SETTINGS_REVISIONS_KEPT]:
+                del self.settings_snaps[old]
+        return self.settings_rev
+
+    def settings_out(self) -> dict[str, Any]:
+        return {**self.settings, "revision": self.settings_revision()}
 
     # ---- seed data -------------------------------------------------------------------------
 
@@ -203,7 +257,7 @@ class Fake:
         self.models[mid_] = {
             "id": mid_, "name": name, "quant": quant, "params": params, "arch": arch,
             "sizeBytes": int(size_gb * GIB), "contextMax": ctx, "vision": vision, "source": source,
-            "path": f"C:\\Users\\Jake\\Models\\{mid_}.gguf" if source == "folder" else "",
+            "path": f"C:\\Users\\Alex\\Models\\{mid_}.gguf" if source == "folder" else "",
             "state": "unloaded", "progress": 0.0, "current": False, "settings": {}, "fit": fit,
             "fitText": fit_text, "usable": usable, "problem": problem,
         }
@@ -277,6 +331,17 @@ class Fake:
             ("assistant", "The group agreed the book is about **love and replacement**, told through Klara's hopeful, "
                           "limited view of the world.", {**gemma, **stats(52, 45.5)}),
         ], starred=True)
+
+    def finish_setup(self) -> None:
+        """First-run setup done somewhere else (the tray, another tab): llama.cpp and models are there."""
+        self.engine = {"state": "ready", "version": "b13020", "backend": "cuda",
+                       "path": "C:\\Users\\Alex\\AppData\\Local\\Oracle\\engine\\b13020-cuda\\llama-server.exe"}
+        if not self.models:
+            self._seed_models()
+        if self.current not in self.models:
+            self.current = "gemma-4-12b-it-Q4_K_M"
+            self.models[self.current]["state"] = "loaded"
+        self.emit()
 
     # ---- status ----------------------------------------------------------------------------
 
@@ -388,7 +453,7 @@ class Fake:
         self.emit()
         await asyncio.sleep(0.6)
         self.engine = {"state": "ready", "version": "b13020", "backend": backend,
-                       "path": f"C:\\Users\\Jake\\AppData\\Local\\Oracle\\engine\\b13020-{backend}\\llama-server.exe"}
+                       "path": f"C:\\Users\\Alex\\AppData\\Local\\Oracle\\engine\\b13020-{backend}\\llama-server.exe"}
         self.emit()
 
     def catalog(self) -> list[dict[str, Any]]:
@@ -518,16 +583,37 @@ def create_app(fake: Fake) -> web.Application:
         dev_id = fake.tokens.get(tok)
         return next((d for d in fake.devices if d["id"] == dev_id), None)
 
+    def view_of(request: web.Request) -> str | None:
+        """"device" or "pc" when the page asked for it with ?as=..., else None."""
+        want = request.query.get("as") if not request.path.startswith(("/api/", "/v1/", "/__preview/")) else None
+        want = want if want in ("device", "pc") else request.cookies.get(VIEW_COOKIE)
+        return want if want in ("device", "pc") else None
+
+    def from_pc(request: web.Request) -> bool:
+        """Does this request count as the PC itself (the real gateway's local trust)?"""
+        view = view_of(request)
+        return view == "pc" if view else not fake.remote_view
+
+    def pairing_needed(request: web.Request) -> bool:
+        return not from_pc(request) or bool(fake.settings.get("requireLoginOnPC"))
+
+    def pc_only(request: web.Request, message: str) -> web.Response | None:
+        """A 403 for a paired device, like the real gateway; None on the PC."""
+        return None if from_pc(request) else err(message, 403)
+
     @web.middleware
     async def middleware(request: web.Request, handler):
         path = request.path
         public = (not path.startswith("/api/") and not path.startswith("/v1/")) or path in ("/api/ping", "/api/auth", "/api/pair")
-        if fake.unauth and not public and path.startswith(("/api/", "/v1/")) and not device_for(request):
+        if not public and pairing_needed(request) and not device_for(request):
             return err("pairing required", 401)
         resp = await handler(request)
         resp.headers.setdefault("Content-Security-Policy", CSP)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        want = request.query.get("as")
+        if want in ("device", "pc") and not path.startswith(("/api/", "/v1/", "/__preview/")):
+            resp.set_cookie(VIEW_COOKIE, want, samesite="Strict", path="/")
         return resp
 
     async def body(request: web.Request) -> dict[str, Any]:
@@ -546,9 +632,8 @@ def create_app(fake: Fake) -> web.Application:
     @routes.get("/api/auth")
     async def auth(request):
         dev = device_for(request)
-        if not fake.unauth:
-            return web.json_response({"authenticated": True, "local": True, "pairingRequired": False})
-        out = {"authenticated": dev is not None, "local": False, "pairingRequired": dev is None}
+        ok = dev is not None or not pairing_needed(request)
+        out: dict[str, Any] = {"authenticated": ok, "local": from_pc(request), "pairingRequired": not ok}
         if dev:
             out["device"] = {**dev, "current": True}
         return web.json_response(out)
@@ -558,16 +643,23 @@ def create_app(fake: Fake) -> web.Application:
         data = await body(request)
         code = re.sub(r"[\s-]", "", str(data.get("code", ""))).upper()
         await asyncio.sleep(0.35)
-        if code not in fake.pair_codes or fake.pair_codes[code] < time.time():
+        entry = fake.pair_codes.get(code)
+        if entry is None or entry["expires"] < time.time():
             return err("That code didn't work or has expired. Make a new one on your PC in Settings → Connect iPhone.")
-        dev = {"id": "dev" + secrets.token_hex(3), "name": str(data.get("name") or "Browser")[:60],
-               "kind": data.get("kind") if data.get("kind") in ("browser", "app") else "browser",
-               "createdAt": now_iso(), "lastSeen": now_iso(), "lastIp": "100.101.12.7"}
+        if entry["api"]:  # a code made for an API key works once, as in the real gateway
+            del fake.pair_codes[code]
+        # A code made for API keys always makes an "api" device, whatever the client asked for.
+        kind = "api" if entry["api"] else data.get("kind") if data.get("kind") in ("browser", "app") else "browser"
+        default = {"app": "iPhone app", "api": "API client"}.get(kind, "Browser")
+        dev = {"id": "dev" + secrets.token_hex(3), "name": " ".join(str(data.get("name") or "").split())[:64] or default,
+               "kind": kind, "createdAt": now_iso(), "lastSeen": now_iso(), "lastIp": "100.101.12.7"}
         fake.devices.append(dev)
         token = secrets.token_urlsafe(32)
         fake.tokens[token] = dev["id"]
-        resp = web.json_response({"token": token, "device": {**dev, "current": True}})
-        resp.set_cookie("oracle_token", token, httponly=True, samesite="Strict", max_age=10 * 365 * 86400, path="/")
+        resp = web.json_response({"token": token, "device": {**dev, "current": True}},  # as the gateway answers
+                                 headers={"Cache-Control": "no-store"})
+        if kind != "api":  # an API key is for another app, not this browser: no cookie
+            resp.set_cookie("oracle_token", token, httponly=True, samesite="Strict", max_age=10 * 365 * 86400, path="/")
         return resp
 
     @routes.post("/api/logout")
@@ -586,6 +678,10 @@ def create_app(fake: Fake) -> web.Application:
 
     @routes.patch("/api/devices")
     async def rename_device(request):
+        me = device_for(request)
+        own = me is not None and request.query.get("id") == me["id"]
+        if not own and (refused := pc_only(request, MSG_PC_ONLY_DEVICES)) is not None:
+            return refused
         data = await body(request)
         for d in fake.devices:
             if d["id"] == request.query.get("id"):
@@ -595,14 +691,26 @@ def create_app(fake: Fake) -> web.Application:
 
     @routes.delete("/api/devices")
     async def delete_device(request):
+        me = device_for(request)
+        own = me is not None and request.query.get("id") == me["id"]
+        if not own and (refused := pc_only(request, MSG_PC_ONLY_DEVICES)) is not None:
+            return refused
         fake.devices = [d for d in fake.devices if d["id"] != request.query.get("id")]
-        return web.json_response({})
+        resp = web.json_response({})
+        if own:
+            resp.del_cookie("oracle_token", path="/")
+        return resp
 
     @routes.post("/api/devices/pair-code")
     async def pair_code(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_CODES)) is not None:
+            return refused
+        kind = (await body(request)).get("kind", "browser")
+        if kind not in ("browser", "app", "api"):
+            return err("“kind” must be browser, app or api.")
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         raw = "".join(random.choice(alphabet) for _ in range(8))
-        fake.pair_codes[raw] = time.time() + 600
+        fake.pair_codes[raw] = {"expires": time.time() + 600, "api": kind == "api"}
         code = f"{raw[:4]}-{raw[4:]}"
         base = fake.remote.get("url") or f"http://{request.host}"
         url = f"{base}/#pair={code}"
@@ -648,6 +756,11 @@ def create_app(fake: Fake) -> web.Application:
         for q in list(fake.status_subs):
             q.put_nowait(None)
         return web.json_response({})
+
+    @routes.post("/__preview/finish-setup")
+    async def finish_setup(_r):
+        fake.finish_setup()
+        return web.json_response({"firstRun": fake.first_run()})
 
     @routes.get("/api/hardware")
     async def hardware(_r):
@@ -900,15 +1013,36 @@ def create_app(fake: Fake) -> web.Application:
 
     @routes.get("/api/settings")
     async def settings_get(_r):
-        return web.json_response(fake.settings)
+        return web.json_response(fake.settings_out())
 
     @routes.put("/api/settings")
     async def settings_put(request):
         data = await body(request)
-        for k, v in data.items():
-            if k in fake.settings:
-                fake.settings[k] = v
-        return web.json_response(fake.settings)
+        # The whole Settings object comes back with the revision the page loaded: only the fields
+        # that differ from the settings at that revision are applied (an unknown revision: 409).
+        rev = data.get("revision")
+        loaded = fake.settings
+        if rev is not None and rev != fake.settings_revision():
+            known = isinstance(rev, int) and not isinstance(rev, bool)
+            loaded = fake.settings_snaps.get(rev) if known else None
+            if loaded is None:
+                return err(MSG_SETTINGS_STALE, 409)
+        changed = {k: v for k, v in data.items() if k in fake.settings and (k not in loaded or v != loaded[k])}
+        if not from_pc(request):
+            for key, label in PC_ONLY_SETTINGS.items():
+                if key in changed and changed[key] != fake.settings.get(key):
+                    return err(f"{label} can only be changed on the PC itself.", 403)
+            if "modelFolders" in changed:
+                folders = changed["modelFolders"]
+                if not isinstance(folders, list) or not all(isinstance(f, str) for f in folders):
+                    return err("Model folders must be a list of folder paths.")
+                added = {f.strip() for f in folders if f.strip()} - {f.strip() for f in fake.settings["modelFolders"]}
+                if added:
+                    # A stale page listing a folder the PC removed meanwhile didn't add it: reload.
+                    stale = loaded is not fake.settings and added <= {f.strip() for f in loaded["modelFolders"]}
+                    return err(MSG_SETTINGS_STALE, 409) if stale else err(MSG_PC_ONLY_FOLDERS, 403)
+        fake.settings.update(changed)
+        return web.json_response(fake.settings_out())
 
     @routes.get("/api/engine")
     async def engine(_r):
@@ -922,6 +1056,8 @@ def create_app(fake: Fake) -> web.Application:
 
     @routes.post("/api/engine/install")
     async def engine_install(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_ENGINE)) is not None:
+            return refused
         if fake.engine.get("state") == "installing":
             return err("llama.cpp is already being installed.", 409)
         backend = str((await body(request)).get("backend", "auto"))
@@ -939,6 +1075,10 @@ def create_app(fake: Fake) -> web.Application:
     @routes.post("/api/remote")
     async def remote_set(request):
         mode = str((await body(request)).get("mode", "off"))
+        if mode not in ("off", "tailscale", "lan"):
+            return err("Choose Off, Tailscale or Home network.")
+        if mode != fake.settings.get("remoteMode") and (refused := pc_only(request, MSG_PC_ONLY_REMOTE)) is not None:
+            return refused
         fake.settings["remoteMode"] = mode
         if mode == "tailscale":
             fake.remote = {"mode": "tailscale", "state": "starting", "message": "Turning on Tailscale access…"}
@@ -995,11 +1135,14 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8484)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--first-run", action="store_true", help="start like a fresh install")
-    ap.add_argument("--unauth", action="store_true", help="require pairing (code ABCD-EFGH works)")
+    ap.add_argument("--unauth", action="store_true",
+                    help="“Require pairing on this PC” is on: this PC pairs too (code ABCD-EFGH works)")
+    ap.add_argument("--remote", action="store_true",
+                    help="the browser is a paired device, not the PC (or open the page once with ?as=device)")
     args = ap.parse_args()
-    fake = Fake(first_run=args.first_run, unauth=args.unauth)
-    print(f"Oracle UI preview on http://{args.host}:{args.port}/" + ("  (pairing code ABCD-EFGH)" if args.unauth else ""),
-          flush=True)
+    fake = Fake(first_run=args.first_run, unauth=args.unauth, remote=args.remote)
+    hint = "  (pairing code ABCD-EFGH)" if args.unauth or args.remote else ""
+    print(f"Oracle UI preview on http://{args.host}:{args.port}/{hint}", flush=True)
     web.run_app(create_app(fake), host=args.host, port=args.port, print=None)
 
 

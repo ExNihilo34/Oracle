@@ -238,8 +238,14 @@ class StreamEvent(TypedDict, total=False):
 # ---------------------------------------------------------------------------
 
 
+# The answer (409) to a PUT /api/settings from a revision that is no longer known. Shared by
+# oracle.app and the gateway, which checks paired devices against the same revisions.
+MSG_SETTINGS_STALE = ("These settings were changed somewhere else (another device or the tray icon) since this "
+                      "page loaded them. Reload the page and try again.")
+
+
 class Settings(TypedDict, total=False):
-    userName: str  # used in the greeting ("Good evening, Jake")
+    userName: str  # used in the greeting ("Good evening, Alex")
     startAtLogin: bool
     openChatOnStartup: bool
     openAs: Literal["app", "browser"]  # app = chromeless Edge window
@@ -253,6 +259,10 @@ class Settings(TypedDict, total=False):
     checkUpdates: bool
     digitalRain: bool  # faint falling-glyph animation on the sign-in and setup screens
     sendWithEnter: bool  # Enter sends, Shift+Enter = new line (default True)
+    # Changes whenever the settings change (on any device, the tray icon or Oracle itself).
+    # GET returns it; a PUT of the whole object sends back the revision it loaded, and then
+    # only the fields that page changed are applied (an unknown revision gets 409).
+    revision: int
 
 
 class Device(TypedDict, total=False):

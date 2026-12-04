@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from oracle import procutil, winsys
+from oracle.config import ENV_HOME
 from oracle.schema import UserError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -156,7 +157,7 @@ def fresh_instances(monkeypatch):
 # Start at login
 # ---------------------------------------------------------------------------
 
-CMD = r'"C:\Users\Jake\AppData\Local\Programs\Oracle\Oracle.exe" --autostart'
+CMD = r'"C:\Users\Alex\AppData\Local\Programs\Oracle\Oracle.exe" --autostart'
 
 
 def test_enable_writes_the_run_value(fake_reg):
@@ -225,7 +226,7 @@ def test_bad_commands_are_rejected_before_touching_the_registry(fake_reg, bad):
     assert not fake_reg.calls
 
 
-PORTABLE = r'"C:\Users\Jake\Downloads\Oracle-v1.0.0-portable\Oracle.exe" --autostart'
+PORTABLE = r'"C:\Users\Alex\Downloads\Oracle-v1.0.0-portable\Oracle.exe" --autostart'
 
 
 def test_refresh_repoints_a_run_value_left_by_another_copy(fake_reg):
@@ -266,10 +267,10 @@ def test_refresh_elsewhere_and_bad_commands(not_windows):
 @pytest.mark.parametrize("a,b,same", [
     (CMD, CMD, True),
     (CMD, CMD.lower(), True),
-    (CMD, r"C:\Users\Jake\AppData\Local\Programs\Oracle\Oracle.exe   --autostart", True),
-    (CMD, r'"C:\Users\Jake\AppData\Local\Programs\Oracle\.\Oracle.exe" --autostart', True),
+    (CMD, r"C:\Users\Alex\AppData\Local\Programs\Oracle\Oracle.exe   --autostart", True),
+    (CMD, r'"C:\Users\Alex\AppData\Local\Programs\Oracle\.\Oracle.exe" --autostart', True),
     (CMD, PORTABLE, False),
-    (CMD, r'"C:\Users\Jake\AppData\Local\Programs\Oracle\Oracle.exe"', False),
+    (CMD, r'"C:\Users\Alex\AppData\Local\Programs\Oracle\Oracle.exe"', False),
     (CMD, '""', False),
 ])
 def test_same_command(a, b, same):
@@ -288,7 +289,7 @@ def test_start_at_login_is_a_noop_elsewhere(not_windows):
 
 
 def test_app_command_frozen(monkeypatch):
-    exe = r"C:\Users\Jake\AppData\Local\Programs\Oracle\Oracle.exe"
+    exe = r"C:\Users\Alex\AppData\Local\Programs\Oracle\Oracle.exe"
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", exe)
     assert winsys.is_frozen() is True
@@ -407,11 +408,11 @@ def test_open_ui_rejects_non_http_urls(browser, bad):
 
 def test_edge_candidates_order():
     env = {"ProgramFiles(x86)": r"C:\Program Files (x86)", "ProgramFiles": r"C:\Program Files",
-           "LOCALAPPDATA": r"C:\Users\Jake\AppData\Local"}
+           "LOCALAPPDATA": r"C:\Users\Alex\AppData\Local"}
     assert winsys._edge_candidates(env) == [
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Users\Jake\AppData\Local\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Users\Alex\AppData\Local\Microsoft\Edge\Application\msedge.exe",
     ]
     assert winsys._edge_candidates({}) == []
     same = {"ProgramFiles(x86)": r"C:\PF", "ProgramFiles": r"c:\pf"}
@@ -491,7 +492,7 @@ def _probe(home: Path, name: str) -> str:
         from oracle import winsys
         print(winsys.single_instance({name!r}))
     """)
-    env = dict(os.environ, ORACLE_HOME=str(home))
+    env = dict(os.environ, **{ENV_HOME: str(home)})
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     return out.stdout.strip()
@@ -501,7 +502,7 @@ def _probe(home: Path, name: str) -> str:
 def test_single_instance_lock_file_for_real(monkeypatch, tmp_path, fresh_instances):
     monkeypatch.setattr(winsys, "IS_WINDOWS", False)
     home = tmp_path / "home"
-    monkeypatch.setenv("ORACLE_HOME", str(home))
+    monkeypatch.setenv(ENV_HOME, str(home))
     assert winsys.single_instance("OracleTest") is True
     lock = home / "OracleTest.lock"
     assert lock.exists() and lock.read_text().strip() == str(os.getpid())
@@ -517,7 +518,7 @@ def test_single_instance_lock_problems_fail_open(monkeypatch, tmp_path, fresh_in
     monkeypatch.setattr(winsys, "IS_WINDOWS", False)
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("")
-    monkeypatch.setenv("ORACLE_HOME", str(blocker))  # data dir can't be created
+    monkeypatch.setenv(ENV_HOME, str(blocker))  # data dir can't be created
     assert winsys.single_instance("OracleTest") is True
 
 
@@ -551,3 +552,72 @@ def test_show_error_elsewhere_prints(not_windows, capsys):
 def test_show_error_without_stderr(not_windows, monkeypatch):
     monkeypatch.setattr(sys, "stderr", None)  # pythonw.exe has no console
     winsys.show_error("Oracle", "nobody sees this")
+
+
+def test_show_info_uses_an_information_box_on_windows(monkeypatch):
+    u32 = FakeUser32()
+    monkeypatch.setattr(winsys, "IS_WINDOWS", True)
+    monkeypatch.setattr(winsys, "_user32", u32)
+    winsys.show_info("Connect a device", "Enter this code:\n\nABCD-EFGH\x00")
+    (hwnd, text, caption, flags), = u32.boxes
+    assert hwnd is None and text == "Enter this code:\n\nABCD-EFGH" and caption == "Connect a device"
+    assert flags & 0xF0 == winsys.MB_ICONINFORMATION  # MB_ICONMASK: the "i" icon, not the error one
+    assert flags & winsys.MB_TOPMOST and flags & winsys.MB_SETFOREGROUND
+
+
+def test_show_info_elsewhere_prints_but_never_logs(not_windows, capsys, caplog):
+    caplog.set_level("DEBUG")
+    winsys.show_info("Connect a device", "ABCD-EFGH")
+    assert capsys.readouterr().err == "Connect a device: ABCD-EFGH\n"
+    assert "ABCD-EFGH" not in caplog.text  # the log can be read by paired devices
+
+
+def test_show_info_falls_back_to_stderr(monkeypatch, capsys):
+    monkeypatch.setattr(winsys, "IS_WINDOWS", True)
+    monkeypatch.setattr(winsys, "_user32", FakeUser32(fail=True))
+    winsys.show_info("Connect a device", "ABCD-EFGH")
+    assert "Connect a device: ABCD-EFGH" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Taskbar colour
+# ---------------------------------------------------------------------------
+
+PERSONALIZE = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+
+
+@pytest.mark.parametrize("value, kind, light", [
+    (1, FakeWinreg.REG_DWORD, True),
+    (0, FakeWinreg.REG_DWORD, False),
+    (2, FakeWinreg.REG_DWORD, False),
+    ("1", FakeWinreg.REG_SZ, False),
+    (b"\x01\x00\x00\x00", FakeWinreg.REG_BINARY, False),
+    (True, FakeWinreg.REG_DWORD, False),
+])
+def test_taskbar_is_light_reads_system_uses_light_theme(fake_reg, value, kind, light):
+    fake_reg.put(FakeWinreg.HKEY_CURRENT_USER, PERSONALIZE, "SystemUsesLightTheme", value, kind)
+    assert winsys.taskbar_is_light() is light
+    assert ("OpenKey", FakeWinreg.HKEY_CURRENT_USER, PERSONALIZE, 0, FakeWinreg.KEY_QUERY_VALUE) in fake_reg.calls
+
+
+def test_taskbar_is_dark_when_the_value_or_key_is_missing(fake_reg):
+    assert winsys.taskbar_is_light() is False  # no key (older Windows)
+    fake_reg.put(FakeWinreg.HKEY_CURRENT_USER, PERSONALIZE, "AppsUseLightTheme", 1, FakeWinreg.REG_DWORD)
+    assert winsys.taskbar_is_light() is False  # light apps, dark taskbar
+
+
+def test_taskbar_is_dark_on_any_registry_error(fake_reg, monkeypatch):
+    fake_reg.put(FakeWinreg.HKEY_CURRENT_USER, PERSONALIZE, "SystemUsesLightTheme", 1, FakeWinreg.REG_DWORD)
+    assert winsys.taskbar_is_light() is True
+
+    def broken(*a, **k):
+        raise RuntimeError("registry is having a bad day")
+
+    monkeypatch.setattr(fake_reg, "QueryValueEx", broken)
+    assert winsys.taskbar_is_light() is False
+    monkeypatch.setattr(fake_reg, "OpenKey", lambda *a, **k: (_ for _ in ()).throw(PermissionError(5, "denied")))
+    assert winsys.taskbar_is_light() is False
+
+
+def test_taskbar_is_dark_elsewhere(not_windows):
+    assert winsys.taskbar_is_light() is False

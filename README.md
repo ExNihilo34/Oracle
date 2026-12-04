@@ -7,7 +7,9 @@
 <p align="center">Your own private AI, running on your PC. Chat from the PC, your iPhone, or anywhere.</p>
 
 <p align="center">
-  <img src="docs/images/desktop.png" width="820" alt="Oracle on the PC">
+  <img src="docs/images/desktop.png" width="640" alt="Oracle on the PC">
+  &nbsp;
+  <img src="docs/images/phone.png" width="180" alt="Oracle on an iPhone">
 </p>
 
 Oracle makes [llama.cpp](https://github.com/ggml-org/llama.cpp) effortless on Windows. It installs
@@ -25,8 +27,8 @@ Everything runs on your own computer: nothing you type is sent to an AI company.
 * **From anywhere, safely.** With the free [Tailscale](https://tailscale.com) app, your phone
   reaches your PC over a private encrypted network. Oracle is never exposed to the open internet,
   and every new device has to be paired with a one-time code.
-* **Works with other apps.** Oracle offers the standard OpenAI-style API, so other chat apps can use
-  your local models too.
+* **Works with other apps.** Oracle offers the standard OpenAI-style API, so other chat apps, code
+  editors and scripts can use your local models too, each with its own API key.
 
 ## Install (Windows 10 or 11)
 
@@ -50,6 +52,24 @@ The step-by-step guide is in **[docs/SETUP.md](docs/SETUP.md)**. In short:
 There is also a native iPhone app in [`ios/`](ios/README.md), built with Xcode on a Mac. It is
 free to install on your own phone (it needs re-installing every 7 days with a free Apple account).
 
+## Use Oracle from other apps
+
+Many apps can talk to an AI through the "OpenAI API": code editors, scripts, and chat apps that
+let you choose your own server. They can use the models on your PC too. Each app gets its own
+API key, a password just for that app.
+
+1. On the PC, open **Settings → Connect iPhone**. Under **Other apps**, click **Create an API key**.
+2. Give the key a name you'll recognise (for example the app's name) and click **Create key**.
+3. Click **Copy** and paste the key into the other app where it asks for an API key. Oracle shows
+   the key only once; if you lose it, remove it and create a new one.
+4. In the other app, set the **base URL** to the address Oracle shows: `http://127.0.0.1:8484/v1`
+   for apps on this PC, or your PC's Tailscale address followed by `/v1` (for example
+   `https://my-pc.tail1234.ts.net/v1`) for your other devices. If the app asks for a model
+   name, any name works: Oracle uses the model you have selected.
+
+An API key only works with this API: it can't read your chats or change your settings. Your keys
+are listed under **Paired devices**, where you can remove one at any time.
+
 ## Everyday use
 
 | You want to… | Do this |
@@ -66,7 +86,9 @@ free to install on your own phone (it needs re-installing every 7 days with a fr
 * The AI runs entirely on your PC. Oracle never sends your chats anywhere.
 * llama.cpp only listens on your own PC, protected by a secret key that Oracle keeps to itself.
 * Other devices must be paired with a one-time code (valid for 10 minutes). You can see and
-  remove paired devices in **Settings → Connect iPhone**.
+  remove paired devices and API keys in **Settings → Connect iPhone**.
+* Some things can only be done on the PC itself: connecting new devices, creating API keys,
+  changing remote access, installing llama.cpp and adding model folders.
 * Remote access uses Tailscale's private network (never "Funnel", which would make it public).
 
 ## Troubleshooting
@@ -79,7 +101,9 @@ free to install on your own phone (it needs re-installing every 7 days with a fr
   into an issue on this repository.
 
 Your chats and settings are kept in `%LOCALAPPDATA%\Oracle`; uninstalling Oracle leaves them in
-place, so reinstalling keeps everything.
+place, so reinstalling keeps everything. Uninstalling does turn off Oracle's Tailscale share (the
+private address your other devices used to reach it). Tailscale itself, and anything else you share
+with it, stays as it is.
 
 ## For developers
 
@@ -93,7 +117,10 @@ python -m oracle                                   # run from source (tray + win
 python -m oracle --headless --home ./dev-data      # servers only, separate data folder
 pytest -q && ruff check .                          # tests and lint
 python tools/ui_preview.py --port 8600             # web app with a fake backend (no llama.cpp needed)
-node --test tests/web/ && node tests/web/smoke.mjs # web app tests (needs Node + Playwright)
+python tools/ui_preview.py --remote                # ...as a paired device (or open the page with ?as=device)
+python tools/ui_preview.py --unauth                # ...as this PC with "Require pairing on this PC" on
+node --test tests/web/*.test.mjs                   # web app unit tests (Node 22)
+node tests/web/smoke.mjs                           # web app smoke test (needs Playwright)
 python tools/e2e_real.py                           # end-to-end with a real llama.cpp build
 ```
 

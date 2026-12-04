@@ -27,7 +27,7 @@ async def _cleanup_remote(ts: Any, paths: Any) -> int:
     data = read_json(paths.config, {})
     port = normalize(data if isinstance(data, dict) else {})["port"]
     manager = remote.RemoteManager(ts if ts is not None else remote.Tailscale(), port,
-                                   state_path=paths.data_dir / "remote.json")
+                                   state_path=paths.remote_state)
     try:
         status = await manager.apply("off")  # removes the share only if it points at Oracle
     finally:

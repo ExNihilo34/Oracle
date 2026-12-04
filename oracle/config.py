@@ -38,6 +38,7 @@ class Paths:
     key: Path  # internal.key: API key shared only with llama-server
     hardware: Path  # hardware.json cache
     models_cache: Path  # models-cache.json (last folder scan)
+    remote_state: Path  # remote.json (the port last shared through Tailscale)
     chats_dir: Path
     logs_dir: Path
     engine_dir: Path  # llama.cpp builds: engine/<tag>-<backend>/
@@ -54,6 +55,7 @@ class Paths:
             key=r / "internal.key",
             hardware=r / "hardware.json",
             models_cache=r / "models-cache.json",
+            remote_state=r / "remote.json",
             chats_dir=r / "chats",
             logs_dir=r / "logs",
             engine_dir=r / "engine",
@@ -161,6 +163,7 @@ def default_config() -> dict[str, Any]:
             "installedAt": "",
             "lastUpdateCheck": 0.0,
             "latest": "",
+            "note": "",  # why another build than planned was installed (shown in the status)
         },
         "port": DEFAULT_PORT,
         "classicPort": DEFAULT_CLASSIC_PORT,
@@ -216,15 +219,30 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _fill_in_folder_variables(cfg: dict[str, Any]) -> None:
+    """Oracle 1.0 stored model folders as typed (``%USERPROFILE%\\AI``, ``~/Models``) and filled
+    in the variables at every scan. The scan now uses stored folders as they are, so they are
+    filled in here, as the file is read (a folder listed twice that way is kept once)."""
+    s = cfg["settings"]
+    out: list[str] = []
+    for f in s["modelFolders"]:
+        if "%" in f or "$" in f or f.startswith("~"):
+            f = os.path.expanduser(os.path.expandvars(f))
+        if f not in out:
+            out.append(f)
+    s["modelFolders"] = out
+
+
 class ConfigStore:
     """Thread-safe owner of config.json. get() returns a deep copy; update()
     applies a function to a copy and saves it atomically.
 
     Only a damaged file (not JSON, not an object) is set aside and replaced by the defaults. When
     the file exists but can't be read (on Windows usually another program holding it open for a
-    moment), the read is retried; if it still fails, Oracle runs on the defaults in memory and
-    never writes them over the file, so nothing the user set up is lost. The next update() tries
-    to read the file again first."""
+    moment), the read is retried; if it still fails, Oracle runs on the defaults in memory
+    (``unreadable`` is True) and never writes them over the file, so nothing the user set up is
+    lost. refresh() and every update() try to read the file again first; once it can be read, its
+    settings replace the stand-in defaults."""
 
     READ_ATTEMPTS = 8
     READ_RETRY_SECONDS = 0.15
@@ -258,10 +276,13 @@ class ConfigStore:
         assert last is not None
         raise last
 
-    def _load(self, attempts: int = 0) -> dict[str, Any]:
+    def _load(self, attempts: int = 0, *, again: bool = False) -> dict[str, Any]:
+        """The file's config (defaults when there is none or it is damaged). Sets ``unreadable``.
+        ``again``: a retry while it couldn't be read, which is logged only when it works."""
         try:
             raw = self._read_raw(attempts or self.READ_ATTEMPTS)
         except FileNotFoundError:
+            self.unreadable = False
             return default_config()
         except ValueError:
             # Keep the broken file for inspection and start fresh so Oracle always opens.
@@ -269,13 +290,37 @@ class ConfigStore:
                 self.path.rename(self.path.with_name(f"{self.path.name}.broken-{int(time.time())}"))
             except OSError:
                 pass
+            self.unreadable = False
             return default_config()
         except OSError as e:
-            log.error("Can't read %s (%s); using default settings until it can be read.", self.path, e)
+            if not again:
+                log.error("Can't read %s (%s); using default settings until it can be read.", self.path, e)
             self.unreadable = True
             return default_config()
+        if again:
+            log.info("%s can be read again; using the settings in it.", self.path)
         self.unreadable = False
-        return normalize(raw)
+        cfg = normalize(raw)
+        _fill_in_folder_variables(cfg)
+        return cfg
+
+    def _reload_if_unreadable(self) -> None:
+        """With self._lock held: read a file that couldn't be read before, once and without
+        waiting (callers run on the event loop), and use it from now on if that works."""
+        if self.unreadable:
+            loaded = self._load(attempts=1, again=True)
+            if not self.unreadable:
+                self._cfg = loaded
+
+    def refresh(self) -> bool:
+        """Switch to the file's settings if it couldn't be read so far and now can be. True when
+        the config in memory is the file's (always, unless it still can't be read). Call it before
+        settings are shown or changed, so the stand-in defaults are never taken for the user's."""
+        if not self.unreadable:
+            return True
+        with self._lock:
+            self._reload_if_unreadable()
+            return not self.unreadable
 
     def get(self) -> dict[str, Any]:
         with self._lock:
@@ -283,10 +328,7 @@ class ConfigStore:
 
     def update(self, fn: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         with self._lock:
-            if self.unreadable:
-                loaded = self._load(attempts=1)  # (no waiting here: update() runs on the event loop)
-                if not self.unreadable:
-                    self._cfg = loaded
+            self._reload_if_unreadable()
             nxt = copy.deepcopy(self._cfg)
             fn(nxt)
             nxt = normalize(nxt)

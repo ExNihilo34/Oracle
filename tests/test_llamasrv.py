@@ -20,7 +20,7 @@ import aiohttp
 import pytest
 from aiohttp import web
 
-from oracle import llamasrv
+from oracle import engine, llamasrv
 from oracle.llamasrv import (
     PresetEntry,
     RingLog,
@@ -133,7 +133,7 @@ def test_pid_alive_does_not_harm_a_running_process():
 
 def test_write_preset_layout_and_llama_cpp_roundtrip(tmp_path):
     p = tmp_path / "presets.ini"
-    win_path = r"C:\Users\Jake\Models\Zeta 7B (new)\zeta-7b-Q4_K_M.gguf"
+    win_path = r"C:\Users\Alex\Models\Zeta 7B (new)\zeta-7b-Q4_K_M.gguf"
     entries = [
         PresetEntry("zeta-7b", model=win_path, args={"c": "8192"}),
         PresetEntry("alpha-12b", model="/models/alpha/alpha-00001-of-00002.gguf",
@@ -675,9 +675,12 @@ def test_supervisor_command_line_and_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("LLAMA_ARG_MODEL", "/some/model.gguf")
     monkeypatch.setenv("LLAMA_ARG_HF_REPO", "x/y")
     monkeypatch.setenv("ORACLE_TEST_VAR", "kept")
+    monkeypatch.setenv("ORACLE_GITHUB_TOKEN", "ghp_secret")  # Oracle's own, for llama.cpp release checks
     env = sup._environment()
     assert "LLAMA_ARG_MODEL" not in env and "LLAMA_ARG_HF_REPO" not in env
+    assert "ORACLE_GITHUB_TOKEN" not in env and "ghp_secret" not in env.values()
     assert env["ORACLE_TEST_VAR"] == "kept" and env["LLAMA_CACHE"] == "/c"
+    assert engine.GITHUB_TOKEN_ENV in llamasrv._ENV_DROP  # the two modules name the same variable
 
 
 def test_key_file_created_once_and_repaired(tmp_path):

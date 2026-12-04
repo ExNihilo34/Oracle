@@ -572,3 +572,209 @@ def test_tooltip_cleaning():
     assert tray_mod._clean_tooltip("  a\x00b  ") == "ab"
     long = tray_mod._clean_tooltip("y" * 500)
     assert len(long) == MAX_TOOLTIP and long.endswith("…")
+
+
+# ---------------------------------------------------------------------------
+# Light / dark taskbar icon
+# ---------------------------------------------------------------------------
+
+DARK_PX = (61, 214, 140, 255)
+LIGHT_PX = (26, 143, 90, 255)
+
+
+@pytest.fixture
+def icon_files(tmp_path):
+    dark, light = tmp_path / "tray.png", tmp_path / "tray-light.png"
+    Image.new("RGBA", (32, 32), DARK_PX).save(dark)
+    Image.new("RGBA", (32, 32), LIGHT_PX).save(light)
+    return dark, light
+
+
+class Probe:
+    """Stands in for winsys.taskbar_is_light (the registry read)."""
+
+    def __init__(self, light: bool = False) -> None:
+        self.light = light
+        self.calls = 0
+
+    def __call__(self) -> bool:
+        self.calls += 1
+        if isinstance(self.light, BaseException):
+            raise self.light
+        return self.light
+
+
+def shown(icon) -> tuple:
+    return icon.icon.getpixel((0, 0))
+
+
+def start_themed(callbacks, icon_files, probe) -> tuple[Tray, threading.Thread, FakeIcon]:
+    dark, light = icon_files
+    t = Tray(dark, callbacks, light_icon_path=light, light_taskbar=probe)
+    th = start_run(t)
+    wait_for(lambda: FakeIcon.instances and FakeIcon.instances[-1].visible)
+    return t, th, FakeIcon.instances[-1]
+
+
+def stop_tray(t: Tray, th: threading.Thread) -> None:
+    t.stop()
+    th.join(5)
+    assert not th.is_alive()
+
+
+@pytest.mark.parametrize("light, pixel", [(False, DARK_PX), (True, LIGHT_PX)])
+def test_icon_matches_the_taskbar_at_start(fake_pystray, callbacks, icon_files, light, pixel):
+    t, th, icon = start_themed(callbacks, icon_files, Probe(light))
+    assert shown(icon) == pixel
+    stop_tray(t, th)
+
+
+def test_icon_follows_a_taskbar_colour_change(fake_pystray, callbacks, icon_files):
+    probe = Probe(False)
+    t, th, icon = start_themed(callbacks, icon_files, probe)
+    assert shown(icon) == DARK_PX
+    assert t.update_theme() is False  # unchanged: the icon is left alone
+    probe.light = True
+    assert t.update_theme() is True
+    assert shown(icon) == LIGHT_PX
+    assert t.update_theme() is False
+    probe.light = False
+    assert t.update_theme() is True
+    assert shown(icon) == DARK_PX
+    stop_tray(t, th)
+
+
+def test_taskbar_colour_is_checked_again_in_the_background(fake_pystray, callbacks, icon_files, monkeypatch):
+    monkeypatch.setattr(tray_mod, "THEME_CHECK_SECONDS", 0.02)
+    probe = Probe(False)
+    t, th, icon = start_themed(callbacks, icon_files, probe)
+    probe.light = True
+    wait_for(lambda: shown(icon) == LIGHT_PX)
+    probe.light = False
+    wait_for(lambda: shown(icon) == DARK_PX)
+    stop_tray(t, th)
+    calls = probe.calls
+    time.sleep(0.1)
+    assert probe.calls == calls  # the watcher ends with the tray
+    assert not [x for x in threading.enumerate() if x.name == "oracle-tray-theme"]
+
+
+def test_a_broken_probe_means_a_dark_taskbar(fake_pystray, callbacks, icon_files):
+    probe = Probe(OSError("registry unavailable"))
+    t, th, icon = start_themed(callbacks, icon_files, probe)
+    assert shown(icon) == DARK_PX
+    assert t.update_theme() is False and probe.calls >= 2
+    stop_tray(t, th)
+
+
+def test_missing_light_image_falls_back_to_the_normal_one(fake_pystray, callbacks, icon_files, tmp_path):
+    dark, _ = icon_files
+    t = Tray(dark, callbacks, light_icon_path=tmp_path / "gone.png", light_taskbar=Probe(True))
+    th = start_run(t)
+    wait_for(lambda: FakeIcon.instances and FakeIcon.instances[-1].visible)
+    assert shown(FakeIcon.instances[-1]) == DARK_PX  # not the drawn fallback ring
+    stop_tray(t, th)
+
+
+def test_without_a_light_image_the_taskbar_is_never_checked(fake_pystray, callbacks, icon_files, monkeypatch):
+    monkeypatch.setattr(tray_mod, "THEME_CHECK_SECONDS", 0.01)
+    dark, _ = icon_files
+    probe = Probe(True)
+    t = Tray(dark, callbacks, light_taskbar=probe)
+    th = start_run(t)
+    wait_for(lambda: FakeIcon.instances and FakeIcon.instances[-1].visible)
+    time.sleep(0.05)
+    assert shown(FakeIcon.instances[-1]) == DARK_PX and probe.calls == 0
+    assert t.update_theme() is False
+    stop_tray(t, th)
+
+
+def test_update_theme_before_the_icon_shows_does_nothing(callbacks, icon_files):
+    dark, light = icon_files
+    probe = Probe(True)
+    t = Tray(dark, callbacks, light_icon_path=light, light_taskbar=probe)
+    assert t.update_theme() is False
+
+
+def test_icon_swap_errors_do_not_escape_and_are_retried(fake_pystray, callbacks, icon_files, monkeypatch):
+    class Stubborn(FakeIcon):
+        fail = True
+
+        def __setattr__(self, name, value):
+            if name == "icon" and getattr(self, "visible", False) and Stubborn.fail:
+                raise RuntimeError("Shell_NotifyIcon failed")
+            super().__setattr__(name, value)
+
+    monkeypatch.setattr(tray_mod, "_load_pystray", lambda: fake_pystray_module(Stubborn))
+    probe = Probe(False)
+    t, th, icon = start_themed(callbacks, icon_files, probe)
+    probe.light = True
+    assert t.update_theme() is False  # logged, not raised
+    assert shown(icon) == DARK_PX
+    Stubborn.fail = False
+    assert t.update_theme() is True  # the next check tries again
+    assert shown(icon) == LIGHT_PX
+    stop_tray(t, th)
+
+
+def test_two_theme_checks_at_once_leave_the_right_image_showing(callbacks, icon_files):
+    """Thread A sees a light taskbar; thread B, a moment later, a dark one. However the two
+    interleave, the image showing must be the one recorded, so the next check can correct it."""
+    dark, light = icon_files
+    a_waiting, b_done = threading.Event(), threading.Event()
+
+    class SlowLock:
+        """_update_lock, with thread A held back just before it takes it (as a busy scheduler might)."""
+
+        def __init__(self):
+            self._lock = threading.RLock()
+
+        def __enter__(self):
+            if threading.current_thread().name == "A":
+                a_waiting.set()
+                b_done.wait(2)
+            self._lock.acquire()
+
+        def __exit__(self, *exc):
+            self._lock.release()
+            if threading.current_thread().name == "B":
+                b_done.set()
+
+    def probe() -> bool:
+        name = threading.current_thread().name
+        if name == "B":
+            a_waiting.wait(2)  # B looks at the taskbar after A did
+        return name == "A"  # light for A; dark for B and for later checks
+
+    class Icon:
+        pass
+
+    t = Tray(dark, callbacks, light_icon_path=light, light_taskbar=probe)
+    t._load_images()
+    icon = Icon()
+    icon.icon = t._images[False]
+    t._icon = icon
+    t._update_lock = SlowLock()
+    threads = [threading.Thread(target=t.update_theme, name=n) for n in ("A", "B")]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(5)
+    assert (icon.icon is t._images[True]) == t._light  # what shows is what is recorded
+    t.update_theme()  # the taskbar is dark now
+    assert icon.icon is t._images[False] and t._light is False
+
+
+def test_light_icon_with_real_pystray(real_pystray, callbacks, icon_files):
+    # The dummy backend can't run(); check that the swap works on pystray's own Icon class.
+    dark, light = icon_files
+    probe = Probe(True)
+    t = Tray(dark, callbacks, light_icon_path=light, light_taskbar=probe)
+    t._load_images()
+    icon = real_pystray.Icon("oracle", t._images[False], "Oracle")
+    t._icon = icon
+    assert t.update_theme() is True
+    assert icon.icon.getpixel((0, 0)) == LIGHT_PX
+    probe.light = False
+    assert t.update_theme() is True
+    assert icon.icon.getpixel((0, 0)) == DARK_PX

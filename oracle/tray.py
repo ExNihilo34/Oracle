@@ -8,6 +8,10 @@ onto its event loop.
 
 pystray is imported only inside ``run()``: on Linux without a display,
 importing it fails, and Oracle then runs without a tray icon.
+
+The icon has a second image for light taskbars (``light_icon_path``). Which one
+shows is decided at start and re-checked every ``THEME_CHECK_SECONDS`` through
+the ``light_taskbar`` probe (``winsys.taskbar_is_light`` in the app).
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ log = logging.getLogger(__name__)
 MAX_MENU_MODELS = 30  # longer lists end with "More models in Oracle…"
 MAX_TOOLTIP = 127  # Windows notification-area tooltips hold 127 characters
 MAX_ITEM_TEXT = 60
+THEME_CHECK_SECONDS = 60.0  # how often the taskbar colour is checked again (a registry read)
 
 TEXT_OPEN = "Open Oracle"
 TEXT_MODEL = "Model"
@@ -211,9 +216,8 @@ def default_icon_image(size: int = 64) -> Image.Image:
     return img
 
 
-def load_icon_image(path: Any) -> Image.Image:
-    """The tray image from a PNG/ICO file (largest size), or default_icon_image()
-    if the file is missing or unreadable."""
+def _open_icon(path: Any) -> Optional[Image.Image]:
+    """The image in a PNG/ICO file (largest size, at most 256 px), or None."""
     try:
         with Image.open(path) as im:
             im.load()
@@ -222,8 +226,18 @@ def load_icon_image(path: Any) -> Image.Image:
             img.thumbnail((256, 256))
         return img
     except Exception as e:  # noqa: BLE001 - OSError, Pillow errors, decompression bombs
-        log.info("tray icon %s not usable (%s); drawing the default icon", path, e)
+        log.info("tray icon %s not usable (%s)", path, e)
+        return None
+
+
+def load_icon_image(path: Any) -> Image.Image:
+    """The tray image from a PNG/ICO file (largest size), or default_icon_image()
+    if the file is missing or unreadable."""
+    img = _open_icon(path)
+    if img is None:
+        log.info("drawing the default tray icon")
         return default_icon_image()
+    return img
 
 
 # ---------------------------------------------------------------------------
@@ -258,10 +272,18 @@ def _load_pystray() -> Any:
 
 
 class Tray:
-    """Oracle's notification-area icon and menu."""
+    """Oracle's notification-area icon and menu.
 
-    def __init__(self, icon_path: Path, callbacks: TrayCallbacks):
+    ``light_icon_path``: the image for a light taskbar; ``light_taskbar``: a quick
+    probe that says whether the taskbar is light right now (called on the tray's
+    threads; errors count as dark). Without them the icon never changes."""
+
+    def __init__(self, icon_path: Path, callbacks: TrayCallbacks, *,
+                 light_icon_path: Optional[Path] = None,
+                 light_taskbar: Optional[Callable[[], bool]] = None):
         self._icon_path = Path(icon_path)
+        self._light_icon_path = Path(light_icon_path) if light_icon_path is not None else None
+        self._light_taskbar = light_taskbar
         self._user_cb = callbacks
         # _state_lock guards the fields below and is never held while calling pystray.
         self._state_lock = threading.Lock()
@@ -274,6 +296,8 @@ class Tray:
         self._items_cache: Optional[tuple[int, tuple[Any, ...]]] = None
         self._icon: Any = None
         self._pystray: Any = None
+        self._images: dict[bool, Image.Image] = {}  # light taskbar? -> image
+        self._light = False  # the image showing is the light-taskbar one
         self._stop = threading.Event()
         self._menu_cb = TrayCallbacks(
             on_open=callbacks.on_open, on_pair=callbacks.on_pair, on_classic=callbacks.on_classic,
@@ -291,9 +315,12 @@ class Tray:
         icon = None
         if pystray is not None:
             try:
-                image = load_icon_image(self._icon_path)
+                self._load_images()
+                light = self._taskbar_light()
                 with self._state_lock:
                     self._pystray = pystray
+                    self._light = light
+                    image = self._images[light]
                     title = self._tooltip
                 icon = pystray.Icon("oracle", image, title, menu=pystray.Menu(self._menu_items))
                 self._serialize_menu_updates(icon)
@@ -303,6 +330,8 @@ class Tray:
         if icon is not None:
             with self._state_lock:
                 self._icon = icon
+            if self._themed():
+                threading.Thread(target=self._watch_theme, name="oracle-tray-theme", daemon=True).start()
             try:
                 if not self._stop.is_set():
                     icon.run(setup=self._setup)
@@ -358,7 +387,59 @@ class Tray:
             self._version += 1
         self._refresh_menu()
 
+    def update_theme(self) -> bool:
+        """Show the image that suits the taskbar colour now (light or dark).
+        True if the icon changed. Does nothing before the icon exists.
+        Safe from any thread; run() also calls it every THEME_CHECK_SECONDS."""
+        if not self._themed():
+            return False
+        # The check and the swap happen as one step (under _update_lock, then _state_lock, the
+        # order the menu updates use too): two calls can't cross and leave the image showing
+        # different from the one recorded, which no later check would correct.
+        with self._update_lock:
+            light = self._taskbar_light()
+            with self._state_lock:
+                icon = self._icon
+                image = self._images.get(light)
+                if icon is None or image is None or light == self._light:
+                    return False
+            try:
+                icon.icon = image
+            except Exception:  # noqa: BLE001 - not recorded: the next check tries again
+                log.debug("tray icon image update failed", exc_info=True)
+                return False
+            with self._state_lock:
+                self._light = light
+        log.info("taskbar is now %s: switched the tray icon", "light" if light else "dark")
+        return True
+
     # -- internals -------------------------------------------------------------
+
+    def _themed(self) -> bool:
+        return self._light_icon_path is not None and self._light_taskbar is not None
+
+    def _taskbar_light(self) -> bool:
+        if not self._themed():
+            return False
+        try:
+            return bool(self._light_taskbar())  # type: ignore[misc]
+        except Exception:  # noqa: BLE001 - a broken probe means "dark", the usual taskbar
+            log.debug("could not tell the taskbar colour", exc_info=True)
+            return False
+
+    def _load_images(self) -> None:
+        """Read both images once; a missing light image falls back to the normal one."""
+        dark = load_icon_image(self._icon_path)
+        light = _open_icon(self._light_icon_path) if self._themed() else None
+        with self._state_lock:
+            self._images = {False: dark, True: light if light is not None else dark}
+
+    def _watch_theme(self) -> None:
+        while not self._stop.wait(THEME_CHECK_SECONDS):
+            try:
+                self.update_theme()
+            except Exception:  # noqa: BLE001 - keep watching
+                log.debug("tray theme check failed", exc_info=True)
 
     def menu_entries(self) -> list[MenuEntry]:
         """The current menu as plain data (for tests and debugging)."""

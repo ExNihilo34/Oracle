@@ -27,11 +27,16 @@ export async function pairDevice(code, name) {
   }
 }
 
+// Where to find a code. On the PC itself (with "Require pairing on this PC" on) the page can't make
+// one, but the tray icon can.
+export const HINT_DEVICE = 'On your PC, open Oracle and go to Settings → Connect iPhone to see the code.';
+export const HINT_PC = 'On this PC, right-click the Oracle icon in the taskbar and choose Connect iPhone… to see a code.';
+
 /**
- * Mount the pairing screen into container. opts: {code, autoSubmit, onPaired(result), rain}
- * Returns {destroy()}.
+ * Mount the pairing screen into container. opts: {code, autoSubmit, onPaired(result), rain, local}
+ * (local: this is the PC itself, from /api/auth). Returns {destroy()}.
  */
-export function mountPairing(container, { code = '', autoSubmit = false, onPaired, rain = true }) {
+export function mountPairing(container, { code = '', autoSubmit = false, onPaired, rain = true, local = false }) {
   const canvas = h('canvas', { class: 'rain', 'aria-hidden': 'true' });
   const codeInput = h('input', {
     class: 'input code-input', id: 'pair-code', type: 'text', inputmode: 'text', autocomplete: 'one-time-code',
@@ -40,7 +45,7 @@ export function mountPairing(container, { code = '', autoSubmit = false, onPaire
   });
   const nameInput = h('input', { class: 'input', id: 'pair-name', type: 'text', value: defaultDeviceName(), maxlength: '60', autocomplete: 'off' });
   // One reserved line under the code: a hint, replaced by the error (so nothing below moves).
-  const hintEl = h('span', { class: 'field-hint' }, 'On your PC, open Oracle and go to Settings → Connect iPhone to see the code.');
+  const hintEl = h('span', { class: 'field-hint' }, local ? HINT_PC : HINT_DEVICE);
   const errorEl = h('div', { class: 'form-error', id: 'pair-error', role: 'alert', hidden: true });
   const msgEl = h('div', { class: 'field-msg', id: 'pair-msg' }, hintEl, errorEl);
   const submitBtn = h('button', { type: 'submit', class: 'btn btn-primary btn-lg btn-block' }, 'Connect');

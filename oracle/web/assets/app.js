@@ -352,6 +352,7 @@ function showPairing() {
     code,
     autoSubmit: !!code,
     rain: storage('digitalRain') !== '0',
+    local: !!state.auth?.local,
     onPaired: () => {
       screen?.destroy?.();
       screen = null;
@@ -407,11 +408,14 @@ async function startApp() {
     phase = 'onboarding';
     settle();
     screen = mountOnboarding(appEl, {
+      // Also called when setup was finished somewhere else (the tray, another tab): load fresh data.
       onDone: () => {
+        if (phase !== 'onboarding') return;
         screen?.destroy?.();
         screen = null;
         refreshModels();
         refreshChats();
+        api.get('/api/settings').then((settings) => set({ settings })).catch(() => { /* keep what we have */ });
         buildShell();
       },
     });
