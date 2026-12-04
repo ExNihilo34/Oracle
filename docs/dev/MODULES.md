@@ -1,0 +1,374 @@
+# Module contracts (for contributors)
+
+Each module below has a fixed public API so modules can be built and tested independently;
+`oracle/app.py` wires them together. Read `oracle/schema.py`, `docs/ARCHITECTURE.md`,
+`docs/API.md` and the research notes in `docs/dev/research/` first.
+
+## Rules for everyone
+
+* Python ≥ 3.10 syntax (the Windows build uses 3.12). `from __future__ import annotations` at the
+  top of each module. Type hints on public functions.
+* Runtime dependencies (already chosen; do not add others): `aiohttp`, `pystray`, `Pillow`,
+  `segno`. Dev: `pytest`, `pytest-asyncio` (asyncio_mode = auto), `ruff`. Everything else: stdlib.
+  Windows APIs via `ctypes` / `winreg` (no pywin32).
+* Use the shared venv: `/home/user/.venv-oracle/bin/python -m pytest tests/test_<module>.py -q`
+  and `/home/user/.venv-oracle/bin/ruff check <your files>`.
+* Only edit the files your task names. Never edit `oracle/schema.py`, `oracle/config.py`,
+  `oracle/procutil.py`, `pyproject.toml` or another task's files; if you need a change there,
+  say so in your final report.
+* Windows-only code must import cleanly on Linux (guard with `sys.platform == "win32"`) and have
+  a working fallback, so the test suite runs on Linux. Windows code paths are additionally run
+  by CI on a Windows runner, so write them carefully (exact registry paths, ctypes signatures).
+* Start external programs only through `oracle.procutil` (`run`, `run_async`, `hidden_kwargs`,
+  `Job`), so no console window flashes on Windows.
+* User-facing text (errors that reach the UI, statuses) is plain English for a non-technical
+  person: what happened and what to do next. Raise `schema.UserError(message)` for those.
+* asyncio everywhere that does I/O. No blocking calls on the event loop for more than ~50 ms
+  (use `asyncio.to_thread` for file scans, registry reads, subprocess.run).
+* Logging: `log = logging.getLogger(__name__)`. Never log tokens or keys.
+* Tests go in `tests/test_<module>.py`. Use `tmp_path`; never touch real user folders.
+
+---
+
+## oracle/config.py (done)
+`Paths` (`Paths.default()`, `Paths.at(dir)`, `.ensure()`), `ConfigStore(path)` with `.get()`
+(deep copy) and `.update(fn)`, `default_config()`, `default_settings()`, `normalize()`,
+`write_json_atomic`, `write_bytes_atomic`, `read_json`, `DEFAULT_PORT=8484`,
+`DEFAULT_CLASSIC_PORT=8485`. Config keys: `settings`, `lastModelId`, `models` (id → ModelSettings),
+`engine` {tag, backend, serverPath, installedAt, lastUpdateCheck, latest}, `port`, `classicPort`.
+
+## oracle/procutil.py (done)
+`hidden_kwargs()`, `run(args, timeout)`, `await run_async(args, timeout, env, cwd) -> (code, output)`,
+`Job(kill_on_close=True)` with `.assign(pid)`, `.terminate()`, `.close()`; `app_job()`.
+
+## oracle/hardware.py
+```python
+async def detect() -> Hardware            # never raises; partial info is fine
+def recommend_backend(hw: Hardware) -> str  # "cuda" if NVIDIA; "vulkan" if AMD/Intel GPU; else "cpu"
+def summary(hw: Hardware) -> str          # "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM"
+def parse_nvidia_smi_csv(text: str) -> list[GPU]   # --query-gpu=name,memory.total,memory.free,driver_version,compute_cap --format=csv,noheader,nounits (MiB)
+def parse_nvidia_cuda_version(text: str) -> str    # "CUDA Version: 13.0" in plain `nvidia-smi` output -> "13.0"
+def load_cached(path) -> Hardware | None ; def save_cache(path, hw) -> None
+```
+Windows: RAM via `GlobalMemoryStatusEx` (ctypes, set dwLength); CPU name from registry
+`HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString`; cores/threads via
+`os.cpu_count()` (+ `GetLogicalProcessorInformationEx` optional); GPUs from the display class key
+`HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000..00NN`
+(skip the `Properties` subkey; read `DriverDesc`, `HardwareInformation.qwMemorySize` (QWORD, or
+REG_BINARY little-endian), fallback `HardwareInformation.MemorySize`, `MatchingDeviceId`
+(`VEN_10DE` nvidia, `VEN_1002` amd, `VEN_8086` intel)); skip "Microsoft Basic Display Adapter",
+"Microsoft Remote Display Adapter", Parsec/virtual adapters. NVIDIA details (exact VRAM, free
+VRAM, driver, compute capability, max CUDA version) from `nvidia-smi.exe` (PATH,
+`C:\Windows\System32\nvidia-smi.exe`, `%ProgramW6432%\NVIDIA Corporation\NVSMI\nvidia-smi.exe`)
+with a 5 s timeout; merge by name. Integrated GPU: Intel without "Arc" in the name, AMD
+"Radeon(TM) Graphics"/"Radeon Graphics"/"Vega N Graphics" style names, or VRAM < 1 GiB.
+Linux: `/proc/meminfo`, `/proc/cpuinfo`, `nvidia-smi` if present. macOS: `sysctl`.
+
+## oracle/engine.py
+```python
+@dataclass class Asset: name: str; url: str; size: int
+@dataclass class Release: tag: str; published_at: str; assets: list[Asset]
+@dataclass class Installed: tag: str; backend: str; dir: Path; server_path: Path
+
+class Installer:
+    def __init__(self, engine_dir: Path, temp_dir: Path, session_factory=None,
+                 api_base="https://api.github.com", repo="ggml-org/llama.cpp",
+                 platform: str = sys.platform, machine: str = platform.machine())
+    async def latest(self) -> Release
+    async def install(self, rel: Release, backend: str, hw: Hardware,
+                      progress: Callable[[int, int, str], None] | None = None) -> Installed
+    def list_installed(self) -> list[Installed]     # newest first
+    def prune(self, keep: int = 2) -> None
+def select_assets(rel: Release, backend: str, hw: Hardware, platform: str, machine: str) -> tuple[list[Asset], str]
+def backends_for(hw: Hardware) -> list[str]           # offered backends, best first
+def server_binary_name() -> str                       # "llama-server.exe" on Windows
+def find_existing() -> list[Path]                     # PATH, winget %LOCALAPPDATA%\Microsoft\WinGet\Packages\ggml.llamacpp_*, C:\llama.cpp, ~\llama.cpp
+async def version(server_path: Path) -> str           # parse `--version` ("version: 12939 (abc)" -> "b12939")
+async def list_devices(server_path: Path) -> list[str]  # `--list-devices`, lines like "CUDA0: NVIDIA ... (12281 MiB, 11000 MiB free)"; [] for "(none)"
+async def supports_router(server_path: Path) -> bool    # `--help` mentions --models-preset
+def vc_runtime_ok() -> bool                            # Windows: vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll in System32; True elsewhere
+VC_REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
+```
+Release lookup (see research notes!): `GET /repos/{repo}/releases?per_page=15` (no auth, header
+`User-Agent: Oracle/<version>`, `Accept: application/vnd.github+json`) and take the newest entry
+whose tag matches `^b\d+$` and that has a `-bin-win-` asset; for non-Windows platforms the
+matching `-bin-ubuntu-`/`-bin-macos-` assets. Handle 403/429 rate limits with a clear message.
+Asset patterns: `llama-{tag}-bin-win-cpu-x64.zip`, `...-win-vulkan-x64.zip`,
+`...-win-cuda-{X.Y}-x64.zip` + `cudart-llama-bin-win-cuda-{X.Y}-x64.zip` (no tag in the name!),
+`...-win-rocm-{X.Y}-x64.zip` (backend name "hip"), `...-win-sycl-x64.zip`, arm64 variants. Match with
+regexes. CUDA choice: highest CUDA build whose major.minor ≤ the driver's CUDA version
+(GPU.cuda); if compute capability < 7.5 or driver CUDA < 13.0 use the highest 12.x build; unknown
+driver → highest 12.x. Download with resume (HTTP Range into temp_dir/<name>.part), verify size,
+extract to `engine_dir/<tag>-<backend>.partial/` with zip-slip protection, flatten a single
+top-level folder, merge the cudart zip into the same folder, run `version()` to verify, then
+rename to `engine_dir/<tag>-<backend>/`. On failure keep the old install and raise
+`UserError` with a plain-English reason. `progress(done, total, message)` messages such as
+"Downloading llama.cpp (CUDA build) 120 / 235 MB".
+
+## oracle/gguf.py
+```python
+@dataclass class GGUFMeta:
+    arch: str = ""; name: str = ""; basename: str = ""; size_label: str = ""; finetune: str = ""
+    type: str = ""            # general.type ("model", "mmproj", "adapter", ...)
+    file_type: int = -1       # general.file_type
+    context_length: int = 0   # <arch>.context_length
+    expert_count: int = 0     # <arch>.expert_count (MoE if > 0)
+    block_count: int = 0
+    has_chat_template: bool = False
+    is_projector: bool = False  # arch == "clip" or type == "mmproj" or projector keys present
+def read_meta(path) -> GGUFMeta   # header + KV section only; supports GGUF v2/v3, little-endian;
+                                  # skips arrays (except reading tokenizer.chat_template presence);
+                                  # caps string length (1 MB) and KV count (100k); raises ValueError on bad files
+```
+
+## oracle/models.py
+```python
+@dataclass class LocalModel:
+    id: str          # slug of file name without .gguf / -0000N-of-0000M; unique; only [A-Za-z0-9._-]
+    name: str        # "Gemma 4 12B"
+    path: str        # first shard
+    shards: list[str]  # other shards in order
+    mmproj: str      # projector path or ""
+    size_bytes: int  # all shards
+    quant: str; params: str; arch: str
+    context_max: int
+    moe: bool
+    mtime: float
+    usable: bool = True
+    problem: str = ""  # e.g. "The folder name contains ';' or '#', which llama.cpp can't read. Rename it."
+async def scan(folders: list[str], skip_dirs: list[str]) -> list[LocalModel]   # runs in a thread
+def save_scan_cache(path, models) / load_scan_cache(path) -> list[LocalModel]
+def quant_name(file_type: int) -> str          # llama_ftype -> "Q4_K_M", "Q8_0", "F16", "BF16", "IQ4_XS", "MXFP4", ...
+def quant_from_filename(name: str) -> str      # Q4_K_M / UD-Q4_K_XL / IQ3_XXS / Q8_0 / F16 / BF16 / MXFP4 / Q4_0 ...
+def friendly_name(meta: GGUFMeta, file_name: str) -> str
+def friendly_from_router_id(model_id: str) -> tuple[str, str]   # "unsloth/gemma-4-12b-it-GGUF:Q4_K_M" -> ("Gemma 4 12B It", "Q4_K_M")
+def hf_cache_dir() -> str     # LLAMA_CACHE, HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, HF_HOME/hub, XDG_CACHE_HOME/huggingface/hub, ~/.cache/huggingface/hub
+CATALOG: list[CatalogEntry]   # curated downloads (see research notes models-windows.md)
+def catalog_for(hw: Hardware, installed_ids: set[str]) -> list[CatalogEntry]  # fills fit/fitText/installed
+def fit_verdict(size_bytes: int, moe: bool, hw: Hardware) -> tuple[str, str]  # gpu|partial|cpu|too-big|unknown + plain English
+def auto_context(context_max: int, hw: Hardware) -> int   # CPU-only: 8192 (16384 if RAM ≥ 32 GB), never above context_max
+```
+Scan: max depth 4, skip hidden dirs, `node_modules`, `$RECYCLE.BIN`, `System Volume Information`,
+and `skip_dirs` (the HF cache, which the router lists itself); group split shards; pair
+projector files in the same folder (prefer F16, BF16, then Q8_0); ignore projector and draft
+(`mtp-`, `dflash-`, `dspark-`, `eagle3-`) files as models; unreadable files skipped; sort by name.
+A path containing `;`, `#`, `[`, `]` or a newline can't be written into llama-server's INI: mark
+`usable=False` with a helpful `problem`.
+Fit: needs ≈ size × 1.15 + 1 GiB of memory. "gpu" if the best GPU's VRAM ≥ that; "partial" if
+VRAM + 70% of RAM ≥ that (MoE models get a friendlier text: experts run on the CPU, still
+quick); "cpu" when there's no usable GPU but RAM is enough; else "too-big".
+
+## oracle/llamasrv.py
+```python
+@dataclass class PresetEntry:
+    id: str                      # section name
+    model: str = ""              # absolute path of first shard; "" for cache models
+    mmproj: str = ""
+    args: dict[str, str] = field(default_factory=dict)  # long option names without dashes
+def write_preset(path, global_args: dict[str, str], entries: list[PresetEntry]) -> None
+    # atomic; "version = 1", "[*]", then sections sorted by id. Values must not contain ; # [ ] \r \n
+    # (llama.cpp's INI parser treats ; and # as comments) -> ValueError naming the entry.
+def build_args(s: ModelSettings, backend: str, context_max: int, has_gpu: bool, auto_ctx: int) -> dict[str, str]
+    # contextSize 0/None (Auto): GPU -> omit "c", set "fit-ctx" = str(min(16384, context_max or 16384));
+    #                             CPU -> "c" = str(auto_ctx).  -1 -> "c" = "0". >0 -> that.
+    # gpuLayers "", "auto" -> omit; "all"/digits -> "n-gpu-layers". thinking on/off -> "reasoning".
+    # temperature/topP/topK/minP/presencePenalty -> "temp","top-p","top-k","min-p","presence-penalty".
+    # vision False -> "no-mmproj" = "true" (and the caller omits mmproj).
+
+class RingLog:                      # thread-safe last-N-lines buffer, optional file mirror (rotate 5 MB x 3)
+    def __init__(self, lines: int = 2000, file_path: str | None = None)
+    def write(self, line: str) -> None
+    def tail(self, n: int = 500) -> str
+
+class Supervisor:
+    def __init__(self, server_path: str, preset_path: str, key_path: str, *, port: int = 0,
+                 models_max: int = 1, sleep_idle_seconds: int = 0, extra_args: list[str] | None = None,
+                 env: dict[str, str] | None = None, log: RingLog | None = None,
+                 on_state: Callable[[str, str], None] | None = None)
+    async def start(self) -> None    # spawn `llama-server --models-preset P --models-max N --host 127.0.0.1
+                                     #   --port X --api-key-file K [--sleep-idle-seconds S] [extra]`, cwd = exe folder,
+                                     #   own Job; return when GET /health == 200 (60 s timeout) or raise UserError with
+                                     #   the last log lines if it exits. Key file: 32 random url-safe bytes, created once.
+                                     #   Port 0: first free of 18080..18099 on 127.0.0.1, else any free port.
+    async def stop(self) -> None     # best effort: unload loaded models, then terminate the Job, wait ≤ 10 s
+    async def restart(self) -> None
+    state: str; message: str         # stopped | starting | running | restarting | error
+    base_url: str | None; api_key: str | None
+    client: "RouterClient | None"
+    # Crash handling: unexpected exit -> on_state("restarting") and restart after 1 s, 3 s, 10 s;
+    # 3 crashes within 5 minutes -> on_state("error", "llama.cpp keeps stopping. ...").
+
+@dataclass class RouterModel:
+    id: str; path: str = ""; source: str = ""; status: str = ""   # downloading|incomplete|downloaded|unloaded|loading|loaded|sleeping
+    failed: bool = False; exit_code: int | None = None; load_progress: float = 0.0
+    download: dict[str, tuple[int, int]] = field(default_factory=dict)
+    input_modalities: list[str] = field(default_factory=list); context_length: int = 0; can_remove: bool = False
+@dataclass class RouterEvent:
+    model: str; event: str; status: str = ""; progress: float = 0.0
+    download: dict[str, tuple[int, int]] = field(default_factory=dict); failed: bool = False
+    exit_code: int | None = None; raw: dict = field(default_factory=dict)
+
+class RouterClient:
+    def __init__(self, base_url: str, api_key: str, session: aiohttp.ClientSession | None = None)
+    async def health(self) -> bool
+    async def models(self, reload: bool = False) -> list[RouterModel]   # GET /models[?reload=1]
+    async def load(self, model_id: str) -> None      # POST /models/load (400 "already loaded" is fine)
+    async def unload(self, model_id: str) -> None
+    async def download(self, model_id: str) -> None  # POST /models {"model": id, "sidecars": ["mmproj"]}
+    async def delete(self, model_id: str) -> None    # DELETE /models?model=
+    async def events(self) -> AsyncIterator[RouterEvent]   # GET /models/sse, `data: {...}` lines; ends on disconnect
+    async def chat_stream(self, model: str, messages: list[dict], *, options: dict | None = None,
+                          on_delta: Callable[[str, str], None]) -> dict
+        # POST /v1/chat/completions stream=true, stream_options.include_usage=true, timings_per_token=false.
+        # on_delta(content, reasoning) with NEW text only (delta.content / delta.reasoning_content).
+        # Handles ":" ping lines, "data: [DONE]", mid-stream {"error":...} (raise UserError),
+        # HTTP errors (UserError with the server's message). Returns {"content","reasoning","finishReason",
+        # "stats": MessageStats from the final timings/usage}. Cancellation (asyncio.CancelledError)
+        # closes the HTTP response promptly.
+    async def close(self) -> None
+```
+
+## tools/mockllama.py
+A fake llama-server router (aiohttp) for tests and UI work: `python tools/mockllama.py
+--models-preset P --port N --api-key-file K ...` (accepts and ignores unknown flags; `--version`
+prints `version: 12939 (mock)`; `--list-devices` prints `Available devices:\n  CPU: Mock CPU (16384 MiB, 8192 MiB free)`;
+`--help` lists `--models-preset`). Reads sections from the preset INI as models (`source: "preset"`)
+plus a fake cache model `ggml-org/tiny-mock-GGUF:Q4_K_M`. Implements with llama-server's auth rules
+(`/health` public): `GET /health`, `GET /models` and `/v1/models` (router format), `POST /models/load`
+(returns at once; "loading" ~1.2 s with SSE progress 0→1 then "loaded"; LRU unload beyond
+`--models-max`), `POST /models/unload`, `GET /models/sse`, `POST /models` (fake download ~2 s with
+`download_progress` events, then it appears as a cache model), `DELETE /models`, `GET /props`,
+`POST /v1/chat/completions` (stream + non-stream; streams a reply word by word ~40 words/s,
+markdown-rich: a heading, a list, a code block, a table, depending on the prompt; streams
+`reasoning_content` first if the request text contains "think"; honours disconnects; final chunk
+`timings`, and `usage` when asked; routes by "model" and autoloads like the real router; 400 for
+unknown models), `/v1/completions` minimal. `MOCKLLAMA_FAIL_LOAD=<id>` makes that model fail
+(status unloaded + failed + exit_code 1). Also importable: `create_app(preset_path, api_key, models_max) -> aiohttp.web.Application`.
+
+## oracle/chats.py
+```python
+class ChatStore:
+    def __init__(self, dir: Path)
+    def list(self) -> list[ChatSummary]            # starred first? no: newest first (UI groups starred)
+    def get(self, chat_id: str) -> Chat            # raises NotFound
+    def create(self, title: str = "", system_prompt: str = "") -> Chat
+    def update(self, chat_id, title=None, system_prompt=None, starred=None) -> Chat
+    def delete(self, chat_id: str) -> None
+    def save(self, chat: Chat) -> None             # atomic write chats/<id>.json
+Completer = Callable[[str, list[dict], Callable[[str, str], None]], Awaitable[dict]]
+    # (model_id, openai_messages, on_delta) -> result dict like RouterClient.chat_stream returns
+class ChatManager:
+    def __init__(self, store: ChatStore, complete: Completer,
+                 current_model: Callable[[], tuple[str, str]],      # (id, friendly name)
+                 ensure_loaded: Callable[[], Awaitable[None]])      # waits for the model or raises UserError
+    async def send(self, chat_id, content: str, images: list[str] | None = None) -> tuple[Message, str]
+    async def regenerate(self, chat_id) -> str
+    async def stop(self, chat_id) -> None
+    def stream(self, chat_id) -> AsyncIterator[StreamEvent]
+    def generating(self, chat_id) -> bool
+    async def shutdown(self) -> None
+```
+Chat ids: `uuid4().hex[:16]`; message ids `uuid4().hex[:12]`; validate ids (`^[a-f0-9]{8,32}$`) before
+touching files. Send: content or images required; ≤ 8 images, each `data:image/(png|jpeg|webp|gif);base64,`
+≤ 8 MB; appends the user message + a pending assistant message, saves, and generates in an
+asyncio Task NOT tied to the HTTP request. Title = first line of the first user message (≤ 60 chars,
+cut at a word) when empty. Deltas update the in-memory pending message; save every 2 s and at the
+end. Subscribers (asyncio.Queue per stream, bounded; a full queue drops the subscriber's deltas and
+sends it a fresh snapshot instead) get `snapshot`, `delta`s, then `done`/`error`. Stop keeps partial
+text (`error: "Stopped"`). Failures keep partial text and set `error` (plain English). OpenAI messages
+= system prompt (chat's, else empty) + history (skip pending and empty errored assistant messages);
+user images become `[{"type":"text",...},{"type":"image_url","image_url":{"url":...}}]` parts; trim the
+oldest turns when the text exceeds ~400k characters. Regenerate drops the last assistant message
+and generates again. On startup, any message left `pending` from a crash is marked
+`error: "Interrupted"`.
+
+## oracle/remote.py
+```python
+@dataclass class TSStatus:
+    installed: bool = False; running: bool = False; logged_in: bool = False
+    backend_state: str = ""; dns_name: str = ""   # no trailing dot
+    ipv4: str = ""; https_available: bool = False; auth_url: str = ""; tailnet: str = ""
+class Tailscale:
+    def __init__(self, exe: str | None = None)       # None = find_tailscale()
+    async def status(self) -> TSStatus                 # `tailscale status --json`
+    async def enable_serve(self, port: int) -> tuple[str, str]   # (url, action_url); `tailscale serve --bg --yes --https=443 http://127.0.0.1:<port>`; 25 s timeout; parse "https://login.tailscale.com/f/serve..." consent URL; never funnel
+    async def disable_serve(self) -> None              # `tailscale serve --https=443 off`
+    async def serve_target(self) -> str | None         # proxy target on :443 from `tailscale serve status --json`, if any
+def find_tailscale() -> str | None   # PATH, C:\Program Files\Tailscale\tailscale.exe, /usr/bin/tailscale, /Applications/Tailscale.app/Contents/MacOS/Tailscale
+def lan_addresses() -> list[str]     # private IPv4s (10/8, 172.16/12, 192.168/16) of this PC, excluding 100.64/10
+class RemoteManager:
+    def __init__(self, ts: Tailscale, port: int)
+    async def apply(self, mode: str) -> RemoteStatus   # see states in schema.RemoteStatus
+    async def status(self) -> RemoteStatus             # cached ≤ 10 s
+    async def urls(self) -> list[str]                  # best first: https://<dns>, http://<lan>:<port> (LAN mode), http://127.0.0.1:<port>
+    def bind_addrs(self) -> list[str]                  # extra gateway listeners: ["0.0.0.0"] in LAN mode, else []
+```
+States/messages: not installed → `needs-install` + actionUrl `https://tailscale.com/download/windows`;
+NeedsLogin → `needs-login` + actionUrl = AuthURL (or "Open Tailscale and sign in"); HTTPS not enabled /
+consent needed → `needs-https` + actionUrl from the CLI or `https://login.tailscale.com/admin/dns`;
+serve already pointing at a different local target on 443 → `error` explaining it, without
+overwriting it; success → `on` + url `https://<dns>`. Don't touch serve config Oracle didn't create
+when turning off (compare the target).
+
+## oracle/gateway/  (aiohttp)
+```python
+def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path, version: str) -> web.Application
+def create_classic_app(backend: Backend, *, auth: Auth) -> web.Application
+class Gateway:
+    def __init__(self, backend: Backend, *, port: int, classic_port: int, devices_path: Path, web_dir: Path, version: str)
+    async def start(self) -> None                    # binds 127.0.0.1:port (+ classic on 127.0.0.1:classic_port); raises OSError if taken
+    async def set_extra_hosts(self, hosts: list[str]) -> None   # e.g. ["0.0.0.0"] for LAN mode; idempotent
+    async def stop(self) -> None
+    def local_url(self) -> str                       # "http://127.0.0.1:8484/"
+    def new_pair_code(self, urls: list[str]) -> PairCode
+```
+Files: `oracle/gateway/__init__.py`, `server.py` (routes, static, SSE), `auth.py` (DeviceStore,
+pairing codes, local trust, CSRF, rate limits), `proxy.py` (`/v1/*` and classic UI). Implements every
+route in docs/API.md and the security model in ARCHITECTURE.md. SSE: `text/event-stream`,
+`Cache-Control: no-cache`, `X-Accel-Buffering: no`, a `: ping` comment every 20 s. `/v1/*`: forward
+method, path, query and body to `backend.upstream()` with `Authorization: Bearer <internal key>`
+(drop the client's Authorization/Cookie), rewrite the JSON `"model"` of POST bodies via
+`backend.resolve_model_for_api`, stream responses chunk-by-chunk, 503 JSON error when not running.
+Classic app: everything proxied to the upstream (including `/`, assets, `/v1/*`, `/models/*`), key
+injected, requires local trust or a valid cookie. Static: serve `web_dir`; `index.html`, `sw.js`,
+`manifest.webmanifest` with `Cache-Control: no-cache`; `/assets/*` + `/icons/*` cacheable;
+unknown non-API GET paths → index.html. QR codes with `segno` (PNG data URL, scale ~8, border 2).
+JSON errors: `{"error": "..."}`. `UserError` → its status + message; other exceptions → 500 with
+"Something went wrong inside Oracle. Details are in the log." (logged with traceback).
+
+## oracle/winsys.py
+```python
+def set_start_at_login(enabled: bool, command: str) -> None   # HKCU\Software\Microsoft\Windows\CurrentVersion\Run value "Oracle"
+def start_at_login_enabled() -> bool
+def app_command(autostart: bool = True) -> str  # quoted exe path (+ " --autostart"); frozen: sys.executable; source: pythonw -m oracle
+def open_ui(url: str, as_app: bool = True) -> None   # Edge app window (msedge --app=URL --new-window), else webbrowser.open
+def single_instance(name: str = "OracleLocalAI") -> bool   # True if we are the first; Windows named mutex (keep handle), else lock file
+def show_error(title: str, message: str) -> None     # MessageBoxW on Windows, stderr elsewhere
+def is_frozen() -> bool
+```
+
+## oracle/tray.py
+```python
+class Tray:
+    def __init__(self, icon_path: Path, callbacks: TrayCallbacks)
+    def run(self) -> None              # blocks (main thread) until stop()
+    def stop(self) -> None
+    def set_status(self, tooltip: str) -> None
+    def set_models(self, models: list[tuple[str, str, bool]]) -> None   # (id, name, current)
+    def set_start_at_login(self, enabled: bool) -> None
+@dataclass class TrayCallbacks:
+    on_open, on_pair, on_classic, on_settings, on_unload, on_quit: Callable[[], None]
+    on_select_model: Callable[[str], None]; on_toggle_start_at_login: Callable[[bool], None]
+```
+pystray menu (rebuilt on change via `icon.update_menu()`): **Open Oracle** (default, left click),
+**Model ▸** (radio items, current checked; "No models yet" when empty), **Unload model (free GPU)**,
+separator, **Connect iPhone…**, **Open classic Llama Chat**, **Settings…**, separator,
+**Start with Windows** (checkbox), **Quit Oracle**. Callbacks may be called from pystray's thread;
+the app marshals them onto its event loop.
+
+## oracle/web/  (the web app)
+Plain HTML/CSS/JS, no build step, no CDN, no external fonts; works offline. See
+docs/dev/WEB_UI.md.
+
+## ios/
+Native SwiftUI app; see docs/dev/IOS.md.
