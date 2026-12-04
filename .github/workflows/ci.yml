@@ -2,7 +2,8 @@
 # * Every push and pull request: lint + unit/integration tests on Linux, web UI tests in Chromium.
 # * Pushes to main, version tags (v*) and manual runs: Windows tests, a real end-to-end run with a
 #   real llama.cpp build and a tiny model, then the Windows installer and portable zip.
-# * Version tags also publish a GitHub release with the versioned files.
+# * Version tags also publish a GitHub release with the versioned files (also when the release is
+#   made by hand on GitHub's Releases page: the files are then added to that release).
 # Permissions: read-only by default; only the release job may write (to create the release).
 name: CI
 
@@ -10,6 +11,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  release:
+    types: [published]
   pull_request:
   workflow_dispatch:
 
@@ -144,10 +147,19 @@ jobs:
           pattern: Oracle-v*-windows
           path: out
           merge-multiple: true
-      - name: Create release
+      - name: Create or update the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           (cd out && sha256sum Oracle-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           ls -la out
-          gh release create "$GITHUB_REF_NAME" out/* --title "Oracle $GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # Made by hand on GitHub: add the files, and the notes if it has none.
+            gh release upload "$GITHUB_REF_NAME" out/* --clobber
+            if [ -z "$(gh release view "$GITHUB_REF_NAME" --json body -q .body | tr -d '[:space:]')" ]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" out/* --title "Oracle $GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md
+          fi
