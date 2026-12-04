@@ -63,9 +63,29 @@ async def run_async(args: Sequence[str], timeout: float = 15.0,
             proc.kill()
         except ProcessLookupError:
             pass
-        await proc.wait()
+        await wait_exit(proc)
         raise
     return proc.returncode or 0, out.decode("utf-8", errors="replace")
+
+
+async def wait_exit(proc: asyncio.subprocess.Process, poll: float = 0.05) -> int:
+    """Like ``proc.wait()``, but returns as soon as the process itself has ended.
+
+    Before Python 3.13, asyncio's ``wait()`` also waits until every pipe of the process is
+    closed, so a child of the process that inherited its output pipe (llama-server's model
+    processes, for example) holds it back for as long as that child lives. ``returncode`` is
+    set the moment the process ends on every version, so that is what is watched here."""
+    waiter = asyncio.ensure_future(proc.wait())
+    try:
+        while True:
+            if proc.returncode is not None:
+                return proc.returncode
+            done, _ = await asyncio.wait({waiter}, timeout=poll)
+            if done:
+                return waiter.result()
+    finally:
+        if not waiter.done():
+            waiter.cancel()
 
 
 # ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ import http.server
 import importlib.util
 import json
 import logging
+import sys
 import socket
 import threading
 import time
@@ -1226,3 +1227,24 @@ def test_setup_closes_a_running_oracle_itself():
     for ln in runs:
         assert "runhidden" in ln and "waituntilterminated" in ln and "RunOnceId:" in ln
     assert "skipifdoesntexist" in runs[0] and r'Filename: "{app}\Oracle.exe"' in runs[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the helper inherits the output pipe the POSIX way")
+async def test_wait_exit_returns_when_the_process_ends_not_when_its_pipe_closes():
+    """Before Python 3.13, asyncio's proc.wait() also waits for every program that inherited the
+    output pipe. A crashed llama-server must be noticed at once even if a model process lives on."""
+    import asyncio
+    import signal
+    import time
+
+    from oracle import procutil
+
+    child = ("import subprocess, sys, time; "
+             "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)']); time.sleep(60)")
+    proc = await asyncio.create_subprocess_exec(sys.executable, "-c", child, stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.STDOUT)
+    await asyncio.sleep(0.5)  # let it start its helper
+    started = time.monotonic()
+    proc.send_signal(signal.SIGKILL)
+    assert await asyncio.wait_for(procutil.wait_exit(proc), 3) == -signal.SIGKILL
+    assert time.monotonic() - started < 2

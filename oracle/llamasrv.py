@@ -1089,7 +1089,7 @@ class Supervisor:
             run.recent.append(clean[:2000])
 
     async def _watch(self, run: _Run) -> None:
-        rc = await run.proc.wait()
+        rc = await procutil.wait_exit(run.proc)  # not proc.wait(): see wait_exit
         if run is self._run and self.client is not None:
             self.client.suspended = True  # its port is free again: whoever takes it must not get the key
         if run.reader is not None:
@@ -1140,7 +1140,7 @@ class Supervisor:
         run.expected_exit = True
         run.kill()
         try:
-            await asyncio.wait_for(run.proc.wait(), self.STOP_TIMEOUT)
+            await asyncio.wait_for(procutil.wait_exit(run.proc), self.STOP_TIMEOUT)
         except asyncio.TimeoutError:
             log.warning("llama.cpp (pid %s) did not exit within %.0f s", run.proc.pid, self.STOP_TIMEOUT)
         tasks = {t for t in (run.reader, run.watcher) if t is not None and not t.done()}

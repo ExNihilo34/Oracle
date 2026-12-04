@@ -244,8 +244,10 @@ def test_running_programs_finds_a_program_started_from_the_data_folder(tmp_path)
     home = tmp_path / "home"
     (home / "engine").mkdir(parents=True)
     exe = home / "engine" / "llama-server"
-    shutil.copy2(shutil.which("sleep") or "/bin/sleep", exe)
-    p = subprocess.Popen([str(exe), "30"])
+    # A copy of the shell, waiting for input that never comes. Not "sleep": on newer Ubuntu that
+    # is one program for all of coreutils, which refuses to run under another name.
+    shutil.copy2("/bin/sh", exe)
+    p = subprocess.Popen([str(exe), "-c", "read line"], stdin=subprocess.PIPE)
     try:
         assert (p.pid, str(exe)) in [(pid, path) for pid, path in e2e.running_programs() if pid == p.pid]
         with pytest.raises(e2e.Fail, match=rf"llama-server \(process {p.pid}\)"):
@@ -253,6 +255,7 @@ def test_running_programs_finds_a_program_started_from_the_data_folder(tmp_path)
     finally:
         p.kill()
         p.wait(10)
+        p.stdin.close()
     e2e.check_engine_stopped(home, timeout=10)
 
 
