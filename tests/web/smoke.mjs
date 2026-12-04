@@ -128,7 +128,9 @@ async function startPreview(python, flags = []) {
 
 /** Collects console errors and page errors; `allow` patterns are ignored while set. */
 function watchConsole(page, prefix) {
-  const w = { errors: [], allow: [] };
+  // Safari's engine says this about index.html's viewport tag; it then ignores the key it doesn't
+  // know, which is what the page wants there (the key is for Chrome on Android).
+  const w = { errors: [], allow: [/Viewport argument key "interactive-widget" not recognized/] };
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
     const text = m.text();
@@ -1696,6 +1698,12 @@ async function phone(browser, base, P = 'phone') {
   });
 
   await step(page2, P, 'drawer (edge swipe)', async () => {
+    // Playwright's WebKit build can't make touch events from a script ("Illegal constructor");
+    // the swipe is then covered by the Chromium pass only.
+    const canTouch = await page2.evaluate(() => {
+      try { return !!new Touch({ identifier: 1, target: document.body }); } catch { return false; }
+    });
+    if (!canTouch) { log(`  note (${P}): this engine can't make touch events in a test, swipe not checked`); return; }
     await swipe(page2, [4, height / 2], [260, height / 2]);
     await page2.locator('.app.drawer-open').waitFor({ timeout: 2000 });
     await page2.waitForTimeout(300);
