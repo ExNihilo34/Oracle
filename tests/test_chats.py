@@ -935,6 +935,23 @@ async def test_model_is_read_again_after_loading(store: ChatStore, make_manager:
     assert comp.calls[0][0] == "new-model"
 
 
+async def test_reply_with_only_thinking_says_why(store: ChatStore, make_manager: Any) -> None:
+    """A thinking model that never gets past its thinking (e.g. it runs out of context) must not
+    end as a silent, empty reply: the thinking is kept and a notice explains what happened."""
+    cases = [("length", chats.THOUGHT_TOO_LONG), ("stop", chats.NO_ANSWER_AFTER_THINKING)]
+    for finish_reason, expected in cases:
+        comp = FakeCompleter([], reasoning=["Wait, ", "let me check again."],
+                             result={"content": "", "reasoning": "", "finishReason": finish_reason})
+        mgr = make_manager(store, comp)
+        chat = store.create()
+        await mgr.send(chat["id"], "what is 2 + 2?")
+        events = await finish(mgr, chat["id"])
+        assert events[-1]["type"] == "error" and events[-1]["error"] == expected
+        saved = store.get(chat["id"])["messages"][-1]
+        assert saved["error"] == expected and saved["reasoning"] == "Wait, let me check again."
+        assert "pending" not in saved
+
+
 async def test_empty_reply_and_non_streamed_result(store: ChatStore, make_manager: Any) -> None:
     mgr = make_manager(store, FakeCompleter([]))
     chat = store.create()

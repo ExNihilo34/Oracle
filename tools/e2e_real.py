@@ -387,7 +387,10 @@ def run(args: argparse.Namespace) -> dict:
         model = wait_until(downloaded, 1200, "the model download", 3)
         step("model downloaded", id=model["id"], seconds=round(time.monotonic() - t, 1))
 
-        # 4. select + chat
+        # 4. select + chat. Thinking is turned off for the test model (also exercising per-model
+        # settings): tiny thinking models such as Qwen 3.5 0.8B can think in circles until the
+        # context is full and never answer, which would only test the model, not Oracle.
+        c.ok("POST", "/api/models/settings", {"id": model["id"], "settings": {"thinking": "off"}})
         t = time.monotonic()
         c.ok("POST", "/api/models/select", {"id": model["id"]})
         wait_until(lambda: c.ok("GET", "/api/status")["model"].get("state") == "loaded", 300, "the model to load")

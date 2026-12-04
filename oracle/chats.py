@@ -63,6 +63,10 @@ INTERRUPTED = "Interrupted"
 CHAT_NOT_FOUND = "That chat doesn't exist any more. It may have been deleted."
 CHAT_DELETED = "This chat was deleted."
 EMPTY_REPLY = "The model didn't write anything. Try again, or pick another model."
+# Small thinking models can think in circles until the context is full, then stop without an answer.
+THOUGHT_TOO_LONG = ("The model used all its room for thinking and never got to an answer. Try again, or turn "
+                    "off Thinking for this model in Settings → Models.")
+NO_ANSWER_AFTER_THINKING = "The model finished thinking but didn't write an answer. Try again, or pick another model."
 NO_MODEL = "No model is selected yet. Pick one with the model button next to Send."
 NOTHING_TO_ANSWER = "There's no message to answer yet. Send a message first."
 TIMEOUT_ERROR = "The model took too long to answer. Try again in a moment."
@@ -1178,8 +1182,13 @@ class ChatManager:
                 if not msg.get(key) and isinstance(result.get(key), str):
                     msg[key] = result[key]
             msg["stats"] = self._stats(gen, result)
-            if not (msg.get("content") or "").strip() and not (msg.get("reasoning") or "").strip():
-                error = EMPTY_REPLY
+            if not (msg.get("content") or "").strip():
+                if not (msg.get("reasoning") or "").strip():
+                    error = EMPTY_REPLY
+                elif result.get("finishReason") == "length":
+                    error = THOUGHT_TOO_LONG
+                else:
+                    error = NO_ANSWER_AFTER_THINKING
         msg.pop("pending", None)
         if not msg.get("reasoning"):
             msg.pop("reasoning", None)
