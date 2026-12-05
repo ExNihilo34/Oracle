@@ -51,6 +51,10 @@ shared scheme lives at
   (cut off because the model's context filled up). Streaming via `GET /api/chats/{id}/stream` using
   `URLSession.bytes(for:)`, split into lines at LF by `SSELineParser` (never `bytes.lines`), parsing
   `data:` lines into `StreamEvent`; resumes on `scenePhase == .active` and after errors with backoff.
+  A reply being written flows in letter by letter (`Support/Typewriter.swift`: the web app's
+  pacing with the same constants, see WEB_UI.md; `ChatController.visibleMessages` is what the
+  list shows). Shown at once instead: what a snapshot holds, everything after Stop, with Reduce
+  Motion, and when the app was not in front.
   Empty-state greeting + suggestion chips.
 * **Composer**: multi-line `TextField(axis: .vertical)`, `+` button with `PhotosPicker` for
   images when the model supports vision (downscale to ≤ 1600 px JPEG 0.8, send as data URLs),

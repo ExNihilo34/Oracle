@@ -223,6 +223,21 @@ class FakeBackend:
     async def rescan_models(self) -> None:
         self._call("rescan_models")
 
+    async def find_models(self) -> dict[str, Any]:
+        self._call("find_models")
+        return {"folders": [{"path": "/home/me/AI", "name": "AI", "app": "", "models": 2,
+                             "sizeBytes": 6_000_000_000, "names": ["Gemma 3 4B", "Qwen 3 8B"]}],
+                "complete": True, "ollama": False}
+
+    async def cancel_find_models(self) -> None:
+        self._call("cancel_find_models")
+
+    async def list_folder(self, path: str) -> dict[str, Any]:
+        self._call("list_folder", path)
+        return {"path": path, "name": path.rsplit("/", 1)[-1], "parent": None if not path else "",
+                "folders": [{"name": "Models", "path": (path or "/home/me") + "/Models", "models": 2}],
+                "models": 0, "truncated": False, "usable": bool(path), "error": ""}
+
     async def catalog(self) -> list[dict[str, Any]]:
         self._call("catalog")
         return [{"id": "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M", "name": "Gemma 3 4B", "description": "Fast.",
@@ -461,6 +476,13 @@ class FakeBackend:
             self._remote = {"mode": "lan", "state": "on", "url": "http://192.168.1.20:8484", "message": "Ready."}
         else:
             self._remote = {"mode": "off", "state": "off", "url": "", "message": "Remote access is off."}
+        self.publish()
+        return copy.deepcopy(self._remote)
+
+    async def resolve_remote(self, how: str, target: str = "") -> dict[str, Any]:
+        self._call("resolve_remote", how, target)
+        url = "https://pc.tail1234.ts.net" + (":8443" if how == "keep-both" else "")
+        self._remote = {"mode": "tailscale", "state": "on", "url": url, "message": "Ready."}
         self.publish()
         return copy.deepcopy(self._remote)
 

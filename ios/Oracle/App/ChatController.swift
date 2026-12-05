@@ -32,6 +32,18 @@ final class ChatController {
     /// A fetched chat was set aside because a message was being sent: fetch it again afterwards.
     @ObservationIgnored private var reloadAfterSend = false
 
+    /// The reply that is being written out letter by letter: the part of it that is on screen.
+    /// nil when every message is shown in full.
+    private(set) var typed: TypedReply? = nil
+    @ObservationIgnored private var contentReveal = Reveal(text: "", now: 0)
+    @ObservationIgnored private var reasoningReveal = Reveal(text: "", now: 0)
+    @ObservationIgnored private var typingTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var lastTick = 0.0
+    /// Stop was pressed: what arrives from now on is shown at once.
+    @ObservationIgnored private var showAtOnce = false
+    /// "Reply finished" is said when the reply is on screen in full.
+    @ObservationIgnored private var announceWhenShown = false
+
     init(chatId: String? = nil) {
         self.chatId = chatId
         self.isLoading = chatId != nil
@@ -53,9 +65,23 @@ final class ChatController {
         return hasText || !attachments.isEmpty
     }
 
+    /// The messages as they are on screen: of a reply that is being written out letter by letter,
+    /// the part shown so far. It counts as still being written until all of it is there.
+    var visibleMessages: [ChatMessage] {
+        guard let typed, let index = messages.lastIndex(where: { $0.id == typed.id }) else { return messages }
+        var list = messages
+        list[index].content = typed.content
+        list[index].reasoning = typed.reasoning
+        list[index].pending = true
+        return list
+    }
+
     /// Changes whenever the visible end of the conversation grows (used for auto-scroll).
     var tailLength: Int {
         guard let last = messages.last else { return 0 }
+        if let typed, typed.id == last.id {
+            return typed.content.utf8.count + typed.reasoning.utf8.count + messages.count
+        }
         return last.content.utf8.count + last.reasoning.utf8.count + messages.count
     }
 
@@ -106,6 +132,7 @@ final class ChatController {
     }
 
     private func apply(_ chat: Chat) {
+        showAll()
         title = chat.title
         starred = chat.starred
         messages = chat.messages.filter { $0.role != "system" }
@@ -139,6 +166,7 @@ final class ChatController {
     /// Stops listening (the reply keeps being written on the PC).
     func detach() {
         isDetached = true
+        showAll()
         streamTask?.cancel()
         streamTask = nil
     }
@@ -208,9 +236,13 @@ final class ChatController {
 
     func stop() async {
         guard let chatId, let app, let api = app.api else { return }
+        // What has arrived is shown right away, and so is what still arrives.
+        showAtOnce = true
+        showAll()
         do {
             try await api.call("POST", "/api/chats/\(chatId)/stop")
         } catch {
+            showAtOnce = false
             app.report(error)
         }
     }
@@ -220,6 +252,7 @@ final class ChatController {
         guard let chatId, let app, let api = app.api, !isGenerating, !isSending else { return }
         do {
             let response = try await api.send(RegenerateResponse.self, "POST", "/api/chats/\(chatId)/regenerate", body: EmptyBody())
+            showAll()
             if let last = messages.last, !last.isUser {
                 messages.removeLast()
             }
@@ -248,6 +281,7 @@ final class ChatController {
         streamTask?.cancel()
         isGenerating = true
         streamedText = false
+        showAtOnce = false
         let path = "/api/chats/\(chatId)/stream"
         streamTask = Task { [weak self] in
             var attempt = 0
@@ -294,11 +328,14 @@ final class ChatController {
         switch event.type {
         case "snapshot":
             guard let message = event.message else { return false }
+            // What the PC has so far is shown at once; only what comes after it is typed out.
+            showAll()
             upsert(message)
             isGenerating = message.pending
             return !message.pending
         case "delta":
             let index = streamingIndex(for: event.messageId)
+            beginTyping(messages[index])
             if !event.content.isEmpty {
                 messages[index].content += event.content
                 streamedText = true
@@ -310,6 +347,7 @@ final class ChatController {
             return false
         case "done":
             if let message = event.message {
+                settleTyping(for: message)
                 upsert(message)
             } else {
                 finishPending(id: event.messageId, error: "")
@@ -317,6 +355,7 @@ final class ChatController {
             return true
         case "error":
             if let message = event.message {
+                settleTyping(for: message)
                 upsert(message)
             } else {
                 let text = event.error.isEmpty ? "Something went wrong while writing the reply." : event.error
@@ -328,6 +367,7 @@ final class ChatController {
             // right after it was asked for (no model chosen, llama.cpp stopped) or while the
             // phone was reconnecting. The event carries the PC's copy of the last reply, which
             // has the whole text, or the reason it failed.
+            showAll()
             if let message = event.message, !message.isUser {
                 upsert(message)
             }
@@ -343,7 +383,12 @@ final class ChatController {
     private func streamFinished() {
         isGenerating = false
         streamTask = nil
-        announceFinishedReply()
+        showAtOnce = false
+        if typed == nil {
+            announceFinishedReply()
+        } else {
+            announceWhenShown = true
+        }
         guard let app else { return }
         Task { await app.refreshChats() }
     }
@@ -374,6 +419,89 @@ final class ChatController {
             note = "Reply finished"
         }
         UIAccessibility.post(notification: .announcement, argument: note)
+    }
+
+    // MARK: Writing a reply out letter by letter
+
+    private static var nowMs: Double { ProcessInfo.processInfo.systemUptime * 1000 }
+
+    /// With "Reduce Motion" on, after Stop, or while the app isn't in front, text shows as it arrives.
+    private var typesOut: Bool {
+        !showAtOnce && !UIAccessibility.isReduceMotionEnabled && UIApplication.shared.applicationState == .active
+    }
+
+    /// Text is about to be added to `message`: from here on it is written out letter by letter.
+    /// What it holds now is on screen already.
+    private func beginTyping(_ message: ChatMessage) {
+        if let typed, typed.id == message.id { return }
+        showAll()
+        guard typesOut else { return }
+        let now = ChatController.nowMs
+        contentReveal = Reveal(text: message.content, now: now)
+        reasoningReveal = Reveal(text: message.reasoning, now: now)
+        typed = TypedReply(id: message.id, content: message.content, reasoning: message.reasoning)
+        lastTick = now
+        typingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 16_000_000)
+                if Task.isCancelled { return }
+                guard let self, self.typeOn() else { return }
+            }
+        }
+    }
+
+    /// One frame. Returns false when there is nothing left to write out.
+    private func typeOn() -> Bool {
+        guard let typed, let message = messages.last(where: { $0.id == typed.id }) else {
+            showAll()
+            return false
+        }
+        let now = ChatController.nowMs
+        // A late frame (the app was away or busy) is not replayed.
+        if now - lastTick > Typewriter.stallMs || !typesOut {
+            showAll()
+            return false
+        }
+        lastTick = now
+        let ended = !message.pending
+        contentReveal.step(message.content, now: now, ended: ended)
+        // The thinking ends when the answer begins.
+        reasoningReveal.step(message.reasoning, now: now, ended: ended || !message.content.isEmpty)
+        if ended && contentReveal.isComplete(message.content) && reasoningReveal.isComplete(message.reasoning) {
+            showAll()
+            return false
+        }
+        let content = contentReveal.visible(message.content)
+        let reasoning = reasoningReveal.visible(message.reasoning)
+        if content.utf8.count != typed.content.utf8.count || reasoning.utf8.count != typed.reasoning.utf8.count {
+            self.typed = TypedReply(id: typed.id, content: content, reasoning: reasoning)
+        }
+        return true
+    }
+
+    /// Everything that has arrived is on screen from now on.
+    private func showAll() {
+        typingTask?.cancel()
+        typingTask = nil
+        if typed != nil {
+            typed = nil
+        }
+        if announceWhenShown {
+            announceWhenShown = false
+            announceFinishedReply()
+        }
+    }
+
+    /// The reply's final text is about to replace it. When that text is what is being written
+    /// out plus more, the rest follows quickly; a reply that was stopped, or whose text differs,
+    /// is shown at once.
+    private func settleTyping(for final: ChatMessage) {
+        guard let typed else { return }
+        let follows = final.id == typed.id && !final.wasStopped
+            && final.content.hasPrefix(typed.content) && final.reasoning.hasPrefix(typed.reasoning)
+        if !follows {
+            showAll()
+        }
     }
 
     private func upsert(_ message: ChatMessage) {
@@ -410,4 +538,11 @@ final class ChatController {
         }
         isGenerating = false
     }
+}
+
+/// The part of a reply that is on screen while it is written out letter by letter.
+struct TypedReply: Equatable {
+    let id: String
+    let content: String
+    let reasoning: String
 }

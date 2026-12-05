@@ -191,7 +191,8 @@ Desktop (≥ 900 px):
     select [Auto, 4K, 8K, 16K, 32K, 64K, 128K, Max], GPU layers [Auto, All, number], thinking
     [Auto, On, Off], temperature/top-p/top-k/min-p sliders with a "Reset" link, system prompt,
     vision toggle when available; Delete for downloaded models), model folders (add path text
-    field, remove, "Rescan"), and a **Download** tab showing the catalog as clean cards (name,
+    field, **Browse…** on the PC, which opens the folder dialog below and adds what was chosen,
+    remove, "Rescan"), and a **Download** tab showing the catalog as clean cards (name,
     one-line description, size, a small fit label: "Runs great on your GPU", "Runs, partly on
     CPU", "Too big for this PC") with a Download button and a slim progress bar from
     `Status.downloads`, plus a field to paste any Hugging Face `user/repo:QUANT`.
@@ -209,7 +210,25 @@ Desktop (≥ 900 px):
     remote access is on). The dialog doesn't close on a click beside it; the key is never stored.
   * **Remote access**: segmented control (Off / Tailscale (recommended) / Home Wi-Fi only) with
     the RemoteStatus state as a status line, message, URL (copy button) and the actionUrl as a
-    button. Below it, a group "This PC" with the switch "Keep this PC awake" (`keepAwake`): while
+    button. When something else is already shared on the PC's Tailscale address (the status
+    carries `conflict`, see docs/API.md) the card reads "The Tailscale address is already in use"
+    with the warning dot and `conflict.summary` (one or two sentences), and the choices follow as
+    rows of the same group: a label, one line on what happens, and a small button. "Use this
+    address for Oracle" / **Replace** (sends `resolve: "replace"` with the `target` shown) and
+    "Give Oracle its own address" / **Keep both** (`resolve: "keep-both"`). One of them is the
+    primary button: Keep both while the other program is running, Replace otherwise. A choice the
+    PC doesn't offer (`canReplace` false, `keepBothUrl` empty) has no row; a line of small print
+    says why keeping both isn't possible. While a choice is carried out (up to 25 s) the pressed
+    button shows a spinner and "Working…", both buttons are `aria-disabled`, and a `role="status"`
+    line says it can take up to half a minute. A refusal is a toast and the card comes back with
+    the focus on the button; success shows the ordinary "On" card with the address (with `:8443`
+    after Keep both) and a toast, and the focus moves to the mode switch. The terminal command
+    (`conflict.command`) is one line of small print under the card. A paired device sees the same
+    title and explanation and the line "You can sort this out on the PC running Oracle, in
+    Settings → Remote access.", no buttons and no command (`remoteConflictView` in `ui/access.js`
+    decides all of this). The card is redrawn only when the remote status itself changes, and a
+    redraw keeps the keyboard focus (`keepFocus`).
+    Below it, a group "This PC" with the switch "Keep this PC awake" (`keepAwake`): while
     remote access is on and the PC is plugged in, Windows won't put it to sleep by itself. Any
     device may change it; on a paired device the group reads "Your PC" / "Keep the PC awake".
   * **llama.cpp**: installed version + backend, "Update available" badge, "Install / Update" with
@@ -229,8 +248,8 @@ Desktop (≥ 900 px):
 * **First run** (Status.firstRun): a full-screen, centred, card-less flow over the faint background
   animation with a 4-step progress indicator (small dots/segments): (1) welcome + detected
   hardware, (2) install llama.cpp (one primary button, recommended backend preselected, progress
-  bar with plain-English status), (3) pick a model: models found on disk, or recommended downloads
-  with fit labels, (4) done → chat. On a paired device step 2 waits for llama.cpp to be installed
+  bar with plain-English status), (3) pick a model, see "First run, step 3" below, (4) done →
+  chat. On a paired device step 2 waits for llama.cpp to be installed
   on the PC instead of offering Install. When llama.cpp is installed but can't start
   (`Status.server.state` is `error`: a missing Visual C++ runtime, the antivirus), step 2 shows the
   reason and its primary button is **Try again** (`POST /api/server/restart`; "Starting…" until the
@@ -240,6 +259,54 @@ Desktop (≥ 900 px):
   shows below it. When `Status.firstRun` turns false because setup was
   finished somewhere else (the PC, another tab), setup closes into the chat with a toast "Oracle is
   set up and ready."; if this page started an install or download itself, its own steps carry on.
+* **First run, step 3** ("Choose your first model") always shows two ways under two equal
+  headings (`h2.way-title`), in this order, in every state: **Use a model I already have** and
+  **Download a new one** (the recommended downloads with fit labels, as before). Nothing else
+  on the page looks like a heading, and neither way is ever hidden or folded away.
+  * On the PC, with no model known, Oracle looks for models by itself (`POST /api/models/find`):
+    one calm line "Looking for models on this PC…" with the small spinner, the download list
+    stays usable meanwhile. What it finds is listed as **Found on this PC**: one row for each
+    folder (the app or folder name, the full path in mono, "3 models · 148 GB · names") with one
+    button, **Use this folder**. Using a folder adds it to the model folders (the same
+    `PUT /api/settings` as Settings → Models), Oracle reads it, and its models appear at the top
+    of this section as the usual radio rows; the best fit is chosen and Continue works as always.
+  * Under the rows: **Choose a folder…** (the folder dialog; "Look in another folder…" once
+    something is listed) and **Search again** ("Search this PC" before the first search).
+  * Models Oracle knows already are listed first and nothing is searched; the two buttons stay.
+  * Nothing found: one sentence saying where Oracle looked ("Oracle looked in your own folders, in
+    other AI apps and on your drives and found no models."), then "Choose a folder…", then the
+    download list. Models from Ollama are named as something Oracle can't read. A search that ran
+    out of time says so; a folder that turned out to hold no usable model says so and changes
+    nothing else.
+  * Long lists start short (4 models, 3 folders) with "Show all N models" / "Show all N folders".
+    When models or folders are listed, the first heading carries a small link "or download a new
+    one" that moves the page and the keyboard to the second heading, because that heading can then
+    lie below the edge of a small window.
+  * The hint next to the disabled Continue says what is missing in each state: "Looking for your
+    models. You can also download one.", "Use a folder or download a model to continue.", "Choose
+    a folder or download a model to continue.", "Reading the models in that folder…", "Continue
+    becomes available when the download finishes (42%)." It is empty once a model is chosen.
+  * A paired device can't look at the PC's folders: the first section shows the models the PC
+    knows and one line, "To use models that are already on the PC, choose their folder on the PC
+    running Oracle." No search, no dialog. The download list works as on the PC.
+  * Looking for models or adding a folder counts as this page's own action (setup doesn't close
+    under the user while it reads the folder); when the folder brought nothing, that is undone, so
+    a setup finished elsewhere still closes this page. Leaving the step cancels a running search.
+* **Folder dialog** (`ui/folderpicker.js`, PC only; from step 3 and from "Browse…" in Settings →
+  Models): a normal dialog, "Choose a folder". A bar with **Up one folder** (icon button), a mono
+  field holding the path of the folder that is open (a path can be typed or pasted; Enter or
+  **Open** opens it), then the list of folders (`.menu-item` rows with a folder or drive icon, an
+  accent badge "3 models" on folders that hold models, a chevron), one status line, and **Cancel**
+  / **Use this folder**. It opens on "Your folders" (Desktop, Documents, Downloads, the user
+  folder) and "Drives". The status line says what choosing the open folder gives ("Oracle sees 3
+  models in this folder.", "No models in this folder. Model files end in .gguf.") or, in danger
+  colour with the alert icon, why a folder can't be shown (protected, drive not connected, not a
+  path); the list then stays where it was. "Use this folder" also takes a path that was typed but
+  not opened yet (the status line then reads "Press Open to look inside, or use this folder as it
+  is."). Files are never listed. Keyboard: the list is one Tab stop; Up/Down/Home/End
+  move, a letter jumps to the next folder starting with it, Enter or Right opens, Left, Backspace
+  or Alt+Up goes up (the keyboard lands on the folder just left); Esc closes and focus returns to
+  the button that opened the dialog. On a phone-sized window rows are 44 px high.
 * **Toasts** (bottom centre above the composer, `--surface-raised`, 14 px, icon + text, auto-hide
   4 s), e.g. "Switched to Qwen 3.6 35B". A toast is at most 520 px wide; a longer message (an
   error from the PC) wraps, with the icon on its first line. "Chat deleted" with **Undo** stays
@@ -298,12 +365,42 @@ sheets.
   common languages in muted, harmonious colours is optional), block quotes, ordered/unordered/task
   lists (nested), tables (GFM; hairline borders, header row on `--surface`, horizontally
   scrollable), horizontal rules, links (accent, underline on hover; only http/https/mailto;
-  `target=_blank rel=noopener noreferrer`), autolinks. Incremental-friendly: re-render the message
-  on each animation frame while streaming (throttled), never `innerHTML` raw model text. Math:
+  `target=_blank rel=noopener noreferrer`), autolinks. Never `innerHTML` raw model text. Math:
   render `$...$`/`$$...$$` as monospace code (no library). Unit-testable as an ES module exporting
-  `renderMarkdown(text) -> htmlString`.
+  `renderMarkdown(text) -> htmlString`. For a reply that is still being written there is
+  `renderMarkdownBlocks(text, { open: true })`: the same rendering block by block, saying which
+  blocks can no longer change ("settled"), and drawing what is unfinished at the very end the way
+  it will end up ("**bol" is bold, "[link te" is link text, an open code span is code).
+* A reply being written (`ui/typewriter.js` for the pace and the cut points, `ui/chat.js` draws):
+  the text flows in letter by letter at an even, quick pace instead of in the chunks it arrives
+  in. Same for the thinking while its section is open. The rules:
+  * Pace: with b letters waiting and the model writing a letters per second (smoothed over
+    600 ms), letters are shown at `max(30, a, b / 0.2 s)` per second, worked out per animation
+    frame from the time that passed (never a timer per letter). So the screen is about 0.2 s
+    behind a fast model, a slow model's tokens are spread out evenly, and a pause is used to
+    finish what is left. When the reply has ended, the rest is on screen within 250 ms and only
+    then do Copy, Regenerate and the stats line appear. The constants are `PACE` in
+    `typewriter.js`; the iPhone app uses the same ones (`Support/Typewriter.swift`).
+  * Never cut inside: a character as the reader sees it (emoji, accents, flags), a marker and
+    the first letter it applies to, a code fence line, a table row (a table starts with its
+    first two lines), the address part of a link, an HTML entity, maths. The reveal waits in
+    front of such a unit until it is complete or the reply ends. Raw Markdown must not flash.
+  * Shown at once, no typing: what a chat already holds when it is opened or the connection
+    comes back (only text that arrives after that is typed), everything after Stop, a stopped or
+    replaced reply, a reply more than 2,000 letters ahead (one that arrives in one piece), after
+    the tab was hidden or a frame came more than 400 ms late (no replay), and always with
+    "Reduce motion".
+  * Drawing: blocks that are settled are left alone, only the last ones are patched in place
+    (text nodes grow, so a selection survives); no whole-message `innerHTML` per frame. When
+    the reply is complete the result must equal `renderMarkdown(text)` exactly (it is checked,
+    and replaced if it ever differs). A change to `markdown.js` must keep
+    `tests/web/typewriter.test.mjs` green: it compares the two renderings for every prefix.
+  * Scrolling follows the reply only while the reader is at the bottom; an upward scroll lets
+    go at once. No decoration: the pulsing dot is the only sign of writing, there is no cursor.
 * Accessibility: semantic landmarks, focus-visible rings, aria-live polite region for the
-  streaming reply's completion, labelled icon buttons (aria-label + tooltip), keyboard navigable
+  streaming reply's completion (said when the reply is on screen in full; the conversation is
+  `aria-busy` while a reply is written, so the letters are not read out one by one), labelled
+  icon buttons (aria-label + tooltip), keyboard navigable
   menus (arrow keys, Esc, focus return), contrast ≥ 4.5:1.
 * PWA: manifest (`name` "Oracle", `short_name` "Oracle", `display` "standalone", `background_color`
   and `theme_color` `#0d0f0e`, icons 192/512 + maskable) WITHOUT `start_url` (so a Home Screen

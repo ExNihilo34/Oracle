@@ -4,6 +4,7 @@ import { h, icon, progressBar, pct, metaLine, fitInfo } from './dom.js';
 import { state, set, on, navigate } from './store.js';
 import { openPopover, closePopover, menuKeys } from './overlay.js';
 import { toast } from './toasts.js';
+import { onPC } from './access.js';
 
 let pendingSwitch = null; // model id the user just picked; a toast follows when it is ready
 
@@ -98,7 +99,8 @@ export function openModelPicker(anchor, { placement = 'top-end' } = {}) {
     if (!models) {
       for (let i = 0; i < 3; i++) list.appendChild(h('div', { class: 'mp-row is-skeleton', 'aria-hidden': 'true' }, h('div', { class: 'mp-text' }, h('div', { class: 'skeleton-line', style: { width: `${60 - i * 10}%` } }), h('div', { class: 'skeleton-line', style: { width: '40%', marginTop: '8px', height: '8px' } }))));
     } else if (!models.length) {
-      list.appendChild(h('div', { class: 'mp-empty' }, 'No models on this PC yet.', h('br'), 'Use “Get more models…” to download one.'));
+      list.appendChild(h('div', { class: 'mp-empty' }, 'No models on this PC yet.', h('br'),
+        onPC(state.auth) ? 'Use “Get more models…” to download one, or add the folder your models are in under Settings → Models.' : 'Use “Get more models…” to download one.'));
     } else {
       for (const m of sortedModels(models)) {
         const isCurrent = m.id === cur.id;

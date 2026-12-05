@@ -2,8 +2,9 @@
 //
 // The PC itself (auth.local) may do everything. A paired device (an iPhone, another computer) may
 // not do what decides what runs on the PC or who can reach it: make pairing codes, rename or
-// remove other devices, change remote access, install or update llama.cpp, add model folders, or
-// change the settings in PC_ONLY_SETTINGS. The gateway refuses those with 403
+// remove other devices, change remote access (or settle what else is shared on the PC's Tailscale
+// address), install or update llama.cpp, add model folders, or change the settings in
+// PC_ONLY_SETTINGS. The gateway refuses those with 403
 // (oracle/gateway/server.py); the web app hides them instead of letting them fail.
 
 /** Settings only the PC itself may change (server.py PC_ONLY_SETTINGS). */
@@ -63,6 +64,64 @@ export function apiBaseUrls(origin, remote) {
     }
   }
   return out;
+}
+
+/** The card's short title when something else already uses the PC's Tailscale address. */
+export const REMOTE_CONFLICT_TITLE = 'The Tailscale address is already in use';
+
+/** Where a paired device is told to settle it (it can't: the gateway refuses with 403). */
+export const REMOTE_CONFLICT_PC_NOTE = 'You can sort this out on the PC running Oracle, in Settings → Remote access.';
+
+const text = (v) => (typeof v === 'string' ? v.trim() : '');
+
+/**
+ * What Settings → Remote access shows when Tailscale already shares something else on the PC's
+ * address (the status carries "conflict", see docs/API.md), or null when there is no conflict.
+ *
+ *   summary   one or two plain sentences on what is there
+ *   choices   the buttons, PC only: [{id: 'replace' | 'keep-both', label, desc, button, primary,
+ *             body}], body being what to POST to /api/remote. Exactly one is primary: keeping both
+ *             while the other program is running, replacing otherwise (it is probably a leftover).
+ *   notes     small print under the card: [{text, command?, after?}]
+ *   pcNote    on a paired device: where this is settled instead (no buttons there)
+ */
+export function remoteConflictView(remote, auth) {
+  const c = remote && remote.mode === 'tailscale' && remote.state === 'error' ? remote.conflict : null;
+  if (!c || typeof c !== 'object') return null;
+  const view = { title: REMOTE_CONFLICT_TITLE, summary: text(c.summary) || text(remote.message), choices: [], notes: [], pcNote: '' };
+  if (!onPC(auth)) {
+    view.pcNote = REMOTE_CONFLICT_PC_NOTE;
+    return view;
+  }
+  const target = text(c.target);
+  const address = text(c.address);
+  const keepUrl = text(c.keepBothUrl);
+  if (c.canReplace === true && target) {
+    view.choices.push({
+      id: 'replace',
+      label: 'Use this address for Oracle',
+      desc: `${c.listening === false ? 'Removes the leftover.' : 'Stops sharing what is there now through Tailscale.'} Oracle will be at ${address || 'this address'}.`,
+      button: 'Replace',
+      body: { mode: 'tailscale', resolve: 'replace', target },
+    });
+  }
+  if (keepUrl) {
+    view.choices.push({
+      id: 'keep-both',
+      label: 'Give Oracle its own address',
+      desc: `Leaves the other one as it is. Oracle will be at ${keepUrl}.`,
+      button: 'Keep both',
+      body: { mode: 'tailscale', resolve: 'keep-both' },
+    });
+  } else {
+    view.notes.push({ text: 'Keeping both isn’t possible: the other Tailscale addresses of this PC are in use too.' });
+  }
+  const preferred = c.listening === true ? 'keep-both' : 'replace';
+  const primary = view.choices.find((x) => x.id === preferred) || view.choices[0];
+  for (const x of view.choices) x.primary = x === primary;
+  const command = text(c.command);
+  if (command) view.notes.push({ text: 'Or remove it yourself: in a terminal, run', command, after: 'then choose Tailscale again.' });
+  return view;
 }
 
 /**

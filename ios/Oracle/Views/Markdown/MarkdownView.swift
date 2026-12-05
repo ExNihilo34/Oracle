@@ -10,7 +10,10 @@ struct MarkdownView: View {
         let blocks = MarkdownParser.parse(text)
         VStack(alignment: .leading, spacing: 14) {
             ForEach(blocks) { block in
+                // Equatable: while a reply is written out (a change on every frame), only the
+                // block that grew is drawn again; the ones above it are left alone.
                 MarkdownBlockView(block: block)
+                    .equatable()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,8 +52,12 @@ enum InlineMarkdown {
     }
 }
 
-private struct MarkdownBlockView: View {
+private struct MarkdownBlockView: View, Equatable {
     let block: MarkdownBlock
+
+    nonisolated static func == (lhs: MarkdownBlockView, rhs: MarkdownBlockView) -> Bool {
+        lhs.block == rhs.block
+    }
 
     var body: some View {
         switch block.kind {

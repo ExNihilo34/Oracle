@@ -59,8 +59,68 @@ def test_the_preview_uses_the_gateways_words():
     assert preview.MSG_SETTINGS_STALE == MSG_SETTINGS_STALE
     assert preview.PC_ONLY_SETTINGS == server_mod.PC_ONLY_SETTINGS
     for name in ("MSG_PC_ONLY_CODES", "MSG_PC_ONLY_DEVICES", "MSG_PC_ONLY_REMOTE", "MSG_PC_ONLY_ENGINE",
-                 "MSG_PC_ONLY_FOLDERS"):
+                 "MSG_PC_ONLY_FOLDERS", "MSG_REMOTE_RESOLVE"):
         assert getattr(preview, name) == getattr(server_mod, name), name
+
+
+async def test_a_tailscale_conflict_looks_and_settles_like_the_real_one(pc, monkeypatch):
+    """The settings card is built from RemoteStatus.conflict: the preview hands out the same fields,
+    in the real words, and settles it the way oracle.remote does."""
+    from oracle import remote
+    from oracle.schema import RemoteConflict
+
+    monkeypatch.setattr(preview, "RESOLVE_SECONDS", 0.0)
+    for kind in preview.REMOTE_CONFLICTS:
+        st = await (await pc.post(f"/__preview/remote-conflict?kind={kind}")).json()
+        assert (st["mode"], st["state"], st["url"]) == ("tailscale", "error", ""), kind
+        c = st["conflict"]
+        assert set(c) == set(RemoteConflict.__annotations__), kind
+        assert st["message"] == f"{c['summary']} {remote.MSG_CONFLICT_NEXT}" and c["target"], kind
+        assert (await (await pc.get("/api/status")).json())["remote"] == st
+    assert (await pc.post("/__preview/remote-conflict?kind=nonsense")).status == 400
+
+    # "Replace" names what the page showed; anything else leaves things as they are.
+    st = await (await pc.post("/__preview/remote-conflict?kind=leftover")).json()
+    target = st["conflict"]["target"]
+    r = await pc.post("/api/remote", json={"mode": "tailscale", "resolve": "replace", "target": "http://127.0.0.1:1"})
+    assert (await r.json())["conflict"]["target"] == target
+    r = await pc.post("/api/remote", json={"mode": "tailscale", "resolve": "replace", "target": target})
+    assert await r.json() == {"mode": "tailscale", "state": "on", "url": preview.TS_ADDRESS, "message": preview.MSG_TS_ON}
+    # "Keep both": Oracle's address gets a port, and pairing codes carry it.
+    await pc.post("/__preview/remote-conflict?kind=running")
+    r = await pc.post("/api/remote", json={"mode": "tailscale", "resolve": "keep-both"})
+    assert (await r.json())["url"] == f"{preview.TS_ADDRESS}:8443"
+    code = await (await pc.post("/api/devices/pair-code", json={})).json()
+    assert code["serverUrl"] == f"{preview.TS_ADDRESS}:8443" and code["url"].startswith(f"{preview.TS_ADDRESS}:8443/#pair=")
+    # No port left, a window's share, a refusal, a change behind the page's back.
+    await pc.post("/__preview/remote-conflict?kind=full")
+    r = await pc.post("/api/remote", json={"mode": "tailscale", "resolve": "keep-both"})
+    assert (await r.json())["state"] == "error"
+    st = await (await pc.post("/__preview/remote-conflict?kind=window")).json()
+    assert st["conflict"]["canReplace"] is False and st["conflict"]["command"] == ""
+    r = await pc.post("/api/remote", json={"mode": "tailscale", "resolve": "replace", "target": st["conflict"]["target"]})
+    assert (await r.json())["state"] == "error"
+    st = await (await pc.post("/__preview/remote-conflict?kind=refuse")).json()
+    r = await pc.post("/api/remote", json={"mode": "tailscale", "resolve": "replace", "target": st["conflict"]["target"]})
+    assert r.status == 400 and "refused" in (await r.json())["error"]
+    assert (await (await pc.get("/api/remote")).json())["conflict"]["target"] == st["conflict"]["target"]
+    st = await (await pc.post("/__preview/remote-conflict?kind=changed")).json()
+    r = await pc.post("/api/remote", json={"mode": "tailscale", "resolve": "replace", "target": st["conflict"]["target"]})
+    assert (await r.json())["conflict"]["target"] == "http://127.0.0.1:9999"
+    for bad in ({"mode": "tailscale", "resolve": "replace"}, {"mode": "off", "resolve": "keep-both"},
+                {"mode": "tailscale", "resolve": "keep-both", "target": "x"}, {"mode": "tailscale", "target": "x"}):
+        r = await pc.post("/api/remote", json=bad)
+        assert r.status == 400 and (await r.json())["error"] == preview.MSG_REMOTE_RESOLVE, bad
+
+
+async def test_a_paired_device_cannot_settle_a_tailscale_conflict(device):
+    await device.post("/__preview/remote-conflict?kind=leftover")
+    for body in ({"mode": "tailscale", "resolve": "keep-both"},
+                 {"mode": "tailscale", "resolve": "replace", "target": "http://127.0.0.1:8765"},
+                 {"mode": "tailscale", "resolve": "nonsense"}):
+        r = await device.post("/api/remote", json=body)
+        assert r.status == 403 and (await r.json())["error"] == preview.MSG_PC_ONLY_REMOTE
+    assert (await (await device.get("/api/remote")).json())["state"] == "error"
 
 
 async def test_settings_from_an_older_page_keep_changes_made_since(pc):

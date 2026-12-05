@@ -180,6 +180,8 @@ class App:
         self._sse_connected = False
         self._poll_wake = asyncio.Event()
         self._rescan_lock = asyncio.Lock()
+        self._find_task: Optional[asyncio.Task] = None  # the search for models already on this PC
+        self._find_cancel = threading.Event()
         self._remote_applying = 0
         self._remote_listen_error = ""  # home network mode: the gateway couldn't listen on 0.0.0.0
         self._sizes: dict[str, tuple[float, int]] = {}  # downloaded model id -> (checked at, bytes)
@@ -228,6 +230,7 @@ class App:
 
     async def stop(self) -> None:
         self._stopping = True  # from now on _spawn() starts no new work
+        self._find_cancel.set()  # a search for models ends its thread at the next folder
         await self._cancel_background(STOP_TASKS_SECONDS)
         try:
             await asyncio.wait_for(self.chat_manager.shutdown(), 5)
@@ -1413,6 +1416,32 @@ class App:
     async def rescan_models(self) -> None:
         self._spawn(self._rescan(force_reload=True))
 
+    async def find_models(self) -> dict[str, Any]:
+        # One search at a time: a second page asking meanwhile gets the same answer. The search
+        # is bounded in time by models.find_model_folders() and outlives a caller that went away.
+        while True:
+            task = self._find_task
+            if task is None or task.done():
+                break
+            if not self._find_cancel.is_set():
+                return await asyncio.shield(task)
+            await asyncio.wait([task])  # a cancelled search is ending: start afresh after it
+        self._find_cancel = threading.Event()
+        cfg = self.config.get()
+        task = self._find_task = self._spawn(models_mod.find_model_folders(
+            list(cfg["settings"]["modelFolders"]),
+            # Never offered: llama.cpp's download cache (the router lists those models itself)
+            # and Oracle's own data folder.
+            [models_mod.hf_cache_dir(), str(self.paths.data_dir)],
+            cancel=self._find_cancel))
+        return await asyncio.shield(task)
+
+    async def cancel_find_models(self) -> None:
+        self._find_cancel.set()
+
+    async def list_folder(self, path: str) -> dict[str, Any]:
+        return await models_mod.list_folder(path)
+
     async def _rescan_loop_once(self) -> None:
         await asyncio.sleep(0.5)
         await self._rescan(force_reload=False)
@@ -1826,18 +1855,34 @@ class App:
         self.config.update(lambda c: c["settings"].__setitem__("remoteMode", mode))
         return await self._apply_remote(mode)
 
-    async def _apply_remote(self, mode: str, quiet: bool = False) -> RemoteStatus:
+    async def resolve_remote(self, how: str, target: str = "") -> RemoteStatus:
+        """Settle "something else is already shared on the Tailscale address" the way the
+        person at the PC chose: "replace" (remove the share named by ``target``, put Oracle
+        there) or "keep-both" (Oracle gets its own port). Turns Tailscale mode on."""
+        if how not in remote_mod.RESOLVES:
+            raise UserError(remote_mod.MSG_RESOLVE)
+        self.config.update(lambda c: c["settings"].__setitem__("remoteMode", "tailscale"))
+        return await self._apply_remote("tailscale", resolve=(how, target))
+
+    async def _apply_remote(self, mode: str, quiet: bool = False,
+                            resolve: Optional[tuple[str, str]] = None) -> RemoteStatus:
         self._remote_applying += 1
+        failure: Optional[UserError] = None
         try:
             if not (quiet and mode == "off"):
                 self._remote_status = {"mode": mode, "state": "starting"}  # type: ignore[typeddict-item]
                 self._emit()
             try:
-                st = await self.remote.apply(mode)
-            except Exception:  # noqa: BLE001
-                log.exception("remote access change failed")
-                st = {"mode": mode, "state": "error",
-                      "message": "Oracle couldn't change remote access. Details are in Settings → Logs."}
+                st = await (self.remote.resolve(*resolve) if resolve else self.remote.apply(mode))
+            except Exception as e:  # noqa: BLE001
+                if resolve is not None and isinstance(e, UserError):
+                    # Tailscale refused to remove the other share: say so, the choice is still open.
+                    failure = e
+                    st = await self.remote.status()
+                else:
+                    log.exception("remote access change failed")
+                    st = {"mode": mode, "state": "error",
+                          "message": "Oracle couldn't change remote access. Details are in Settings → Logs."}
             self._remote_status = st
             self._remote_listen_error = ""
             if self.gateway:
@@ -1852,6 +1897,8 @@ class App:
         finally:
             self._remote_applying -= 1
         self._emit()
+        if failure is not None:
+            raise failure
         return dict(self._remote_status)  # type: ignore[return-value]
 
     async def remote_urls(self) -> list[str]:

@@ -45,8 +45,11 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `PATCH` / `DELETE /api/devices?id=...` for another device | a device may rename or remove itself |
 | `POST /api/engine/install` | installing or updating llama.cpp |
 | `POST /api/remote` with a different mode | sending the current mode again is fine |
+| `POST /api/remote` with `resolve` or `target` | always, also when the mode stays the same: it changes what Tailscale shares |
 | `PUT /api/settings` changing `enginePath`, `engineBackend`, `remoteMode`, `requireLoginOnPC` or `startAtLogin` | values sent back unchanged are fine |
 | `PUT /api/settings` adding to `modelFolders` | removing folders is fine |
+| `POST /api/models/find`, `POST /api/models/find/cancel` | looking for models on the PC's disks |
+| `POST /api/folders/list` | the names of the PC's folders are shown on the PC only |
 
 API keys get `403` on every route they may not use (see [API keys](#api-keys)).
 
@@ -87,10 +90,63 @@ API keys get `403` on every route they may not use (see [API keys](#api-keys)).
 | POST | `/api/models/unload` | → 202. Frees GPU memory (e.g. before gaming). |
 | POST | `/api/models/settings` | `{"id":"...","settings":ModelSettings}` → `Model`. Reloads the model if it is loaded. |
 | POST | `/api/models/rescan` | → 202 |
+| POST | `/api/models/find` | PC only. Body `{}` → `ModelSearch`: folders with models (`.gguf`) that Oracle doesn't read yet, see below. Answers when the search is done: up to about 15 seconds. |
+| POST | `/api/models/find/cancel` | PC only. Body `{}` → `{"ok":true}`. Ends a running search early; the waiting `find` request answers with what was found so far (`complete:false`). |
+| POST | `/api/folders/list` | PC only. `{"path":"D:\\AI"}` → `FolderListing`: the sub-folders of that folder, by name. `{"path":""}` lists the user's folders and the drives. 400 when `path` is not the full path of a folder. |
 | GET | `/api/catalog` | `[]CatalogEntry` |
 | POST | `/api/models/download` | `{"id":"user/repo:QUANT"}` → 202. Progress appears in `Status.downloads`. |
 | POST | `/api/models/download/cancel` | `{"id":"..."}` |
 | DELETE | `/api/models?id=...` | deletes a downloaded (cache) model; never touches your own folders |
+
+### Models that are already on the PC
+
+The first-run setup and Settings → Models use these to find models the owner already has. Both only
+work from the PC itself (a paired device gets 403, an API key too), and neither changes anything:
+a folder is used by adding it to `modelFolders` with `PUT /api/settings` (which reads it).
+
+`POST /api/models/find` looks in the model folders of other local-AI apps (LM Studio, Jan, GPT4All and
+others), in Desktop, Documents and Downloads, in the user's own folder and in the top levels of
+every fixed drive. It never follows links or junctions, skips Windows, program, hidden and system
+folders, the recycle bin and online-only cloud files, reads only the first bytes of each `.gguf`
+file, and stops after about 12 seconds. One search runs at a time: a second request waits for the
+same answer.
+
+```json
+{"folders":[{"path":"D:\\LM Studio\\models","name":"models","app":"LM Studio",
+             "models":2,"sizeBytes":24700000000,"names":["Phi 5 Mini","Qwen 3.6 35B A3B"]}],
+ "complete":true,"ollama":false}
+```
+
+* `folders`: at most 12, other apps' folders first. Folders that `modelFolders` already covers are
+  left out. `app` is `""` for a folder that belongs to no known app; `names` holds up to 3 model
+  names.
+* `complete`: `false` when time ran out (or the search was cancelled) before everything was looked
+  at.
+* `ollama`: `true` when models from Ollama are on the PC. They are kept in Ollama's own format,
+  which Oracle can't read, so they are never in `folders`.
+* 503 when too many searches and listings are still waiting for a disk to answer.
+
+`POST /api/folders/list` gives the names of the folders in one folder. No file is listed or opened.
+
+```json
+{"path":"D:\\AI","name":"AI","parent":"D:\\",
+ "folders":[{"name":"Models","path":"D:\\AI\\Models","models":3}],
+ "models":3,"truncated":false,"usable":true,"error":""}
+```
+
+* `path` in the request: a full path (`D:\AI`, `\\nas\share\models`), at most 1024 characters;
+  `""` for the top list. Relative paths, device paths (`\\?\`) and control characters get 400.
+* `parent`: the folder above; `""` for a drive (the top list is above it) and `null` for the top
+  list itself.
+* `folders[].models`: how many models lie in that folder and the folders inside it, by file name.
+  Left out when there was no time to count. In the top list each entry has `kind`: `"place"` (one
+  of the user's folders) or `"drive"`. Hidden and system folders are not listed; at most 400
+  folders are given (`truncated:true` when there were more).
+* `usable`: whether this folder can be added as a model folder.
+* `error`: `""`, or a plain-English reason why the folder can't be shown (it doesn't exist, it is
+  protected, its drive is not connected or didn't answer within about 5 seconds). The answer is
+  still 200. Folders on other computers (`\\computer\share`) are never opened by this route: they
+  come back with `usable:true` and a reason in `error`.
 
 ## Chats (stored on the PC; every device sees the same history)
 
@@ -117,6 +173,7 @@ API keys get `403` on every route they may not use (see [API keys](#api-keys)).
 | POST | `/api/server/restart` | → 202 |
 | GET | `/api/remote` | `RemoteStatus` |
 | POST | `/api/remote` | `{"mode":"off"\|"tailscale"\|"lan"}` → `RemoteStatus` |
+| POST | `/api/remote` | PC only. `{"mode":"tailscale","resolve":"replace","target":"<conflict.target>"}` or `{"mode":"tailscale","resolve":"keep-both"}` → `RemoteStatus`. Settles a Tailscale conflict, see below. Can take up to 25 seconds. |
 
 **Settings revisions.** A page sends the whole `Settings` object back with the `revision` it
 loaded. Only the fields that differ from the settings at that revision are applied, so a page
@@ -126,6 +183,39 @@ that loaded the settings a while ago doesn't undo changes made since somewhere e
 page and try again." The response always carries the new `revision`. A paired device whose page
 still lists a model folder that was removed on the PC after the page loaded also gets that `409`
 (adding a folder it never had is a `403`).
+
+**When the PC's Tailscale address is already in use.** Turning on Tailscale mode never overwrites
+what Tailscale Serve already shares on the PC's address. `RemoteStatus` then has `state: "error"`,
+a `message` that explains it in plain words (all an older page or the iPhone app needs), and next
+to it `conflict` (absent otherwise):
+
+| Field | |
+|---|---|
+| `target` | what is shared there now: an address (`"http://127.0.0.1:8765"`), a folder's path, or a few words (`"a text page"`). At most 200 characters. Send it back unchanged with `resolve: "replace"`. |
+| `listening` | `true`: a program on the PC answers at `target` right now; `false`: nothing does (probably a leftover); `null`: can't be told (not an address on this PC) |
+| `program` | the file name of that program (`"notes.exe"`) when Windows tells, else `""` |
+| `summary` | one or two plain sentences on what is there (`message` is this plus where to settle it) |
+| `address` | the address Oracle gets after "replace", e.g. `"https://pc.tail1234.ts.net"` |
+| `canReplace` | `false` when Oracle can't remove it itself (a program holds it in its own `tailscale serve` window, or it is not something Oracle knows how to remove) |
+| `keepBothUrl` | the address Oracle gets after "keep-both", e.g. `"https://pc.tail1234.ts.net:8443"`; `""` when no other port of the address is free |
+| `command` | the terminal command that removes the other share by hand, or `""` |
+
+The person at the PC then chooses, with `POST /api/remote` (`mode` must be `"tailscale"`):
+
+* `"resolve": "replace"` with `"target"` exactly as the status showed it: removes that share and
+  shares Oracle at `address` instead. Oracle reads Tailscale's configuration again first and
+  removes the share only if it is still that `target`; otherwise nothing is removed and the answer
+  is the status as it is now (usually the conflict again, with the new `target`).
+* `"resolve": "keep-both"` (no `target`): leaves the other share alone and shares Oracle on another
+  HTTPS port of the same address (8443, else 10000). `url` then carries the port
+  (`https://pc.tail1234.ts.net:8443`), and so do pairing links and QR codes. Oracle keeps using
+  that port from then on.
+
+Neither touches other ports or paths of Tailscale Serve, and neither turns on Funnel. `400` for
+anything else (`resolve` without `mode: "tailscale"`, an unknown `resolve`, `replace` without
+`target`, `keep-both` with one, a `target` over 300 characters or not a string) and when Tailscale
+refuses (the reason is in `error`); `403` for a paired device, always. When there is nothing to
+settle any more the request simply turns Tailscale mode on.
 
 `keepAwake` (on by default; any device may change it): while remote access is on and the PC runs
 on mains power, Oracle keeps Windows from putting the PC to sleep by itself. While a reply is

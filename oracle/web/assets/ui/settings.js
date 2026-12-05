@@ -10,9 +10,10 @@ import { state, set, on, navigate } from './store.js';
 import { openModal, openMenu, confirmDialog, promptDialog, choiceDialog } from './overlay.js';
 import { toast } from './toasts.js';
 import { refreshModels, unloadModel, sortedModels } from './modelpicker.js';
-import { onPC, canManageDevice, reachableFromOtherDevices, PC_ONLY_NOTE, PC_ONLY_SETTINGS } from './access.js';
+import { onPC, canManageDevice, reachableFromOtherDevices, remoteConflictView, PC_ONLY_NOTE, PC_ONLY_SETTINGS } from './access.js';
 import { openApiKeyDialog } from './apikey.js';
 import { downloadSlot, downloadState } from './downloads.js';
+import { openFolderPicker } from './folderpicker.js';
 
 const REPO_URL = 'https://github.com/ExNihilo34/oracle';
 const DOCS_URL = 'https://github.com/ExNihilo34/oracle/tree/main/docs';
@@ -183,6 +184,17 @@ async function saveSettings(patch) {
   }
 }
 
+/**
+ * Add a folder to the model folders (PC only) and have Oracle read it: the one way a folder gets
+ * there, from Settings and from first-run setup alike. A failure is shown as a toast and thrown.
+ */
+export async function addModelFolder(path) {
+  if (!Array.isArray(state.settings?.modelFolders)) await loadSettings();
+  const folders = Array.isArray(state.settings?.modelFolders) ? state.settings.modelFolders : [];
+  if (!folders.includes(path)) await saveSettings({ modelFolders: [...folders, path] });
+  api.post('/api/models/rescan', {}).catch(() => {});
+}
+
 function settingSwitch(key, label) {
   if (PC_ONLY_SETTINGS.includes(key) && isRemoteClient()) return null; // the PC would refuse it (403)
   return switchControl(state.settings?.[key] !== false && !!state.settings?.[key], (v, el) => {
@@ -306,7 +318,7 @@ function modelsInstalled(ctx) {
       r.dataset.model = m.id;
       return r;
     });
-    listBox.replaceChildren(group('On this PC', rows.length ? rows : [row({ label: 'No models yet', desc: pc ? 'Download one from the Download tab, or add a folder with .gguf files below.' : 'Download one from the Download tab.' })]));
+    listBox.replaceChildren(group('On this PC', rows.length ? rows : [row({ label: 'No models yet', desc: pc ? 'Download one from the Download tab, or add the folder your models are in below.' : 'Download one from the Download tab.' })]));
     renderBadges();
     if (focused) listBox.querySelector(`[data-model="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }
@@ -318,7 +330,15 @@ function modelsInstalled(ctx) {
   const currentFolders = () => (Array.isArray(state.settings?.modelFolders) ? state.settings.modelFolders : []);
   const addInput = h('input', { class: 'input mono', type: 'text', placeholder: 'Add a folder, e.g. D:\\AI\\Models', 'aria-label': 'Folder path', spellcheck: 'false' });
   const addBtn = h('button', { type: 'submit', class: 'btn btn-secondary' }, 'Add');
-  const addForm = h('form', { class: 'add-row' }, addInput, addBtn);
+  // "Browse…" opens the folder dialog; the folder chosen there is added like a typed one.
+  const browseBtn = h('button', { type: 'button', class: 'btn btn-secondary' }, icon('folder', 16), 'Browse…');
+  browseBtn.addEventListener('click', async () => {
+    const picked = await openFolderPicker();
+    if (!picked) return;
+    addInput.value = picked.path;
+    addForm.requestSubmit();
+  });
+  const addForm = h('form', { class: 'add-row folder-add' }, addInput, browseBtn, addBtn);
   const addRow = h('div', { class: 'row' }, addForm);
   const rescan = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, icon('refresh', 14), 'Rescan');
   rescan.addEventListener('click', async () => {
@@ -373,11 +393,13 @@ function modelsInstalled(ctx) {
     if (currentFolders().includes(v)) { toast('That folder is already in the list.', { kind: 'info' }); return; }
     addBtn.disabled = true;
     try {
-      await saveSettings({ modelFolders: [...currentFolders(), v] });
+      await addModelFolder(v);
       if (addInput.value.trim() === v) addInput.value = '';
-      api.post('/api/models/rescan', {}).catch(() => {});
       toast('Folder added. Looking for models…', { kind: 'success' });
       renderFolders();
+      // Oracle reads the folder in the background: show what it found (a big folder takes longer).
+      setTimeout(refreshModels, 1200);
+      setTimeout(refreshModels, 5000);
     } catch { /* toast shown */ }
     addBtn.disabled = false;
   });
@@ -859,6 +881,7 @@ function remotePage(ctx) {
   // Only the PC may turn remote access on or off: elsewhere the page shows the status alone.
   const pc = !isRemoteClient();
   let busy = false;
+  let shown = ''; // the status the card shows, as JSON
   const seg = !pc ? null : segmented([
     { value: 'off', label: 'Off' }, { value: 'tailscale', label: 'Tailscale (recommended)' }, { value: 'lan', label: 'Home Wi-Fi only' },
   ], remote().mode || state.settings?.remoteMode || 'off', async (mode) => {
@@ -877,20 +900,71 @@ function remotePage(ctx) {
     }
   }, { label: 'Remote access', block: true });
 
+  // Something else is already shared on the PC's Tailscale address: the person at the PC chooses
+  // (replace it, or keep both). The pressed button stays where it is, marked busy, until the PC
+  // has answered (Tailscale can take up to 25 seconds); then the card shows how things are now.
+  async function settle(choice, btn) {
+    if (busy) return;
+    busy = true;
+    for (const b of statusBox.querySelectorAll('.remote-choice .btn')) b.setAttribute('aria-disabled', 'true');
+    btn.replaceChildren(h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Working…');
+    statusBox.querySelector('.remote-wait')?.replaceChildren('Setting things up. This can take up to half a minute.');
+    let rs = null;
+    try {
+      rs = await api.post('/api/remote', choice.body);
+      if (state.settings) set({ settings: { ...state.settings, remoteMode: 'tailscale' } });
+    } catch (err) {
+      toast(err.message, { kind: 'error' });
+    }
+    busy = false;
+    const hadFocus = statusBox.contains(document.activeElement);
+    keepFocus(statusBox, () => renderStatus(rs || remote()));
+    seg?.setValue((rs || remote()).mode || 'off');
+    if (rs?.state === 'on' && rs.url) toast(`Oracle is now at ${rs.url}`, { kind: 'success' });
+    else if (rs?.conflict && choice.id === 'replace') toast('What is shared there changed in the meantime, so nothing was removed.', { kind: 'info' });
+    // The buttons are gone once it is settled: the keyboard goes on from the mode switch above.
+    if (hadFocus && !statusBox.contains(document.activeElement)) seg?.querySelector('[aria-checked="true"]')?.focus({ preventScroll: true });
+  }
+
+  function choiceRow(choice) {
+    const id = `remote-choice-${choice.id}`;
+    // A screen reader hears the button's name, then the row's two lines: what the choice does.
+    const btn = h('button', { type: 'button', class: `btn btn-sm ${choice.primary ? 'btn-primary' : 'btn-secondary'}`, 'data-focus-key': id, 'aria-describedby': `${id} ${id}-desc` }, choice.button);
+    btn.addEventListener('click', () => { if (btn.getAttribute('aria-disabled') !== 'true') settle(choice, btn); });
+    return row({ label: choice.label, desc: h('div', { class: 'row-desc', id: `${id}-desc` }, choice.desc), control: btn, cls: 'remote-choice', id });
+  }
+
   function renderStatus(rs) {
-    const [label, dot] = REMOTE_STATES[rs.state] || [rs.state || 'Off', ''];
+    shown = JSON.stringify(rs);
+    const conflict = remoteConflictView(rs, state.auth);
+    const [label, dot] = conflict ? [conflict.title, 'warn'] : REMOTE_STATES[rs.state] || [rs.state || 'Off', ''];
     const kids = [h('div', { class: 'status-card-title' }, label)];
-    if (rs.message) kids.push(h('div', { class: 'status-card-msg' }, rs.message));
+    const message = conflict ? conflict.summary : rs.message;
+    if (message) kids.push(h('div', { class: 'status-card-msg' }, message));
     if (rs.actionUrl) kids.push(externalButton(rs.state === 'needs-install' ? 'Download Tailscale' : rs.state === 'needs-login' ? 'Sign in to Tailscale' : 'Open Tailscale settings', rs.actionUrl));
     const rows = [h('div', { class: 'status-card' }, h('span', { class: `dot ${dot}`.trim() }), h('div', { class: 'row-text' }, kids))];
+    if (conflict) rows.push(...conflict.choices.map(choiceRow));
     if (rs.url) {
       const code = h('code', {}, rs.url);
       rows.push(row({ label: 'Address for your other devices', desc: h('div', { class: 'url-row' }, code), control: copyButton(() => rs.url, 'Copy address') }));
     }
-    statusBox.replaceChildren(group('Status', rows, { note: pc ? undefined : pcOnlyNote() }));
+    let note = pc ? undefined : pcOnlyNote(conflict ? conflict.pcNote : undefined);
+    if (pc && conflict) {
+      // The first line also says what is going on while a choice is being carried out.
+      note = h('div', { class: 'group-note remote-notes' },
+        h('p', { class: 'remote-wait', role: 'status' }),
+        conflict.notes.map((n) => h('p', {}, n.text, n.command ? [' ', h('code', {}, n.command), n.after ? `, ${n.after}` : ''] : null)));
+    }
+    statusBox.replaceChildren(group('Status', rows, { note }));
   }
   renderStatus(remote());
-  ctx.watch('status', () => { if (!busy) { renderStatus(remote()); seg?.setValue(remote().mode || 'off'); } });
+  // Redrawn only when remote access itself has news (the status also changes for a model that
+  // loads, a download…), and the keyboard stays on the card's button through a redraw.
+  ctx.watch('status', () => {
+    if (busy || JSON.stringify(remote()) === shown) return;
+    keepFocus(statusBox, () => renderStatus(remote()));
+    seg?.setValue(remote().mode || 'off');
+  });
 
   return h('div', {}, pageHead('Remote access'),
     h('p', { class: 'page-intro' }, 'Reach Oracle from your iPhone or another computer. Tailscale is a free private network between your own devices: nothing is opened to the public internet.'),

@@ -68,7 +68,7 @@ struct ConversationView: View {
     }
 
     private var rows: [MessageRowModel] {
-        let messages = controller.messages
+        let messages = controller.visibleMessages
         var result: [MessageRowModel] = []
         result.reserveCapacity(messages.count)
         var lastModel = ""

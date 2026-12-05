@@ -14,9 +14,11 @@
 //
 // It also plays through what goes wrong in real use: Enter / Shift+Enter, Retry, attaching a picture
 // and a failed send, Stop during a slow send, a second message during a slow one, a reply whose
-// connection stalls, another device writing in the open chat, renaming while the list refreshes,
+// connection stalls, a reply written out letter by letter (and at once with "Reduce motion", after
+// Stop, and when a chat is opened part-way), another device writing in the open chat, renaming while the list refreshes,
 // Undo with the keyboard, settings saved (also after Oracle restarted), unsaved model settings,
-// downloads that stop half-way, a failed llama.cpp install, and the sizes of what a finger taps on.
+// downloads that stop half-way, a failed llama.cpp install, something else already shared on the
+// PC's Tailscale address (replace it or keep both), and the sizes of what a finger taps on.
 //
 // The phone part runs in Chromium with an iPhone profile, and again in WebKit (Safari's engine)
 // when Playwright has it installed ("npx playwright install webkit"). The last part runs the page
@@ -25,7 +27,7 @@
 // Screenshots go to $ORACLE_SHOTS (default /tmp/claude-0/oracle-shots/). Exits non-zero on any
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
-// (setup, elsewhere, app, behaviour, problems, paired, phone, real).
+// (setup, elsewhere, app, behaviour, reveal, conflict, problems, paired, phone, real).
 import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -598,7 +600,7 @@ async function desktopApp(browser, base) {
     const here = await dlg.locator('.url-item[data-url="pc"] code').innerText();
     assert(here === `${base}/v1`, `base URL on this PC is "${here}"`);
     const there = await dlg.locator('.url-item[data-url="remote"] code').innerText();
-    assert(there === 'https://jake-pc.tail1234.ts.net/v1', `base URL for other devices is "${there}"`);
+    assert(there === 'https://my-pc.tail1234.ts.net/v1', `base URL for other devices is "${there}"`);
     await page.mouse.move(0, 0);
     await shot(page, P, 'api-key');
     await dlg.getByRole('button', { name: 'Copy API key' }).click();
@@ -733,6 +735,398 @@ async function desktopPaired(browser, base) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// First run, step 3: a model the owner already has (the search, the folder dialog) or a download
+// ---------------------------------------------------------------------------------------------
+
+/** From a fresh install to step 3 ("Choose your first model") on the PC. */
+async function toModelStep(page, base) {
+  await page.goto(`${base}/`);
+  await page.getByRole('button', { name: 'Get started' }).click();
+  await page.getByRole('button', { name: 'Install llama.cpp' }).click();
+  const cont = page.getByRole('button', { name: 'Continue' });
+  await cont.waitFor({ timeout: 20000 });
+  await cont.click();
+  await page.locator('.way-title').first().waitFor();
+}
+
+/** Both ways are on the page, under these two headings, whatever else it shows. */
+async function assertBothWays(page, when) {
+  const titles = await page.locator('.onboard .way-title').allInnerTexts();
+  assert(JSON.stringify(titles) === JSON.stringify(['Use a model I already have', 'Download a new one']), `${when}: the two ways are ${JSON.stringify(titles)}`);
+  assert(await page.locator('.onboard .choice[data-focus-key^="dl:"]').count() > 0, `${when}: no model is offered for download`);
+}
+
+const hintText = (page) => page.locator('.onboard-actions .onboard-hint').innerText();
+const inDialog = (page) => page.evaluate(() => !!document.activeElement?.closest('.folder-dialog'));
+const focusedFolder = (page) => page.evaluate(() => document.activeElement?.classList.contains('folder-item') ? document.activeElement.querySelector('.menu-label').textContent : '');
+
+async function setupOwnModels(browser, preview) {
+  const P = 'desktop';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const base = await preview(['--first-run']);
+  const folders = async () => (await getJSON(base, '/api/settings')).modelFolders;
+
+  await step(page, P, 'step 3 looks for models by itself and still offers a download', async () => {
+    await previewHelper(base, 'find?kind=found&seconds=2.5');
+    await toModelStep(page, base);
+    await page.locator('.way-wait', { hasText: 'Looking for models on this PC…' }).waitFor();
+    await assertBothWays(page, 'while searching');
+    assert(await page.getByRole('button', { name: 'Choose a folder…' }).isVisible(), 'no way to choose a folder while the search runs');
+    assert(await page.getByRole('button', { name: 'Continue' }).isDisabled(), 'Continue is on without a model');
+    assert(/Looking for your models/.test(await hintText(page)), `the hint while searching says: ${await hintText(page)}`);
+    assert(await page.locator('.way-jump').count() === 0, 'the link to the download list shows although the list is right below');
+    const dl = await page.locator('.choice[data-focus-key^="dl:"]').first().boundingBox();
+    assert(dl.y < 900, 'the download list is not on screen while the search runs');
+    await shot(page, P, 'onboarding-3-searching');
+  });
+
+  await step(page, P, 'what the search found can be used with one press', async () => {
+    const rows = page.locator('.found-folder');
+    await rows.first().waitFor();
+    assert(await page.locator('.way-wait').count() === 0, 'the progress line stays after the search');
+    const texts = await rows.allInnerTexts();
+    assert(texts.length === 2 && /^LM Studio/.test(texts[0]) && /D:\\LM Studio\\models/.test(texts[0]) && /2 models/.test(texts[0]), `the first folder reads: ${texts[0]}`);
+    assert(/D:\\AI\\Models/.test(texts[1]) && /3 models · 148 GB · Gemma 4 12B/.test(texts[1]), `the second folder reads: ${texts[1]}`);
+    await assertBothWays(page, 'with folders found');
+    assert(/Use a folder or download a model/.test(await hintText(page)), `the hint with folders found says: ${await hintText(page)}`);
+    await page.mouse.move(100, 500);
+    await shot(page, P, 'onboarding-3-found');
+    // With the keyboard: the button keeps it while the folder is read, then Continue has it.
+    const use = page.getByRole('button', { name: 'Use the folder D:\\AI\\Models' });
+    await use.focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.found-folder .btn[aria-disabled="true"]', { hasText: 'Adding…' }).waitFor();
+    assert(await focusIs(page, '.found-folder .btn'), 'the keyboard was dropped when the folder was added');
+    assert(/Reading the models/.test(await hintText(page)), `the hint while a folder is read says: ${await hintText(page)}`);
+    await page.locator('.way [role="radio"]').first().waitFor();
+    const names = await page.locator('.way [role="radio"] .hw-name').allInnerTexts();
+    assert(names.includes('Gemma 4 12B') && names.includes('Llama 3.3 8B Instruct'), `the models of the folder are not listed: ${names}`);
+    assert(await page.locator('.way [role="radio"][aria-checked="true"]').count() === 1, 'no model is chosen after the folder was added');
+    assert(await page.getByRole('button', { name: 'Continue' }).isEnabled(), 'Continue stays off with a model chosen');
+    assert(await focusIs(page, '.onboard-actions .btn-primary'), 'the keyboard is not on Continue after the folder was added');
+    assert((await hintText(page)) === '', `a hint is left next to Continue: ${await hintText(page)}`);
+    assert((await folders()).includes('D:\\AI\\Models'), 'the folder did not go into the model folders');
+    // Setup now counts as done on the PC, but this page did it: its own steps carry on.
+    assert((await getJSON(base, '/api/status')).firstRun === false, 'the preview still calls this a first run');
+    await page.waitForTimeout(400);
+    assert(await page.locator('.onboard').count() === 1, 'setup closed by itself although this page added the folder');
+    assert(await rows.count() === 1 && /LM Studio/.test(await rows.first().innerText()), 'the folder that was added is still offered');
+    await assertBothWays(page, 'with models listed');
+    await shot(page, P, 'onboarding-3-folder-added');
+  });
+
+  await step(page, P, 'folder dialog: opens with the keyboard inside, labelled, Esc gives it back', async () => {
+    const pick = page.getByRole('button', { name: 'Look in another folder…' });
+    await pick.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
+    await dialog.waitFor();
+    assert(await dialog.getAttribute('aria-modal') === 'true', 'the dialog is not modal');
+    await dialog.locator('.folder-item').first().waitFor();
+    await page.waitForFunction(() => document.activeElement?.classList.contains('folder-item'));
+    assert(await focusedFolder(page) === 'Desktop', `the keyboard starts on "${await focusedFolder(page)}"`);
+    const items = await dialog.locator('.folder-item .menu-label').allInnerTexts();
+    assert(JSON.stringify(items) === JSON.stringify(['Desktop', 'Documents', 'Downloads', 'Your user folder', 'Local disk (C:)', 'Local disk (D:)', 'Removable drive (E:)', 'Network drive (Z:)']), `the top of the dialog lists ${items}`);
+    assert(await dialog.getByRole('button', { name: 'Use this folder' }).getAttribute('aria-disabled') === 'true', 'the list of drives can be "used"');
+    assert(await dialog.getByRole('button', { name: 'Up one folder' }).getAttribute('aria-disabled') === 'true', '"Up" is on at the top');
+    assert(/Open the drive or folder/.test(await dialog.locator('.folder-status').innerText()), 'the top of the dialog does not say what to do');
+    await shot(page, P, 'folder-dialog');
+    // Tab stays inside the dialog (the list is one stop).
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('Tab');
+      assert(await inDialog(page), `Tab left the dialog after ${i + 1} presses`);
+    }
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert(await focusIs(page, '[data-focus-key="browse"]'), 'the keyboard did not return to the button that opened the dialog');
+    assert(await page.locator('.way-wait').count() === 0, 'closing the dialog added a folder');
+  });
+
+  await step(page, P, 'folder dialog: arrows, letters, Enter, Backspace and a typed path', async () => {
+    await page.getByRole('button', { name: 'Look in another folder…' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
+    const status = dialog.locator('.folder-status');
+    const field = dialog.getByRole('textbox', { name: 'Folder path' });
+    await dialog.locator('.folder-item').first().waitFor();
+    await page.waitForFunction(() => document.activeElement?.classList.contains('folder-item'));
+    await page.keyboard.press('ArrowDown');
+    assert(await focusedFolder(page) === 'Documents', `ArrowDown went to "${await focusedFolder(page)}"`);
+    await page.keyboard.press('End');
+    assert(await focusedFolder(page) === 'Network drive (Z:)', `End went to "${await focusedFolder(page)}"`);
+    await page.keyboard.press('Home');
+    await page.keyboard.press('l');
+    assert(await focusedFolder(page) === 'Local disk (C:)', `typing "l" went to "${await focusedFolder(page)}"`);
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await dialog.locator('.folder-item', { hasText: 'LM Studio' }).waitFor();
+    assert(await field.inputValue() === 'D:\\', `the path field shows ${await field.inputValue()}`);
+    assert(await focusedFolder(page) === 'AI', `after opening a drive the keyboard is on "${await focusedFolder(page)}"`);
+    assert(await dialog.locator('.folder-item', { hasText: 'AI' }).first().locator('.badge').innerText() === '3 models', 'the folder with models has no mark');
+    assert(await dialog.locator('.folder-item', { hasText: 'Games' }).locator('.badge').count() === 0, 'a folder without models is marked');
+    assert(/Oracle sees 5 models in this folder\./.test(await status.innerText()), `the drive's line says: ${await status.innerText()}`);
+    assert(await dialog.getByRole('button', { name: 'Use this folder' }).getAttribute('aria-disabled') === 'false', 'a folder that can be read cannot be used');
+    await page.mouse.move(100, 800);
+    await shot(page, P, 'folder-dialog-drive');
+    // A long name is cut, not wrapped over the mark and the arrow.
+    await page.keyboard.type('pho');
+    assert(await focusedFolder(page) === 'Photos', `typing "pho" went to "${await focusedFolder(page)}"`);
+    await page.keyboard.press('ArrowRight');
+    const long = dialog.locator('.folder-item').first();
+    await long.waitFor();
+    await page.waitForFunction(() => document.querySelector('.folder-dialog input').value === 'D:\\Photos');
+    const fits = await long.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().height < 48);
+    assert(fits, 'a long folder name breaks the row');
+    assert(/No models in this folder/.test(await status.innerText()), `a folder without models says: ${await status.innerText()}`);
+    // Backspace goes up and lands on the folder we came from.
+    await page.keyboard.press('Backspace');
+    await page.waitForFunction(() => document.querySelector('.folder-dialog input').value === 'D:\\');
+    await page.waitForFunction(() => document.activeElement?.classList.contains('folder-item'));
+    assert(await focusedFolder(page) === 'Photos', `going up landed on "${await focusedFolder(page)}"`);
+    // A folder Windows protects, and a drive that is gone: said in words, and not usable.
+    await dialog.locator('.folder-item', { hasText: 'Private' }).click();
+    await dialog.locator('.folder-status.is-problem', { hasText: 'This folder is protected' }).waitFor();
+    assert(await dialog.getByRole('button', { name: 'Use this folder' }).getAttribute('aria-disabled') === 'true', 'a protected folder can be used');
+    await shot(page, P, 'folder-dialog-protected');
+    await page.keyboard.press('Alt+ArrowUp');
+    await dialog.locator('.folder-item', { hasText: 'Private' }).waitFor();
+    await field.fill('Z:\\');
+    await page.keyboard.press('Enter');
+    await dialog.locator('.folder-status.is-problem', { hasText: 'can’t be reached right now' }).or(dialog.locator('.folder-status.is-problem', { hasText: "can't be reached right now" })).waitFor();
+    // Something that is no path: the reason, and the dialog stays where it was.
+    con.allow.push(/status of 400/);
+    await field.fill('my models');
+    await page.keyboard.press('Enter');
+    await dialog.locator('.folder-status.is-problem', { hasText: 'Type the full path of a folder' }).waitFor();
+    assert(await dialog.getByRole('button', { name: 'Use this folder' }).getAttribute('aria-disabled') === 'true', 'a path the PC refused can still be used');
+    con.allow.pop();
+    // A pasted path, opened with Enter (written the way people type it).
+    await field.fill('"e:/llm/"');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('.folder-dialog input').value === 'E:\\LLM');
+    assert(/Oracle sees 1 model in this folder\./.test(await status.innerText()), `the typed folder's line says: ${await status.innerText()}`);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+  });
+
+  await step(page, P, 'folder dialog: "Use this folder" adds it, also for a path that was only typed', async () => {
+    await page.getByRole('button', { name: 'Look in another folder…' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
+    const use = dialog.getByRole('button', { name: 'Use this folder' });
+    await dialog.locator('.folder-item').first().waitFor();
+    await dialog.getByRole('textbox', { name: 'Folder path' }).fill('e:\\llm');
+    assert(await use.getAttribute('aria-disabled') === 'false', 'a typed path cannot be used');
+    // The line under the list is about the typed path now, not about the folder that was open.
+    const typedLine = await dialog.locator('.folder-status').innerText();
+    assert(/Press Open to look inside, or use this folder as it is\./.test(typedLine), `with a typed path the line says: ${typedLine}`);
+    await use.click();
+    await dialog.waitFor({ state: 'detached' });
+    await page.locator('.way-wait', { hasText: 'Reading the models in' }).waitFor();
+    await page.locator('.way [role="radio"]', { hasText: 'Mistral Small 4 24B' }).waitFor();
+    assert((await folders()).includes('E:\\LLM'), `the folder was saved as ${await folders()}`);
+    assert(await page.locator('.way [role="radio"][aria-checked="true"]').count() === 1, 'the choice was lost when a folder was added');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('button', { name: 'Start chatting' }).waitFor();
+    assert(/add a folder with models you have/.test(await page.locator('.onboard').innerText()), 'the last step does not say where folders are added later');
+    await page.getByRole('button', { name: 'Start chatting' }).click();
+    await composer(page).waitFor();
+  });
+
+  // ---- a PC without models: nothing is found, the download list is right there ----
+  const base2 = await preview(['--first-run']);
+  const page2 = await ctx.newPage();
+  const con2 = watchConsole(page2, P);
+  await page.close();
+
+  await step(page2, P, 'nothing found: where Oracle looked, "Choose a folder…" and the download list', async () => {
+    await previewHelper(base2, 'find?kind=none&seconds=0.4');
+    await toModelStep(page2, base2);
+    const note = page2.locator('.way-note', { hasText: 'found no models' });
+    await note.waitFor();
+    assert(/^Oracle looked in your own folders, in other AI apps and on your drives and found no models\.$/.test(await note.innerText()), `the sentence reads: ${await note.innerText()}`);
+    await assertBothWays(page2, 'with nothing found');
+    assert(await page2.getByRole('button', { name: 'Choose a folder…' }).isVisible(), '"Choose a folder…" is missing');
+    const dl = await page2.locator('.choice[data-focus-key^="dl:"]').first().boundingBox();
+    assert(dl.y + dl.height < 900, 'the download list is not on screen when nothing was found');
+    assert(/Choose a folder or download a model to continue\./.test(await hintText(page2)), `the hint with nothing found says: ${await hintText(page2)}`);
+    await page2.mouse.move(100, 500);
+    await shot(page2, P, 'onboarding-3-nothing-found');
+    // Ollama's models can't be used: said once, with the way out.
+    await previewHelper(base2, 'find?kind=ollama&seconds=0.2');
+    await page2.getByRole('button', { name: 'Search again' }).click();
+    await page2.locator('.way-note', { hasText: 'Ollama' }).waitFor();
+    // The search ran out of time, or could not start: said plainly, and both ways stay.
+    await previewHelper(base2, 'find?kind=partial&seconds=0.2');
+    await page2.getByRole('button', { name: 'Search again' }).click();
+    await page2.locator('.way-note', { hasText: 'didn’t have time to look everywhere' }).waitFor();
+    await page2.locator('.found-folder').first().waitFor();
+    con2.allow.push(/status of 503/);
+    await previewHelper(base2, 'find?kind=busy');
+    await page2.getByRole('button', { name: 'Search again' }).click();
+    await page2.locator('.way-note', { hasText: 'still waiting for another folder' }).waitFor();
+    con2.allow.pop();
+    await assertBothWays(page2, 'after a search that failed');
+    assert(await page2.getByRole('button', { name: 'Choose a folder…' }).isVisible(), '"Choose a folder…" is gone after a failed search');
+  });
+
+  await step(page2, P, 'a folder without models says so and changes nothing', async () => {
+    await page2.getByRole('button', { name: 'Choose a folder…' }).click();
+    const dialog = page2.getByRole('dialog', { name: 'Choose a folder' });
+    await dialog.locator('.folder-item').first().waitFor();
+    await dialog.getByRole('textbox', { name: 'Folder path' }).fill('D:\\Backups');
+    await dialog.getByRole('button', { name: 'Use this folder' }).click();
+    await page2.locator('.way-wait', { hasText: 'Reading the models in' }).waitFor();
+    assert(await focusIs(page2, '[data-focus-key="browse"]'), 'the keyboard was dropped while the folder was read');
+    await page2.locator('.way-note', { hasText: 'Oracle found no new models it can use in D:\\Backups' }).waitFor({ timeout: 15000 });
+    assert(await page2.getByRole('button', { name: 'Continue' }).isDisabled(), 'Continue is on although the folder had no models');
+    await assertBothWays(page2, 'after an empty folder');
+    await shot(page2, P, 'onboarding-3-folder-empty');
+  });
+
+  await step(page2, P, 'download running: the hint follows it, the first way stays', async () => {
+    const first = page2.locator('.choice[data-focus-key^="dl:"]').first();
+    await first.getByRole('button', { name: 'Download', exact: true }).click();
+    await first.locator('.card-progress').waitFor();
+    await page2.waitForFunction(() => /Continue becomes available when the download finishes/.test(document.querySelector('.onboard-hint')?.textContent || ''));
+    await assertBothWays(page2, 'while downloading');
+    assert(await page2.getByRole('button', { name: 'Choose a folder…' }).isVisible(), '"Choose a folder…" is gone while a download runs');
+    await page2.waitForTimeout(600);
+    await shot(page2, P, 'onboarding-3-download-running');
+    await page2.locator('.way [role="radio"][aria-checked="true"]').waitFor({ timeout: 20000 });
+    assert(await page2.getByRole('button', { name: 'Continue' }).isEnabled(), 'Continue stays off after the download');
+  });
+
+  // ---- setup finished elsewhere while this page only looked: it still closes by itself ----
+  const base3 = await preview(['--first-run']);
+  const page3 = await ctx.newPage();
+  const con3 = watchConsole(page3, P);
+  await page2.close();
+
+  await step(page3, P, 'looking for models is not "this page set it up": setup still closes when finished elsewhere', async () => {
+    await previewHelper(base3, 'find?kind=found&seconds=30');
+    let cancelled = false;
+    page3.on('request', (r) => { if (r.url().endsWith('/api/models/find/cancel')) cancelled = true; });
+    // llama.cpp was installed from the tray: this page has done nothing itself so far.
+    await page3.goto(`${base3}/`);
+    await page3.getByRole('button', { name: 'Get started' }).click();
+    await previewHelper(base3, 'finish-setup?models=0');
+    await page3.getByRole('button', { name: 'Continue' }).click();
+    await page3.locator('.way-wait', { hasText: 'Looking for models on this PC…' }).waitFor();
+    await postJSON(base3, '/__preview/finish-setup');
+    await page3.locator('.onboard').waitFor({ state: 'detached' });
+    await composer(page3).waitFor();
+    // The search nobody waits for any more is ended on the PC.
+    await until(async () => cancelled, 'the search to be cancelled');
+  });
+
+  // ---- many models and folders: the lists start short, so the second way stays near ----
+  const page4 = await ctx.newPage();
+  const con4 = watchConsole(page4, P);
+  await page3.close();
+  await step(page4, P, 'models Oracle knows already come first; the search and the folder dialog stay within reach', async () => {
+    const base5 = await preview(['--first-run']);
+    const known = Array.from({ length: 7 }, (_, i) => ({ id: `m${i}`, name: `Model ${i + 1}`, quant: 'Q4_K_M', params: '8B', sizeBytes: 5e9, vision: false,
+      source: 'folder', path: `C:\\Users\\Alex\\Models\\m${i}.gguf`, state: 'unloaded', current: false, settings: {}, fit: i === 5 ? 'gpu' : 'cpu', fitText: i === 5 ? 'Fits your GPU' : 'Runs on the processor', usable: true }));
+    await page4.route('**/api/models', (route) => (route.request().method() === 'GET' ? route.fulfill({ json: { current: '', models: known } }) : route.continue()));
+    let searched = 0;
+    page4.on('request', (r) => { if (r.url().endsWith('/api/models/find')) searched++; });
+    await previewHelper(base5, 'find?kind=found&seconds=0.3');
+    await toModelStep(page4, base5);
+    const radios = page4.locator('.way [role="radio"]');
+    await radios.first().waitFor();
+    assert(await radios.count() === 4, `${await radios.count()} of 7 models are shown at first`);
+    assert(/Model 6/.test(await page4.locator('.way [role="radio"][aria-checked="true"]').innerText()), 'the model that fits best is not chosen, or not among those shown');
+    assert(await page4.getByRole('button', { name: 'Continue' }).isEnabled(), 'Continue is off with models on the PC');
+    await page4.waitForTimeout(500);
+    assert(searched === 0, 'the PC was searched although Oracle knows models already');
+    assert(await page4.getByRole('button', { name: 'Look in another folder…' }).isVisible() && await page4.getByRole('button', { name: 'Search this PC' }).isVisible(), 'the folder dialog or the search is out of reach');
+    await assertBothWays(page4, 'with models known');
+    await shot(page4, P, 'onboarding-3-models-known');
+    // The second way is named next to the first heading, and one press goes there.
+    await page4.getByRole('button', { name: 'or download a new one' }).focus();
+    await page4.keyboard.press('Enter');
+    assert(await page4.evaluate(() => document.activeElement?.id) === 'way-get', 'the keyboard is not on "Download a new one" after the link to it');
+    const getY = (await page4.locator('#way-get').boundingBox()).y;
+    assert(getY >= 0 && getY < 700, `"Download a new one" is at ${Math.round(getY)}px after the link to it`);
+    await page4.getByRole('button', { name: 'Show all 7 models' }).click();
+    await page4.waitForFunction(() => document.querySelectorAll('.way [role="radio"]').length === 7);
+    assert(/Model 4/.test(await page4.evaluate(() => document.activeElement?.textContent || '')), 'the keyboard is not on the first model that was added to the list');
+    await page4.getByRole('button', { name: 'Search this PC' }).click();
+    await page4.locator('.found-folder').first().waitFor();
+    assert(searched === 1, `the search ran ${searched} times`);
+    await page4.unroute('**/api/models');
+  });
+
+  await step(page4, P, 'long lists start short and open with "Show all"', async () => {
+    const base4 = await preview(['--first-run']);
+    const many = Array.from({ length: 9 }, (_, i) => ({ path: `D:\\Models\\Set ${i + 1}`, name: `Set ${i + 1}`, app: '', models: 2, sizeBytes: 9e9, names: ['Alpha', 'Beta'] }));
+    await page4.route('**/api/models/find', (route) => route.fulfill({ json: { folders: many, complete: true, ollama: false } }));
+    await toModelStep(page4, base4);
+    await page4.locator('.found-folder').first().waitFor();
+    assert(await page4.locator('.found-folder').count() === 3, `${await page4.locator('.found-folder').count()} folders are shown at first`);
+    const more = page4.getByRole('button', { name: 'Show all 9 folders' });
+    await more.focus();
+    await page4.keyboard.press('Enter');
+    await page4.waitForFunction(() => document.querySelectorAll('.found-folder').length === 9);
+    assert(await page4.evaluate(() => document.activeElement?.getAttribute('aria-label')) === 'Use the folder D:\\Models\\Set 4', 'the keyboard is not on the first folder that was added to the list');
+    await assertBothWays(page4, 'with many folders');
+  });
+
+  await step(page4, P, 'no console errors (own models)', async () => {
+    const all = [...con.errors, ...con2.errors, ...con3.errors, ...con4.errors];
+    assert(all.length === 0, `console errors: ${all.join(' | ')}`);
+  });
+  await ctx.close();
+}
+
+/** Settings → Models → Model folders: "Browse…" opens the same folder dialog. */
+async function settingsBrowse(browser, base) {
+  const P = 'desktop';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+
+  await step(page, P, 'settings: Browse… adds a folder through the folder dialog', async () => {
+    await page.goto(`${base}/`);
+    await composer(page).waitFor();
+    await openSettingsTab(page, 'models');
+    const browse = page.locator('.settings-page form.add-row').getByRole('button', { name: 'Browse…' });
+    await browse.scrollIntoViewIfNeeded();
+    await shot(page, P, 'settings-models-folders');
+    await browse.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
+    await dialog.locator('.folder-item').first().waitFor();
+    await shot(page, P, 'settings-folder-dialog');
+    // Esc closes the folder dialog only, and Settings is still there underneath.
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert(await page.locator('.settings').count() === 1, 'Esc in the folder dialog closed Settings too');
+    assert(await focusIs(page, '.settings-page form.add-row .btn'), 'the keyboard did not return to Browse…');
+    assert(!(await getJSON(base, '/api/settings')).modelFolders.includes('E:\\LLM'), 'the preview already has the folder');
+    await page.keyboard.press('Enter');
+    await dialog.locator('.folder-item', { hasText: 'Removable drive (E:)' }).click();
+    await dialog.locator('.folder-item', { hasText: 'LLM' }).click();
+    await page.waitForFunction(() => document.querySelector('.folder-dialog input').value === 'E:\\LLM');
+    await dialog.getByRole('button', { name: 'Use this folder' }).click();
+    await dialog.waitFor({ state: 'detached' });
+    await page.locator('.toast', { hasText: 'Folder added. Looking for models…' }).waitFor();
+    await page.locator('.settings-page .folder-row', { hasText: 'E:\\LLM' }).waitFor();
+    assert((await getJSON(base, '/api/settings')).modelFolders.includes('E:\\LLM'), 'the folder was not saved');
+    await page.locator('.settings-page .model-row-name', { hasText: 'Mistral Small 4 24B' }).waitFor({ timeout: 8000 });
+    assert(await page.locator('.settings-page form.add-row input').inputValue() === '', 'the path stays in the field after it was added');
+  });
+
+  await step(page, P, 'no console errors (settings browse)', async () => {
+    assert(con.errors.length === 0, `console errors: ${con.errors.join(' | ')}`);
+  });
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------------------------------------
 // First run finished somewhere else (the tray, another tab): setup closes into the chat
 // ---------------------------------------------------------------------------------------------
 
@@ -774,6 +1168,23 @@ async function pairedSetup(browser, base) {
     assert(await page.getByRole('button', { name: /Install llama\.cpp|Try again/ }).count() === 0, 'a paired device is offered the Install button');
     await page.waitForTimeout(300);
     await shot(page, P, 'onboarding-engine');
+  });
+
+  await step(page, P, 'setup offers both ways to a model, and says where folders are chosen', async () => {
+    // What reads the PC's folders is for the PC itself: a paired device never asks for it.
+    const asked = [];
+    page.on('request', (r) => { if (/\/api\/(models\/find|folders\/list)/.test(r.url())) asked.push(r.url()); });
+    await previewHelper(base, 'finish-setup?models=0'); // llama.cpp was installed on the PC
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.locator('.way-title').first().waitFor();
+    await assertBothWays(page, 'on a paired device');
+    const note = page.locator('.way .pc-only-note');
+    assert(await note.innerText() === 'To use models that are already on the PC, choose their folder on the PC running Oracle.', `the note reads: ${await note.innerText()}`);
+    assert(await page.getByRole('button', { name: /Choose a folder|Look in another folder|Search/ }).count() === 0, 'a paired device is offered the PC\'s folders');
+    assert(await hintText(page) === 'Download a model to continue. You can add more later.', `the hint reads: ${await hintText(page)}`);
+    await page.waitForTimeout(600);
+    assert(asked.length === 0, `a paired device asked for the PC's folders: ${asked}`);
+    await shot(page, P, 'onboarding-3-model');
     await postJSON(base, '/__preview/finish-setup');
     await page.locator('.onboard').waitFor({ state: 'detached' });
     await composer(page).waitFor();
@@ -1354,8 +1765,11 @@ async function desktopBehaviour(browser, base) {
     const length = () => lastAssistant(page2).locator('.msg-body').innerText().then((t) => t.length);
     await page2.waitForFunction(() => ([...document.querySelectorAll('.msg-assistant .msg-body')].pop()?.innerText.length || 0) > 80);
     await previewHelper(base, 'stall-streams');
+    // What had arrived is still being written out for a moment: wait until the text stands still.
+    let stuck = -1;
+    await until(async () => { const n = await length(); const same = n === stuck; stuck = n; return same; }, 'the text to stand still');
     await page2.waitForTimeout(500);
-    const stuck = await length();
+    assert(await length() === stuck, 'the text did not stand still');
     await page2.waitForTimeout(1200);
     assert(await length() === stuck, 'the preview did not stall the reply');
     con2.allow.push(/status of 503|Failed to load resource/);
@@ -1366,6 +1780,440 @@ async function desktopBehaviour(browser, base) {
     await page2.waitForFunction(() => !document.querySelector('.send-btn.is-stop'));
     con2.allow.pop();
     assert(con2.errors.length === 0, `console errors: ${con2.errors.join(' | ')}`);
+  });
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------------------------------------
+// A reply being written: letters flow in at an even pace instead of arriving in chunks
+// ---------------------------------------------------------------------------------------------
+
+/** Notes the newest reply's text on every frame it changes (in the page, so no frame is missed). */
+const watchReply = (page) => page.evaluate(() => {
+  const w = { on: true, samples: [] };
+  window.__reply = w;
+  let before = '';
+  const tick = () => {
+    if (!w.on) return;
+    const m = [...document.querySelectorAll('.msg-assistant')].pop();
+    const body = m?.querySelector('.msg-body');
+    if (body && !body.querySelector('.msg-pending-dots')) {
+      const prose = body.cloneNode(true);
+      for (const el of prose.querySelectorAll('pre, code')) el.remove();
+      const s = {
+        t: performance.now(),
+        text: body.textContent.replace(/\s+/g, ''),
+        prose: prose.textContent,
+        writing: !!document.querySelector('.send-btn.is-stop'),
+        stopped: !!m.querySelector('.msg-stopped'),
+        actions: !!m.querySelector('.msg-actions:not([hidden])'),
+        dot: !!body.querySelector('.stream-dot'),
+      };
+      const key = `${s.text.length}|${s.writing}|${s.stopped}|${s.actions}|${s.dot}`;
+      if (key !== before) { before = key; w.samples.push(s); }
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+});
+const replySamples = (page, stop = false) => page.evaluate((end) => {
+  if (end) window.__reply.on = false;
+  return window.__reply.samples;
+}, stop);
+/** How the page draws a finished reply with this text (the reply minus the streaming dot must match). */
+const drawnPlain = (page, content) => page.evaluate(async (text) => {
+  const { renderMarkdown } = await import('/assets/markdown.js');
+  const div = document.createElement('div');
+  div.innerHTML = renderMarkdown(text);
+  return div.innerHTML;
+}, content);
+const squeeze = (s) => s.replace(/\s+/g, '');
+/** The lengths (without white space) the reply has after each piece the preview sends: two words at a time. */
+function chunkEnds(content) {
+  const words = content.match(/\S+\s*|\n+/g) || [];
+  const ends = new Set([0]);
+  let n = 0;
+  for (let k = 0; k < words.length; k += 2) {
+    n += squeeze(words.slice(k, k + 2).join('')).length;
+    ends.add(n);
+  }
+  return ends;
+}
+const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] ?? 0;
+
+async function replyReveal(browser, base) {
+  const P = 'desktop';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const newChat = async (p = page) => {
+    await p.locator('.sidebar .nav-row').first().click();
+    await p.locator('.main.is-empty').waitFor();
+  };
+  const serverReply = async (p = page) => (await getJSON(base, `/api/chats/${chatIdOf(p)}`)).messages.filter((m) => m.role === 'assistant').pop();
+  const growth = (samples) => samples.slice(1).map((s, i) => s.text.length - samples[i].text.length).filter((n) => n !== 0);
+
+  await step(page, P, 'a reply is written letter by letter, not in the chunks it arrives in', async () => {
+    await page.goto(`${base}/`);
+    await composer(page).waitFor();
+    await watchReply(page);
+    await sendMessage(page, 'Give me a long answer about lakes');
+    await page.waitForURL(/#\/chat\//);
+    await page.waitForFunction(() => window.__reply.samples.length && window.__reply.samples.at(-1).text.length > 500);
+    const samples = (await replySamples(page)).filter((s) => s.writing);
+    const sofar = (await serverReply()).content; // read after the frames: it has all they showed, and more
+    const full = squeeze(sofar);
+    const ends = chunkEnds(sofar);
+    for (let i = 1; i < samples.length; i++) {
+      assert(samples[i].text.startsWith(samples[i - 1].text), `the text on screen changed instead of growing: "${samples[i - 1].text.slice(-30)}" then "${samples[i].text.slice(-30)}"`);
+    }
+    const last = samples.at(-1);
+    assert(full.startsWith(last.text), 'the text on screen is not the start of the reply');
+    const steps = growth(samples);
+    assert(steps.length > 60, `only ${steps.length} changes for 500 letters: the text arrives in chunks`);
+    assert(median(steps) <= 5, `the text grows ${median(steps)} letters at a time`);
+    assert(Math.max(...steps) <= 40, `the text jumped by ${Math.max(...steps)} letters at once`);
+    const between = samples.filter((s) => !ends.has(s.text.length)).length / samples.length;
+    assert(between > 0.5, `only ${Math.round(between * 100)}% of the frames showed part of a chunk`);
+    assert(samples.every((s) => s.dot && !s.actions), 'the streaming dot or the hidden actions changed while the reply was being written');
+    await shot(page, P, 'reveal-writing');
+  });
+
+  await step(page, P, 'Stop shows everything received at once', async () => {
+    await page.locator('.send-btn.is-stop').click();
+    await lastAssistant(page).locator('.msg-stopped').waitFor({ timeout: 6000 });
+    await page.waitForFunction(() => !document.querySelector('.send-btn.is-stop'));
+    await page.waitForTimeout(400);
+    const samples = await replySamples(page, true);
+    const reply = await serverReply();
+    assert(reply.error === 'Stopped', `the PC says "${reply.error}"`);
+    const first = samples.find((s) => s.stopped);
+    assert(first && first.text === squeeze(reply.content), 'the reply was still being typed out after it had stopped');
+    assert(samples.at(-1).text === first.text, 'the text changed after the reply had stopped');
+    const html = await lastAssistant(page).locator('.msg-body').innerHTML();
+    assert(html === await drawnPlain(page, reply.content), 'the stopped reply is not drawn like a finished one');
+  });
+
+  await step(page, P, 'a reply with Markdown shows no raw syntax on the way and ends exactly as before', async () => {
+    await newChat();
+    await watchReply(page);
+    await sendMessage(page, 'How does Oracle run models?');
+    await page.waitForURL(/#\/chat\//);
+    await waitReplyDone(page);
+    await lastAssistant(page).locator('.msg-actions:not([hidden])').waitFor();
+    const samples = await replySamples(page, true);
+    const reply = await serverReply();
+    const plain = await drawnPlain(page, reply.content);
+    assert(await lastAssistant(page).locator('.msg-body').innerHTML() === plain, 'the finished reply is not drawn like a plain rendering of its text');
+    const final = samples.at(-1).text;
+    assert(final.length > 400, 'the reply is too short to say anything');
+    for (const s of samples) {
+      assert(final.startsWith(s.text), `text that is not in the finished reply was on screen: "${s.text.slice(-40)}"`);
+      const raw = /\*\*|\]\(|https?:\/\/|`|^#{1,6} |^\s*[-*] \[[ x]\]|^\s*\|/m.exec(s.prose);
+      assert(!raw, `raw Markdown was on screen: "${s.prose.slice(Math.max(0, (raw?.index ?? 0) - 30), (raw?.index ?? 0) + 12)}"`);
+      assert(!s.actions || s.text === final, 'Copy and Regenerate showed before the whole reply was on screen');
+    }
+    const steps = growth(samples);
+    assert(median(steps) <= 8, `the text grows ${median(steps)} letters at a time`);
+    // When the PC has finished, what is left is written out quickly and then the reply is final.
+    const done = samples.find((s) => !s.writing);
+    const whole = samples.find((s) => s.text === final && !s.dot);
+    assert(done && whole && whole.t - done.t <= 600, `the reply took ${Math.round(whole?.t - done?.t)} ms to finish after the PC had`);
+    await shot(page, P, 'reveal-finished');
+  });
+
+  await step(page, P, 'thinking is written out the same way while it is open', async () => {
+    await newChat();
+    await sendMessage(page, 'Please think about this');
+    await page.waitForURL(/#\/chat\//);
+    const toggle = lastAssistant(page).locator('.thinking-toggle');
+    await toggle.waitFor();
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+    const lengths = await page.evaluate(() => new Promise((resolve) => {
+      const seen = [];
+      const end = performance.now() + 900;
+      const tick = (now) => {
+        const el = [...document.querySelectorAll('.msg-assistant .thinking-body')].pop();
+        const n = el ? el.textContent.length : 0;
+        if (n && n !== seen.at(-1)) seen.push(n);
+        if (now < end) requestAnimationFrame(tick); else resolve(seen);
+      };
+      requestAnimationFrame(tick);
+    }));
+    const steps = lengths.slice(1).map((n, i) => n - lengths[i]);
+    assert(steps.length > 10 && steps.every((n) => n > 0), `the thinking did not grow steadily (${steps.length} changes)`);
+    assert(median(steps) <= 5, `the thinking grows ${median(steps)} letters at a time`);
+    await waitReplyDone(page);
+    const reply = await serverReply();
+    assert(squeeze(await lastAssistant(page).locator('.thinking-body').textContent()) === squeeze(reply.reasoning), 'the thinking on screen is not what the PC has');
+  });
+
+  await step(page, P, 'scrolling up while a reply is written is left alone; "Jump to latest" follows again', async () => {
+    await page.setViewportSize({ width: 1440, height: 520 });
+    await newChat();
+    await sendMessage(page, 'Give me a long answer about mountains');
+    await page.waitForURL(/#\/chat\//);
+    const scroller = page.locator('.scroller');
+    const gap = () => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+    await page.waitForFunction(() => { const el = document.querySelector('.scroller'); return el.scrollHeight - el.clientHeight > 260; }, null, { timeout: 20000 });
+    assert(await gap() < 2, 'the view did not follow the reply');
+    await scroller.hover();
+    await page.mouse.wheel(0, -200);
+    await page.locator('.jump-btn:not([hidden])').waitFor();
+    const top = await scroller.evaluate((el) => el.scrollTop);
+    const height = await scroller.evaluate((el) => el.scrollHeight);
+    await page.waitForFunction((h) => document.querySelector('.scroller').scrollHeight > h + 40, height, { timeout: 8000 });
+    assert(Math.abs(await scroller.evaluate((el) => el.scrollTop) - top) < 2, 'the view moved while the reader had scrolled up');
+    await page.locator('.jump-btn').click();
+    await until(async () => await gap() < 2, 'the view to reach the latest text');
+    const height2 = await scroller.evaluate((el) => el.scrollHeight);
+    await page.waitForFunction((h) => document.querySelector('.scroller').scrollHeight > h + 40, height2, { timeout: 8000 });
+    assert(await gap() < 2, 'the view stopped following the reply');
+    await page.locator('.send-btn.is-stop').click();
+    await page.waitForFunction(() => !document.querySelector('.send-btn.is-stop'));
+    await page.setViewportSize({ width: 1440, height: 900 });
+  });
+
+  await step(page, P, 'opening a chat whose reply is being written shows what there is at once', async () => {
+    const made = await postJSON(base, '/api/chats', {});
+    await postJSON(base, `/api/chats/${made.id}/send`, { content: 'Give me a long answer about the sea' });
+    await until(async () => (await getJSON(base, `/api/chats/${made.id}`)).messages.at(-1).content.length > 400, 'the reply to get going', 8000);
+    await newChat();
+    await watchReply(page);
+    await page.goto(`${base}/#/chat/${made.id}`);
+    await page.waitForFunction(() => window.__reply.samples.length > 12);
+    const samples = await replySamples(page, true);
+    assert(samples[0].text.length > 300, `the reply was typed out from the start again (${samples[0].text.length} letters in its first frame)`);
+    const steps = growth(samples);
+    assert(median(steps) <= 5, `after that the text grows ${median(steps)} letters at a time`);
+    await page.locator('.send-btn.is-stop').click();
+    await page.waitForFunction(() => !document.querySelector('.send-btn.is-stop'));
+  });
+
+  await step(page, P, 'no console errors (reply being written)', async () => {
+    assert(con.errors.length === 0, `console errors: ${con.errors.join(' | ')}`);
+  });
+  await ctx.close();
+
+  // "Reduce motion": the text shows as it arrives.
+  const calm = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, reducedMotion: 'reduce' });
+  calm.setDefaultTimeout(10000);
+  const page2 = await calm.newPage();
+  const con2 = watchConsole(page2, P);
+  await step(page2, P, 'with "Reduce motion" a reply shows as it arrives', async () => {
+    await page2.goto(`${base}/`);
+    await composer(page2).waitFor();
+    await watchReply(page2);
+    await sendMessage(page2, 'Give me a long answer about deserts');
+    await page2.waitForURL(/#\/chat\//);
+    await page2.waitForFunction(() => window.__reply.samples.length && window.__reply.samples.at(-1).text.length > 500);
+    const samples = (await replySamples(page2, true)).filter((s) => s.writing);
+    const ends = chunkEnds((await serverReply(page2)).content);
+    const between = samples.filter((s) => !ends.has(s.text.length));
+    assert(between.length === 0, `${between.length} of ${samples.length} frames showed part of a chunk`);
+    assert(median(growth(samples)) >= 6, 'the text still grows a few letters at a time');
+    await page2.locator('.send-btn.is-stop').click();
+    await lastAssistant(page2).locator('.msg-stopped').waitFor({ timeout: 6000 });
+    const reply = await serverReply(page2);
+    assert(squeeze(await lastAssistant(page2).locator('.msg-body').textContent()) === squeeze(reply.content), 'the stopped reply is not all there');
+    assert(con2.errors.length === 0, `console errors: ${con2.errors.join(' | ')}`);
+  });
+  await calm.close();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Remote access: something else is already shared on the PC's Tailscale address
+// ---------------------------------------------------------------------------------------------
+
+async function remoteConflict(browser, base) {
+  const P = 'desktop';
+  const TITLE = 'The Tailscale address is already in use';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  /** Puts the preview into one of its conflicts and returns the status it then gives. */
+  const conflict = (kind) => postJSON(base, `/__preview/remote-conflict?kind=${kind}`);
+  const pane = page.locator('.settings-page');
+  const card = pane.locator('.status-card');
+  const choice = (name) => pane.locator('.remote-choice').getByRole('button', { name });
+  const buttons = () => pane.locator('.remote-choice .btn').allInnerTexts().then((t) => t.join(', '));
+  const isMain = (name) => choice(name).evaluate((b) => b.classList.contains('btn-primary'));
+  const address = pane.locator('.url-row code');
+  const toastSays = (re) => page.locator('.toast', { hasText: re }).first().waitFor();
+  /** What was sent to POST /api/remote from here on. */
+  const sent = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/api/remote')) sent.push(r.postDataJSON()); });
+
+  await step(page, P, 'Tailscale address in use: what is there, then two choices', async () => {
+    await page.goto(`${base}/#/settings/remote`);
+    await card.waitFor();
+    const st = await conflict('leftover');
+    await card.locator('.status-card-title', { hasText: TITLE }).waitFor();
+    assert(await card.locator('.dot.warn').count() === 1, 'the card should carry the warning dot');
+    const said = await card.locator('.status-card-msg').innerText();
+    assert(said === st.conflict.summary, `the card says "${said}"`);
+    assert(/nothing is running there any more/.test(said) && said.includes('http://127.0.0.1:8765'), `a leftover is not explained: "${said}"`);
+    assert(said.split(/(?<=\.)\s+/).length <= 2 && said.length < 200, `the explanation is long: "${said}"`);
+    assert(await buttons() === 'Replace, Keep both', `the choices are "${await buttons()}"`);
+    assert(await isMain('Replace') && !(await isMain('Keep both')), 'for a leftover, Replace should be the main button');
+    // Each button comes with one line on what happens, also for a screen reader.
+    const told = (name) => choice(name).evaluate((b) => b.getAttribute('aria-describedby').split(' ').map((id) => document.getElementById(id)?.innerText || '').join(' | '));
+    assert((await told('Replace')) === `Use this address for Oracle | Removes the leftover. Oracle will be at ${st.conflict.address}.`, `Replace is described as "${await told('Replace')}"`);
+    assert((await told('Keep both')) === `Give Oracle its own address | Leaves the other one as it is. Oracle will be at ${st.conflict.keepBothUrl}.`, `Keep both is described as "${await told('Keep both')}"`);
+    assert(/:8443$/.test(st.conflict.keepBothUrl), `the second address is "${st.conflict.keepBothUrl}"`);
+    // The command for doing it by hand is small print under the card, and it is the right one.
+    const small = pane.locator('.remote-notes');
+    assert((await small.locator('code').innerText()) === 'tailscale serve --https=443 --set-path=/ off', `the command shown is "${await small.locator('code').innerText()}"`);
+    assert((await small.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))) < (await card.locator('.status-card-title').evaluate((el) => parseFloat(getComputedStyle(el).fontSize))), 'the command line is not small print');
+    assert(await address.count() === 0, 'an address is shown while Oracle is not reachable');
+    await shot(page, P, 'remote-conflict-leftover');
+
+    // A program that is running there: keeping both is the main choice, and it is named.
+    await conflict('running');
+    await card.locator('.status-card-msg', { hasText: 'example-notes.exe' }).waitFor();
+    assert(/It is running right now at http:\/\/127\.0\.0\.1:8765\./.test(await card.locator('.status-card-msg').innerText()), 'a running program is not explained');
+    assert(await isMain('Keep both') && !(await isMain('Replace')), 'while the other program runs, Keep both should be the main button');
+    await shot(page, P, 'remote-conflict-running');
+
+    // No other address free: one button, and a line saying why.
+    await conflict('full');
+    await pane.locator('.remote-notes', { hasText: 'Keeping both isn’t possible' }).waitFor();
+    assert(await buttons() === 'Replace', `with no address left the choices are "${await buttons()}"`);
+    // A program that holds the address in its own window: nothing to remove, no command.
+    await conflict('window');
+    await card.locator('.status-card-msg', { hasText: 'free again when that program closes' }).waitFor();
+    assert(await buttons() === 'Keep both', `for an open window the choices are "${await buttons()}"`);
+    assert(await pane.locator('.remote-notes code').count() === 0, 'a command is shown that would not help');
+    assert(sent.length === 0, `something was sent without a click: ${JSON.stringify(sent)}`);
+  });
+
+  await step(page, P, 'Tailscale address in use: Keep both with the keyboard, busy, then on with the new address', async () => {
+    const st = await conflict('running');
+    await choice('Keep both').waitFor();
+    // Tab from the mode switch reaches both buttons, with a visible focus ring.
+    await pane.locator('.segmented [role="radio"]').last().focus();
+    await page.keyboard.press('Tab');
+    assert(await focusIs(page, '.remote-choice .btn[data-focus-key="remote-choice-replace"]'), 'Tab from the switch does not reach Replace');
+    await page.keyboard.press('Tab');
+    assert(await focusIs(page, '.remote-choice .btn[data-focus-key="remote-choice-keep-both"]'), 'Tab does not reach Keep both');
+    const ring = await choice('Keep both').evaluate((b) => { const cs = getComputedStyle(b); return `${cs.outlineStyle} ${cs.outlineWidth} ${cs.boxShadow}`; });
+    assert(!/^none \S+ none$/.test(ring), `no focus ring on the button (${ring})`);
+    // A status that arrives for another reason leaves the focus where it is.
+    await previewHelper(base, 'remote-conflict?kind=running');
+    await page.waitForTimeout(300);
+    assert(await focusIs(page, '.remote-choice .btn[data-focus-key="remote-choice-keep-both"]'), 'the focus left the button when the status arrived again');
+    await page.keyboard.press('Enter');
+    // Busy: the pressed button says so, neither reacts, and a line says how long it can take.
+    const busy = pane.locator('.remote-choice .btn', { hasText: 'Working…' });
+    await busy.waitFor();
+    assert(await pane.locator('.remote-choice .btn[aria-disabled="true"]').count() === 2, 'both buttons should be off while it works');
+    assert(await busy.locator('.spinner').count() === 1, 'no spinner on the busy button');
+    assert(/up to half a minute/.test(await pane.locator('.remote-wait[role="status"]').innerText()), 'no line saying that it can take a while');
+    await page.keyboard.press('Enter');
+    await pane.locator('.remote-choice .btn', { hasText: 'Replace' }).click({ force: true });
+    await shot(page, P, 'remote-conflict-busy');
+    // Settled: the ordinary "On" card with the address, port included.
+    await address.waitFor();
+    assert((await address.innerText()) === st.conflict.keepBothUrl, `the address shown is "${await address.innerText()}"`);
+    assert((await card.locator('.status-card-title').innerText()) === 'On', 'the card is not "On" after keeping both');
+    assert(await pane.locator('.remote-choice, .remote-notes').count() === 0, 'the choices are still there');
+    await toastSays(`Oracle is now at ${st.conflict.keepBothUrl}`);
+    assert(JSON.stringify(sent) === JSON.stringify([{ mode: 'tailscale', resolve: 'keep-both' }]), `sent: ${JSON.stringify(sent)}`);
+    assert(await focusIs(page, '.segmented [aria-checked="true"]'), 'the focus is lost once the buttons are gone');
+    assert((await pane.locator('.segmented [aria-checked="true"]').innerText()) === 'Tailscale (recommended)', 'the switch is not on Tailscale');
+    await shot(page, P, 'remote-conflict-kept-both');
+    // Connect iPhone gives that address: in the QR code's link and as the server address.
+    const made = page.waitForResponse((r) => r.url().endsWith('/api/devices/pair-code'));
+    await openSettingsTab(page, 'iphone');
+    const code = await (await made).json();
+    assert(code.url.startsWith(`${st.conflict.keepBothUrl}/#pair=`), `the pairing link is ${code.url}`);
+    await pane.locator('.qr-tile img').waitFor();
+    await pane.getByText(st.conflict.keepBothUrl, { exact: true }).first().waitFor();
+    await openSettingsTab(page, 'remote');
+    await address.waitFor();
+  });
+
+  await step(page, P, 'Tailscale address in use: Replace names what it removes; a refusal is a message', async () => {
+    sent.length = 0;
+    const st = await conflict('refuse');
+    await choice('Replace').waitFor();
+    await choice('Replace').focus();
+    con.allow.push(/status of 400|Failed to load resource/);
+    await choice('Replace').click();
+    await toastSays('Tailscale refused to remove the other share');
+    con.allow.pop();
+    assert(JSON.stringify(sent) === JSON.stringify([{ mode: 'tailscale', resolve: 'replace', target: st.conflict.target }]), `sent: ${JSON.stringify(sent)}`);
+    // The card is as before, the button works again and still has the focus.
+    await card.locator('.status-card-title', { hasText: TITLE }).waitFor();
+    assert(await pane.locator('.remote-choice .btn[aria-disabled="true"]').count() === 0, 'the buttons stayed off after the refusal');
+    assert(await buttons() === 'Replace, Keep both', `after the refusal the choices are "${await buttons()}"`);
+    assert(await focusIs(page, '.remote-choice .btn[data-focus-key="remote-choice-replace"]'), 'the focus left the button after the refusal');
+    assert((await pane.locator('.remote-wait').innerText()) === '', 'the waiting line is still there');
+    await shot(page, P, 'remote-conflict-refused');
+
+    // Something else is there by the time the PC looks again: nothing is removed, and it says so.
+    await conflict('changed');
+    await choice('Replace').click();
+    await toastSays('nothing was removed');
+    await card.locator('.status-card-title', { hasText: TITLE }).waitFor();
+
+    // And when it works: "On", at the PC's ordinary address.
+    const left = await conflict('leftover');
+    await card.locator('.status-card-msg', { hasText: 'leftover' }).waitFor();
+    await choice('Replace').click();
+    await address.waitFor();
+    assert((await address.innerText()) === left.conflict.address, `after replacing, the address shown is "${await address.innerText()}"`);
+    assert(!/:\d+$/.test(left.conflict.address), 'the ordinary address should have no port');
+    await toastSays(`Oracle is now at ${left.conflict.address}`);
+    await shot(page, P, 'remote-conflict-replaced');
+  });
+
+  await step(page, P, 'Tailscale address in use: fits a narrow window', async () => {
+    await conflict('running');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await card.locator('.status-card-title', { hasText: TITLE }).waitFor();
+    await choice('Keep both').waitFor();
+    const wide = await page.evaluate(() => {
+      const out = [];
+      for (const el of document.querySelectorAll('.settings-page .group *')) {
+        const r = el.getBoundingClientRect();
+        if (r.width && (r.right > window.innerWidth + 0.5 || r.left < -0.5)) out.push(el.className || el.tagName);
+      }
+      return out;
+    });
+    assert(wide.length === 0, `wider than the screen: ${wide.join(', ')}`);
+    for (const name of ['Replace', 'Keep both']) {
+      const box = await choice(name).boundingBox();
+      assert(box.height >= 39.5, `${name} is ${box.height}px high on a phone-sized screen`);
+    }
+    await shot(page, 'phone', 'remote-conflict-running');
+    await page.setViewportSize({ width: 1440, height: 900 });
+  });
+
+  await step(page, P, 'Tailscale address in use: a paired device sees why, and that the PC settles it', async () => {
+    const st = await conflict('running');
+    await page.goto(`${base}/?as=device#pair=${PAIR_CODE}`);
+    await composer(page).waitFor({ timeout: 10000 });
+    await openSettingsTab(page, 'remote');
+    await card.locator('.status-card-title', { hasText: TITLE }).waitFor();
+    assert((await card.locator('.status-card-msg').innerText()) === st.conflict.summary, 'the explanation is missing on a paired device');
+    await pane.locator('.pc-only-note', { hasText: 'You can sort this out on the PC running Oracle, in Settings → Remote access.' }).waitFor();
+    assert(await pane.locator('.remote-choice, .remote-notes, .segmented').count() === 0, 'choices are shown on a paired device');
+    assert(await pane.getByRole('button', { name: /Replace|Keep both/ }).count() === 0, 'a button that cannot work is shown on a paired device');
+    assert(!/tailscale serve/.test(await pageText(page)), 'a terminal command is shown on a paired device');
+    // And the PC refuses a paired device that asks anyway.
+    con.allow.push(/status of 403|Failed to load resource/);
+    const refused = await page.evaluate(() => fetch('/api/remote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'tailscale', resolve: 'keep-both' }) }).then((r) => r.status));
+    con.allow.pop();
+    assert(refused === 403, `a paired device settling it got ${refused}`);
+    await shot(page, 'paired', 'remote-conflict');
+  });
+
+  await step(page, P, 'no console errors (Tailscale address in use)', async () => {
+    assert(con.errors.length === 0, `console errors: ${con.errors.join(' | ')}`);
   });
   await ctx.close();
 }
@@ -1492,6 +2340,23 @@ async function phoneSetup(browser, base, webBrowserName) {
     assert(box.y + box.height <= height, `"Get started" ends at ${Math.round(box.y + box.height)} of ${height}`);
     assert(await page.locator('.rain').isHidden(), 'the background animation runs behind the setup text on a phone');
     await shot(page, P, 'onboarding-1-welcome');
+  });
+
+  await step(page, P, 'setup on the phone: both ways to a model fit the screen', async () => {
+    await page.getByRole('button', { name: 'Get started' }).tap();
+    await previewHelper(base, 'finish-setup?models=0'); // llama.cpp was installed on the PC
+    await page.getByRole('button', { name: 'Continue' }).tap();
+    await page.locator('.way-title').first().waitFor();
+    await assertBothWays(page, 'on the phone');
+    await page.locator('.way .pc-only-note', { hasText: 'choose their folder on the PC running Oracle' }).waitFor();
+    await page.waitForTimeout(300);
+    const fit = await page.evaluate(() => ({ wide: document.querySelector('.screen').scrollWidth > innerWidth + 1,
+      second: document.querySelectorAll('.way-title')[1].getBoundingClientRect().bottom }));
+    assert(!fit.wide, 'step 3 is wider than the phone');
+    assert(fit.second < height - 120, `"Download a new one" starts at ${Math.round(fit.second)} of ${height}: below the buttons`);
+    const cont = await page.getByRole('button', { name: 'Continue' }).boundingBox();
+    assert(cont.y + cont.height <= height, `Continue ends at ${Math.round(cont.y + cont.height)} of ${height}`);
+    await shot(page, P, 'onboarding-3-model');
   });
 
   await step(page, P, 'setup finished elsewhere: the message does not cover the message box', async () => {
@@ -1865,6 +2730,9 @@ async function main() {
     if (wanted('setup')) {
       log('Desktop (1440x900): pairing and first run');
       await desktopSetup(browser, await preview(['--unauth', '--first-run'])); // this PC with "Require pairing on this PC" on
+      log('Desktop (1440x900): first run with models that are already on the PC');
+      await setupOwnModels(browser, preview);
+      await settingsBrowse(browser, await preview([]));
     }
     if (wanted('elsewhere')) {
       log('Desktop (1440x900): first run finished elsewhere');
@@ -1880,6 +2748,14 @@ async function main() {
     if (wanted('behaviour')) {
       log('Desktop (1440x900): slow answers, lost connections, a second device');
       await desktopBehaviour(browser, await preview([]));
+    }
+    if (wanted('reveal')) {
+      log('Desktop (1440x900): a reply being written');
+      await replyReveal(browser, await preview([]));
+    }
+    if (wanted('conflict')) {
+      log('Desktop (1440x900): the Tailscale address is already in use');
+      await remoteConflict(browser, await preview([]));
     }
     if (wanted('problems')) {
       log('Desktop (1440x900): first run with problems');

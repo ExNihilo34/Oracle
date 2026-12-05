@@ -1,7 +1,8 @@
 // Main column: top bar, conversation (streaming, markdown, thinking, actions), new-chat empty state
 // with the greeting decode, and the composer dock.
 import { api, readSSE } from '../api.js';
-import { renderMarkdown } from '../markdown.js';
+import { renderMarkdown, renderMarkdownBlocks, normalizeMarkdown } from '../markdown.js';
+import { PACE, newReveal, feedReveal, revealStep, revealAll } from './typewriter.js';
 import { h, icon, mark, iconButton, clear, fmtNumber, greetingFor, kbd, copyText, announce, isIOS, isStandalone, isPhone, reducedMotion, storage } from './dom.js';
 import { state, set, on, notify, navigate } from './store.js';
 import { openMenu } from './overlay.js';
@@ -30,6 +31,52 @@ const STREAM_IDLE_MS = 50000;
 let localSeq = 0;
 const localId = (p) => `local-${p}-${++localSeq}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const blockTpl = document.createElement('template');
+/** The element for one block of rendered Markdown (markup from markdown.js only). */
+function blockElement(html) {
+  blockTpl.innerHTML = html;
+  return blockTpl.content.firstElementChild;
+}
+
+/**
+ * Makes `old` the same as `fresh` while keeping every node that didn't change: text that grew has
+ * the new letters added to its text node, so a selection in the reply survives and nothing that
+ * stayed the same is laid out again. `caret` (the streaming dot) is not part of the text: it is
+ * left where it is.
+ */
+function patch(old, fresh, caret) {
+  for (const a of [...old.attributes]) if (!fresh.hasAttribute(a.name)) old.removeAttribute(a.name);
+  for (const a of fresh.attributes) if (old.getAttribute(a.name) !== a.value) old.setAttribute(a.name, a.value);
+  let o = old.firstChild;
+  let f = fresh.firstChild;
+  while (f) {
+    const nextF = f.nextSibling;
+    if (o === caret && o) o = o.nextSibling;
+    if (!o) {
+      old.insertBefore(f, caret && caret.parentNode === old ? caret : null);
+    } else if (o.nodeType !== f.nodeType || o.nodeName !== f.nodeName) {
+      const nextO = o.nextSibling;
+      old.replaceChild(f, o);
+      o = nextO;
+    } else {
+      if (o.nodeType === Node.TEXT_NODE) {
+        if (f.data.startsWith(o.data)) {
+          if (f.data.length > o.data.length) o.appendData(f.data.slice(o.data.length));
+        } else o.data = f.data;
+      } else if (o.nodeType === Node.ELEMENT_NODE && !o.isEqualNode(f)) {
+        patch(o, f, caret);
+      }
+      o = o.nextSibling;
+    }
+    f = nextF;
+  }
+  while (o) {
+    const nextO = o.nextSibling;
+    if (o !== caret) old.removeChild(o);
+    o = nextO;
+  }
+}
 
 export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip }) {
   // ---- top bar ---------------------------------------------------------------------------
@@ -82,7 +129,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   let stick = true;
   let renderLimit = Infinity;
   let frame = 0;
+  let frameAsked = 0; // when the frame that is on its way was asked for
   let stream = null;
+  // The reply that is being written out letter by letter (ui/typewriter.js), at most one:
+  // { id, content, reasoning }, with a reveal for each of the two texts. null: every reply is
+  // shown in full, as it arrives.
+  let typing = null;
+  let instant = false; // Stop was pressed: what still arrives of this reply is shown as it comes
+  const afterDraw = []; // things to do once the reply is on screen in full ("Reply finished.")
   // A message (or a retry) is on its way to the PC and the reply hasn't started there yet. Until it
   // has, the PC has nothing to stop or to stream, so Stop is remembered and applied afterwards.
   let sending = false;
@@ -231,7 +285,17 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     scroller.scrollTo({ top: scroller.scrollHeight, behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
   }
 
+  // While the reader's own scrolling upwards is under way (a wheel, a finger, the scrollbar, the
+  // keyboard: a few pixels per frame), the page doesn't pull back to the end between two of its
+  // steps: a reply that is typed out is drawn on every frame. Where the scrolling ends decides, as
+  // ever: within 48 px of the end the page follows the reply again. (At the very end the position
+  // also goes down when the reply gets shorter; that is not the reader.)
+  let lastTop = 0;
+  let handsOffUntil = 0;
   scroller.addEventListener('scroll', () => {
+    const top = scroller.scrollTop;
+    if (top < lastTop - 1 && scroller.scrollHeight - top - scroller.clientHeight >= 1) handsOffUntil = performance.now() + 250;
+    lastTop = top;
     stick = isAtBottom();
     jumpBtn.hidden = stick || !state.chat?.messages?.length;
     topbar.classList.toggle('has-divider', scroller.scrollTop > 4);
@@ -242,16 +306,81 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     jumpBtn.hidden = true;
   });
 
+  /** Draw on the next frame: at most once per frame, however many events ask for it. */
   function scheduleRender() {
     if (frame) return;
-    frame = requestAnimationFrame(() => {
+    frameAsked = performance.now();
+    frame = requestAnimationFrame((now) => {
       frame = 0;
+      // A frame that comes late (the tab was in the background, the window was covered): what
+      // arrived in the meantime is shown at once, not played back.
+      if (now - frameAsked > PACE.STALL_MS) endTyping();
+      const more = stepTyping(now);
       renderThread();
+      if (!typing) for (const fn of afterDraw.splice(0)) fn();
+      if (more) scheduleRender();
     });
+  }
+
+  // ---- the reveal ------------------------------------------------------------------------
+  // New text of the reply that is being written goes on screen letter by letter, at an even pace
+  // that follows the model (ui/typewriter.js has the rules). Only text that arrives while the
+  // page watches is typed out. Shown at once: what a chat already holds when it is opened or
+  // reconnects (the PC's snapshot), everything when Stop is pressed, under "reduce motion", in a
+  // background tab, and when the page falls far behind.
+
+  /** Show everything of the reply at once, from the next draw on. */
+  function endTyping() {
+    typing = null;
+  }
+
+  /** The reveal for new text of reply m, or null when text is shown as it comes. now: performance.now(). */
+  function typingFor(m, now) {
+    if (instant || reducedMotion() || document.hidden) {
+      endTyping();
+      return null;
+    }
+    // (Everything m holds at this point is on screen already.)
+    if (!typing || typing.id !== m.id) typing = { id: m.id, content: newReveal(m.content || '', now), reasoning: newReveal(m.reasoning || '', now) };
+    return typing;
+  }
+
+  /** One frame of the reveal. Returns true while there is more to show without waiting for new text. */
+  function stepTyping(now) {
+    const t = typing;
+    if (!t) return false;
+    const m = findMsg(t.id);
+    if (!m || reducedMotion() || document.hidden) {
+      endTyping();
+      return false;
+    }
+    const ended = !m.pending;
+    const content = m.content || '';
+    const reasoning = m.reasoning || '';
+    // The thinking is only drawn while its section is open: closed, there is nothing to type out.
+    let more = false;
+    if (expanded.has(m.id)) more = revealStep(t.reasoning, reasoning, now, ended || !!content);
+    else revealAll(t.reasoning, reasoning);
+    more = revealStep(t.content, content, now, ended) || more;
+    if (ended && t.content.shown >= content.length && t.reasoning.shown >= reasoning.length) endTyping();
+    return more;
+  }
+
+  /** Run fn when the reply is on screen in full (at once when nothing is being typed out). */
+  function whenShown(fn) {
+    if (!typing || document.hidden) fn();
+    else afterDraw.push(fn);
+  }
+
+  /** Screen readers wait with reading the conversation while a reply is being written into it. */
+  function setBusy(busy) {
+    if (busy) thread.setAttribute('aria-busy', 'true');
+    else thread.removeAttribute('aria-busy');
   }
 
   function renderThread() {
     const chat = state.chat;
+    setBusy(!!chat && (!!chat.generating || !!typing));
     if (state.chatStatus === 'loading' && !chat) {
       nodes.clear();
       thread.replaceChildren(h('div', { class: 'thread-loading', 'aria-label': 'Loading chat' },
@@ -304,7 +433,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       if (el === ref) { ref = ref.nextSibling; continue; }
       thread.insertBefore(el, ref);
     }
-    if (wasBottom) scrollToBottom();
+    if (wasBottom && performance.now() >= handsOffUntil) scrollToBottom();
     if (Number.isFinite(renderLimit)) {
       renderLimit = Infinity;
       requestAnimationFrame(() => renderThread());
@@ -339,13 +468,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const thinkBody = h('div', { class: 'thinking-body md', hidden: true });
     const thinking = h('div', { class: 'thinking', hidden: true }, thinkToggle, thinkBody);
     const body = h('div', { class: 'md msg-body' });
+    const dot = h('span', { class: 'stream-dot', 'aria-hidden': 'true' });
     const notice = h('div', { hidden: true });
     const copyBtn = iconButton('copy', 'Copy reply', { size: 16, tip: 'Copy' });
     const retryBtn = iconButton('retry', 'Retry', { size: 16, tip: 'Retry' });
     const stats = h('span', { class: 'msg-stats' });
     const actions = h('div', { class: 'msg-actions', hidden: true }, copyBtn, retryBtn, stats);
     const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, thinking, body, notice, actions);
-    const node = { el, role: 'assistant', modelEl, thinking, thinkToggle, thinkLabel, thinkBody, body, notice, actions, copyBtn, retryBtn, stats, last: {}, renderedAt: 0, msg: m };
+    const node = { el, role: 'assistant', modelEl, thinking, thinkToggle, thinkLabel, thinkBody, body, dot, notice, actions, copyBtn, retryBtn, stats, last: {}, md: null, thinkMd: null, msg: m };
     thinkToggle.addEventListener('click', () => {
       const id = node.msg.id;
       if (expanded.has(id)) expanded.delete(id);
@@ -377,6 +507,71 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }
   }
 
+  /**
+   * Draws `text` as Markdown in el. live: the text is still being written. Then it is drawn block
+   * by block (markdown.js, renderMarkdownBlocks): blocks that no later text can change are left
+   * alone, and of the others only what is different is touched (patch), so a long reply costs no
+   * more per frame than a short one, and a selection in it survives. st is what the last call for
+   * this el returned; returns the same for the next call (null once the text is final).
+   */
+  function drawMarkdown(el, st, text, live, caret = null) {
+    if (!st && !live) {
+      setMarkdown(el, text);
+      return null;
+    }
+    try {
+      const src = normalizeMarkdown(text);
+      if (!st || st.src === null || !src.startsWith(st.src)) {
+        // New, or not the text from before with more at its end: start over.
+        el.replaceChildren();
+        el.classList.remove('is-plain');
+        st = { src: '', at: 0, kept: [], anchor: null, tail: [] };
+      }
+      st.src = src;
+      // st.at: where in src the first block that can still change starts. kept: the HTML of the
+      // settled blocks before it; anchor: the last of their elements; tail: the others ({ html, el }).
+      const { blocks, settled } = renderMarkdownBlocks(src.slice(st.at), { open: live });
+      let ref = st.anchor;
+      blocks.forEach((b, k) => {
+        const old = st.tail[k];
+        if (!old) {
+          const fresh = blockElement(b.html);
+          el.insertBefore(fresh, ref ? ref.nextSibling : el.firstChild);
+          st.tail[k] = { html: b.html, el: fresh };
+        } else if (old.html !== b.html) {
+          const fresh = blockElement(b.html);
+          if (fresh.nodeName === old.el.nodeName) patch(old.el, fresh, caret);
+          else {
+            old.el.replaceWith(fresh);
+            old.el = fresh;
+          }
+          old.html = b.html;
+        }
+        ref = st.tail[k].el;
+      });
+      for (const gone of st.tail.splice(blocks.length)) gone.el.remove();
+      if (live) {
+        if (settled) {
+          for (const done of st.tail.splice(0, settled)) {
+            st.kept.push(done.html);
+            st.anchor = done.el;
+          }
+          st.at += blocks[settled].start;
+        }
+        return st;
+      }
+      // Final: what is on screen must be exactly the ordinary rendering of the whole text.
+      const whole = renderMarkdown(src);
+      if (st.kept.join('') + blocks.map((b) => b.html).join('') !== whole) el.innerHTML = whole;
+      return null;
+    } catch (err) {
+      console.warn('markdown failed', err);
+      el.textContent = text;
+      el.classList.add('is-plain');
+      return live ? { src: null } : null;
+    }
+  }
+
   function thinkingText(m) {
     if (m.pending && !m.content) return { text: 'Thinking…', live: true };
     const ms = m.stats?.thinkingMs || (m._thinkStart && m._thinkEnd ? m._thinkEnd - m._thinkStart : 0);
@@ -388,6 +583,12 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     node.msg = m;
     node.opts = opts;
     const L = node.last;
+    // While the reply is typed out, the first letters of it are on screen (see typing), and it
+    // counts as being written until all of it is, also when the PC has finished it meanwhile.
+    const t = typing && typing.id === m.id ? typing : null;
+    const live = !!m.pending || !!t;
+    const content = t ? (m.content || '').slice(0, t.content.shown) : m.content || '';
+    const reasoning = t ? (m.reasoning || '').slice(0, t.reasoning.shown) : m.reasoning || '';
     node.el.dataset.id = m.id;
     node.el.classList.toggle('is-last', !!opts.isLast);
     // Model label
@@ -398,7 +599,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.modelEl.textContent = m.modelName || '';
     }
     // Thinking
-    const hasThinking = !!(m.reasoning && m.reasoning.trim());
+    const hasThinking = !!m.reasoning && /\S/.test(m.reasoning);
     node.thinking.hidden = !hasThinking;
     if (hasThinking) {
       const t = thinkingText(m);
@@ -414,36 +615,41 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         node.thinkBody.hidden = !isOpen;
         L.reasoning = null;
       }
-      if (isOpen && L.reasoning !== m.reasoning) {
-        L.reasoning = m.reasoning;
-        setMarkdown(node.thinkBody, m.reasoning);
+      // (Still being written: while the answer hasn't started, or its last letters are on their way.)
+      const thinkLive = live && (!m.content || reasoning.length < m.reasoning.length);
+      if (isOpen && (L.reasoning !== reasoning || L.thinkLive !== thinkLive)) {
+        L.reasoning = reasoning;
+        L.thinkLive = thinkLive;
+        node.thinkMd = drawMarkdown(node.thinkBody, node.thinkMd, reasoning, thinkLive);
       }
     }
     // Body
-    const now = performance.now();
-    const waiting = m.pending && !m.content;
-    const bodyKey = `${m.content}|${m.pending ? 1 : 0}|${waiting && !hasThinking ? modelInfo().state : ''}`;
-    if (L.body !== bodyKey) {
-      if (m.pending && L.body && now - node.renderedAt < 45 && m.content) {
-        scheduleRender(); // throttle markdown re-rendering while streaming
-      } else {
-        L.body = bodyKey;
-        node.renderedAt = now;
-        if (waiting) {
-          const loading = modelInfo().state === 'loading';
-          node.body.replaceChildren(h('div', { class: 'msg-pending-dots' }, h('span', { class: 'stream-dot' }),
-            loading && !hasThinking ? h('span', { class: 'msg-waiting' }, `Waiting for ${modelInfo().name} to finish loading…`) : null));
-          node.body.hidden = hasThinking;
-        } else {
-          node.body.hidden = !m.content && !m.pending;
-          setMarkdown(node.body, m.content || '');
-          if (m.pending) placeCaret(node.body);
-        }
+    const waiting = live && !content;
+    const waitKey = waiting ? `${hasThinking ? 1 : 0}|${hasThinking ? '' : modelInfo().state}` : '';
+    if (waiting) {
+      if (L.wait !== waitKey) {
+        L.wait = waitKey;
+        L.body = null;
+        node.md = null;
+        const loading = modelInfo().state === 'loading';
+        node.body.classList.remove('is-plain');
+        node.body.replaceChildren(h('div', { class: 'msg-pending-dots' }, h('span', { class: 'stream-dot' }),
+          loading && !hasThinking ? h('span', { class: 'msg-waiting' }, `Waiting for ${modelInfo().name} to finish loading…`) : null));
+        node.body.hidden = hasThinking;
       }
+    } else if (L.wait || L.body !== content || L.live !== live) {
+      if (L.wait) node.body.replaceChildren(); // the waiting dots
+      L.wait = '';
+      L.body = content;
+      L.live = live;
+      node.body.hidden = !content && !live;
+      node.md = drawMarkdown(node.body, node.md, content, live, node.dot);
+      if (live) placeCaret(node.body, node.dot);
+      else node.dot.remove();
     }
     // Error / stopped / cut off
-    const err = m.error || '';
-    const cutOff = !!m.truncated && !err && !m.pending;
+    const err = live ? '' : m.error || '';
+    const cutOff = !!m.truncated && !err && !live;
     const noticeKey = `${err}|${opts.isLast && !opts.generating ? 1 : 0}|${cutOff ? 1 : 0}`;
     if (L.notice !== noticeKey) {
       L.notice = noticeKey;
@@ -473,7 +679,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       }
     }
     // Actions + stats
-    const showActions = !m.pending && !!(m.content || m.error);
+    const showActions = !live && !!(m.content || m.error);
     node.actions.hidden = !showActions;
     if (showActions) {
       node.copyBtn.hidden = !m.content;
@@ -485,7 +691,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       if (s && s.tokensPerSecond) bits.push(`${s.tokensPerSecond >= 10 ? Math.round(s.tokensPerSecond) : s.tokensPerSecond.toFixed(1)} tok/s`);
       if (s && s.completionTokens) bits.push(`${fmtNumber(s.completionTokens)} tokens`);
       if (m.modelName) bits.push(m.modelName);
-      node.stats.textContent = bits.join(' · ');
+      const line = bits.join(' · ');
+      if (L.stats !== line) {
+        L.stats = line;
+        node.stats.textContent = line;
+      }
     }
   }
 
@@ -493,12 +703,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
    * Put the streaming dot right after the last word: descend through the last block of the reply
    * (lists, list items, quotes, task bodies) to the paragraph, item or heading that holds the text
    * being written, and append the dot there. After a code block or table it goes under the block.
+   * The dot is one element that is only moved when its place changes, so it keeps pulsing evenly
+   * while the text grows in front of it.
    */
-  function placeCaret(container) {
-    const dot = h('span', { class: 'stream-dot', 'aria-hidden': 'true' });
+  function placeCaret(container, dot) {
     const lastContent = (el) => {
       let n = el.lastChild;
-      while (n && n.nodeType === Node.TEXT_NODE && !n.textContent.trim()) n = n.previousSibling;
+      while (n && (n === dot || (n.nodeType === Node.TEXT_NODE && !n.textContent.trim()))) n = n.previousSibling;
       return n;
     };
     const CONTAINERS = 'ul, ol, li, blockquote, .md-task-body';
@@ -513,7 +724,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     // Inside an item whose last child is a nested list's item etc. the loop already went deeper; a
     // quote or list without text of its own falls back to the reply itself.
     if (target !== container && !target.matches(TEXT_BLOCKS)) target = container;
-    target.appendChild(dot);
+    if (dot.parentNode !== target || dot.nextSibling) target.appendChild(dot);
   }
 
   // Code block copy buttons (delegated: the markup comes from markdown.js).
@@ -580,6 +791,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     switch (ev.type) {
       case 'snapshot':
         if (ev.message) upsertMessage(ev.message);
+        endTyping(); // what the PC has so far is shown at once; what arrives after it is typed out
         chat.generating = true;
         scheduleRender();
         notify('chat');
@@ -590,13 +802,17 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           upsertMessage({ id: ev.messageId, role: 'assistant', content: '', reasoning: '', pending: true });
           m = findMsg(ev.messageId);
         }
+        const now = performance.now();
+        const t = typingFor(m, now);
         if (ev.reasoning) {
           if (!m._thinkStart) m._thinkStart = Date.now();
           m.reasoning = (m.reasoning || '') + ev.reasoning;
+          if (t) feedReveal(t.reasoning, now);
         }
         if (ev.content) {
           if (m._thinkStart && !m._thinkEnd) m._thinkEnd = Date.now();
           m.content = (m.content || '') + ev.content;
+          if (t) feedReveal(t.content, now);
         }
         m.pending = true;
         scheduleRender();
@@ -604,19 +820,30 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       }
       case 'done':
       case 'error': {
+        const was = typing && findMsg(typing.id);
+        const onScreen = was ? [(was.content || '').slice(0, typing.content.shown), (was.reasoning || '').slice(0, typing.reasoning.shown)] : null;
         if (ev.message) upsertMessage({ ...ev.message, pending: false });
         else {
           const m = findMsg(ev.messageId) || chat.messages.find((x) => x.pending);
           if (m) { m.pending = false; if (ev.type === 'error') m.error = ev.error || 'Something went wrong while writing the reply.'; }
         }
+        // The letters still on their way follow quickly (typewriter.js, FINISH_MS), then the reply
+        // gets its final look. At once when it was stopped, or when the final text isn't what is
+        // on screen with more at its end.
+        const fin = typing && findMsg(typing.id);
+        if (!fin || !onScreen || fin.error === 'Stopped' || !(fin.content || '').startsWith(onScreen[0]) || !(fin.reasoning || '').startsWith(onScreen[1])) endTyping();
+        instant = false;
         chat.generating = false;
         scheduleRender();
         notify('chat');
         refreshOwn();
-        announce(ev.type === 'done' ? 'Reply finished.' : 'The reply stopped with an error.');
+        const note = ev.type === 'done' ? 'Reply finished.' : 'The reply stopped with an error.';
+        whenShown(() => announce(note));
         return true;
       }
       case 'idle':
+        endTyping();
+        instant = false;
         if (chat.generating || chat.messages.some((m) => m.pending)) {
           chat.generating = false;
           reloadChat(chatId);
@@ -704,6 +931,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       return;
     }
     stopStream();
+    endTyping();
+    instant = false;
     nodes.clear();
     clear(thread);
     stick = true;
@@ -734,6 +963,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
 
   function openNew() {
     stopStream();
+    endTyping();
+    instant = false;
     nodes.clear();
     clear(thread);
     set({ chat: null, chatStatus: 'idle', chatError: '' });
@@ -751,6 +982,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (sending) { composer.restore(content, images); return; }
     sending = true;
     pendingStop = false;
+    instant = false;
     stick = true;
     let chat = null;
     let userMsg = null;
@@ -855,9 +1087,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       pendingStop = true;
       return;
     }
+    // What has arrived is shown right away, and so is what still arrives before the PC has stopped.
+    instant = true;
+    endTyping();
+    scheduleRender();
     try {
       await api.post(`/api/chats/${encodeURIComponent(chat.id)}/stop`, {});
     } catch (err) {
+      instant = false;
       toast(err.message, { kind: 'error' });
       return;
     }
@@ -884,6 +1121,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     stick = true;
     sending = true;
     pendingStop = false;
+    instant = false;
     // The Retry button is about to go away: keep the keyboard's place instead of dropping it.
     const hadFocus = thread.contains(document.activeElement);
     notify('chat');

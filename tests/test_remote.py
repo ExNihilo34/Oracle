@@ -2,7 +2,8 @@
 
 The tailscale CLI is faked by a small Python script (written to tmp_path) whose
 behaviour is driven by environment variables; it keeps the serve config in a
-JSON file so enable/disable/status interact like the real thing, and logs every
+JSON file so enable/disable/status interact like the real thing (any HTTPS port,
+`--set-path`, TCP forwards, shares of a `tailscale serve` window), and logs every
 invocation so tests can check exactly which commands ran (never `funnel`).
 """
 
@@ -26,20 +27,30 @@ from oracle.remote import (
     ServeInfo,
     Tailscale,
     TSStatus,
+    conflict_summary,
     explain_cli_error,
     find_login_url,
     is_lan_ipv4,
     is_local_target,
+    local_address,
     order_lan_addresses,
     parse_json_output,
+    parse_serve_ports,
     parse_serve_status,
     parse_status,
+    tailnet_url,
 )
 from oracle.schema import UserError
+
+REAL_IS_LISTENING = remote._is_listening  # (the "probe" fixture replaces both for every test)
+REAL_LISTENING_PROGRAM = remote._listening_program
 
 PORT = 8484
 DNS = "oracle-pc.tail1234.ts.net"
 TS_URL = f"https://{DNS}"
+TS_URL_8443 = f"https://{DNS}:8443"
+OFF = ["serve", "--https=443", "--set-path=/", "off"]  # removes "/" on 443 and nothing else
+OTHER = "http://127.0.0.1:8765"  # another program's share
 CONSENT_URL = "https://login.tailscale.com/f/serve?node=nX7abc123CNTRL"
 LOCAL = f"http://127.0.0.1:{PORT}"
 
@@ -76,12 +87,67 @@ def save(cfg):
         json.dump(cfg, f)
 
 
-def apply_serve(target):
-    host = dns.rstrip(".") + ":443"
+def flag(name, default=None):
+    for a in args:
+        if a.startswith("--" + name + "="):
+            return a.split("=", 1)[1]
+    return default
+
+
+def fail(text):
+    sys.stderr.write("error: " + text + "\n\ntry `tailscale serve --help` for usage info\n")
+    sys.exit(1)
+
+
+def in_a_window(cfg, port):  # shared by a `tailscale serve` without --bg that still runs
+    return any(port in (fg.get("TCP") or {}) for fg in (cfg.get("Foreground") or {}).values())
+
+
+def apply_serve(target, port="443"):
+    # Like the real CLI: sets the "/" handler of this port (whatever was there), keeps other
+    # paths, and switches Funnel off for the port.
+    host = dns.rstrip(".") + ":" + port
     cfg = load()
-    cfg.setdefault("TCP", {})["443"] = {"HTTPS": True}
+    if in_a_window(cfg, port):
+        fail("foreground listener already exists for port " + port)
+    if (cfg.get("TCP", {}).get(port) or {}).get("TCPForward"):
+        fail("failed apply web serve: cannot serve web; already serving TCP")
+    cfg.setdefault("TCP", {})[port] = {"HTTPS": True}
     cfg.setdefault("Web", {}).setdefault(host, {"Handlers": {}})["Handlers"]["/"] = {"Proxy": target}
-    cfg.pop("AllowFunnel", None)
+    cfg.get("AllowFunnel", {}).pop(host, None)
+    if not cfg.get("AllowFunnel"):
+        cfg.pop("AllowFunnel", None)
+    save(cfg)
+
+
+def remove_serve():
+    cfg = load()
+    port = flag("tcp")
+    if port is not None:
+        if not (cfg.get("TCP", {}).get(port) or {}).get("TCPForward"):
+            fail("failed to remove TCP serve: serve config does not exist")
+        del cfg["TCP"][port]
+        if not cfg["TCP"]:
+            del cfg["TCP"]
+        save(cfg)
+        return
+    port = flag("https", "443")
+    host = dns.rstrip(".") + ":" + port
+    if (cfg.get("TCP", {}).get(port) or {}).get("TCPForward"):
+        fail("failed to remove web serve: cannot remove web handler; currently serving TCP")
+    handlers = (cfg.get("Web", {}).get(host) or {}).get("Handlers") or {}
+    path = flag("set-path")
+    if not handlers or (path is not None and path not in handlers):
+        fail("failed to remove web serve: handler does not exist")
+    for mount in ([path] if path is not None else list(handlers)):  # no --set-path: every path goes
+        del handlers[mount]
+    if not handlers:
+        del cfg["Web"][host]
+        cfg.get("TCP", {}).pop(port, None)
+        cfg.get("AllowFunnel", {}).pop(host, None)
+    for key in ("Web", "TCP", "AllowFunnel"):
+        if not cfg.get(key):
+            cfg.pop(key, None)
     save(cfg)
 
 
@@ -106,7 +172,7 @@ if args == ["status", "--json"]:
                  "TailscaleIPs": ["fd7a:115c:a1e0::1", "100.101.102.103"] if up else None, "Online": up},
         "Health": [],
         "MagicDNSSuffix": "tail1234.ts.net",
-        "CurrentTailnet": {"Name": "jake@example.com", "MagicDNSSuffix": "tail1234.ts.net",
+        "CurrentTailnet": {"Name": "owner@example.com", "MagicDNSSuffix": "tail1234.ts.net",
                            "MagicDNSEnabled": True} if up else None,
         "CertDomains": [dns.rstrip(".")] if https and up else None,
         "Peer": {},
@@ -137,17 +203,10 @@ if args[:1] == ["serve"]:
         if env("FAKE_TS_OFF_FAIL"):
             sys.stderr.write("Access denied: serve config denied\n")
             sys.exit(1)
-        cfg = load()
-        for host, conf in list(cfg.get("Web", {}).items()):
-            if host.endswith(":443"):
-                conf.get("Handlers", {}).pop("/", None)
-                if not conf.get("Handlers"):
-                    del cfg["Web"][host]
-        if not any(h.endswith(":443") for h in cfg.get("Web", {})):
-            cfg.get("TCP", {}).pop("443", None)
-        save(cfg)
+        remove_serve()
         sys.exit(0)
     target = args[-1]
+    port = flag("https", "443")
     mode = env("FAKE_TS_SERVE", "ok")
     if mode in ("consent", "consent-stderr"):
         out = sys.stderr if mode == "consent-stderr" else sys.stdout
@@ -157,7 +216,7 @@ if args[:1] == ["serve"]:
         approve = env("FAKE_TS_APPROVE_AFTER")
         if approve:
             time.sleep(float(approve))
-            apply_serve(target)
+            apply_serve(target, port)
             print("Success.")
             sys.exit(0)
         time.sleep(120)
@@ -186,11 +245,11 @@ if args[:1] == ["serve"]:
     if mode == "old":
         sys.stderr.write("flag provided but not defined: -yes\n")
         sys.exit(2)
-    apply_serve(target)
-    name = dns.rstrip(".")
+    apply_serve(target, port)
+    name = dns.rstrip(".") + ("" if port == "443" else ":" + port)
     print(f"Available within your tailnet:\n\nhttps://{name}/\n|-- proxy {target}\n\n"
           "Serve started and will continue running in the background.\n"
-          "To disable the proxy, run: tailscale serve --https=443 off")
+          f"To disable the proxy, run: tailscale serve --https={port} off")
     sys.exit(0)
 
 sys.stderr.write("unknown command\n")
@@ -225,6 +284,28 @@ def clock(monkeypatch) -> Clock:
     c = Clock()
     monkeypatch.setattr(remote, "_clock", c)
     return c
+
+
+@pytest.fixture(autouse=True)
+def probe(monkeypatch):
+    """No test knocks on real local ports: what "listens" where another share points, and which
+    program it is, is set here (nothing and nobody by default)."""
+    p = types.SimpleNamespace(listening=False, program="", asked=[])
+
+    async def is_listening(host: str, port: int) -> bool:
+        p.asked.append((host, port))
+        if isinstance(p.listening, BaseException):
+            raise p.listening
+        return p.listening
+
+    async def listening_program(port: int) -> str:
+        if isinstance(p.program, BaseException):
+            raise p.program
+        return p.program
+
+    monkeypatch.setattr(remote, "_is_listening", is_listening)
+    monkeypatch.setattr(remote, "_listening_program", listening_program)
+    return p
 
 
 @pytest.fixture
@@ -272,11 +353,21 @@ def serve_cmds(calls) -> list[list[str]]:
     return [c for c in calls if c[:1] == ["serve"] and c[1:2] != ["status"]]
 
 
-def ours_config(target: str = LOCAL, funnel: bool = False) -> dict:
-    cfg = {"TCP": {"443": {"HTTPS": True}}, "Web": {f"{DNS}:443": {"Handlers": {"/": {"Proxy": target}}}}}
+def ours_config(target: str = LOCAL, funnel: bool = False, port: int = 443) -> dict:
+    cfg = {"TCP": {str(port): {"HTTPS": True}},
+           "Web": {f"{DNS}:{port}": {"Handlers": {"/": {"Proxy": target}}}}}
     if funnel:
-        cfg["AllowFunnel"] = {f"{DNS}:443": True}
+        cfg["AllowFunnel"] = {f"{DNS}:{port}": True}
     return cfg
+
+
+def merged(*configs: dict) -> dict:
+    """Several serve configs (different ports) as one."""
+    out: dict = {}
+    for cfg in configs:
+        for key, value in cfg.items():
+            out.setdefault(key, {}).update(value)
+    return out
 
 
 def pid_alive(pid: int) -> bool:
@@ -308,7 +399,7 @@ STATUS_RUNNING = {
     "TailscaleIPs": ["fd7a:115c:a1e0::1", "100.101.102.103"],
     "Self": {"DNSName": "Oracle-PC.tail1234.ts.net.", "HostName": "Oracle-PC",
              "TailscaleIPs": ["fd7a:115c:a1e0::1", "100.101.102.103"], "Online": True},
-    "CurrentTailnet": {"Name": "jake@example.com", "MagicDNSSuffix": "tail1234.ts.net", "MagicDNSEnabled": True},
+    "CurrentTailnet": {"Name": "owner@example.com", "MagicDNSSuffix": "tail1234.ts.net", "MagicDNSEnabled": True},
     "CertDomains": ["oracle-pc.tail1234.ts.net"],
 }
 
@@ -317,7 +408,7 @@ def test_parse_status_running():
     st = parse_status(STATUS_RUNNING)
     assert st == TSStatus(installed=True, running=True, logged_in=True, backend_state="Running",
                           dns_name="oracle-pc.tail1234.ts.net", ipv4="100.101.102.103", https_available=True,
-                          auth_url="", tailnet="jake@example.com")
+                          auth_url="", tailnet="owner@example.com")
 
 
 def test_parse_status_needs_login_and_bad_values():
@@ -350,20 +441,34 @@ def test_parse_serve_status_variants():
     ours = parse_serve_status(ours_config())
     assert ours == ServeInfo(proxy=LOCAL) and ours.conflict(PORT) == ""
     other = parse_serve_status(ours_config("http://127.0.0.1:3000"))
-    assert other.proxy == "http://127.0.0.1:3000"
-    assert "http://127.0.0.1:3000" in other.conflict(PORT) and "won't replace" in other.conflict(PORT)
+    assert other.proxy == "http://127.0.0.1:3000" and other.target == "http://127.0.0.1:3000"
+    assert other.foreign(PORT) and not other.foreign(3000) and other.replaceable
+    assert "http://127.0.0.1:3000" in other.conflict(PORT) and "Tailscale address" in other.conflict(PORT)
+    assert other.off_args() == OFF
     assert parse_serve_status(ours_config(funnel=True)).funnel is True
     tcp = parse_serve_status({"TCP": {"443": {"TCPForward": "127.0.0.1:22"}}})
-    assert "TCP forward" in tcp.conflict(PORT)
+    assert "direct connection to 127.0.0.1:22" in tcp.conflict(PORT)
+    assert (tcp.what, tcp.target, tcp.via, tcp.replaceable) == ("tcp", "127.0.0.1:22", "tcp", True)
+    assert tcp.off_args() == ["serve", "--tcp=443", "off"]
     folder = parse_serve_status({"Web": {f"{DNS}:443": {"Handlers": {"/": {"Path": "C:\\share"}}}}})
     assert folder.proxy is None and "folder" in folder.conflict(PORT)
+    assert (folder.what, folder.target, folder.replaceable) == ("folder", "C:\\share", True)
     text = parse_serve_status({"Web": {f"{DNS}:443": {"Handlers": {"/": {"Text": "hi"}}}}})
-    assert "text" in text.conflict(PORT)
+    assert "text" in text.conflict(PORT) and text.target == "a text page" and text.off_args() == OFF
+    link = parse_serve_status({"Web": {f"{DNS}:443": {"Handlers": {"/": {"Redirect": "https://example.com/"}}}}})
+    assert (link.what, link.target, link.replaceable) == ("redirect", "https://example.com/", True)
+    plain = parse_serve_status({"TCP": {"443": {"HTTP": True}},
+                                "Web": {f"{DNS}:443": {"Handlers": {"/": {"Proxy": LOCAL}}}}})
+    assert plain.foreign(PORT) and plain.what == "http" and not plain.replaceable  # no HTTPS there: not Oracle's
+    two = parse_serve_status({"Web": {f"{DNS}:443": {"Handlers": {"/": {"Proxy": LOCAL}}},
+                                      "old-name.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": OTHER}}}}})
+    assert two.foreign(PORT) and two.what == "mixed" and not two.replaceable and OTHER in two.conflict(PORT)
     other_path = parse_serve_status({"Web": {f"{DNS}:443": {"Handlers": {"/grafana": {"Proxy": "http://127.0.0.1:3000"}}}}})
     assert other_path == ServeInfo()  # Oracle can take "/" next to it
-    other_port = parse_serve_status({"TCP": {"8443": {"HTTPS": True}},
-                                     "Web": {f"{DNS}:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}})
-    assert other_port == ServeInfo()
+    other_port = {"TCP": {"8443": {"HTTPS": True}},
+                  "Web": {f"{DNS}:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}}
+    assert parse_serve_status(other_port) == ServeInfo()
+    assert parse_serve_status(other_port, 8443) == ServeInfo(proxy="http://127.0.0.1:3000")
     junk = parse_serve_status({"TCP": "x", "Web": {"a:443": "x", 5: {}, f"{DNS}:443": {"Handlers": []}},
                                "AllowFunnel": ["x"]})
     assert junk == ServeInfo()
@@ -544,7 +649,7 @@ async def test_status_finds_tailscale_installed_later(monkeypatch, fake):
 async def test_status_states(fake):
     st = await fake.ts.status()
     assert (st.installed, st.running, st.logged_in, st.backend_state) == (True, True, True, "Running")
-    assert (st.dns_name, st.ipv4, st.https_available, st.tailnet) == (DNS, "100.101.102.103", True, "jake@example.com")
+    assert (st.dns_name, st.ipv4, st.https_available, st.tailnet) == (DNS, "100.101.102.103", True, "owner@example.com")
     fake.env("FAKE_TS_STATE", "needslogin")
     st = await fake.ts.status()
     assert (st.running, st.logged_in, st.auth_url) == (False, False, "https://login.tailscale.com/a/1a2b3c4d")
@@ -704,7 +809,7 @@ async def test_serve_status_read_errors(fake):
 async def test_disable_serve(fake):
     await fake.ts.enable_serve(PORT)
     await fake.ts.disable_serve()
-    assert ["serve", "--https=443", "off"] in fake.calls()
+    assert OFF in fake.calls()
     assert await fake.ts.serve_target() is None
     await fake.ts.disable_serve()  # nothing left: still fine
     fake.env("FAKE_TS_OFF_FAIL", "1")
@@ -871,8 +976,7 @@ async def test_old_share_is_replaced_when_tailscale_is_turned_on(fake, clock, tm
     m = RemoteManager(fake.ts, 9000, state_path=state)
     st = await m.apply("tailscale")
     assert (st["state"], st["url"]) == ("on", TS_URL)
-    assert serve_cmds(fake.calls()) == [["serve", "--https=443", "off"],
-                                        ["serve", "--bg", "--yes", "--https=443", "http://127.0.0.1:9000"]]
+    assert serve_cmds(fake.calls()) == [OFF, ["serve", "--bg", "--yes", "--https=443", "http://127.0.0.1:9000"]]
     assert parse_serve_status(fake.serve_cfg()).proxy == "http://127.0.0.1:9000"
     assert json.loads(state.read_text()) == {"servedPort": 9000}
     assert await m.urls() == [TS_URL, "http://127.0.0.1:9000"]
@@ -883,7 +987,7 @@ def test_served_port_state_file_problems(tmp_path):
         (tmp_path / "remote.json").write_text(content)
         assert RemoteManager(StubTailscale(), 9000, state_path=tmp_path / "remote.json")._old_ports() == ()
     assert ServeInfo(proxy=LOCAL).conflict(9000, (PORT,)) == ""
-    assert "already sharing" in ServeInfo(proxy=LOCAL).conflict(9000)
+    assert LOCAL in ServeInfo(proxy=LOCAL).conflict(9000)
 
 
 async def test_status_is_cached_for_ten_seconds(fake, clock):
@@ -917,7 +1021,7 @@ async def test_off_removes_only_our_serve(fake, clock):
     await m.apply("tailscale")
     st = await m.apply("off")
     assert st == {"mode": "off", "state": "off", "url": "", "actionUrl": "", "message": remote.MSG_OFF}
-    assert ["serve", "--https=443", "off"] in fake.calls()
+    assert OFF in fake.calls()
     assert parse_serve_status(fake.serve_cfg()).proxy is None
     assert await m.urls() == [LOCAL] and m.bind_addrs() == []
     n = len(fake.calls())
@@ -1023,14 +1127,14 @@ class StubTailscale:
             raise self.raise_in_status
         return parse_status(STATUS_RUNNING)
 
-    async def serve_info(self) -> ServeInfo:
-        return ServeInfo(proxy=self.serve)
+    async def serve_ports(self) -> dict[int, ServeInfo]:
+        return {443: ServeInfo(proxy=self.serve)} if self.serve else {}
 
-    async def enable_serve(self, port: int) -> tuple[str, str]:
+    async def enable_serve(self, port: int, https_port: int = 443) -> tuple[str, str]:
         self.serve = f"http://127.0.0.1:{port}"
         return TS_URL, ""
 
-    async def disable_serve(self) -> None:
+    async def disable_serve(self, https_port: int = 443) -> None:
         self.serve = None
 
     async def cancel_pending(self) -> None:
@@ -1096,3 +1200,575 @@ def test_bind_addrs_follow_the_mode():
 def test_module_never_mentions_funnel_commands():
     src = Path(remote.__file__).read_text(encoding="utf-8")
     assert '"funnel"' not in src and "'funnel'" not in src
+
+
+# ---------------------------------------------------------------------------
+# Something else is already shared: parsing
+# ---------------------------------------------------------------------------
+
+GRAFANA = {"Proxy": "http://127.0.0.1:3000"}
+
+
+def with_path(cfg: dict, port: int = 443, path: str = "/grafana") -> dict:
+    """The config with one more path shared on that port (by something else)."""
+    cfg = json.loads(json.dumps(cfg))
+    cfg.setdefault("TCP", {})[str(port)] = {"HTTPS": True}
+    cfg.setdefault("Web", {}).setdefault(f"{DNS}:{port}", {"Handlers": {}})["Handlers"][path] = dict(GRAFANA)
+    return cfg
+
+
+def window_config(target: str = OTHER, port: int = 443) -> dict:
+    """What `tailscale serve <target>` without --bg shares while its window is open."""
+    return {"Foreground": {"session-1": ours_config(target, port=port)}}
+
+
+def test_parse_serve_ports_reads_every_port():
+    cfg = merged(ours_config(OTHER), ours_config(LOCAL, port=8443), ours_config("http://127.0.0.1:3000", funnel=True, port=10000),
+                 {"TCP": {"22": {"TCPForward": "127.0.0.1:22"}, "8080": {"HTTP": True}}})
+    ports = parse_serve_ports(cfg)
+    assert sorted(ports) == [22, 443, 8080, 8443, 10000]
+    assert ports[443] == ServeInfo(proxy=OTHER) and ports[8443] == ServeInfo(proxy=LOCAL)
+    assert ports[10000] == ServeInfo(proxy="http://127.0.0.1:3000", funnel=True)
+    assert ports[22].via == "tcp" and ports[8080].what == "http"
+    assert ports[8443].off_args(8443) == ["serve", "--https=8443", "--set-path=/", "off"]
+    assert parse_serve_status(cfg, 8443) == ServeInfo(proxy=LOCAL) and parse_serve_status(cfg, 9999) == ServeInfo()
+    # Funnel on one port says nothing about the others.
+    assert not ports[443].funnel and not ports[8443].funnel
+    # Strange keys and values are skipped, never an error.
+    junk = {"TCP": {"x": {"TCPForward": "a"}, "70000": {"TCPForward": "a"}, "443": "x", 8443: {"TCPForward": "b:1"}},
+            "Web": {"no-port": {"Handlers": {"/": GRAFANA}}, f"{DNS}:0": {"Handlers": {"/": GRAFANA}},
+                    f"{DNS}:99999": {"Handlers": {"/": GRAFANA}}, f"{DNS}:8443x": {"Handlers": {"/": GRAFANA}}},
+            "AllowFunnel": {f"{DNS}:443": False, "443": True, f"{DNS}:x": True}, "Foreground": ["x"]}
+    assert parse_serve_ports(junk) == {8443: ServeInfo(other="a direct connection to b:1", what="tcp", detail="b:1", via="tcp")}
+    assert parse_serve_ports([]) == {} and parse_serve_ports({"Foreground": {"s": "x"}}) == {}
+
+
+def test_parse_serve_ports_sees_what_an_open_window_shares():
+    ports = parse_serve_ports(window_config())
+    assert ports == {443: ServeInfo(proxy=OTHER, foreground=True)}
+    assert ports[443].foreign(PORT) and not ports[443].replaceable  # only its own window can end it
+    # A window that shares only another path still holds the whole port.
+    only_path = {"Foreground": {"s": {"TCP": {"443": {"HTTPS": True}},
+                                      "Web": {f"{DNS}:443": {"Handlers": {"/docs": GRAFANA}}}}}}
+    info = parse_serve_status(only_path)
+    assert info.foreground and info.foreign(PORT) and not info.replaceable
+    # The saved share and a window's share on another port don't mix.
+    both = parse_serve_ports(merged(ours_config(), window_config(port=8443)))
+    assert both[443] == ServeInfo(proxy=LOCAL) and both[8443].foreground
+
+
+@pytest.mark.parametrize("target,expect", [
+    ("http://127.0.0.1:8765", ("127.0.0.1", 8765)), ("http://localhost:3000/", ("localhost", 3000)),
+    ("8765", ("127.0.0.1", 8765)), ("127.0.0.1:8765", ("127.0.0.1", 8765)), ("http://[::1]:8765", ("::1", 8765)),
+    ("https+insecure://localhost:9443", ("localhost", 9443)), ("http://127.0.0.1", ("127.0.0.1", 80)),
+    ("https://localhost", ("localhost", 443)), ("tcp://127.0.0.1:22", ("127.0.0.1", 22)),
+    ("https://example.com", None), ("http://192.168.1.5:80", None), ("http://100.101.102.103:8765", None),
+    ("unix:/var/run/app.sock", None), ("ftp://127.0.0.1:21", None), ("http://127.0.0.1:99999", None),
+    ("0", None), ("tcp://127.0.0.1", None), ("", None), (None, None), ("http://127.0.0.1:87\n65", None),
+])
+def test_local_address(target, expect):
+    assert local_address(target) == expect
+
+
+def test_tailnet_url():
+    assert tailnet_url(DNS) == TS_URL and tailnet_url(DNS, 443) == TS_URL
+    assert tailnet_url(DNS, 8443) == TS_URL_8443
+
+
+def test_conflict_summary_says_what_is_in_the_way():
+    info = ServeInfo(proxy=OTHER)
+    leftover = conflict_summary(info, False)
+    assert OTHER in leftover and "nothing is running there any more" in leftover and "leftover" in leftover
+    running = conflict_summary(info, True, "example.exe")
+    assert "(example.exe)" in running and "running right now at " + OTHER in running
+    assert "()" not in conflict_summary(info, True) and "running right now" in conflict_summary(info, True)
+    assert "already set up for another program at " + OTHER in conflict_summary(info)  # couldn't tell
+    away = conflict_summary(ServeInfo(proxy="https://example.com"), None)
+    assert "another address (https://example.com)" in away and "running" not in away
+    folder = conflict_summary(parse_serve_status({"Web": {f"{DNS}:443": {"Handlers": {"/": {"Path": "C:\\share"}}}}}))
+    assert "something else (a shared folder)" in folder
+    window = conflict_summary(ServeInfo(proxy=OTHER, foreground=True), True, "example.exe")
+    assert "right now" in window and "free again when that program closes" in window
+    assert "port 8443" in conflict_summary(info, False, https_port=8443) and "port" not in leftover
+    for text in (leftover, running, away, folder, window):
+        assert text[0].isupper() and text.endswith(".") and "tailscale serve" not in text  # no terminal talk
+    # A program name is shown as it is, cut short, without line breaks.
+    assert "a b" in conflict_summary(info, True, "a\nb") and len(conflict_summary(info, True, "x" * 500)) < 300
+
+
+# ---------------------------------------------------------------------------
+# Something else is already shared: the CLI wrapper
+# ---------------------------------------------------------------------------
+
+
+async def test_enable_and_disable_serve_on_another_port(fake):
+    fake.set_serve(with_path(ours_config(OTHER)))
+    assert await fake.ts.enable_serve(PORT, 8443) == (TS_URL_8443, "")
+    assert serve_cmds(fake.calls()) == [["serve", "--bg", "--yes", "--https=8443", LOCAL]]
+    cfg = fake.serve_cfg()
+    assert parse_serve_ports(cfg) == {443: ServeInfo(proxy=OTHER), 8443: ServeInfo(proxy=LOCAL)}
+    assert await fake.ts.enable_serve(PORT, 8443) == (TS_URL_8443, "")  # already ours: nothing runs
+    assert len(serve_cmds(fake.calls())) == 1
+    with pytest.raises(ServeConflict):  # 443 is still the other program's
+        await fake.ts.enable_serve(PORT)
+    await fake.ts.disable_serve(8443)
+    assert serve_cmds(fake.calls())[-1] == ["serve", "--https=8443", "--set-path=/", "off"]
+    assert fake.serve_cfg() == with_path(ours_config(OTHER))  # 443 and its other path: untouched
+    for bad in (0, 70000, "8443", True):
+        with pytest.raises(ValueError):
+            await fake.ts.enable_serve(PORT, bad)
+        with pytest.raises(ValueError):
+            await fake.ts.disable_serve(bad)
+
+
+async def test_disable_serve_leaves_other_paths_of_the_port_alone(fake):
+    fake.set_serve(with_path(ours_config()))
+    await fake.ts.disable_serve()
+    assert fake.serve_cfg() == with_path({})  # "/grafana" on 443 is still shared
+
+
+async def test_remove_share_only_when_it_is_still_that_target(fake):
+    start = with_path(merged(ours_config(OTHER), ours_config("http://127.0.0.1:3000", port=8443)))
+    fake.set_serve(start)
+    for wrong in ("http://127.0.0.1:9999", "", LOCAL, OTHER + "/"):
+        assert await fake.ts.remove_share(443, wrong) is False
+    assert await fake.ts.remove_share(10000, OTHER) is False  # nothing there
+    assert serve_cmds(fake.calls()) == [] and fake.serve_cfg() == start
+    assert await fake.ts.remove_share(443, OTHER) is True
+    assert serve_cmds(fake.calls()) == [OFF]
+    # Only "/" on 443 went: the other path and the other port are as they were.
+    assert fake.serve_cfg() == with_path(ours_config("http://127.0.0.1:3000", port=8443))
+    assert await fake.ts.remove_share(443, OTHER) is False  # gone: nothing more to do
+    assert len(serve_cmds(fake.calls())) == 1
+
+
+async def test_remove_share_kinds(fake):
+    fake.set_serve({"TCP": {"443": {"TCPForward": "127.0.0.1:22"}}})
+    assert await fake.ts.remove_share(443, "127.0.0.1:22") is True
+    assert serve_cmds(fake.calls()) == [["serve", "--tcp=443", "off"]] and fake.serve_cfg() == {}
+    # What a still-open `tailscale serve` window shares can't be removed from outside: not tried.
+    fake.set_serve(window_config())
+    assert await fake.ts.remove_share(443, OTHER) is False
+    assert len(serve_cmds(fake.calls())) == 1 and fake.serve_cfg() == window_config()
+    fake.set_serve(ours_config(OTHER))
+    fake.env("FAKE_TS_OFF_FAIL", "1")
+    with pytest.raises(UserError) as ei:
+        await fake.ts.remove_share(443, OTHER)
+    assert "access denied" in ei.value.message.lower() and fake.serve_cfg() == ours_config(OTHER)
+
+
+# ---------------------------------------------------------------------------
+# Something else is already shared: what the status says
+# ---------------------------------------------------------------------------
+
+
+async def test_conflict_status_for_a_leftover(fake, clock, probe):
+    fake.set_serve(ours_config(OTHER))
+    st = await RemoteManager(fake.ts, PORT).apply("tailscale")
+    assert (st["mode"], st["state"], st["url"], st["actionUrl"]) == ("tailscale", "error", "", "")
+    c = st["conflict"]
+    assert c == {"target": OTHER, "listening": False, "program": "", "summary": conflict_summary(ServeInfo(proxy=OTHER), False),
+                 "address": TS_URL, "canReplace": True, "keepBothUrl": TS_URL_8443,
+                 "command": "tailscale serve --https=443 --set-path=/ off"}
+    assert st["message"] == f"{c['summary']} {remote.MSG_CONFLICT_NEXT}"
+    assert "leftover" in st["message"] and "Settings → Remote access" in st["message"]
+    assert probe.asked == [("127.0.0.1", 8765)]
+    assert serve_cmds(fake.calls()) == [] and fake.serve_cfg() == ours_config(OTHER)  # only looked
+
+
+async def test_conflict_status_for_a_running_program(fake, clock, probe):
+    fake.set_serve(ours_config(OTHER))
+    probe.listening, probe.program = True, "example.exe"
+    c = (await RemoteManager(fake.ts, PORT).apply("tailscale"))["conflict"]
+    assert (c["listening"], c["program"]) == (True, "example.exe")
+    assert "(example.exe)" in c["summary"] and "running right now" in c["summary"]
+    probe.program = ""  # Windows wouldn't say which program
+    c = (await RemoteManager(fake.ts, PORT).apply("tailscale"))["conflict"]
+    assert (c["listening"], c["program"]) == (True, "") and "Another program on this PC is using" in c["summary"]
+
+
+@pytest.mark.parametrize("cfg,target,replace,command", [
+    (ours_config("https://example.com"), "https://example.com", True, "tailscale serve --https=443 --set-path=/ off"),
+    ({"Web": {f"{DNS}:443": {"Handlers": {"/": {"Path": "C:\\share"}}}}}, "C:\\share", True,
+     "tailscale serve --https=443 --set-path=/ off"),
+    ({"TCP": {"443": {"TCPForward": "db.example.com:5432"}}}, "db.example.com:5432", True, "tailscale serve --tcp=443 off"),
+    (window_config("https://example.com"), "https://example.com", False, ""),
+])
+async def test_conflict_status_for_other_kinds(fake, clock, probe, cfg, target, replace, command):
+    fake.set_serve(cfg)
+    st = await RemoteManager(fake.ts, PORT).apply("tailscale")
+    c = st["conflict"]
+    assert st["state"] == "error" and (c["target"], c["listening"], c["program"]) == (target, None, "")
+    assert (c["canReplace"], c["command"], c["keepBothUrl"]) == (replace, command, TS_URL_8443)
+    assert probe.asked == []  # not a program on this PC: nothing to knock on
+
+
+async def test_a_tcp_forward_to_this_pc_is_probed_too(fake, clock, probe):
+    fake.set_serve({"TCP": {"443": {"TCPForward": "127.0.0.1:5900"}}})
+    probe.listening = True
+    c = (await RemoteManager(fake.ts, PORT).apply("tailscale"))["conflict"]
+    assert probe.asked == [("127.0.0.1", 5900)] and c["listening"] is True
+
+
+async def test_probe_trouble_never_fails_the_status(fake, clock, probe):
+    fake.set_serve(ours_config(OTHER))
+    probe.listening = RuntimeError("boom")
+    st = await RemoteManager(fake.ts, PORT).apply("tailscale")
+    assert st["state"] == "error" and (st["conflict"]["listening"], st["conflict"]["program"]) == (None, "")
+    assert "already set up for another program" in st["message"]
+    probe.listening, probe.program = True, OSError("no")
+    st = await RemoteManager(fake.ts, PORT).apply("tailscale")
+    assert st["conflict"]["listening"] is None and st["conflict"]["target"] == OTHER
+
+
+async def test_is_listening_is_quick_and_never_raises(monkeypatch):
+    server = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        assert await REAL_IS_LISTENING("127.0.0.1", port) is True
+    finally:
+        server.close()
+        await server.wait_closed()
+    monkeypatch.setattr(remote, "PROBE_TIMEOUT", 3.0)  # (Windows takes ~2 s to refuse a closed local port)
+    assert await REAL_IS_LISTENING("127.0.0.1", port) is False  # closed again
+    assert await REAL_IS_LISTENING("no such host.invalid", 80) is False
+
+    async def never(*a, **kw):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(remote, "PROBE_TIMEOUT", 0.2)
+    monkeypatch.setattr(asyncio, "open_connection", never)
+    t0 = time.monotonic()
+    assert await REAL_IS_LISTENING("127.0.0.1", port) is False  # no answer in time: nothing there
+    assert time.monotonic() - t0 < 2
+
+
+async def test_listening_program_is_windows_only_and_has_a_deadline(monkeypatch):
+    from oracle import llamasrv
+
+    asked: list[int] = []
+
+    def slow(port: int) -> str:
+        asked.append(port)
+        time.sleep(0.6)
+        return "slow.exe"
+
+    monkeypatch.setattr(llamasrv, "listening_program", slow)
+    monkeypatch.setattr(remote.sys, "platform", "linux")
+    assert await REAL_LISTENING_PROGRAM(8765) == "" and asked == []
+    monkeypatch.setattr(remote.sys, "platform", "win32")
+    monkeypatch.setattr(remote, "PROGRAM_TIMEOUT", 0.1)
+    t0 = time.monotonic()
+    assert await REAL_LISTENING_PROGRAM(8765) == ""  # gave up waiting; the status goes on without a name
+    assert time.monotonic() - t0 < 0.5 and asked == [8765]
+    monkeypatch.setattr(remote, "PROGRAM_TIMEOUT", 5.0)
+    monkeypatch.setattr(llamasrv, "listening_program", lambda port: "example.exe")
+    assert await REAL_LISTENING_PROGRAM(8765) == "example.exe"
+    monkeypatch.setattr(llamasrv, "listening_program", lambda port: None)
+    assert await REAL_LISTENING_PROGRAM(8765) == ""
+    await asyncio.sleep(0.6)  # let the slow worker thread finish before the loop closes
+
+
+# ---------------------------------------------------------------------------
+# "Replace": the owner gives the address to Oracle
+# ---------------------------------------------------------------------------
+
+
+async def test_replace_removes_the_other_share_and_shares_oracle(fake, clock, tmp_path):
+    state = tmp_path / "remote.json"
+    start = with_path(merged(ours_config(OTHER), ours_config("http://127.0.0.1:3000", port=8443)))
+    fake.set_serve(start)
+    m = RemoteManager(fake.ts, PORT, state_path=state)
+    st = await m.apply("tailscale")
+    assert st["conflict"]["target"] == OTHER and serve_cmds(fake.calls()) == []
+    st = await m.resolve("replace", st["conflict"]["target"])
+    assert st == {"mode": "tailscale", "state": "on", "url": TS_URL, "actionUrl": "",
+                  "message": remote.MSG_TS_ON.format(url=TS_URL)}
+    assert serve_cmds(fake.calls()) == [OFF, ["serve", "--bg", "--yes", "--https=443", LOCAL]]
+    # Only "/" on 443 changed hands: the other path and the other port are as they were.
+    assert fake.serve_cfg() == with_path(merged(ours_config(), ours_config("http://127.0.0.1:3000", port=8443)))
+    assert await m.urls() == [TS_URL, LOCAL]
+    assert json.loads(state.read_text()) == {"servedPort": PORT}  # still the usual address: no port to remember
+
+
+async def test_replace_does_nothing_when_something_else_is_there_by_now(fake, clock):
+    fake.set_serve(ours_config(OTHER))
+    m = RemoteManager(fake.ts, PORT)
+    shown = (await m.apply("tailscale"))["conflict"]["target"]
+    fake.set_serve(ours_config("http://127.0.0.1:9999"))  # changed behind the page's back
+    st = await m.resolve("replace", shown)
+    assert st["state"] == "error" and st["conflict"]["target"] == "http://127.0.0.1:9999"  # the fresh status
+    assert serve_cmds(fake.calls()) == [] and fake.serve_cfg() == ours_config("http://127.0.0.1:9999")
+    for wrong in ("", "http://127.0.0.1:99", "tailscale"):
+        assert (await m.resolve("replace", wrong))["state"] == "error"
+    assert serve_cmds(fake.calls()) == []
+
+
+async def test_replace_with_nothing_in_the_way_just_turns_tailscale_on(fake, clock):
+    m = RemoteManager(fake.ts, PORT)
+    st = await m.resolve("replace", OTHER)  # it was removed by hand meanwhile
+    assert (st["state"], st["url"]) == ("on", TS_URL) and "conflict" not in st
+    assert serve_cmds(fake.calls()) == [["serve", "--bg", "--yes", "--https=443", LOCAL]]
+    assert m.mode == "tailscale"
+    st = await m.resolve("replace", LOCAL)  # Oracle's own share is never "replaced"
+    assert st["state"] == "on" and len(serve_cmds(fake.calls())) == 1
+
+
+async def test_replace_a_direct_connection(fake, clock):
+    fake.set_serve({"TCP": {"443": {"TCPForward": "127.0.0.1:22"}, "22": {"TCPForward": "127.0.0.1:22"}}})
+    m = RemoteManager(fake.ts, PORT)
+    st = await m.resolve("replace", (await m.apply("tailscale"))["conflict"]["target"])
+    assert st["state"] == "on"
+    assert serve_cmds(fake.calls()) == [["serve", "--tcp=443", "off"], ["serve", "--bg", "--yes", "--https=443", LOCAL]]
+    assert fake.serve_cfg()["TCP"] == {"22": {"TCPForward": "127.0.0.1:22"}, "443": {"HTTPS": True}}
+
+
+async def test_replace_never_touches_an_open_windows_share(fake, clock):
+    fake.set_serve(window_config())
+    m = RemoteManager(fake.ts, PORT)
+    st = await m.apply("tailscale")
+    assert st["conflict"]["canReplace"] is False and st["conflict"]["command"] == ""
+    assert "free again when that program closes" in st["message"]
+    st = await m.resolve("replace", st["conflict"]["target"])
+    assert st["state"] == "error" and st["conflict"]["canReplace"] is False
+    assert serve_cmds(fake.calls()) == [] and fake.serve_cfg() == window_config()
+
+
+async def test_replace_makes_a_public_share_private(fake, clock):
+    """The other share had Funnel on (public internet): Oracle's never has."""
+    fake.set_serve(ours_config(OTHER, funnel=True))
+    m = RemoteManager(fake.ts, PORT)
+    st = await m.resolve("replace", (await m.apply("tailscale"))["conflict"]["target"])
+    assert st["state"] == "on" and "AllowFunnel" not in fake.serve_cfg()
+    assert parse_serve_status(fake.serve_cfg()) == ServeInfo(proxy=LOCAL)
+
+
+async def test_never_on_while_funnel_is_on_for_oracles_port(fake, clock):
+    for port in (443, 8443):
+        fake.set_serve(merged(ours_config(OTHER), ours_config(funnel=True, port=port)) if port != 443
+                       else ours_config(funnel=True))
+        m = RemoteManager(fake.ts, PORT)
+        m._https_port = port
+        fake.env("FAKE_TS_SERVE", "fail")  # `tailscale serve` can't make it private right now
+        st = await m.apply("tailscale")
+        assert st["state"] == "error" and st["url"] == "" and await m.urls() == [LOCAL]
+        fake.env("FAKE_TS_SERVE", "ok")
+        st = await m.apply("tailscale")
+        assert (st["state"], st["url"]) == ("on", tailnet_url(DNS, port))
+        assert "AllowFunnel" not in fake.serve_cfg()
+
+
+async def test_replace_that_tailscale_refuses_keeps_the_choice_open(fake, clock):
+    fake.set_serve(ours_config(OTHER))
+    m = RemoteManager(fake.ts, PORT)
+    shown = (await m.apply("tailscale"))["conflict"]["target"]
+    fake.env("FAKE_TS_OFF_FAIL", "1")
+    with pytest.raises(UserError) as ei:
+        await m.resolve("replace", shown)
+    assert "remove the other share" in ei.value.message
+    st = await m.status()
+    assert st["state"] == "error" and st["conflict"]["target"] == OTHER
+    assert fake.serve_cfg() == ours_config(OTHER) and not m._lock.locked()
+
+
+async def test_resolve_rejects_unknown_choices(fake, clock):
+    m = RemoteManager(fake.ts, PORT)
+    for bad in ("", "off", "REPLACE", "keep both", None, "funnel"):
+        with pytest.raises(UserError):
+            await m.resolve(bad, OTHER)
+    assert m.mode == "off" and fake.calls() == []
+
+
+async def test_resolve_while_tailscale_is_not_ready_says_what_it_needs(fake, clock):
+    fake.env("FAKE_TS_STATE", "needslogin")
+    m = RemoteManager(fake.ts, PORT)
+    for how in ("replace", "keep-both"):
+        st = await m.resolve(how, OTHER)
+        assert st["state"] == "needs-login" and "conflict" not in st
+    assert serve_cmds(fake.calls()) == [] and m._https_port == 443
+
+
+# ---------------------------------------------------------------------------
+# "Keep both": Oracle on its own port
+# ---------------------------------------------------------------------------
+
+
+async def test_keep_both_shares_oracle_on_8443_and_remembers_it(fake, clock, tmp_path):
+    state = tmp_path / "remote.json"
+    fake.set_serve(with_path(ours_config(OTHER)))
+    m = RemoteManager(fake.ts, PORT, state_path=state)
+    assert (await m.apply("tailscale"))["conflict"]["keepBothUrl"] == TS_URL_8443
+    st = await m.resolve("keep-both")
+    assert st == {"mode": "tailscale", "state": "on", "url": TS_URL_8443, "actionUrl": "",
+                  "message": remote.MSG_TS_ON.format(url=TS_URL_8443)}
+    assert serve_cmds(fake.calls()) == [["serve", "--bg", "--yes", "--https=8443", LOCAL]]
+    assert fake.serve_cfg() == merged(with_path(ours_config(OTHER)), ours_config(port=8443))  # 443: untouched
+    assert await m.urls() == [TS_URL_8443, LOCAL]
+    assert json.loads(state.read_text()) == {"servedPort": PORT, "httpsPort": 8443}
+
+    # After a restart: the same address, nothing to choose, nothing run again.
+    again = RemoteManager(fake.ts, PORT, state_path=state)
+    st = await again.apply("tailscale")
+    assert (st["state"], st["url"]) == ("on", TS_URL_8443) and "conflict" not in st
+    assert len(serve_cmds(fake.calls())) == 1
+    clock.advance(remote.CACHE_SECONDS + 1)
+    assert (await again.status())["url"] == TS_URL_8443
+
+
+async def test_a_conflict_that_went_away_by_itself_is_not_shown_any_longer(fake, clock, probe):
+    """The other share is removed by hand while Oracle may not run `tailscale serve` again yet
+    (it tried a moment ago): the status no longer offers choices for something that is gone."""
+    fake.env("FAKE_TS_SERVE", "fail")
+    m = RemoteManager(fake.ts, PORT)
+    assert (await m.apply("tailscale"))["state"] == "error"  # tried, and Tailscale refused
+    fake.set_serve(ours_config(OTHER))
+    clock.advance(remote.CACHE_SECONDS + 1)
+    assert (await m.status())["conflict"]["target"] == OTHER
+    fake.set_serve({})
+    fake.env("FAKE_TS_SERVE", "ok")
+    clock.advance(remote.CACHE_SECONDS + 1)
+    st = await m.status()
+    assert st["state"] == "starting" and "conflict" not in st
+    assert len(serve_cmds(fake.calls())) == 1  # not tried again yet
+    clock.advance(remote.ENABLE_RETRY_SECONDS)
+    st = await m.status()
+    assert (st["state"], st["url"]) == ("on", TS_URL) and "conflict" not in st
+
+
+async def test_keep_both_takes_the_next_free_port(fake, clock, tmp_path, probe):
+    state = tmp_path / "remote.json"
+    taken = merged(ours_config(OTHER), ours_config("http://127.0.0.1:3000", port=8443))
+    fake.set_serve(taken)
+    m = RemoteManager(fake.ts, PORT, state_path=state)
+    assert (await m.apply("tailscale"))["conflict"]["keepBothUrl"] == f"https://{DNS}:10000"
+    st = await m.resolve("keep-both")
+    assert (st["state"], st["url"]) == ("on", f"https://{DNS}:10000")
+    assert serve_cmds(fake.calls()) == [["serve", "--bg", "--yes", "--https=10000", LOCAL]]
+    assert json.loads(state.read_text()) == {"servedPort": PORT, "httpsPort": 10000}
+    assert fake.serve_cfg() == merged(taken, ours_config(port=10000))
+
+
+@pytest.mark.parametrize("on_8443", [
+    ours_config("http://127.0.0.1:3000", port=8443),  # another program's share
+    window_config(port=8443),  # an open `tailscale serve` window
+    {"TCP": {"8443": {"TCPForward": "127.0.0.1:22"}}},
+    {"TCP": {"8443": {"HTTPS": True}}, "Web": {f"{DNS}:8443": {"Handlers": {"/x": GRAFANA}}},
+     "AllowFunnel": {f"{DNS}:8443": True}},  # only another path, but public: sharing there would change that
+])
+async def test_keep_both_is_not_offered_when_every_port_is_taken(fake, clock, tmp_path, on_8443):
+    state = tmp_path / "remote.json"
+    full = merged(ours_config(OTHER), on_8443, ours_config("http://127.0.0.1:4000", port=10000))
+    fake.set_serve(full)
+    m = RemoteManager(fake.ts, PORT, state_path=state)
+    st = await m.apply("tailscale")
+    assert st["conflict"]["keepBothUrl"] == "" and st["conflict"]["canReplace"] is True
+    st = await m.resolve("keep-both")  # asked anyway: nothing happens
+    assert st["state"] == "error" and st["conflict"]["keepBothUrl"] == ""
+    assert serve_cmds(fake.calls()) == [] and fake.serve_cfg() == full
+    assert not state.exists() and m._https_port == 443
+
+
+async def test_keep_both_reuses_a_port_that_already_shares_oracle(fake, clock):
+    """E.g. remote.json was lost: the share on 8443 that points at Oracle is Oracle's."""
+    fake.set_serve(merged(ours_config(OTHER), ours_config(port=8443)))
+    m = RemoteManager(fake.ts, PORT)
+    assert (await m.apply("tailscale"))["conflict"]["keepBothUrl"] == TS_URL_8443
+    st = await m.resolve("keep-both")
+    assert (st["state"], st["url"]) == ("on", TS_URL_8443) and serve_cmds(fake.calls()) == []
+
+
+async def test_keep_both_never_picks_the_gateways_own_port(fake, clock):
+    """Tailscale passes the Host on (``pc.ts.net:8443``); on a gateway that itself listens on
+    8443 that looks like DNS rebinding and is refused."""
+    fake.set_serve(ours_config(OTHER))
+    m = RemoteManager(fake.ts, 8443)
+    assert (await m.apply("tailscale"))["conflict"]["keepBothUrl"] == f"https://{DNS}:10000"
+    st = await m.resolve("keep-both")
+    assert st["url"] == f"https://{DNS}:10000"
+    assert serve_cmds(fake.calls()) == [["serve", "--bg", "--yes", "--https=10000", "http://127.0.0.1:8443"]]
+
+
+async def test_off_and_home_wifi_remove_only_oracles_share_on_its_port(fake, clock, tmp_path, monkeypatch):
+    monkeypatch.setattr(remote, "_raw_ipv4s", lambda: ("192.168.1.20", ["192.168.1.20"]))
+    state = tmp_path / "remote.json"
+    others = with_path(with_path(ours_config(OTHER)), port=8443)
+    for mode in ("off", "lan"):
+        fake.set_serve(others)
+        m = RemoteManager(fake.ts, PORT, state_path=state)
+        await m.apply("tailscale")
+        assert (await m.resolve("keep-both"))["url"] == TS_URL_8443
+        n = len(serve_cmds(fake.calls()))
+        st = await m.apply(mode)
+        assert st["state"] == ("off" if mode == "off" else "on") and "conflict" not in st
+        assert serve_cmds(fake.calls())[n:] == [["serve", "--https=8443", "--set-path=/", "off"]]
+        assert fake.serve_cfg() == others  # the other share, and the other paths on both ports
+        # The choice outlives Off: turning Tailscale on again gives the same address, unasked.
+        assert json.loads(state.read_text()) == {"servedPort": None, "httpsPort": 8443}
+        st = await RemoteManager(fake.ts, PORT, state_path=state).apply("tailscale")
+        assert (st["state"], st["url"]) == ("on", TS_URL_8443)
+        await RemoteManager(fake.ts, PORT, state_path=state).apply("off")
+        state.unlink()
+
+
+async def test_off_finds_oracles_share_on_another_port_without_the_state_file(fake, clock):
+    fake.set_serve(merged(ours_config(OTHER), ours_config(port=10000), ours_config("http://127.0.0.1:3000", port=8443)))
+    st = await RemoteManager(fake.ts, PORT).apply("off")
+    assert st["state"] == "off"
+    assert serve_cmds(fake.calls()) == [["serve", "--https=10000", "--set-path=/", "off"]]
+    assert fake.serve_cfg() == merged(ours_config(OTHER), ours_config("http://127.0.0.1:3000", port=8443))
+
+
+async def test_old_share_on_the_kept_port_is_replaced_after_a_port_change(fake, clock, tmp_path):
+    state = tmp_path / "remote.json"
+    state.write_text(json.dumps({"servedPort": PORT, "httpsPort": 8443}))
+    fake.set_serve(merged(ours_config(OTHER), ours_config(port=8443)))
+    m = RemoteManager(fake.ts, 9000, state_path=state)  # Oracle restarted with --port 9000
+    st = await m.apply("tailscale")
+    assert (st["state"], st["url"]) == ("on", TS_URL_8443)
+    assert serve_cmds(fake.calls()) == [["serve", "--https=8443", "--set-path=/", "off"],
+                                        ["serve", "--bg", "--yes", "--https=8443", "http://127.0.0.1:9000"]]
+    assert json.loads(state.read_text()) == {"servedPort": 9000, "httpsPort": 8443}
+    assert parse_serve_status(fake.serve_cfg()) == ServeInfo(proxy=OTHER)
+
+
+async def test_conflict_on_the_kept_port_offers_the_way_back(fake, clock, tmp_path, probe):
+    """Oracle was on 8443; meanwhile 443 became free and something else took 8443."""
+    state = tmp_path / "remote.json"
+    state.write_text(json.dumps({"servedPort": PORT, "httpsPort": 8443}))
+    fake.set_serve(ours_config("http://127.0.0.1:3000", port=8443))
+    m = RemoteManager(fake.ts, PORT, state_path=state)
+    st = await m.apply("tailscale")
+    c = st["conflict"]
+    assert (c["address"], c["keepBothUrl"], c["command"]) == (TS_URL_8443, TS_URL,
+                                                             "tailscale serve --https=8443 --set-path=/ off")
+    assert "port 8443" in c["summary"]
+    st = await m.resolve("keep-both")
+    assert (st["state"], st["url"]) == ("on", TS_URL)
+    assert json.loads(state.read_text()) == {"servedPort": PORT}
+    assert fake.serve_cfg() == merged(ours_config("http://127.0.0.1:3000", port=8443), ours_config())
+
+
+def test_https_port_state_file_problems(tmp_path):
+    path = tmp_path / "remote.json"
+    for value in ("8443", 443.5, 0, 70000, 3000, True, None, [8443], -8443):
+        path.write_text(json.dumps({"servedPort": PORT, "httpsPort": value}))
+        m = RemoteManager(StubTailscale(), PORT, state_path=path)
+        assert (m._https_port, m._served_port) == (443, PORT)
+    path.write_text(json.dumps({"httpsPort": 10000}))
+    assert RemoteManager(StubTailscale(), PORT, state_path=path)._https_port == 10000
+    assert RemoteManager(StubTailscale(), 10000, state_path=path)._https_port == 443  # the gateway's own port: never
+
+
+async def test_keep_both_survives_consent_and_retries_on_the_same_port(fake, clock, tmp_path):
+    state = tmp_path / "remote.json"
+    fake.set_serve(ours_config(OTHER))
+    fake.env("FAKE_TS_SERVE", "consent-exit")
+    m = RemoteManager(fake.ts, PORT, state_path=state)
+    st = await m.resolve("keep-both")
+    assert st["state"] == "needs-https" and st["actionUrl"].startswith("https://login.tailscale.com/")
+    assert json.loads(state.read_text()) == {"servedPort": None, "httpsPort": 8443}
+    fake.env("FAKE_TS_SERVE", "ok")
+    clock.advance(remote.ENABLE_RETRY_SECONDS + remote.CACHE_SECONDS)
+    st = await m.status()
+    assert (st["state"], st["url"]) == ("on", TS_URL_8443)
+    assert parse_serve_status(fake.serve_cfg()) == ServeInfo(proxy=OTHER)

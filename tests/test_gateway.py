@@ -137,7 +137,7 @@ def local(c: TestClient, **extra: str) -> dict[str, str]:
 def remote(ip: str = "100.101.102.103", **extra: str) -> dict[str, str]:
     """Headers as tailscale serve forwards them from another device."""
     return {"Host": TS_HOST, "X-Forwarded-For": ip, "X-Forwarded-Host": TS_HOST, "X-Forwarded-Proto": "https",
-            "Tailscale-User-Login": "jake@example.com", **extra}
+            "Tailscale-User-Login": "owner@example.com", **extra}
 
 
 def bearer(token: str, **extra: str) -> dict[str, str]:
@@ -1168,6 +1168,93 @@ async def test_only_the_pc_makes_codes_and_manages_other_devices(client, backend
                                 headers=local(client, **{"Content-Type": "application/json"}))).status == 200
     assert (await client.post("/api/remote", json={"mode": "tailscale"}, headers=local(client))).status == 200
     assert (await client.delete(f"/api/devices?id={me['id']}", headers=bearer(token))).status == 200
+
+
+async def test_only_the_pc_settles_a_tailscale_conflict(client, backend):
+    """Removing another program's Tailscale share, or sharing Oracle on one more port, is for
+    the person at the PC only: a paired device gets 403 even when the mode stays the same."""
+    token, _ = await paired(client, name="Phone")
+    replace = {"mode": "tailscale", "resolve": "replace", "target": "http://127.0.0.1:8765"}
+    keep = {"mode": "tailscale", "resolve": "keep-both"}
+    backend._settings["remoteMode"] = "tailscale"  # Tailscale is the mode already: nothing "changes"
+    for body in (replace, keep, {"mode": "tailscale", "resolve": "nonsense"}, {"mode": "tailscale", "resolve": None},
+                 {"mode": "tailscale", "target": "http://127.0.0.1:8765"}):
+        r = await client.post("/api/remote", json=body, headers=bearer(token))
+        assert r.status == 403 and (await r.json())["error"] == server_mod.MSG_PC_ONLY_REMOTE, body
+    assert not backend.called("resolve_remote") and not backend.called("set_remote_mode")
+    # Sending the unchanged mode alone is still fine for a device.
+    assert (await client.post("/api/remote", json={"mode": "tailscale"}, headers=bearer(token))).status == 200
+    assert backend.called("set_remote_mode") == [("tailscale",)]
+
+    r = await client.post("/api/remote", json=replace, headers=local(client))
+    assert r.status == 200 and (await r.json())["url"] == "https://pc.tail1234.ts.net"
+    r = await client.post("/api/remote", json=keep, headers=local(client))
+    assert r.status == 200 and (await r.json())["url"] == "https://pc.tail1234.ts.net:8443"
+    assert backend.called("resolve_remote") == [("replace", "http://127.0.0.1:8765"), ("keep-both", "")]
+
+
+@pytest.mark.parametrize("body", [
+    {"mode": "tailscale", "resolve": "replace"},  # no target
+    {"mode": "tailscale", "resolve": "replace", "target": ""},
+    {"mode": "tailscale", "resolve": "replace", "target": 8765},
+    {"mode": "tailscale", "resolve": "replace", "target": ["http://127.0.0.1:8765"]},
+    {"mode": "tailscale", "resolve": "replace", "target": " http://127.0.0.1:8765"},
+    {"mode": "tailscale", "resolve": "replace", "target": "http://127.0.0.1:8765\noff"},
+    {"mode": "tailscale", "resolve": "replace", "target": "x" * 301},
+    {"mode": "tailscale", "resolve": "keep-both", "target": "http://127.0.0.1:8765"},  # nothing to name
+    {"mode": "tailscale", "resolve": "keep-both", "target": None},
+    {"mode": "tailscale", "resolve": "Replace", "target": "http://127.0.0.1:8765"},
+    {"mode": "tailscale", "resolve": "funnel"},
+    {"mode": "tailscale", "resolve": ["replace"], "target": "http://127.0.0.1:8765"},
+    {"mode": "tailscale", "resolve": None},
+    {"mode": "tailscale", "target": "http://127.0.0.1:8765"},  # a target without a choice
+    {"mode": "off", "resolve": "keep-both"},
+    {"mode": "lan", "resolve": "replace", "target": "http://127.0.0.1:8765"},
+    {"resolve": "keep-both"},
+])
+async def test_settling_a_tailscale_conflict_is_validated_strictly(client, backend, body):
+    r = await client.post("/api/remote", json=body, headers=local(client))
+    assert r.status == 400 and (await r.json())["error"]
+    assert not backend.called("resolve_remote") and not backend.called("set_remote_mode")
+
+
+async def test_a_refused_removal_reaches_the_page_as_a_plain_error(client, backend):
+    backend.failures["resolve_remote"] = UserError("Tailscale refused to remove the other share (access denied).")
+    r = await client.post("/api/remote", json={"mode": "tailscale", "resolve": "replace", "target": "a folder"},
+                          headers=local(client))
+    assert r.status == 400 and "access denied" in (await r.json())["error"]
+
+
+async def test_oracle_on_its_own_tailscale_port_works_like_on_443(client, backend):
+    """After "keep both", Oracle's address is https://<pc>.ts.net:8443. Tailscale Serve passes the
+    browser's Host on unchanged (name and port), with X-Forwarded-Proto: https."""
+    host, here = f"{TS_HOST}:8443", f"https://{TS_HOST}:8443"
+    via = {"Host": host, "X-Forwarded-For": "100.101.102.103", "X-Forwarded-Host": host, "X-Forwarded-Proto": "https"}
+    assert (await client.get("/api/ping", headers=via)).status == 200  # the Host check lets it through
+    r = await client.get("/api/auth", headers=via)
+    assert (await r.json())["local"] is False  # never local trust
+    assert (await client.get("/api/status", headers=via)).status == 401
+    # The pairing code and its QR carry the port.
+    backend.remote_urls_value = [f"{here}/", "http://127.0.0.1:8484"]
+    made = await (await client.post("/api/devices/pair-code", json={}, headers=local(client))).json()
+    assert made["serverUrl"] == here and made["url"] == f"{here}/#pair={made['code']}"
+    # A browser pairs there: the cookie is Secure, and its own origin (with the port) is the same origin.
+    r = await pair(client, made["code"], kind="browser", headers={**via, "Origin": here})
+    assert r.status == 200 and "secure" in cookie_attrs(token_cookie(r))
+    signed_in = {**via, "Cookie": f"{COOKIE_NAME}={(await r.json())['token']}"}
+    assert (await client.get("/api/status", headers=signed_in)).status == 200
+    assert (await client.post("/api/chats", json={}, headers={**signed_in, "Origin": here})).status == 200
+    # The page on 443 (whatever else is shared there) is another origin.
+    r = await client.post("/api/chats", json={}, headers={**signed_in, "Origin": f"https://{TS_HOST}"})
+    assert r.status == 403
+    # PC-only things stay PC-only.
+    r = await client.post("/api/remote", json={"mode": "tailscale", "resolve": "keep-both"},
+                          headers={**signed_in, "Origin": here})
+    assert r.status == 403
+    # A name that points at this PC with the gateway's own port is still refused (DNS rebinding),
+    # which is why "keep both" never picks the gateway's port.
+    assert (await client.get("/api/ping", headers={**via, "Host": f"{TS_HOST}:{client.port}"})).status == 403
+    assert (await client.get("/api/ping", headers={"Host": f"evil.example:{client.port}"})).status == 403
 
 
 async def test_api_keys_only_reach_the_openai_api(client, backend, echo):

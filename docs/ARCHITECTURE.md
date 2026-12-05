@@ -144,7 +144,8 @@ chat changed from another device catches up), reconnects a reply stream that has
 * **PC-only actions**: making pairing codes and API keys, renaming or removing other devices,
   remote access, installing llama.cpp, the llama.cpp program and version, "Start with Windows",
   "Require pairing on this PC too" and adding model folders can only be changed from the PC itself
-  (a paired device gets 403). See docs/API.md, "PC-only actions".
+  (a paired device gets 403). The same holds for everything that shows what is on the PC's disks:
+  looking for models and the folder dialog. See docs/API.md, "PC-only actions".
 * **API keys** for other apps are devices of kind `api`, made on the PC and shown once. They may
   only use `/v1/*`, `GET /api/models` and `POST /api/logout`.
 * Devices and API keys can be renamed or revoked in Settings. Revoking ends that device's open

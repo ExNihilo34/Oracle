@@ -7,13 +7,15 @@ Lets anyone work on the web app without llama.cpp, a GPU or Windows:
     python tools/ui_preview.py --first-run     # fresh install: no llama.cpp, no models, no chats
     python tools/ui_preview.py --unauth        # "Require pairing on this PC" is on; ABCD-EFGH always works
     python tools/ui_preview.py --remote        # the browser is a paired device (an iPhone, a laptop)
+    python tools/ui_preview.py --remote-conflict leftover   # Tailscale already shares something else
 
 The browser counts as the PC itself (``/api/auth`` answers ``"local": true``) unless ``--remote`` is
 given or the page was opened once with ``?as=device`` (``?as=pc`` switches back; the choice is kept in
 a cookie, so one preview can show both). Like the real gateway, other devices always pair first and
 get 403 for what only the PC may do: pairing codes, renaming or removing other devices, remote
-access, installing llama.cpp, adding model folders and the PC-only settings (startAtLogin,
-remoteMode, requireLoginOnPC, engineBackend, enginePath).
+access, installing llama.cpp, adding model folders, looking through the PC's folders (the search
+for models and the folder dialog) and the PC-only settings (startAtLogin, remoteMode,
+requireLoginOnPC, engineBackend, enginePath).
 
 What it fakes: status + SSE events, models (one with vision, one too big for the PC, one with a
 problem), loading that takes ~2 s after selecting a model, the download catalog with fit labels,
@@ -25,6 +27,12 @@ of thousands of ">" when it contains "nested quote", settings, devices, pairing 
 POST /api/pair, which sets no cookie for them), llama.cpp engine info and install, remote access,
 and logs.
 
+The PC's folders are made up too (FOLDERS): the search for models that are already on the PC
+(POST /api/models/find) finds two of them, the folder dialog (POST /api/folders/list) walks drives
+C:, D:, a USB stick E: and a network drive Z: that doesn't answer, the folder "Private" on D: is
+protected, and a folder added to the model folders brings its models into the list about half a
+second later.
+
 A download whose name contains "broken" stops a quarter of the way with a reason, once; "Continue
 download" then carries on from there. Pages get the same security headers as from the real gateway
 (oracle.gateway.auth), so what its Content-Security-Policy would block is blocked here too.
@@ -34,7 +42,8 @@ Dev-only helpers for tests (all POST):
     /__preview/drop-events?seconds=N    close every /api/events stream and refuse new ones for N
                                         seconds (the "Reconnecting…" banner)
     /__preview/finish-setup             finish first-run setup at once, as if done from the tray or
-                                        another tab (llama.cpp installed, models found)
+                                        another tab (llama.cpp installed, models found); with
+                                        ?models=0 only llama.cpp is installed (step 3 is next)
     /__preview/delay?what=W&seconds=N   answer W late from now on: send (POST …/send), chat (GET
                                         /api/chats/{id}) or create (POST /api/chats); 0 turns it off
     /__preview/stall-streams            every open reply stream goes silent without closing, like a
@@ -47,6 +56,17 @@ Dev-only helpers for tests (all POST):
                                         missing). kind=fixed: the owner installed the runtime, so
                                         the next POST /api/server/restart ("Try again") starts
                                         llama.cpp; until then a restart ends in the same problem
+    /__preview/remote-conflict?kind=K   Tailscale mode, with something else already shared on the
+                                        PC's Tailscale address (RemoteStatus.conflict): leftover
+                                        (nothing runs there any more), running (a program does),
+                                        other (a shared folder), window (an open `tailscale serve`
+                                        window: can't be replaced), full (no port left to keep
+                                        both), refuse (Tailscale refuses to remove it), changed
+                                        (something else is there by the time "replace" arrives)
+    /__preview/find?kind=K&seconds=N    how the search for models on the PC ends from now on: found
+                                        (two folders), none, ollama (none, but Ollama has models),
+                                        partial (found, but it ran out of time), busy (it can't
+                                        start: 503); seconds: how long it takes (default 1.2)
 """
 
 from __future__ import annotations
@@ -95,6 +115,12 @@ MSG_PC_ONLY_CODES = ("For your security, pairing codes can only be made on the P
 MSG_PC_ONLY_DEVICES = ("For your security, other devices can only be renamed or removed on the PC itself. "
                        "You can sign out this device here.")
 MSG_PC_ONLY_REMOTE = "For your security, remote access can only be changed on the PC itself."
+MSG_REMOTE_RESOLVE = ("“resolve” must be “replace” (with the “target” the status shows) or “keep-both” "
+                      "(without a target), and “mode” must be “tailscale”.")
+REMOTE_CONFLICTS = ("leftover", "running", "other", "window", "full", "refuse", "changed")
+TS_ADDRESS = "https://my-pc.tail1234.ts.net"
+RESOLVE_SECONDS = 1.2  # how long settling a conflict takes here (the real thing: up to 25 seconds)
+MSG_TS_ON = "Your iPhone can reach Oracle from anywhere through Tailscale."
 MSG_PC_ONLY_ENGINE = "For your security, llama.cpp can only be installed or updated on the PC itself."
 MSG_PC_ONLY_FOLDERS = ("For your security, model folders can only be added on the PC itself. "
                        "You can remove folders here.")
@@ -109,6 +135,50 @@ MSG_VC_MISSING = ("llama.cpp needs the Microsoft Visual C++ Redistributable, whi
                   "PC. Download it from https://aka.ms/vc14/vc_redist.x64.exe, install it, then try again.")
 CLASSIC_URL = "http://127.0.0.1:8485/"  # llama.cpp's own chat page, as the real gateway serves it
 DELAYS = ("send", "chat", "create")
+MSG_PC_ONLY_FILES = ("For your security, the folders of the PC can only be looked through on the PC itself. "
+                     "Open Oracle there to choose a folder with your models.")
+MSG_FOLDER_PATH = "Type the full path of a folder, for example D:\\AI\\Models."
+MSG_FOLDER_GONE = "That folder doesn't exist. Check the path, or pick a folder from the list."
+MSG_FOLDER_DENIED = "This folder is protected, so Oracle can't open it."
+MSG_FOLDER_AWAY = ("This folder can't be reached right now. If it is on another drive, check that the drive "
+                   "is connected.")
+MSG_FOLDER_NETWORK = ("Oracle doesn't show what is inside folders on other computers. If your models are "
+                      "in this one, you can still use it.")
+MSG_FILES_BUSY = "Oracle is still waiting for another folder to answer. Try again in a moment."
+FIND_KINDS = ("found", "none", "ollama", "partial", "busy")
+FIND_SECONDS = 1.2
+RESCAN_SECONDS = 0.5  # how long reading a newly added model folder takes here
+# The pretend PC's folders: path -> the models in it as (file name, name, quant, params, GiB, more).
+HOME = "C:\\Users\\Alex"
+FOLDER_PLACES = (("Desktop", HOME + "\\Desktop"), ("Documents", HOME + "\\Documents"),
+                 ("Downloads", HOME + "\\Downloads"), ("Your user folder", HOME))
+FOLDER_DRIVES = (("Local disk (C:)", "C:\\"), ("Local disk (D:)", "D:\\"), ("Removable drive (E:)", "E:\\"),
+                 ("Network drive (Z:)", "Z:\\"))
+FOLDERS: dict[str, list[tuple[str, str, str, str, float, dict[str, Any]]]] = {
+    "C:\\Games": [], "C:\\Program Files": [], "C:\\Windows": [],
+    HOME + "\\Desktop": [], HOME + "\\Documents\\Invoices": [], HOME + "\\Documents\\Work\\2026": [],
+    HOME + "\\Downloads": [], HOME + "\\Models": [], HOME + "\\Music": [], HOME + "\\Pictures\\Holidays": [],
+    HOME + "\\.lmstudio\\models": [],
+    "D:\\AI\\Models\\google\\gemma-4-12b-it-GGUF": [
+        ("gemma-4-12b-it-Q4_K_M", "Gemma 4 12B", "Q4_K_M", "12B", 7.3, {"vision": True})],
+    "D:\\AI\\Models\\meta\\Llama-3.3-8B-Instruct-GGUF": [
+        ("llama-3.3-8b-instruct-Q8_0", "Llama 3.3 8B Instruct", "Q8_0", "8B", 8.5, {"arch": "llama"})],
+    "D:\\AI\\Models\\qwen\\Qwen3.8-235B-A22B-GGUF": [
+        ("qwen3.8-235b-a22b-Q4_K_M", "Qwen 3.8 235B A22B", "Q4_K_M", "235B-A22B", 132.0,
+         {"fit": "too-big", "fit_text": "Too big for this PC", "arch": "qwen3moe"})],
+    "D:\\AI\\Notes": [],
+    "D:\\LM Studio\\models\\lmstudio-community\\Qwen3.6-35B-A3B-GGUF": [
+        ("qwen3.6-35b-a3b-UD-Q4_K_XL", "Qwen 3.6 35B A3B", "UD-Q4_K_XL", "35B-A3B", 20.6,
+         {"fit": "partial", "fit_text": "Runs partly on CPU, still quick", "arch": "qwen3moe"})],
+    "D:\\LM Studio\\models\\lmstudio-community\\Phi-5-mini-GGUF": [
+        ("phi-5-mini-Q4_K_M", "Phi 5 Mini", "Q4_K_M", "4B", 2.4, {"arch": "phi3"})],
+    "D:\\Backups\\2026-11": [], "D:\\Games\\Steam\\steamapps": [],
+    "D:\\Photos\\2025 Summer in the mountains with everyone, the long version with all the raw files": [],
+    "D:\\Private": [],
+    "E:\\LLM": [("mistral-small-4-24b-Q4_K_M", "Mistral Small 4 24B", "Q4_K_M", "24B", 14.3, {"arch": "mistral"})],
+}
+FOLDER_PROBLEMS = {"D:\\Private": MSG_FOLDER_DENIED, "Z:\\": MSG_FOLDER_AWAY}
+FOUND_FOLDERS = (("LM Studio", "D:\\LM Studio\\models"), ("", "D:\\AI\\Models"))  # what the search offers
 HW_TEXT = "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM"
 
 
@@ -236,6 +306,9 @@ class Fake:
         self.broke_once: set[str] = set()  # "broken" downloads that already stopped once
         self.engine_problem = ""  # "install" or "vc": how the next install goes wrong
         self.vc_runtime_ok = True
+        self.find_kind, self.find_seconds = "found", FIND_SECONDS  # see /__preview/find
+        self.find_cancel = asyncio.Event()
+        self.jobs: set[asyncio.Task] = set()  # folder scans under way
         self.server_error = ""
         self.server_starting = False
         self.settings: dict[str, Any] = {
@@ -266,11 +339,12 @@ class Fake:
              "lastSeen": now_iso(-dt.timedelta(days=2)), "lastIp": "100.101.12.7"},
         ]
         self.remote: dict[str, Any] = {"mode": "off", "state": "off", "message": "Only this PC can use Oracle."}
+        self.remote_conflict = ""  # one of REMOTE_CONFLICTS while something else has the Tailscale address
+        self.remote_https_port = 443  # 8443 after "keep both"
         if remote:  # another device can only reach the PC with remote access on
             self.remote_tries = 1  # already set up: turning Tailscale on again goes straight to "on"
             self.settings["remoteMode"] = "tailscale"
-            self.remote = {"mode": "tailscale", "state": "on", "url": "https://jake-pc.tail1234.ts.net",
-                           "message": "Your iPhone can reach Oracle from anywhere through Tailscale."}
+            self.remote = {"mode": "tailscale", "state": "on", "url": TS_ADDRESS, "message": MSG_TS_ON}
         self.downloads: dict[str, dict[str, Any]] = {}
         self.models: dict[str, dict[str, Any]] = {}
         self.current = ""
@@ -381,11 +455,96 @@ class Fake:
                           "limited view of the world.", {**gemma, **stats(52, 45.5)}),
         ], starred=True)
 
-    def finish_setup(self) -> None:
-        """First-run setup done somewhere else (the tray, another tab): llama.cpp and models are there."""
+    # ---- the pretend PC's folders ---------------------------------------------------------------
+
+    @staticmethod
+    def folder_key(path: str) -> str:
+        return path.rstrip("\\").lower()
+
+    def models_below(self, path: str) -> list[tuple[str, tuple]]:
+        """(folder, model) for every model in ``path`` and the folders below it."""
+        key = self.folder_key(path)
+        return [(folder, m) for folder, found in FOLDERS.items() for m in found
+                if self.folder_key(folder) == key or self.folder_key(folder).startswith(key + "\\")]
+
+    def reads(self, path: str) -> bool:
+        """Is this folder in or below one of the model folders in Settings?"""
+        key = self.folder_key(path)
+        return any(key == k or key.startswith(k + "\\")
+                   for k in (self.folder_key(str(f)) for f in self.settings["modelFolders"]) if k)
+
+    def find_result(self) -> dict[str, Any]:
+        folders = []
+        if self.find_kind in ("found", "partial"):
+            for app, path in FOUND_FOLDERS:
+                found = [m for _folder, m in self.models_below(path)]
+                if found and not self.reads(path):
+                    folders.append({"path": path, "name": app or path.rsplit("\\", 1)[-1], "app": app,
+                                    "models": len(found), "sizeBytes": int(sum(m[4] for m in found) * GIB),
+                                    "names": sorted(m[1] for m in found)[:3]})
+        return {"folders": folders, "complete": self.find_kind != "partial", "ollama": self.find_kind == "ollama"}
+
+    def list_folder(self, text: str) -> tuple[dict[str, Any], int]:
+        """What POST /api/folders/list answers for ``text``, with the HTTP status."""
+        base = {"models": 0, "truncated": False, "usable": False, "error": "", "folders": []}
+        path = text.strip().strip('"').replace("/", "\\")
+        if not path:
+            return {**base, "path": "", "name": "This PC", "parent": None, "folders": [
+                *({"name": name, "path": p, "kind": "place"} for name, p in FOLDER_PLACES),
+                *({"name": name, "path": p, "kind": "drive"} for name, p in FOLDER_DRIVES)]}, 200
+        if path.startswith("\\\\"):
+            if path.startswith(("\\\\?\\", "\\\\.\\")) or ":" in path or not path.strip("\\"):
+                return {"error": MSG_FOLDER_PATH}, 400
+            path = "\\\\" + "\\".join(p for p in path.split("\\") if p)
+            return {**base, "path": path, "name": path.rsplit("\\", 1)[-1], "parent": "", "usable": True,
+                    "error": MSG_FOLDER_NETWORK}, 200
+        if re.fullmatch(r"[A-Za-z]:", path):
+            path += "\\"
+        if not re.match(r"[A-Za-z]:\\", path) or ":" in path[2:] or ".." in path.split("\\"):
+            return {"error": MSG_FOLDER_PATH}, 400
+        parts = [p for p in path[3:].split("\\") if p]
+        path = path[0].upper() + ":\\" + "\\".join(parts)
+        key = self.folder_key(path)
+        known = {self.folder_key(p): p for _n, p in FOLDER_DRIVES}
+        for folder in FOLDERS:
+            bits = folder.split("\\")
+            for i in range(1, len(bits) + 1):
+                known.setdefault(self.folder_key("\\".join(bits[:i])), "\\".join(bits[:i]) + ("\\" if i == 1 else ""))
+        out = {**base, "path": known.get(key, path), "name": parts[-1] if parts else path,
+               "parent": path.rsplit("\\", 1)[0] + ("\\" if len(parts) == 1 else "") if parts else ""}
+        problem = FOLDER_PROBLEMS.get(out["path"])
+        if problem or key not in known:
+            return {**out, "error": problem or MSG_FOLDER_GONE}, 200
+        children = sorted({k: p for k, p in known.items() if k.startswith(key + "\\") and "\\" not in k[len(key) + 1:]}
+                          .values(), key=str.lower)
+        out["folders"] = [{"name": p.rsplit("\\", 1)[-1], "path": p, "models": len(self.models_below(p))}
+                          for p in children if not p.rsplit("\\", 1)[-1].startswith(".")]
+        return {**out, "models": len(self.models_below(path)), "usable": True}, 200
+
+    def rescan_soon(self) -> None:
+        task = asyncio.ensure_future(self.rescan())
+        self.jobs.add(task)
+        task.add_done_callback(self.jobs.discard)
+
+    async def rescan(self) -> None:
+        """Read the model folders, as Oracle does after one was added: the models in them join the list."""
+        await asyncio.sleep(RESCAN_SECONDS)
+        for folder, found in FOLDERS.items():
+            for file, name, quant, params, size_gb, more in found:
+                if file not in self.models and self.reads(folder):
+                    self._model(file, name, quant, params, size_gb, **more)
+                    self.models[file]["path"] = f"{folder}\\{file}.gguf"
+        self.emit()
+
+    def finish_setup(self, models: bool = True) -> None:
+        """First-run setup done somewhere else (the tray, another tab): llama.cpp and models are there.
+        Without ``models`` only llama.cpp is installed, so setup is at "choose your first model"."""
         self.engine = {"state": "ready", "version": "b13020", "backend": "cuda",
                        "path": "C:\\Users\\Alex\\AppData\\Local\\Oracle\\engine\\b13020-cuda\\llama-server.exe"}
         self.vc_runtime_ok, self.server_error = True, ""
+        if not models:
+            self.emit()
+            return
         if not self.models:
             self._seed_models()
         if self.current not in self.models:
@@ -423,6 +582,49 @@ class Fake:
             "hardware": {"text": HW_TEXT},
             "firstRun": self.first_run(),
         }
+
+    # ---- remote access: something else is already shared on the Tailscale address --------------
+
+    def tailscale_url(self) -> str:
+        return TS_ADDRESS if self.remote_https_port == 443 else f"{TS_ADDRESS}:{self.remote_https_port}"
+
+    def set_remote_conflict(self, kind: str) -> None:
+        self.remote_conflict = kind
+        self.remote_https_port = 443
+        self.settings["remoteMode"] = "tailscale"
+        self.remote = remote_conflict_status(kind)
+        self.emit()
+
+    async def resolve_remote(self, how: str, target: str) -> web.Response:
+        """What the real RemoteManager.resolve does, as far as a page can tell."""
+        kind = self.remote_conflict
+        self.settings["remoteMode"] = "tailscale"
+        if kind:
+            before = self.remote
+            conflict = remote_conflict_status(kind)["conflict"]
+            self.remote = {"mode": "tailscale", "state": "starting", "message": "Turning on Tailscale access…"}
+            self.emit()
+            await asyncio.sleep(RESOLVE_SECONDS)
+            if how == "replace" and kind == "refuse":
+                self.remote = before
+                self.emit()
+                return err("Tailscale refused to remove the other share (access denied). "
+                           "Try again from your own Windows account.")
+            if how == "replace" and kind == "changed":  # not what the page showed any more: left alone
+                self.remote_conflict = "running"
+                self.remote = remote_conflict_status("running")
+                self.remote["conflict"]["target"] = "http://127.0.0.1:9999"
+            elif ((how == "replace" and (target != conflict["target"] or not conflict["canReplace"]))
+                  or (how == "keep-both" and not conflict["keepBothUrl"])):
+                self.remote = before  # nothing Oracle may do: the choice stays as it was
+            else:
+                self.remote_conflict = ""
+                self.remote_https_port = 8443 if how == "keep-both" else 443
+        if not self.remote_conflict:
+            self.remote_tries = max(self.remote_tries, 2)
+            self.remote = {"mode": "tailscale", "state": "on", "url": self.tailscale_url(), "message": MSG_TS_ON}
+        self.emit()
+        return web.json_response(self.remote)
 
     def emit(self) -> None:
         st = self.status()
@@ -660,6 +862,29 @@ class Fake:
 # ---------------------------------------------------------------------------------------------
 
 
+def remote_conflict_status(kind: str) -> dict[str, Any]:
+    """The RemoteStatus the real RemoteManager gives when something else is shared on the PC's
+    Tailscale address, in the real words (oracle.remote)."""
+    from oracle import remote as real
+
+    other = "http://127.0.0.1:8765"
+    if kind == "other":
+        info = real.parse_serve_status({"Web": {"pc:443": {"Handlers": {"/": {"Path": "C:\\Users\\Alex\\Shared"}}}}})
+        listening, program = None, ""
+    elif kind == "window":
+        info, listening, program = real.ServeInfo(proxy="http://127.0.0.1:3000", foreground=True), True, "node.exe"
+    else:
+        info = real.ServeInfo(proxy=other)
+        listening, program = (True, "example-notes.exe") if kind == "running" else (False, "")
+    summary = real.conflict_summary(info, listening, program)
+    return {"mode": "tailscale", "state": "error", "url": "", "actionUrl": "",
+            "message": f"{summary} {real.MSG_CONFLICT_NEXT}",
+            "conflict": {"target": info.target, "listening": listening, "program": program, "summary": summary,
+                         "address": TS_ADDRESS, "canReplace": info.replaceable,
+                         "keepBothUrl": "" if kind == "full" else f"{TS_ADDRESS}:8443",
+                         "command": "tailscale " + " ".join(info.off_args()) if info.replaceable else ""}}
+
+
 def err(message: str, status: int = 400) -> web.Response:
     return web.json_response({"error": message}, status=status)
 
@@ -853,8 +1078,8 @@ def create_app(fake: Fake) -> web.Application:
         return web.json_response({})
 
     @routes.post("/__preview/finish-setup")
-    async def finish_setup(_r):
-        fake.finish_setup()
+    async def finish_setup(request):
+        fake.finish_setup(models=request.query.get("models") != "0")
         return web.json_response({"firstRun": fake.first_run()})
 
     @routes.post("/__preview/delay")
@@ -894,6 +1119,14 @@ def create_app(fake: Fake) -> web.Application:
         else:
             fake.engine_problem = kind
         return web.json_response({})
+
+    @routes.post("/__preview/remote-conflict")
+    async def remote_conflict(request):
+        kind = request.query.get("kind", "leftover")
+        if kind not in REMOTE_CONFLICTS:
+            return err(f"kind must be one of: {', '.join(REMOTE_CONFLICTS)}.")
+        fake.set_remote_conflict(kind)
+        return web.json_response(fake.remote)
 
     @routes.get("/api/hardware")
     async def hardware(_r):
@@ -972,7 +1205,50 @@ def create_app(fake: Fake) -> web.Application:
 
     @routes.post("/api/models/rescan")
     async def rescan(_r):
+        fake.rescan_soon()
         return web.json_response({}, status=202)
+
+    # Looking through the PC's folders: for the PC itself only, as in the real gateway.
+    @routes.post("/api/models/find")
+    async def find_models(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_FILES)) is not None:
+            return refused
+        if fake.find_kind == "busy":
+            return err(MSG_FILES_BUSY, 503)
+        fake.find_cancel = cancel = asyncio.Event()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(cancel.wait(), fake.find_seconds)
+        out = fake.find_result()
+        return web.json_response({**out, "folders": [], "complete": False} if cancel.is_set() else out)
+
+    @routes.post("/api/models/find/cancel")
+    async def find_cancel(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_FILES)) is not None:
+            return refused
+        fake.find_cancel.set()
+        return web.json_response({"ok": True})
+
+    @routes.post("/api/folders/list")
+    async def folders_list(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_FILES)) is not None:
+            return refused
+        path = (await body(request)).get("path", "")
+        if not isinstance(path, str) or len(path) > 1024 or re.search(r"[\x00-\x1f\x7f]", path):
+            return err("“path” must be the full path of a folder (or empty for the list of drives).")
+        out, status = fake.list_folder(path)
+        return web.json_response(out, status=status)
+
+    @routes.post("/__preview/find")
+    async def find_setup(request):
+        kind = request.query.get("kind", "found")
+        if kind not in FIND_KINDS:
+            return err(f"kind must be one of: {', '.join(FIND_KINDS)}.")
+        try:
+            seconds = float(request.query.get("seconds", FIND_SECONDS))
+        except ValueError:
+            return err("seconds must be a number.")
+        fake.find_kind, fake.find_seconds = kind, max(0.0, min(seconds, 600.0))
+        return web.json_response({"kind": fake.find_kind, "seconds": fake.find_seconds})
 
     @routes.get("/api/catalog")
     async def catalog(_r):
@@ -1190,6 +1466,8 @@ def create_app(fake: Fake) -> web.Application:
                     stale = loaded is not fake.settings and added <= {f.strip() for f in loaded["modelFolders"]}
                     return err(MSG_SETTINGS_STALE, 409) if stale else err(MSG_PC_ONLY_FOLDERS, 403)
         fake.settings.update(changed)
+        if "modelFolders" in changed:  # as in Oracle: new folders are read at once
+            fake.rescan_soon()
         return web.json_response(fake.settings_out())
 
     @routes.get("/api/engine")
@@ -1226,13 +1504,31 @@ def create_app(fake: Fake) -> web.Application:
 
     @routes.post("/api/remote")
     async def remote_set(request):
-        mode = str((await body(request)).get("mode", "off"))
+        data = await body(request)
+        mode = str(data.get("mode", "off"))
         if mode not in ("off", "tailscale", "lan"):
             return err("Choose Off, Tailscale or Home Wi-Fi only.")
+        if "resolve" in data or "target" in data:  # settle a conflict: the PC only, as in the real gateway
+            if (refused := pc_only(request, MSG_PC_ONLY_REMOTE)) is not None:
+                return refused
+            how, target = data.get("resolve"), data.get("target")
+            ok = mode == "tailscale" and how in ("replace", "keep-both")
+            if ok and how == "replace":
+                ok = isinstance(target, str) and 0 < len(target) <= 300 and target == target.strip()
+            elif ok:
+                ok = "target" not in data
+            if not ok:
+                return err(MSG_REMOTE_RESOLVE)
+            return await fake.resolve_remote(how, target or "")
         if mode != fake.settings.get("remoteMode") and (refused := pc_only(request, MSG_PC_ONLY_REMOTE)) is not None:
             return refused
         fake.settings["remoteMode"] = mode
-        if mode == "tailscale":
+        if mode == "tailscale" and fake.remote_conflict:
+            fake.remote = {"mode": "tailscale", "state": "starting", "message": "Turning on Tailscale access…"}
+            fake.emit()
+            await asyncio.sleep(0.4)
+            fake.remote = remote_conflict_status(fake.remote_conflict)
+        elif mode == "tailscale":
             fake.remote = {"mode": "tailscale", "state": "starting", "message": "Turning on Tailscale access…"}
             fake.emit()
             await asyncio.sleep(0.8)
@@ -1242,8 +1538,7 @@ def create_app(fake: Fake) -> web.Application:
                                "message": "Turn on HTTPS for your Tailscale network, then come back here.",
                                "actionUrl": "https://login.tailscale.com/admin/dns"}
             else:
-                fake.remote = {"mode": "tailscale", "state": "on", "url": "https://jake-pc.tail1234.ts.net",
-                               "message": "Your iPhone can reach Oracle from anywhere through Tailscale."}
+                fake.remote = {"mode": "tailscale", "state": "on", "url": fake.tailscale_url(), "message": MSG_TS_ON}
         elif mode == "lan":
             fake.remote = {"mode": "lan", "state": "on", "url": "http://192.168.1.20:8484",
                            "message": "Devices on your home Wi-Fi can reach Oracle. It won't work away from home."}
@@ -1292,8 +1587,12 @@ def main() -> None:
                     help="“Require pairing on this PC” is on: this PC pairs too (code ABCD-EFGH works)")
     ap.add_argument("--remote", action="store_true",
                     help="the browser is a paired device, not the PC (or open the page once with ?as=device)")
+    ap.add_argument("--remote-conflict", choices=REMOTE_CONFLICTS, default="",
+                    help="Tailscale mode with something else already shared on the PC's Tailscale address")
     args = ap.parse_args()
     fake = Fake(first_run=args.first_run, unauth=args.unauth, remote=args.remote)
+    if args.remote_conflict:
+        fake.set_remote_conflict(args.remote_conflict)
     hint = "  (pairing code ABCD-EFGH)" if args.unauth or args.remote else ""
     print(f"Oracle UI preview on http://{args.host}:{args.port}/{hint}", flush=True)
     web.run_app(create_app(fake), host=args.host, port=args.port, print=None)

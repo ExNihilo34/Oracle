@@ -73,12 +73,26 @@ class DownloadStatus(TypedDict, total=False):
     error: str
 
 
+class RemoteConflict(TypedDict, total=False):
+    """Something else is already shared on the PC's Tailscale address (RemoteStatus.conflict)."""
+
+    target: str  # what is shared there now, e.g. "http://127.0.0.1:8765" ("replace" names it)
+    listening: Optional[bool]  # a program answers there: True / False; None: not on this PC, or unknown
+    program: str  # file name of that program ("example.exe"), "" when unknown
+    summary: str  # the explanation alone, plain English (message = summary + what to do)
+    address: str  # the address in question (Oracle's after "replace"), https://<pc>.<tailnet>.ts.net
+    canReplace: bool  # False for a share only its own program can end
+    keepBothUrl: str  # Oracle's address after "keep-both" (https://…ts.net:8443); "" when no port is free
+    command: str  # terminal command that removes the other share; "" when there is none
+
+
 class RemoteStatus(TypedDict, total=False):
     mode: RemoteMode
     state: RemoteStateName
     url: str  # best URL for other devices
     message: str  # plain-English next step
     actionUrl: str  # link the user must open to finish setup
+    conflict: RemoteConflict  # only with state "error", when something else uses the Tailscale address
 
 
 class Status(TypedDict):
@@ -172,6 +186,41 @@ class CatalogEntry(TypedDict, total=False):
     fit: Fit
     fitText: str
     installed: bool
+
+
+class FoundFolder(TypedDict, total=False):
+    """A folder on this PC with models Oracle doesn't read yet (POST /api/models/find)."""
+    path: str
+    name: str
+    app: str  # "LM Studio", "Jan", ...; "" for a folder of the user's own
+    models: int
+    sizeBytes: int
+    names: list[str]  # a few of the models, for display
+
+
+class ModelSearch(TypedDict, total=False):
+    folders: list[FoundFolder]
+    complete: bool  # False: the search ran out of time or was cancelled
+    ollama: bool  # Ollama has models here (its own format: Oracle can't read them)
+
+
+class FolderEntry(TypedDict, total=False):
+    name: str
+    path: str
+    models: int  # left out when there was no time to look
+    kind: str  # "place" | "drive" (only in the list of places)
+
+
+class FolderListing(TypedDict, total=False):
+    """One folder for the folder dialog (POST /api/folders/list). Names only."""
+    path: str  # "" = the list of places and drives
+    name: str
+    parent: Optional[str]  # "" for a drive, None for the list of places
+    folders: list[FolderEntry]
+    models: int
+    truncated: bool
+    usable: bool  # can be added as a model folder
+    error: str  # plain English; "" when the folder could be read
 
 
 # ---------------------------------------------------------------------------
@@ -332,6 +381,12 @@ class Backend(Protocol):
     async def unload_model(self) -> None: ...
     async def set_model_settings(self, model_id: str, settings: ModelSettings) -> Model: ...
     async def rescan_models(self) -> None: ...
+    async def find_models(self) -> ModelSearch:
+        """Look on this PC for folders with models Oracle doesn't read yet. Bounded in time; one
+        search at a time (a second caller waits for the same result). PC-only in the gateway."""
+    async def cancel_find_models(self) -> None: ...
+    async def list_folder(self, path: str) -> FolderListing:
+        """The sub-folders of ``path`` ("" = places and drives), names only. PC-only in the gateway."""
     async def catalog(self) -> list[CatalogEntry]: ...
     async def download_model(self, model_id: str) -> None: ...
     async def cancel_download(self, model_id: str) -> None: ...
@@ -359,6 +414,9 @@ class Backend(Protocol):
 
     async def remote_status(self) -> RemoteStatus: ...
     async def set_remote_mode(self, mode: RemoteMode) -> RemoteStatus: ...
+    async def resolve_remote(self, how: str, target: str = "") -> RemoteStatus:
+        """Settle a RemoteStatus.conflict as the person at the PC chose: ``"replace"`` (remove the
+        share named by ``target`` and put Oracle there) or ``"keep-both"`` (Oracle gets its own port)."""
     async def remote_urls(self) -> list[str]: ...
 
     def logs(self, source: str, tail: int) -> str: ...

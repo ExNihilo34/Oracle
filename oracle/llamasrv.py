@@ -565,6 +565,10 @@ class _WinListeners:
         self.IsProcessInJob = kernel32.IsProcessInJob
         self.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
         self.IsProcessInJob.restype = wintypes.BOOL
+        self.QueryFullProcessImageNameW = kernel32.QueryFullProcessImageNameW
+        self.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+        self.QueryFullProcessImageNameW.restype = wintypes.BOOL
 
     def listeners(self, family: int) -> bytes | None:
         """The raw TCP_TABLE_OWNER_PID_LISTENER table; None if it kept growing while it was
@@ -596,6 +600,21 @@ class _WinListeners:
             if not self.IsProcessInJob(proc, job, self.ctypes.byref(result)):
                 return False
             return bool(result.value)
+        finally:
+            self.CloseHandle(proc)
+
+    def image_path(self, pid: int) -> str:
+        """The full path of process ``pid``'s program file; "" when Windows won't let Oracle
+        look at the process (another account's, a system process) or it has ended."""
+        proc = self.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not proc:
+            return ""
+        try:
+            size = self.wintypes.DWORD(32768)
+            buf = self.ctypes.create_unicode_buffer(size.value)
+            if not self.QueryFullProcessImageNameW(proc, 0, buf, self.ctypes.byref(size)):
+                return ""
+            return buf.value
         finally:
             self.CloseHandle(proc)
 
@@ -726,6 +745,53 @@ def listener_owner(port: int, pid: int, job: Any = None) -> str:
             _listener_warned = True
             log.warning("Oracle can't check which program listens on llama.cpp's port", exc_info=True)
     return LISTENER_UNKNOWN
+
+
+def program_file_name(path: object) -> str:
+    """``C:\\Program Files\\Example\\example.exe`` -> ``example.exe`` (a Windows path, whatever
+    system this runs on); "" for anything that isn't a plain, printable file name."""
+    if not isinstance(path, str):
+        return ""
+    name = path.replace("/", "\\").rpartition("\\")[2].strip()
+    if not name or len(name) > 80 or not name.isprintable():
+        return ""
+    return name
+
+
+def program_on_port(api: Any, port: int) -> str:
+    """The file name of the first program found listening on 127.0.0.1:``port``, from the
+    listener tables and process paths ``api`` gives (a ``_WinListeners``, or a fake in tests).
+    "" when nobody listens there or Windows won't name the program (a system service)."""
+    pids: list[int] = []
+    for family, ipv6 in ((_AF_INET, False), (_AF_INET6, True)):
+        try:
+            raw = api.listeners(family)
+        except OSError:
+            continue  # e.g. no IPv6 on this PC
+        for pid in tcp_listener_pids(raw or b"", ipv6, port):
+            if pid > 0 and pid not in pids:
+                pids.append(pid)
+    for pid in pids:
+        name = program_file_name(api.image_path(pid))
+        if name:
+            return name
+    return ""
+
+
+def listening_program(port: int) -> str:
+    """Which program listens on this PC's 127.0.0.1:``port``: its file name ("example.exe"),
+    or "" when nobody does, Windows won't say, or this isn't Windows. Never raises.
+    Blocking (a few milliseconds): call it in a worker thread."""
+    global _win_listeners
+    if not IS_WINDOWS or not (isinstance(port, int) and 0 < port < 65536):
+        return ""
+    try:
+        if _win_listeners is None:
+            _win_listeners = _WinListeners()
+        return program_on_port(_win_listeners, port)
+    except Exception:  # noqa: BLE001 - ctypes or API trouble: the name is a courtesy only
+        log.debug("Oracle can't tell which program listens on port %s", port, exc_info=True)
+        return ""
 
 
 class _PortTaken(UserError):

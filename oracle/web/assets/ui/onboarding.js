@@ -1,6 +1,9 @@
 // First-run setup: (1) welcome + detected hardware, (2) install llama.cpp, (3) pick a model,
 // (4) done. Card-less, centred, over the faint background animation.
 //
+// Step 3 always offers both ways to a first model: one that is already on the PC (Oracle looks
+// for them by itself when it knows of none, and there is a folder dialog) or a download.
+//
 // Setup closes by itself (into the chat) when the server says it is done (Status.firstRun turns
 // false) and this page didn't do it: setup was finished from the tray or another tab, or a model
 // became ready. On a paired device llama.cpp can't be installed (the PC refuses it), so step 2
@@ -11,13 +14,14 @@
 // it changes state (installing, installed, a model arrived); keyboard focus then goes back to the
 // control in the same place.
 import { api } from '../api.js';
-import { h, icon, mark, fmtGB, progressBar, setProgress, pct, metaLine, keepFocus, radioKeys } from './dom.js';
+import { h, icon, mark, fmtGB, fmtBytes, progressBar, setProgress, pct, metaLine, keepFocus, radioKeys, announce } from './dom.js';
 import { state, on } from './store.js';
 import { startRain } from '../rain.js';
 import { toast } from './toasts.js';
 import { onPC, setupDoneElsewhere } from './access.js';
 import { downloadSlot, downloadState, downloadFraction } from './downloads.js';
-import { openLogsDialog } from './settings.js';
+import { openLogsDialog, addModelFolder } from './settings.js';
+import { openFolderPicker, modelCount } from './folderpicker.js';
 
 const BACKEND_INFO = {
   cuda: ['CUDA', 'Fastest on NVIDIA graphics cards'],
@@ -81,6 +85,16 @@ export function mountOnboarding(container, { onDone }) {
   // True once this page started an install or a download: then reaching "set up" is this page's own
   // doing, and its steps carry on instead of closing.
   let ownAction = false;
+  // Step 3, on the PC: the search for models that are already there (null until it was asked for;
+  // {state: 'running' | 'done' | 'failed', folders, complete, ollama, error}), the folder that is
+  // being added right now, and what there is to say about the last one that was added.
+  let search = null;
+  let adding = '';
+  let folderNote = '';
+  // Long lists start short, so both ways stay in view: {models, folders} turn true on "Show all".
+  const showAll = { models: false, folders: false };
+  const SHORT_MODELS = 4;
+  const SHORT_FOLDERS = 3;
   let left = false;
   let bodyMin = 0; // step 2 keeps the height of its tallest state, so its buttons don't jump
   let live = null; // what the current step updates in place: {slots, hint, ...}
@@ -95,6 +109,7 @@ export function mountOnboarding(container, { onDone }) {
     render();
     screen.scrollTop = 0;
     requestAnimationFrame(() => stepBox.querySelector('.btn-primary:not(:disabled):not([aria-disabled="true"])')?.focus({ preventScroll: true }));
+    searchIfEmpty();
   };
 
   function frame(n, title, lead, body, actions) {
@@ -266,11 +281,196 @@ export function mountOnboarding(container, { onDone }) {
   }
 
   // ---- step 3: model ---------------------------------------------------------------------
+  // Two ways, always both on the page: use a model that is already on the PC, or download one.
+  // On the PC the first way can look for models by itself (POST /api/models/find: other AI apps'
+  // folders, the user's folders, the drives) and offers a folder dialog; a folder that is chosen
+  // goes into the model-folder setting, Oracle reads it, and its models join the list above. A
+  // paired device can't look at the PC's folders (the PC refuses it), so it is told where to do it.
+  const usable = (list) => (list?.models || []).filter((m) => m.usable !== false);
+
+  /** Look for models on this PC (PC only). The answer takes up to about 15 seconds. */
+  async function runSearch() {
+    if (!pc || search?.state === 'running') return;
+    const mine = { state: 'running', folders: [], complete: true, ollama: false, error: '' };
+    search = mine;
+    folderNote = '';
+    if (step === 2) render();
+    try {
+      const out = await api.post('/api/models/find', {});
+      mine.folders = (Array.isArray(out?.folders) ? out.folders : []).filter((f) => f && typeof f.path === 'string' && f.path);
+      mine.complete = out?.complete !== false;
+      mine.ollama = out?.ollama === true;
+      mine.state = 'done';
+    } catch (err) {
+      mine.state = 'failed';
+      mine.error = err.message;
+    }
+    if (left || search !== mine) return;
+    if (step === 2) {
+      render();
+      if (mine.state === 'done') announce(mine.folders.length ? `Found ${mine.folders.length === 1 ? 'a folder' : `${mine.folders.length} folders`} with models on this PC.` : 'No models were found on this PC.');
+    }
+  }
+
+  /** Start looking by itself when step 3 has no model to offer yet. */
+  function searchIfEmpty() {
+    if (pc && step === 2 && !left && models && !search && !adding && !usable(models).length) runSearch();
+  }
+
+  /**
+   * Use a folder: add it to the model folders, let Oracle read it and wait for its models.
+   * expected: how many models the PC counted in it (null when it didn't count).
+   */
+  async function useFolder(path, expected = null) {
+    if (adding || !path) return;
+    const before = ownAction;
+    // Before the request: with a model on the PC, setup counts as done, and it is this page's doing.
+    ownAction = true;
+    adding = path;
+    folderNote = '';
+    render();
+    const known = new Set((models?.models || []).map((m) => m.id));
+    let fresh = [];
+    try {
+      await addModelFolder(path);
+      // Oracle reads the folder in the background and doesn't say when it is done: ask for the
+      // list until the new models are in it. A folder that should have models gets more patience.
+      const until = Date.now() + (expected === 0 ? 5000 : expected ? 30000 : 12000);
+      while (!left && !fresh.length && Date.now() < until) {
+        await new Promise((r) => { setTimeout(r, 600); });
+        try {
+          const now = await api.get('/api/models');
+          fresh = usable(now).filter((m) => !known.has(m.id));
+          if (fresh.length) models = now;
+        } catch { /* try again */ }
+      }
+      if (!fresh.length) folderNote = `Oracle found no new models it can use in ${path}. Model files end in .gguf.`;
+    } catch { /* the reason was shown as a toast */ }
+    if (left) return;
+    adding = '';
+    if (fresh.length) {
+      if (search) search.folders = search.folders.filter((f) => f.path !== path);
+      if (!chosen) chosen = (fresh.find((m) => m.fit === 'gpu') || fresh[0]).id;
+      announce(`${fresh.length === 1 ? `${fresh[0].name} is` : `${fresh.length} models are`} ready to choose.`);
+    } else {
+      ownAction = before;
+    }
+    if (step === 2) render();
+  }
+
+  async function browse() {
+    if (adding) return;
+    const picked = await openFolderPicker();
+    if (picked && !left) useFolder(picked.path, picked.models);
+  }
+
+  /** "Show all 12 models": opens a list that started short; the keyboard goes to the first new row. */
+  function showAllLink(what, label) {
+    const link = h('button', { type: 'button', class: 'link-btn way-more', 'data-focus-key': `all:${what}` }, label);
+    link.addEventListener('click', () => {
+      const rows = () => [...stepBox.querySelectorAll(what === 'models' ? '.way [role="radio"]' : '.found-folder .btn')];
+      const before = new Set(rows().map((r) => r.dataset.focusKey));
+      showAll[what] = true;
+      render();
+      (rows().find((r) => !before.has(r.dataset.focusKey)) || rows().pop())?.focus({ preventScroll: true });
+    });
+    return link;
+  }
+
+  /** One folder the search found, with its one action. */
+  function foundRow(f) {
+    const n = Number(f.models) || 0;
+    const names = (Array.isArray(f.names) ? f.names : []).filter((x) => typeof x === 'string');
+    const more = n - names.length;
+    const what = [n ? modelCount(n) : '', f.sizeBytes ? fmtBytes(f.sizeBytes) : '', names.length ? `${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}` : ''].filter(Boolean).join(' · ');
+    const busy = adding === f.path;
+    const btn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'aria-disabled': adding ? 'true' : undefined, 'aria-label': `Use the folder ${f.path}`, 'data-focus-key': `use:${f.path}` },
+      busy ? [h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Adding…'] : 'Use this folder');
+    btn.addEventListener('click', () => { if (!adding) useFolder(f.path, n || null); });
+    return h('div', { class: 'choice found-folder', style: { cursor: 'default' } },
+      h('span', { class: 'row-icon' }, icon('folder', 16)),
+      h('span', { class: 'choice-text' },
+        h('div', { class: 'hw-name' }, f.app || f.name || f.path),
+        h('div', { class: 'found-path', title: f.path }, f.path),
+        what ? h('div', { class: 'model-meta' }, what) : null),
+      btn);
+  }
+
+  /** "Use a model I already have": the models Oracle knows, what the search found, and the folder dialog. */
+  function haveSection(local, next) {
+    const found = pc && search?.state === 'done' ? search.folders : [];
+    const head = h('div', { class: 'way-head' }, h('h2', { class: 'way-title', id: 'way-have' }, 'Use a model I already have'));
+    if (local.length || found.length) {
+      // With models or folders listed the other way can lie below the edge of the window:
+      // it is named up here too, and one press goes there.
+      const jump = h('button', { type: 'button', class: 'link-btn way-jump', 'data-focus-key': 'jump' }, 'or download a new one', icon('arrowDown', 14));
+      jump.addEventListener('click', () => {
+        const to = stepBox.querySelector('#way-get');
+        to?.scrollIntoView({ block: 'start' });
+        to?.focus({ preventScroll: true });
+      });
+      head.appendChild(jump);
+    }
+    const box = h('section', { class: 'way', 'aria-labelledby': 'way-have' }, head);
+    if (local.length) {
+      // A long list starts with its first few models (the chosen one among them).
+      let shown = local;
+      if (!showAll.models && local.length > SHORT_MODELS + 1) {
+        shown = local.slice(0, SHORT_MODELS);
+        const picked = local.find((m) => m.id === chosen);
+        if (picked && !shown.includes(picked)) shown[SHORT_MODELS - 1] = picked;
+      }
+      box.appendChild(choiceList('Models on this PC', shown.map((m) => ({
+        value: m.id,
+        content: h('span', { class: 'choice-text' }, h('div', { class: 'hw-name' }, m.name), metaLine(m, { cls: 'model-meta' })),
+      })), (id) => id === chosen, (id) => { chosen = id; next.disabled = false; updateModelStep(); }));
+      if (shown.length < local.length) box.appendChild(showAllLink('models', `Show all ${local.length} models`));
+    }
+    if (!pc) {
+      box.appendChild(h('p', { class: 'group-note pc-only-note' }, local.length
+        ? 'To use models from another folder, choose the folder on the PC running Oracle.'
+        : 'To use models that are already on the PC, choose their folder on the PC running Oracle.'));
+      return box;
+    }
+    if (search?.state === 'running') {
+      box.appendChild(h('div', { class: 'wait-line way-wait', role: 'status' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', {}, 'Looking for models on this PC…')));
+    } else if (found.length) {
+      const shown = showAll.folders || found.length <= SHORT_FOLDERS + 1 ? found : found.slice(0, SHORT_FOLDERS);
+      box.appendChild(h('div', { class: 'section-label' }, 'Found on this PC'));
+      box.appendChild(h('div', { class: 'choice-list' }, shown.map(foundRow)));
+      if (shown.length < found.length) box.appendChild(showAllLink('folders', `Show all ${found.length} folders`));
+      if (!search.complete) box.appendChild(h('p', { class: 'way-note' }, 'Oracle didn’t have time to look everywhere. If your models aren’t listed, choose their folder.'));
+    } else if (search?.state === 'done') {
+      const where = search.complete ? 'Oracle looked in your own folders, in other AI apps and on your drives' : 'Oracle looked through part of this PC';
+      box.appendChild(h('p', { class: 'way-note' }, local.length ? `${where} and found no other models.` : `${where} and found no models.`,
+        search.ollama ? ' Models from Ollama are kept in Ollama’s own format, which Oracle can’t read: download the model below instead.' : ''));
+    } else if (search?.state === 'failed') {
+      box.appendChild(h('p', { class: 'way-note' }, search.error || 'Oracle couldn’t look for models just now.'));
+    }
+    // A folder from the dialog is being read: what was found stays where it is.
+    if (adding && !found.some((f) => f.path === adding)) {
+      box.appendChild(h('div', { class: 'wait-line way-wait', role: 'status' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', {}, 'Reading the models in ', h('span', { class: 'found-path inline' }, adding), '…')));
+    }
+    if (folderNote && !adding) box.appendChild(h('p', { class: 'way-note', role: 'status' }, folderNote));
+    const pick = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'aria-disabled': adding ? 'true' : undefined, 'data-focus-key': 'browse' },
+      icon('folder', 14), local.length || found.length ? 'Look in another folder…' : 'Choose a folder…');
+    pick.addEventListener('click', browse);
+    const actions = h('div', { class: 'way-actions' }, pick);
+    if (search?.state !== 'running') {
+      const again = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'aria-disabled': adding ? 'true' : undefined, 'data-focus-key': 'search' },
+        icon('search', 14), search ? 'Search again' : 'Search this PC');
+      again.addEventListener('click', () => { if (!adding) runSearch(); });
+      actions.appendChild(again);
+    }
+    box.appendChild(actions);
+    return box;
+  }
+
   function modelStep() {
     const back = backButton(1);
     const downloads = state.status?.downloads || [];
-    const body = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
-    const local = (models?.models || []).filter((m) => m.usable !== false);
+    const body = h('div', { class: 'ways' });
+    const local = usable(models);
     // A model that just arrived is chosen already when the list is drawn (not one redraw later).
     if (chosen && !local.some((m) => m.id === chosen)) chosen = '';
     if (!chosen && local.length) chosen = (local.find((m) => m.current) || local.find((m) => m.fit === 'gpu') || local[0]).id;
@@ -279,13 +479,9 @@ export function mountOnboarding(container, { onDone }) {
     if (!models || !catalog) {
       body.append(...[0, 1, 2].map(() => h('div', { class: 'choice' }, h('div', { class: 'choice-text' }, h('div', { class: 'skeleton-line', style: { width: '45%' } }), h('div', { class: 'skeleton-line', style: { width: '70%', height: '8px', marginTop: '10px' } })))));
     } else {
-      if (local.length) {
-        body.appendChild(h('div', { class: 'section-label', style: { marginTop: '0' } }, 'On this PC'));
-        body.appendChild(choiceList('Models on this PC', local.map((m) => ({
-          value: m.id,
-          content: h('span', { class: 'choice-text' }, h('div', { class: 'hw-name' }, m.name), metaLine(m, { cls: 'model-meta' })),
-        })), (id) => id === chosen, (id) => { chosen = id; next.disabled = false; }));
-      }
+      body.appendChild(haveSection(local, next));
+      const get = h('section', { class: 'way', 'aria-labelledby': 'way-get' },
+        h('h2', { class: 'way-title', id: 'way-get', tabindex: '-1' }, 'Download a new one'));
       const installedNames = new Set(local.map((m) => m.name));
       // Keep the choice short: models that run on this PC, best fit first, at most four. A download
       // that is running or stopped half-way always has its row, whatever its rank.
@@ -295,7 +491,7 @@ export function mountOnboarding(container, { onDone }) {
         .sort((a, b) => (rank[a.fit] ?? 3) - (rank[b.fit] ?? 3));
       const recs = [...fits.slice(0, 4), ...catalog.filter((c) => active(c) && !fits.slice(0, 4).includes(c))];
       if (recs.length) {
-        body.appendChild(h('div', { class: 'section-label', style: { marginTop: local.length ? '16px' : '0' } }, local.length ? 'Or download another' : 'Recommended for your PC'));
+        get.appendChild(h('div', { class: 'section-label' }, 'Recommended for your PC'));
         const list = h('div', { class: 'choice-list' });
         for (const c of recs) {
           const slot = downloadSlot({
@@ -321,8 +517,11 @@ export function mountOnboarding(container, { onDone }) {
               slot.note),
             slot.el));
         }
-        body.appendChild(list);
+        get.appendChild(list);
+      } else {
+        get.appendChild(h('p', { class: 'way-note' }, 'The models that fit this PC are on it already. You can download others later in Settings → Models.'));
       }
+      body.appendChild(get);
     }
     next.addEventListener('click', async () => {
       next.disabled = true;
@@ -336,10 +535,10 @@ export function mountOnboarding(container, { onDone }) {
       }
     });
     // Say why Continue is off instead of leaving a dead button.
-    const hint = !chosen && models && catalog ? h('p', { class: 'onboard-hint', role: 'status' }) : null;
+    const hint = models && catalog ? h('p', { class: 'onboard-hint', role: 'status' }) : null;
     live = { slots, hint };
     updateModelStep();
-    return frame(2, 'Choose your first model', 'A model is the “brain” Oracle runs. Bigger models are smarter but need more memory. Each one shows how well it fits this PC.',
+    return frame(2, 'Choose your first model', 'A model is the “brain” Oracle runs. Use one you already have, or download a new one. Each shows how well it fits this PC.',
       body, [back, hint || h('div', { class: 'grow' }), next]);
   }
 
@@ -350,9 +549,15 @@ export function mountOnboarding(container, { onDone }) {
     for (const [id, slot] of live.slots) slot.update(downloads.find((d) => d.id === id));
     if (live.hint) {
       const running = downloads.find((d) => d.state === 'downloading');
-      const text = running
-        ? `Continue becomes available when the download finishes${running.total ? ` (${pct(downloadFraction(running))})` : ''}.`
-        : 'Download a model to continue. You can add more later.';
+      let text = '';
+      if (!chosen) {
+        if (adding) text = 'Reading the models in that folder…';
+        else if (running) text = `Continue becomes available when the download finishes${running.total ? ` (${pct(downloadFraction(running))})` : ''}.`;
+        else if (!pc) text = 'Download a model to continue. You can add more later.';
+        else if (search?.state === 'running') text = 'Looking for your models. You can also download one.';
+        else if (search?.state === 'done' && search.folders.length) text = 'Use a folder or download a model to continue.';
+        else text = 'Choose a folder or download a model to continue.';
+      }
       if (live.hint.textContent !== text) live.hint.textContent = text;
     }
   }
@@ -365,7 +570,7 @@ export function mountOnboarding(container, { onDone }) {
     return frame(3, 'You’re all set', `Oracle starts with your PC and loads ${name} automatically. You can switch models any time from the model button in the message box.`,
       h('div', { class: 'hw-list' },
         pc ? hwItem('phone', 'Use Oracle on your iPhone', 'Settings → Remote access, then Connect iPhone') : null,
-        hwItem('cube', 'Add more models', 'Settings → Models → Download')),
+        hwItem('cube', 'Add more models', pc ? 'Settings → Models: download one, or add a folder with models you have' : 'Settings → Models → Download')),
       [h('div', { class: 'grow' }), start]);
   }
 
@@ -404,6 +609,8 @@ export function mountOnboarding(container, { onDone }) {
 
   function destroy() {
     left = true;
+    // A search nobody is waiting for any more ends at once on the PC.
+    if (search?.state === 'running') api.post('/api/models/find/cancel', {}).catch(() => {});
     clearTimeout(retryTimer);
     anim.stop();
     subs.forEach((off) => off());
@@ -417,6 +624,7 @@ export function mountOnboarding(container, { onDone }) {
     models = m;
     catalog = c;
     if (step === 2 && !left) render();
+    searchIfEmpty();
   }).catch(() => {});
   loadModels();
 

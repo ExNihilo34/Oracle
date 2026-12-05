@@ -22,6 +22,12 @@ Source: Tailscale KB "tailscale serve command", https://tailscale.com/docs/refer
   - **Partly UNVERIFIED:** the top-level key names `TCP`, `Web`, `AllowFunnel`, `Foreground`, `Services` and `ETag`, and `TCPPortHandler.HTTPS/HTTP/TCPForward/TerminateTLS`, are inferred from the View accessor names. I could not read the struct tags.
   - Example: `{"TCP":{"443":{"HTTPS":true}},"Web":{"pc.tailXXXX.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8080"}}}}}`
   - To check that Funnel is off, look for an empty or missing `AllowFunnel`.
+- **Added 2026-12-05, for "the Tailscale address is already in use"** (read in the CLI's and the daemon's source on the main branch: https://github.com/tailscale/tailscale/blob/main/cmd/tailscale/cli/serve_v2.go, `ipn/serve.go`, `ipn/ipnlocal/serve.go`):
+  - `--https=<port>` takes any port up to 65535 for Serve. Only Funnel is limited to 443, 8443 and 10000. Oracle uses 8443, then 10000, for "keep both".
+  - `off` **without** `--set-path` removes every path on that port (it asks first when there is more than one; `--yes` skips the question). `off` **with** `--set-path=/` removes only `/`. Oracle therefore turns its own share off with `tailscale serve --https=<port> --set-path=/ off`. A TCP forward goes with `tailscale serve --tcp=<port> off`. "handler does not exist" and "serve config does not exist" mean it was off already.
+  - Sharing `/` again on a port replaces the `/` handler, keeps the other paths, and switches Funnel off for that port.
+  - `Foreground` in the status JSON maps a session id to the `ServeConfig` of a `tailscale serve` that runs without `--bg`. The background config can't take such a port ("foreground listener already exists for port N"), so Oracle doesn't offer to replace it.
+  - The proxy passes the browser's `Host` on unchanged (`pc.tailnet.ts.net:8443` on another port) and adds `X-Forwarded-Host`, `X-Forwarded-Proto: https` and `X-Forwarded-For`.
 
 ### Requirements, admin console steps and consent
 

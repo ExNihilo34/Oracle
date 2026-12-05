@@ -42,6 +42,8 @@ Everything runs on your own computer: nothing you type is sent to an AI company.
    **More info**, then **Run anyway**.
 3. Oracle opens and walks you through three steps: it checks your PC, installs llama.cpp (one
    click; the right version for your graphics card is chosen for you) and helps you pick a model.
+   You can use models you already have (Oracle looks for them on your PC, in LM Studio, Jan and
+   other AI apps too, or you point it at their folder) or download a new one.
 
 Prefer not to install? Download the file ending in **-portable.zip** instead, unzip it anywhere
 and run `Oracle.exe`. A portable copy behaves like an installed one: it starts with Windows and
@@ -130,6 +132,10 @@ are listed under **Paired devices**, where you can remove one at any time.
   remote access is on, Oracle keeps a plugged-in PC from going to sleep by itself; closing a
   laptop's lid or choosing Sleep still stops access. See
   [Keeping the PC awake](docs/SETUP.md#2d-keeping-the-pc-awake).
+* **Remote access says "The Tailscale address is already in use"**: another program on the PC
+  already uses the PC's Tailscale address. In **Settings → Remote access** on the PC, choose
+  **Replace** (Oracle takes the address) or **Keep both** (Oracle gets its own address ending in
+  `:8443`). See [Turn on remote access](docs/SETUP.md#2b-turn-on-remote-access-in-oracle-once).
 * **Oracle doesn't start**: the message says why. If it says another program is already using
   the connection Oracle needs, close that program or restart the PC. If it says Oracle is already
   running in another Windows account, quit Oracle there (right-click its tray icon → **Quit

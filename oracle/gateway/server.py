@@ -93,10 +93,17 @@ MSG_PC_ONLY_CODES = ("For your security, pairing codes can only be made on the P
 MSG_PC_ONLY_DEVICES = ("For your security, other devices can only be renamed or removed on the PC itself. "
                        "You can sign out this device here.")
 MSG_PC_ONLY_REMOTE = "For your security, remote access can only be changed on the PC itself."
+MSG_REMOTE_RESOLVE = ("“resolve” must be “replace” (with the “target” the status shows) or “keep-both” "
+                      "(without a target), and “mode” must be “tailscale”.")
+REMOTE_TARGET_MAX = 300  # characters of a "replace" target (the status never shows more than 200)
 MSG_PC_ONLY_ENGINE = "For your security, llama.cpp can only be installed or updated on the PC itself."
 MSG_PC_ONLY_FOLDERS = ("For your security, model folders can only be added on the PC itself. "
                        "You can remove folders here.")
 MSG_FOLDERS_TYPE = "Model folders must be a list of folder paths."
+MSG_PC_ONLY_FILES = ("For your security, the folders of the PC can only be looked through on the PC itself. "
+                     "Open Oracle there to choose a folder with your models.")
+MSG_FOLDER_PATH_TYPE = "“path” must be the full path of a folder (or empty for the list of drives)."
+FOLDER_PATH_MAX = 1024  # characters of a folder path a page may send (oracle.models.MAX_PATH_TEXT)
 # More than the backend keeps (oracle.app keeps 50), so every revision it still knows and
 # this gateway handed out is known here too.
 SETTINGS_REVISIONS_KEPT = 64
@@ -259,6 +266,23 @@ def _require_pc(r: AuthResult, message: str) -> None:
     """403 unless the request comes from the PC itself."""
     if not r.from_pc:
         raise UserError(message, 403)
+
+
+def _remote_resolve(body: dict[str, Any], mode: object) -> tuple[str, str]:
+    """(how, target) of a ``POST /api/remote`` that settles a Tailscale conflict:
+    ``{"mode":"tailscale","resolve":"replace","target":"<what is shared there now>"}`` or
+    ``{"mode":"tailscale","resolve":"keep-both"}``. Anything else is a 400."""
+    how = body.get("resolve")
+    target = body.get("target")
+    ok = mode == "tailscale" and isinstance(how, str) and how in ("replace", "keep-both")
+    if ok and how == "replace":
+        ok = (isinstance(target, str) and 0 < len(target) <= REMOTE_TARGET_MAX and target == target.strip()
+              and not _CONTROL_RE.search(target))
+    elif ok:
+        ok = "target" not in body
+    if not ok:
+        raise UserError(MSG_REMOTE_RESOLVE, 400)
+    return how, target if isinstance(target, str) else ""  # type: ignore[return-value]
 
 
 @web.middleware
@@ -689,6 +713,25 @@ class _Api:
         await self.backend.rescan_models()
         return _ok(202)
 
+    # The three routes below read the PC's file system (folder and file names, nothing else):
+    # they are for the PC itself only, like everything a paired device must not learn or change.
+    async def find_models(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_FILES)
+        return json_response(await self.backend.find_models())
+
+    async def cancel_find_models(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_FILES)
+        await self.backend.cancel_find_models()
+        return _ok()
+
+    async def list_folder(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_FILES)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        path = body.get("path", "")
+        if not isinstance(path, str) or len(path) > FOLDER_PATH_MAX or _CONTROL_RE.search(path):
+            raise UserError(MSG_FOLDER_PATH_TYPE, 400)
+        return json_response(await self.backend.list_folder(path))
+
     async def catalog(self, request: web.Request) -> web.Response:
         return json_response(await self.backend.catalog())
 
@@ -851,6 +894,12 @@ class _Api:
         mode = body.get("mode")
         if mode not in ("off", "tailscale", "lan"):
             raise UserError("Choose Off, Tailscale or Home Wi-Fi only.", 400)
+        if "resolve" in body or "target" in body:
+            # Removing another program's Tailscale share, or sharing Oracle on one more port:
+            # only for the person at the PC, also when the mode itself stays as it is.
+            _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_REMOTE)
+            how, target = _remote_resolve(body, mode)
+            return json_response(await self.backend.resolve_remote(how, target))
         if mode != self.backend.settings().get("remoteMode"):
             _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_REMOTE)
         return json_response(await self.backend.set_remote_mode(mode))
@@ -904,6 +953,9 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_post("/api/models/unload", api.unload_model)
     r.add_post("/api/models/settings", api.model_settings)
     r.add_post("/api/models/rescan", api.rescan)
+    r.add_post("/api/models/find", api.find_models)
+    r.add_post("/api/models/find/cancel", api.cancel_find_models)
+    r.add_post("/api/folders/list", api.list_folder)
     r.add_post("/api/models/download", api.download)
     r.add_post("/api/models/download/cancel", api.cancel_download)
     r.add_get("/api/catalog", api.catalog)

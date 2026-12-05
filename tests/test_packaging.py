@@ -211,7 +211,7 @@ if args == ["status", "--json"]:
                       "TailscaleIPs": ["100.101.102.103"]}, "CertDomains": ["pc.tail1234.ts.net"]}))
 elif args == ["serve", "status", "--json"]:
     print(open(serve, encoding="utf-8").read() if os.path.exists(serve) else "{}")
-elif args == ["serve", "--https=443", "off"]:
+elif args == ["serve", "--https=443", "--set-path=/", "off"]:  # "/" on 443, nothing else
     if os.path.exists(serve):
         os.remove(serve)
 else:
@@ -242,6 +242,9 @@ def _setup(tmp_path: Path, port: Any, target: str | None) -> tuple[Paths, Script
     return paths, ScriptTailscale(str(script)), ts_dir
 
 
+OFF = ["serve", "--https=443", "--set-path=/", "off"]
+
+
 def _calls(ts_dir: Path) -> list[list[str]]:
     log = ts_dir / "calls.log"
     return [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
@@ -250,7 +253,7 @@ def _calls(ts_dir: Path) -> list[list[str]]:
 def test_cleanup_remote_removes_the_share_for_oracles_configured_port(tmp_path):
     paths, ts, ts_dir = _setup(tmp_path, 9123, "http://127.0.0.1:9123")
     assert launcher.cleanup_remote(ts, paths) == 0
-    assert ["serve", "--https=443", "off"] in _calls(ts_dir)
+    assert OFF in _calls(ts_dir)
     assert not (ts_dir / "serve.json").exists()
     assert not any("funnel" in c for c in _calls(ts_dir))
 
@@ -258,21 +261,21 @@ def test_cleanup_remote_removes_the_share_for_oracles_configured_port(tmp_path):
 def test_cleanup_remote_uses_the_default_port_without_a_config(tmp_path):
     paths, ts, ts_dir = _setup(tmp_path, None, "http://127.0.0.1:8484")
     assert launcher.cleanup_remote(ts, paths) == 0
-    assert ["serve", "--https=443", "off"] in _calls(ts_dir)
+    assert OFF in _calls(ts_dir)
 
 
 @pytest.mark.parametrize("target", ["http://127.0.0.1:8484", "http://127.0.0.1:3000", "https://example.com"])
 def test_cleanup_remote_leaves_other_shares_alone(tmp_path, target):
     paths, ts, ts_dir = _setup(tmp_path, 9123, target)  # Oracle used port 9123, not 8484
     assert launcher.cleanup_remote(ts, paths) == 0
-    assert ["serve", "--https=443", "off"] not in _calls(ts_dir)
+    assert OFF not in _calls(ts_dir)
     assert (ts_dir / "serve.json").exists()
 
 
 def test_cleanup_remote_without_tailscale_or_a_share(tmp_path):
     paths, ts, ts_dir = _setup(tmp_path, 8484, None)
     assert launcher.cleanup_remote(ts, paths) == 0
-    assert ["serve", "--https=443", "off"] not in _calls(ts_dir)
+    assert OFF not in _calls(ts_dir)
     missing = ScriptTailscale(str(tmp_path / "no-such-dir" / "tailscale.py"))
     missing._command = lambda exe, args: [str(tmp_path / "no-such-dir" / "tailscale"), *args]  # type: ignore[method-assign]
     assert launcher.cleanup_remote(missing, paths) == 0

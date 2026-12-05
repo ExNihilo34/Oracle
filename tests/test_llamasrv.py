@@ -1733,6 +1733,75 @@ def test_windows_listener_table_is_read_correctly():
     assert llamasrv._TCP_ROW4.size == 24 and llamasrv._TCP_ROW6.size == 56
 
 
+def test_program_on_port_names_the_listener():
+    """Which program holds a local port (shown when it is in the way of remote access)."""
+    def row4(port: int, pid: int) -> bytes:
+        return struct.pack("<I4s2s2x4s2s2xI", 2, bytes([127, 0, 0, 1]), port.to_bytes(2, "big"), bytes(4), bytes(2), pid)
+
+    def row6(port: int, pid: int) -> bytes:
+        return struct.pack("<16sI2s2x16sI2s2xII", bytes(16), 0, port.to_bytes(2, "big"), bytes(16), 0, bytes(2), 2, pid)
+
+    class Api:
+        def __init__(self, paths, v4=(), v6=(), no_v6=False):
+            self.paths, self.v4, self.v6, self.no_v6, self.asked = paths, list(v4), list(v6), no_v6, []
+
+        def listeners(self, family):
+            if family == llamasrv._AF_INET6 and self.no_v6:
+                raise OSError("no IPv6 on this PC")
+            return _tcp_table(self.v6 if family == llamasrv._AF_INET6 else self.v4)
+
+        def image_path(self, pid):
+            self.asked.append(pid)
+            return self.paths.get(pid, "")
+
+    paths = {111: "C:\\Program Files\\Example App\\example.exe", 222: "C:\\Tools\\other.exe"}
+    api = Api(paths, v4=[row4(8765, 111), row4(9000, 222)], v6=[row6(8765, 111)])
+    assert llamasrv.program_on_port(api, 8765) == "example.exe" and api.asked == [111]  # asked once per process
+    assert llamasrv.program_on_port(api, 9000) == "other.exe"
+    assert llamasrv.program_on_port(api, 1234) == ""  # nobody listens there
+    # A system service Windows won't name (pid 4), then one it will; pid 0 is never asked about.
+    api = Api(paths, v4=[row4(8765, 0), row4(8765, 4)], v6=[row6(8765, 222)])
+    assert llamasrv.program_on_port(api, 8765) == "other.exe" and api.asked == [4, 222]
+    assert llamasrv.program_on_port(Api({}, v4=[row4(8765, 4)]), 8765) == ""
+    assert llamasrv.program_on_port(Api(paths, v4=[row4(8765, 111)], no_v6=True), 8765) == "example.exe"
+
+    class Growing(Api):  # the table kept changing while it was read
+        def listeners(self, family):
+            return None
+
+    assert llamasrv.program_on_port(Growing(paths), 8765) == ""
+
+
+@pytest.mark.parametrize("path,name", [
+    ("C:\\Program Files\\Example App\\example.exe", "example.exe"), ("D:/tools/thing.exe", "thing.exe"),
+    ("example.exe", "example.exe"), ("\\\\server\\share\\app.exe", "app.exe"), ("C:\\dir\\", ""), ("", ""),
+    (None, ""), (b"x.exe", ""), ("C:\\x\\bad\nname.exe", ""), ("C:\\x\\" + "n" * 200 + ".exe", ""),
+])
+def test_program_file_name(path, name):
+    assert llamasrv.program_file_name(path) == name
+
+
+def test_listening_program_never_raises(monkeypatch):
+    with socket.socket() as mine:
+        mine.bind(("127.0.0.1", 0))
+        mine.listen()
+        name = llamasrv.listening_program(mine.getsockname()[1])
+    if sys.platform == "win32":  # this very process listens there
+        assert name.lower() == os.path.basename(sys.executable).lower() or name.lower().startswith("python")
+    else:
+        assert name == ""
+    for bad in (0, -1, 70000, "8765", None):
+        assert llamasrv.listening_program(bad) == ""
+
+    class Broken:
+        def listeners(self, family):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(llamasrv, "IS_WINDOWS", True)
+    monkeypatch.setattr(llamasrv, "_win_listeners", Broken())
+    assert llamasrv.listening_program(8765) == ""
+
+
 @needs_listener_check
 def test_listener_owner_tells_own_child_from_other_programs():
     code = ("import socket, sys, time\ns = socket.socket()\ns.bind(('127.0.0.1', 0))\ns.listen()\n"

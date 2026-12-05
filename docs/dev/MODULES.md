@@ -215,6 +215,40 @@ A path containing `;`, `#`, a line break or another control character can't be w
 llama-server's INI: mark `usable=False` with a helpful `problem` (`path_problem(path)`). Brackets
 are fine in paths. Scan folders are used as stored (no `%VARIABLE%` expansion; `~` still works);
 a relative folder is skipped.
+Finding models the owner already has (first-run setup, Settings → Models; PC only in the gateway):
+```python
+async def find_model_folders(known: list[str], skip_dirs: list[str], *, cancel: threading.Event | None = None,
+                             seconds: float = FIND_SECONDS) -> ModelSearch
+    # folders with GGUF models that the scan of `known` doesn't reach: other local-AI apps' model
+    # folders (LM Studio incl. a moved downloads folder, Jan, GPT4All, AnythingLLM, a Hugging Face hub
+    # cache other than llama.cpp's own), Desktop/Documents/Downloads, the user's folder, the top
+    # levels of every fixed drive (text-generation-webui and KoboldCpp folders are found there). {"folders": [{"path","name","app","models","sizeBytes","names"}],
+    # "complete", "ollama"}; never raises for what is on disk.
+def browse_path(text: object) -> str      # a path a page sent, checked ("" = the top list); UserError 400
+async def list_folder(path: object) -> FolderListing
+    # the sub-folders of one folder by name, with a quick count of the models below each;
+    # problems (gone, protected, drive away, too slow) come back in "error", not as exceptions
+```
+Rules of the search (each has a test in `tests/test_find_models.py`): it runs on its own daemon
+thread and is bounded in time (`FIND_SECONDS`, plus `FIND_GRACE_SECONDS` for a disk that doesn't
+answer: the caller then gets what was found so far), in folders opened (`FIND_MAX_DIRS`,
+`FIND_ROOT_DIRS` below one starting point), in files noted and in headers read; it stops when
+`cancel` is set. It never follows symlinks, junctions or other reparse points; skips the Windows
+folder, program folders, `ProgramData`, `AppData` (other than the apps' own model folders), the
+recycle bin, hidden and system folders, dot-folders, `skip_dirs`, and online-only cloud files; it
+goes only a few levels below a drive or a user folder (deeper below a folder named like a place
+for models) and never to network or removable drives. Only `.gguf` headers are read. Models are
+grouped as the scan would see them (split sets as one, projectors and draft files not counted),
+and a folder is offered at the level where adding it brings its models in (the scan depth).
+Ollama's and Msty's stores are not offered (blobs in Ollama's own format, which llama.cpp can't
+read by path); `ollama: true` tells the page to say so. Everything that asks the operating
+system is a small function tests replace: `_home_dir`, `_user_places` (Desktop, Documents,
+Downloads from the registry's "User Shell Folders"), `_drives` and `_drive_kind`
+(`GetLogicalDrives`, `GetDriveTypeW`), `_app_model_dirs`, `_ollama_models_present`, `_entry_attrs`
+and `_is_link`. Listings and searches wait on at most `FILE_THREADS` threads at a time (503 with
+`MSG_FILES_BUSY` past that), so a drive that hangs can't use up the event loop's thread pool.
+`Backend.find_models()` (one search at a time: later callers get the same answer),
+`Backend.cancel_find_models()` and `Backend.list_folder(path)` are what the gateway calls.
 Fit: needs ≈ size × 1.15 + 1 GiB of memory. "gpu" if the best GPU's VRAM ≥ that; "partial" if
 VRAM + 70% of RAM ≥ that (MoE models get a friendlier text: experts run on the CPU, still
 quick); "cpu" when there's no usable GPU but RAM is enough; else "too-big".
@@ -310,6 +344,10 @@ def listener_owner(port: int, pid: int, job=None) -> str
     # who listens on 127.0.0.1:port: LISTENER_OURS (process pid, or on Windows a process in the Job
     # Object job), LISTENER_OTHER, LISTENER_NONE or LISTENER_UNKNOWN (the system can't be asked).
     # Windows: GetExtendedTcpTable; Linux: /proc.
+def listening_program(port: int) -> str
+    # the file name ("notes.exe") of the program listening on this PC's port, or "" when it can't be
+    # told (not Windows, a system process, no rights). Never raises. Used by oracle/remote.py to name
+    # the program behind another Tailscale share. program_on_port(api, port) is the testable part.
 ```
 Switching models (`oracle/app.py`): one switch runs at a time and a newer pick supersedes the one
 in progress. With `--models-max 1` Oracle unloads the other models, waits until llama.cpp reports
@@ -393,31 +431,58 @@ and generates again. On startup, any message left `pending` from a crash is mark
     installed: bool = False; running: bool = False; logged_in: bool = False
     backend_state: str = ""; dns_name: str = ""   # no trailing dot
     ipv4: str = ""; https_available: bool = False; auth_url: str = ""; tailnet: str = ""
+class ServeInfo:                      # what Tailscale Serve shares on one port of this PC's address
+    proxy: str; other: str; funnel: bool; what: str; detail: str; via: str; foreground: bool
+    used / target / replaceable        # target: what the page shows and "replace" names; replaceable:
+                                       # Oracle can remove it itself (a "/" share or a TCP forward
+                                       # in the background config, not an open `tailscale serve` window)
 class Tailscale:
     def __init__(self, exe: str | None = None)       # None = find_tailscale()
     async def status(self) -> TSStatus                 # `tailscale status --json`
-    async def enable_serve(self, port: int) -> tuple[str, str]   # (url, action_url); `tailscale serve --bg --yes --https=443 http://127.0.0.1:<port>`; 25 s timeout; parse "https://login.tailscale.com/f/serve..." consent URL; never funnel
-    async def disable_serve(self) -> None              # `tailscale serve --https=443 off`
-    async def serve_target(self) -> str | None         # proxy target on :443 from `tailscale serve status --json`, if any
+    async def serve_ports(self) -> dict[int, ServeInfo]   # every port in `tailscale serve status --json`, open windows ("Foreground") included
+    async def serve_info(self, https_port: int = 443) -> ServeInfo
+    async def serve_target(self) -> str | None         # proxy target on :443, if any
+    async def enable_serve(self, port: int, https_port: int = 443) -> tuple[str, str]   # (url, action_url); `tailscale serve --bg --yes --https=<https_port> http://127.0.0.1:<port>`; 25 s timeout; parse "https://login.tailscale.com/f/serve..." consent URL; never funnel
+    async def disable_serve(self, https_port: int = 443) -> None   # `tailscale serve --https=<https_port> --set-path=/ off`: only the "/" share, other paths on the port stay
+    async def remove_share(self, https_port: int, target: str) -> bool   # reads the config again and removes what is on the port only if it is still exactly `target`; False = it changed, nothing removed
 def find_tailscale() -> str | None   # PATH, C:\Program Files\Tailscale\tailscale.exe, /usr/bin/tailscale, /Applications/Tailscale.app/Contents/MacOS/Tailscale
 def lan_addresses() -> list[str]     # private IPv4s (10/8, 172.16/12, 192.168/16) of this PC, excluding 100.64/10
+def parse_serve_ports(data) -> dict[int, ServeInfo]; def tailnet_url(dns, https_port=443) -> str   # https://<dns>[:port]
+def local_address(target) -> tuple[str, int] | None   # the loopback host and port a share points at, if it is one
+def conflict_summary(info, listening=None, program="", https_port=443) -> str   # the plain sentences of RemoteConflict.summary
 class RemoteManager:
     def __init__(self, ts: Tailscale, port: int, *, state_path: str | PathLike | None = None)
-        # state_path (e.g. <data folder>/remote.json, {"servedPort": N}) remembers the port Oracle
-        # last shared: the share outlives Oracle, so after a port change (--port) the old
-        # http://127.0.0.1:<old port> share is still known as Oracle's own (removed when remote
-        # access is turned off, replaced when Tailscale is turned on)
+        # state_path (e.g. <data folder>/remote.json, {"servedPort": N, "httpsPort": 8443}) remembers
+        # the port Oracle last shared: the share outlives Oracle, so after a port change (--port) the
+        # old http://127.0.0.1:<old port> share is still known as Oracle's own (removed when remote
+        # access is turned off, replaced when Tailscale is turned on). "httpsPort" is there only
+        # after "keep both": the port of the PC's Tailscale address Oracle uses instead of 443.
     async def apply(self, mode: str) -> RemoteStatus   # see states in schema.RemoteStatus
+    async def resolve(self, how: str, target: str = "") -> RemoteStatus   # settle a conflict: "replace" (needs the target the status showed) or "keep-both"; switches to Tailscale mode
     async def status(self) -> RemoteStatus             # cached ≤ 10 s
-    async def urls(self) -> list[str]                  # best first: https://<dns>, http://<lan>:<port> (LAN mode), http://127.0.0.1:<port>
+    async def urls(self) -> list[str]                  # best first: https://<dns>[:port], http://<lan>:<port> (LAN mode), http://127.0.0.1:<port>
     def bind_addrs(self) -> list[str]                  # extra gateway listeners: ["0.0.0.0"] in LAN mode, else []
 ```
 States/messages: not installed → `needs-install` + actionUrl `https://tailscale.com/download/windows`;
 NeedsLogin → `needs-login` + actionUrl = AuthURL (or "Open Tailscale and sign in"); HTTPS not enabled /
 consent needed → `needs-https` + actionUrl from the CLI or `https://login.tailscale.com/admin/dns`;
-serve already pointing at a different local target on 443 → `error` explaining it, without
-overwriting it; success → `on` + url `https://<dns>`. Don't touch serve config Oracle didn't create
-when turning off (compare the target).
+success → `on` + url `https://<dns>` (`https://<dns>:8443` after "keep both"). Don't touch serve
+config Oracle didn't create when turning off (compare the target; `_cleanup` looks at 443, 8443,
+10000 and the remembered port, and removes only a "/" share that points at Oracle).
+
+**Something else is already shared there** (Serve on Oracle's port points somewhere else, shows a
+folder or text, forwards TCP, or Funnel is on): `error`, nothing overwritten, plus
+`RemoteStatus.conflict` (`schema.RemoteConflict`): what is there (`target`), whether a program
+answers at it (`listening`: one TCP connect to a loopback target, 1 s, `_is_listening`), which
+program (`program`: Windows only, `llamasrv.listening_program`, 2 s, `_listening_program`; both are
+module-level functions tests replace), the sentences for the page (`summary`), and what the PC may
+do about it: `canReplace`, `keepBothUrl` (`""` when 443, 8443 and 10000 are all taken; the
+gateway's own port is never used, `Auth.check_host` would refuse it), `command` (the terminal
+command that removes the other share). `resolve("replace", target)` removes the other share only
+if it is still exactly `target` (`Tailscale.remove_share`), then turns Tailscale on as usual;
+`resolve("keep-both")` remembers the free port and shares Oracle there. Neither touches other
+ports or paths, neither turns Funnel on, and a share held by an open `tailscale serve` window is
+never removed (`canReplace` false). The choice of port outlives Off/On and restarts.
 
 ## oracle/gateway/  (aiohttp)
 ```python
@@ -527,7 +592,10 @@ docs/dev/WEB_UI.md. `assets/ui/downloads.js` holds what Settings → Models and 
 about model downloads: rows with progress written in place, a stopped download with its reason and
 "Continue download" / "Delete partial files", and the toast raised anywhere in the app when a
 download stops. `assets/ui/paircode.js` formats the pairing code as it is typed and places the
-caret (no DOM; `tests/web/paircode.test.mjs`).
+caret (no DOM; `tests/web/paircode.test.mjs`). `assets/ui/folderpicker.js` is the folder dialog
+(`openFolderPicker({start}) -> Promise<{path, models} | null>`): it only shows folders
+(`POST /api/folders/list`) and resolves the one chosen; the caller adds it with `addModelFolder(path)`
+from `ui/settings.js`, the one place that changes `modelFolders` and asks for a rescan.
 
 ## tools/ui_preview.py
 Serves `oracle/web` and fakes the whole HTTP API in memory (`--first-run`, `--unauth`, `--remote`;
@@ -535,7 +603,17 @@ see its docstring for the prompts that produce special replies). Pages get the g
 security headers (`oracle.gateway.auth.add_security_headers`). Test helpers, all POST, under
 `/__preview/`: `drop-events?seconds=N`, `finish-setup`, `delay?what=send|chat|create&seconds=N`,
 `stall-streams`, `restart`, `fail-downloads`, `engine-problem?kind=install|vc|fixed` (`fixed`: what
-kept llama.cpp from starting was put right, so the next `POST /api/server/restart` starts it).
+kept llama.cpp from starting was put right, so the next `POST /api/server/restart` starts it),
+`finish-setup?models=0` (only llama.cpp gets installed: setup stays open at the model step),
+`find?kind=found|none|ollama|partial|busy&seconds=N` (what the next `POST /api/models/find`
+answers and how long it takes; the preview has a small fake PC with drives and folders for
+`POST /api/folders/list`, among them a protected folder `D:\Private` and a network drive `Z:\`
+that doesn't answer; a folder added to `modelFolders` brings its models into `/api/models` half a
+second later),
+`remote-conflict?kind=leftover|running|other|window|full|refuse|changed` (Tailscale mode with
+something else already shared on the PC's address, in the real `oracle.remote` words; also
+`--remote-conflict KIND` at start. `POST /api/remote` with `resolve` then behaves like the gateway:
+takes a moment, 403 for a paired device, a refusal for `refuse`, the conflict again for `changed`).
 `tests/web/smoke.mjs`
 drives it with Playwright, and runs one part against the real `oracle.app.App` with
 `tools/mockllama.py`.

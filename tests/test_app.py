@@ -923,6 +923,49 @@ async def test_remote_errors_are_plain_english(make_app) -> None:
     app.gateway = None
 
 
+async def test_settling_a_tailscale_conflict_goes_through_the_app(make_app) -> None:
+    """resolve_remote: Tailscale becomes the saved mode, the choice reaches the remote manager, the
+    status (with the conflict, then without) is pushed, and a refusal is raised in plain words."""
+    app = (await make_app()).app
+    conflict = {"mode": "tailscale", "state": "error", "message": "Something else is shared.",
+                "conflict": {"target": "http://127.0.0.1:8765", "listening": False, "program": ""}}
+    remote = FakeRemote("off", conflict)
+    asked: list[tuple[str, str]] = []
+
+    async def resolve(how: str, target: str = "") -> dict:
+        asked.append((how, target))
+        if remote.fail_apply:
+            raise UserError("Tailscale refused to remove the other share (access denied).")
+        remote.mode = "tailscale"
+        remote.current = {"mode": "tailscale", "state": "on",
+                          "url": "https://pc.ts.net" + (":8443" if how == "keep-both" else "")}
+        return dict(remote.current)
+
+    remote.resolve = resolve  # type: ignore[attr-defined]
+    app.remote = remote  # type: ignore[assignment]
+    await app._apply_remote("tailscale")
+    assert app.status()["remote"]["conflict"]["target"] == "http://127.0.0.1:8765"  # every page sees it
+
+    for bad in ("", "off", "funnel", None):
+        with pytest.raises(UserError):
+            await app.resolve_remote(bad, "x")  # type: ignore[arg-type]
+    assert asked == [] and app.settings()["remoteMode"] == "off"
+
+    remote.fail_apply = True
+    with pytest.raises(UserError) as ei:
+        await app.resolve_remote("replace", "http://127.0.0.1:8765")
+    assert "access denied" in ei.value.message
+    assert app.status()["remote"]["conflict"]["target"] == "http://127.0.0.1:8765"  # the choice is still open
+    assert app._remote_applying == 0
+
+    remote.fail_apply = False
+    st = await app.resolve_remote("keep-both")
+    assert (st["state"], st["url"]) == ("on", "https://pc.ts.net:8443") and "conflict" not in st
+    assert app.status()["remote"] == st and app.settings()["remoteMode"] == "tailscale"
+    assert asked == [("replace", "http://127.0.0.1:8765"), ("keep-both", "")]
+    assert json.loads(app.paths.config.read_bytes())["settings"]["remoteMode"] == "tailscale"
+
+
 # ---------------------------------------------------------------------------
 # Quitting
 # ---------------------------------------------------------------------------

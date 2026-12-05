@@ -28,9 +28,21 @@ This guide assumes no technical background. Each part takes a few minutes.
      graphics card (about 1–2 minutes). If it says the *Microsoft Visual C++ Redistributable* is
      missing, click **Download it from Microsoft**, install it, and click **Try again**. If
      something else goes wrong, **Show details** opens the log.
-   * **Choose a model**: Oracle lists models already on your PC (it looks in your Downloads,
-     Models and LM Studio folders) and good models to download, each marked with how well it will
-     run on your PC. Pick one marked **Fits your GPU** if you can.
+   * **Choose a model**: there are two ways, and both are always on this screen.
+     * **Use a model I already have.** Oracle looks for model files (they end in `.gguf`) in your
+       own folders, in other AI apps such as LM Studio, Jan and GPT4All, and on your drives. This
+       takes a few seconds and changes nothing. For each folder it finds, click **Use this
+       folder**. If your models are somewhere Oracle didn't look (a network drive, a USB drive, a
+       deeply nested folder), click **Choose a folder…** and open the folder they are in; you can
+       also paste its path. Oracle only reads your model files. It never moves, changes or deletes
+       them. Models from Ollama can't be used this way, because Ollama keeps them in its own
+       format: download the model again below.
+     * **Download a new one.** Oracle suggests good models, each marked with how well it will run
+       on your PC. Pick one marked **Fits your GPU** if you can.
+
+     You can do this later too: **Settings → Models** has the same **Browse…** button under
+     *Model folders*, and a **Download** tab. Choosing a folder is done on the PC itself; a phone or
+     another computer can download models but can't look through the PC's folders.
 4. That's it. From now on Oracle starts when you sign in to Windows and opens the chat window.
    You'll find its icon in the tray at the bottom-right of the screen (click **^** if it's hidden).
 
@@ -60,6 +72,18 @@ private, encrypted connection. Nothing is opened to the public internet.
    normal and reveals nothing else.)
 3. Oracle now shows your PC's private address, something like
    `https://my-pc.tail1234.ts.net`. Only your own Tailscale devices can open it.
+
+**"The Tailscale address is already in use"?** Another program on this PC already uses the PC's
+Tailscale address. Oracle never takes it over by itself. It tells you what is there and whether
+that program is still running, and gives you two buttons:
+
+* **Replace**: Oracle uses the address, and the other program is no longer shared through
+  Tailscale. Right when it is a leftover from something you no longer use.
+* **Keep both**: the other program stays as it is and Oracle gets an address of its own, the same
+  one with `:8443` at the end, such as `https://my-pc.tail1234.ts.net:8443`. The QR code under
+  **Connect iPhone** uses it by itself.
+
+Both are done on the PC; on a phone the page only explains what is going on.
 
 ### 2c. Connect the iPhone (once per device)
 

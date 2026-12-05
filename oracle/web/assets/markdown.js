@@ -11,6 +11,13 @@
 // lists (nested), tables with alignment, horizontal rules, links, autolinks (<...>, bare URLs and
 // www.), and math ($...$, $$...$$, \(...\), \[...\]) shown as monospace code. Unclosed fences
 // (while a reply is still streaming) run to the end of the text.
+//
+// A reply that is still being written is drawn with renderMarkdownBlocks(src, { open: true }):
+// * "open" means the text may go on. What was opened at its very end and not closed yet is drawn as
+//   it will most likely end up, so its raw syntax never shows: "**bol" is bold, "`co" is code,
+//   "[link te" is link-coloured text. The finished text is always drawn without "open".
+// * The result comes block by block, with the number of leading blocks that no later text can
+//   change. The page keeps those and draws only the growing end again (ui/chat.js).
 
 import { icon } from './icons.js';
 
@@ -120,6 +127,30 @@ function parseLink(s, i) {
   return { text, url: url.replace(/\\([!-/:-@[-`{-~])/g, '$1'), title, end: k + 1 };
 }
 
+/**
+ * While the text is still being written: s[i] === '[' did not parse as a link. Returns the link
+ * text when it may still become one ("[text", "[text]" at the very end, "[text](https://exa"),
+ * otherwise null.
+ */
+function pendingLinkText(s, i) {
+  let depth = 0;
+  let j = i;
+  for (; j < s.length; j++) {
+    const ch = s[j];
+    if (ch === '\\') { j++; continue; }
+    if (ch === '\n') return null;
+    if (ch === '[') depth++;
+    else if (ch === ']') {
+      depth--;
+      if (depth === 0) break;
+    }
+  }
+  if (j >= s.length) return s.slice(i + 1);
+  const rest = s.slice(j + 1);
+  if (rest === '' || (rest[0] === '(' && rest.length <= 2000 && !rest.includes('\n'))) return s.slice(i + 1, j);
+  return null;
+}
+
 const BARE_URL_RE = /(?:https?:\/\/|www\.)[^\s<>]+/iy;
 const ANGLE_LINK_RE = /<((?:https?:\/\/|mailto:)[^\s<>]+)>/iy;
 const ANGLE_EMAIL_RE = /<([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)>/y;
@@ -176,6 +207,12 @@ function renderInline(src, ctx = {}) {
         if (code.length > 2 && code[0] === ' ' && code[code.length - 1] === ' ' && code.trim()) code = code.slice(1, -1);
         html(`<code>${escapeHtml(code)}</code>`);
         i = end + run;
+        continue;
+      }
+      if (ctx.open && i + run < s.length) {
+        // Still being written: the code runs to the end of what is there.
+        html(`<code>${escapeHtml(s.slice(i + run).replace(/\n/g, ' '))}</code>`);
+        i = s.length;
         continue;
       }
       buf += s.slice(i, i + run);
@@ -236,6 +273,13 @@ function renderInline(src, ctx = {}) {
         i = l.end;
         continue;
       }
+      const pending = ctx.open ? pendingLinkText(s, img ? i + 1 : i) : null;
+      if (pending !== null) {
+        // Still being written: the text of a link whose address hasn't arrived yet (no href).
+        html(`<a>${img ? escapeHtml(pending) : renderInline(pending, { noLinks: true, open: true })}</a>`);
+        i = s.length;
+        continue;
+      }
       buf += c;
       i++;
       continue;
@@ -261,7 +305,7 @@ function renderInline(src, ctx = {}) {
         close = rf;
       }
       flush();
-      nodes.push({ t: 'delim', ch: c, n: run, orig: run, open, close, openTags: [], closeTags: [] });
+      nodes.push({ t: 'delim', ch: c, n: run, orig: run, open, close, inWord: !isWS(before) && !isPunct(before), openTags: [], closeTags: [] });
       i += run;
       continue;
     }
@@ -293,17 +337,18 @@ function renderInline(src, ctx = {}) {
     i++;
   }
   flush();
-  processEmphasis(nodes);
+  const tail = processEmphasis(nodes, !!ctx.open);
   let out = '';
   for (const n of nodes) {
     if (n.t === 'text') out += escapeHtml(n.v);
     else if (n.t === 'html') out += n.v;
     else out += n.closeTags.join('') + escapeHtml(n.ch.repeat(n.n)) + n.openTags.join('');
   }
-  return out;
+  return out + tail;
 }
 
-function processEmphasis(nodes) {
+/** Pairs up the emphasis markers. Returns the closing tags to put at the end of the text ('' unless open). */
+function processEmphasis(nodes, open = false) {
   const stack = [];
   for (const d of nodes) {
     if (d.t !== 'delim') continue;
@@ -333,6 +378,18 @@ function processEmphasis(nodes) {
       stack.push(d);
     }
   }
+  if (!open) return '';
+  // Still being written: an opening marker whose partner hasn't arrived yet is taken to run to the
+  // end, so "**bol" is bold already. A single * or _ in the middle of a word ("2*3") stays as it is.
+  let tail = '';
+  for (const o of stack) {
+    if (o.n < 1 || o.n > 3 || (o.n === 1 && o.inWord) || (o.ch === '~' && o.n !== 2)) continue;
+    const tags = o.ch === '~' ? ['del'] : o.n === 1 ? ['em'] : o.n === 2 ? ['strong'] : ['em', 'strong'];
+    o.openTags.unshift(...tags.map((t) => `<${t}>`));
+    tail = tags.map((t) => `</${t}>`).reverse().join('') + tail;
+    o.n = 0;
+  }
+  return tail;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -535,14 +592,24 @@ function codeBlockHtml(code, lang) {
 // gives up. Past this depth the markers are shown as the plain text they are.
 const MAX_NESTING = 16;
 
-function renderBlocks(lines, tight = false, depth = 0) {
+/**
+ * open: the text may go on after the last line (see the top of this file); only the block that
+ * holds the last line is drawn "open". starts: when given, it is filled with the line each block
+ * starts at and the blocks are returned as an array instead of joined.
+ */
+function renderBlocks(lines, tight = false, depth = 0, open = false, starts = null) {
   const nest = depth < MAX_NESTING;
   const out = [];
   let i = 0;
   const n = lines.length;
+  // The text may go on after line last - 1: the last line, or the one before a line break at the
+  // very end (after a blank line the paragraph is over, and nothing is open any more).
+  const last = open && lines[n - 1] === '' ? n - 1 : n;
+  if (open && (last < 1 || isBlank(lines[last - 1]))) open = false;
   while (i < n) {
     const line = lines[i];
     if (isBlank(line)) { i++; continue; }
+    if (starts) starts.push(i);
 
     const f = fenceOpen(line);
     if (f) {
@@ -573,7 +640,7 @@ function renderBlocks(lines, tight = false, depth = 0) {
     let m = HEADING_RE.exec(line);
     if (m) {
       const level = m[1].length;
-      out.push(`<h${level}>${renderInline((m[2] || '').trim())}</h${level}>`);
+      out.push(`<h${level}>${renderInline((m[2] || '').trim(), { open: open && i === last - 1 })}</h${level}>`);
       i++;
       continue;
     }
@@ -593,13 +660,13 @@ function renderBlocks(lines, tight = false, depth = 0) {
         else break;
         i++;
       }
-      out.push(`<blockquote>${renderBlocks(body, false, depth + 1)}</blockquote>`);
+      out.push(`<blockquote>${renderBlocks(body, false, depth + 1, open && i >= last)}</blockquote>`);
       continue;
     }
 
     m = LIST_RE.exec(line);
     if (nest && m && !HR_RE.test(line)) {
-      const res = parseList(lines, i, depth);
+      const res = parseList(lines, i, depth, open && last);
       if (res.end > i) {
         out.push(res.html);
         i = res.end;
@@ -641,10 +708,11 @@ function renderBlocks(lines, tight = false, depth = 0) {
       para.push(l.trim());
       i++;
     }
-    const inner = renderInline(para.join('\n'));
+    const inner = renderInline(para.join('\n'), { open: open && i >= last && !heading });
     if (heading) out.push(`<h1>${inner}</h1>`);
     else out.push(tight ? inner : `<p>${inner}</p>`);
   }
+  if (starts) return out;
   return tight ? joinTight(out) : out.join('');
 }
 
@@ -661,7 +729,7 @@ function joinTight(parts) {
   return html;
 }
 
-function parseList(lines, start, depth) {
+function parseList(lines, start, depth, openAt = 0) {
   const n = lines.length;
   const first = LIST_RE.exec(lines[start]);
   const ordered = /\d/.test(first[2]);
@@ -714,21 +782,53 @@ function parseList(lines, start, depth) {
   }
   const tag = ordered ? 'ol' : 'ul';
   let html = `<${tag}${ordered && startNum !== 1 ? ` start="${startNum}"` : ''}>`;
-  for (const body of items) {
+  items.forEach((body, k) => {
+    const more = !!openAt && i >= openAt && k === items.length - 1; // the item the text is still being added to
     const task = /^\[([ xX])\](?:[ \t]+|$)/.exec(body[0]);
     if (task) {
       body[0] = body[0].slice(task[0].length);
       const done = task[1] !== ' ';
-      html += `<li class="md-task"><span class="md-check${done ? ' is-done' : ''}" role="img" aria-label="${done ? 'Done' : 'Not done'}">${done ? icon('check', 12) : ''}</span><div class="md-task-body">${renderBlocks(body, !loose, depth + 1)}</div></li>`;
+      html += `<li class="md-task"><span class="md-check${done ? ' is-done' : ''}" role="img" aria-label="${done ? 'Done' : 'Not done'}">${done ? icon('check', 12) : ''}</span><div class="md-task-body">${renderBlocks(body, !loose, depth + 1, more)}</div></li>`;
     } else {
-      html += `<li>${renderBlocks(body, !loose, depth + 1)}</li>`;
+      html += `<li>${renderBlocks(body, !loose, depth + 1, more)}</li>`;
     }
-  }
+  });
   return { html: html + `</${tag}>`, end: i };
+}
+
+/** The text as the renderer reads it: line ends as "\n", no NUL characters. */
+export function normalizeMarkdown(text) {
+  const src = String(text ?? '');
+  // eslint-disable-next-line no-control-regex
+  return /[\r\u0000]/.test(src) ? src.replace(/\r\n?/g, '\n').replace(/\u0000/g, '�') : src;
 }
 
 /** Render markdown text to an HTML string that is safe to assign to innerHTML. */
 export function renderMarkdown(text) {
-  const src = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '�');
-  return renderBlocks(src.split('\n'));
+  return renderBlocks(normalizeMarkdown(text).split('\n'));
+}
+
+/**
+ * renderMarkdown block by block, for a reply that is still being written. src must be normalised
+ * (normalizeMarkdown). Returns { blocks: [{ html, start }], settled }: the blocks' HTML in order
+ * (joined, it is exactly renderMarkdown(src) unless open is set), each with the offset in src it
+ * starts at, and how many leading blocks are settled: whatever is added to the end of src later,
+ * their HTML stays the same and the next block still starts where it does now. So a caller can
+ * keep the settled blocks and from then on pass only src from the first unsettled block's start.
+ *
+ * Why that holds: the block parser goes through the lines once, and where a block ends depends
+ * only on its own lines, the line after them and the one after that (a table shows in its second
+ * line). The last line may still grow; every line before it is final. So a block is settled as
+ * soon as the next block has started and both that block's first line and the line after it are
+ * final.
+ */
+export function renderMarkdownBlocks(src, { open = false } = {}) {
+  const lines = src.split('\n');
+  const starts = [];
+  const htmls = renderBlocks(lines, false, 0, open, starts);
+  const offsets = [0];
+  for (let k = 0; k < lines.length; k++) offsets.push(offsets[k] + lines[k].length + 1);
+  let settled = 0;
+  while (settled + 1 < starts.length && starts[settled + 1] <= lines.length - 3) settled++;
+  return { blocks: htmls.map((html, k) => ({ html, start: offsets[starts[k]] })), settled };
 }
