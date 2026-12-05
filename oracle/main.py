@@ -512,7 +512,28 @@ def _make_tray(runner_ref: list[Runner]) -> Any:
 # ---------------------------------------------------------------------------
 
 
+EXTRACT_FLAG = "--extract"  # the one-shot mode that reads one project file (oracle.extract)
+
+
+def run_extract(argv: list[str]) -> int:
+    """``--extract <source> <kind> <result.json>``: read one project file in this process and
+    exit. Oracle starts this itself, hidden, for every file added to a project (see
+    oracle.extract): no log, no single-instance check, no window, and never a message box."""
+    try:
+        from oracle import winsys
+
+        winsys.quiet_error_boxes()
+    except Exception:  # noqa: BLE001
+        pass
+    from oracle import extract
+
+    return extract.main(argv)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == [EXTRACT_FLAG]:  # before argparse: the mode has arguments of its own
+        return run_extract(raw)
     args = parse_args(argv)
     from oracle import winsys
 

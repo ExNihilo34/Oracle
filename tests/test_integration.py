@@ -423,3 +423,168 @@ async def test_the_proxy_gets_no_key_from_the_moment_llama_cpp_is_gone(tmp_path)
         assert app.upstream() is None
     finally:
         await asyncio.wait_for(app.stop(), 30)
+
+
+# ---------------------------------------------------------------------------
+# Tools in chats (the toolkit): the real App, the real tool loop and web tools, the mock as
+# llama-server, and a fake search service (no test touches the internet)
+# ---------------------------------------------------------------------------
+
+TOOLS_MODEL = "acme/Qwen3.6-Mock-GGUF:Q4_K_M"  # a download: 8,192 tokens of context, can call tools
+NOTOOLS_MODEL = "acme/notools-Mock-GGUF:Q4_K_M"  # its template can't call tools
+
+
+async def _download_and_load(c: Http, mid: str) -> dict:
+    await _wait(lambda: _server_running(c), 30, "the mock llama-server to run")
+    await c.json("POST", "/api/models/download", {"id": mid}, expect=202)
+
+    async def downloaded():
+        listed = {m["id"]: m for m in (await c.json("GET", "/api/models"))["models"]}
+        return listed.get(mid, {}).get("state") in ("unloaded", "loaded")
+
+    await _wait(downloaded, 30, f"{mid} to download")
+    await c.json("POST", "/api/models/select", {"id": mid}, expect=202)
+
+    async def asked():
+        st = await c.status()
+        model = st["model"]
+        return st if model.get("id") == mid and model.get("state") == "loaded" and "tools" in model else None
+
+    return await _wait(asked, 30, f"{mid} to load and say what it can do")
+
+
+async def _follow(c: Http, chat_id: str, timeout: float = 30.0) -> list[dict]:
+    """The events of the reply being written, up to its one done or error."""
+    events: list[dict] = []
+
+    async def read() -> None:
+        async with c.s.get(f"{c.base}/api/chats/{chat_id}/stream", headers={"Accept": "text/event-stream"}) as r:
+            assert r.status == 200
+            async for raw in r.content:
+                line = raw.decode().strip()
+                if line.startswith("data:"):
+                    events.append(json.loads(line[5:]))
+                    if events[-1]["type"] in ("done", "error"):
+                        return
+
+    await asyncio.wait_for(read(), timeout)
+    return events
+
+
+async def _ask(c: Http, chat_id: str, text: str, **body) -> dict:
+    await c.json("POST", f"/api/chats/{chat_id}/send", {"content": text, **body})
+    events = await _follow(c, chat_id)
+    assert [e["type"] for e in events].count("done") == 1 and events[-1]["type"] == "done", events[-1]
+    return {"events": events, "message": events[-1]["message"]}
+
+
+async def _mock_stats(app) -> dict:
+    sup = app.supervisor
+    async with aiohttp.ClientSession() as s, s.get(sup.base_url + "/mock/stats",
+                                                   headers={"Authorization": f"Bearer {sup.api_key}"}) as r:
+        return await r.json()
+
+
+async def test_a_chat_with_web_search_answers_with_a_search(oracle_app, monkeypatch):
+    from tests.fakes_tools import FakeSearch, hits
+
+    monkeypatch.setenv("MOCKLLAMA_SPEED", "10")
+    app, port = oracle_app
+    search = FakeSearch([hits(3)])
+    app.toolkit.search = search
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        st = await _download_and_load(c, TOOLS_MODEL)
+        assert (st["model"]["tools"], st["model"]["contextSize"]) == (True, 8192)
+        assert "tools" in st["features"]
+        listed = {m["id"]: m for m in (await c.json("GET", "/api/models"))["models"]}
+        assert listed[TOOLS_MODEL]["tools"] is True and "tools" not in listed[MOCK_CACHE_MODEL]
+        assert app.toolstate.caps(TOOLS_MODEL)["n_ctx"] == 8192  # kept on disk for the model list
+
+        # A chat made without "tools" follows webSearchDefault (off), and the switch can be turned on.
+        chat = await c.json("POST", "/api/chats", {})
+        assert chat.get("tools", {}).get("web") is not True
+        chat = await c.json("PATCH", f"/api/chats/{chat['id']}", {"tools": {"web": True}})
+        assert chat["tools"] == {"web": True, "webBy": "pc"}
+
+        # The model calls web_search; the loop runs it and the answer comes back with its sources.
+        got = await _ask(c, chat["id"], 'mock:tool web_search {"query": "llama.cpp router mode"}')
+        final = got["message"]
+        (step,) = final["steps"]
+        assert (step["kind"], step["tool"], step["status"], step["title"]) == \
+            ("search", "web_search", "done", "Searched the web")
+        assert (step["detail"], step["result"]) == ("llama.cpp router mode", "3 results · DuckDuckGo")
+        assert [src["n"] for src in final["sources"]] == [1, 2, 3]
+        assert final["content"].startswith("The tool said:") and final["stats"]["steps"] == 2
+        assert final["stepsSummary"].endswith("Searched the web") and not final.get("notices")
+        kinds = [e["type"] for e in got["events"]]
+        assert kinds.count("step") >= 2 and "error" not in kinds
+        assert search.calls == [{"query": "llama.cpp router mode", "count": 5, "lang": "en"}]
+        # What llama-server was sent: the tools, one call at a time, and no presence penalty.
+        stats = await _mock_stats(app)
+        last = stats["last_request"]
+        assert [t["function"]["name"] for t in last["tools"]] == ["web_search", "read_page"]
+        assert last["presence_penalty"] == 0 and last["parallel_tool_calls"] is False and last["max_tokens"] > 0
+        assert last["messages"][0]["role"] == "system" and "Web search is on." in last["messages"][0]["content"]
+        assert stats["tool_results_seen"] >= 1
+
+        # "Search the web for this": the first step is a search, whatever the model wanted.
+        got = await _ask(c, chat["id"], "Tell me something nice", force="web_search")
+        (step,) = got["message"]["steps"]
+        assert step["tool"] == "web_search" and step["status"] == "done"
+        assert search.calls[-1]["query"] == "Tell me something nice"
+
+        # Refused before anything is written when web search is off in the chat or in Settings.
+        plain = await c.json("POST", "/api/chats", {})
+        for chat_id, words in ((plain["id"], "Web search is off in this chat."),):
+            refused = await c.json("POST", f"/api/chats/{chat_id}/send", {"content": "hi", "force": "web_search"},
+                                   expect=409)
+            assert refused["error"] == words
+            assert (await c.json("GET", f"/api/chats/{chat_id}"))["messages"] == []
+        await c.json("PUT", "/api/settings", {"webSearch": False})
+        refused = await c.json("POST", f"/api/chats/{chat['id']}/send", {"content": "hi", "force": "web_search"},
+                               expect=409)
+        assert refused["error"] == "Web search is turned off in Settings → Tools."
+
+        # The master switch off: no tools at all, and a plain reply.
+        got = await _ask(c, chat["id"], 'mock:tool web_search {"query": "again"}')
+        assert "steps" not in got["message"] and "tools" not in (await _mock_stats(app))["last_request"]
+        assert len(search.calls) == 2
+
+        # webSearchDefault on: a new chat starts with web search on, as switched at the PC.
+        await c.json("PUT", "/api/settings", {"webSearch": True, "webSearchDefault": True})
+        made = await c.json("POST", "/api/chats", {})
+        assert made["tools"] == {"web": True, "webBy": "pc"}
+        assert (await c.json("POST", "/api/chats", {"tools": {"web": False}})).get("tools", {}).get("web") is False
+
+        # At 8,192 tokens a long system prompt leaves too little room: the tools are dropped with
+        # their notice, and the reply is still written.
+        long_chat = await c.json("POST", "/api/chats", {"systemPrompt": "Be thorough and careful. " * 900,
+                                                        "tools": {"web": True}})
+        got = await _ask(c, long_chat["id"], 'mock:tool web_search {"query": "too long"}')
+        assert got["message"]["notices"] == [
+            "Web search was skipped: there isn't enough context size left in this chat. Start a new chat, or raise "
+            f"it: Settings → Models → {st['model']['name']} → Context size."]
+        assert "steps" not in got["message"] and got["message"]["content"].strip()
+        assert "tools" not in (await _mock_stats(app))["last_request"] and len(search.calls) == 2
+
+
+async def test_a_model_that_cant_use_tools_answers_with_a_notice(oracle_app, monkeypatch):
+    from tests.fakes_tools import FakeSearch
+
+    monkeypatch.setenv("MOCKLLAMA_SPEED", "10")
+    app, port = oracle_app
+    app.toolkit.search = search = FakeSearch()
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        st = await _download_and_load(c, NOTOOLS_MODEL)
+        assert st["model"]["tools"] is False
+        chat = await c.json("POST", "/api/chats", {"tools": {"web": True}})
+        refused = await c.json("POST", f"/api/chats/{chat['id']}/send", {"content": "hi", "force": "web_search"},
+                               expect=409)
+        assert refused["error"] == "This model can't use tools."
+        got = await _ask(c, chat["id"], 'mock:tool web_search {"query": "anything"}')
+        final = got["message"]
+        assert final["notices"] == ["Web search was skipped: this model can't use tools."]
+        assert "steps" not in final and final["content"].strip() and not final.get("error")
+        assert "tools" not in (await _mock_stats(app))["last_request"] and search.calls == []

@@ -4,6 +4,7 @@
 import re
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_submodules
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo,
     StringFileInfo,
@@ -41,8 +42,11 @@ a = Analysis(  # noqa: F821
     [str(ROOT / "packaging" / "launcher.py")],
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "oracle" / "web"), "oracle/web")],
-    # launcher.py imports oracle.main (and, for --cleanup-remote, oracle.remote) inside functions.
-    hiddenimports=["pystray._win32", "oracle.main", "oracle.app", "oracle.gateway", "oracle.remote"],
+    # launcher.py imports oracle.main (and, for --cleanup-remote, oracle.remote) inside functions;
+    # oracle.main imports oracle.extract only for "Oracle.exe --extract", which imports pypdf
+    # only when a PDF is read (and pypdf picks some of its own modules at run time).
+    hiddenimports=["pystray._win32", "oracle.main", "oracle.app", "oracle.gateway", "oracle.remote",
+                   "oracle.extract", "oracle.projects", "oracle.tools.files", *collect_submodules("pypdf")],
     excludes=["tkinter", "unittest", "pydoc", "test", "lib2to3", "IPython", "numpy"],
     noarchive=False,
 )

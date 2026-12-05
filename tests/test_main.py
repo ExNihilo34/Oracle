@@ -965,6 +965,26 @@ def test_quit_flag_asks_the_running_oracle_and_starts_nothing(start_env, gone, c
     assert not env.home.exists()  # it doesn't even create the data folder or touch the log
 
 
+@pytest.mark.parametrize("from_argv", [False, True])
+def test_extract_flag_reads_one_file_and_starts_nothing_else(start_env, monkeypatch, tmp_path, from_argv):
+    """``Oracle.exe --extract <source> <kind> <result>``: the child that reads a project file.
+    No data folder, no log, no single-instance check, no tray, no window."""
+    env = start_env
+    env.fake_app()
+    source = tmp_path / "notes.md"
+    source.write_text("# Notes\n\nThe roof needs wool.", encoding="utf-8")
+    result = tmp_path / "result.json"
+    args = ["--extract", str(source), "text", str(result)]
+    if from_argv:
+        monkeypatch.setattr(sys, "argv", ["Oracle.exe", *args])
+    assert m.main(None if from_argv else args) == 0
+    data = json.loads(result.read_text(encoding="utf-8"))
+    assert data["status"] == "ready" and data["text"] == "# Notes\n\nThe roof needs wool."
+    assert env.instances == [] and env.trays == [] and env.apps == [] and env.opened == [] and env.errors == []
+    assert not env.home.exists()
+    assert m.main(["--extract", "only-a-source"]) == 2
+
+
 def test_headless_runs_without_a_tray_until_asked_to_quit(start_env):
     env = start_env
     env.fake_app()

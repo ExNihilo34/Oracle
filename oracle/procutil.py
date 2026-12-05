@@ -6,7 +6,9 @@ Windows uses Job Objects:
 * ``app_job()`` is one job for the whole app with KILL_ON_JOB_CLOSE, so every
   child dies when Oracle exits, even after a crash.
 * ``Job()`` gives a group you can kill on demand (used for the llama-server
-  router: killing the job also kills the model processes it started).
+  router: killing the job also kills the model processes it started). A job can
+  also cap the memory of each of its processes (the program that reads project
+  files: ``oracle.extract``).
 """
 
 from __future__ import annotations
@@ -26,15 +28,25 @@ CREATE_NEW_PROCESS_GROUP = 0x00000200
 # Helpers do inherit it (winsys.quiet_error_boxes), so a llama-server that can't find a DLL
 # exits at once with a status Oracle can explain, instead of waiting behind a Windows error box.
 CREATE_DEFAULT_ERROR_MODE = 0x04000000
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x0100
 
 
-def hidden_kwargs() -> dict[str, Any]:
-    """Keyword arguments for subprocess/asyncio that hide console windows."""
+def hidden_kwargs(*, low_priority: bool = False) -> dict[str, Any]:
+    """Keyword arguments for subprocess/asyncio that hide console windows.
+
+    ``low_priority``: on Windows the child starts at below-normal priority, so a long piece of
+    work in it never slows what the PC does in front of the user. (Elsewhere a child that wants
+    this lowers its own priority, with ``os.nice``.)"""
     if IS_WINDOWS:
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = 0  # SW_HIDE
-        return {"creationflags": CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, "startupinfo": si}
+        flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        if low_priority:
+            flags |= BELOW_NORMAL_PRIORITY_CLASS
+        return {"creationflags": flags, "startupinfo": si}
     return {"start_new_session": True}
 
 
@@ -127,7 +139,6 @@ if IS_WINDOWS:
         ]
 
     _JobObjectExtendedLimitInformation = 9
-    _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
     _PROCESS_SET_QUOTA = 0x0100
     _PROCESS_TERMINATE = 0x0001
 
@@ -141,19 +152,36 @@ if IS_WINDOWS:
     _k32.CloseHandle.argtypes = [wintypes.HANDLE]
 
 
+def job_limit_flags(kill_on_close: bool, memory_limit: Optional[int]) -> int:
+    """The LimitFlags of a Windows job object with these settings (0: no limits to set)."""
+    flags = 0
+    if kill_on_close:
+        flags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if memory_limit:
+        flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY
+    return flags
+
+
 class Job:
     """A group of processes that can be killed together. On non-Windows
-    systems it falls back to killing each process group we were given."""
+    systems it falls back to killing each process group we were given.
 
-    def __init__(self, kill_on_close: bool = True):
+    ``memory_limit`` (bytes, Windows only): no process in the job may commit more memory than
+    this; an allocation beyond it fails inside that process (Python raises MemoryError)."""
+
+    def __init__(self, kill_on_close: bool = True, memory_limit: Optional[int] = None):
         self._handle = None
         self._pids: list[int] = []
+        self.memory_limit = memory_limit if memory_limit and memory_limit > 0 else None
         if IS_WINDOWS:
             h = _k32.CreateJobObjectW(None, None)
             if h:
-                if kill_on_close:
+                flags = job_limit_flags(kill_on_close, self.memory_limit)
+                if flags:
                     info = _EXTENDED_LIMIT()
-                    info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                    info.BasicLimitInformation.LimitFlags = flags
+                    if self.memory_limit:
+                        info.ProcessMemoryLimit = self.memory_limit
                     _k32.SetInformationJobObject(h, _JobObjectExtendedLimitInformation,
                                                  ctypes.byref(info), ctypes.sizeof(info))
                 self._handle = h

@@ -885,6 +885,18 @@ def test_every_requirement_has_an_exact_version_in_the_lock_file():
             "pywin32-ctypes"} <= set(pins)
 
 
+def test_pdf_reading_is_pinned_and_bundled():
+    """Project files: pypdf is the one new dependency, pinned like the others, and the modules
+    Oracle.exe --extract loads late are in the built program."""
+    assert "pypdf" in _locked() and any(r.startswith("pypdf>=") for r in _requirements("requirements.txt"))
+    spec = (ROOT / "packaging" / "oracle.spec").read_text(encoding="utf-8")
+    hidden = re.search(r"hiddenimports=\[(.*?)\],\n", spec, re.S)
+    assert hidden and {"oracle.extract", "oracle.projects", "oracle.tools.files"} <= set(
+        re.findall(r'"([^"]+)"', hidden.group(1)))
+    assert '*collect_submodules("pypdf")' in hidden.group(1)
+    assert "from PyInstaller.utils.hooks import collect_submodules" in spec
+
+
 def test_pyproject_and_requirements_name_the_same_dependencies():
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     deps = re.search(r"^dependencies = \[\n(.*?)^\]", pyproject, re.M | re.S)

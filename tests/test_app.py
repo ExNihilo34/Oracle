@@ -20,6 +20,7 @@ from aiohttp import web
 from oracle import engine as engine_mod
 from oracle import llamasrv
 from oracle import models as models_mod
+from oracle import websearch
 from oracle.app import (
     MSG_DOWNLOAD_INTERRUPTED,
     MSG_DOWNLOAD_UNFINISHED,
@@ -1538,3 +1539,169 @@ async def test_the_daily_check_for_a_newer_llama_cpp(make_app, monkeypatch) -> N
     app._engine_status = {}
     app._refresh_engine_status()
     assert app.status()["engine"].get("updateAvailable") == "b99999"
+
+
+# ---------------------------------------------------------------------------
+# The toolkit: what each model can do, tools in replies, web search
+# ---------------------------------------------------------------------------
+
+
+async def test_what_a_model_can_do_is_asked_at_every_load(make_app, tmp_path: Path) -> None:
+    mid = "qwen3.6-local"
+    ns = await make_app(router=True, local_models=[local(mid, str(tmp_path / "q.gguf"))])
+    app, router = ns.app, ns.router
+    async with watching(app):
+        await app.select_model(mid)
+        await loaded_in_oracle_and_llama(ns, mid)
+        model = await wait_for(lambda: "tools" in app.status()["model"] and app.status()["model"], what="the caps")
+        assert (model["tools"], model["contextSize"]) == (True, 32768)
+        first = app.caps.epoch
+        assert first >= 1 and app.toolstate.caps(mid)["tools"] is True  # kept on disk for the model list
+        assert next(m for m in await app.models() if m["id"] == mid)["tools"] is True
+        assert app._control_tags(mid) and "<|im_end|>" in app._control_tags(mid)
+
+        # Asleep: nothing is asked that would wake it, and what it can do is still known.
+        before = dict(router.stats)
+        m = router.models[mid]
+        m.status = "sleeping"
+        router.notify_status(m, "sleeping")
+        await wait_for(lambda: app._router_models[mid].status == "sleeping", what="sleeping")
+        app._emit()
+        await asyncio.sleep(0.2)
+        assert app.status()["model"]["tools"] is True and app.caps.epoch == first
+        for key in ("wakes", "tokenize_calls", "count_calls"):
+            assert router.stats[key] == before[key], key
+
+        # It wakes up for a message with another context size (--fit decides at every load):
+        # asked again.
+        m.context_length = 16384
+        chat = await app.create_chat()
+        await app.send_message(chat["id"], "Hello there")
+        assert (await reply_of(app, chat["id"]))["type"] == "done"
+        assert router.stats["wakes"] == before["wakes"] + 1
+        await wait_for(lambda: app.status()["model"].get("contextSize") == 16384, what="the new context size")
+        assert app.caps.epoch > first
+
+        # Unloaded: not known for the status any more, still known for the model list.
+        await app.unload_model()
+        await wait_for(lambda: "tools" not in app.status()["model"], what="the caps to be forgotten")
+        assert next(m for m in await app.models() if m["id"] == mid)["tools"] is True
+
+
+async def test_a_step_of_the_tool_loop_goes_over_the_sampling_settings(make_app) -> None:
+    app = (await make_app()).app
+    app.config.update(lambda c: c["models"].__setitem__("m", {"temperature": 0.7, "presencePenalty": 1.5}))
+    seen: list[dict] = []
+
+    async def chat_stream(model: str, messages: list, *, options: dict, on_delta: Any) -> dict:
+        seen.append(dict(options))
+        return {"content": "ok"}
+
+    app.supervisor = SimpleNamespace(client=SimpleNamespace(chat_stream=chat_stream))  # type: ignore[assignment]
+    await app._complete("m", [{"role": "user", "content": "hi"}], lambda c, r: None)
+    await app._complete("m", [{"role": "user", "content": "hi"}], lambda c, r: None,
+                        extra={"presence_penalty": 0, "max_tokens": 512, "tool_choice": "auto"})
+    assert seen[0] == {"temperature": 0.7, "presence_penalty": 1.5}
+    assert seen[1] == {"temperature": 0.7, "presence_penalty": 0, "max_tokens": 512, "tool_choice": "auto"}
+    app.supervisor = None
+
+
+async def test_new_chats_follow_the_web_search_default(make_app) -> None:
+    from oracle.schema import NotYet
+
+    app = (await make_app()).app
+    chat = await app.create_chat("A", "", from_pc=True, by="pc")
+    assert "tools" not in chat
+    await app.update_settings({"webSearchDefault": True})
+    # Switched on as the setting says, which only the PC can change: so the PC switched it on.
+    for by in ("pc", "d3v1ce00"):
+        chat = await app.create_chat("B", "", tools=None, from_pc=by == "pc", by=by)
+        assert chat["tools"] == {"web": True, "webBy": "pc"}
+    # A switch that was sent wins, and records who sent it.
+    chat = await app.create_chat("C", "", tools={"web": False, "screen": False}, by="d3v1ce00")
+    assert chat["tools"] == {"web": False, "webBy": "d3v1ce00"}
+    chat = await app.update_chat(chat["id"], tools={"web": True}, by="d3v1ce00")
+    assert chat["tools"] == {"web": True, "webBy": "d3v1ce00"}
+    assert (await app.get_chat(chat["id"]))["tools"] == {"web": True, "webBy": "d3v1ce00"}
+    # Projects and screen control are not here yet.
+    for kwargs in ({"project_id": "abcdef1234567890"}, {"tools": {"screen": True}}):
+        with pytest.raises(NotYet):
+            await app.create_chat("D", "", **kwargs)
+        with pytest.raises(NotYet):
+            await app.update_chat(chat["id"], **kwargs)
+
+
+async def test_web_status_and_test_search(make_app) -> None:
+    from tests.fakes_tools import FakeSearch
+
+    app = (await make_app()).app
+    app.toolkit.search = search = FakeSearch()
+    status = await app.web_status()
+    assert status == {"enabled": True, "providers": search.health()}
+    assert [p["id"] for p in status["providers"]] == ["duckduckgo", "mojeek", "wikipedia"]
+    tested = await app.web_test()
+    assert tested == {"enabled": True, "providers": search.health(), "offline": False} and search.tested == 1
+    search.is_offline = True
+    await app.update_settings({"webSearch": False})
+    assert await app.web_test() == {"enabled": False, "providers": search.health(), "offline": True}
+    assert (await app.web_status())["enabled"] is False
+
+
+async def test_the_real_search_uses_the_searxng_setting(make_app) -> None:
+    app = (await make_app()).app
+    assert app.testing is False and isinstance(app.toolkit.search, websearch.Search)
+    await app.update_settings({"searxngUrl": "http://127.0.0.1:8888"})
+    assert [p["id"] for p in app.toolkit.search.health()][0] == "searxng"
+
+
+async def test_stop_closes_the_web_connections(make_app) -> None:
+    from tests.fakes_tools import FakePages, FakeSearch
+
+    app = (await make_app()).app
+    app.toolkit.search, app.toolkit.pages = FakeSearch(), FakePages()
+    await app.stop()
+    assert app.toolkit.search.closed and app.toolkit.pages.closed
+
+
+async def test_a_switch_made_from_a_device_is_named_in_the_reply(make_app) -> None:
+    app = (await make_app()).app
+    devices = {"d3v1ce00": {"name": "Alex's iPhone"}}
+    app.gateway = SimpleNamespace(auth=SimpleNamespace(devices=SimpleNamespace(public=devices.get)))
+    assert app._device_name("d3v1ce00") == "Alex's iPhone" and app._device_name("other000") == ""
+    app.gateway = None
+    assert app._device_name("d3v1ce00") == ""
+
+
+async def test_test_mode_runs_a_forced_tool_and_canned_search(make_app, monkeypatch, tmp_path: Path) -> None:
+    """ORACLE_TEST_TOOLS=1 (read when Oracle starts): the tool get_code is forced in a reply to a
+    message that names it, with one round, and web search answers from canned pages."""
+    monkeypatch.setenv("ORACLE_TEST_TOOLS", "1")
+    mid = "qwen3.6-local"
+    ns = await make_app(router=True, local_models=[local(mid, str(tmp_path / "q.gguf"))])
+    app, router = ns.app, ns.router
+    assert app.testing is True
+    async with watching(app):
+        await app.select_model(mid)
+        await loaded_in_oracle_and_llama(ns, mid)
+        chat = await app.create_chat()
+        await app.send_message(chat["id"], "Use get_code and tell me the code.", from_pc=True, via="pc")
+        done = await reply_of(app, chat["id"])
+        assert done["type"] == "done", done
+        final = done["message"]
+        (step,) = final["steps"]
+        assert (step["tool"], step["status"], step["result"]) == ("get_code", "done", "ZX-417")
+        assert "ZX-417" in final["content"] and final["stats"]["steps"] == 2
+        last = router.last_request
+        assert last["tool_choice"] == "none" and [t["function"]["name"] for t in last["tools"]] == ["get_code"]
+        assert last["presence_penalty"] == 0
+        stored = (await app.get_chat(chat["id"]))["messages"]
+        assert stored[-2]["via"] == "pc" and stored[-1]["steps"][0]["status"] == "done"
+
+        # Web search in test mode: canned results, no connection leaves the PC.
+        chat = await app.create_chat(tools={"web": True}, by="pc")
+        await app.send_message(chat["id"], 'mock:tool web_search {"query": "router mode"}', from_pc=True, via="pc")
+        done = await reply_of(app, chat["id"])
+        assert done["type"] == "done", done
+        assert [s["url"] for s in done["message"]["sources"]] == [
+            "https://example.org/router", "https://example.com/presets", "https://example.net/sleep"]
+        assert done["message"]["steps"][0]["result"] == "3 results · Test search"

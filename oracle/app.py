@@ -27,13 +27,14 @@ from oracle import hardware as hardware_mod
 from oracle import llamasrv
 from oracle import models as models_mod
 from oracle import remote as remote_mod
+from oracle import toolkit as toolkit_mod
+from oracle import websearch
 from oracle.config import (
     CHOICES, INT_RANGES, MAX_IDLE_UNLOAD_MINUTES, MAX_SEARXNG_URL, SCREEN_KEEP_DAYS, ConfigStore, Paths, ToolState,
     clean_searxng_url, default_settings,
 )
 from oracle.schema import (
     MSG_SETTINGS_STALE,
-    MSG_WEB_OFF_IN_CHAT,
     CatalogEntry,
     Chat,
     ChatSummary,
@@ -56,6 +57,7 @@ from oracle.schema import (
     UserError,
     WebStatus,
 )
+from oracle.tools.web import PageReader
 
 log = logging.getLogger(__name__)
 
@@ -211,22 +213,36 @@ class App:
         self._settings_snaps[self._settings_rev] = copy.deepcopy(self.config.get()["settings"])
 
         self.chat_store = chats_mod.ChatStore(self.paths.chats_dir)
-        self.chat_manager = chats_mod.ChatManager(self.chat_store, self._complete, self._current_model,
-                                                  self._ensure_loaded, sees_pictures=self._model_vision)
+        # The toolkit of Oracle 2.0. What Oracle found out by itself (never settings):
+        self.toolstate = ToolState(self.paths.toolstate_file)
+        # What each loaded model can do (GET /props), and the last known value per model on disk.
+        self.caps = toolkit_mod.CapsCache(self._router_client, self.toolstate, on_change=self._emit)
+        self._seen_states: dict[str, str] = {}  # model id -> its status at the last _emit (see _track_models)
+        self.testing = toolkit_mod.in_test_mode()  # ORACLE_TEST_TOOLS: read once, here
+        if self.testing:
+            search, pages = toolkit_mod.canned_web()
+        else:
+            search = websearch.Search(searxng_url=lambda: str(self.config.get()["settings"].get("searxngUrl") or ""))
+            pages = PageReader()
+        # Each part is None until its package wires it in. Status.features lists what is there
+        # (see _features), and until then the Backend methods of a part answer NotYet.
+        self.project_store: Any = None  # oracle.projects.ProjectStore
+        self.screen: Any = None  # oracle.screen.ScreenController
+        self.toolkit: Any = toolkit_mod.Toolkit(  # tools in chats, web search
+            settings=lambda: self.config.get()["settings"], caps=self.caps.get, fetch_caps=self.caps.current,
+            sees_pictures=self._model_vision, router=self._router_client, search=search, pages=pages,
+            test_tools=toolkit_mod.make_test_tools() if self.testing else (), caps_reported=self.caps.reported,
+            model_name=self._model_name, device_name=self._device_name)
+        self.chat_manager = chats_mod.ChatManager(
+            self.chat_store, self._complete, self._current_model, self._ensure_loaded,
+            sees_pictures=self._model_vision, tools=self.toolkit, control_tags=self._control_tags,
+            load_epoch=lambda: self.caps.epoch)
         cfg = self.config.get()
         # remote.json remembers the port last shared through Tailscale, so that share is still
         # recognised as Oracle's own after the port changes (--port).
         self.remote = remote_mod.RemoteManager(remote_mod.Tailscale(), cfg["port"],
                                                state_path=self.paths.remote_state)
         self.gateway = None  # created in start()
-
-        # The toolkit of Oracle 2.0. What Oracle found out by itself (never settings):
-        self.toolstate = ToolState(self.paths.toolstate_file)
-        # Each part is None until its package wires it in. Status.features lists what is there
-        # (see _features), and until then the Backend methods of a part answer NotYet.
-        self.toolkit: Any = None  # oracle.toolkit.Toolkit: tools in chats, web search
-        self.project_store: Any = None  # oracle.projects.ProjectStore
-        self.screen: Any = None  # oracle.screen.ScreenController
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -264,6 +280,12 @@ class App:
         except Exception:  # noqa: BLE001
             log.exception("saving chats on exit failed")
         stopped = await self._stop_supervisor(None)
+        self.caps.forget_all()  # (ends a question to llama.cpp that may still be under way)
+        if self.toolkit is not None:
+            try:
+                await asyncio.wait_for(self.toolkit.close(), 5)
+            except Exception:  # noqa: BLE001
+                log.debug("closing the web search connections failed", exc_info=True)
         try:
             await asyncio.wait_for(self.remote.close(), 5)
         except Exception:  # noqa: BLE001
@@ -392,6 +414,12 @@ class App:
 
     def _emit(self) -> None:
         """Push a fresh status to subscribers (coalesced to at most every 100 ms)."""
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None and (self.loop is None or running is self.loop):
+            self._track_models()  # (every change of a model's state comes through here)
         if self.loop is None:
             return
         if self._emit_handle is not None:
@@ -404,14 +432,43 @@ class App:
                 sub.push(st)
             self._update_tray(st)
 
-        try:
-            running = asyncio.get_running_loop()
-        except RuntimeError:
-            running = None
         if running is self.loop:
             self._emit_handle = self.loop.call_later(0.1, fire)
         else:
             self.loop.call_soon_threadsafe(self._emit)
+
+    def _track_models(self) -> None:
+        """Follow the models' states for the capability cache: a model that has just become
+        "loaded" (also after sleeping: --fit may give it another context size) is asked again
+        what it can do, and one that is no longer loaded or sleeping is forgotten."""
+        now = {mid: rm.status for mid, rm in self._router_models.items()}
+        seen = self._seen_states
+        for mid, status in now.items():
+            before = seen.get(mid)
+            if status == "loaded" and before != "loaded":
+                self.caps.loaded(mid)
+            elif status not in ("loaded", "sleeping") and before in ("loaded", "sleeping"):
+                self.caps.dropped(mid)
+        for mid, before in seen.items():
+            if mid not in now and before in ("loaded", "sleeping"):
+                self.caps.dropped(mid)
+        self._seen_states = now
+
+    def _control_tags(self, model_id: str) -> tuple[str, ...]:
+        caps = self.caps.get(model_id)
+        return caps.control_tags if caps is not None else ()
+
+    def _device_name(self, device_id: str) -> str:
+        """The name a paired device was given ("" when not known)."""
+        auth = getattr(self.gateway, "auth", None)
+        devices = getattr(auth, "devices", None)
+        if devices is None or not device_id:
+            return ""
+        try:
+            device = devices.public(device_id)
+        except Exception:  # noqa: BLE001
+            return ""
+        return str(device.get("name") or "") if device else ""
 
     def _update_tray(self, st: Status) -> None:
         if not self.tray:
@@ -451,6 +508,11 @@ class App:
                     "or the file may be damaged. Try a smaller model or see Settings → Logs.")
         out["state"] = state
         out["vision"] = self._model_vision(mid)
+        caps = self.caps.get(mid) if state in ("loaded", "sleeping") else None
+        if caps is not None:
+            out["tools"] = caps.tools
+            if caps.n_ctx > 0:
+                out["contextSize"] = caps.n_ctx
         return out
 
     # ------------------------------------------------------------------
@@ -1122,6 +1184,10 @@ class App:
             entry["vision"] = self._model_vision(mid)
             if rm.context_length and not entry.get("contextMax"):
                 entry["contextMax"] = rm.context_length
+        for mid, entry in out.items():
+            tools = self.caps.known_tools(mid)
+            if tools is not None:
+                entry["tools"] = tools
         items = list(out.values())
         items.sort(key=lambda m: (not m.get("current"), m.get("name", "").lower()))
         return items
@@ -1414,12 +1480,16 @@ class App:
         return out
 
     async def _complete(self, model_id: str, messages: list[dict],
-                        on_delta: Callable[[str, str], None]) -> dict:
+                        on_delta: Callable[[str, str], None], *, extra: Optional[dict] = None) -> dict:
+        """One chat request. ``extra`` (fields of a step of the tool loop: tools, tool_choice,
+        max_tokens, presence_penalty, ...) goes over the model's sampling settings."""
         sup = self.supervisor
         if not sup or not sup.client:
             raise UserError("llama.cpp isn't running. Try Settings → llama.cpp → Restart.")
-        return await sup.client.chat_stream(model_id, messages, options=self._request_options(model_id),
-                                            on_delta=on_delta)
+        options = self._request_options(model_id)
+        if extra:
+            options.update(extra)
+        return await sup.client.chat_stream(model_id, messages, options=options, on_delta=on_delta)
 
     async def set_model_settings(self, model_id: str, settings: ModelSettings) -> Model:
         if not isinstance(settings, dict):
@@ -1669,19 +1739,30 @@ class App:
             c["generating"] = self.chat_manager.generating(c["id"])
         return out
 
-    def _check_chat_extras(self, project_id: Optional[str], tools: Optional[dict]) -> None:
-        """Until the toolkit is wired in, a chat can't be put into a project and none of its
-        switches can be turned on. "No project" and "off" are what every chat has: accepted."""
-        if project_id or (tools and (tools.get("web") or tools.get("screen"))):
+    def _check_chat_extras(self, project_id: Optional[str], tools: Optional[dict]) -> Optional[dict]:
+        """Until Projects and screen control are wired in, a chat can't be put into a project
+        and screen control can't be switched on for it ("no project" and "off" are what every
+        chat has: accepted). Returns the switches the chat store keeps (``{"web": bool}``) or
+        None when web search isn't among them."""
+        if (project_id and self.project_store is None) or (tools and tools.get("screen") and self.screen is None):
             raise NotYet()
+        if not isinstance(tools, dict) or not isinstance(tools.get("web"), bool):
+            return None
+        return {"web": tools["web"]}
 
     async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> Chat:
-        self._check_chat_extras(project_id, tools)
+        """A new chat. Without a web switch it gets the setting webSearchDefault, as switched on
+        at the PC (that setting can only be changed there)."""
+        switches = self._check_chat_extras(project_id, tools)
         if not system_prompt:
             mid = self.config.get()["lastModelId"]
             system_prompt = self.config.get()["models"].get(mid, {}).get("systemPrompt", "") if mid else ""
-        return self.chat_store.create(title or "", system_prompt or "")
+        chat = self.chat_store.create(title or "", system_prompt or "", project_id=project_id or "",
+                                      tools=switches, by=by)
+        if switches is None and self.config.get()["settings"].get("webSearchDefault") is True:
+            chat = await self.chat_store.update_async(chat["id"], tools={"web": True}, by="pc")
+        return chat
 
     async def get_chat(self, chat_id: str) -> Chat:
         chat = await self.chat_store.get_async(chat_id)
@@ -1692,28 +1773,35 @@ class App:
                           system_prompt: Optional[str] = None, starred: Optional[bool] = None, *,
                           project_id: Optional[str] = None, tools: Optional[dict] = None,
                           from_pc: bool = False, by: str = "") -> Chat:
-        self._check_chat_extras(project_id, tools)
+        switches = self._check_chat_extras(project_id, tools)
         return await self.chat_store.update_async(chat_id, title=title, system_prompt=system_prompt,
-                                                  starred=starred)
+                                                  starred=starred, project_id=project_id, tools=switches, by=by)
 
     async def delete_chat(self, chat_id: str) -> None:
         if self.chat_manager.generating(chat_id):
             await self.chat_manager.stop(chat_id)
         self.chat_store.delete(chat_id)
 
+    async def _check_force(self, chat_id: str, force: str) -> None:
+        """A reply that must start with a web search ("Search the web for this") is refused with
+        409 and a plain reason before anything is written when it can't."""
+        if not force:
+            return
+        chat = await self.chat_store.get_async(chat_id)
+        problem = self.toolkit.force_problem(chat, self.config.get()["lastModelId"], force)
+        if problem:
+            raise UserError(problem, 409)
+
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                            from_pc: bool = False, via: str = "", force: str = "") -> tuple[Message, str]:
-        # from_pc and via (who sent it) are for the tool loop, which is not wired in yet.
-        if force:
-            raise UserError(MSG_WEB_OFF_IN_CHAT, 409)  # no chat can have web search on yet
+        await self._check_force(chat_id, force)
         if images and not self._model_vision(self.config.get()["lastModelId"]):
             raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
-        return await self.chat_manager.send(chat_id, content, images or [])
+        return await self.chat_manager.send(chat_id, content, images or [], from_pc=from_pc, via=via, force=force)
 
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "") -> str:
-        if force:
-            raise UserError(MSG_WEB_OFF_IN_CHAT, 409)
-        return await self.chat_manager.regenerate(chat_id)
+        await self._check_force(chat_id, force)
+        return await self.chat_manager.regenerate(chat_id, from_pc=from_pc, force=force)
 
     async def stop_generation(self, chat_id: str) -> None:
         await self.chat_manager.stop(chat_id)
@@ -1725,8 +1813,8 @@ class App:
     # the toolkit: projects, web search, screen control, the test report
     # ------------------------------------------------------------------
     #
-    # Stubs: each answers "This isn't available yet." (NotYet, HTTP 501) until the package that
-    # owns the part fills it in. The gateway, its checks and docs/API.md are complete already.
+    # Projects and screen control are stubs: each answers "This isn't available yet." (NotYet,
+    # HTTP 501) until the package that owns the part fills it in. Web search is wired in.
 
     async def projects(self) -> list[ProjectSummary]:
         raise NotYet()
@@ -1763,10 +1851,13 @@ class App:
         raise NotYet()
 
     async def web_status(self) -> WebStatus:
-        raise NotYet()
+        return {"enabled": self.config.get()["settings"].get("webSearch") is True,
+                "providers": self.toolkit.search.health()}
 
     async def web_test(self) -> WebStatus:
-        raise NotYet()
+        providers = await self.toolkit.search.test()
+        return {"enabled": self.config.get()["settings"].get("webSearch") is True, "providers": providers,
+                "offline": bool(self.toolkit.search.offline())}
 
     async def stop_screen(self) -> None:
         """Stop a screen run. Nothing to do while none can exist: stopping always works."""

@@ -446,20 +446,23 @@ async def test_the_app_accepts_the_new_settings(tmp_path: Path) -> None:
 
 
 async def test_the_toolkit_is_not_wired_in_yet(tmp_path: Path) -> None:
-    """What the App answers until the later parts fill it in: nothing is listed in
-    Status.features, every new method says so plainly, and what always works already works."""
+    """What the App answers until the later parts fill it in: only the parts that are there are
+    listed in Status.features (web search is), every missing method says so plainly, and what
+    always works already works."""
     from oracle.schema import MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Backend, NotYet, UserError
 
     app = _app(tmp_path)
-    assert app.status()["features"] == [] and "screen" not in app.status()
-    assert (app.toolkit, app.project_store, app.screen) == (None, None, None)
+    assert app.status()["features"] == ["tools"] and "screen" not in app.status()
+    assert app.toolkit is not None and (app.project_store, app.screen) == (None, None)
     assert isinstance(app.toolstate, config.ToolState) and app.toolstate.path == app.paths.toolstate_file
     # Status.features lists a part as soon as it is there.
+    toolkit, app.toolkit = app.toolkit, None
     app.project_store = object()
     assert app.status()["features"] == ["projects"]
     app.toolkit, app.screen = object(), object()
     assert app.status()["features"] == ["tools", "projects", "screen"]
-    app.toolkit = app.project_store = app.screen = None
+    app.project_store = app.screen = None
+    app.toolkit = toolkit
 
     pid, fid = "abcdef1234567890", "abcdef123456"
     stubs = [
@@ -467,7 +470,7 @@ async def test_the_toolkit_is_not_wired_in_yet(tmp_path: Path) -> None:
         lambda: app.update_project(pid, name="Roof 2", by="pc"), lambda: app.delete_project(pid, delete_chats=True),
         lambda: app.add_project_file(pid, "a.txt", b"x", added_by="pc"),
         lambda: app.delete_project_file(pid, fid, by="pc"), lambda: app.project_file_text(pid, fid, 0, 100),
-        lambda: app.web_status(), lambda: app.web_test(), lambda: app.screen_check(), lambda: app.screen_test(),
+        lambda: app.screen_check(), lambda: app.screen_test(),
         lambda: app.delete_screenshots(), lambda: app.diagnose(),
     ]
     for call in stubs:
@@ -483,13 +486,14 @@ async def test_the_toolkit_is_not_wired_in_yet(tmp_path: Path) -> None:
     assert await app.confirm_native("pair-code") is True and await app.confirm_native("searxngUrl") is True
     assert await app.stop_screen() is None
 
-    # Chats take the new arguments. "No project" and "off" are what every chat has; anything else waits.
+    # Chats take the new arguments. "No project" and "off" are what every chat has; anything else
+    # but web search waits.
     chat = await app.create_chat("T", "", project_id="", tools=None, from_pc=True, by="pc")
     chat = await app.update_chat(chat["id"], title="T2", project_id="", tools={"web": False, "screen": False},
                                  from_pc=False, by="abcdef12")
     assert chat["title"] == "T2"
     assert (await app.update_chat(chat["id"], starred=True, project_id=None, tools={}))["starred"] is True
-    for kwargs in ({"project_id": pid}, {"tools": {"web": True}}, {"tools": {"screen": True}}):
+    for kwargs in ({"project_id": pid}, {"tools": {"screen": True}}):
         with pytest.raises(NotYet):
             await app.create_chat("T", "", **kwargs)
         with pytest.raises(NotYet):

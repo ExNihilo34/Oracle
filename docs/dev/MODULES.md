@@ -460,6 +460,134 @@ CUT_MARK = "[Cut here to save room.]"
 * The tools know only the fixed control names of `defang`; the loop's `plan.verify` checks every
   result against the loaded model's own tokenizer.
 
+## oracle/toolkit.py
+The one `ToolProvider`: for every reply it decides which tools the model gets, the tools section
+of the system message, the budgets and the notices. Also the capability cache and test mode.
+```python
+class CapsCache:
+    def __init__(self, router: Callable[[], RouterClient | None], state: ToolState | None = None, on_change=None)
+    epoch: int                                         # +1 at every change of a model to "loaded", wake-ups included
+    def get(self, model_id) -> ModelCaps | None        # a model that is loaded now (None: not loaded or not asked yet)
+    async def current(self, model_id) -> ModelCaps | None   # the same, asking llama.cpp (one question at a time)
+    def loaded(self, model_id) -> None; def dropped(self, model_id) -> None
+    def known_tools(self, model_id) -> bool | None     # as seen the last time it was loaded (ToolState.caps)
+    def reported(self, model_id) -> bool | None        # False: llama.cpp too old to say (no chat_template_caps)
+class Toolkit:
+    def __init__(self, *, settings, caps, fetch_caps, sees_pictures=None, router=lambda: None, search=None,
+                 pages=None, projects=None, screen=None, test_tools=(), caps_reported=..., model_name=...,
+                 device_name=..., today=date.today)
+    search: websearch.Search; pages: PageReader         # one each for the PC (a test may swap them)
+    async def plan(self, chat, *, from_pc, model_id, force="") -> RunPlan
+    def force_problem(self, chat, model_id, force) -> str          # "" or the 409 sentence
+    def availability(self, model_id, *, from_pc, chat=None) -> dict  # {"web": "", "screen": "..."}
+    async def close(self) -> None
+def in_test_mode(environ=None) -> bool;  def make_test_tools() -> list[Tool];  def canned_web() -> (Search, pages)
+```
+* **Which tools:** `web_search` and `read_page` when the chat's switch (`Chat.tools.web`) and the
+  setting `webSearch` are both on and the loaded model can call tools; otherwise none. A model that
+  can't (or a llama.cpp too old to say) gives `NOTICE_TOOLS_SKIPPED`. `force="web_search"` makes
+  the first step a search when the web tools are offered.
+* **Budgets** (design 2.5): `prompt.budgets(n_ctx, fixed=F, user=U, ...)` with F the chat's system
+  prompt, the tools section and the tool definitions, U the newest user message and its pictures
+  (estimates; `fit_history` then counts exactly through `plan.count`). When the tools' share comes
+  out under 1,500 tokens they are dropped with `NOTICE_NO_ROOM` (naming the model) and the reply
+  is a plain one. A plain reply budgets against the whole context once its size is known; while it
+  is not known a plain reply keeps the old 400,000-character rule and a reply with tools assumes
+  8,192 tokens.
+* **Plan hooks:** `count` (`RouterClient.count_tokens`), `verify` (design 2.7: `/tokenize` with and
+  without control-token parsing; then `<`/`>` become `‹`/`›`, then brackets inside the wrapper
+  become round, then `NOT_PASSABLE`; without `/tokenize` the text passes as it is) and `refresh`
+  (the context size after a reload). `per_tool = loop.PER_TOOL`, `step_extra = {"presence_penalty": 0}`.
+* **"Web search was switched on from {device}."** once, on the first reply after a paired device
+  that did not send the message switched web search on (`Chat.tools.webBy`); never for the PC.
+* **Test mode** (`ORACLE_TEST_TOOLS=1`, read once by `App.__init__`, never in the installed
+  program): `canned_web()` answers searches and pages from three example.org/.com/.net texts without
+  the network, and a message that names `get_code` gets that tool forced with `max_rounds=1`
+  (it returns `ZX-417`), as `tools/e2e_real.py` and the smoke test need.
+
+## oracle/textindex.py
+Chunks and a small BM25 index for project files (design 5.2), pure Python, no state on disk.
+```python
+CHUNK_CHARS = 1600; CHUNK_OVERLAP = 200
+class Chunk(NamedTuple): text: str; start: int; where: str   # where: "page 3", "slide 2", "sheet Costs", a heading or ""
+def places(text, *, headings=True) -> list[tuple[int, str]]   # "[page N]", "## Slide N", "## Sheet: x", "#" headings
+def chunks(text, size=CHUNK_CHARS, overlap=CHUNK_OVERLAP, *, headings=True) -> list[Chunk]
+def parts(text, size) -> list[tuple[int, int]]                 # read_file parts, cut at a blank line, line break or space
+def tokens(text) -> list[str]                                  # folded, stop words left out, light stemming; for passages and query alike
+class Index:
+    def __init__(self, docs: list[tuple[str, str]])                # (title, text) per chunk; title words count twice
+    def search(self, query: str, k: int | None = 5) -> list[tuple[int, float]]   # (chunk number, score), k1=1.2 b=0.75
+```
+A chunk's `where` is the place that covers most of it (text before the first mark counts for that mark).
+
+## oracle/extract.py
+Reads one project file into plain text (design 5.1). It runs only in a child process:
+`Oracle.exe --extract <source> <kind> <result.json>` (`python -m oracle --extract` from source).
+```python
+def kind_of(name: str, head: bytes) -> str     # "pdf", "docx", "pptx", "xlsx", "epub", "html", "text"; refused: "picture", "oldoffice", "unknown"
+def refusal(kind: str) -> str                  # the plain sentence for a kind Oracle does not read ("" when it reads it)
+def decode_text(data: bytes) -> str | None     # UTF-8, UTF-16 (with or without BOM), else Windows-1252; None: binary
+def extract_file(path: Path, kind: str) -> Extracted   # never raises; Extracted(text, pages, truncated, status, note)
+def main(argv) -> int                          # the child: writes those fields and "expat" (the parser's version) as JSON
+def child_command() -> list[str]               # [Oracle.exe] frozen, [python, -m, oracle] from source
+async def extract_in_child(source, kind, *, timeout=120, command=None, on_start=None) -> Extracted
+```
+* The child runs in a `procutil.Job` (killed with the job, 1 GB memory), at below-normal priority
+  (`os.nice(10)` elsewhere), killed at the time limit (`MSG_TOO_SLOW`); one file at a time.
+* Office and EPUB files are read with `zipfile` and Expat only: 30 MB per member and 80 MB per file
+  unpacked (`MSG_TOO_BIG_INSIDE`), and any DOCTYPE or entity declaration is refused (`MSG_ODD_XML`),
+  also after long comments or in a UTF-16 part. Relationship targets outside the package are ignored.
+* PDF through pypdf: `[page N]` marks; a PDF without text gives `MSG_SCAN`; a password or an
+  encryption pypdf can't open gives `MSG_PASSWORD` / `MSG_PROTECTED_PDF`. Text stops at 2,000,000
+  characters (`truncated`, `MSG_VERY_LONG`).
+* Places in the text: `[page N]`, `## Slide N`, `## Sheet: name`, Markdown `#` headings (Word
+  heading styles, HTML `h1`-`h6`, EPUB chapters in reading order).
+
+## oracle/projects.py
+The projects library (design 5): `projects/<id>/project.json`, `files/<id>.bin`, `text/<id>.txt`.
+```python
+class ProjectStore:
+    def __init__(self, root: Path, *, tokenize=None, extract=extract_in_child, quota_bytes=2 GiB,
+                 free_bytes=5 GiB, max_waiting=20, on_change=None)
+    def exists(pid) -> bool; def version(pid) -> int; def total_bytes() -> int; def waiting() -> int
+    def list(chats=()) -> list[ProjectSummary]; def get(pid, chats=()) -> Project
+    def name_of(pid) -> str; def instructions_of(pid) -> tuple[str, str]
+    def create(name, description="", instructions="", *, by="pc") -> Project
+    def update(pid, *, name=None, description=None, instructions=None, starred=None, by="pc", chats=()) -> Project
+    def delete(pid) -> None                      # delete the project's chats first
+    def check_upload(pid, size) -> None          # raises UserError (413, 409, 507) with the plain sentence
+    async def add_file(pid, name, data, *, added_by) -> ProjectFile   # stored, then read in the background
+    def delete_file(pid, fid); def file_path(pid, fid) -> (Path, name); def file_text(pid, fid, offset, limit) -> dict
+    def file_names(pid) -> list[(id, name)]; def forget_model(model_id) -> None
+    async def start(); async def wait_idle(); async def shutdown()
+    async def knowledge(pid, *, model_id, full_budget, list_budget, can_search, count_exact, tags=(), screen=False) -> Knowledge
+    def search(pid, query, k) -> (list[Passage], total); def passages(pid, query, k) -> list[Passage]
+    def find_file(pid, name) -> dict; def read_part(pid, name, part, part_chars) -> FilePart
+def full_budget(n_ctx, *, fixed_other, web_on) -> int   # min(40% of b, b - R - F_other - 500 - T_min - H_min)
+def list_budget(budget_ctx) -> int; def passage_count(mode, budget_ctx) -> int; def passage_query(user_texts) -> str
+def instructions_problem(instructions_tokens, budget_ctx, model_name) -> str
+def project_block(...); def list_block(...); def passages_prefix(passages, numbers, tags=()) -> str
+def passage_sources(passages, numbers) -> list[Source]; def match_file_name(wanted, names) -> str | None
+```
+* `Knowledge.mode`: "full" (all texts in the system message), "search" (a list of the files, the
+  two file tools and 3 passages in front of the message), "auto" (no tools: 3 passages, 5 from a
+  context of 16,000), "none" (a screen run, with a notice). `as_dict()` is the API's form.
+* Limits: 200 projects, 50 files, 20 MB a file, 2 GB in all, 5 GB free on the disk, 20 files
+  waiting to be read, 5,000,000 characters of text per project. Each limit has its plain sentence.
+* project.json is written atomically and keeps keys it doesn't know; a damaged one is skipped.
+  Deleting renames the folder to `.deleted-...` first; leftovers go at the next start.
+* File names and file text from outside pass through `defang`, `wrap_untrusted("file content")`
+  and `clean_name`. Sync methods are thread-safe; call `search`, `passages` and `read_part` from a
+  thread (`asyncio.to_thread`). Indexes: the 2 most recent projects; texts: the 6 most recent files.
+
+## oracle/tools/files.py
+`SearchFilesTool(store, project_id, k=3)` (`search_files`) and `ReadFileTool(store, project_id)`
+(`read_file`), kind "files", specs as in design 2.6. Arguments are read leniently (`query`/`q`/
+`keywords`..., `name`/`file`/`path`..., `part` as a number or text). A search answers with numbered
+passages `[n] name, where` and their sources (kind "file", read); an empty query lists the files.
+`read_file` gives one part of `ctx.budget_chars` (`[n] name (part p of P)`), cut with `CUT_MARK`
+when the budget is smaller. Store calls run in a thread; a deleted project gives `MSG_PROJECT_GONE`.
+
 ## tools/websearch_probe.py
 `python tools/websearch_probe.py [--save FOLDER] [--searxng ADDRESS]`: `Search.probe` from the
 command line, one line per service and User-Agent (status, number of results, blocked or not), and
@@ -468,8 +596,9 @@ fixtures in `tests/fixtures/web/` are refreshed from them. By hand, from a home 
 in CI. `ORACLE_LIVE_WEB=1 pytest tests/test_websearch.py -k live` runs the same as a test.
 
 ## oracle/procutil.py
-`hidden_kwargs()`, `run(args, timeout)`, `await run_async(args, timeout, env, cwd) -> (code, output)`,
-`Job(kill_on_close=True)` with `.assign(pid)`, `.terminate()`, `.close()`; `app_job()`.
+`hidden_kwargs(*, low_priority=False)` (below-normal priority on Windows), `run(args, timeout)`,
+`await run_async(args, timeout, env, cwd) -> (code, output)`, `Job(kill_on_close=True, memory_limit=None)`
+with `.assign(pid)`, `.terminate()`, `.close()`; `job_limit_flags(kill_on_close, memory_limit)`; `app_job()`.
 
 ## oracle/hardware.py
 ```python
@@ -1071,16 +1200,32 @@ What the gateway does for the toolkit of Oracle 2.0 (the backend decides, the ga
   `/v1` body that is or looks like JSON, before anything is sent to llama-server.
 
 ## oracle/app.py  (the toolkit's seams)
-`App.toolstate` (`config.ToolState`), and three attributes that are `None` until their part is
-wired in: `App.toolkit` (`oracle.toolkit.Toolkit`), `App.project_store`
-(`oracle.projects.ProjectStore`) and `App.screen` (`oracle.screen.ScreenController`).
-`Status.features` is derived from them (`_features()`: `"tools"`, `"projects"`, `"screen"` for
-each that is not `None`), so wiring a part in is what announces it to the clients. Until then the
-`Backend` methods of that part raise `schema.NotYet` (501), a chat can't be given a project or a
-switched-on tool (`_check_chat_extras`), a forced search answers 409 `MSG_WEB_OFF_IN_CHAT`, and
-turning `screenControl` on is refused with `NotYet`. `stop_screen()` does nothing,
-`locked_reason()` answers `""` and `confirm_native()` answers True. `_check_settings` validates
-the eight new settings (plain sentences, 400).
+`App.toolstate` (`config.ToolState`), and three attributes for the parts of the toolkit:
+`App.toolkit` (`oracle.toolkit.Toolkit`, wired in), `App.project_store`
+(`oracle.projects.ProjectStore`) and `App.screen` (`oracle.screen.ScreenController`), the last two
+`None` until their part is wired in. `Status.features` is derived from them (`_features()`:
+`"tools"`, `"projects"`, `"screen"` for each that is not `None`), so wiring a part in is what
+announces it to the clients. Until then the `Backend` methods of that part raise `schema.NotYet`
+(501), a chat can't be given a project or screen control (`_check_chat_extras`), and turning
+`screenControl` on is refused with `NotYet`. `stop_screen()` does nothing, `locked_reason()`
+answers `""` and `confirm_native()` answers True. `_check_settings` validates the eight new
+settings (plain sentences, 400).
+
+Tools in chats (wired in):
+* `App.caps` (`toolkit.CapsCache`): `_emit()` calls `_track_models()`, which compares every
+  model's state with the last one seen: a change to "loaded" (also from "sleeping") calls
+  `caps.loaded()` (new `epoch`, `/props` asked again), leaving "loaded"/"sleeping" calls
+  `caps.dropped()`. `Status.model.tools` / `contextSize` come from it while the model is loaded or
+  asleep; `models()` entries get `tools` from `ToolState.caps` (absent: never seen loaded).
+* `ChatManager(..., tools=App.toolkit, control_tags=<ModelCaps.control_tags>, load_epoch=caps.epoch)`.
+  `_complete(..., extra=)` puts the loop's fields over `_request_options`.
+* `create_chat` without a web switch stores `webSearchDefault` (recorded as switched on by `"pc"`,
+  the only place that setting can be changed); `update_chat` passes `tools` and `by`.
+  `send_message` / `regenerate` pass `from_pc`, `via` and `force`; a forced search that can't
+  happen is refused with 409 and `Toolkit.force_problem`'s sentence before anything is written.
+* `web_status()` = `{"enabled": webSearch, "providers": search.health()}`; `web_test()` adds one
+  live query per service and `"offline"`. `stop()` closes the search and page connections.
+* `App.testing`: `ORACLE_TEST_TOOLS` as read at start (see `oracle/toolkit.py`).
 
 ## oracle/winsys.py
 ```python
@@ -1109,7 +1254,8 @@ Command line and startup (`python -m oracle`, `Oracle.exe`): `--autostart`, `--h
 running Oracle to quit through `winsys.request_quit`, waits until it has, exit code 0; Setup and the
 uninstaller run it before touching files). `Runner` runs the app on its own thread and the tray on
 the main thread; `Runner.quit()` is safe at any time, also before the app exists and after its loop
-has closed. A start failure shows one plain message box: another Oracle on the port (asked through
+has closed. `--extract <source> <kind> <result.json>` comes first and only reads one project file
+(`extract.main`) without starting anything else. A start failure shows one plain message box: another Oracle on the port (asked through
 `/api/ping`), another program on the port, a port Windows refuses, or anything else with the log's
 path. `wants_awake(app, on_battery)` decides every 5 s whether `winsys.KeepAwake` is held: while a
 reply is being written (`ChatManager.busy()`), and while remote access is on unless the PC runs on
