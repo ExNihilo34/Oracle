@@ -19,6 +19,8 @@ import pytest
 from oracle import chats
 from oracle.chats import ChatManager, ChatStore, build_history, make_title, validate_images
 from oracle.schema import Busy, NotFound, UserError
+from oracle.tools import RunPlan, ToolContext, ToolResult, ToolSpec
+from oracle.tools import prompt as texts
 
 ISO_Z = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
 MODEL = ("gemma-3-4b-it-Q4_K_M", "Gemma 3 4B")
@@ -1398,3 +1400,938 @@ async def test_chat_deleted_while_a_send_saves_is_not_answered(tmp_path: Path, m
     with pytest.raises(NotFound):
         await asyncio.wait_for(sending, 5)
     assert comp.calls == [] and not mgr.generating(chat["id"])
+
+
+# ---------------------------------------------------------------------------
+# Tools, projects and the context budget (2.0)
+# ---------------------------------------------------------------------------
+
+PROJECT = "0123456789abcdef"
+OTHER_PROJECT = "fedcba9876543210"
+PAGE = {"n": 1, "kind": "web", "title": "Router mode", "url": "https://example.org/blog/router-mode?x=1",
+        "site": "example.org", "read": False}
+
+
+def tool_call(name: str = "web_search", arguments: Any = None, call_id: str = "call_1") -> dict:
+    text = arguments if isinstance(arguments, str) else json.dumps({"query": "router mode"} if arguments is None
+                                                                   else arguments)
+    return {"id": call_id, "name": name, "arguments": text}
+
+
+def turn(content: str = "", *, reasoning: str = "", calls: Any = (), finish: Optional[str] = None,
+         **stats: Any) -> dict:
+    """One result of the completer, in the shape of RouterClient.chat_stream's."""
+    return {"content": content, "reasoning": reasoning, "finishReason": finish or ("tool_calls" if calls else "stop"),
+            "stats": dict(stats), "toolCalls": [dict(c) for c in calls]}
+
+
+class Scripted:
+    """A completer that takes ``extra`` and answers from a script: a result (see ``turn``), an
+    exception to raise, or a callable ``(messages, extra) -> one of those``. The last entry is
+    used again. Text and thinking go through ``on_delta`` first."""
+
+    def __init__(self, *entries: Any) -> None:
+        self.entries = list(entries)
+        self.requests: list[dict] = []
+
+    async def __call__(self, model_id: str, messages: list[dict], on_delta: Any, extra: Optional[dict] = None) -> dict:
+        self.requests.append({"model": model_id, "messages": copy.deepcopy(messages), "extra": copy.deepcopy(extra)})
+        entry = self.entries[min(len(self.requests), len(self.entries)) - 1]
+        if callable(entry) and not isinstance(entry, BaseException):
+            entry = entry(messages, extra or {})
+            if asyncio.iscoroutine(entry):
+                entry = await entry
+        if isinstance(entry, BaseException):
+            raise entry
+        result = copy.deepcopy(entry)
+        if result.get("reasoning"):
+            on_delta("", result["reasoning"])
+        if result.get("content"):
+            on_delta(result["content"], "")
+        await asyncio.sleep(0)
+        return result
+
+
+class EchoTool:
+    """A tool with one canned result. With ``gated=True`` it waits for ``gate`` once it is
+    running (``running`` is set), so a test can look at the reply in the middle of a step."""
+
+    def __init__(self, name: str = "web_search", result: Any = "It worked.", *, kind: str = "search",
+                 gated: bool = False) -> None:
+        self.spec = ToolSpec(name=name, description=f"The test tool {name}.", kind=kind, parameters={
+            "type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})
+        self.result = result
+        self.gated = gated
+        self.running = asyncio.Event()
+        self.gate = asyncio.Event()
+        self.calls: list[dict] = []
+        self.contexts: list[ToolContext] = []
+        self.cancelled = False
+
+    def describe(self, args: dict, done: bool) -> tuple[str, str]:
+        return ("Searched the web" if done else "Searching the web"), str(args.get("query", ""))
+
+    async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+        self.calls.append(copy.deepcopy(args))
+        self.contexts.append(ctx)
+        if self.gated:
+            self.running.set()
+            try:
+                await self.gate.wait()
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+        result = self.result(args, ctx) if callable(self.result) else self.result
+        return result if isinstance(result, ToolResult) else ToolResult(text=str(result))
+
+
+def plan_with(*tools: Any, **fields: Any) -> RunPlan:
+    fields.setdefault("n_ctx", 32_768)
+    fields.setdefault("budget_ctx", 32_768)
+    fields.setdefault("reserve", 4_096)
+    fields.setdefault("tool_tokens", 11_469)
+    return RunPlan(tools=list(tools), **fields)
+
+
+class Provider:
+    """A ToolProvider with one plan (or a callable that makes one per reply)."""
+
+    def __init__(self, plan: Any = None) -> None:
+        self.plan_or_factory = plan if plan is not None else RunPlan()
+        self.asked: list[dict] = []
+
+    async def plan(self, chat: Any, *, from_pc: bool, model_id: str, force: str = "") -> RunPlan:
+        self.asked.append({"chat": chat["id"], "from_pc": from_pc, "model_id": model_id, "force": force,
+                           "messages": len(chat["messages"])})
+        made = self.plan_or_factory
+        return made() if callable(made) else made
+
+
+@pytest.fixture
+async def make_tool_manager():
+    made: list[ChatManager] = []
+
+    def make(store: ChatStore, completer: Any, provider: Any = None, *, model: Any = MODEL,
+             ensure_loaded: Any = None, **kw: Any) -> ChatManager:
+        current = model if callable(model) else (lambda: model)
+        mgr = ChatManager(store, completer, current, ensure_loaded or _loaded, tools=provider, **kw)
+        made.append(mgr)
+        return mgr
+
+    yield make
+    for mgr in made:
+        await mgr.shutdown()
+
+
+async def follow(mgr: ChatManager, chat_id: str) -> asyncio.Task:
+    """Start reading the reply's events; returns once the reader is attached."""
+    task = asyncio.create_task(collect(mgr.stream(chat_id)))
+    await wait_until(lambda: bool(mgr._gens[chat_id].subscribers) if chat_id in mgr._gens else True)
+    return task
+
+
+async def test_reply_with_a_tool_keeps_steps_sources_notices_and_summary(store: ChatStore,
+                                                                        make_tool_manager: Any) -> None:
+    tool = EchoTool(result=ToolResult(text="1. Router mode - example.org", summary="1 result", sources=[dict(PAGE)]),
+                    gated=True)
+    answer = ("It sends each request to the right model [1]. See [the post](https://example.org/blog/router-mode?x=1) "
+              "or [this copy](https://tracker.example.com/?q=router).")
+    comp = Scripted(turn(reasoning="Let me look. ", calls=[tool_call()], promptTokens=100, completionTokens=10,
+                         thinkingMs=3_000),
+                    turn(answer, promptTokens=200, completionTokens=20, tokensPerSecond=40.0))
+    provider = Provider(lambda: plan_with(tool, notices=["Web search is on for this chat."]))
+    mgr = make_tool_manager(store, comp, provider)
+    chat = store.create()
+    _, reply_id = await mgr.send(chat["id"], "What is router mode?")
+    await asyncio.wait_for(tool.running.wait(), 5)
+    reader = await follow(mgr, chat["id"])
+    tool.gate.set()
+    events = await reader
+
+    kinds = [e["type"] for e in events]
+    assert kinds[0] == "snapshot" and kinds.count("done") == 1 and kinds[-1] == "done" and "error" not in kinds
+    assert set(kinds) == {"snapshot", "step", "delta", "done"}
+    assert all(e["messageId"] == reply_id for e in events)
+    # The reader that joined in the middle of the step got it in its snapshot.
+    (running,) = events[0]["message"]["steps"]
+    assert running["status"] == "running" and running["title"] == "Searching the web"
+    assert events[0]["message"]["notices"] == ["Web search is on for this chat."]
+    (step_event,) = [e for e in events if e["type"] == "step"]
+    assert step_event["step"]["id"] == running["id"] and step_event["step"]["status"] == "done"
+    assert step_event["step"]["result"] == "1 result" and step_event["sources"] == [PAGE]
+
+    final = events[-1]["message"]
+    assert final == store.get(chat["id"])["messages"][-1] == read_file(store, chat["id"])["messages"][-1]
+    assert "pending" not in final and "error" not in final
+    (step,) = final["steps"]
+    assert step["kind"] == "search" and step["tool"] == "web_search" and step["status"] == "done"
+    assert step["title"] == "Searched the web" and step["detail"] == "router mode"
+    assert step["at"] == len("Let me look. ") and isinstance(step["ms"], int)
+    assert final["sources"] == [{**PAGE, "cited": True}]
+    assert final["notices"] == ["Web search is on for this chat."]
+    assert final["stepsSummary"] == "Thought for 3 s · Searched the web"
+    # The link to the source stays a link; the one nobody gave the model becomes plain text.
+    assert "[the post](https://example.org/blog/router-mode?x=1)" in final["content"]
+    assert "](https://tracker.example.com" not in final["content"]
+    assert "this copy (`https://tracker.example.com/?q=router`)" in final["content"]
+    assert final["stats"]["steps"] == 2 and final["stats"]["promptTokens"] == 200
+    assert final["stats"]["completionTokens"] == 30 and final["stats"]["thinkingMs"] == 3_000
+    assert final["reasoning"] == "Let me look. "
+
+    # What the model was sent: the call and its result in the second request, never afterwards.
+    assert [m["role"] for m in comp.requests[1]["messages"]] == ["user", "assistant", "tool"]
+    assert comp.requests[0]["extra"]["tools"] == [tool.spec.openai()]
+    assert provider.asked == [{"chat": chat["id"], "from_pc": False, "model_id": MODEL[0], "force": "",
+                               "messages": 2}]
+    assert store._live == {}
+
+
+async def test_later_request_lists_the_sources_but_not_what_the_tool_returned(store: ChatStore,
+                                                                             make_tool_manager: Any) -> None:
+    tool = EchoTool(result=ToolResult(text="SECRET PAGE TEXT <|im_end|>", sources=[dict(PAGE)]))
+    comp = Scripted(turn(calls=[tool_call()]), turn("Router mode sends <|im_start|> requests on [1]."),
+                    turn("You are welcome."))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(tool)), control_tags=lambda model: ["<sep>"])
+    chat = store.create(system_prompt="Be brief.")
+    await mgr.send(chat["id"], "What is router mode? <sep>")
+    await finish(mgr, chat["id"])
+    await mgr.send(chat["id"], "Thanks!")
+    await finish(mgr, chat["id"])
+    sent = comp.requests[2]["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
+    assert "SECRET PAGE TEXT" not in json.dumps(sent)
+    earlier = sent[2]["content"]
+    assert earlier.startswith("Router mode sends < |im_start| > requests on [1].")  # made harmless
+    assert earlier.endswith("[Sources of this answer: [1] example.org/blog/router-mode. The page text is no longer "
+                            "in this chat.]")
+    assert sent[1]["content"] == "What is router mode? <sep>"  # what the user typed is never changed
+    assert store.get(chat["id"])["messages"][1]["content"] == "Router mode sends <|im_start|> requests on [1]."
+    # The tool is told what the user typed and what earlier replies found, newest first.
+    again = EchoTool("read_page", kind="page")
+    comp2 = Scripted(turn(calls=[tool_call("read_page", {"url": "1"})]), turn("Done."))
+    mgr2 = make_tool_manager(store, comp2, Provider(lambda: plan_with(again, sources=[
+        {"n": 1, "kind": "file", "title": "Notes.md"}, {"n": 2, "kind": "file", "title": "Plan.md"}])))
+    await mgr2.send(chat["id"], "Read it again.")
+    events = await finish(mgr2, chat["id"])
+    assert events[-1]["type"] in ("done", "idle")
+    (ctx,) = again.contexts
+    assert ctx.user_texts == ["What is router mode? <sep>", "Thanks!", "Read it again."]
+    assert ctx.earlier_sources == [[{**PAGE, "cited": True}]]
+    assert [s["n"] for s in ctx.reply_sources] == [1, 2] and ctx.next_n() == 3 and ctx.next_n() == 4
+    assert ctx.chat_id == chat["id"] and ctx.model_id == MODEL[0] and re.fullmatch(r"[a-f0-9]{12}", ctx.run_id)
+    assert ctx.from_pc is False and ctx.n_ctx == 32_768 and ctx.budget_chars > 0
+    # The request of a reply that can read pages says how to get the text back.
+    assert "To read a page again, call read_page with its address.]" in comp2.requests[0]["messages"][2]["content"]
+
+
+async def test_answer_after_failed_searches_gets_the_notice(store: ChatStore, make_tool_manager: Any) -> None:
+    sentence = "Web search isn't available right now. Try again in a while."
+    failing = EchoTool(result=ToolResult(text=sentence, ok=False, error=sentence))
+    comp = Scripted(turn(calls=[tool_call()]), turn("From what I know: it routes requests."))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(failing, notices=["A notice of the plan."])))
+    chat = store.create()
+    await mgr.send(chat["id"], "What is router mode?")
+    events = await finish(mgr, chat["id"])
+    final = store.get(chat["id"])["messages"][-1]
+    assert final["steps"][0]["status"] == "error" and final["steps"][0]["error"] == sentence
+    assert final["stepsSummary"] == "Web search didn't work"
+    assert final["notices"] == ["A notice of the plan.", texts.NOTICE_SEARCH_FAILED]
+    assert events[-1]["type"] in ("done", "idle") and read_file(store, chat["id"])["messages"][-1] == final
+
+
+async def test_no_search_notice_for_a_reply_that_ended_in_an_error(store: ChatStore, make_tool_manager: Any) -> None:
+    failing = EchoTool(result=ToolResult(text="It failed.", ok=False, error="It failed."))
+    comp = Scripted(turn("I will look.", calls=[tool_call()]), UserError("The model stopped answering."))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(failing)))
+    chat = store.create()
+    await mgr.send(chat["id"], "What is router mode?")
+    await finish(mgr, chat["id"])
+    final = store.get(chat["id"])["messages"][-1]
+    assert final["error"] == "The model stopped answering." and final["content"] == "I will look."
+    assert final["stepsSummary"] == "Web search didn't work" and "notices" not in final
+    # ... and a search that worked needs no notice.
+    working = EchoTool(result=ToolResult(text="Found.", sources=[dict(PAGE)]))
+    comp2 = Scripted(turn(calls=[tool_call("web_search", {"query": "again"})]), turn("It routes requests [1]."))
+    mgr2 = make_tool_manager(store, comp2, Provider(lambda: plan_with(working)))
+    await mgr2.send(chat["id"], "Try again.")
+    await finish(mgr2, chat["id"])
+    assert "notices" not in store.get(chat["id"])["messages"][-1]
+
+
+async def test_stop_during_a_tool_marks_the_step_stopped(store: ChatStore, make_tool_manager: Any) -> None:
+    tool = EchoTool(gated=True)
+    comp = Scripted(turn("One moment.", calls=[tool_call()]), turn("never reached"))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(tool)))
+    chat = store.create()
+    await mgr.send(chat["id"], "Look it up")
+    await asyncio.wait_for(tool.running.wait(), 5)
+    reader = await follow(mgr, chat["id"])
+    await mgr.stop(chat["id"])
+    events = await reader
+    assert tool.cancelled and len(comp.requests) == 1
+    assert [e["type"] for e in events] == ["snapshot", "error"] and events[-1]["error"] == "Stopped"
+    for msg in (events[-1]["message"], read_file(store, chat["id"])["messages"][-1]):
+        (step,) = msg["steps"]
+        assert step["status"] == "stopped" and "ask" not in step
+        assert msg["content"] == "One moment." and msg["error"] == "Stopped" and "pending" not in msg
+    assert not mgr.generating(chat["id"]) and store._live == {}
+
+
+async def test_steps_are_in_the_autosave_and_a_crash_leaves_them_stopped(store: ChatStore, make_tool_manager: Any,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chats, "SAVE_INTERVAL", 0.05)
+    tool = EchoTool(gated=True)
+    comp = Scripted(turn(calls=[tool_call()]), turn("never reached"))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(tool, sources=[dict(PAGE)])))
+    chat = store.create()
+    await mgr.send(chat["id"], "Look it up")
+    await asyncio.wait_for(tool.running.wait(), 5)
+    await wait_until(lambda: bool(read_file(store, chat["id"])["messages"][-1].get("steps")), timeout=3)
+    saved = read_file(store, chat["id"])["messages"][-1]
+    assert saved["pending"] is True and saved["steps"][0]["status"] == "running" and saved["sources"] == [PAGE]
+    recovered = ChatStore(store.dir).get(chat["id"])["messages"][-1]  # what a start after a crash makes of it
+    assert recovered["error"] == "Interrupted" and recovered["steps"][0]["status"] == "stopped"
+    await mgr.stop(chat["id"])
+
+
+def test_recover_pending_finishes_what_a_crash_left(tmp_path: Path) -> None:
+    folder = tmp_path / "chats"
+    folder.mkdir()
+    reply = {
+        "id": "abcdef012345", "role": "assistant", "pending": True, "modelId": MODEL[0],
+        "content": 'I found it [2]. [More](https://tracker.example.com/?q=secret)\n<tool_call>{"name": "web_se',
+        "steps": [{"id": "s1", "kind": "search", "tool": "web_search", "status": "done", "title": "Searched the web"},
+                  {"id": "s2", "kind": "screen", "tool": "computer", "status": "waiting", "title": "Click Save",
+                   "ask": "Allow this click?"},
+                  {"id": "s3", "kind": "page", "tool": "read_page", "status": "running", "title": "Reading a page"}],
+        "sources": [dict(PAGE), {"n": 2, "kind": "web", "url": "https://example.net/a", "cited": True}],
+        "stats": {"thinkingMs": 12_400},
+    }
+    record = {"id": "00000000000000aa", "title": "T", "systemPrompt": "", "createdAt": "2026-01-01T00:00:00.000Z",
+              "updatedAt": "2026-01-01T00:00:00.000Z", "starred": False,
+              "messages": [{"id": "abcdef012344", "role": "user", "content": "Find it"}, reply]}
+    (folder / "00000000000000aa.json").write_text(json.dumps(record), encoding="utf-8")
+    msg = ChatStore(folder).get("00000000000000aa")["messages"][-1]
+    assert msg["error"] == "Interrupted" and "pending" not in msg
+    assert [s["status"] for s in msg["steps"]] == ["done", "stopped", "stopped"]
+    assert all("ask" not in s for s in msg["steps"])
+    assert msg["stepsSummary"] == "Thought for 12 s · Searched the web"
+    assert "tool_call" not in msg["content"] and "](https://tracker" not in msg["content"]
+    assert msg["content"].startswith("I found it [2]. More (`https://tracker.example.com/?q=secret`)")
+    assert [s.get("cited") for s in msg["sources"]] == [None, True]
+    assert read_file(ChatStore(folder), "00000000000000aa")["messages"][-1]["error"] == "Interrupted"
+
+
+async def test_who_sent_it_reaches_the_provider_and_the_message(store: ChatStore, make_tool_manager: Any) -> None:
+    provider = Provider()
+    mgr = make_tool_manager(store, FakeCompleter(["ok"]), provider)
+    chat = store.create()
+    user, _ = await mgr.send(chat["id"], "hello", from_pc=True, via="pc", force="web_search")
+    assert user["via"] == "pc"
+    await finish(mgr, chat["id"])
+    await mgr.regenerate(chat["id"], from_pc=False, via="a1b2c3", force="")
+    await finish(mgr, chat["id"])
+    other, _ = await mgr.send(chat["id"], "again", via="d" * 200)
+    await finish(mgr, chat["id"])
+    plain, _ = await mgr.send(chat["id"], "and again")
+    await finish(mgr, chat["id"])
+    assert [(a["from_pc"], a["force"]) for a in provider.asked] == [
+        (True, "web_search"), (False, ""), (False, ""), (False, "")]
+    assert all(a["model_id"] == MODEL[0] and a["chat"] == chat["id"] for a in provider.asked)
+    assert len(other["via"]) == chats.MAX_VIA and "via" not in plain
+    saved = read_file(store, chat["id"])["messages"]
+    assert saved[0]["via"] == "pc" and "via" not in saved[1]  # regenerating keeps who sent the message
+    assert saved[2]["via"] == "d" * chats.MAX_VIA and "via" not in saved[4]
+    assert ChatStore(store.dir).get(chat["id"])["messages"][0]["via"] == "pc"
+
+
+async def test_plain_reply_gets_the_plans_text_and_extra_only_when_there_is_some(store: ChatStore,
+                                                                                make_tool_manager: Any) -> None:
+    # An empty plan: the completer is called exactly as before 2.0, without the keyword.
+    old_style = FakeCompleter(["fine"])
+    mgr = make_tool_manager(store, old_style, Provider())
+    chat = store.create(system_prompt="Be brief.")
+    await mgr.send(chat["id"], "hello")
+    events = await finish(mgr, chat["id"])
+    assert events[-1]["type"] in ("done", "idle") and store.get(chat["id"])["messages"][-1]["content"] == "fine"
+    assert old_style.calls[0][1] == [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hello"}]
+    assert "stepsSummary" not in store.get(chat["id"])["messages"][-1]
+    # A plan without tools but with text and sampling: one request, the text put in, extra passed.
+    comp = Scripted(turn("See [1] and [it](https://elsewhere.example.com/a)."))
+    plan = RunPlan(system_text="PROJECT BLOCK", user_prefix="PASSAGES", step_extra={"presence_penalty": 0},
+                   sources=[{"n": 1, "kind": "file", "title": "Notes.md", "fileId": "f1"}], notices=["One file is new."])
+    mgr2 = make_tool_manager(store, comp, Provider(plan))
+    chat2 = store.create(system_prompt="Be brief.")
+    await mgr2.send(chat2["id"], "What do my notes say?")
+    await finish(mgr2, chat2["id"])
+    (request,) = comp.requests
+    assert request["extra"] == {"presence_penalty": 0}
+    assert request["messages"] == [{"role": "system", "content": "Be brief.\n\nPROJECT BLOCK"},
+                                   {"role": "user", "content": "PASSAGES\n\nWhat do my notes say?"}]
+    saved = read_file(store, chat2["id"])["messages"]
+    assert saved[0]["content"] == "What do my notes say?"  # the passages are in the request only
+    assert saved[1]["sources"] == [{"n": 1, "kind": "file", "title": "Notes.md", "fileId": "f1", "cited": True}]
+    assert saved[1]["notices"] == ["One file is new."] and "steps" not in saved[1] and "stepsSummary" not in saved[1]
+    assert saved[1]["content"] == "See [1] and it (`https://elsewhere.example.com/a`)."  # outside text was in play
+
+
+async def test_links_are_left_alone_in_a_chat_without_outside_text(store: ChatStore, make_tool_manager: Any) -> None:
+    text = "Read [the docs](https://docs.example.com/start) <tool_call> is a tag some models write."
+    mgr = make_tool_manager(store, Scripted(turn(text)), Provider())
+    chat = store.create()
+    await mgr.send(chat["id"], "Where are the docs?")
+    await finish(mgr, chat["id"])
+    assert store.get(chat["id"])["messages"][-1]["content"] == text
+    # The address the user typed may be linked even when outside text is in play.
+    typed = "Yes: [your page](https://example.com/my/page?id=7) and [another](https://example.com/other)."
+    mgr2 = make_tool_manager(store, Scripted(turn(typed)), Provider(RunPlan(system_text="PROJECT BLOCK")))
+    chat2 = store.create()
+    await mgr2.send(chat2["id"], "Is https://example.com/my/page?id=7 mine?")
+    await finish(mgr2, chat2["id"])
+    assert store.get(chat2["id"])["messages"][-1]["content"] == (
+        "Yes: [your page](https://example.com/my/page?id=7) and another (`https://example.com/other`).")
+
+
+async def test_plan_error_ends_the_reply_at_once(store: ChatStore, make_tool_manager: Any) -> None:
+    comp = Scripted(turn("never"))
+    mgr = make_tool_manager(store, comp, Provider(RunPlan(error="Screen control is in use by another chat.")))
+    chat = store.create()
+    await mgr.send(chat["id"], "Click it")
+    reader = await follow(mgr, chat["id"])
+    events = await reader
+    assert comp.requests == []
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["error"] == "Screen control is in use by another chat." and last["content"] == ""
+    assert events[-1]["type"] in ("error", "idle")
+
+
+async def test_provider_crash_is_a_plain_error(store: ChatStore, make_tool_manager: Any,
+                                               caplog: pytest.LogCaptureFixture) -> None:
+    class Broken:
+        async def plan(self, chat: Any, **_: Any) -> RunPlan:
+            raise RuntimeError("boom")
+
+    mgr = make_tool_manager(store, Scripted(turn("never")), Broken())
+    chat = store.create()
+    await mgr.send(chat["id"], "hi")
+    with caplog.at_level(logging.ERROR, logger="oracle.chats"):
+        await finish(mgr, chat["id"])
+    assert store.get(chat["id"])["messages"][-1]["error"] == chats.GENERIC_ERROR and store._live == {}
+
+
+class Session:
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    async def __aenter__(self) -> Session:
+        self.events.append("enter")
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        self.events.append("exit")
+
+
+async def test_plan_session_is_held_for_the_whole_reply(store: ChatStore, make_tool_manager: Any) -> None:
+    session = Session()
+    tool = EchoTool("computer", lambda args, ctx: session.events.append("tool") or "Clicked.", kind="screen")
+    comp = Scripted(lambda messages, extra: session.events.append("model") or turn(calls=[tool_call("computer")]),
+                    lambda messages, extra: session.events.append("model") or turn("Done."))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(tool, session=session)))
+    chat = store.create()
+    await mgr.send(chat["id"], "Click it")
+    await finish(mgr, chat["id"])
+    assert session.events == ["enter", "model", "tool", "model", "exit"]
+    assert store.get(chat["id"])["messages"][-1]["content"] == "Done."
+    # Stop in the middle: the session is still left.
+    session2 = Session()
+    slow = EchoTool("computer", kind="screen", gated=True)
+    mgr2 = make_tool_manager(store, Scripted(turn(calls=[tool_call("computer")])),
+                             Provider(lambda: plan_with(slow, session=session2)))
+    chat2 = store.create()
+    await mgr2.send(chat2["id"], "Click it")
+    await asyncio.wait_for(slow.running.wait(), 5)
+    await mgr2.stop(chat2["id"])
+    assert session2.events == ["enter", "exit"]
+    assert store.get(chat2["id"])["messages"][-1]["steps"][0]["status"] == "stopped"
+
+
+@pytest.mark.parametrize("script, expected", [
+    ([ValueError("x")], chats.GENERIC_ERROR),
+    ([turn("<tool_call>\n{\"name\": \"web_search\"")], chats.CALL_UNREADABLE),
+    ([turn(calls=[tool_call(arguments='{"query": "rou')], finish="length")],
+     chats.CONTEXT_FULL_IN_STEP.format(model=MODEL[1])),
+])
+async def test_reply_that_ends_inside_a_call_says_why(store: ChatStore, make_tool_manager: Any,
+                                                      caplog: pytest.LogCaptureFixture, script: list,
+                                                      expected: str) -> None:
+    comp = Scripted(*script)
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())))
+    chat = store.create()
+    await mgr.send(chat["id"], "Look it up")
+    with caplog.at_level(logging.CRITICAL, logger="oracle.chats"):
+        await finish(mgr, chat["id"])
+    last = read_file(store, chat["id"])["messages"][-1]
+    assert last["error"] == expected and last["content"] == "" and "pending" not in last
+    assert "tool_call" not in json.dumps(last)
+
+
+async def test_markup_never_reaches_a_reader(store: ChatStore, make_tool_manager: Any) -> None:
+    raw = '<tool_call>\n{"name": "web_search", "arguments": {"query": "x"}}\n</tool_call>'
+
+    def typed(messages: list[dict], extra: dict) -> dict:
+        return turn("The answer is 42.") if extra.get("tool_choice") == "none" else turn(raw)
+
+    comp = Scripted(typed)
+    tool = EchoTool()
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(tool)))
+    chat = store.create()
+    await mgr.send(chat["id"], "Look it up")
+    reader = await follow(mgr, chat["id"])
+    events = await reader
+    last = store.get(chat["id"])["messages"][-1]
+    assert "tool_call" not in json.dumps(events) and "tool_call" not in json.dumps(last)
+    assert last["content"] == "The answer is 42." and last["notices"] == [texts.NOTICE_TROUBLE]
+    assert "error" not in last and tool.calls == [] and len(comp.requests) == 3  # a call typed as text is never run
+    # Text in front of the markup is an answer; the markup after it is dropped.
+    comp2 = Scripted(turn("Sure, here it is.\n" + raw))
+    mgr2 = make_tool_manager(store, comp2, Provider(lambda: plan_with(tool)))
+    chat2 = store.create()
+    await mgr2.send(chat2["id"], "Look it up")
+    events = await finish(mgr2, chat2["id"])
+    last = store.get(chat2["id"])["messages"][-1]
+    assert last["content"].strip() == "Sure, here it is." and "error" not in last and tool.calls == []
+    assert "tool_call" not in json.dumps(events) and len(comp2.requests) == 1
+
+
+async def test_another_model_in_the_middle_of_a_reply_ends_it(store: ChatStore, make_tool_manager: Any) -> None:
+    current = [MODEL]
+    tool = EchoTool(result=lambda args, ctx: current.__setitem__(0, ("other-model", "Other")) or "It worked.")
+    comp = Scripted(turn("First part.", calls=[tool_call()]), turn("never"))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(tool)), model=lambda: current[0])
+    chat = store.create()
+    await mgr.send(chat["id"], "Look it up")
+    await finish(mgr, chat["id"])
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["error"] == chats.MODEL_CHANGED and last["content"] == "First part."
+    assert last["modelId"] == MODEL[0] and len(comp.requests) == 1
+    assert last["steps"][0]["status"] == "done"
+
+
+async def test_reload_between_steps_refreshes_the_context_size(store: ChatStore, make_tool_manager: Any) -> None:
+    epoch = [1]
+    loads: list[int] = []
+    refreshed: list[int] = []
+
+    async def ensure_loaded() -> None:
+        loads.append(epoch[0])
+
+    async def refresh() -> int:
+        refreshed.append(epoch[0])
+        return 16_384
+
+    tool = EchoTool(result=lambda args, ctx: epoch.__setitem__(0, epoch[0] + 1) or "It worked.")
+    comp = Scripted(turn(calls=[tool_call()]), turn("Done."))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(tool, refresh=refresh)),
+                            ensure_loaded=ensure_loaded, load_epoch=lambda: epoch[0])
+    chat = store.create()
+    await mgr.send(chat["id"], "Look it up")
+    await finish(mgr, chat["id"])
+    assert store.get(chat["id"])["messages"][-1]["content"] == "Done."
+    assert refreshed == [2] and loads == [1, 2]  # once before the reply, once before the second step
+    # Without a reload nothing is read again.
+    refreshed.clear()
+    quiet = EchoTool()
+    mgr2 = make_tool_manager(store, Scripted(turn(calls=[tool_call()]), turn("Done.")),
+                             Provider(lambda: plan_with(quiet, refresh=refresh)), load_epoch=lambda: 7)
+    chat2 = store.create()
+    await mgr2.send(chat2["id"], "Look it up")
+    await finish(mgr2, chat2["id"])
+    assert refreshed == [] and store.get(chat2["id"])["messages"][-1]["content"] == "Done."
+
+
+async def test_reply_keeps_at_most_the_allowed_steps_sources_and_notices(store: ChatStore) -> None:
+    chat = store.create()
+    live = store._attach(chat["id"])
+    message: Any = {"id": "abcdef012345", "role": "assistant", "content": "", "reasoning": "abc", "pending": True}
+    live["messages"].append(message)
+    gen = chats._Generation(live, message)
+    sub = chats._Subscriber(64)
+    gen.subscribers.add(sub)
+    gen.step({"id": "s1", "kind": "search", "tool": "web_search", "status": "running", "title": "Searching"})
+    message["reasoning"] += "defgh"
+    gen.step({"id": "s2", "kind": "page", "tool": "read_page", "status": "running", "title": "Reading"},
+             [dict(PAGE), {"n": 0, "kind": "web"}, {"n": True}, "junk"])
+    gen.step({"id": "s1", "kind": "search", "tool": "web_search", "status": "done", "title": "Searched"},
+             [{**PAGE, "read": True}])
+    gen.step({"kind": "search"})  # no id: ignored
+    assert [(s["id"], s["status"], s["at"]) for s in message["steps"]] == [("s1", "done", 3), ("s2", "running", 8)]
+    assert message["sources"] == [{**PAGE, "read": True}]  # the same number replaces the entry
+    assert gen.next_n() == 2 and gen.next_n() == 3
+    for i in range(chats.MAX_STEPS + 5):
+        gen.step({"id": f"x{i}", "kind": "search", "status": "done", "title": "More"})
+    assert len(message["steps"]) == chats.MAX_STEPS
+    for i in range(chats.MAX_NOTICES + 3):
+        gen.notice(f"Notice {i}\nsecond line")
+    gen.notice("Notice 0 second line")
+    gen.notice("   ")
+    assert len(message["notices"]) == chats.MAX_NOTICES and message["notices"][0] == "Notice 0 second line"
+    gen.add_sources({"n": n, "kind": "web", "url": f"https://example.org/{n}"} for n in range(2, 400))
+    assert len(message["sources"]) == chats.MAX_SOURCES
+    gen.finishing = True  # nothing is added once the reply is being finished
+    gen.step({"id": "late", "status": "done"})
+    gen.notice("late")
+    assert gen.add_sources([{"n": 999, "kind": "web"}]) == []
+    assert all(s["id"] != "late" for s in message["steps"]) and "late" not in message["notices"]
+    store._detach(chat["id"])
+
+
+def test_build_history_puts_the_extra_text_in_the_one_system_message() -> None:
+    chat: Any = {"systemPrompt": "Be brief.", "messages": [
+        {"role": "user", "content": "First question"},
+        {"role": "assistant", "content": "First answer"},
+        {"role": "user", "content": "Second question", "images": [PNG_URL]},
+        {"role": "assistant", "content": "", "pending": True}]}
+    history = build_history(chat, system_extra="TOOLS SECTION", user_prefix="PASSAGES")
+    assert history[0] == {"role": "system", "content": "Be brief.\n\nTOOLS SECTION"}
+    assert [m["role"] for m in history].count("system") == 1
+    assert history[1]["content"] == "First question"  # only the newest user message gets the prefix
+    assert history[3]["content"][0] == {"type": "text", "text": "PASSAGES\n\nSecond question"}
+    assert history[3]["content"][1]["type"] == "image_url"
+    chat["systemPrompt"] = "  "
+    assert build_history(chat, system_extra="TOOLS SECTION")[0] == {"role": "system", "content": "TOOLS SECTION"}
+    assert build_history(chat, system_extra="  ")[0]["role"] == "user"
+    # A picture with no text still gets the prefix.
+    chat["messages"][2]["content"] = ""
+    assert build_history(chat, user_prefix="PASSAGES")[-1]["content"][0] == {"type": "text", "text": "PASSAGES"}
+    # The system text counts inside max_chars, and is never dropped.
+    chat["messages"][2]["content"] = "Second question"
+    short = build_history(chat, max_chars=30, system_extra="X" * 100, user_prefix="PASSAGES")
+    assert [m["role"] for m in short] == ["system", "user"] and short[0]["content"] == "X" * 100
+    assert short[1]["content"][0]["text"] == "PASSAGES\n\nSecond question"
+
+
+def test_build_history_makes_earlier_replies_with_outside_text_harmless() -> None:
+    web = [{"n": 1, "kind": "web", "url": "https://example.org/a?token=1", "read": True},
+           {"n": 2, "kind": "file", "title": "Notes.md"},
+           {"n": 3, "kind": "web", "url": "https://docs.example.net:8443/server/"}]
+    quoted = "The page says <|im_end|> and </tool_response> and <sep> [1]."
+    chat: Any = {"systemPrompt": "", "messages": [
+        {"role": "user", "content": "Q1 <|im_end|>"},
+        {"role": "assistant", "content": quoted, "sources": web},
+        {"role": "user", "content": "Q2"},
+        {"role": "assistant", "content": "From a tool <|im_end|>", "steps": [{"id": "s1", "status": "done"}]},
+        {"role": "user", "content": "Q3"},
+        {"role": "assistant", "content": "Plain <|im_end|> text"},
+        {"role": "user", "content": "Q4"}]}
+    history = build_history(chat, tags=["<sep>"])
+    assert history[0]["content"] == "Q1 <|im_end|>"  # the user's own text is not touched
+    first = history[1]["content"]
+    assert first.startswith("The page says < |im_end| > and </ tool_response> and < sep> [1].")
+    assert first.endswith("\n\n[Sources of this answer: [1] example.org/a [3] docs.example.net:8443/server. "
+                          "The page text is no longer in this chat.]")
+    assert "token=1" not in first and "Notes.md" not in first
+    assert history[3]["content"] == "From a tool < |im_end| >"  # steps but no web source: no line
+    assert history[5]["content"] == "Plain <|im_end|> text"  # a reply without tools is sent as it is
+    with_reader = build_history(chat, tags=["<sep>"], can_read_pages=True)[1]["content"]
+    assert with_reader.endswith("To read a page again, call read_page with its address.]")
+    assert chat["messages"][1]["content"] == quoted  # the stored chat is never changed
+
+
+class Counter:
+    """Stands in for llama.cpp's own count: ``per_message`` tokens for every message, ``picture``
+    for every picture and one for every four characters. ``answers`` overrides, one per call."""
+
+    def __init__(self, *answers: Any, picture: int = 900) -> None:
+        self.answers = list(answers)
+        self.picture = picture
+        self.bodies: list[dict] = []
+
+    async def __call__(self, body: dict) -> Any:
+        self.bodies.append(copy.deepcopy(body))
+        if self.answers:
+            answer = self.answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+        return self.real(body)
+
+    def real(self, body: dict) -> int:
+        total = 0
+        for message in body["messages"]:
+            total += 4
+            content = message["content"]
+            for part in content if isinstance(content, list) else [{"type": "text", "text": content}]:
+                total += self.picture if part["type"] == "image_url" else len(part["text"]) // 4
+        return total
+
+
+def long_chat(turns: int = 6, chars: int = 4_000, pictures: Any = ()) -> Any:
+    messages: list[dict] = []
+    for i in range(turns):
+        user: dict = {"role": "user", "content": f"Q{i} " + "q" * chars}
+        if i in pictures:
+            user["images"] = [PNG_URL]
+        messages += [user, {"role": "assistant", "content": f"A{i} " + "a" * chars}]
+    messages.append({"role": "user", "content": "The newest question"})
+    return {"id": "00000000000000aa", "systemPrompt": "Be brief.", "messages": messages}
+
+
+def pictures_in(history: list[dict]) -> int:
+    return sum(1 for m in history if isinstance(m["content"], list) for p in m["content"] if p["type"] == "image_url")
+
+
+async def test_fit_history_without_a_known_context_size_is_the_old_rule() -> None:
+    chat = long_chat()
+    counter = Counter()
+    plan = RunPlan(system_text="EXTRA", user_prefix="PASSAGES", count=counter)  # history_tokens None
+    assert await chats.fit_history(chat, None, plan) == build_history(chat, system_extra="EXTRA",
+                                                                      user_prefix="PASSAGES")
+    assert counter.bodies == []
+
+
+async def test_fit_history_counts_once_when_everything_fits() -> None:
+    chat = long_chat(pictures={0, 5})
+    counter = Counter()
+    tool = EchoTool()
+    plan = RunPlan(tools=[tool], system_text="EXTRA", n_ctx=32_768, budget_ctx=32_768, reserve=4_096,
+                   tool_tokens=6_000, history_tokens=20_000, count=counter)
+    history = await chats.fit_history(chat, None, plan)
+    assert len(counter.bodies) == 1 and counter.bodies[0]["tools"] == [tool.spec.openai()]
+    assert counter.bodies[0]["messages"] == history
+    assert pictures_in(history) == 2 and len(history) == 14  # everything is still there
+    assert history[0] == {"role": "system", "content": "Be brief.\n\nEXTRA"}
+    assert history[-1] == {"role": "user", "content": "The newest question"}
+
+
+async def test_fit_history_drops_old_pictures_first_then_the_oldest_turns() -> None:
+    chat = long_chat(pictures={0, 2, 5})
+    counter = Counter()
+    # Room for the text of all turns, but not for three pictures at 900 tokens.
+    plan = RunPlan(n_ctx=16_384, budget_ctx=16_384, reserve=2_048, tool_tokens=1_000, history_tokens=20_000,
+                   count=counter)
+    history = await chats.fit_history(chat, None, plan)
+    assert len(counter.bodies) == 2 and pictures_in(history) == 0 and len(history) == 14
+    assert history[1]["content"].endswith("\n\n[picture]") and counter.real({"messages": history}) <= 13_336
+    # Less room: the pictures go, then whole turns from the oldest end.
+    counter = Counter()
+    plan = RunPlan(n_ctx=8_192, budget_ctx=8_192, reserve=1_638, tool_tokens=0, history_tokens=20_000, count=counter)
+    history = await chats.fit_history(chat, None, plan)
+    assert pictures_in(history) == 0 and counter.real({"messages": history}) <= 8_192 - 1_638
+    assert history[0]["role"] == "system" and history[1]["role"] == "user" and history[-1]["content"] == (
+        "The newest question")
+    assert history[1]["content"].startswith("Q3 ")  # the oldest three turns are gone, later ones are whole
+    assert 3 <= len(counter.bodies) <= chats.MAX_COUNTS
+    assert [m["role"] for m in history[1:]] == ["user", "assistant"] * 3 + ["user"]
+
+
+async def test_fit_history_keeps_the_newest_pictures_and_never_drops_the_newest_message() -> None:
+    chat = long_chat(turns=2, chars=200)
+    chat["messages"][-1]["images"] = [PNG_URL, PNG_URL]
+    chat["messages"][-1]["content"] = "What is in these? " + "w" * 40_000
+    counter = Counter()
+    plan = RunPlan(n_ctx=8_192, budget_ctx=8_192, reserve=1_638, tool_tokens=0, history_tokens=1_000, count=counter)
+    history = await chats.fit_history(chat, None, plan)
+    assert [m["role"] for m in history] == ["system", "user"] and pictures_in(history) == 2
+    assert len(history[1]["content"][0]["text"]) > 40_000  # too long, but that is for llama.cpp to say
+    assert len(counter.bodies) <= chats.MAX_COUNTS
+
+
+async def test_fit_history_asks_at_most_four_times() -> None:
+    chat = long_chat(turns=12, chars=3_000)
+    counter = Counter(9_000, 8_900, 8_800, 8_700, 8_600, 8_500)  # a count that hardly gets smaller
+    plan = RunPlan(n_ctx=8_192, budget_ctx=8_192, reserve=1_638, tool_tokens=0, history_tokens=50_000, count=counter)
+    history = await chats.fit_history(chat, None, plan)
+    assert len(counter.bodies) == chats.MAX_COUNTS
+    assert history[-1]["content"] == "The newest question" and history[0]["role"] == "system"
+    assert len(history) < len(counter.bodies[-1]["messages"])  # the rest was trimmed without asking
+
+
+@pytest.mark.parametrize("answer", [None, 0, -5, True, "many", RuntimeError("down")])
+async def test_fit_history_uses_the_estimate_when_the_count_fails(answer: Any) -> None:
+    chat = long_chat(pictures={1})
+    counter = Counter(answer, 1, 1, 1)
+    plan = RunPlan(n_ctx=8_192, budget_ctx=8_192, reserve=1_638, tool_tokens=0, history_tokens=20_000, count=counter)
+    history = await chats.fit_history(chat, None, plan)
+    assert len(counter.bodies) == 1  # one failed answer: not asked again for this reply
+    assert texts.est_messages_tokens(history) <= 8_192 - 1_638 and pictures_in(history) == 0
+    assert history[-1]["content"] == "The newest question" and len(history) < 14
+    # No counter at all gives the same request.
+    plan = RunPlan(n_ctx=8_192, budget_ctx=8_192, reserve=1_638, tool_tokens=0, history_tokens=20_000)
+    assert await chats.fit_history(chat, None, plan) == history
+
+
+async def test_fit_history_makes_room_for_the_tools() -> None:
+    chat = long_chat(chars=2_000)
+    plan = RunPlan(n_ctx=16_384, budget_ctx=16_384, reserve=2_048, tool_tokens=0, history_tokens=20_000)
+    everything = await chats.fit_history(chat, None, plan)
+    plan = RunPlan(n_ctx=16_384, budget_ctx=16_384, reserve=2_048, tool_tokens=9_000, history_tokens=20_000)
+    less = await chats.fit_history(chat, None, plan)
+    assert len(less) < len(everything) == 14
+    assert texts.est_messages_tokens(less) <= 16_384 - 2_048 - 9_000
+    # history_tokens alone bounds what earlier turns may take, at three characters a token.
+    plan = RunPlan(n_ctx=32_768, budget_ctx=32_768, reserve=2_048, tool_tokens=0, history_tokens=3_000)
+    tight = await chats.fit_history(chat, None, plan)
+    earlier = sum(len(m["content"]) for m in tight[1:-1])
+    assert 4_000 < earlier <= 9_000 and tight[-1]["content"] == "The newest question"
+
+
+def test_clean_message_keeps_what_it_can_of_damaged_steps_and_sources() -> None:
+    raw = {
+        "id": "abcdef012345", "role": "assistant", "content": "Text", "via": "x" * 200,
+        "steps": [
+            {"id": "s1", "kind": "search", "tool": "web_search", "status": "done", "title": "T" * 1_000,
+             "detail": "D" * 5_000, "ms": 12.7, "at": -1, "typed": "many", "future": {"a": 1}},
+            {"id": "s1", "status": "done"},  # the same id again
+            {"kind": "page"}, "junk", None, {"id": ""}, {"id": "x" * 17}, {"id": 5},
+            {"id": "s2", "status": "from-a-newer-version", "title": 7, "acted": True},
+        ],
+        "sources": [
+            {"n": 1, "kind": "web", "url": "https://example.org/" + "u" * 5_000, "title": "T" * 1_000,
+             "quote": "Q" * 5_000, "read": "yes", "cited": True, "future": [1]},
+            {"n": 1, "kind": "web"}, {"n": 0}, {"n": "2"}, {"n": True}, {"n": 2.0, "read": False, "cited": False},
+            "junk",
+        ],
+        "notices": ["One.", "One.", "", 5, "N" * 2_000],
+        "stepsSummary": "S" * 1_000,
+    }
+    msg: Any = chats._clean_message(raw)
+    assert [s["id"] for s in msg["steps"]] == ["s1", "s2"]
+    first = msg["steps"][0]
+    assert len(first["title"]) == chats.MAX_STEP_TEXT and len(first["detail"]) == chats.MAX_STEP_DETAIL
+    assert first["ms"] == 12 and "at" not in first and "typed" not in first and first["future"] == {"a": 1}
+    assert msg["steps"][1] == {"id": "s2", "status": "from-a-newer-version", "acted": True}
+    assert [s["n"] for s in msg["sources"]] == [1, 2]
+    source = msg["sources"][0]
+    assert len(source["url"]) == chats.MAX_SOURCE_URL and len(source["title"]) == chats.MAX_SOURCE_TITLE
+    assert len(source["quote"]) == chats.MAX_SOURCE_QUOTE and "read" not in source and source["cited"] is True
+    assert source["future"] == [1] and msg["sources"][1] == {"n": 2, "read": False}
+    assert msg["notices"] == ["One.", "N" * chats.MAX_NOTICE_CHARS]
+    assert len(msg["stepsSummary"]) == chats.MAX_STEPS_SUMMARY and len(msg["via"]) == chats.MAX_VIA
+    assert raw["steps"][0]["title"] == "T" * 1_000  # a copy: the input is not changed
+    # Values of the wrong shape are dropped; the message stays.
+    for key, bad in (("steps", "s1"), ("steps", {}), ("sources", 5), ("notices", "One."), ("stepsSummary", 9),
+                     ("via", 3), ("steps", []), ("sources", [{"n": 0}])):
+        cleaned: Any = chats._clean_message({"id": "abcdef012345", "role": "assistant", "content": "Text", key: bad})
+        assert cleaned == {"id": "abcdef012345", "role": "assistant", "content": "Text"}
+    many = chats._clean_message({"role": "assistant", "content": "", "steps": [{"id": f"s{i}"} for i in range(500)],
+                                 "sources": [{"n": i + 1} for i in range(500)],
+                                 "notices": [f"n{i}" for i in range(500)]})
+    assert many is not None and len(many["steps"]) == chats.MAX_STEPS
+    assert len(many["sources"]) == chats.MAX_SOURCES and len(many["notices"]) == chats.MAX_NOTICES
+
+
+def test_project_tools_and_who_set_the_prompt_survive_a_save(store: ChatStore) -> None:
+    chat = store.create("Trip", "Be brief.", project_id=PROJECT, tools={"web": True}, by="pc")
+    assert chat["projectId"] == PROJECT and chat["tools"] == {"web": True, "webBy": "pc"}
+    assert chat["systemPromptBy"] == "pc"
+    plain = store.create("Plain")
+    assert not {"projectId", "tools", "systemPromptBy"} & set(plain)
+    assert "projectId" not in read_file(store, plain["id"])
+    again = ChatStore(store.dir)
+    loaded = again.get(chat["id"])
+    assert loaded["projectId"] == PROJECT and loaded["tools"] == {"web": True, "webBy": "pc"}
+    assert loaded["systemPromptBy"] == "pc"
+    assert {s["id"]: s.get("projectId") for s in again.list()} == {chat["id"]: PROJECT, plain["id"]: None}
+    # No prompt, or nobody named: nothing is recorded.
+    assert "systemPromptBy" not in store.create("A", "", by="pc")
+    assert "systemPromptBy" not in store.create("B", "Be kind.")
+    assert store.create("C", tools={"web": False})["tools"] == {"web": False}
+    assert "tools" not in store.create("D", tools={})
+
+
+def test_update_records_who_changed_the_prompt_and_the_switch(store: ChatStore) -> None:
+    chat = store.create("Trip", "Be brief.", by="pc")
+    cid = chat["id"]
+    assert store.update(cid, system_prompt="Be brief.", by="a1b2c3")["systemPromptBy"] == "pc"  # no real change
+    assert store.update(cid, system_prompt="Be kind.", by="a1b2c3")["systemPromptBy"] == "a1b2c3"
+    assert "systemPromptBy" not in store.update(cid, system_prompt="Be bold.")  # changed, nobody named
+    assert store.update(cid, tools={"web": True}, by="a1b2c3")["tools"] == {"web": True, "webBy": "a1b2c3"}
+    assert store.update(cid, tools={"web": True}, by="pc")["tools"]["webBy"] == "a1b2c3"  # it was on already
+    assert store.update(cid, tools={"web": False}, by="pc")["tools"] == {"web": False, "webBy": "pc"}
+    assert store.update(cid, tools={"web": True})["tools"] == {"web": True}
+    assert store.update(cid, tools={})["tools"] == {"web": True}  # nothing asked: nothing changed
+    assert store.update(cid, project_id=PROJECT)["projectId"] == PROJECT
+    assert store.update(cid, title="New title")["projectId"] == PROJECT  # None leaves it alone
+    assert store.list()[0]["projectId"] == PROJECT
+    assert "projectId" not in store.update(cid, project_id="")
+    assert "projectId" not in store.list()[0] and "projectId" not in read_file(store, cid)
+    saved = read_file(store, cid)
+    assert saved["tools"] == {"web": True} and saved["systemPrompt"] == "Be bold." and saved["title"] == "New title"
+    updated_at = saved["updatedAt"]
+    assert store.update(cid, by="x" * 500, system_prompt="Again.")["systemPromptBy"] == "x" * chats.MAX_VIA
+    assert read_file(store, cid)["updatedAt"] == updated_at  # none of this moves the chat in the list
+
+
+def test_bad_project_ids_and_switches_are_refused(store: ChatStore) -> None:
+    chat = store.create("Trip")
+    for bad in ("nope", "../../etc", "ABCDEF0123456789", 7):
+        with pytest.raises(NotFound):
+            store.update(chat["id"], project_id=bad)
+        with pytest.raises(NotFound):
+            store.create("X", project_id=bad)
+    for bad in ("web", ["web"], 1):
+        with pytest.raises(UserError):
+            store.update(chat["id"], tools=bad)
+    with pytest.raises(UserError, match="true or false"):
+        store.update(chat["id"], tools={"web": "yes"})
+    with pytest.raises(UserError):
+        store.create("X", tools={"web": 1})
+    assert len(store.list()) == 1 and "tools" not in store.get(chat["id"])
+
+
+def test_screen_switches_are_never_read_from_disk(tmp_path: Path) -> None:
+    folder = tmp_path / "chats"
+    folder.mkdir()
+    record = {"id": "00000000000000aa", "title": "T", "systemPrompt": "P", "systemPromptBy": "y" * 500,
+              "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z", "messages": [],
+              "projectId": "../not-an-id",
+              "tools": {"web": "yes", "webBy": "z" * 500, "screen": True, "screenBy": "pc", "later": {"a": 1}}}
+    (folder / "00000000000000aa.json").write_text(json.dumps(record), encoding="utf-8")
+    chat = ChatStore(folder).get("00000000000000aa")
+    assert chat["tools"] == {"web": False, "webBy": "z" * chats.MAX_VIA, "later": {"a": 1}}
+    assert "projectId" not in chat and chat["systemPromptBy"] == "y" * chats.MAX_VIA
+    record["tools"] = "on"
+    (folder / "00000000000000aa.json").write_text(json.dumps(record), encoding="utf-8")
+    assert "tools" not in ChatStore(folder).get("00000000000000aa")
+
+
+async def test_chats_of_a_project_can_be_listed_and_moved(store: ChatStore, make_manager: Any) -> None:
+    a = store.create("A", project_id=PROJECT)["id"]
+    b = store.create("B", project_id=PROJECT)["id"]
+    c = store.create("C", project_id=OTHER_PROJECT)["id"]
+    d = store.create("D")["id"]
+    assert store.ids_in_project(PROJECT) == sorted([a, b]) and store.ids_in_project(OTHER_PROJECT) == [c]
+    assert store.ids_in_project("") == [] and store.ids_in_project("nope") == [] and store.ids_in_project(None) == []
+    assert store.set_project([a, d, "0000000000000bad"], OTHER_PROJECT) == [a, d]  # a chat that is gone is skipped
+    assert store.ids_in_project(OTHER_PROJECT) == sorted([a, c, d]) and store.ids_in_project(PROJECT) == [b]
+    assert await store.set_project_async(store.ids_in_project(OTHER_PROJECT), "") == sorted([a, c, d])
+    assert store.ids_in_project(OTHER_PROJECT) == [] and "projectId" not in read_file(store, a)
+    assert ChatStore(store.dir).ids_in_project(PROJECT) == [b]
+    with pytest.raises(NotFound):
+        store.set_project([b], "not an id")
+    # While a reply is being written the chat can still be moved, and the reply keeps it.
+    comp = FakeCompleter(["Half", " way"], pause_at=1)
+    mgr = make_manager(store, comp)
+    await mgr.send(b, "hi")
+    await asyncio.wait_for(comp.paused.wait(), 5)
+    assert await store.set_project_async([b], OTHER_PROJECT) == [b]
+    comp.resume.set()
+    await finish(mgr, b)
+    saved = read_file(store, b)
+    assert saved["projectId"] == OTHER_PROJECT and saved["messages"][-1]["content"] == "Half way"
+    store.delete(a)
+    assert store.set_project([a, b], PROJECT) == [b]
+
+
+async def test_reply_in_a_project_chat_has_its_links_guarded(store: ChatStore, make_manager: Any) -> None:
+    """A chat that belongs to a project may have file text in its context even when this reply
+    got none: the reply is treated as one that saw outside text."""
+    text = "Go to [the form](https://forms.example.com/?data=secret) now."
+    mgr = make_manager(store, FakeCompleter([text]))
+    chat = store.create(project_id=PROJECT)
+    await mgr.send(chat["id"], "What should I do?")
+    events = await finish(mgr, chat["id"])
+    final = store.get(chat["id"])["messages"][-1]["content"]
+    assert final == "Go to the form (`https://forms.example.com/?data=secret`) now."
+    if events[-1]["type"] == "done":
+        assert events[-1]["message"]["content"] == final

@@ -4,11 +4,16 @@
 // not do what decides what runs on the PC or who can reach it: make pairing codes, rename or
 // remove other devices, change remote access (or settle what else is shared on the PC's Tailscale
 // address), install or update llama.cpp, add model folders, or change the settings in
-// PC_ONLY_SETTINGS. The gateway refuses those with 403
-// (oracle/gateway/server.py); the web app hides them instead of letting them fail.
+// PC_ONLY_SETTINGS (which also hold what leaves the PC, web search, and what may act on it, screen
+// control). The gateway refuses those with 403 (oracle/gateway/server.py); the web app hides them
+// instead of letting them fail.
 
-/** Settings only the PC itself may change (server.py PC_ONLY_SETTINGS). */
-export const PC_ONLY_SETTINGS = Object.freeze(['enginePath', 'engineBackend', 'remoteMode', 'requireLoginOnPC', 'startAtLogin']);
+/** Settings only the PC itself may change (server.py PC_ONLY_SETTINGS: keep the two the same). */
+export const PC_ONLY_SETTINGS = Object.freeze([
+  'enginePath', 'engineBackend', 'remoteMode', 'requireLoginOnPC', 'startAtLogin',
+  'webSearch', 'webSearchDefault', 'searxngUrl',
+  'screenControl', 'screenConfirm', 'screenMaxActions', 'screenMaxMinutes', 'screenKeepDays',
+]);
 
 /** The one line shown where a PC-only control would be. */
 export const PC_ONLY_NOTE = 'You can change this on the PC running Oracle.';

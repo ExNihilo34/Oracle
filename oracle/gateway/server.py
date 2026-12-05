@@ -10,13 +10,28 @@ device pairs once and then sends its token as a cookie or Bearer header. See
 Some actions decide what runs on the PC and who can reach it. Only the PC
 itself (``AuthResult.from_pc``) may do them, never a paired device: making
 pairing codes, managing other devices, remote access, installing llama.cpp and
-the settings in ``PC_ONLY_SETTINGS`` (plus adding model folders). API keys
-(devices of kind "api") may only use ``/v1``.
+the settings in ``PC_ONLY_SETTINGS`` (plus adding model folders), testing web
+search, everything about screen control except stopping it, and the test report.
+API keys (devices of kind "api") may only use ``/v1``.
+
+Screen control adds three rules, all decided by the backend and enforced here:
+
+* While it runs (``Backend.locked_reason``), every request that changes something
+  is answered 423, except the ways to stop it (``NEVER_LOCKED``).
+* While it is switched on, the actions in ``GUARDED_SETTINGS``, pairing codes and
+  remote access wait for a click on the PC that no web page can give
+  (``Backend.confirm_native``).
+* A reader that is not the PC never gets a screenshot or typed text
+  (``public_chat``, ``public_event``, ``public_status``).
+
+A request from Oracle's own page reader is refused outright (``Auth.check_not_own_reader``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import copy
 import ipaddress
 import json
@@ -30,18 +45,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 from collections.abc import AsyncIterator, Callable
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import segno
 from aiohttp import web
 
+from oracle.config import clean_searxng_url
 from oracle.gateway import proxy
 from oracle.gateway.auth import (
     AUTH_RESULT, DEVICE_KINDS, GENERIC_ERROR, MSG_API_ONLY, MSG_CSRF, MSG_DEVICES_UNREADABLE, MSG_NEED_JSON,
-    MSG_PAIRING_REQUIRED, Auth, AuthResult, add_security_headers, error_middleware, for_log, is_json_request,
-    json_response, read_json_object, utc_iso,
+    MSG_PAIRING_REQUIRED, SAFE_METHODS, Auth, AuthResult, add_security_headers, error_middleware, for_log,
+    is_json_request, json_response, read_json_object, single_header, utc_iso,
 )
-from oracle.schema import BACKENDS, MSG_SETTINGS_STALE, Backend, PairCode, UserError
+from oracle.schema import (
+    BACKENDS, MAX_PROJECT_DESCRIPTION, MAX_PROJECT_FILE_BYTES, MAX_PROJECT_INSTRUCTIONS,
+    MAX_PROJECT_NAME, MSG_FILE_GONE, MSG_NOT_CONFIRMED, MSG_PROJECT_GONE, MSG_SCREEN_PC_ONLY, MSG_SETTINGS_STALE,
+    Backend, PairCode, UserError,
+)
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +69,9 @@ SSE_PING_SECONDS = 20.0
 MAX_JSON_BODY = 1024 * 1024
 MAX_SEND_BODY = 66 * 1024 * 1024  # up to 8 images of ≤ 8 MB as data URLs, plus text
 MAX_PAIR_BODY = 4 * 1024
+# A project file of 20 MB as base64 inside JSON, with room for the name. Checked against
+# Content-Length before anything is read.
+MAX_UPLOAD_BODY = 28 * 1024 * 1024
 SHUTDOWN_TIMEOUT = 5.0
 LOOPBACK = "127.0.0.1"
 
@@ -59,8 +82,21 @@ MAX_CONTENT = 2_000_000
 MAX_IMAGES = 8
 
 ROUTE_WEB = "public:web"
+ROUTE_PAIR = "public:pair"
+ROUTE_LOGOUT = "logout"
+ROUTE_CHAT_STOP = "chat-stop"
+ROUTE_SCREEN_STOP = "screen-stop"
+# Requests that change something and are still answered while Oracle controls the screen
+# (everything else gets 423): the two ways to stop it, and pairing and signing out.
+NEVER_LOCKED = frozenset({ROUTE_PAIR, ROUTE_LOGOUT, ROUTE_CHAT_STOP, ROUTE_SCREEN_STOP})
 
+# Chats, projects and project files share one id pattern; it is checked before the id goes
+# anywhere near a path.
 _CHAT_ID_RE = re.compile(r"^[a-f0-9]{8,32}$")
+_SHOT_RUN_RE = re.compile(r"^[a-f0-9]{12}$")
+_SHOT_NAME_RE = re.compile(r"^([0-9]{1,3})\.jpg$")
+_ASCII_NAME_RE = re.compile(r"[^A-Za-z0-9 ._()+,=@~-]")
+FORCE_CHOICES = ("", "web_search")  # "force" of send and regenerate
 _DEVICE_ID_RE = re.compile(r"^[a-f0-9]{8,64}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -87,7 +123,21 @@ PC_ONLY_SETTINGS = {
     "remoteMode": "Remote access",
     "requireLoginOnPC": "“Require pairing on this PC”",
     "startAtLogin": "“Start with Windows”",
+    # What leaves the PC (web search), and what may act on it (screen control).
+    "webSearch": "Web search",
+    "webSearchDefault": "“Web search in new chats”",
+    "searxngUrl": "The address of your own search service",
+    "screenControl": "Screen control",
+    "screenConfirm": "How screen control asks",
+    "screenMaxActions": "The limits of screen control",
+    "screenMaxMinutes": "The limits of screen control",
+    "screenKeepDays": "How long screenshots are kept",
 }
+# Settings whose change waits for a click on the PC while screen control is switched on
+# (``Backend.confirm_native``; the value is what it is asked about). A script left behind in
+# a page of Oracle's own address could send these as the owner; it cannot click the PC's own
+# question. (Switching screen control itself on is asked about by the backend.)
+GUARDED_SETTINGS = {"remoteMode": "remote", "requireLoginOnPC": "requireLoginOnPC", "searxngUrl": "searxngUrl"}
 MSG_PC_ONLY_CODES = ("For your security, pairing codes can only be made on the PC itself: "
                      "open Oracle there, then Settings → Connect iPhone.")
 MSG_PC_ONLY_DEVICES = ("For your security, other devices can only be renamed or removed on the PC itself. "
@@ -104,6 +154,27 @@ MSG_PC_ONLY_FILES = ("For your security, the folders of the PC can only be looke
                      "Open Oracle there to choose a folder with your models.")
 MSG_FOLDER_PATH_TYPE = "“path” must be the full path of a folder (or empty for the list of drives)."
 FOLDER_PATH_MAX = 1024  # characters of a folder path a page may send (oracle.models.MAX_PATH_TEXT)
+MSG_PC_ONLY_WEB_TEST = "Web search can only be tested on the PC itself."
+MSG_PC_ONLY_SCREEN = "For your security, screen control can only be set up and tested on the PC itself."
+MSG_PC_ONLY_SHOTS = "Screenshots of screen control can only be seen on the PC itself."
+MSG_PC_ONLY_SHOTS_DELETE = "Screenshots of screen control can only be deleted on the PC itself."
+MSG_PC_ONLY_DIAGNOSE = "The test report can only be made on the PC itself."
+MSG_SHOT_GONE = "That screenshot isn't there any more."
+MSG_PROJECT_NAME = "Give the project a name."
+MSG_PROJECT_CHATS = "“chats” must be keep or delete."
+MSG_UPLOAD_LENGTH = "Oracle couldn't tell how large the file is. Try again."
+MSG_UPLOAD_TOO_LARGE = "This file is larger than 20 MB."
+MSG_UPLOAD_BUSY = "Another file is being uploaded. Try again in a moment."
+MSG_UPLOAD_SLOW = "The upload took too long. Try again."
+UPLOAD_SECONDS = 300.0  # how long one upload may hold the lock while its body arrives
+MAX_UPLOAD_NAME = 1000  # characters of a file name as sent (the backend cleans and shortens it)
+MSG_UPLOAD_NAME = "The file needs a name."
+MSG_UPLOAD_DATA = "The file couldn't be read. Try adding it again."
+MSG_UPLOAD_EMPTY = "This file is empty."
+MSG_FORCE = "“force” must be “web_search” or left out."
+MSG_TOOLS_TYPE = "“tools” must look like {\"web\": true}: “web” and “screen” are true or false."
+FILE_TEXT_LIMIT = 20_000  # characters of a file's text in one answer, unless "limit" says otherwise
+FILE_TEXT_MAX = 200_000
 # More than the backend keeps (oracle.app keeps 50), so every revision it still knows and
 # this gateway handed out is known here too.
 SETTINGS_REVISIONS_KEPT = 64
@@ -287,8 +358,10 @@ def _remote_resolve(body: dict[str, Any], mode: object) -> tuple[str, str]:
 
 @web.middleware
 async def _auth_middleware(request: web.Request, handler: Callable) -> web.StreamResponse:
-    auth = request.app[STATE_KEY].auth
+    state = request.app[STATE_KEY]
+    auth = state.auth
     auth.check_host(request)  # DNS rebinding: refused everywhere, the web app included
+    auth.check_not_own_reader(request)  # a page read that was led back to Oracle: refused everywhere too
     result = auth.authenticate(request)
     request[AUTH_RESULT] = result
     name = request.match_info.route.name or ""
@@ -304,11 +377,24 @@ async def _auth_middleware(request: web.Request, handler: Callable) -> web.Strea
         raise UserError(MSG_PAIRING_REQUIRED, 401)
     elif auth.origin_matches(request) is False:
         raise UserError(MSG_CSRF, 403)
+    if request.method not in SAFE_METHODS and name not in NEVER_LOCKED:
+        # Oracle is controlling the screen: nothing may change until that has ended. Asked
+        # after the checks above, so a stranger learns nothing from the answer.
+        reason = state.backend.locked_reason(from_pc=result.from_pc)
+        if reason:
+            raise UserError(reason, 423)
     return await handler(request)
+
+
+# Set on the request of a project-file download: its answer gets the strictest policy there is.
+SANDBOXED: Any = web.RequestKey("oracle_sandboxed", bool) if hasattr(web, "RequestKey") else "oracle_sandboxed"
 
 
 async def _on_prepare(request: web.Request, response: web.StreamResponse) -> None:
     add_security_headers(response, csp=True)
+    if request.get(SANDBOXED):
+        # A file somebody added to a project: never a page of Oracle, whatever it contains.
+        response.headers["Content-Security-Policy"] = "sandbox"
     path = request.path
     if path.startswith(("/api/", "/v1/")) or path in ("/api", "/v1"):
         response.headers.setdefault("Cache-Control", "no-store")
@@ -425,6 +511,227 @@ def _chat_id(request: web.Request) -> str:
     if not _CHAT_ID_RE.match(chat_id):
         raise UserError("That chat doesn't exist (it may have been deleted).", 404)
     return chat_id
+
+
+def _project_id(request: web.Request) -> str:
+    project_id = request.match_info.get("id", "")
+    if not _CHAT_ID_RE.match(project_id):
+        raise UserError(MSG_PROJECT_GONE, 404)
+    return project_id
+
+
+def _file_id(request: web.Request) -> str:
+    file_id = request.match_info.get("file", "")
+    if not _CHAT_ID_RE.match(file_id):
+        raise UserError(MSG_FILE_GONE, 404)
+    return file_id
+
+
+def _caller(r: AuthResult) -> str:
+    """Who is asking, as the backend records it: "pc" or the device's id."""
+    return "pc" if r.from_pc else (r.device_id or "")
+
+
+def _opt_bool(body: dict[str, Any], key: str) -> Optional[bool]:
+    value = body.get(key)
+    if value is not None and not isinstance(value, bool):
+        raise UserError(f"“{key}” must be true or false.", 400)
+    return value
+
+
+def _chat_project(body: dict[str, Any]) -> Optional[str]:
+    """``projectId`` of a chat request: None (absent: leave as it is), "" (no project) or an id."""
+    value = body.get("projectId")
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise UserError("“projectId” must be text.", 400)
+    if value and not _CHAT_ID_RE.match(value):
+        raise UserError(MSG_PROJECT_GONE, 404)
+    return value
+
+
+def _chat_tools(body: dict[str, Any], r: AuthResult) -> Optional[dict[str, bool]]:
+    """``tools`` of a chat request: the switches that were sent (``web``, ``screen``), or None
+    when there are none. Only the PC itself may switch screen control on for a chat."""
+    value = body.get("tools")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise UserError(MSG_TOOLS_TYPE, 400)
+    out: dict[str, bool] = {}
+    for key in ("web", "screen"):
+        switch = value.get(key)
+        if switch is None:
+            continue
+        if not isinstance(switch, bool):
+            raise UserError(MSG_TOOLS_TYPE, 400)
+        out[key] = switch
+    if out.get("screen") and not r.from_pc:
+        raise UserError(MSG_SCREEN_PC_ONLY, 403)
+    return out or None
+
+
+def _force(body: dict[str, Any]) -> str:
+    value = body.get("force")
+    if value is None:
+        return ""
+    if not isinstance(value, str) or value not in FORCE_CHOICES:
+        raise UserError(MSG_FORCE, 400)
+    return value
+
+
+def _strict_int_query(request: web.Request, key: str, default: int, lo: int, hi: Optional[int] = None) -> int:
+    """A whole number from the query, from ``lo`` to ``hi`` (400 otherwise; nothing is clamped)."""
+    raw = request.query.get(key)
+    if raw is None or raw == "":
+        return default
+    if not re.fullmatch(r"[0-9]{1,12}", raw) or int(raw) < lo or (hi is not None and int(raw) > hi):
+        what = f"{lo} or more" if hi is None else f"a whole number from {lo} to {hi}"
+        raise UserError(f"“{key}” must be {what}.", 400)
+    return int(raw)
+
+
+def download_headers(name: object) -> dict[str, str]:
+    """The headers that make a browser save a project file and never show or run it, whatever
+    the file is and whatever it is called.
+
+    ``filename`` is plain ASCII (anything else becomes ``_``); ``filename*`` carries the real
+    name, percent-encoded. Neither can hold a quote, a control character or a path separator."""
+    text = name if isinstance(name, str) else ""
+    text = _CONTROL_RE.sub("", text).replace("/", "_").replace("\\", "_").strip().strip(".").strip()[:200]
+    if not text:
+        text = "file"
+    fallback = _ASCII_NAME_RE.sub("_", text)
+    return {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(text, safe='', errors='replace')}",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
+        "Cache-Control": "no-store",
+    }
+
+
+def _find_shot(path: object, chat_id: str, run_id: str) -> Optional[Path]:
+    """The real path of a screenshot (links resolved) when it is a ``.jpg`` file right inside
+    ``<chatId>/<runId>/``, else None. Whatever the backend answers, nothing else is ever served
+    as a screenshot. Blocking: call in a thread."""
+    try:
+        real = Path(os.path.realpath(os.fspath(path)))  # type: ignore[arg-type]
+        if real.suffix.lower() != ".jpg" or (real.parent.name, real.parent.parent.name) != (run_id, chat_id):
+            return None
+        return real if real.is_file() else None
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _find_download(path: object) -> Optional[Path]:
+    """The path of a project file when it is a file, else None. Blocking: call in a thread."""
+    try:
+        real = Path(os.fspath(path))  # type: ignore[arg-type]
+        return real if real.is_file() else None
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# What a reader that is not the PC gets
+# ---------------------------------------------------------------------------
+#
+# Screenshots show whatever was on the PC's screen, and typed text can be something the model
+# read there. Both stay on the PC: every chat, stream event and status that goes to a paired
+# device passes through the functions below. They copy what they change and return everything
+# else as it is.
+
+
+def typed_line(count: object) -> str:
+    """What stands in for typed text."""
+    n = count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else 0
+    return f"Type ({n} characters)"
+
+
+# How the bar words typed text (first value), and what is passed on instead.
+_TYPED_PREFIXES = (("Type: ", "Type"), ("after typing: ", "after typing"))
+
+
+def _public_text(holder: dict[str, Any], key: str, *, screen: bool = True) -> Any:
+    """``holder[key]`` for a reader that is not the PC (``holder``: a Step or Status.screen).
+
+    In this order: what ``holder["public"]`` gives for the key; "Type (n characters)" when
+    ``holder["typed"]`` says that the text shows typed text; and, for anything about the
+    screen, the same for a line that is worded like the bar words typed text."""
+    value = holder.get(key)
+    if not isinstance(value, str) or not value:
+        return value
+    public = holder.get("public")
+    if isinstance(public, dict) and isinstance(public.get(key), str):
+        return public[key]
+    typed = holder.get("typed")
+    if isinstance(typed, int) and not isinstance(typed, bool):
+        return typed_line(typed)
+    if not screen:
+        return value
+    # Lines that show typed text although nothing says so are never passed on as they are.
+    lines = value.split("\n")
+    for i, line in enumerate(lines):
+        for prefix, shown in _TYPED_PREFIXES:
+            if line.strip().startswith(prefix):
+                lines[i] = f"{shown} ({len(line.strip()) - len(prefix)} characters)"
+    return "\n".join(lines)
+
+
+def public_step(step: Any) -> Any:
+    """A Step without its screenshot and without typed text."""
+    if not isinstance(step, dict):
+        return step
+    out = {k: v for k, v in step.items() if k not in ("shot", "public")}
+    screen = step.get("kind") == "screen" or step.get("tool") == "computer"
+    for key in ("detail", "ask"):
+        if key in out:
+            out[key] = _public_text(step, key, screen=screen)
+    return out
+
+
+def public_message(message: Any) -> Any:
+    if not isinstance(message, dict) or not isinstance(message.get("steps"), list):
+        return message
+    return {**message, "steps": [public_step(s) for s in message["steps"]]}
+
+
+def public_chat(chat: Any) -> Any:
+    """A Chat as a paired device gets it: no screenshots, no typed text, and nothing about
+    screen control among its switches."""
+    if not isinstance(chat, dict):
+        return chat
+    out = dict(chat)
+    if isinstance(out.get("messages"), list):
+        out["messages"] = [public_message(m) for m in out["messages"]]
+    if isinstance(out.get("tools"), dict):
+        out["tools"] = {k: v for k, v in out["tools"].items() if not str(k).startswith("screen")}
+    return out
+
+
+def public_event(event: Any) -> Any:
+    """A stream event as a paired device gets it."""
+    if not isinstance(event, dict):
+        return event
+    out = event
+    if "step" in event:
+        out = {**out, "step": public_step(event["step"])}
+    if "message" in event:
+        out = {**out, "message": public_message(event["message"])}
+    return out
+
+
+def public_status(status: Any) -> Any:
+    """The Status as a paired device gets it: the question on the bar without typed text."""
+    if not isinstance(status, dict) or not isinstance(status.get("screen"), dict):
+        return status
+    screen = status["screen"]
+    out = {k: v for k, v in screen.items() if k != "public"}
+    if "ask" in out:
+        out["ask"] = _public_text(screen, "ask")
+    return {**status, "screen": out}
 
 
 def _device_id(request: web.Request) -> str:
@@ -551,6 +858,15 @@ class _Api:
         self.backend = state.backend
         self.auth = state.auth
         self.settings_history = SettingsHistory()
+        self.upload_lock = asyncio.Lock()  # one project-file upload at a time for the whole PC
+
+    async def _confirm(self, what: str) -> None:
+        """The click on the PC that a guarded action waits for while screen control is switched
+        on (the backend answers True at once while it is off). Call it last: after the caller's
+        right and the request itself were checked, so nobody who may not do the thing, and no
+        request that would fail anyway, ever puts a question on the PC's screen."""
+        if not await self.backend.confirm_native(what):
+            raise UserError(MSG_NOT_CONFIRMED, 403)
 
     # -- public ------------------------------------------------------------
 
@@ -630,6 +946,7 @@ class _Api:
         kind = body.get("kind", "browser")
         if kind not in DEVICE_KINDS:
             raise UserError("“kind” must be browser, app or api.", 400)
+        await self._confirm("api-key" if kind == "api" else "pair-code")
         try:
             urls = await self.backend.remote_urls()
         except Exception:
@@ -642,12 +959,16 @@ class _Api:
     # -- status and events -------------------------------------------------
 
     async def status(self, request: web.Request) -> web.Response:
-        return json_response(self.backend.status())
+        status = self.backend.status()
+        return json_response(status if request[AUTH_RESULT].from_pc else public_status(status))
 
     async def events(self, request: web.Request) -> web.StreamResponse:
         last = [b""]
+        from_pc = request[AUTH_RESULT].from_pc
 
         def encode(status: Any) -> bytes:
+            if not from_pc:
+                status = public_status(status)
             data = b"event: status\ndata: " + _json_bytes(status) + b"\n\n"
             if data == last[0]:
                 return b""  # nothing changed
@@ -754,25 +1075,35 @@ class _Api:
     async def chats(self, request: web.Request) -> web.Response:
         return json_response(await self.backend.chats())
 
+    @staticmethod
+    def _chat(request: web.Request, chat: Any) -> web.Response:
+        return json_response(chat if request[AUTH_RESULT].from_pc else public_chat(chat))
+
     async def create_chat(self, request: web.Request) -> web.Response:
+        r: AuthResult = request[AUTH_RESULT]
         body = await read_json_object(request, MAX_JSON_BODY)
         title = _opt_str(body, "title", MAX_TITLE) or ""
         prompt = _opt_str(body, "systemPrompt", MAX_PROMPT) or ""
-        return json_response(await self.backend.create_chat(title, prompt))
+        project_id = _chat_project(body) or ""
+        tools = _chat_tools(body, r)
+        return self._chat(request, await self.backend.create_chat(
+            title, prompt, project_id=project_id, tools=tools, from_pc=r.from_pc, by=_caller(r)))
 
     async def get_chat(self, request: web.Request) -> web.Response:
-        return json_response(await self.backend.get_chat(_chat_id(request)))
+        return self._chat(request, await self.backend.get_chat(_chat_id(request)))
 
     async def update_chat(self, request: web.Request) -> web.Response:
+        r: AuthResult = request[AUTH_RESULT]
         chat_id = _chat_id(request)
         body = await read_json_object(request, MAX_JSON_BODY)
         title = _opt_str(body, "title", MAX_TITLE)
         prompt = _opt_str(body, "systemPrompt", MAX_PROMPT)
-        starred = body.get("starred")
-        if starred is not None and not isinstance(starred, bool):
-            raise UserError("“starred” must be true or false.", 400)
-        return json_response(await self.backend.update_chat(chat_id, title=title, system_prompt=prompt,
-                                                            starred=starred))
+        starred = _opt_bool(body, "starred")
+        project_id = _chat_project(body)
+        tools = _chat_tools(body, r)
+        return self._chat(request, await self.backend.update_chat(
+            chat_id, title=title, system_prompt=prompt, starred=starred, project_id=project_id, tools=tools,
+            from_pc=r.from_pc, by=_caller(r)))
 
     async def delete_chat(self, request: web.Request) -> web.Response:
         await self.backend.delete_chat(_chat_id(request))
@@ -790,11 +1121,18 @@ class _Api:
                 raise UserError(f"You can attach up to {MAX_IMAGES} images to one message.", 400)
         if not content.strip() and not images:
             raise UserError("Type a message or attach an image first.", 400)
-        message, assistant_id = await self.backend.send_message(chat_id, content, images or None)
+        force = _force(body)
+        r: AuthResult = request[AUTH_RESULT]
+        message, assistant_id = await self.backend.send_message(
+            chat_id, content, images or None, from_pc=r.from_pc, via=_caller(r), force=force)
         return json_response({"message": message, "assistantId": assistant_id})
 
     async def regenerate(self, request: web.Request) -> web.Response:
-        return json_response({"assistantId": await self.backend.regenerate(_chat_id(request))})
+        chat_id = _chat_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)  # optional: older apps send none, or {}
+        force = _force(body)
+        assistant_id = await self.backend.regenerate(chat_id, from_pc=request[AUTH_RESULT].from_pc, force=force)
+        return json_response({"assistantId": assistant_id})
 
     async def stop(self, request: web.Request) -> web.Response:
         await self.backend.stop_generation(_chat_id(request))
@@ -804,8 +1142,10 @@ class _Api:
         chat_id = _chat_id(request)
         await self.backend.get_chat(chat_id)  # a proper 404 before the stream starts
 
+        from_pc = request[AUTH_RESULT].from_pc
+
         def encode(event: Any) -> bytes:
-            return b"data: " + _json_bytes(event) + b"\n\n"
+            return b"data: " + _json_bytes(event if from_pc else public_event(event)) + b"\n\n"
 
         def on_error(message: str) -> bytes:
             return encode({"type": "error", "error": message})
@@ -830,6 +1170,8 @@ class _Api:
         body = await read_json_object(request, MAX_JSON_BODY)
         if not r.from_pc:
             body = self._check_device_settings(body)
+        for what in self._guarded_changes(body):
+            await self._confirm(what)
         saved = await self.backend.update_settings(body)  # type: ignore[arg-type]
         self.settings_history.note(saved)
         return json_response(saved)
@@ -870,6 +1212,37 @@ class _Api:
                                      None if loaded is current else loaded.get("modelFolders"))
         return body
 
+    def _guarded_changes(self, body: dict[str, Any]) -> list[str]:
+        """What ``Backend.confirm_native`` has to be asked before these settings are saved: one
+        entry per setting of ``GUARDED_SETTINGS`` that the body really changes, to a value the
+        backend can accept. (A value it will refuse needs no question.)
+
+        "Really changes" is what the backend does with the body: it applies the fields that
+        differ from the settings at the body's revision. With a revision this gateway doesn't
+        know, every guarded value that differs from the current one is asked about."""
+        if not any(key in body for key in GUARDED_SETTINGS):
+            return []
+        current: dict[str, Any] = dict(self.backend.settings())
+        self.settings_history.note(current)
+        rev = body.get("revision")
+        loaded = current if rev is None or rev == current.get("revision") else self.settings_history.at(rev)
+        if loaded is None:
+            loaded = current  # a revision this gateway never handed out: nothing is taken on trust
+        asked = []
+        for key, what in GUARDED_SETTINGS.items():
+            if key not in body or body[key] == loaded.get(key) or body[key] == current.get(key):
+                continue
+            value = body[key]
+            if key == "remoteMode":
+                valid = isinstance(value, str) and value in ("off", "tailscale", "lan")
+            elif key == "searxngUrl":
+                valid = clean_searxng_url(value) is not None
+            else:
+                valid = isinstance(value, bool)
+            if valid:
+                asked.append(what)
+        return asked
+
     async def engine(self, request: web.Request) -> web.Response:
         return json_response(await self.backend.engine())
 
@@ -899,10 +1272,166 @@ class _Api:
             # only for the person at the PC, also when the mode itself stays as it is.
             _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_REMOTE)
             how, target = _remote_resolve(body, mode)
+            await self._confirm("remote")
             return json_response(await self.backend.resolve_remote(how, target))
         if mode != self.backend.settings().get("remoteMode"):
             _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_REMOTE)
+            await self._confirm("remote")
         return json_response(await self.backend.set_remote_mode(mode))
+
+    # -- projects ----------------------------------------------------------
+    #
+    # Paired devices may do everything here (docs/API.md says why). Who did it is passed on:
+    # a project that a device wrote to never takes part in screen control.
+
+    async def projects(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.projects())
+
+    async def create_project(self, request: web.Request) -> web.Response:
+        body = await read_json_object(request, MAX_JSON_BODY)
+        name = _opt_str(body, "name", MAX_PROJECT_NAME) or ""
+        if not name.strip():
+            raise UserError(MSG_PROJECT_NAME, 400)
+        description = _opt_str(body, "description", MAX_PROJECT_DESCRIPTION) or ""
+        instructions = _opt_str(body, "instructions", MAX_PROJECT_INSTRUCTIONS) or ""
+        project = await self.backend.create_project(name, description, instructions,
+                                                    by=_caller(request[AUTH_RESULT]))
+        return json_response(project, status=201)
+
+    async def get_project(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.get_project(_project_id(request)))
+
+    async def update_project(self, request: web.Request) -> web.Response:
+        project_id = _project_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        name = _opt_str(body, "name", MAX_PROJECT_NAME)
+        if name is not None and not name.strip():
+            raise UserError(MSG_PROJECT_NAME, 400)
+        description = _opt_str(body, "description", MAX_PROJECT_DESCRIPTION)
+        instructions = _opt_str(body, "instructions", MAX_PROJECT_INSTRUCTIONS)
+        starred = _opt_bool(body, "starred")
+        return json_response(await self.backend.update_project(
+            project_id, name=name, description=description, instructions=instructions, starred=starred,
+            by=_caller(request[AUTH_RESULT])))
+
+    async def delete_project(self, request: web.Request) -> web.Response:
+        project_id = _project_id(request)
+        chats = request.query.get("chats", "keep")
+        if chats not in ("keep", "delete"):
+            raise UserError(MSG_PROJECT_CHATS, 400)
+        await self.backend.delete_project(project_id, delete_chats=chats == "delete",
+                                          by=_caller(request[AUTH_RESULT]))
+        return _ok()
+
+    async def add_project_file(self, request: web.Request) -> web.Response:
+        """In this order, so that a paired device can fill neither memory nor the disk: the
+        announced size; the one upload lock; the backend's own limits; and only then the body."""
+        length = request.content_length
+        if length is None:
+            raise UserError(MSG_UPLOAD_LENGTH, 411)
+        if length > MAX_UPLOAD_BODY:
+            raise UserError(MSG_UPLOAD_TOO_LARGE, 413)
+        project_id = _project_id(request)
+        if self.upload_lock.locked():
+            raise UserError(MSG_UPLOAD_BUSY, 409)
+        async with self.upload_lock:
+            # base64 makes 4 characters of 3 bytes: the file is at most this large.
+            self.backend.check_project_upload(project_id, min(MAX_PROJECT_FILE_BYTES, length * 3 // 4))
+            try:
+                body = await asyncio.wait_for(read_json_object(request, MAX_UPLOAD_BODY), UPLOAD_SECONDS)
+            except asyncio.TimeoutError:
+                raise UserError(MSG_UPLOAD_SLOW, 408) from None
+            name, encoded = body.get("name"), body.get("data")
+            if not isinstance(name, str) or not name.strip() or len(name) > MAX_UPLOAD_NAME:
+                raise UserError(MSG_UPLOAD_NAME, 400)
+            if not isinstance(encoded, str):
+                raise UserError(MSG_UPLOAD_DATA, 400)
+            del body
+            try:
+                data = await asyncio.to_thread(base64.b64decode, encoded, validate=True)
+            except (binascii.Error, ValueError):
+                raise UserError(MSG_UPLOAD_DATA, 400) from None
+            del encoded
+            if not data:
+                raise UserError(MSG_UPLOAD_EMPTY, 400)
+            if len(data) > MAX_PROJECT_FILE_BYTES:
+                raise UserError(MSG_UPLOAD_TOO_LARGE, 413)
+            added = await self.backend.add_project_file(project_id, name, data,
+                                                        added_by=_caller(request[AUTH_RESULT]))
+        return json_response(added, status=201)
+
+    async def delete_project_file(self, request: web.Request) -> web.Response:
+        await self.backend.delete_project_file(_project_id(request), _file_id(request),
+                                               by=_caller(request[AUTH_RESULT]))
+        return _ok()
+
+    async def project_file_text(self, request: web.Request) -> web.Response:
+        project_id, file_id = _project_id(request), _file_id(request)
+        offset = _strict_int_query(request, "offset", 0, 0)
+        limit = _strict_int_query(request, "limit", FILE_TEXT_LIMIT, 1, FILE_TEXT_MAX)
+        return json_response(await self.backend.project_file_text(project_id, file_id, offset, limit))
+
+    async def download_project_file(self, request: web.Request) -> web.StreamResponse:
+        path, name = self.backend.project_file_path(_project_id(request), _file_id(request))
+        found = await asyncio.to_thread(_find_download, path)
+        if found is None:
+            raise UserError(MSG_FILE_GONE, 404)
+        request[SANDBOXED] = True
+        return web.FileResponse(found, headers=download_headers(name))
+
+    # -- web search --------------------------------------------------------
+
+    async def web_status(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.web_status())
+
+    async def web_test(self, request: web.Request) -> web.Response:
+        # A live query to every search service, with the PC's address: the owner's own decision.
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_WEB_TEST)
+        return json_response(await self.backend.web_test())
+
+    # -- screen control and the test report --------------------------------
+    #
+    # There is no route that approves an action: that exists only on the PC's own bar.
+
+    async def stop_screen(self, request: web.Request) -> web.Response:
+        await self.backend.stop_screen()  # anyone who may use Oracle may stop it; never locked
+        return _ok()
+
+    async def screen_check(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SCREEN)
+        return json_response(await self.backend.screen_check())
+
+    async def screen_test(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SCREEN)
+        return json_response(await self.backend.screen_test())
+
+    async def delete_screenshots(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SHOTS_DELETE)
+        await self.backend.delete_screenshots()
+        return _ok()
+
+    async def screenshot(self, request: web.Request) -> web.StreamResponse:
+        """A screenshot of a screen run: for a page of Oracle on the PC and nobody else. A
+        program on the PC that is handed the address (llama-server fetching a picture, a
+        script) is "the PC" too, but it does not send ``Sec-Fetch-Site: same-origin``; and a
+        page of another site cannot send it."""
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SHOTS)
+        if single_header(request, "Sec-Fetch-Site") != "same-origin":
+            raise UserError(MSG_PC_ONLY_SHOTS, 403)
+        chat_id = _chat_id(request)
+        run_id = request.match_info.get("run", "")
+        name = _SHOT_NAME_RE.match(request.match_info.get("name", ""))
+        if not _SHOT_RUN_RE.match(run_id) or name is None:
+            raise UserError(MSG_SHOT_GONE, 404)
+        path = self.backend.screenshot_path(chat_id, run_id, int(name.group(1)))
+        found = await asyncio.to_thread(_find_shot, path, chat_id, run_id)
+        if found is None:
+            raise UserError(MSG_SHOT_GONE, 404)
+        return web.FileResponse(found, headers={"Content-Type": "image/jpeg", "Cache-Control": "no-store"})
+
+    async def diagnose(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_DIAGNOSE)
+        return json_response(await self.backend.diagnose())  # stays open while the checks run (minutes)
 
     async def not_found(self, request: web.Request) -> web.Response:
         raise UserError("Not found.", 404)
@@ -934,9 +1463,9 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r = app.router
     r.add_get("/api/ping", api.ping, name="public:ping")
     r.add_get("/api/auth", api.auth_info, name="public:auth")
-    r.add_post("/api/pair", api.pair, name="public:pair")
+    r.add_post("/api/pair", api.pair, name=ROUTE_PAIR)
 
-    r.add_post("/api/logout", api.logout)
+    r.add_post("/api/logout", api.logout, name=ROUTE_LOGOUT)
     r.add_get("/api/devices", api.devices)
     r.add_patch("/api/devices", api.rename_device)
     r.add_delete("/api/devices", api.delete_device)
@@ -967,8 +1496,28 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_delete("/api/chats/{id}", api.delete_chat)
     r.add_post("/api/chats/{id}/send", api.send)
     r.add_post("/api/chats/{id}/regenerate", api.regenerate)
-    r.add_post("/api/chats/{id}/stop", api.stop)
+    r.add_post("/api/chats/{id}/stop", api.stop, name=ROUTE_CHAT_STOP)
     r.add_get("/api/chats/{id}/stream", api.chat_stream, allow_head=False)
+    r.add_get("/api/chats/{id}/shots/{run}/{name}", api.screenshot, allow_head=False)
+
+    r.add_get("/api/projects", api.projects)
+    r.add_post("/api/projects", api.create_project)
+    r.add_get("/api/projects/{id}", api.get_project)
+    r.add_patch("/api/projects/{id}", api.update_project)
+    r.add_delete("/api/projects/{id}", api.delete_project)
+    r.add_post("/api/projects/{id}/files", api.add_project_file)
+    r.add_delete("/api/projects/{id}/files/{file}", api.delete_project_file)
+    r.add_get("/api/projects/{id}/files/{file}/text", api.project_file_text)
+    r.add_get("/api/projects/{id}/files/{file}/download", api.download_project_file, allow_head=False)
+
+    r.add_get("/api/web/status", api.web_status)
+    r.add_post("/api/web/test", api.web_test)
+
+    r.add_post("/api/screen/stop", api.stop_screen, name=ROUTE_SCREEN_STOP)
+    r.add_post("/api/screen/check", api.screen_check)
+    r.add_post("/api/screen/test", api.screen_test)
+    r.add_delete("/api/screen/shots", api.delete_screenshots)
+    r.add_post("/api/diagnose", api.diagnose)
 
     r.add_get("/api/settings", api.get_settings)
     r.add_put("/api/settings", api.put_settings)

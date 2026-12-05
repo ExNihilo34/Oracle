@@ -2622,3 +2622,1123 @@ async def test_gateway_extra_host_bind_failure_raises_oserror(backend, web_dir, 
             assert r.status == 200
     finally:
         await gw.stop()
+
+
+# ---------------------------------------------------------------------------
+# Oracle 2.0: tools in chats, projects, web search, screen control
+# ---------------------------------------------------------------------------
+
+JSON_TYPE = {"Content-Type": "application/json"}
+OWN_READER_UA = "Mozilla/5.0 (compatible; OracleLocalAI/2.0; a local AI assistant reading this page for its user)"
+NEW_PC_ONLY = (("webSearch", False), ("webSearchDefault", True), ("searxngUrl", "http://192.168.1.5:8080"),
+               ("screenControl", True), ("screenConfirm", "auto"), ("screenMaxActions", 20),
+               ("screenMaxMinutes", 5), ("screenKeepDays", 7))
+# Every route that Oracle 2.0 adds: (method, path with {p}, {f} and {c} for a project, file and chat id).
+NEW_ROUTES = (
+    ("GET", "/api/projects"), ("POST", "/api/projects"), ("GET", "/api/projects/{p}"), ("PATCH", "/api/projects/{p}"),
+    ("DELETE", "/api/projects/{p}"), ("POST", "/api/projects/{p}/files"), ("DELETE", "/api/projects/{p}/files/{f}"),
+    ("GET", "/api/projects/{p}/files/{f}/text"), ("GET", "/api/projects/{p}/files/{f}/download"),
+    ("GET", "/api/web/status"), ("POST", "/api/web/test"), ("POST", "/api/screen/stop"),
+    ("POST", "/api/screen/check"), ("POST", "/api/screen/test"), ("DELETE", "/api/screen/shots"),
+    ("POST", "/api/diagnose"), ("GET", "/api/chats/{c}/shots/abcdefabcdef/1.jpg"),
+)
+
+
+def reached(backend: FakeBackend) -> list[str]:
+    """The backend methods called so far, without the one the gateway asks on every request
+    ("is pairing required on this PC?")."""
+    return [name for name, _ in backend.calls if name != "settings"]
+
+
+def pc(c: TestClient, **extra: str) -> dict[str, str]:
+    """Headers of a request from Oracle's own page on the PC that changes something."""
+    return local(c, **JSON_TYPE, **extra)
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+async def new_project(c: TestClient, headers: dict | None = None, **body) -> dict:
+    r = await c.post("/api/projects", json={"name": "Roof", **body}, headers=headers or local(c))
+    assert r.status == 201, await r.text()
+    return await r.json()
+
+
+async def new_file(c: TestClient, project_id: str, name: str = "notes.txt", data: bytes = b"Hello roof.",
+                   headers: dict | None = None) -> dict:
+    r = await c.post(f"/api/projects/{project_id}/files", json={"name": name, "data": b64(data)},
+                     headers=headers or local(c))
+    assert r.status == 201, await r.text()
+    return await r.json()
+
+
+async def new_chat(c: TestClient, headers: dict | None = None, **body) -> dict:
+    r = await c.post("/api/chats", json=body, headers=headers or local(c))
+    assert r.status == 200, await r.text()
+    return await r.json()
+
+
+class RawRequest:
+    """One HTTP request on a plain socket, so a test decides when (and whether) the body is sent."""
+
+    def __init__(self, c: TestClient, method: str, path: str, *, length: int | None, headers: dict | None = None):
+        self.port = c.port
+        lines = [f"{method} {path} HTTP/1.1", f"Host: 127.0.0.1:{c.port}", f"Origin: http://127.0.0.1:{c.port}",
+                 "Content-Type: application/json", "Connection: close"]
+        if length is not None:
+            lines.append(f"Content-Length: {length}")
+        lines += [f"{k}: {v}" for k, v in (headers or {}).items()]
+        self.head = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
+        self.reader: asyncio.StreamReader | None = None
+        self.writer: asyncio.StreamWriter | None = None
+
+    async def start(self, body: bytes = b"") -> RawRequest:
+        self.reader, self.writer = await asyncio.open_connection("127.0.0.1", self.port)
+        self.writer.write(self.head + body)
+        await self.writer.drain()
+        return self
+
+    async def send(self, body: bytes) -> None:
+        self.writer.write(body)
+        await self.writer.drain()
+
+    async def answer(self, timeout: float = 5.0) -> tuple[int, dict]:
+        """(status, JSON body) as soon as the server has answered (it need not have read the body)."""
+        async def read() -> tuple[bytes, bytes]:
+            head = await self.reader.readuntil(b"\r\n\r\n")
+            length = re.search(rb"(?i)\r\ncontent-length: *([0-9]+)", head)
+            return head, await self.reader.readexactly(int(length.group(1))) if length else b""
+
+        try:
+            head, body = await asyncio.wait_for(read(), timeout)
+        finally:
+            self.writer.close()
+        return int(head.split(b" ", 2)[1]), json.loads(body) if body.strip().startswith(b"{") else {}
+
+
+def test_the_page_and_the_gateway_agree_on_pc_only_settings():
+    """access.js hides what the gateway would refuse: the two lists are one list."""
+    text = (server_mod.Path(__file__).resolve().parents[1] / "oracle/web/assets/ui/access.js").read_text("utf-8")
+    listed = re.search(r"PC_ONLY_SETTINGS = Object\.freeze\(\[(.*?)\]\)", text, re.S)
+    assert listed is not None
+    assert sorted(re.findall(r"'([A-Za-z]+)'", listed.group(1))) == sorted(server_mod.PC_ONLY_SETTINGS)
+    for key, _ in NEW_PC_ONLY:
+        assert key in server_mod.PC_ONLY_SETTINGS
+    assert set(server_mod.GUARDED_SETTINGS) <= set(server_mod.PC_ONLY_SETTINGS)
+
+
+async def test_paired_devices_cannot_change_web_search_or_screen_control(client, backend):
+    token, _ = await paired(client)
+    page = await (await client.get("/api/settings", headers=bearer(token))).json()
+    asked = len(backend.called("confirm_native"))
+    for key, value in NEW_PC_ONLY:
+        assert page[key] != value, key
+        r = await client.put("/api/settings", json={**page, key: value}, headers=bearer(token))
+        assert r.status == 403, key
+        assert (await r.json())["error"] == f"{server_mod.PC_ONLY_SETTINGS[key]} can only be changed on the PC itself."
+        r = await client.put("/api/settings", json={key: value}, headers=bearer(token))  # no revision: the same
+        assert r.status == 403, key
+    assert not backend.called("update_settings") and len(backend.called("confirm_native")) == asked
+    # Sending every one of them back as it was loaded is not changing them.
+    r = await client.put("/api/settings", json={**page, "userName": "Neo"}, headers=bearer(token))
+    assert r.status == 200 and (await r.json())["userName"] == "Neo"
+    for key, _ in NEW_PC_ONLY:
+        r = await client.put("/api/settings", json={key: page[key]}, headers=bearer(token))
+        assert r.status == 200, key
+    # Changed on the PC meanwhile: the phone's old page still sends its old values back, harmlessly.
+    r = await client.put("/api/settings", json={"webSearchDefault": True, "screenMaxActions": 25,
+                                                "searxngUrl": "http://192.168.1.5:8080"}, headers=local(client))
+    assert r.status == 200
+    r = await client.put("/api/settings", json={**page, "userName": "Trinity"}, headers=bearer(token))
+    saved = await r.json()
+    assert r.status == 200 and saved["userName"] == "Trinity"
+    assert (saved["webSearchDefault"], saved["screenMaxActions"], saved["searxngUrl"]) == (
+        True, 25, "http://192.168.1.5:8080")
+
+
+async def test_status_lists_what_this_oracle_can_do(client, backend):
+    st = await (await client.get("/api/status", headers=local(client))).json()
+    assert st["features"] == ["tools", "projects", "screen"]
+    assert st["screen"]["enabled"] is False and st["screen"]["active"] is False
+    backend.features = []
+    assert (await (await client.get("/api/status", headers=local(client))).json())["features"] == []
+
+
+# -- chats: the new keys, and who asked ----------------------------------------
+
+
+async def test_chat_requests_carry_the_project_the_switches_and_who_asked(client, backend):
+    token, dev = await paired(client)
+    project = await new_project(client)
+    chat = await new_chat(client, projectId=project["id"], tools={"web": True}, title="T")
+    assert chat["projectId"] == project["id"] and chat["tools"]["web"] is True and chat["tools"]["webBy"] == "pc"
+    assert backend.called("create_chat")[-1] == ("T", "")  # the old arguments, unchanged
+    assert backend.said("create_chat")[-1] == {"project_id": project["id"], "tools": {"web": True},
+                                               "from_pc": True, "by": "pc"}
+    # A paired device: the same, under its own id.
+    theirs = await new_chat(client, headers=bearer(token), systemPrompt="Be brief.")
+    assert backend.said("create_chat")[-1] == {"project_id": "", "tools": None, "from_pc": False, "by": dev["id"]}
+    assert theirs["systemPromptBy"] == dev["id"] and theirs["tools"] == {"web": False, "webBy": dev["id"]}
+    # An old client's PATCH {title} changes nothing else.
+    r = await client.patch(f"/api/chats/{chat['id']}", json={"title": "New"}, headers=bearer(token))
+    assert r.status == 200 and (await r.json())["projectId"] == project["id"]
+    assert backend.called("update_chat")[-1] == (chat["id"], "New", None, None)
+    assert backend.said("update_chat")[-1] == {"project_id": None, "tools": None, "from_pc": False, "by": dev["id"]}
+    # "" takes the chat out of its project; only the switches that were sent change.
+    r = await client.patch(f"/api/chats/{chat['id']}", json={"projectId": "", "tools": {"web": False}},
+                           headers=bearer(token))
+    body = await r.json()
+    assert r.status == 200 and "projectId" not in body and body["tools"] == {"web": False, "webBy": dev["id"]}
+    assert backend.said("update_chat")[-1] == {"project_id": "", "tools": {"web": False}, "from_pc": False,
+                                               "by": dev["id"]}
+    r = await client.patch(f"/api/chats/{chat['id']}", json={"tools": {}}, headers=local(client))
+    assert r.status == 200 and backend.said("update_chat")[-1]["tools"] is None
+    # The list says which project a chat is in.
+    r = await client.patch(f"/api/chats/{chat['id']}", json={"projectId": project["id"]}, headers=local(client))
+    listed = {c["id"]: c for c in await (await client.get("/api/chats", headers=bearer(token))).json()}
+    assert listed[chat["id"]]["projectId"] == project["id"] and "projectId" not in listed[theirs["id"]]
+
+
+async def test_chat_requests_with_wrong_new_keys(client, backend):
+    token, _ = await paired(client)
+    chat = await new_chat(client)
+    calls = reached(backend)
+    for body, status in (({"projectId": 5}, 400), ({"projectId": ["a"]}, 400), ({"projectId": "../../x"}, 404),
+                         ({"projectId": "ABCDEF12"}, 404), ({"projectId": "a" * 33}, 404),
+                         ({"tools": "web"}, 400), ({"tools": ["web"]}, 400), ({"tools": {"web": "yes"}}, 400),
+                         ({"tools": {"web": 1}}, 400), ({"tools": {"screen": "on"}}, 400)):
+        for r in (await client.post("/api/chats", json=body, headers=local(client)),
+                  await client.patch(f"/api/chats/{chat['id']}", json=body, headers=bearer(token))):
+            assert r.status == status, body
+            if status == 404:
+                assert (await r.json())["error"] == "That project doesn't exist any more."
+    assert reached(backend) == calls, "nothing reached the backend"
+    # A project that is gone (the backend says so).
+    r = await client.post("/api/chats", json={"projectId": "abcdef1234567890"}, headers=local(client))
+    assert r.status == 404 and (await r.json())["error"] == "That project doesn't exist any more."
+    r = await client.patch(f"/api/chats/{chat['id']}", json={"starred": "yes"}, headers=local(client))
+    assert r.status == 400
+
+
+async def test_only_the_pc_switches_screen_control_on_for_a_chat(client, backend):
+    token, _ = await paired(client)
+    chat = await new_chat(client)
+    calls = reached(backend)
+    for r in (await client.post("/api/chats", json={"tools": {"screen": True}}, headers=bearer(token)),
+              await client.patch(f"/api/chats/{chat['id']}", json={"tools": {"screen": True, "web": True}},
+                                 headers=bearer(token))):
+        assert r.status == 403
+        assert (await r.json())["error"] == "Screen control can only be switched on at the PC itself."
+    assert reached(backend) == calls
+    # Switching it off is always allowed.
+    r = await client.patch(f"/api/chats/{chat['id']}", json={"tools": {"screen": False}}, headers=bearer(token))
+    assert r.status == 200
+    # At the PC the backend decides (here: the setting is off).
+    r = await client.patch(f"/api/chats/{chat['id']}", json={"tools": {"screen": True}}, headers=local(client))
+    assert r.status == 409 and (await r.json())["error"] == "Turn on screen control first: Settings → Tools."
+    backend._settings["screenControl"] = True
+    r = await client.patch(f"/api/chats/{chat['id']}", json={"tools": {"screen": True}}, headers=local(client))
+    assert r.status == 200 and (await r.json())["tools"]["screen"] is True
+    assert backend.said("update_chat")[-1] == {"project_id": None, "tools": {"screen": True}, "from_pc": True,
+                                               "by": "pc"}
+
+
+async def test_send_and_regenerate_pass_on_force_and_who_sent_it(client, backend):
+    token, dev = await paired(client)
+    chat = await new_chat(client, tools={"web": True})
+    path = f"/api/chats/{chat['id']}"
+    r = await client.post(f"{path}/send", json={"content": "What's new?", "force": "web_search"}, headers=local(client))
+    assert r.status == 200, await r.text()
+    assert (await r.json())["message"]["via"] == "pc"
+    assert backend.called("send_message")[-1] == (chat["id"], "What's new?", None)
+    assert backend.said("send_message")[-1] == {"from_pc": True, "via": "pc", "force": "web_search"}
+    await client.post(f"{path}/stop", json={}, headers=local(client))
+    r = await client.post(f"{path}/send", json={"content": "And now?"}, headers=bearer(token))
+    assert r.status == 200 and (await r.json())["message"]["via"] == dev["id"]
+    assert backend.said("send_message")[-1] == {"from_pc": False, "via": dev["id"], "force": ""}
+    await client.post(f"{path}/stop", json={}, headers=bearer(token))
+    # Regenerate: the body stays optional (older apps send none, or {}).
+    for kwargs, said in (({}, {"from_pc": False, "force": ""}), ({"json": {}}, {"from_pc": False, "force": ""}),
+                         ({"json": {"force": "web_search"}}, {"from_pc": False, "force": "web_search"}),
+                         ({"json": {"force": ""}}, {"from_pc": False, "force": ""})):
+        r = await client.post(f"{path}/regenerate", headers=bearer(token), **kwargs)
+        assert r.status == 200, (kwargs, await r.text())
+        assert backend.said("regenerate")[-1] == said
+        await client.post(f"{path}/stop", json={}, headers=bearer(token))
+    r = await client.post(f"{path}/regenerate", json={"force": "web_search"}, headers=local(client))
+    assert r.status == 200 and backend.said("regenerate")[-1] == {"from_pc": True, "force": "web_search"}
+    await client.post(f"{path}/stop", json={}, headers=local(client))
+    # Any other value is a mistake of the client.
+    sends, regens = len(backend.called("send_message")), len(backend.called("regenerate"))
+    for force in ("read_page", "computer", "WEB_SEARCH", 1, True, ["web_search"]):
+        r = await client.post(f"{path}/send", json={"content": "x", "force": force}, headers=local(client))
+        assert r.status == 400, force
+        r = await client.post(f"{path}/regenerate", json={"force": force}, headers=local(client))
+        assert r.status == 400, force
+    assert (len(backend.called("send_message")), len(backend.called("regenerate"))) == (sends, regens)
+    # A forced search in a chat without web search: the backend's plain sentence.
+    plain = await new_chat(client)
+    r = await client.post(f"/api/chats/{plain['id']}/send", json={"content": "x", "force": "web_search"},
+                          headers=local(client))
+    assert r.status == 409 and (await r.json())["error"] == "Web search is off in this chat."
+
+
+# -- what a reader that is not the PC gets ----------------------------------------
+
+SECRET = "hunter2 was on the screen"
+TYPE_STEP = {"id": "s2", "kind": "screen", "tool": "computer", "status": "done", "title": "Typed text",
+             "detail": f"Type: {SECRET}", "shot": "abcdefabcdef/2", "typed": len(SECRET), "ms": 40, "at": 3}
+ASK_STEP = {"id": "s3", "kind": "screen", "tool": "computer", "status": "waiting", "title": "Asking",
+            "detail": "Notepad · Untitled", "ask": f"Press Enter\nafter typing: {SECRET}", "shot": "abcdefabcdef/3",
+            "typed": len(SECRET), "public": {"detail": "Notepad · Untitled", "ask": "Press Enter"}}
+BARE_STEP = {"id": "s4", "kind": "screen", "tool": "computer", "status": "waiting", "title": "Asking",
+             "detail": f"Type: {SECRET}", "ask": f"Press Enter\nafter typing: {SECRET}"}  # no marker at all
+CLICK_STEP = {"id": "s1", "kind": "screen", "tool": "computer", "status": "done", "title": "Clicked",
+              "detail": "Notepad · File", "shot": "abcdefabcdef/1", "x": 5}
+SEARCH_STEP = {"id": "s5", "kind": "search", "tool": "web_search", "status": "done", "title": "Searched the web",
+               "detail": "Type: A personality", "result": "5 results"}
+ALL_STEPS = [CLICK_STEP, TYPE_STEP, ASK_STEP, BARE_STEP, SEARCH_STEP]
+
+
+def assert_public_steps(steps: list[dict]) -> None:
+    """What a paired device may see of ALL_STEPS."""
+    assert SECRET not in json.dumps(steps) and "abcdefabcdef" not in json.dumps(steps)
+    by_id = {s["id"]: s for s in steps}
+    assert by_id["s1"] == {k: v for k, v in CLICK_STEP.items() if k != "shot"}  # unknown keys are kept
+    assert by_id["s2"]["detail"] == f"Type ({len(SECRET)} characters)" and by_id["s2"]["typed"] == len(SECRET)
+    assert (by_id["s3"]["detail"], by_id["s3"]["ask"]) == ("Notepad · Untitled", "Press Enter")
+    assert "public" not in by_id["s3"]
+    assert by_id["s4"]["detail"] == f"Type ({len(SECRET)} characters)"
+    assert by_id["s4"]["ask"] == f"Press Enter\nafter typing ({len(SECRET)} characters)"
+    assert by_id["s5"] == SEARCH_STEP  # a search for "Type: ..." is not typed text
+
+
+def test_public_views_copy_and_leave_the_rest_alone():
+    message = {"id": "m1", "role": "assistant", "content": "Done.", "steps": copy_of(ALL_STEPS)}
+    chat = {"id": "c1", "messages": [{"id": "m0", "role": "user", "content": "hi"}, message],
+            "tools": {"web": True, "webBy": "pc", "screen": True, "screenWhy": "x"}}
+    before = json.dumps(chat)
+    public = server_mod.public_chat(chat)
+    assert json.dumps(chat) == before, "the backend's object is not changed"
+    assert public["tools"] == {"web": True, "webBy": "pc"}
+    assert public["messages"][0] is chat["messages"][0]
+    assert_public_steps(public["messages"][1]["steps"])
+    assert_public_steps(server_mod.public_event({"type": "done", "messageId": "m1", "message": message})["message"]["steps"])
+    assert server_mod.public_event({"type": "step", "messageId": "m1", "step": TYPE_STEP,
+                                    "sources": [{"n": 1}]}) == {
+        "type": "step", "messageId": "m1", "sources": [{"n": 1}],
+        "step": {**{k: v for k, v in TYPE_STEP.items() if k != "shot"}, "detail": f"Type ({len(SECRET)} characters)"}}
+    delta = {"type": "delta", "messageId": "m1", "content": "x"}
+    assert server_mod.public_event(delta) is delta
+    # Odd shapes pass through; they are the backend's to clean.
+    for odd in (None, "x", [], {"messages": "x"}, {"messages": [None, {"steps": "x"}, {"steps": [None, 3]}]}):
+        assert server_mod.public_chat(odd) == odd
+    assert server_mod.public_status({"app": {}}) == {"app": {}}
+    assert server_mod.typed_line(5) == "Type (5 characters)" and server_mod.typed_line("x") == "Type (0 characters)"
+
+
+def copy_of(value):
+    return json.loads(json.dumps(value))
+
+
+async def test_screenshots_and_typed_text_stay_on_the_pc_in_chats_and_events(client, backend):
+    token, _ = await paired(client)
+    backend._settings["screenControl"] = True
+    backend.hold_generation()
+    chat = await new_chat(client, tools={"screen": True})
+    r = await client.post(f"/api/chats/{chat['id']}/send", json={"content": "Open Notepad"}, headers=local(client))
+    assistant_id = (await r.json())["assistantId"]
+    backend._chats[chat["id"]]["messages"][-1]["steps"] = copy_of(ALL_STEPS[:1])
+    readers = {}
+    for who, headers in (("pc", local(client)), ("device", bearer(token))):
+        resp = await client.get(f"/api/chats/{chat['id']}/stream", headers=headers)
+        readers[who] = (resp, SSE(resp))
+    try:
+        snaps = {who: SSE.data(await sse.event()) for who, (_, sse) in readers.items()}
+        assert snaps["pc"]["message"]["steps"] == [CLICK_STEP]
+        assert snaps["device"]["message"]["steps"] == [{k: v for k, v in CLICK_STEP.items() if k != "shot"}]
+        backend._chats[chat["id"]]["messages"][-1]["steps"] = copy_of(ALL_STEPS)
+        for step in ALL_STEPS[1:]:
+            backend.emit(chat["id"], {"type": "step", "messageId": assistant_id, "step": copy_of(step)})
+        events = {who: [SSE.data(await sse.event()) for _ in ALL_STEPS[1:]] for who, (_, sse) in readers.items()}
+        assert [e["step"] for e in events["pc"]] == ALL_STEPS[1:]
+        assert all(e["type"] == "step" and e["messageId"] == assistant_id for e in events["device"])
+        assert_public_steps([snaps["device"]["message"]["steps"][0], *(e["step"] for e in events["device"])])
+        backend.release_generation()
+        done = {}
+        for who, (_, sse) in readers.items():
+            while who not in done:
+                event = SSE.data(await sse.event())
+                if event["type"] == "done":
+                    done[who] = event
+        assert done["pc"]["message"]["steps"] == ALL_STEPS
+        assert_public_steps(done["device"]["message"]["steps"])
+    finally:
+        for resp, _ in readers.values():
+            resp.close()
+    # The chat itself, as each reads it afterwards (GET, and the answers to PATCH and POST).
+    on_pc = await (await client.get(f"/api/chats/{chat['id']}", headers=local(client))).json()
+    assert on_pc["messages"][-1]["steps"] == ALL_STEPS and on_pc["tools"]["screen"] is True
+    for r in (await client.get(f"/api/chats/{chat['id']}", headers=bearer(token)),
+              await client.patch(f"/api/chats/{chat['id']}", json={"starred": True}, headers=bearer(token))):
+        seen = await r.json()
+        assert r.status == 200 and SECRET not in json.dumps(seen)
+        assert_public_steps(seen["messages"][-1]["steps"])
+        assert "screen" not in seen["tools"] and seen["tools"]["web"] is False
+    fresh = await new_chat(client, headers=bearer(token))
+    assert "screen" not in fresh["tools"]
+
+
+async def test_the_question_on_the_bar_reaches_other_devices_without_typed_text(client, backend):
+    token, _ = await paired(client)
+    backend.screen.update(active=True, chatId="abcdef1234567890", action=3, state="waiting", phase="asking",
+                          ask=f"Type: {SECRET}", typed=len(SECRET))
+    on_pc = await (await client.get("/api/status", headers=local(client))).json()
+    assert on_pc["screen"]["ask"] == f"Type: {SECRET}"
+    seen = await (await client.get("/api/status", headers=bearer(token))).json()
+    assert seen["screen"]["ask"] == f"Type ({len(SECRET)} characters)"
+    assert (seen["screen"]["state"], seen["screen"]["action"], seen["screen"]["active"]) == ("waiting", 3, True)
+    # The event stream: the first status and every later one.
+    resp = await client.get("/api/events", headers=bearer(token))
+    try:
+        sse = SSE(resp)
+        first = SSE.data(await sse.event())
+        assert first["screen"]["ask"] == f"Type ({len(SECRET)} characters)"
+        backend.screen.update(ask=f"Press Enter\nafter typing: {SECRET}", public={"ask": "Press Enter"})
+        backend.publish()
+        later = SSE.data(await sse.event())
+        assert later["screen"]["ask"] == "Press Enter" and "public" not in later["screen"]
+        backend.screen.pop("public")
+        backend.screen.pop("typed")
+        backend.publish()
+        bare = SSE.data(await sse.event())
+        assert bare["screen"]["ask"] == f"Press Enter\nafter typing ({len(SECRET)} characters)"
+    finally:
+        resp.close()
+    resp = await client.get("/api/events", headers=local(client))
+    try:
+        assert SECRET in SSE.data(await SSE(resp).event())["screen"]["ask"]
+    finally:
+        resp.close()
+
+
+# -- 423 while Oracle controls the screen --------------------------------------------
+
+
+async def test_nothing_changes_while_oracle_controls_the_screen(client, classic, backend, echo):
+    from oracle.schema import MSG_LOCKED_DEVICE, MSG_LOCKED_PC
+
+    token, dev = await paired(client)
+    chat = await new_chat(client)
+    project = await new_project(client)
+    backend.locked = True
+    calls = reached(backend)
+    unsafe = [("POST", "/api/chats"), ("PATCH", f"/api/chats/{chat['id']}"), ("DELETE", f"/api/chats/{chat['id']}"),
+              ("POST", f"/api/chats/{chat['id']}/send"), ("POST", f"/api/chats/{chat['id']}/regenerate"),
+              ("PUT", "/api/settings"), ("POST", "/api/models/select"), ("POST", "/api/models/unload"),
+              ("POST", "/api/models/settings"), ("POST", "/api/models/download"), ("DELETE", "/api/models?id=x"),
+              ("POST", "/api/devices/pair-code"), ("PATCH", f"/api/devices?id={dev['id']}"),
+              ("DELETE", f"/api/devices?id={dev['id']}"), ("POST", "/api/remote"), ("POST", "/api/engine/install"),
+              ("POST", "/api/server/restart"), ("POST", "/api/projects"), ("PATCH", f"/api/projects/{project['id']}"),
+              ("DELETE", f"/api/projects/{project['id']}"), ("POST", f"/api/projects/{project['id']}/files"),
+              ("POST", "/api/web/test"), ("POST", "/api/screen/check"), ("POST", "/api/screen/test"),
+              ("DELETE", "/api/screen/shots"), ("POST", "/api/diagnose"), ("POST", "/api/nothing-here"),
+              ("POST", "/v1/chat/completions"), ("POST", "/v1/embeddings"), ("DELETE", "/v1/anything")]
+    for method, path in unsafe:
+        for headers, sentence in ((pc(client), MSG_LOCKED_PC), (bearer(token, **JSON_TYPE), MSG_LOCKED_DEVICE)):
+            r = await client.request(method, path, data=b'{"content": "x", "model": "m"}', headers=headers)
+            assert r.status == 423, (method, path)
+            assert (await r.json())["error"] == sentence
+    assert MSG_LOCKED_PC == "Oracle is controlling the screen right now. Stop it first (press Esc), then try again."
+    assert MSG_LOCKED_DEVICE == ("Oracle is controlling the PC right now. Stop it (here, or with Esc on the PC), "
+                                 "then try again.")
+    assert set(reached(backend)[len(calls):]) == {"locked_reason"}, "nothing else reached the backend"
+    assert not echo.app[ECHO_REQUESTS]
+    # Reading goes on, for everyone.
+    for path in ("/api/status", "/api/chats", f"/api/chats/{chat['id']}", "/api/settings", "/api/projects",
+                 "/api/web/status", "/v1/models", "/"):
+        for headers in (local(client), bearer(token)):
+            assert (await client.get(path, headers=headers)).status == 200, path
+    resp = await client.get("/api/events", headers=bearer(token))
+    assert resp.status == 200
+    resp.close()
+    # A stranger learns nothing, and a key for /v1 is told the same as everyone.
+    assert (await client.post("/api/chats", json={}, headers=remote())).status == 401
+    api_token, _ = await paired_while_locked(client, backend)
+    r = await client.post("/v1/chat/completions", json={"model": "m"}, headers=bearer(api_token))
+    assert r.status == 423 and (await r.json())["error"] == MSG_LOCKED_DEVICE
+    assert (await client.post("/api/chats", json={}, headers=bearer(api_token))).status == 403
+    # The classic page talks to llama-server with Oracle's own key: every request there, reads too.
+    for method, path in (("GET", "/"), ("GET", "/v1/models"), ("GET", "/props?model=x"), ("HEAD", "/"),
+                         ("POST", "/v1/chat/completions"), ("POST", "/models/load"), ("DELETE", "/slots/0")):
+        r = await classic.request(method, path, headers={"Origin": origin(classic), **JSON_TYPE},
+                                  data=None if method in ("GET", "HEAD") else b"{}")
+        assert r.status == 423, (method, path)
+        if method != "HEAD":
+            assert (await r.json())["error"] == MSG_LOCKED_PC
+    assert (await classic.get("/", headers={"Authorization": f"Bearer {api_token}"})).status == 401
+    assert not echo.app[ECHO_REQUESTS] or all(q["path"] in ("/v1/models",) for q in echo.app[ECHO_REQUESTS])
+    # The four that always answer: stopping a reply, pairing, signing out, and stopping the run.
+    r = await client.post(f"/api/chats/{chat['id']}/stop", json={}, headers=bearer(token))
+    assert r.status == 200 and backend.called("stop_generation")
+    r = await client.post("/api/pair", json={"code": "WRONG-CODE"}, headers=remote("100.99.99.99"))
+    assert r.status == 400  # an ordinary wrong code, not 423
+    other, _ = await paired_while_locked(client, backend, kind="app")
+    assert (await client.post("/api/logout", json={}, headers=bearer(other))).status == 200
+    assert (await client.get("/api/status", headers=bearer(other))).status == 401
+    r = await client.post("/api/screen/stop", json={}, headers=bearer(token))
+    assert r.status == 200 and await r.json() == {"ok": True} and backend.called("stop_screen")
+    # ... which ends it.
+    assert (await client.post("/api/chats", json={}, headers=bearer(token))).status == 200
+    assert (await classic.get("/")).status == 200
+
+
+async def paired_while_locked(c: TestClient, backend: FakeBackend, kind: str = "api") -> tuple[str, dict]:
+    """A code can't be made during a run (423), but one made before still pairs."""
+    backend.locked = False
+    r = await c.post("/api/devices/pair-code", json={"kind": kind}, headers=local(c))
+    code = (await r.json())["code"]
+    backend.locked = True
+    r = await pair(c, code, kind=kind, name="Editor", ip="100.77.77.77")
+    assert r.status == 200, await r.text()
+    body = await r.json()
+    return body["token"], body["device"]
+
+
+# -- the click on the PC that guarded actions wait for ---------------------------
+
+
+async def test_guarded_actions_wait_for_a_yes_on_the_pc(client, backend):
+    backend._settings["screenControl"] = True
+    backend.native_answer = False
+    codes = get_auth(client.server.app).codes
+    settings = backend.settings()
+
+    async def refused(r: aiohttp.ClientResponse, what: str) -> None:
+        assert r.status == 403, await r.text()
+        assert (await r.json())["error"] == "Not confirmed on the PC."
+        assert backend.called("confirm_native")[-1] == (what,)
+
+    await refused(await client.post("/api/devices/pair-code", json={}, headers=local(client)), "pair-code")
+    await refused(await client.post("/api/devices/pair-code", json={"kind": "app"}, headers=local(client)), "pair-code")
+    await refused(await client.post("/api/devices/pair-code", json={"kind": "api"}, headers=local(client)), "api-key")
+    assert len(codes) == 0, "no code was made"
+    await refused(await client.post("/api/remote", json={"mode": "lan"}, headers=local(client)), "remote")
+    await refused(await client.post("/api/remote", json={"mode": "tailscale", "resolve": "keep-both"},
+                                    headers=local(client)), "remote")
+    await refused(await client.post("/api/remote", json={"mode": "tailscale", "resolve": "replace",
+                                                         "target": "http://127.0.0.1:3000"},
+                                    headers=local(client)), "remote")
+    assert not backend.called("set_remote_mode") and not backend.called("resolve_remote")
+    for key, value, what in (("remoteMode", "lan", "remote"), ("requireLoginOnPC", True, "requireLoginOnPC"),
+                             ("searxngUrl", "http://192.168.1.5:8080", "searxngUrl")):
+        await refused(await client.put("/api/settings", json={**settings, key: value}, headers=local(client)), what)
+        await refused(await client.put("/api/settings", json={key: value}, headers=local(client)), what)
+    assert not backend.called("update_settings")
+    asked = len(backend.called("confirm_native"))
+
+    # With a Yes, each is carried out (and one request asks once per guarded thing it changes).
+    backend.native_answer = True
+    assert (await client.post("/api/devices/pair-code", json={}, headers=local(client))).status == 200
+    assert len(codes) == 1
+    r = await client.put("/api/settings", json={**settings, "searxngUrl": "http://192.168.1.5:8080",
+                                                "requireLoginOnPC": False, "userName": "Neo"}, headers=local(client))
+    assert r.status == 200 and (await r.json())["searxngUrl"] == "http://192.168.1.5:8080"
+    assert backend.called("confirm_native")[asked:] == [("pair-code",), ("searxngUrl",)]
+    r = await client.post("/api/remote", json={"mode": "lan"}, headers=local(client))
+    assert r.status == 200 and backend.called("confirm_native")[-1] == ("remote",)
+
+
+async def test_no_question_for_what_is_not_allowed_wrong_or_unchanged(client, backend):
+    token, _ = await paired(client)
+    backend._settings["screenControl"] = True
+    backend.native_answer = False
+    asked_before = len(backend.called("confirm_native"))
+    settings = backend.settings()
+    # A caller that may not do the thing never causes a question.
+    for r in (await client.post("/api/devices/pair-code", json={}, headers=bearer(token)),
+              await client.post("/api/remote", json={"mode": "lan"}, headers=bearer(token)),
+              await client.post("/api/remote", json={"mode": "tailscale", "resolve": "keep-both"},
+                                headers=bearer(token)),
+              await client.put("/api/settings", json={"searxngUrl": "http://192.168.1.5"}, headers=bearer(token)),
+              await client.put("/api/settings", json={"requireLoginOnPC": True}, headers=bearer(token)),
+              await client.put("/api/settings", json={"remoteMode": "lan"}, headers=bearer(token))):
+        assert r.status == 403 and "PC itself" in (await r.json())["error"]
+    assert (await client.post("/api/devices/pair-code", json={}, headers=remote())).status == 401
+    # Nor does a request that is wrong anyway.
+    assert (await client.post("/api/devices/pair-code", json={"kind": "robot"}, headers=local(client))).status == 400
+    assert (await client.post("/api/remote", json={"mode": "everywhere"}, headers=local(client))).status == 400
+    assert (await client.post("/api/remote", json={"mode": "lan", "resolve": "replace"},
+                              headers=local(client))).status == 400
+    for bad in ("ftp://192.168.1.5", "http://user:pw@192.168.1.5", "search me", 5, "http://" + "a" * 300 + ".example"):
+        r = await client.put("/api/settings", json={"searxngUrl": bad}, headers=local(client))
+        assert r.status == 200 and (await r.json())["searxngUrl"] == "", bad  # the fake backend drops it
+    await client.put("/api/settings", json={"requireLoginOnPC": "yes", "remoteMode": "moon"}, headers=local(client))
+    # Nor one that changes nothing guarded: the same values sent back, other settings, the same mode.
+    r = await client.put("/api/settings", json={**settings, "userName": "Neo", "webSearch": False},
+                         headers=local(client))
+    assert r.status == 200 and (await r.json())["webSearch"] is False
+    r = await client.put("/api/settings", json={"searxngUrl": "", "remoteMode": "off", "requireLoginOnPC": False},
+                         headers=local(client))
+    assert r.status == 200
+    assert (await client.post("/api/remote", json={"mode": "off"}, headers=local(client))).status == 200
+    assert (await client.post("/api/remote", json={"mode": "off"}, headers=bearer(token))).status == 200
+    assert len(backend.called("confirm_native")) == asked_before
+    # A page that loaded older settings sends them all back: what it did not change is not asked about.
+    r = await client.put("/api/settings", json={**settings, "userName": "Trinity"}, headers=local(client))
+    assert r.status == 200 and len(backend.called("confirm_native")) == asked_before
+    # A revision the gateway never handed out is not taken on trust: the question comes first.
+    r = await client.put("/api/settings", json={"revision": 5, "searxngUrl": "http://192.168.1.5"},
+                         headers=local(client))
+    assert r.status == 403 and backend.called("confirm_native")[-1] == ("searxngUrl",)
+    backend.native_answer = True
+    r = await client.put("/api/settings", json={"revision": 5, "searxngUrl": "http://192.168.1.5"},
+                         headers=local(client))
+    assert r.status == 409  # ... and then the backend's own "reload the page"
+
+
+async def test_guarded_actions_pass_at_once_while_screen_control_is_off(client, backend):
+    backend.native_answer = False  # nobody is asked: the backend answers True by itself
+    assert (await client.post("/api/devices/pair-code", json={}, headers=local(client))).status == 200
+    assert (await client.post("/api/remote", json={"mode": "lan"}, headers=local(client))).status == 200
+    r = await client.put("/api/settings", json={"searxngUrl": "http://192.168.1.5:8080"}, headers=local(client))
+    assert r.status == 200 and (await r.json())["searxngUrl"] == "http://192.168.1.5:8080"
+
+
+# -- projects ---------------------------------------------------------------------------
+
+
+async def test_projects_from_the_pc_and_from_a_paired_device(client, backend, tmp_path):
+    backend.files_dir = tmp_path / "project-files"
+    token, dev = await paired(client)
+    for headers, who in ((local(client), "pc"), (bearer(token), dev["id"])):
+        project = await new_project(client, headers, description="Quotes", instructions="Answer in German.")
+        pid = project["id"]
+        assert (project["name"], project["instructionsBy"], project["files"]) == ("Roof", who, [])
+        assert backend.called("create_project")[-1] == ("Roof", "Quotes", "Answer in German.")
+        assert backend.said("create_project")[-1] == {"by": who}
+        listed = await (await client.get("/api/projects", headers=headers)).json()
+        assert listed[0]["id"] == pid and listed[0]["files"] == 0 and listed[0]["chats"] == 0
+        r = await client.patch(f"/api/projects/{pid}", json={"name": "Roof 2", "starred": True}, headers=headers)
+        assert r.status == 200 and (await r.json())["starred"] is True
+        assert backend.said("update_project")[-1] == {"name": "Roof 2", "description": None, "instructions": None,
+                                                      "starred": True, "by": who}
+        added = await new_file(client, pid, "Offer roof.txt", b"The roof costs 12,000.", headers)
+        assert (added["name"], added["addedBy"], added["status"]) == ("Offer roof.txt", who, "processing")
+        assert backend.called("add_project_file")[-1] == (pid, "Offer roof.txt", b"The roof costs 12,000.")
+        assert backend.said("add_project_file")[-1] == {"added_by": who}
+        assert backend.called("check_project_upload")[-1][0] == pid
+        opened = await (await client.get(f"/api/projects/{pid}", headers=headers)).json()
+        assert [f["id"] for f in opened["files"]] == [added["id"]] and opened["knowledge"]["mode"] == "full"
+        files = f"/api/projects/{pid}/files/{added['id']}"
+        text = await (await client.get(f"{files}/text", headers=headers)).json()
+        assert text == {"text": "The roof costs 12,000.", "offset": 0, "total": 22}
+        assert backend.called("project_file_text")[-1] == (pid, added["id"], 0, 20_000)
+        r = await client.get(f"{files}/download", headers=headers)
+        assert r.status == 200 and await r.read() == b"The roof costs 12,000."
+        r = await client.delete(files, headers={**headers, **JSON_TYPE})
+        assert r.status == 200 and await r.json() == {"ok": True}
+        assert backend.said("delete_project_file")[-1] == {"by": who}
+        assert (await client.get(f"{files}/text", headers=headers)).status == 404
+        chat = await new_chat(client, headers, projectId=pid)
+        r = await client.delete(f"/api/projects/{pid}?chats=delete", headers={**headers, **JSON_TYPE})
+        assert r.status == 200 and await r.json() == {"ok": True}
+        assert backend.said("delete_project")[-1] == {"delete_chats": True, "by": who}
+        assert (await client.get(f"/api/chats/{chat['id']}", headers=headers)).status == 404
+        r = await client.get(f"/api/projects/{pid}", headers=headers)
+        assert r.status == 404 and (await r.json())["error"] == "That project doesn't exist any more."
+    # The default keeps the chats.
+    project = await new_project(client)
+    chat = await new_chat(client, projectId=project["id"])
+    for query in ("", "?chats=keep"):
+        if query:
+            project = await new_project(client)
+        r = await client.delete(f"/api/projects/{project['id']}{query}", headers=pc(client))
+        assert r.status == 200 and backend.said("delete_project")[-1] == {"delete_chats": False, "by": "pc"}
+    assert "projectId" not in await (await client.get(f"/api/chats/{chat['id']}", headers=local(client))).json()
+
+
+async def test_project_requests_are_checked_before_the_backend_sees_them(client, backend):
+    project = await new_project(client)
+    pid = project["id"]
+    added = await new_file(client, pid)
+    calls = reached(backend)
+    for body in ({}, {"name": ""}, {"name": "   "}, {"name": 5}, {"name": "x" * 201},
+                 {"name": "Roof", "description": "x" * 2001}, {"name": "Roof", "instructions": 5},
+                 {"name": "Roof", "instructions": "x" * 200_001}):
+        r = await client.post("/api/projects", json=body, headers=local(client))
+        assert r.status == 400, body
+    r = await client.post("/api/projects", json={"name": " "}, headers=local(client))
+    assert (await r.json())["error"] == "Give the project a name."
+    for body in ({"name": " "}, {"name": 5}, {"starred": "yes"}, {"description": ["x"]}, {"name": "x" * 201}):
+        assert (await client.patch(f"/api/projects/{pid}", json=body, headers=local(client))).status == 400, body
+    assert (await client.delete(f"/api/projects/{pid}?chats=maybe", headers=pc(client))).status == 400
+    # Ids are checked with the chat-id pattern before they go anywhere.
+    for bad in ("ABCDEF12", "abc", "a" * 33, "..%2F..%2Fconfig", "abcdef12.json", "abcdef12%00"):
+        for method, path in (("GET", f"/api/projects/{bad}"), ("PATCH", f"/api/projects/{bad}"),
+                             ("DELETE", f"/api/projects/{bad}"), ("POST", f"/api/projects/{bad}/files"),
+                             ("GET", f"/api/projects/{bad}/files/{added['id']}/text"),
+                             ("GET", f"/api/projects/{bad}/files/{added['id']}/download"),
+                             ("DELETE", f"/api/projects/{bad}/files/{added['id']}")):
+            r = await raw_path(client, method, path, data=b'{"name": "x", "data": "eA=="}', headers=pc(client))
+            assert r.status == 404, (method, path)
+            assert (await r.json())["error"] == "That project doesn't exist any more."
+        for method, path in (("GET", f"/api/projects/{pid}/files/{bad}/text"),
+                             ("GET", f"/api/projects/{pid}/files/{bad}/download"),
+                             ("DELETE", f"/api/projects/{pid}/files/{bad}")):
+            r = await raw_path(client, method, path, headers=pc(client))
+            assert r.status == 404, (method, path)
+            assert (await r.json())["error"] == "That file isn't in the project any more."
+    # The bounds of a text request: nothing is clamped.
+    text = f"/api/projects/{pid}/files/{added['id']}/text"
+    for query in ("offset=-1", "offset=x", "offset=1.5", "offset=9999999999999", "limit=0", "limit=200001",
+                  "limit=-5", "limit=many", "limit=1e3"):
+        assert (await client.get(f"{text}?{query}", headers=local(client))).status == 400, query
+    assert reached(backend) == calls, "nothing reached the backend"
+    for query, args in (("", (0, 20_000)), ("offset=6&limit=4", (6, 4)), ("limit=200000", (0, 200_000)),
+                        ("offset=5000", (5000, 20_000)), ("offset=&limit=", (0, 20_000))):
+        r = await client.get(f"{text}?{query}", headers=local(client))
+        assert r.status == 200 and backend.called("project_file_text")[-1] == (pid, added["id"], *args)
+    r = await client.get(f"{text}?offset=6&limit=4", headers=local(client))
+    assert await r.json() == {"text": "roof", "offset": 6, "total": 11}
+    # A project or file the backend no longer has.
+    assert (await client.get("/api/projects/abcdef1234567890", headers=local(client))).status == 404
+    r = await client.get(f"/api/projects/{pid}/files/abcdef123456/download", headers=local(client))
+    assert r.status == 404 and (await r.json())["error"] == "That file isn't in the project any more."
+    backend.failures["create_project"] = UserError("You can have up to 200 projects.", 409)
+    r = await client.post("/api/projects", json={"name": "One more"}, headers=local(client))
+    assert r.status == 409 and (await r.json())["error"] == "You can have up to 200 projects."
+
+
+async def raw_path(c: TestClient, method: str, path: str, **kwargs) -> aiohttp.ClientResponse:
+    """A request whose path is sent exactly as written (no ``..`` or ``%2F`` tidied away)."""
+    from yarl import URL
+
+    return await c.session.request(method, URL(f"http://127.0.0.1:{c.port}{path}", encoded=True), **kwargs)
+
+
+async def test_a_download_is_always_a_download(client, backend, tmp_path):
+    backend.files_dir = tmp_path / "project-files"
+    token, _ = await paired(client)
+    project = await new_project(client)
+    page = b"<!doctype html><script>fetch('/api/chats')</script>"
+    added = await new_file(client, project["id"], "page.html", page)
+    path = f"/api/projects/{project['id']}/files/{added['id']}/download"
+    for name, fallback, star in (
+            ("page.html", "page.html", "page.html"),
+            ('evil"; filename="x.exe\r\nSet-Cookie: a=1', "evil__ filename=_x.exeSet-Cookie_ a=1",
+             "evil%22%3B%20filename%3D%22x.exeSet-Cookie%3A%20a%3D1"),
+            ("..\\..\\Dach/Angebot für Müller.pdf", "_.._Dach_Angebot f_r M_ller.pdf",
+             "_.._Dach_Angebot%20f%C3%BCr%20M%C3%BCller.pdf"),
+            ("報告書.html", "___.html", "%E5%A0%B1%E5%91%8A%E6%9B%B8.html"),
+            ("", "file", "file"), (None, "file", "file"), ("\x00\x1f", "file", "file"), ("...", "file", "file")):
+        backend._files[project["id"]][added["id"]]["name"] = name
+        for headers in (local(client), bearer(token)):
+            r = await client.get(path, headers=headers)
+            assert r.status == 200 and await r.read() == page, name
+            assert r.headers["Content-Type"] == "application/octet-stream"
+            assert r.headers["Content-Disposition"] == f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{star}"
+            assert r.headers["Content-Security-Policy"] == "sandbox"
+            assert r.headers["X-Content-Type-Options"] == "nosniff"
+            assert r.headers["Cache-Control"] == "no-store" and "Set-Cookie" not in r.headers
+    for name in ('a"b', "a\\b", "a/b", "a\rb\nc", "a;b", "ü"):
+        disposition = server_mod.download_headers(name)["Content-Disposition"]
+        inner = disposition[len('attachment; filename="'):disposition.index('"; filename*=')]
+        assert not re.search(r'["\\/\r\n;]|[^ -~]', inner), name
+        assert re.fullmatch(r"[A-Za-z0-9._~%-]+", disposition.split("filename*=UTF-8''")[1]), name
+    # Every other answer keeps Oracle's own policy.
+    r = await client.get("/api/projects", headers=local(client))
+    assert r.headers["Content-Security-Policy"].startswith("default-src 'self'")
+    # The file is gone from the disk: a plain 404, not an error page.
+    (backend.files_dir / project["id"] / added["id"]).unlink()
+    r = await client.get(path, headers=local(client))
+    assert r.status == 404 and (await r.json())["error"] == "That file isn't in the project any more."
+    assert r.headers["Content-Security-Policy"].startswith("default-src 'self'")
+
+
+async def test_upload_checks_come_before_the_body(client, backend, tmp_path, monkeypatch):
+    backend.files_dir = tmp_path / "project-files"
+    token, _ = await paired(client)
+    project = await new_project(client)
+    path = f"/api/projects/{project['id']}/files"
+    body = json.dumps({"name": "notes.txt", "data": b64(b"x" * 3000)}).encode()
+
+    # 1. The announced size. No Content-Length: 411.
+    async def pieces():
+        yield body
+
+    r = await client.post(path, data=pieces(), headers=pc(client))
+    assert r.status == 411 and (await r.json())["error"] == "Oracle couldn't tell how large the file is. Try again."
+    # Over 28 MiB: 413 from the header alone (not one byte of the body is sent here).
+    assert server_mod.MAX_UPLOAD_BODY == 28 * 1024 * 1024
+    for length in (server_mod.MAX_UPLOAD_BODY + 1, 10**12):
+        req = await RawRequest(client, "POST", path, length=length).start()
+        status, answer = await req.answer()
+        assert status == 413 and answer["error"] == "This file is larger than 20 MB."
+    assert not backend.called("check_project_upload")
+
+    # 2. One upload at a time for the whole PC, and the lock is taken before the body is read:
+    # the first upload has sent its headers only, and the second is already turned away.
+    first = await RawRequest(client, "POST", path, length=len(body)).start(body[:10])
+    for _ in range(200):
+        if backend.called("check_project_upload"):
+            break
+        await asyncio.sleep(0.01)
+    assert backend.called("check_project_upload") == [(project["id"], len(body) * 3 // 4)]
+    other = await new_project(client, name="Other")
+    for headers in (local(client), bearer(token)):
+        r = await client.post(f"/api/projects/{other['id']}/files", json={"name": "b.txt", "data": b64(b"y")},
+                              headers=headers)
+        assert r.status == 409
+        assert (await r.json())["error"] == "Another file is being uploaded. Try again in a moment."
+    assert len(backend.called("check_project_upload")) == 1 and not backend.called("add_project_file")
+    await first.send(body[10:])
+    status, answer = await first.answer()
+    assert status == 201 and answer["name"] == "notes.txt" and answer["sizeBytes"] == 3000
+    await new_file(client, other["id"], "b.txt", b"y", bearer(token))  # the lock is free again
+
+    # 3. The backend's own limits, still before the body: no room (507), a full project (409), gone (404).
+    backend.upload_room = 100
+    req = await RawRequest(client, "POST", path, length=len(body)).start()
+    status, answer = await req.answer()
+    assert status == 507 and "2 GB" in answer["error"]
+    backend.upload_room = 2 * 1024**3
+    backend.failures["check_project_upload"] = UserError("A project can hold up to 50 files. Remove one first.", 409)
+    req = await RawRequest(client, "POST", path, length=len(body)).start()
+    assert (await req.answer())[0] == 409
+    del backend.failures["check_project_upload"]
+    req = await RawRequest(client, "POST", "/api/projects/abcdef1234567890/files", length=len(body)).start()
+    status, answer = await req.answer()
+    assert status == 404 and answer["error"] == "That project doesn't exist any more."
+    assert len(backend.called("add_project_file")) == 2
+    # A file can be at most 20 MB, however large the body says it is.
+    checks = len(backend.called("check_project_upload"))
+    req = await RawRequest(client, "POST", path, length=server_mod.MAX_UPLOAD_BODY).start()
+    for _ in range(200):
+        if len(backend.called("check_project_upload")) > checks:
+            break
+        await asyncio.sleep(0.01)
+    assert backend.called("check_project_upload")[-1] == (project["id"], 20 * 1024 * 1024)
+    req.writer.close()  # the upload is given up: the lock must come free
+    for _ in range(200):
+        r = await client.post(path, json={"name": "c.txt", "data": b64(b"z")}, headers=local(client))
+        if r.status != 409:
+            break
+        await asyncio.sleep(0.01)
+    assert r.status == 201
+
+    # 4. Only then the body itself.
+    adds = len(backend.called("add_project_file"))
+    for bad in ({}, {"name": "a.txt"}, {"data": "eA=="}, {"name": "", "data": "eA=="}, {"name": 5, "data": "eA=="},
+                {"name": "  ", "data": "eA=="}, {"name": "x" * 1001, "data": "eA=="}, {"name": "a.txt", "data": 5},
+                {"name": "a.txt", "data": "not base64!"}, {"name": "a.txt", "data": "eA"},
+                {"name": "a.txt", "data": "data:text/plain;base64,eA=="}, {"name": "a.txt", "data": ""}):
+        r = await client.post(path, json=bad, headers=local(client))
+        assert r.status == 400, bad
+    r = await client.post(path, data=b"[1, 2]", headers=pc(client))
+    assert r.status == 400
+    r = await client.post(path, data=b'{"name": "a.txt", "data": "eA=="}', headers=local(client))
+    assert r.status == 415  # not sent as JSON
+    monkeypatch.setattr(server_mod, "MAX_PROJECT_FILE_BYTES", 1000)
+    r = await client.post(path, json={"name": "big.txt", "data": b64(b"x" * 1001)}, headers=local(client))
+    assert r.status == 413 and (await r.json())["error"] == "This file is larger than 20 MB."
+    r = await client.post(path, json={"name": "fits.txt", "data": b64(b"x" * 1000)}, headers=local(client))
+    assert r.status == 201
+    assert len(backend.called("add_project_file")) == adds + 1
+    # A body that stops arriving does not hold the lock for ever.
+    monkeypatch.setattr(server_mod, "UPLOAD_SECONDS", 0.05)
+    req = await RawRequest(client, "POST", path, length=len(body)).start(body[:10])
+    status, answer = await req.answer()
+    assert status == 408 and answer["error"] == "The upload took too long. Try again."
+    assert (await client.post(path, json={"name": "d.txt", "data": b64(b"z")}, headers=local(client))).status == 201
+
+
+# -- web search ----------------------------------------------------------------------------
+
+
+async def test_web_status_is_for_everyone_and_the_test_for_the_pc(client, backend):
+    token, _ = await paired(client)
+    for headers in (local(client), bearer(token)):
+        r = await client.get("/api/web/status", headers=headers)
+        body = await r.json()
+        assert r.status == 200 and body["enabled"] is True and body["providers"][0]["id"] == "duckduckgo"
+        assert "offline" not in body
+    r = await client.post("/api/web/test", json={}, headers=local(client))
+    assert r.status == 200 and (await r.json())["offline"] is False
+    r = await client.post("/api/web/test", json={}, headers=bearer(token))
+    assert r.status == 403 and (await r.json())["error"] == "Web search can only be tested on the PC itself."
+    assert len(backend.called("web_test")) == 1
+
+
+# -- screen control and the test report -------------------------------------------------------
+
+
+async def test_screen_routes_are_for_the_pc_except_stop(client, backend, tmp_path):
+    token, _ = await paired(client)
+    backend.shots_dir = tmp_path / "screens"
+    pc_only = (("POST", "/api/screen/check", "screen_check"), ("POST", "/api/screen/test", "screen_test"),
+               ("DELETE", "/api/screen/shots", "delete_screenshots"), ("POST", "/api/diagnose", "diagnose"))
+    for method, path, name in pc_only:
+        r = await client.request(method, path, data=b"{}", headers=bearer(token, **JSON_TYPE))
+        assert r.status == 403 and "PC itself" in (await r.json())["error"], path
+        assert not backend.called(name)
+        r = await client.request(method, path, data=b"{}", headers=pc(client))
+        assert r.status == 200, path
+        assert len(backend.called(name)) == 1
+    r = await client.post("/api/screen/check", json={}, headers=local(client))
+    assert set(await r.json()) == {"ok", "problems", "message", "scaling", "at"}
+    r = await client.post("/api/screen/test", json={}, headers=local(client))
+    assert (await r.json())["verdict"] == "pass"
+    r = await client.post("/api/diagnose", json={}, headers=local(client))
+    assert (await r.json())["message"].startswith("Saved to your Desktop: ")
+    assert await (await client.delete("/api/screen/shots", headers=pc(client))).json() == {"ok": True}
+    # Anyone who may use Oracle may stop it, also when nothing runs.
+    for headers in (local(client), bearer(token)):
+        r = await client.post("/api/screen/stop", json={}, headers=headers)
+        assert r.status == 200 and await r.json() == {"ok": True}
+    assert len(backend.called("stop_screen")) == 2
+    # There is no route that approves an action.
+    for path in ("/api/screen/approve", "/api/screen/allow", "/api/screen/confirm", "/api/screen/answer",
+                 "/api/screen"):
+        assert (await client.post(path, json={"allow": True}, headers=local(client))).status == 404, path
+
+
+async def test_screenshots_are_served_to_oracles_own_page_on_the_pc_only(client, backend, tmp_path, echo):
+    token, _ = await paired(client)
+    chat = await new_chat(client)
+    cid, run = chat["id"], "abcdefabcdef"
+    backend.shots_dir = tmp_path / "screens"
+    folder = backend.shots_dir / cid / run
+    folder.mkdir(parents=True)
+    (folder / "001.jpg").write_bytes(b"\xff\xd8JPEG-ONE")
+    (folder / "run.jsonl").write_text('{"typed": "secret"}', encoding="utf-8")
+    (backend.shots_dir / "elsewhere.jpg").write_bytes(b"\xff\xd8OTHER")
+    path = f"/api/chats/{cid}/shots/{run}/1.jpg"
+    page = local(client, **{"Sec-Fetch-Site": "same-origin"})
+    r = await client.get(path, headers=page)
+    assert r.status == 200 and await r.read() == b"\xff\xd8JPEG-ONE"
+    assert r.headers["Content-Type"] == "image/jpeg" and r.headers["Cache-Control"] == "no-store"
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert backend.called("screenshot_path") == [(cid, run, 1)]
+    for same in ("01.jpg", "001.jpg"):
+        assert (await client.get(f"/api/chats/{cid}/shots/{run}/{same}", headers=page)).status == 200
+    # A program on the PC that is handed the address (llama-server fetching a picture) sends no such
+    # header; a page of another site can't send it.
+    for headers in (local(client), {}, local(client, **{"Sec-Fetch-Site": "none"}),
+                    local(client, **{"Sec-Fetch-Site": "same-site"}), {"Sec-Fetch-Site": "cross-site"},
+                    local(client, **{"Sec-Fetch-Site": "Same-Origin, same-origin"}),
+                    bearer(token, **{"Sec-Fetch-Site": "same-origin"}),
+                    cookie(token, **{"Sec-Fetch-Site": "same-origin"})):
+        r = await client.get(path, headers=headers)
+        assert r.status == 403, headers
+    r = await client.get(path, headers=bearer(token, **{"Sec-Fetch-Site": "same-origin"}))
+    assert (await r.json())["error"] == "Screenshots of screen control can only be seen on the PC itself."
+    assert (await client.get(path, headers=remote())).status == 401
+    assert len(backend.called("screenshot_path")) == 3
+    # Only that shape of address ever reaches the backend.
+    asked = len(backend.called("screenshot_path"))
+    for bad in (f"/api/chats/{cid}/shots/{run}/1.png", f"/api/chats/{cid}/shots/{run}/1234.jpg",
+                f"/api/chats/{cid}/shots/{run}/run.jsonl", f"/api/chats/{cid}/shots/{run}/.jpg",
+                f"/api/chats/{cid}/shots/{run}/1.jpg.exe", f"/api/chats/{cid}/shots/{run}/-1.jpg",
+                f"/api/chats/{cid}/shots/{run}/1.JPG", f"/api/chats/{cid}/shots/{run.upper()}/1.jpg",
+                f"/api/chats/{cid}/shots/{run}0/1.jpg", f"/api/chats/{cid}/shots/{run[:-1]}/1.jpg",
+                f"/api/chats/{cid}/shots/{'a' * 5000}/1.jpg", f"/api/chats/{cid}/shots/{run}/{'1' * 5000}.jpg",
+                f"/api/chats/{cid}/shots/..%2F..%2F{run}/1.jpg", f"/api/chats/{cid}/shots/{run}/..%2Felsewhere.jpg",
+                f"/api/chats/{cid}/shots/{run}/%2e%2e%2f1.jpg", f"/api/chats/{cid}/shots/%2e%2e/elsewhere.jpg",
+                f"/api/chats/{cid}/shots/../elsewhere.jpg", f"/api/chats/{cid}/shots/{run}/../../elsewhere.jpg",
+                f"/api/chats/{cid}/shots/{run}/1.jpg/", f"/api/chats/{cid}/shots/{run}/1.jpg%00",
+                f"/api/chats/{cid}/shots/{run}", f"/api/chats/ABC/shots/{run}/1.jpg",
+                f"/api/chats/..%2F{cid}/shots/{run}/1.jpg"):
+        r = await raw_path(client, "GET", bad, headers=page)
+        assert r.status in (404, 400), bad
+        assert b"JPEG" not in await r.read() and b"OTHER" not in await r.read(), bad
+    assert len(backend.called("screenshot_path")) == asked
+    # A screenshot that isn't there, and a backend that points somewhere else, whatever the reason.
+    r = await client.get(f"/api/chats/{cid}/shots/{run}/2.jpg", headers=page)
+    assert r.status == 404 and (await r.json())["error"] == "That screenshot isn't there any more."
+    assert (await client.get(f"/api/chats/{cid}/shots/abcdefabcde0/1.jpg", headers=page)).status == 404
+    for elsewhere in (backend.shots_dir / "elsewhere.jpg", folder / "run.jsonl", folder,
+                      backend.shots_dir / cid / "fedcbafedcba" / "001.jpg", None, 5):
+        backend.screenshot_path = lambda *a, _p=elsewhere: _p
+        assert (await client.get(path, headers=page)).status == 404, elsewhere
+    try:
+        (folder / "009.jpg").symlink_to(backend.shots_dir / "elsewhere.jpg")
+    except (OSError, NotImplementedError):
+        pass  # no symlinks here (Windows without the privilege)
+    else:
+        backend.screenshot_path = lambda *a: folder / "009.jpg"
+        assert (await client.get(f"/api/chats/{cid}/shots/{run}/9.jpg", headers=page)).status == 404
+    del backend.screenshot_path
+    # No HEAD, no other method.
+    assert (await client.head(path, headers=page)).status in (404, 405)
+    assert (await client.delete(path, headers=pc(client, **{"Sec-Fetch-Site": "same-origin"}))).status in (404, 405)
+
+
+# -- auth classes of every new route ---------------------------------------------------------
+
+
+async def test_every_new_route_refuses_api_keys_and_strangers(client, backend, tmp_path):
+    backend.files_dir = tmp_path / "project-files"
+    backend.shots_dir = tmp_path / "screens"
+    project = await new_project(client)
+    added = await new_file(client, project["id"])
+    chat = await new_chat(client)
+    api_token, _ = await paired(client, kind="api")
+    calls = reached(backend)
+    for method, template in NEW_ROUTES:
+        path = template.format(p=project["id"], f=added["id"], c=chat["id"])
+        body = None if method == "GET" else b'{"name": "x", "data": "eA=="}'
+        r = await client.request(method, path, data=body, headers=bearer(api_token, **JSON_TYPE))
+        assert r.status == 403, (method, path)
+        assert (await r.json())["error"] == auth_mod.MSG_API_ONLY
+        r = await client.request(method, path, data=body, headers=cookie(api_token, **JSON_TYPE))
+        assert r.status == 403, (method, path)
+        r = await client.request(method, path, data=body, headers=remote(**JSON_TYPE))
+        assert r.status == 401, (method, path)
+        # Another site in the PC's browser: refused like every request of that kind.
+        r = await client.request(method, path, data=body, headers={"Origin": "https://evil.example", **JSON_TYPE})
+        assert r.status == 403, (method, path)
+    assert reached(backend) == calls, "nothing reached the backend"
+    routes = {(route.method, route.resource.canonical) for route in client.server.app.router.routes()
+              if route.resource is not None}
+    for method, template in NEW_ROUTES:
+        canonical = (template.replace("{p}", "{id}").replace("{c}", "{id}").replace("{f}", "{file}")
+                     .replace("abcdefabcdef/1.jpg", "{run}/{name}"))
+        assert (method, canonical) in routes, (method, canonical)
+
+
+async def test_every_new_route_answers_the_pc_and_a_paired_device(client, backend, tmp_path):
+    """One request per new route for the PC and for a paired device: what each may do."""
+    backend.files_dir = tmp_path / "project-files"
+    backend.shots_dir = tmp_path / "screens"
+    token, _ = await paired(client)
+    pc_only = {"/api/web/test", "/api/screen/check", "/api/screen/test", "/api/screen/shots", "/api/diagnose",
+               "/api/chats/{c}/shots/abcdefabcdef/1.jpg"}
+    created = {"/api/projects", "/api/projects/{p}/files"}
+    for who, headers in (("pc", pc(client, **{"Sec-Fetch-Site": "same-origin"})), ("device", bearer(token, **JSON_TYPE))):
+        for method, template in NEW_ROUTES:
+            project = await new_project(client)
+            added = await new_file(client, project["id"])
+            chat = await new_chat(client)
+            shot = backend.shots_dir / chat["id"] / "abcdefabcdef"
+            shot.mkdir(parents=True)
+            (shot / "001.jpg").write_bytes(b"\xff\xd8")
+            path = template.format(p=project["id"], f=added["id"], c=chat["id"])
+            body = None if method == "GET" else b'{"name": "x.txt", "data": "eA=="}'
+            r = await client.request(method, path, data=body, headers=headers)
+            if who == "device" and template in pc_only:
+                assert r.status == 403 and "PC itself" in (await r.json())["error"], (method, path)
+            else:
+                assert r.status == (201 if method == "POST" and template in created else 200), (who, method, path)
+
+
+# -- /v1: media addresses ----------------------------------------------------------------------
+
+
+def chat_with(part: dict) -> dict:
+    return {"model": "m", "messages": [{"role": "user", "content": [{"type": "text", "text": "Look"}, part]}]}
+
+
+async def test_v1_refuses_media_addresses_on_this_pc_or_the_home_network(client, backend, echo):
+    token, _ = await paired(client, kind="api")
+    allowed = ("data:image/png;base64," + b64(PNG_1PX), "DATA:image/png;base64,AAAA",
+               "https://example.com/cat.png", "http://example.org/a/b.jpg?x=1", "https://93.184.216.34/cat.png",
+               "https://sub.example.co.uk:443/x.webp")
+    for url in allowed:
+        for part in ({"type": "image_url", "image_url": {"url": url}}, {"type": "image_url", "image_url": url}):
+            r = await client.post("/v1/chat/completions", json=chat_with(part), headers=bearer(token))
+            assert r.status == 200, url
+    forwarded = len(echo.app[ECHO_REQUESTS])
+    assert forwarded == 2 * len(allowed)
+    refused = ("http://127.0.0.1:8484/api/chats", "http://localhost:8484/api/settings", "http://127.1/x.png",
+               "http://[::1]:8484/x.png", "http://0.0.0.0/x.png", "http://2130706433/x.png", "http://0x7f.1/x.png",
+               "http://192.168.1.1/cam.jpg", "http://10.0.0.5/x.png", "http://172.16.3.4/x.png",
+               "http://169.254.169.254/latest/meta-data", "http://100.101.102.103/x.png",
+               "http://[::ffff:127.0.0.1]/x.png", "http://[fd7a:115c:a1e0::1]/x.png", "http://[fe80::1]/x.png",
+               "http://my-pc/x.png", "http://nas/x.png", "http://my-pc.local/x.png", "http://router.lan/x.png",
+               "http://printer.home.arpa/x.png", "https://pc.tail1234.ts.net/api/chats", "http://example.com:8484/x",
+               "http://user:pw@example.com/x.png", "file:///C:/Users/Alex/secret.png", "ftp://example.com/x.png",
+               "//example.com/x.png", "/api/chats", "example.com/x.png", "http://exa mple.com/x.png", "")
+    for url in refused:
+        for part in ({"type": "image_url", "image_url": {"url": url}}, {"type": "image_url", "image_url": url},
+                     {"type": "audio_url", "audio_url": {"url": url}}, {"type": "video_url", "video_url": {"url": url}},
+                     {"type": "input_image", "image_url": url}, {"type": "image", "url": url}):
+            r = await client.post("/v1/chat/completions", json=chat_with(part), headers=bearer(token))
+            assert r.status == 400, (url, part)
+            assert (await r.json())["error"] == ("Oracle doesn't fetch media from this PC or your home network. "
+                                                 "Send the file itself (a data: address).")
+    # The same from the PC itself (another program using the API), on other /v1 routes, and when the
+    # body is not announced as JSON: llama-server would read it all the same.
+    part = {"type": "image_url", "image_url": {"url": "http://127.0.0.1:8484/api/chats"}}
+    for path, headers in (("/v1/chat/completions", JSON_TYPE), ("/v1/responses", bearer(token, **JSON_TYPE)),
+                          ("/v1/messages", bearer(token, **JSON_TYPE)),
+                          ("/v1/chat/completions", bearer(token, **{"Content-Type": "text/plain"}))):
+        r = await client.post(path, data=json.dumps(chat_with(part)).encode(), headers=headers)
+        assert r.status == 400, (path, headers)
+    # A name that stands twice in one object: whichever llama-server would read, both are checked.
+    hidden = ('{"model": "m", "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": '
+              '{"url": "http://127.0.0.1:8484/api/chats", "url": "https://example.com/cat.png"}}]}]}',
+              '{"model": "m", "messages": [{"role": "user", "content": [{"type": "image_url", '
+              '"image_url": "http://192.168.1.1/x", "image_url": {"url": "https://example.com/cat.png"}}]}]}',
+              '{"messages": [{"content": [{"type": "image", "url": "http://nas/x", "url": "https://example.com/c.png"}]}]}',
+              '{"messages": [{"content": [{"type": "text", "type": "image", "url": "http://nas/x"}]}]}',
+              '\ufeff{"messages": [{"content": [{"type": "image_url", "image_url": {"url": "http://127.0.0.1/"}}]}]}')
+    for body in hidden:
+        for content_type in ("application/json", "text/plain", "application/octet-stream"):
+            r = await client.post("/v1/chat/completions", data=body.encode("utf-8"),
+                                  headers=bearer(token, **{"Content-Type": content_type}))
+            assert r.status == 400, (body, content_type)
+            assert "home network" in (await r.json())["error"]
+    assert len(echo.app[ECHO_REQUESTS]) == forwarded, "nothing refused was passed on to llama-server"
+    # A body that is not JSON at all goes through as before.
+    r = await client.post("/v1/audio/transcriptions", data=b"\x00\xffRIFF binary http://127.0.0.1/",
+                          headers=bearer(token, **{"Content-Type": "application/octet-stream"}))
+    assert r.status == 200 and len(echo.app[ECHO_REQUESTS]) == forwarded + 1
+    forwarded += 1
+    # Ordinary requests are untouched: text, tool definitions that mention addresses, other "url" keys.
+    plain = {"model": "m", "messages": [{"role": "user", "content": "see http://127.0.0.1:8484/ and http://nas/"}],
+             "tools": [{"type": "function", "function": {"name": "open", "parameters": {
+                 "type": "object", "properties": {"url": {"type": "string", "default": "http://localhost"}}}}}]}
+    r = await client.post("/v1/chat/completions", json=plain, headers=bearer(token))
+    assert r.status == 200 and echo.app[ECHO_REQUESTS][-1]["json"]["messages"] == plain["messages"]
+    assert proxy_mod.media_addresses(plain) == []
+    assert proxy_mod.media_addresses({"a": [{"type": "IMAGE_URL", "url": "x"}, {"image_url": {"url": "y"}},
+                                            {"Audio_URL": "z"}, {"type": ["image"], "url": "no"},
+                                            {"type": "text", "url": "no"}, {"video_url": 5}]}) == ["z", "y", "x"]
+
+
+# -- Oracle's own page reader -------------------------------------------------------------------
+
+
+async def test_oracles_own_page_reader_is_refused_everywhere(client, classic, backend, echo):
+    """The tools fetch pages as a program of the owner's Windows user, which the gateway trusts.
+    If a page read were ever led to Oracle's own ports, it must arrive as a stranger."""
+    from oracle import netguard
+
+    assert netguard.FETCH_UA_MARK == "OracleLocalAI/" and netguard.FETCH_UA_MARK in OWN_READER_UA
+    token, _ = await paired(client)
+    calls = reached(backend)
+    for ua in (OWN_READER_UA, "OracleLocalAI/2.0", "x oraclelocalai/9", "curl/8 ORACLELOCALAI/1"):
+        for method, path in (("GET", "/api/status"), ("GET", "/api/chats"), ("GET", "/api/settings"),
+                             ("GET", "/api/ping"), ("GET", "/api/auth"), ("GET", "/"), ("GET", "/assets/app.js"),
+                             ("GET", "/v1/models"), ("POST", "/api/chats"), ("POST", "/v1/chat/completions"),
+                             ("POST", "/api/pair"), ("PUT", "/api/settings")):
+            for headers in (local(client), bearer(token)):
+                r = await client.request(method, path, data=None if method == "GET" else b"{}",
+                                         headers={**headers, **JSON_TYPE, "User-Agent": ua})
+                assert r.status == 403, (ua, method, path)
+                assert (await r.json())["error"] == "Oracle's page reader can't open Oracle itself."
+        for method, path in (("GET", "/"), ("GET", "/v1/models"), ("GET", "/props?model=x"),
+                             ("POST", "/v1/chat/completions")):
+            r = await classic.request(method, path, data=None if method == "GET" else b"{}",
+                                      headers={"Origin": origin(classic), **JSON_TYPE, "User-Agent": ua})
+            assert r.status == 403, (ua, method, path)
+    assert reached(backend) == calls and not echo.app[ECHO_REQUESTS]
+    # Sent twice, the mark still counts; other programs are not affected.
+    request = make_mocked_request("GET", "/api/status", headers=CIMultiDict(
+        [("Host", "127.0.0.1:8484"), ("User-Agent", "Mozilla/5.0"), ("User-Agent", "OracleLocalAI/2.0")]))
+    assert Auth.from_own_reader(request)
+    for ua in ("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Oracle/2.0 CFNetwork", "OracleLocal AI", ""):
+        r = await client.get("/api/status", headers={**local(client), "User-Agent": ua})
+        assert r.status == 200, ua

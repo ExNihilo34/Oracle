@@ -238,3 +238,298 @@ def test_a_legacy_data_folder_with_every_file_oracle_writes_is_still_oracles(
     assert config.custom_home() == str(old)
     (old / "sqlnet.ora").write_text("", encoding="utf-8")  # an Oracle Database file is not ours
     assert config.custom_home() == ""
+
+
+# ---------------------------------------------------------------------------
+# Oracle 2.0: the settings of web search and screen control, toolstate.json, and the App's stubs
+# ---------------------------------------------------------------------------
+
+TOOL_DEFAULTS = {"webSearch": True, "webSearchDefault": False, "searxngUrl": "", "screenControl": False,
+                 "screenConfirm": "each", "screenMaxActions": 15, "screenMaxMinutes": 10, "screenKeepDays": 1}
+
+
+def test_the_new_settings_have_their_defaults() -> None:
+    settings = config.default_settings()
+    assert {key: settings[key] for key in TOOL_DEFAULTS} == TOOL_DEFAULTS
+    # A config written by Oracle 1.0.x has none of them: it opens with the defaults.
+    old = {key: value for key, value in settings.items() if key not in TOOL_DEFAULTS}
+    opened = normalize({"settings": old})["settings"]
+    assert {key: opened[key] for key in TOOL_DEFAULTS} == TOOL_DEFAULTS
+    assert config.INT_RANGES == {"screenMaxActions": (5, 30), "screenMaxMinutes": (2, 30)}
+    assert config.SCREEN_KEEP_DAYS == (0, 1, 7) and config.CHOICES["screenConfirm"] == ("each",)
+
+
+@pytest.mark.parametrize("key, value, expected", [
+    ("webSearch", "yes", True), ("webSearch", 0, True), ("webSearch", False, False),
+    ("webSearchDefault", 1, False), ("webSearchDefault", None, False), ("webSearchDefault", True, True),
+    ("screenControl", "true", False), ("screenControl", 1, False), ("screenControl", True, True),
+    ("screenConfirm", "never", "each"), ("screenConfirm", "", "each"), ("screenConfirm", None, "each"),
+    ("screenConfirm", True, "each"), ("screenConfirm", "each", "each"),
+    ("screenMaxActions", 4, 5), ("screenMaxActions", 31, 30), ("screenMaxActions", -3, 5),
+    ("screenMaxActions", 10**9, 30), ("screenMaxActions", 20, 20), ("screenMaxActions", 20.7, 20),
+    ("screenMaxActions", "20", 15), ("screenMaxActions", True, 15), ("screenMaxActions", None, 15),
+    ("screenMaxActions", math.inf, 15), ("screenMaxActions", math.nan, 15),
+    ("screenMaxMinutes", 1, 2), ("screenMaxMinutes", 31, 30), ("screenMaxMinutes", 5, 5),
+    ("screenMaxMinutes", [5], 10),
+    ("screenKeepDays", 0, 0), ("screenKeepDays", 1, 1), ("screenKeepDays", 7, 7), ("screenKeepDays", 2, 1),
+    ("screenKeepDays", 30, 1), ("screenKeepDays", -1, 1), ("screenKeepDays", "7", 1), ("screenKeepDays", True, 1),
+    ("searxngUrl", "http://192.168.1.5:8080", "http://192.168.1.5:8080"),
+    ("searxngUrl", "  https://search.example.com/  ", "https://search.example.com/"),
+    ("searxngUrl", "ftp://192.168.1.5", ""), ("searxngUrl", "http://user:pw@192.168.1.5", ""),
+    ("searxngUrl", 5, ""), ("searxngUrl", None, ""), ("searxngUrl", "search me", ""),
+])
+def test_new_settings_of_the_wrong_kind_fall_back(key: str, value: object, expected: object) -> None:
+    got = normalize({"settings": {key: value}})["settings"][key]
+    assert got == expected and type(got) is type(expected)
+
+
+def test_the_address_of_an_own_search_service() -> None:
+    clean = config.clean_searxng_url
+    for good in ("http://127.0.0.1:8888", "http://localhost:8080/", "http://192.168.1.5:8080/searxng",
+                 "https://search.example.com", "HTTP://NAS:8888/", "http://[::1]:8888/", "https://my-pc.tail1234.ts.net",
+                 "http://nas/search?categories=general"):
+        assert clean(good) == good  # this PC and the home network are allowed here, on purpose
+    assert clean("") == "" and clean("   ") == "" and clean(" http://nas:8888 \n") == "http://nas:8888"
+    for bad in ("nas:8888", "192.168.1.5", "//nas/", "ftp://nas/", "file:///C:/x", "javascript:alert(1)",
+                "http://", "http:///x", "http://user@nas/", "http://user:pw@nas/", "http://:pw@nas/",
+                "http://nas/#fragment", "http://na s/", "http://nas/\nx", "http://nas\\x", "http://nas:port/",
+                "http://nas:99999/", "http://nas/" + "a" * 300, "http://nas/\x00", None, 5, ["http://nas/"], True):
+        assert clean(bad) is None, bad
+    assert clean("http://nas/" + "a" * (config.MAX_SEARXNG_URL - len("http://nas/"))) is not None
+
+
+def test_the_data_folder_has_room_for_projects_screenshots_and_tool_state(tmp_path: Path) -> None:
+    paths = config.Paths.at(tmp_path / "home")
+    assert (paths.projects_dir, paths.screens_dir, paths.toolstate_file) == (
+        tmp_path / "home" / "projects", tmp_path / "home" / "screens", tmp_path / "home" / "toolstate.json")
+    paths.ensure()
+    assert paths.projects_dir.is_dir() and paths.screens_dir.is_dir() and not paths.toolstate_file.exists()
+    # They are Oracle's own: an old ORACLE_HOME folder that holds them is still Oracle's.
+    assert {"projects", "screens", "toolstate.json"} <= config._OWN_NAMES
+
+
+def test_tool_state_is_kept_between_starts(tmp_path: Path) -> None:
+    path = tmp_path / "toolstate.json"
+    state = config.ToolState(path)
+    assert state.get() == {"caps": {}, "screenCheck": {}, "screenModels": {}}
+    assert state.caps("gemma") is None and state.screen_check() == {} and state.screen_model("gemma|1|2") is None
+    assert not path.exists(), "nothing is written before something is known"
+    state.set_caps("gemma", {"tools": True, "n_ctx": 16384, "family": "gemma"})
+    state.set_caps("qwen", {"tools": False})
+    state.set_screen_check({"ok": True, "scaling": 125, "at": "2026-12-05T10:00:00.000Z"})
+    state.set_screen_model("gemma|1024|1700000000", {"verdict": "pass", "hits": 8, "coords": "grid"})
+    again = config.ToolState(path)
+    assert again.caps("gemma") == {"tools": True, "n_ctx": 16384, "family": "gemma"}
+    assert again.caps("qwen") == {"tools": False} and again.caps("other") is None
+    assert again.screen_check()["scaling"] == 125
+    assert again.screen_model("gemma|1024|1700000000")["verdict"] == "pass"
+    assert json.loads(path.read_text(encoding="utf-8"))["caps"]["qwen"] == {"tools": False}
+    # What is handed out is a copy.
+    again.caps("gemma")["tools"] = False
+    again.get()["caps"].clear()
+    assert again.caps("gemma")["tools"] is True
+    # Forgetting.
+    again.set_caps("qwen", None)
+    again.set_screen_check(None)
+    again.set_screen_model("gemma|1024|1700000000", None)
+    final = config.ToolState(path)
+    assert final.get() == {"caps": {"gemma": {"tools": True, "n_ctx": 16384, "family": "gemma"}},
+                           "screenCheck": {}, "screenModels": {}}
+    assert final.update(lambda s: s["caps"].__setitem__("x", {"tools": True}))["caps"]["x"] == {"tools": True}
+
+
+@pytest.mark.parametrize("raw", [
+    "", "not json", "[1, 2]", "null", '"text"', '{"caps": [], "screenCheck": 5, "screenModels": "x"}',
+    '{"caps": {"a": 5, "b": null, "c": {"tools": true}}}',
+])
+def test_a_damaged_tool_state_counts_as_empty(tmp_path: Path, raw: str) -> None:
+    path = tmp_path / "toolstate.json"
+    path.write_text(raw, encoding="utf-8")
+    state = config.ToolState(path)
+    got = state.get()
+    assert got["screenCheck"] == {} and got["screenModels"] == {}
+    assert got["caps"] in ({}, {"c": {"tools": True}})
+    state.set_caps("m", {"tools": True})  # and it can be written again
+    assert config.ToolState(path).caps("m") == {"tools": True}
+
+
+def test_tool_state_keeps_what_it_does_not_know_and_forgets_the_oldest_models(tmp_path: Path,
+                                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "toolstate.json"
+    path.write_text(json.dumps({"caps": {"old": {"tools": True}}, "fromTheFuture": {"x": 1}}), encoding="utf-8")
+    monkeypatch.setattr(config.ToolState, "MAX_ENTRIES", 3)
+    state = config.ToolState(path)
+    for name in ("a", "b", "c"):
+        state.set_caps(name, {"tools": False})
+    state.set_caps("a", {"tools": True})  # changed: counts as the newest
+    state.set_caps("d", {"tools": True})
+    assert list(state.get()["caps"]) == ["c", "a", "d"]
+    assert json.loads(path.read_text(encoding="utf-8"))["fromTheFuture"] == {"x": 1}
+
+
+def test_tool_state_survives_a_disk_that_cannot_be_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                           caplog: pytest.LogCaptureFixture) -> None:
+    state = config.ToolState(tmp_path / "toolstate.json")
+
+    def full(path: object, value: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(config, "write_json_atomic", full)
+    with caplog.at_level("WARNING"):
+        state.set_caps("m", {"tools": True})
+    assert state.caps("m") == {"tools": True}, "kept in memory"
+    assert "toolstate.json" in caplog.text
+    monkeypatch.undo()
+    state.set_caps("n", {"tools": False})
+    assert config.ToolState(tmp_path / "toolstate.json").caps("m") == {"tools": True}
+
+
+def _app(tmp_path: Path):
+    from oracle.app import App
+
+    return App(config.Paths.at(tmp_path / "home"), headless=True, port=18484)
+
+
+async def test_the_app_accepts_the_new_settings(tmp_path: Path) -> None:
+    from oracle.schema import MSG_NOT_YET, NotYet, UserError
+
+    app = _app(tmp_path)
+    loaded = app.settings()
+    assert {key: loaded[key] for key in TOOL_DEFAULTS} == TOOL_DEFAULTS
+    saved = await app.update_settings({
+        "webSearch": False, "webSearchDefault": True, "searxngUrl": " http://192.168.1.5:8080 ",
+        "screenConfirm": "each", "screenMaxActions": 20, "screenMaxMinutes": 5.0, "screenKeepDays": 7,
+        "screenControl": False})
+    assert {key: saved[key] for key in TOOL_DEFAULTS} == {
+        "webSearch": False, "webSearchDefault": True, "searxngUrl": "http://192.168.1.5:8080",
+        "screenControl": False, "screenConfirm": "each", "screenMaxActions": 20, "screenMaxMinutes": 5,
+        "screenKeepDays": 7}
+    assert type(saved["screenMaxMinutes"]) is int
+    assert ConfigStore(app.paths.config).get()["settings"]["searxngUrl"] == "http://192.168.1.5:8080"
+    assert (await app.update_settings({"searxngUrl": "", "screenKeepDays": 0}))["screenKeepDays"] == 0
+    # A page that sends everything back unchanged changes nothing and is not refused.
+    assert await app.update_settings(dict(app.settings())) == app.settings()
+
+    wrong = {
+        "webSearch": ["yes", 1, None], "webSearchDefault": ["on", 0], "screenControl": ["on", 1, None],
+        "searxngUrl": ["ftp://nas/", "nas:8888", "http://user:pw@nas/", 5, None, "http://nas/" + "a" * 300],
+        "screenConfirm": ["never", "risky", "", None, True, 1],
+        "screenMaxActions": [4, 31, 0, -1, 15.5, "15", True, None, math.inf, math.nan],
+        "screenMaxMinutes": [1, 31, 2.5, "10", False, None],
+        "screenKeepDays": [2, 3, 30, -1, "7", True, None, 0.5],
+    }
+    before = app.settings()
+    for key, values in wrong.items():
+        for value in values:
+            with pytest.raises(UserError) as refused:
+                await app.update_settings({key: value})
+            assert refused.value.status == 400, (key, value)
+            assert refused.value.message.endswith("."), (key, value)
+    assert app.settings() == before, "a refused change changes nothing"
+    with pytest.raises(UserError, match=r"^Oracle 2\.0 asks before every action\.$"):
+        await app.update_settings({"screenConfirm": "never"})
+    with pytest.raises(UserError, match="Actions per screen run must be a whole number from 5 to 30"):
+        await app.update_settings({"screenMaxActions": 31})
+    with pytest.raises(UserError, match="Minutes per screen run must be a whole number from 2 to 30"):
+        await app.update_settings({"screenMaxMinutes": 1})
+    with pytest.raises(UserError, match="0 days .*, 1 day or 7 days"):
+        await app.update_settings({"screenKeepDays": 2})
+    with pytest.raises(UserError, match="must start with http:// or https://"):
+        await app.update_settings({"searxngUrl": "nas:8888"})
+    # Screen control can't be switched on before it exists; off is what it is.
+    with pytest.raises(NotYet) as refused:
+        await app.update_settings({"screenControl": True})
+    assert (refused.value.message, refused.value.status) == (MSG_NOT_YET, 501)
+    assert MSG_NOT_YET == "This isn't available yet."
+    assert app.settings()["screenControl"] is False
+    assert (await app.update_settings({**app.settings(), "userName": "Neo"}))["userName"] == "Neo"
+
+
+async def test_the_toolkit_is_not_wired_in_yet(tmp_path: Path) -> None:
+    """What the App answers until the later parts fill it in: nothing is listed in
+    Status.features, every new method says so plainly, and what always works already works."""
+    from oracle.schema import MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Backend, NotYet, UserError
+
+    app = _app(tmp_path)
+    assert app.status()["features"] == [] and "screen" not in app.status()
+    assert (app.toolkit, app.project_store, app.screen) == (None, None, None)
+    assert isinstance(app.toolstate, config.ToolState) and app.toolstate.path == app.paths.toolstate_file
+    # Status.features lists a part as soon as it is there.
+    app.project_store = object()
+    assert app.status()["features"] == ["projects"]
+    app.toolkit, app.screen = object(), object()
+    assert app.status()["features"] == ["tools", "projects", "screen"]
+    app.toolkit = app.project_store = app.screen = None
+
+    pid, fid = "abcdef1234567890", "abcdef123456"
+    stubs = [
+        lambda: app.projects(), lambda: app.create_project("Roof"), lambda: app.get_project(pid),
+        lambda: app.update_project(pid, name="Roof 2", by="pc"), lambda: app.delete_project(pid, delete_chats=True),
+        lambda: app.add_project_file(pid, "a.txt", b"x", added_by="pc"),
+        lambda: app.delete_project_file(pid, fid, by="pc"), lambda: app.project_file_text(pid, fid, 0, 100),
+        lambda: app.web_status(), lambda: app.web_test(), lambda: app.screen_check(), lambda: app.screen_test(),
+        lambda: app.delete_screenshots(), lambda: app.diagnose(),
+    ]
+    for call in stubs:
+        with pytest.raises(NotYet) as refused:
+            await call()
+        assert (refused.value.message, refused.value.status) == (MSG_NOT_YET, 501)
+    for call in (lambda: app.check_project_upload(pid, 100), lambda: app.project_file_path(pid, fid),
+                 lambda: app.screenshot_path(pid, "abcdefabcdef", 1)):
+        with pytest.raises(NotYet):
+            call()
+    # No screen run can exist: nothing is locked, guarded actions pass, and stopping always works.
+    assert app.locked_reason(from_pc=True) == "" and app.locked_reason(from_pc=False) == ""
+    assert await app.confirm_native("pair-code") is True and await app.confirm_native("searxngUrl") is True
+    assert await app.stop_screen() is None
+
+    # Chats take the new arguments. "No project" and "off" are what every chat has; anything else waits.
+    chat = await app.create_chat("T", "", project_id="", tools=None, from_pc=True, by="pc")
+    chat = await app.update_chat(chat["id"], title="T2", project_id="", tools={"web": False, "screen": False},
+                                 from_pc=False, by="abcdef12")
+    assert chat["title"] == "T2"
+    assert (await app.update_chat(chat["id"], starred=True, project_id=None, tools={}))["starred"] is True
+    for kwargs in ({"project_id": pid}, {"tools": {"web": True}}, {"tools": {"screen": True}}):
+        with pytest.raises(NotYet):
+            await app.create_chat("T", "", **kwargs)
+        with pytest.raises(NotYet):
+            await app.update_chat(chat["id"], **kwargs)
+    for call in (lambda: app.send_message(chat["id"], "hi", None, from_pc=True, via="pc", force="web_search"),
+                 lambda: app.regenerate(chat["id"], from_pc=True, force="web_search")):
+        with pytest.raises(UserError) as off:
+            await call()
+        assert (off.value.message, off.value.status) == (MSG_WEB_OFF_IN_CHAT, 409)
+    assert len((await app.get_chat(chat["id"]))["messages"]) == 0
+
+    # The App has every method the gateway may call (schema.Backend), with the same arguments.
+    import inspect
+
+    for name, member in vars(Backend).items():
+        if name.startswith("_") or not callable(member):
+            continue
+        mine = getattr(app, name, None)
+        assert callable(mine), name
+        wanted = inspect.signature(member)
+        got = inspect.signature(getattr(type(app), name))
+        assert [(p.name, p.kind) for p in got.parameters.values()] == [
+            (p.name, p.kind) for p in wanted.parameters.values()], name
+        assert inspect.iscoroutinefunction(member) == inspect.iscoroutinefunction(getattr(type(app), name)), name
+
+
+def test_the_fake_backend_matches_the_backend_contract() -> None:
+    """tests/fakes.py is what the gateway is tested against: it must have the real shapes."""
+    import inspect
+
+    from oracle.schema import Backend
+    from tests.fakes import FakeBackend
+
+    for name, member in vars(Backend).items():
+        if name.startswith("_") or not callable(member):
+            continue
+        fake = getattr(FakeBackend, name, None)
+        assert callable(fake), name
+        wanted, got = inspect.signature(member), inspect.signature(fake)
+        assert [(p.name, p.kind) for p in got.parameters.values()] == [
+            (p.name, p.kind) for p in wanted.parameters.values()], name
+        if name != "stream_chat":  # (an async generator in the fake)
+            assert inspect.iscoroutinefunction(member) == inspect.iscoroutinefunction(fake), name

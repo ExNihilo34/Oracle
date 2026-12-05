@@ -2,15 +2,26 @@
 
 * ``FakeBackend``: a complete ``oracle.schema.Backend`` with fake models (one
   of them loading), chats with a streaming fake generation (asyncio), settings
-  (with revisions, as oracle.app keeps them), engine and remote state. Devices
-  are handled by the gateway itself.
+  (with revisions, as oracle.app keeps them), engine and remote state, and the
+  toolkit of Oracle 2.0: projects with files, web search status, and screen
+  control as far as the gateway sees it. Devices are handled by the gateway
+  itself.
 * ``create_echo_app()``: a tiny aiohttp app that stands in for llama-server.
   It echoes every request as JSON and streams ``/v1/chat/completions`` when
   asked to; point ``FakeBackend.upstream_value`` at it.
 
 Hooks for tests: ``backend.failures[name] = exc`` makes that method raise;
-``backend.calls`` records every call; ``backend.hold_generation()`` /
+``backend.calls`` records every call (``called(name)``: the positional
+arguments; ``said(name)``: the keyword arguments, such as ``from_pc``, ``by``,
+``via`` and ``force``); ``backend.hold_generation()`` /
 ``backend.release_generation()`` pause and resume the fake reply.
+
+Hooks of the toolkit: ``features`` (Status.features); ``screen`` (Status.screen);
+``locked = True`` is a running screen run (``locked_reason`` then gives the two
+sentences of HTTP 423); ``native_answer`` is what the person at the PC answers
+to ``confirm_native``; ``files_dir`` and ``shots_dir`` are where project files
+and screenshots are (a temporary folder is made when a file is added and none
+was given); ``upload_room`` is how many bytes ``check_project_upload`` lets in.
 """
 
 from __future__ import annotations
@@ -18,16 +29,22 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import shutil
 import sys
+import tempfile
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
 from collections.abc import AsyncIterator
 
 from aiohttp import web
 
 from oracle.config import default_settings, normalize
-from oracle.schema import MSG_SETTINGS_STALE, NotFound, UserError
+from oracle.schema import (
+    FEATURES, MAX_PROJECT_FILES, MAX_PROJECTS, MSG_FILE_GONE, MSG_LOCKED_DEVICE, MSG_LOCKED_PC, MSG_PROJECT_GONE,
+    MSG_SCREEN_SETTING_OFF, MSG_SETTINGS_STALE, MSG_WEB_OFF_IN_CHAT, NotFound, UserError,
+)
 
 FAKE_REPLY = "Hello from the **fake** model. It streams word by word."
 CURRENT_MODEL = "gemma-3-4b-it-Q4_K_M"
@@ -119,17 +136,41 @@ class FakeBackend:
         self.word_delay = word_delay
         self.quit_called = False
         self.logs_text = {"server": "llama-server started\nmodel loaded\n", "app": "Oracle started\n"}
+        self.call_kwargs: list[tuple[str, dict[str, Any]]] = []
+        # The toolkit (see the module docstring for the hooks)
+        self.features: list[str] = list(FEATURES)
+        self.screen: dict[str, Any] = {
+            "enabled": False, "available": "", "checked": False, "model": "", "active": False, "chatId": "",
+            "action": 0, "maxActions": 15, "state": "", "phase": "", "seconds": 0, "ask": ""}
+        self.locked = False
+        self.native_answer = True
+        self.armed: set[str] = set()  # chats with screen control switched on (never stored)
+        self._projects: dict[str, dict[str, Any]] = {}
+        self._files: dict[str, dict[str, dict[str, Any]]] = {}  # project id -> file id -> ProjectFile
+        self._file_texts: dict[str, str] = {}  # file id -> the text "read" from it
+        self.files_dir: Optional[Path] = None
+        self.shots_dir: Optional[Path] = None
+        self._temp_dir: Optional[str] = None
+        self.upload_room = 2 * 1024**3
+        self.web_providers: list[dict[str, Any]] = [
+            {"id": "duckduckgo", "name": "DuckDuckGo", "state": "ok", "message": "DuckDuckGo: working", "until": ""},
+            {"id": "mojeek", "name": "Mojeek", "state": "unknown", "message": "Mojeek: not tried yet", "until": ""}]
 
     # -- helpers -----------------------------------------------------------
 
-    def _call(self, name: str, *args: Any) -> None:
-        self.calls.append((name, args))
-        exc = self.failures.get(name)
+    def _call(self, _name: str, /, *args: Any, **kwargs: Any) -> None:
+        self.calls.append((_name, args))
+        self.call_kwargs.append((_name, kwargs))
+        exc = self.failures.get(_name)
         if exc is not None:
             raise exc
 
     def called(self, name: str) -> list[tuple]:
         return [args for n, args in self.calls if n == name]
+
+    def said(self, name: str) -> list[dict[str, Any]]:
+        """The keyword arguments of every call of that method."""
+        return [kwargs for n, kwargs in self.call_kwargs if n == name]
 
     def _current(self) -> Optional[dict[str, Any]]:
         return next((m for m in self._models if m.get("current")), None)
@@ -168,6 +209,9 @@ class FakeBackend:
             "remote": copy.deepcopy(self._remote),
             "hardware": {"text": "Mock CPU · 16 GB RAM"},
             "firstRun": False,
+            "features": list(self.features),
+            "screen": {**copy.deepcopy(self.screen), "enabled": bool(self._settings.get("screenControl")),
+                       "active": self.locked or bool(self.screen.get("active"))},
         }
 
     def status(self) -> dict[str, Any]:
@@ -277,38 +321,72 @@ class FakeBackend:
         out = []
         for c in self._chats.values():
             last = next((m for m in reversed(c["messages"]) if m.get("content")), None)
-            out.append({"id": c["id"], "title": c["title"], "updatedAt": c["updatedAt"],
-                        "preview": (last or {}).get("content", "")[:80], "generating": c["id"] in self._tasks,
-                        "messages": len(c["messages"]), "starred": c["starred"]})
+            summary = {"id": c["id"], "title": c["title"], "updatedAt": c["updatedAt"],
+                       "preview": (last or {}).get("content", "")[:80], "generating": c["id"] in self._tasks,
+                       "messages": len(c["messages"]), "starred": c["starred"]}
+            if c.get("projectId"):
+                summary["projectId"] = c["projectId"]
+            out.append(summary)
         out.sort(key=lambda s: s["updatedAt"], reverse=True)
         return out
 
-    async def create_chat(self, title: str = "", system_prompt: str = "") -> dict[str, Any]:
-        self._call("create_chat", title, system_prompt)
+    def _chat_out(self, chat: dict[str, Any]) -> dict[str, Any]:
+        """The chat as the backend answers it: with ``tools.screen`` (kept in memory only), as
+        the PC gets it. The gateway takes that out again for everyone else."""
+        out = copy.deepcopy(chat)
+        out["generating"] = chat["id"] in self._tasks
+        out["tools"] = {**out.get("tools", {"web": False}), "screen": chat["id"] in self.armed}
+        return out
+
+    def _set_chat_extras(self, chat: dict[str, Any], project_id: Optional[str], tools: Optional[dict],
+                         by: str) -> None:
+        if project_id is not None:
+            if project_id:
+                self._project(project_id)
+                chat["projectId"] = project_id
+            else:
+                chat.pop("projectId", None)
+        if tools and "web" in tools:
+            chat["tools"] = {"web": bool(tools["web"]), "webBy": by}
+        if tools and "screen" in tools:
+            if tools["screen"] and not self._settings.get("screenControl"):
+                raise UserError(MSG_SCREEN_SETTING_OFF, 409)
+            (self.armed.add if tools["screen"] else self.armed.discard)(chat["id"])
+
+    async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
+                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> dict[str, Any]:
+        self._call("create_chat", title, system_prompt, project_id=project_id, tools=tools, from_pc=from_pc, by=by)
         chat_id = uuid.uuid4().hex[:16]
         now = _now()
-        self._chats[chat_id] = {"id": chat_id, "title": title, "systemPrompt": system_prompt, "createdAt": now,
-                                "updatedAt": now, "messages": [], "generating": False, "starred": False}
-        return copy.deepcopy(self._chats[chat_id])
+        chat = {"id": chat_id, "title": title, "systemPrompt": system_prompt, "createdAt": now,
+                "updatedAt": now, "messages": [], "generating": False, "starred": False,
+                "tools": {"web": bool(self._settings.get("webSearchDefault")), "webBy": by}}
+        if system_prompt:
+            chat["systemPromptBy"] = by
+        self._set_chat_extras(chat, project_id or None, tools, by)
+        self._chats[chat_id] = chat
+        return self._chat_out(chat)
 
     async def get_chat(self, chat_id: str) -> dict[str, Any]:
         self._call("get_chat", chat_id)
-        chat = copy.deepcopy(self._chat(chat_id))
-        chat["generating"] = chat_id in self._tasks
-        return chat
+        return self._chat_out(self._chat(chat_id))
 
     async def update_chat(self, chat_id: str, title: Optional[str] = None, system_prompt: Optional[str] = None,
-                          starred: Optional[bool] = None) -> dict[str, Any]:
-        self._call("update_chat", chat_id, title, system_prompt, starred)
+                          starred: Optional[bool] = None, *, project_id: Optional[str] = None,
+                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> dict[str, Any]:
+        self._call("update_chat", chat_id, title, system_prompt, starred, project_id=project_id, tools=tools,
+                   from_pc=from_pc, by=by)
         chat = self._chat(chat_id)
+        self._set_chat_extras(chat, project_id, tools, by)
         if title is not None:
             chat["title"] = title
         if system_prompt is not None:
             chat["systemPrompt"] = system_prompt
+            chat["systemPromptBy"] = by
         if starred is not None:
             chat["starred"] = starred
         chat["updatedAt"] = _now()
-        return copy.deepcopy(chat)
+        return self._chat_out(chat)
 
     async def delete_chat(self, chat_id: str) -> None:
         self._call("delete_chat", chat_id)
@@ -316,15 +394,22 @@ class FakeBackend:
         await self._cancel(chat_id)
         del self._chats[chat_id]
 
-    async def send_message(self, chat_id: str, content: str,
-                           images: Optional[list[str]] = None) -> tuple[dict[str, Any], str]:
-        self._call("send_message", chat_id, content, images)
+    def _check_force(self, chat: dict[str, Any], force: str) -> None:
+        if force and not chat.get("tools", {}).get("web"):
+            raise UserError(MSG_WEB_OFF_IN_CHAT, 409)
+
+    async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
+                           from_pc: bool = False, via: str = "", force: str = "") -> tuple[dict[str, Any], str]:
+        self._call("send_message", chat_id, content, images, from_pc=from_pc, via=via, force=force)
         chat = self._chat(chat_id)
         if chat_id in self._tasks:
             raise UserError("Oracle is still writing a reply in this chat.", 409)
         if not content.strip() and not images:
             raise UserError("Type a message first.", 400)
+        self._check_force(chat, force)
         user = {"id": uuid.uuid4().hex[:12], "role": "user", "content": content, "createdAt": _now()}
+        if via:
+            user["via"] = via
         if images:
             user["images"] = list(images)
         chat["messages"].append(user)
@@ -333,11 +418,12 @@ class FakeBackend:
         assistant_id = self._start_reply(chat)
         return copy.deepcopy(user), assistant_id
 
-    async def regenerate(self, chat_id: str) -> str:
-        self._call("regenerate", chat_id)
+    async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "") -> str:
+        self._call("regenerate", chat_id, from_pc=from_pc, force=force)
         chat = self._chat(chat_id)
         if chat_id in self._tasks:
             raise UserError("Oracle is still writing a reply in this chat.", 409)
+        self._check_force(chat, force)
         if chat["messages"] and chat["messages"][-1]["role"] == "assistant":
             chat["messages"].pop()
         return self._start_reply(chat)
@@ -420,6 +506,208 @@ class FakeBackend:
 
     def chat_subscribers(self, chat_id: str) -> int:
         return len(self._chat_subs.get(chat_id, ()))
+
+    def emit(self, chat_id: str, event: dict[str, Any]) -> None:
+        """Send one more event (a ``step``, say) to everyone following that chat's reply."""
+        self._emit(chat_id, event)
+
+    # -- projects ----------------------------------------------------------
+
+    def _project(self, project_id: str) -> dict[str, Any]:
+        project = self._projects.get(project_id)
+        if project is None:
+            raise NotFound(MSG_PROJECT_GONE)
+        return project
+
+    def _file(self, project_id: str, file_id: str) -> dict[str, Any]:
+        self._project(project_id)
+        entry = self._files[project_id].get(file_id)
+        if entry is None:
+            raise NotFound(MSG_FILE_GONE)
+        return entry
+
+    def _summary(self, project: dict[str, Any]) -> dict[str, Any]:
+        return {"id": project["id"], "name": project["name"], "description": project["description"],
+                "starred": project["starred"], "updatedAt": project["updatedAt"],
+                "files": len(self._files[project["id"]]),
+                "chats": sum(1 for c in self._chats.values() if c.get("projectId") == project["id"])}
+
+    def _project_out(self, project: dict[str, Any]) -> dict[str, Any]:
+        files = sorted(self._files[project["id"]].values(), key=lambda f: f["addedAt"], reverse=True)
+        cur = self._current() or {}
+        return {**self._summary(project), "createdAt": project["createdAt"],
+                "instructions": project["instructions"], "instructionsBy": project["instructionsBy"],
+                "files": copy.deepcopy(files),
+                "knowledge": {"mode": "full", "tokens": sum(f["textChars"] for f in files) // 4, "budget": 13107,
+                              "contextSize": 32768, "exact": True, "modelId": cur.get("id", ""),
+                              "modelName": cur.get("name", ""), "canSearch": True}}
+
+    async def projects(self) -> list[dict[str, Any]]:
+        self._call("projects")
+        out = [self._summary(p) for p in self._projects.values()]
+        out.sort(key=lambda s: s["updatedAt"], reverse=True)
+        out.sort(key=lambda s: not s["starred"])
+        return out
+
+    async def create_project(self, name: str, description: str = "", instructions: str = "", *,
+                             by: str = "pc") -> dict[str, Any]:
+        self._call("create_project", name, description, instructions, by=by)
+        if len(self._projects) >= MAX_PROJECTS:
+            raise UserError(f"You can have up to {MAX_PROJECTS} projects.", 409)
+        project_id = uuid.uuid4().hex[:16]
+        now = _now()
+        self._projects[project_id] = {"id": project_id, "name": name.strip(), "description": description,
+                                      "instructions": instructions, "instructionsBy": by, "starred": False,
+                                      "createdAt": now, "updatedAt": now}
+        self._files[project_id] = {}
+        return self._project_out(self._projects[project_id])
+
+    async def get_project(self, project_id: str) -> dict[str, Any]:
+        self._call("get_project", project_id)
+        return self._project_out(self._project(project_id))
+
+    async def update_project(self, project_id: str, *, name: Optional[str] = None,
+                             description: Optional[str] = None, instructions: Optional[str] = None,
+                             starred: Optional[bool] = None, by: str = "pc") -> dict[str, Any]:
+        self._call("update_project", project_id, name=name, description=description, instructions=instructions,
+                   starred=starred, by=by)
+        project = self._project(project_id)
+        if name is not None:
+            project["name"] = name.strip()
+        if description is not None:
+            project["description"] = description
+        if instructions is not None:
+            project["instructions"], project["instructionsBy"] = instructions, by
+        if starred is not None:
+            project["starred"] = starred
+        project["updatedAt"] = _now()
+        return self._project_out(project)
+
+    async def delete_project(self, project_id: str, *, delete_chats: bool = False, by: str = "pc") -> None:
+        self._call("delete_project", project_id, delete_chats=delete_chats, by=by)
+        self._project(project_id)
+        for chat_id in [c["id"] for c in self._chats.values() if c.get("projectId") == project_id]:
+            if delete_chats:
+                await self._cancel(chat_id)
+                del self._chats[chat_id]
+            else:
+                self._chats[chat_id].pop("projectId", None)
+        for file_id in self._files.pop(project_id):
+            self._file_texts.pop(file_id, None)
+        del self._projects[project_id]
+
+    def check_project_upload(self, project_id: str, size: int) -> None:
+        self._call("check_project_upload", project_id, size)
+        self._project(project_id)
+        if len(self._files[project_id]) >= MAX_PROJECT_FILES:
+            raise UserError(f"A project can hold up to {MAX_PROJECT_FILES} files. Remove one first.", 409)
+        if size > self.upload_room:
+            raise UserError("Your projects have reached 2 GB. Remove files you no longer need.", 507)
+
+    def _files_root(self) -> Path:
+        if self.files_dir is None:
+            self._temp_dir = tempfile.mkdtemp(prefix="oracle-fake-")
+            self.files_dir = Path(self._temp_dir)
+        return self.files_dir
+
+    async def add_project_file(self, project_id: str, name: str, data: bytes, *, added_by: str) -> dict[str, Any]:
+        self._call("add_project_file", project_id, name, data, added_by=added_by)
+        project = self._project(project_id)
+        name = name.strip()[:120]
+        if any(f["name"] == name for f in self._files[project_id].values()):
+            raise UserError(f"“{name}” is already in this project.", 409)
+        file_id = uuid.uuid4().hex[:12]
+        folder = self._files_root() / project_id
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / file_id).write_bytes(data)
+        text = data.decode("utf-8", "replace")
+        self._file_texts[file_id] = text
+        kind = name.rsplit(".", 1)[-1].lower() if "." in name else "text"
+        entry = {"id": file_id, "name": name, "kind": kind if kind in ("pdf", "docx", "pptx", "xlsx", "epub", "html")
+                 else "text", "sizeBytes": len(data), "addedAt": _now(), "addedBy": added_by, "status": "ready",
+                 "note": "", "textChars": len(text), "pages": 0, "truncated": False}
+        self._files[project_id][file_id] = entry
+        project["updatedAt"] = _now()
+        return {**entry, "status": "processing"}  # as the real store answers: reading comes after
+
+    async def delete_project_file(self, project_id: str, file_id: str, *, by: str = "pc") -> None:
+        self._call("delete_project_file", project_id, file_id, by=by)
+        self._file(project_id, file_id)
+        del self._files[project_id][file_id]
+        self._file_texts.pop(file_id, None)
+
+    async def project_file_text(self, project_id: str, file_id: str, offset: int = 0,
+                                limit: int = 20_000) -> dict[str, Any]:
+        self._call("project_file_text", project_id, file_id, offset, limit)
+        self._file(project_id, file_id)
+        text = self._file_texts.get(file_id, "")
+        return {"text": text[offset:offset + limit], "offset": offset, "total": len(text)}
+
+    def project_file_path(self, project_id: str, file_id: str) -> tuple[Path, str]:
+        self._call("project_file_path", project_id, file_id)
+        entry = self._file(project_id, file_id)
+        return self._files_root() / project_id / file_id, entry["name"]
+
+    # -- web search, screen control, the test report -----------------------
+
+    async def web_status(self) -> dict[str, Any]:
+        self._call("web_status")
+        return {"enabled": bool(self._settings.get("webSearch")), "providers": copy.deepcopy(self.web_providers)}
+
+    async def web_test(self) -> dict[str, Any]:
+        self._call("web_test")
+        return {"enabled": bool(self._settings.get("webSearch")), "providers": copy.deepcopy(self.web_providers),
+                "offline": False}
+
+    async def stop_screen(self) -> None:
+        self._call("stop_screen")
+        self.locked = False
+        self.screen.update(active=False, state="", phase="", ask="")
+        self.publish()
+
+    async def screen_check(self) -> dict[str, Any]:
+        self._call("screen_check")
+        if self.locked:
+            raise UserError("Oracle is controlling the screen right now.", 409)
+        self.screen["checked"] = True
+        return {"ok": True, "problems": [], "message": "This PC is ready for screen control.", "scaling": 125,
+                "at": _now()}
+
+    async def screen_test(self) -> dict[str, Any]:
+        self._call("screen_test")
+        self.screen["model"] = "pass"
+        return {"hits": 8, "total": 9, "coords": "grid", "habit": "", "secondsPerAnswer": 14.2,
+                "tokensPerScreenshot": 920, "verdict": "pass", "message": "This model can point: 8 of 9."}
+
+    def screenshot_path(self, chat_id: str, run_id: str, n: int) -> Path:
+        self._call("screenshot_path", chat_id, run_id, n)
+        if self.shots_dir is None:
+            raise NotFound("That screenshot isn't there any more.")
+        return self.shots_dir / chat_id / run_id / f"{n:03d}.jpg"
+
+    async def delete_screenshots(self) -> None:
+        self._call("delete_screenshots")
+        if self.shots_dir is not None:
+            shutil.rmtree(self.shots_dir, ignore_errors=True)
+
+    async def diagnose(self) -> dict[str, Any]:
+        self._call("diagnose")
+        return {"path": "C:/Users/Alex/Desktop/Oracle test report 2026-12-05.txt",
+                "message": "Saved to your Desktop: Oracle test report 2026-12-05.txt"}
+
+    def locked_reason(self, *, from_pc: bool) -> str:
+        if not self.locked:  # not recorded: the gateway asks for every request that changes something
+            return ""
+        self._call("locked_reason", from_pc=from_pc)
+        return MSG_LOCKED_PC if from_pc else MSG_LOCKED_DEVICE
+
+    async def confirm_native(self, what: str) -> bool:
+        """Like oracle.app: True at once while screen control is switched off; otherwise the
+        answer of the person at the PC (``native_answer``). Every call is recorded."""
+        self._call("confirm_native", what)
+        if not self._settings.get("screenControl"):
+            return True
+        return self.native_answer
 
     # -- settings, engine, remote -----------------------------------------
 
@@ -516,6 +804,9 @@ class FakeBackend:
             await self._cancel(chat_id)
         for sub in list(self.subscriptions):
             sub.close()
+        if self._temp_dir is not None:
+            shutil.rmtree(self._temp_dir, ignore_errors=True)
+            self._temp_dir = None
 
 
 # ---------------------------------------------------------------------------

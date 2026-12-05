@@ -1865,3 +1865,546 @@ def test_a_job_with_kill_on_close_takes_its_processes_along_when_its_owner_dies(
         owner.stdout.close()
         if child_pid and pid_alive(child_pid):
             subprocess.run(["taskkill", "/PID", str(child_pid), "/T", "/F"], capture_output=True, check=False)
+
+
+# ---------------------------------------------------------------------------
+# Tool calls, model details and token counts (2.0)
+# ---------------------------------------------------------------------------
+
+TIME_TOOL = {"type": "function", "function": {
+    "name": "get_time", "description": "Tell the time in a place.",
+    "parameters": {"type": "object", "properties": {"place": {"type": "string"}}, "required": ["place"]}}}
+TOOLS = [TIME_TOOL]
+
+
+def fed(*deltas: dict, finish: str = "tool_calls") -> dict:
+    """What _ChatState makes of these ``delta`` objects, sent one chunk each."""
+    state = llamasrv._ChatState(0.0)
+    seen: list[tuple[str, str]] = []
+    for delta in deltas:
+        state.feed({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                   lambda c, r: seen.append((c, r)), 0.5)
+    state.feed({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}, lambda c, r: seen.append((c, r)), 1.0)
+    result = state.result(1.0)
+    result["deltas"] = seen
+    return result
+
+
+def piece(index: int = 0, *, id: str | None = None, name: str | None = None, arguments: object = None) -> dict:
+    fn: dict = {}
+    if name is not None:
+        fn["name"] = name
+    if arguments is not None:
+        fn["arguments"] = arguments
+    item: dict = {"index": index, "function": fn}
+    if id is not None:
+        item.update(id=id, type="function")
+    return {"tool_calls": [item]}
+
+
+def test_tool_call_arguments_are_appended_and_id_and_name_replaced():
+    result = fed(piece(id="call_1", name="get", arguments=""),
+                 piece(id="call_1", name="get_time", arguments='{"pla'),  # the name again, in full
+                 piece(arguments='ce": "Par'), piece(arguments='is"}'))
+    assert result["toolCalls"] == [{"id": "call_1", "name": "get_time", "arguments": '{"place": "Paris"}'}]
+    assert result["finishReason"] == "tool_calls"
+    assert result["content"] == "" and result["deltas"] == []  # a call is never shown as text
+
+
+def test_tool_call_without_arguments_gets_an_empty_object():
+    assert fed(piece(id="c", name="get_time"))["toolCalls"] == [{"id": "c", "name": "get_time", "arguments": "{}"}]
+    assert fed(piece(id="c", name="get_time", arguments="  "))["toolCalls"][0]["arguments"] == "{}"
+    # (a server that sends the arguments whole, as an object)
+    whole = fed(piece(id="c", name="get_time", arguments={"place": "Oslo"}))["toolCalls"][0]
+    assert json.loads(whole["arguments"]) == {"place": "Oslo"}
+
+
+def test_tool_calls_are_kept_apart_by_index_and_in_order():
+    result = fed(piece(1, id="b", name="second", arguments='{"n":'), piece(0, id="a", name="first", arguments="{"),
+                 piece(1, arguments=" 2}"), piece(0, arguments="}"))
+    assert result["toolCalls"] == [{"id": "a", "name": "first", "arguments": "{}"},
+                                   {"id": "b", "name": "second", "arguments": '{"n": 2}'}]
+    # Two calls in one chunk, and an entry without an index: its place in the list counts.
+    both = fed({"tool_calls": [{"id": "a", "function": {"name": "first", "arguments": "{}"}},
+                               {"id": "b", "function": {"name": "second", "arguments": "{}"}}]})
+    assert [c["name"] for c in both["toolCalls"]] == ["first", "second"]
+
+
+def test_text_and_thinking_next_to_a_call_are_kept():
+    result = fed({"reasoning_content": "Let me see. "}, {"content": "One moment."},
+                 piece(id="c", name="get_time", arguments="{}"))
+    assert result["content"] == "One moment." and result["reasoning"] == "Let me see. "
+    assert result["deltas"] == [("", "Let me see. "), ("One moment.", "")]
+    assert result["toolCalls"] == [{"id": "c", "name": "get_time", "arguments": "{}"}]
+    assert result["stats"]["thinkingMs"] == 0
+
+
+def test_cut_off_call_keeps_its_finish_reason_and_broken_arguments():
+    result = fed(piece(id="c", name="get_time", arguments='{"place": "Par'), finish="length")
+    assert result["finishReason"] == "length"
+    assert result["toolCalls"] == [{"id": "c", "name": "get_time", "arguments": '{"place": "Par'}]
+
+
+def test_damaged_tool_call_chunks_are_ignored():
+    result = fed({"tool_calls": "nonsense"}, {"tool_calls": [None, 7, {"index": 0, "function": "x"}]},
+                 {"tool_calls": [{"index": 0, "id": 5, "function": {"name": 3, "arguments": 4}}]}, finish="stop")
+    assert result["toolCalls"] == [{"id": "", "name": "", "arguments": "{}"}]
+    assert fed({"content": "Hello"}, finish="stop")["toolCalls"] == []
+
+
+async def ask(m, text: str, model: str = "alpha", *, messages: list | None = None, **options) -> dict:
+    """One streamed completion that offers TOOLS; the deltas are returned with the result."""
+    deltas, on_delta = collector()
+    options.setdefault("tools", TOOLS)
+    result = await asyncio.wait_for(m.client.chat_stream(
+        model, messages or [{"role": "user", "content": text}], options=options, on_delta=on_delta), 10)
+    result["deltas"] = deltas
+    return result
+
+
+async def mock_stats(m) -> dict:
+    async with aiohttp.ClientSession() as s, s.get(m.url + "/mock/stats",
+                                                   headers={"Authorization": f"Bearer {KEY}"}) as r:
+        assert r.status == 200
+        return await r.json()
+
+
+async def test_tool_call_round_trip_through_the_mock(mock_router):
+    m = await mock_router()
+    first = await ask(m, 'mock:tool get_time {"place": "Paris"}')
+    assert first["finishReason"] == "tool_calls" and first["content"] == "" and first["deltas"] == []
+    (made,) = first["toolCalls"]
+    assert made["name"] == "get_time" and json.loads(made["arguments"]) == {"place": "Paris"}
+    assert made["id"].startswith("call_")
+    assert first["stats"]["promptTokens"] > 0 and first["stats"]["completionTokens"] > 0
+    messages = [
+        {"role": "user", "content": 'mock:tool get_time {"place": "Paris"}'},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": made["id"], "type": "function", "function": {"name": "get_time", "arguments": made["arguments"]}}]},
+        {"role": "tool", "tool_call_id": made["id"], "name": "get_time", "content": "It is 14:05 in Paris."},
+    ]
+    second = await ask(m, "", messages=messages)
+    assert second["toolCalls"] == [] and second["finishReason"] == "stop"
+    assert second["content"] == "The tool said: It is 14:05 in Paris."
+    assert second["content"] == "".join(c for c, _ in second["deltas"])
+    stats = await mock_stats(m)
+    assert stats["tool_calls_emitted"] == 1 and stats["tool_results_seen"] == 1 and stats["requests_with_tools"] == 2
+    assert stats["last_request"]["messages"] == messages and stats["last_request"]["tools"] == TOOLS
+    assert stats["last_request"]["stream"] is True
+
+
+async def test_tool_call_shapes_from_the_mock(mock_router):
+    m = await mock_router()
+    growing = await ask(m, 'mock:toolbad growing get_time {"place": "Rome"}')
+    assert [(c["name"], json.loads(c["arguments"])) for c in growing["toolCalls"]] == [("get_time", {"place": "Rome"})]
+    two = await ask(m, 'mock:tool2 get_time {"place": "Rome"}', parallel_tool_calls=False)
+    assert [c["name"] for c in two["toolCalls"]] == ["get_time", "get_time"]  # the flag is only a wish
+    assert two["toolCalls"][0]["id"] != two["toolCalls"][1]["id"]
+    assert all(json.loads(c["arguments"]) == {"place": "Rome"} for c in two["toolCalls"])
+    text = await ask(m, 'mock:tooltext get_time {"place": "Rome"}')
+    assert text["content"] == "Let me look that up." and len(text["toolCalls"]) == 1
+    think = await ask(m, 'mock:toolthink get_time {"place": "Rome"}')
+    assert think["reasoning"].startswith("The user wants") and think["content"] == ""
+    assert len(think["toolCalls"]) == 1 and "thinkingMs" in think["stats"]
+    quiet = await ask(m, 'mock:toolthink get_time {"place": "Rome"}', chat_template_kwargs={"enable_thinking": False})
+    assert quiet["reasoning"] == "" and len(quiet["toolCalls"]) == 1
+    unknown = await ask(m, "mock:toolbad unknown")
+    assert unknown["toolCalls"][0]["name"] == "no_such_tool"
+    broken = await ask(m, "mock:toolbad json get_time")
+    with pytest.raises(ValueError):
+        json.loads(broken["toolCalls"][0]["arguments"])
+    assert broken["finishReason"] == "tool_calls"
+    assert (await ask(m, "mock:toolbad missing get_time"))["toolCalls"][0]["arguments"] == "{}"
+    raw = await ask(m, 'mock:toolraw get_time {"place": "Rome"}')
+    assert raw["toolCalls"] == [] and raw["content"].startswith("<tool_call>")  # the caller must hide this
+
+
+async def test_cut_off_tool_calls_from_the_mock(mock_router):
+    m = await mock_router()
+    cut = await ask(m, "mock:toolbad length get_time")
+    assert cut["finishReason"] == "length" and cut["toolCalls"][0]["name"] == "get_time"
+    with pytest.raises(ValueError):
+        json.loads(cut["toolCalls"][0]["arguments"])
+    # max_tokens ends a call in the middle the same way.
+    short = await ask(m, 'mock:tool get_time {"place": "a town with quite a long name in the north"}', max_tokens=2)
+    assert short["finishReason"] == "length" and short["stats"]["completionTokens"] == 2
+    with pytest.raises(ValueError):
+        json.loads(short["toolCalls"][0]["arguments"])
+    forever = await ask(m, "mock:toolthinkforever", max_tokens=12)
+    assert forever["finishReason"] == "length" and forever["content"] == "" and forever["toolCalls"] == []
+    assert forever["reasoning"] and forever["stats"]["completionTokens"] == 12
+    stopped = await ask(m, "mock:toolthinkforever", max_tokens=2048, chat_template_kwargs={"enable_thinking": False})
+    assert stopped["reasoning"] == "" and stopped["finishReason"] == "stop" and stopped["content"]
+
+
+async def test_output_the_server_could_not_read_is_its_own_error(mock_router):
+    m = await mock_router()
+    with pytest.raises(llamasrv.ModelOutputError) as ei:
+        await ask(m, "mock:toolbad parse-error get_time")
+    assert isinstance(ei.value, UserError) and ei.value.status == 502
+    assert ei.value.message.startswith("The model stopped with an error:")
+    assert "does not match the expected" in ei.value.message
+    with pytest.raises(llamasrv.ModelOutputError):  # the same answer when the reply is not streamed
+        await ask(m, "mock:toolbad parse-error get_time", stream=False)
+    with pytest.raises(UserError) as ei:  # every other error in the stream stays a plain UserError
+        await ask(m, "mock:error please write a few words about the weather today")
+    assert not isinstance(ei.value, llamasrv.ModelOutputError)
+
+
+async def test_tool_choice_reaches_the_mock(mock_router):
+    m = await mock_router()
+    none = await ask(m, 'mock:tool get_time {"place": "Rome"}', tool_choice="none")
+    assert none["toolCalls"] == [] and none["content"]
+    named = await ask(m, "What time is it in Lima?", tool_choice={"type": "function", "function": {"name": "get_time"}})
+    (made,) = named["toolCalls"]
+    assert made["name"] == "get_time" and json.loads(made["arguments"]) == {"place": "What time is it in Lima?"}
+    required = await ask(m, 'mock:tool get_time {"place": "Lima"}', tool_choice="required")
+    assert json.loads(required["toolCalls"][0]["arguments"]) == {"place": "Lima"}
+    plain = await ask(m, "Just say hello.")
+    assert plain["toolCalls"] == [] and plain["content"]
+
+
+async def test_model_without_tool_support_ignores_tools(mock_router, tmp_path):
+    preset = tmp_path / "presets.ini"
+    write_preset(preset, {}, [PresetEntry("alpha", model=str(tmp_path / "alpha.gguf")),
+                              PresetEntry("plain-notools", model=str(tmp_path / "plain.gguf"))])
+    m = await mock_router(models_max=2)
+    result = await ask(m, 'mock:tool get_time {"place": "Rome"}', model="plain-notools")
+    assert result["toolCalls"] == [] and result["content"]
+    caps = llamasrv.parse_caps(await m.client.props("plain-notools"))
+    assert caps.tools is False and caps.n_ctx > 0
+
+
+async def raw_chat(m, body: dict) -> tuple[int, str]:
+    async with aiohttp.ClientSession() as s, s.post(m.url + "/v1/chat/completions", json=body,
+                                                    headers={"Authorization": f"Bearer {KEY}"}) as r:
+        data = await r.json()
+        return r.status, data["error"]["message"] if isinstance(data, dict) and "error" in data else ""
+
+
+CALL_MSG = {"role": "assistant", "content": "", "tool_calls": [
+    {"id": "c1", "type": "function", "function": {"name": "get_time", "arguments": "{}"}}]}
+RESULT_MSG = {"role": "tool", "tool_call_id": "c1", "content": "noon"}
+USER_MSG = {"role": "user", "content": "hi"}
+
+
+@pytest.mark.parametrize("body, status, text", [
+    ({"messages": [USER_MSG, {"role": "tool", "tool_call_id": "c1"}]}, 400, "must contain 'content'"),
+    ({"messages": [{"role": "user"}]}, 400, "must contain 'content'"),
+    ({"messages": [USER_MSG, {"role": "assistant"}, USER_MSG]}, 400, "'content' or 'tool_calls'"),
+    ({"messages": [USER_MSG], "tools": TOOLS, "response_format": {"type": "json_object"}}, 400, "response_format"),
+    ({"messages": [USER_MSG], "tools": TOOLS, "json_schema": {"type": "object"}}, 400, "json_schema"),
+    ({"messages": [USER_MSG], "tools": TOOLS, "grammar": 'root ::= "a"'}, 400, "grammar"),
+    ({"messages": [USER_MSG], "tools": [{"type": "retrieval"}]}, 400, "Unsupported tool type"),
+    ({"messages": [USER_MSG], "tools": "get_time"}, 400, "array"),
+    ({"messages": [USER_MSG], "tools": TOOLS, "tool_choice": {"type": "function", "function": {"name": "other"}}},
+     400, "tool_choice"),
+    ({"messages": [USER_MSG], "tools": TOOLS, "tool_choice": "sometimes"}, 400, "tool_choice"),
+    ({"messages": [USER_MSG, CALL_MSG]}, 400, "Cannot continue an assistant message"),
+    ({"messages": [USER_MSG, {"role": "assistant", "content": "a"}, {"role": "assistant", "content": "b"}]},
+     400, "2 or more assistant messages"),
+    ({"messages": [USER_MSG, {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "get_time", "arguments": '{"place": "Par'}}]},
+        RESULT_MSG]}, 500, "arguments as JSON"),
+    ({"messages": [USER_MSG, {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "get_time"}}]}, RESULT_MSG]}, 400, "name or arguments"),
+    ({"messages": [USER_MSG, CALL_MSG, {"role": "tool", "tool_call_id": "c1", "content": [
+        {"type": "text", "text": "a picture"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]}, 400, "image input"),
+])
+async def test_mock_refuses_what_llama_server_refuses(mock_router, body, status, text):
+    m = await mock_router()
+    got, message = await raw_chat(m, {"model": "alpha", **body})
+    assert got == status and text in message
+    stats = await mock_stats(m)
+    assert stats["chat_started"] == 0 and stats["tool_calls_emitted"] == 0
+
+
+async def test_mock_accepts_what_llama_server_accepts(mock_router):
+    m = await mock_router()
+    # Tools next to a format are fine once the choice is "none"; arguments may be an object.
+    ok = await ask(m, "hello", tool_choice="none", response_format={"type": "json_object"})
+    assert ok["content"]
+    as_object = dict(CALL_MSG, tool_calls=[{"id": "c1", "type": "function",
+                                            "function": {"name": "get_time", "arguments": {"place": "Rome"}}}])
+    again = await ask(m, "", messages=[USER_MSG, as_object, RESULT_MSG])
+    assert again["content"] == "The tool said: noon"
+    # A last assistant message without calls is continued (and counted).
+    await ask(m, "", messages=[USER_MSG, {"role": "assistant", "content": "Well,"}])
+    assert (await mock_stats(m))["prefills"] == 1
+    # The client turns a refusal into a UserError with the server's words.
+    with pytest.raises(UserError) as ei:
+        await ask(m, "", messages=[USER_MSG, CALL_MSG])
+    assert ei.value.status == 400 and "Cannot continue an assistant message" in ei.value.message
+
+
+async def test_second_system_message_is_refused_by_the_newer_qwen_template(mock_router):
+    m = await mock_router()
+    messages = [{"role": "system", "content": "Be brief."}, USER_MSG, {"role": "system", "content": "Be kind."}]
+    assert (await raw_chat(m, {"model": "alpha", "messages": messages}))[0] == 200  # the older template takes it
+    m.router.models["alpha"].template = "qwen-new"
+    status, message = await raw_chat(m, {"model": "alpha", "messages": messages})
+    assert status == 500 and "System message must be at the beginning" in message
+    assert (await raw_chat(m, {"model": "alpha", "messages": messages[:2]}))[0] == 200
+
+
+async def test_picture_in_a_tool_result_needs_a_vision_model_and_is_shortened_in_stats(mock_router):
+    m = await mock_router(models_max=2)
+    picture = "data:image/png;base64," + "A" * 400
+    messages = [USER_MSG, CALL_MSG, {"role": "tool", "tool_call_id": "c1", "content": [
+        {"type": "text", "text": "Here is the screen."}, {"type": "image_url", "image_url": {"url": picture}}]}]
+    with pytest.raises(UserError) as ei:
+        await ask(m, "", messages=messages)
+    assert ei.value.message == llamasrv.MSG_NO_VISION
+    seen = await ask(m, "", model="beta", messages=messages)  # beta has an mmproj
+    assert seen["content"].startswith("The tool said: Here is the screen.")
+    assert seen["stats"]["promptTokens"] > mockllama.PICTURE_TOKENS
+    url = (await mock_stats(m))["last_request"]["messages"][2]["content"][1]["image_url"]["url"]
+    assert len(url) < 100 and url.startswith("data:image/png;base64,AAAA") and f"({len(picture)} characters)" in url
+
+
+async def test_props_of_loaded_unloaded_and_unknown_models(mock_router):
+    m = await mock_router()
+    assert await m.client.props("alpha") == {}  # not loaded: the question never loads it
+    assert m.router.models["alpha"].status == "unloaded"
+    assert await m.client.props("no-such-model") == {}
+    with pytest.raises(UserError):
+        await m.client.props("")
+    await m.client.load("alpha")
+    await eventually(lambda: m.router.models["alpha"].status == "loaded", what="alpha loaded")
+    props = await m.client.props("alpha")
+    assert props["chat_template_caps"]["supports_tools"] is True and "<|im_start|>" in props["chat_template"]
+    caps = llamasrv.parse_caps(props)
+    assert caps.tools and caps.system_role and caps.n_ctx == m.router.models["alpha"].context_length
+    assert caps.family == "qwen" and "<|im_end|>" in caps.control_tags
+
+
+async def test_props_does_not_wake_a_sleeping_model(mock_router):
+    m = await mock_router()
+    await m.client.load("alpha")
+    await eventually(lambda: m.router.models["alpha"].status == "loaded", what="alpha loaded")
+    async with aiohttp.ClientSession() as s:
+        headers = {"Authorization": f"Bearer {KEY}"}
+        async with s.post(m.url + "/mock/sleep", json={"model": "beta"}, headers=headers) as r:
+            assert r.status == 400  # only a loaded model can go to sleep
+        async with s.post(m.url + "/mock/sleep", json={"model": "alpha"}, headers=headers) as r:
+            assert r.status == 200
+    assert m.router.models["alpha"].status == "sleeping"
+    props = await m.client.props("alpha")
+    assert props["is_sleeping"] is True and llamasrv.parse_caps(props).tools
+    assert m.router.models["alpha"].status == "sleeping" and (await mock_stats(m))["wakes"] == 0
+    assert await m.client.tokenize("alpha", "hello there") is not None  # this one needs the model: it wakes
+    assert m.router.models["alpha"].status == "loaded" and (await mock_stats(m))["wakes"] == 1
+
+
+def test_parse_caps_reads_the_three_template_shapes():
+    def props(template: str, **caps) -> dict:
+        return {"chat_template": template, "default_generation_settings": {"n_ctx": 16384},
+                "chat_template_caps": {"supports_tools": True, "supports_tool_calls": True, **caps}}
+
+    old = llamasrv.parse_caps(props(mockllama.TEMPLATE_QWEN))
+    new = llamasrv.parse_caps(props(mockllama.TEMPLATE_QWEN_NEW))
+    gemma = llamasrv.parse_caps(props(mockllama.TEMPLATE_GEMMA))
+    assert (old.family, new.family, gemma.family) == ("qwen", "qwen", "gemma")
+    assert (old.tools_first, new.tools_first, gemma.tools_first) == (False, True, False)
+    assert gemma.tool_images is False and new.tool_images is True
+    assert old.n_ctx == new.n_ctx == gemma.n_ctx == 16384 and old.tools and gemma.tools
+    assert {"<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>"} <= set(new.control_tags)
+    assert "<|im_start|>" not in gemma.control_tags and any("turn" in tag for tag in gemma.control_tags)
+    assert list(new.control_tags) == sorted(set(new.control_tags))
+    for caps in (old, new, gemma):
+        assert llamasrv.ModelCaps.from_dict(json.loads(json.dumps(caps.as_dict()))) == caps
+
+
+def test_parse_caps_is_careful_with_missing_and_damaged_answers():
+    none = llamasrv.ModelCaps()
+    assert llamasrv.parse_caps({}) == none == llamasrv.parse_caps(None) == llamasrv.parse_caps("x")
+    assert none.tools is False and none.system_role is True and none.n_ctx == 0 and none.family == "other"
+    # An older llama.cpp has no chat_template_caps: it would ignore tools without saying so.
+    assert llamasrv.parse_caps({"chat_template": mockllama.TEMPLATE_QWEN}).tools is False
+    half = {"chat_template_caps": {"supports_tools": True, "supports_tool_calls": False}}
+    assert llamasrv.parse_caps(half).tools is False
+    odd = llamasrv.parse_caps({
+        "chat_template": 7, "default_generation_settings": {"n_ctx": -5},
+        "chat_template_caps": {"supports_tools": "yes", "supports_tool_calls": 1, "supports_system_role": False,
+                               "reasoning_effort_levels": ["low", 3, "", "high"]}})
+    assert odd.tools is False and odd.system_role is False and odd.n_ctx == 0
+    assert odd.effort_levels == ("low", "high") and odd.control_tags == () and odd.family == "other"
+    many = llamasrv.parse_caps({"chat_template": " ".join(f"<|tag_{i}|>" for i in range(500))})
+    assert len(many.control_tags) == llamasrv.MAX_CONTROL_TAGS
+    back = llamasrv.ModelCaps.from_dict({"tools": 1, "n_ctx": True, "family": "llama", "effort_levels": "low",
+                                         "control_tags": ["<a>", 5], "tool_images": True})
+    assert back == llamasrv.ModelCaps(control_tags=("<a>",), tool_images=True)
+    assert llamasrv.ModelCaps.from_dict(None) == none
+
+
+def test_control_tag_pattern():
+    text = "a <|im_end|> b </tool_response> c <turn|> d <|turn> e <start_of_turn> f < 3 > g <b>bold</b> <1> h<=>i"
+    assert llamasrv.CONTROL_TAG_RE.findall(text) == [
+        "<|im_end|>", "</tool_response>", "<turn|>", "<|turn>", "<start_of_turn>", "<b>", "</b>"]
+
+
+async def test_tokenize_counts_control_strings_both_ways(mock_router):
+    m = await mock_router()
+    assert await m.client.tokenize("alpha", "hello") is None  # not loaded: no answer, and no load
+    assert m.router.models["alpha"].status == "unloaded"
+    await m.client.load("alpha")
+    await eventually(lambda: m.router.models["alpha"].status == "loaded", what="alpha loaded")
+    plain = await m.client.tokenize("alpha", "twelve chars")
+    assert plain is not None and len(plain) == 3 and all(isinstance(t, int) for t in plain)
+    text = "Before <|im_end|> after"
+    special = await m.client.tokenize("alpha", text)
+    literal = await m.client.tokenize("alpha", text, parse_special=False)
+    assert special is not None and literal is not None and special != literal
+    assert len([t for t in special if t < 1000]) == 1 and all(t >= 1000 for t in literal)
+    same = "No tags in here at all."
+    assert await m.client.tokenize("alpha", same) == await m.client.tokenize("alpha", same, parse_special=False)
+    m.router.models["alpha"].special_tokens = ["<<SYS>>"]
+    assert await m.client.tokenize("alpha", "<<SYS>>") != await m.client.tokenize("alpha", "<<SYS>>",
+                                                                                  parse_special=False)
+    assert await m.client.tokenize("alpha", "") == []
+    assert await m.client.tokenize("no-such-model", "hello") is None
+    assert await m.client.tokenize("", "hello") is None and await m.client.tokenize("alpha", None) is None
+    assert (await mock_stats(m))["tokenize_calls"] == 8
+    down = RouterClient(f"http://127.0.0.1:{free_port()}", KEY)
+    try:
+        assert await down.tokenize("alpha", "hello") is None
+        assert await down.count_tokens("alpha", {"messages": [USER_MSG]}) is None
+    finally:
+        await down.close()
+
+
+async def test_count_tokens_and_an_older_server_without_it(mock_router):
+    m = await mock_router(models_max=2)
+    body = {"messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "x" * 400}]}
+    assert await m.client.count_tokens("alpha", body) is None  # not loaded
+    assert m.router.models["alpha"].status == "unloaded"
+    await m.client.load("alpha")
+    await m.client.load("beta")
+    await eventually(lambda: all(m.router.models[i].status == "loaded" for i in ("alpha", "beta")), what="loaded")
+    count = await m.client.count_tokens("alpha", body)
+    assert isinstance(count, int) and 100 < count < 130
+    with_tools = await m.client.count_tokens("alpha", {**body, "tools": TOOLS})
+    assert with_tools is not None and with_tools > count
+    picture = [{"role": "user", "content": [{"type": "text", "text": "x" * 400}, {
+        "type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]
+    assert await m.client.count_tokens("alpha", {"messages": picture}) is None  # alpha can't see pictures
+    seen = await m.client.count_tokens("beta", {"messages": picture})
+    assert seen is not None and seen >= mockllama.PICTURE_TOKENS + 100
+    # The count is what the completion reports as its prompt.
+    reply = await ask(m, "", messages=body["messages"], tools=None)
+    assert reply["stats"]["promptTokens"] == count
+    assert await m.client.count_tokens("alpha", "not a body") is None
+    assert await m.client.count_tokens("alpha", {"messages": []}) is None
+    assert (await mock_stats(m))["count_calls"] == 3
+    async with aiohttp.ClientSession() as s, s.post(m.url + "/mock/no-count", json={},
+                                                    headers={"Authorization": f"Bearer {KEY}"}) as r:
+        assert r.status == 200
+    assert await m.client.count_tokens("alpha", body) is None  # an llama.cpp without the route
+    async with aiohttp.ClientSession() as s, s.post(m.url + "/mock/no-count", json={"on": False},
+                                                    headers={"Authorization": f"Bearer {KEY}"}) as r:
+        assert r.status == 200
+    assert await m.client.count_tokens("alpha", body) == count
+
+
+async def test_context_size_is_enforced_when_asked(mock_router):
+    m = await mock_router()
+    m.router.enforce_context = True  # (MOCKLLAMA_ENFORCE_CONTEXT=1 for a mock started as a program)
+    m.router.models["alpha"].context_length = 200
+    with pytest.raises(UserError) as ei:
+        await ask(m, "word " * 400, tools=None)
+    assert ei.value.message == llamasrv.MSG_CONTEXT_FULL and ei.value.status == 400
+    assert (await ask(m, "hello", tools=None))["content"]
+
+
+async def test_tool_loop_runs_against_the_mock(mock_router):
+    """The real loop, the real client and the mock's request checks together."""
+    from oracle.tools import RunPlan, ToolContext, ToolResult, ToolSpec
+    from oracle.tools.loop import run_loop
+
+    m = await mock_router()
+
+    class TimeTool:
+        spec = ToolSpec(name="get_time", description=TIME_TOOL["function"]["description"],
+                        parameters=TIME_TOOL["function"]["parameters"], kind="other")
+
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def describe(self, args: dict, done: bool) -> tuple[str, str]:
+            return ("Checked the time" if done else "Checking the time"), str(args.get("place", ""))
+
+        async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+            self.calls.append(args)
+            return ToolResult(text=f"It is 14:0{len(self.calls)} in {args['place']}.")
+
+    class Sink:
+        def __init__(self) -> None:
+            self.text = ""
+            self.steps: dict[str, dict] = {}
+            self.notices: list[str] = []
+
+        def on_delta(self, content: str, reasoning: str) -> None:
+            self.text += content
+
+        def step(self, step: dict, sources=()) -> None:
+            self.steps[step["id"]] = dict(step)
+
+        def notice(self, text: str) -> None:
+            self.notices.append(text)
+
+    async def complete(model_id, messages, on_delta, *, extra=None):
+        return await m.client.chat_stream(model_id, messages, options=extra, on_delta=on_delta)
+
+    async def before_step() -> bool:
+        return False
+
+    async def go(text: str, **plan_kw) -> tuple[dict, Sink, TimeTool]:
+        sink, tool = Sink(), TimeTool()
+        plan = RunPlan(tools=[tool], n_ctx=32768, budget_ctx=32768, reserve=2048, tool_tokens=8000,
+                       step_extra={"presence_penalty": 0}, **plan_kw)
+
+        def make_context(budget_chars: int, more_room: bool) -> ToolContext:
+            return ToolContext(chat_id="c0ffee00", message_id="m1", run_id="0123456789ab", from_pc=True,
+                               model_id="alpha", n_ctx=plan.n_ctx, budget_chars=budget_chars, more_room=more_room,
+                               user_texts=[text], reply_sources=[], earlier_sources=[], next_n=lambda: 1,
+                               update_step=lambda **_: None)
+
+        result = await asyncio.wait_for(run_loop(
+            complete=complete, model_id="alpha", history=[{"role": "user", "content": text}], plan=plan,
+            sink=sink, make_context=make_context, before_step=before_step), 30)
+        return result, sink, tool
+
+    result, sink, tool = await go('mock:tool get_time {"place": "Paris"}')
+    assert result["content"] == "The tool said: It is 14:01 in Paris." == sink.text
+    assert tool.calls == [{"place": "Paris"}] and result["toolCalls"] == [] and result["stats"]["steps"] == 2
+    assert [(s["status"], s["title"]) for s in sink.steps.values()] == [("done", "Checked the time")]
+    assert sink.notices == []
+    last = (await mock_stats(m))["last_request"]
+    assert last["presence_penalty"] == 0 and last["parallel_tool_calls"] is False and last["max_tokens"] > 0
+    assert last["tools"] == TOOLS and [msg["role"] for msg in last["messages"]] == ["user", "assistant", "tool"]
+
+    result, sink, tool = await go('mock:toolloop get_time {"place": "town {n}"}', max_rounds=3)
+    assert [a["place"] for a in tool.calls] == ["town 1", "town 2", "town 3"]  # then the loop says: answer now
+    assert result["content"].startswith("The tool said:") and len(sink.notices) == 1
+
+    result, sink, tool = await go('mock:tool2 get_time {"place": "Oslo"}')
+    assert tool.calls == [{"place": "Oslo"}]  # one call per turn: the second one is dropped
+    assert result["content"] == "The tool said: It is 14:01 in Oslo."
+
+    result, sink, tool = await go('mock:tooltext get_time {"place": "Oslo"}')
+    assert result["content"] == "Let me look that up.\n\nThe tool said: It is 14:01 in Oslo." == sink.text
+
+    result, sink, tool = await go("mock:toolbad unknown")
+    assert tool.calls == [] and [s["status"] for s in sink.steps.values()] == ["error"]
+    assert result["content"].startswith("The tool said:")  # the model was told, and answered in words
+
+    result, sink, tool = await go("mock:toolbad parse-error get_time")  # twice unreadable: then plain text
+    assert tool.calls == [] and result["content"] and len(sink.notices) == 1
+
+    result, sink, tool = await go('mock:toolraw get_time {"place": "Oslo"}')
+    assert "<tool_call>" not in sink.text and "<tool_call>" not in result["content"]  # never shown raw
+    assert tool.calls == [] and result["content"] == sink.text != "" and len(sink.notices) == 1
+
+    stats = await mock_stats(m)
+    assert stats["chat_errors"] == 2 and stats["tool_results_seen"] >= 6

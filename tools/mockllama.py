@@ -43,6 +43,53 @@ parses. The behaviour mirrors llama-server b12939 started without a model (route
   text contains "think". The final chunk carries ``timings`` (and a ``usage`` chunk is added when
   ``stream_options.include_usage`` is true). Client disconnects stop the generation.
   ``POST /v1/completions`` is minimal.
+* ``GET /props?model=<id>``: ``chat_template_caps``, ``default_generation_settings.n_ctx`` and a
+  ``chat_template`` text. Three template texts exist: a Gemma-like one (model ids that contain
+  "gemma"), a newer Qwen-like one that writes the tool list before the system text (ids that
+  contain "qwen3.5", "qwen3.6" or "qwen3.8") and an older Qwen-like one (every other id). With
+  ``autoload=false`` a model that is not loaded answers 400 "model is not loaded", as llama.cpp
+  does. A sleeping model answers without waking up. A model id that contains "notools" reports no
+  tool support and ignores ``tools``.
+* ``POST /tokenize`` (about one token per four characters; with ``parse_special`` true each control
+  string of the model's template is one token, with false it is ordinary text) and
+  ``POST /v1/chat/completions/input_tokens`` (the same arithmetic over a chat request, every
+  picture at PICTURE_TOKENS). Both wake a sleeping model, like every request that needs the model.
+* Tool calls: a chat request with ``tools`` whose ``tool_choice`` is not "none" is scripted by the
+  newest text the user typed (see "Tool scripts" below), and a call is streamed exactly like
+  llama-server does: the role delta, a delta with ``index``, ``id``, ``type``, ``function.name``
+  and the first piece of the arguments, more pieces, a last chunk with
+  ``finish_reason: "tool_calls"``, usage, ``[DONE]``. ``max_tokens`` is honoured (a call that
+  doesn't fit ends in ``length`` with cut-off arguments). ``chat_template_kwargs.enable_thinking``
+  false switches the thinking text off.
+* The request checks of llama-server: 400 for a message that is not from the assistant and has no
+  ``content``, for an assistant message without ``content`` and ``tool_calls``, for ``tools``
+  together with ``response_format``, ``json_schema`` or ``grammar`` (unless ``tool_choice`` is
+  "none"), for a tool that is not a function, for a ``tool_choice`` that names no supplied tool and
+  for a last assistant message with tool calls; 500 for assistant ``arguments`` that are a string
+  but not JSON and, with the newer Qwen-like template, for a system message that is not the
+  first message; ``image_url`` in any role needs a vision model. A last assistant message without
+  tool calls is continued like llama-server does (and counted as ``prefills``).
+
+Tool scripts (in the newest user message that does not directly follow a tool result; the mock
+counts the tool results after it):
+
+* ``mock:tool <name> <json>``: one call, then (after its result) a text answer that starts with
+  "The tool said:" and repeats the beginning of the result.
+* ``mock:tool2 ...``: two calls in one turn. ``mock:toolthink ...``: thinking, then the call.
+  ``mock:tooltext ...``: a sentence of text, then the call.
+* ``mock:toolloop <name> <json>``: a call after every result, forever; ``{n}`` in the JSON is the
+  number of the call, so the calls differ.
+* ``mock:toolbad <shape> [<name>]``: ``unknown`` (a tool that doesn't exist), ``json`` (arguments
+  that are not JSON), ``length`` (arguments cut off, ``finish_reason: "length"``), ``missing``
+  (empty arguments), ``growing`` (the name sent twice, the second time longer),
+  ``parse-error`` (an error event with llama.cpp's "does not match the expected" text).
+* ``mock:toolempty ...``: the call, and after its result one completion with no text and no call
+  (once per script text; the next try answers).
+* ``mock:toolthinkforever``: only thinking, until ``max_tokens`` (``finish_reason: "length"``).
+* ``mock:toolraw ...``: the call written as plain text in ``content``.
+* A ``tool_choice`` that names a function (or "required") always gets that call: with the
+  script's arguments when the script names the same tool, else with the user's text in every
+  required text field.
 
 Test hooks (mock only):
 
@@ -62,7 +109,16 @@ Test hooks (mock only):
   exits with code 1 like llama-server given a bad argument or a bad preset file.
 * Prompt keywords: ``mock:long`` (long reply), ``mock:error`` (error event mid-stream),
   ``mock:drop`` (the stream ends without ``[DONE]``).
-* ``GET /mock/stats`` (needs the key): counters such as ``chat_cancelled``.
+* ``GET /mock/stats`` (needs the key): counters such as ``chat_cancelled``, ``tool_calls_emitted``,
+  ``tool_results_seen``, ``requests_with_tools``, ``tokenize_calls``, ``count_calls``, ``wakes`` and
+  ``prefills``, and ``last_request``: the body of the newest chat request (picture data shortened).
+* ``POST /mock/sleep`` ``{"model": id}``: put a loaded model to sleep now.
+* ``POST /mock/no-count`` (``{"on": false}`` to undo): ``/v1/chat/completions/input_tokens`` answers
+  404, like an llama.cpp that is too old to have it.
+* ``MOCKLLAMA_ENFORCE_CONTEXT=1``: a chat request whose prompt is larger than the model's context
+  size is refused with llama.cpp's ``exceed_context_size_error``.
+* ``MockModel.template`` ("gemma", "qwen", "qwen-new" or a whole template text) and
+  ``MockModel.special_tokens`` (more control strings for ``/tokenize``) can be set by a test.
 
 Importable: ``create_app(preset_path, api_key, models_max) -> aiohttp.web.Application``.
 """
@@ -71,7 +127,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import copy
 import json
+import math
 import os
 import re
 import secrets
@@ -97,6 +155,86 @@ KILL_SECONDS = 0.05  # a force-killed (still loading) model's process being noti
 MSG_MODEL_LIMIT = "model limit reached, try again later"
 CACHE_FILE = "mockllama-cache.json"
 INT_MAX = 2 ** 31 - 1  # llama.cpp reads integer options with std::stoi
+PICTURE_TOKENS = 900  # what one picture counts as in a prompt
+MESSAGE_TOKENS = 4  # what the template adds around one message
+THINK_FOREVER_TOKENS = 400  # "mock:toolthinkforever" without max_tokens
+MSG_OUTPUT_MISMATCH = "The model produced output that does not match the expected peg-native format"
+MSG_NOT_LOADED = "model is not loaded"
+
+# Chat template texts, as GET /props reports them. They are short imitations that keep what
+# Oracle reads from a template: the control tags, and where the tool list stands.
+TEMPLATE_GEMMA = """{{- bos_token -}}
+{%- if tools or messages[0]['role'] in ['system', 'developer'] -%}
+    {{- '<|turn>system\n' -}}
+    {%- if enable_thinking -%}{{- '<|think|>' -}}{%- endif -%}
+    {%- if messages[0]['role'] in ['system', 'developer'] -%}
+        {{- messages[0]['content'] | trim -}}
+    {%- endif -%}
+    {%- if tools -%}
+        {%- for tool in tools %}{{- '<|tool>' + (tool | tojson) + '<tool|>' -}}{%- endfor %}
+    {%- endif -%}
+    {{- '<turn|>\n' -}}
+{%- endif -%}
+{%- for message in messages -%}
+    {{- '<|turn>' + ('model' if message['role'] == 'assistant' else message['role']) + '\n' -}}
+    {%- if message['reasoning_content'] -%}{{- '<|channel>thought\n' + message['reasoning_content'] + '<channel|>' -}}{%- endif -%}
+    {%- for call in message['tool_calls'] or [] -%}{{- '<|tool_call>call:' + call['function']['name'] + '<tool_call|>' -}}{%- endfor -%}
+    {%- if message['role'] == 'tool' -%}{{- '<|tool_response>' + message['content'] + '<tool_response|>' -}}
+    {%- else -%}{{- message['content'] | replace('<image>', '<|image|>') -}}{%- endif -%}
+    {{- '<turn|>\n' -}}
+{%- endfor -%}
+{%- if add_generation_prompt -%}{{- '<|turn>model\n' -}}{%- endif -%}
+"""
+TEMPLATE_QWEN = """{%- if tools %}
+    {{- '<|im_start|>system\n' }}
+    {%- if messages[0].role == 'system' %}
+        {{- messages[0].content + '\n\n' }}
+    {%- endif %}
+    {{- "# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>" }}
+    {%- for tool in tools %}{{- "\n" }}{{- tool | tojson }}{%- endfor %}
+    {{- "\n</tools>\n\nFor each function call, return a json object within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n" }}
+{%- else %}
+    {%- if messages[0].role == 'system' %}{{- '<|im_start|>system\n' + messages[0].content + '<|im_end|>\n' }}{%- endif %}
+{%- endif %}
+{%- for message in messages %}
+    {%- if message.role == 'tool' %}{{- '<|im_start|>user\n<tool_response>\n' + message.content + '\n</tool_response><|im_end|>\n' }}
+    {%- else %}{{- '<|im_start|>' + message.role + '\n' }}
+        {%- if message.reasoning_content %}{{- '<think>\n' + message.reasoning_content + '\n</think>\n\n' }}{%- endif %}
+        {{- message.content }}{{- '<|im_end|>\n' }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n' }}{%- endif %}
+"""
+TEMPLATE_QWEN_NEW = """{%- macro render_content(content) %}
+    {%- if content is string %}{{- content }}
+    {%- else %}{%- for item in content %}
+        {%- if 'image' in item %}{{- '<|vision_start|><|image_pad|><|vision_end|>' }}
+        {%- elif 'text' in item %}{{- item.text }}{%- endif %}
+    {%- endfor %}{%- endif %}
+{%- endmacro %}
+{%- if tools and tools is iterable and tools is not mapping %}
+    {{- '<|im_start|>system\n' }}
+    {{- "# Tools\n\nYou have access to the following functions:\n\n<tools>" }}
+    {%- for tool in tools %}{{- "\n" }}{{- tool | tojson }}{%- endfor %}
+    {{- "\n</tools>\n\nTo call a function, reply with:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n</function>\n</tool_call>" }}
+    {%- if messages[0].role == 'system' %}{{- '\n\n' + render_content(messages[0].content) | trim }}{%- endif %}
+    {{- '<|im_end|>\n' }}
+{%- else %}
+    {%- if messages[0].role == 'system' %}{{- '<|im_start|>system\n' + render_content(messages[0].content) | trim + '<|im_end|>\n' }}{%- endif %}
+{%- endif %}
+{%- for message in messages %}
+    {%- if message.role == 'system' %}
+        {%- if not loop.first %}{{- raise_exception('System message must be at the beginning.') }}{%- endif %}
+    {%- elif message.role == 'tool' %}{{- '<|im_start|>user\n<tool_response>\n' + render_content(message.content) + '\n</tool_response><|im_end|>\n' }}
+    {%- else %}{{- '<|im_start|>' + message.role + '\n' }}
+        {%- if message.reasoning_content %}{{- '<think>\n' + message.reasoning_content + '\n</think>\n\n' }}{%- endif %}
+        {{- render_content(message.content) }}{{- '<|im_end|>\n' }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n<think>\n' }}{%- endif %}
+"""
+TEMPLATES = {"gemma": TEMPLATE_GEMMA, "qwen": TEMPLATE_QWEN, "qwen-new": TEMPLATE_QWEN_NEW}
+_CONTROL_TAG_RE = re.compile(r"<[|/]?[A-Za-z_][A-Za-z0-9_:=-]{0,40}[|]?>")
 
 # MOCKLLAMA_STRICT=1: the command-line flags and preset keys this mock accepts.
 STRICT_FLAGS = frozenset({"--models-preset", "--models-max", "--host", "--port", "--api-key", "--api-key-file",
@@ -268,6 +406,32 @@ class MockModel:
     stopping: bool = False  # asked to unload; still "running" until its process has exited
     gone: asyncio.Event | None = None  # set when the process of a stopping model has exited
     busy: int = 0  # requests it is answering right now (a busy model is never unloaded to make room)
+    template: str = ""  # "gemma" | "qwen" | "qwen-new" | a template text; "": chosen by the model id
+    special_tokens: list[str] = field(default_factory=list)  # control strings besides the template's
+
+    @property
+    def tools(self) -> bool:
+        """The model's template supports tool calls (not for an id that contains "notools")."""
+        return "notools" not in self.id.lower()
+
+    def template_name(self) -> str:
+        if self.template in TEMPLATES:
+            return self.template
+        if self.template:
+            return "custom"
+        low = self.id.lower()
+        if "gemma" in low:
+            return "gemma"
+        return "qwen-new" if re.search(r"qwen-?3\.[568]", low) else "qwen"
+
+    def template_text(self) -> str:
+        name = self.template_name()
+        return self.template if name == "custom" else TEMPLATES[name]
+
+    def control_strings(self) -> list[str]:
+        """What this model's tokenizer reads as one control token."""
+        found = set(_CONTROL_TAG_RE.findall(self.template_text())) | {s for s in self.special_tokens if s}
+        return sorted(found, key=lambda s: (-len(s), s))
 
 
 def _env_list(name: str) -> set[str]:
@@ -307,7 +471,12 @@ class MockRouter:
         self.subscribers: set[asyncio.Queue] = set()
         self.stats: dict[str, int] = {k: 0 for k in (
             "chat_started", "chat_completed", "chat_cancelled", "chat_errors", "loads", "unloads",
-            "downloads")}
+            "downloads", "tool_calls_emitted", "tool_results_seen", "requests_with_tools", "tokenize_calls",
+            "count_calls", "wakes", "prefills")}
+        self.last_request: dict[str, Any] | None = None  # the body of the newest chat request
+        self.no_count = False  # POST /mock/no-count: the input_tokens route answers 404
+        self.enforce_context = os.environ.get("MOCKLLAMA_ENFORCE_CONTEXT", "").strip().lower() in ("1", "true", "yes")
+        self._empty_done: set[str] = set()  # "mock:toolempty" scripts that had their empty completion
         self.tasks: set[asyncio.Task] = set()
         self.cache_dir = cache_dir or ""
         self.sleep_idle_seconds = max(0.0, float(sleep_idle_seconds or 0))
@@ -631,6 +800,8 @@ class MockRouter:
             if m.status == "sleeping":
                 m.status = "loaded"
                 m.last_used = time.monotonic()
+                self.stats["wakes"] += 1
+                log_line(f"srv  wake: model '{m.id}' is waking up")
                 self.notify_status(m, "loaded")
             if m.status == "loaded":
                 break
@@ -849,15 +1020,75 @@ class MockRouter:
                 "model_path": "none", "default_generation_settings": {"params": {}, "n_ctx": 0},
                 "build_info": BUILD_INFO})
         m = self.get_model(name)
-        await self.ensure_loaded(m)
+        if m.status != "sleeping":  # (a sleeping model answers from what it knows, without waking up)
+            await self._need_model(request, m)
+        tools = m.tools
         return web.json_response({
             "default_generation_settings": {"n_ctx": m.context_length, "params": {"temperature": 0.8}},
             "total_slots": 1, "model_alias": m.id, "model_path": m.path or m.id,
             "modalities": {"vision": m.vision, "video": False, "audio": False},
-            "build_info": BUILD_INFO, "is_sleeping": False})
+            "chat_template": m.template_text(),
+            "chat_template_caps": {
+                "supports_tools": tools, "supports_tool_calls": tools, "supports_tool_responses": tools,
+                "supports_parallel_tool_calls": tools, "supports_system_role": True,
+                "supports_preserve_reasoning": True, "supports_string_content": True,
+                "supports_typed_content": m.template_name() != "qwen", "supports_object_arguments": tools},
+            "build_info": BUILD_INFO, "is_sleeping": m.status == "sleeping"}, dumps=_dumps)
+
+    async def _need_model(self, request: web.Request, m: MockModel) -> None:
+        """A request that needs ``m``: load it or wake it up, unless the request says
+        ``autoload=false`` and the model is not running (400, as llama.cpp answers)."""
+        autoload = request.query.get("autoload", "").strip().lower() not in ("false", "0", "no", "off")
+        if not autoload and m.status not in ("loaded", "sleeping"):
+            raise ApiError(400, MSG_NOT_LOADED)
+        await self.ensure_loaded(m)
+
+    async def tokenize(self, request: web.Request) -> web.Response:
+        body = await self.json_body(request)
+        m = self.get_model(body.get("model"))
+        content = body.get("content")
+        if not isinstance(content, str):
+            raise ApiError(400, "\"content\" must be a string")
+        await self._need_model(request, m)
+        self.stats["tokenize_calls"] += 1
+        tokens = mock_tokens(content, m.control_strings() if body.get("parse_special", True) else ())
+        if body.get("add_special"):
+            tokens.insert(0, 1)
+        if body.get("with_pieces"):
+            return web.json_response({"tokens": [{"id": t, "piece": ""} for t in tokens]})
+        return web.json_response({"tokens": tokens})
+
+    async def input_tokens(self, request: web.Request) -> web.Response:
+        if self.no_count:
+            raise web.HTTPNotFound()
+        body = await self.json_body(request)
+        m = self.get_model(body.get("model"))
+        messages = body.get("messages")
+        if not isinstance(messages, list) or not messages:
+            raise ApiError(400, "'messages' is required and must be a non-empty array")
+        _, _, has_image = _messages_text(messages)
+        check_chat_request(body, m, has_image)
+        await self._need_model(request, m)
+        self.stats["count_calls"] += 1
+        return web.json_response({"object": "response.input_tokens", "input_tokens": prompt_tokens(body, m)})
+
+    async def mock_sleep(self, request: web.Request) -> web.Response:
+        body = await self.json_body(request)
+        m = self.get_model(body.get("model"))
+        if m.status != "loaded":
+            raise ApiError(400, MSG_NOT_LOADED)
+        m.status = "sleeping"
+        log_line(f"srv  sleep: model '{m.id}' is going to sleep")
+        self.notify_status(m, "sleeping")
+        return web.json_response({"success": True})
+
+    async def mock_no_count(self, request: web.Request) -> web.Response:
+        body = await self.json_body(request)
+        self.no_count = body.get("on") is not False
+        return web.json_response({"success": True, "on": self.no_count})
 
     async def mock_stats(self, request: web.Request) -> web.Response:
-        return web.json_response(dict(self.stats))
+        return web.json_response({**self.stats, "last_request": _short_pictures(self.last_request)}, dumps=_dumps)
 
     # -- HTTP: completions ----------------------------------------------------
 
@@ -868,44 +1099,84 @@ class MockRouter:
         if not isinstance(messages, list) or not messages:
             raise ApiError(400, "'messages' is required and must be a non-empty array")
         all_text, last_user, has_image = _messages_text(messages)
-        if has_image and not m.vision:
-            raise ApiError(400, "image input is not supported - hint: if this is unexpected, "
-                                "you may need to provide the mmproj")
+        self.last_request = copy.deepcopy(body)
+        check_chat_request(body, m, has_image)
+        prompt_n = prompt_tokens(body, m)
+        if self.enforce_context and prompt_n > m.context_length > 0:
+            raise ApiError(400, f"request ({prompt_n} tokens) exceeds the available context size "
+                                f"({m.context_length} tokens), try increasing it", "exceed_context_size_error")
         await self.ensure_loaded(m)
         m.busy += 1  # (a model that is answering is never unloaded to make room for another)
         try:
-            return await self._chat(request, m, body, all_text, last_user, len(messages))
+            return await self._chat(request, m, body, all_text, last_user, prompt_n)
         finally:
             m.busy -= 1
 
+    def _reply(self, m: MockModel, body: dict[str, Any], all_text: str, last_user: str) -> Reply:
+        """What the model "writes" for this request."""
+        messages = body["messages"]
+        tools = body.get("tools") if isinstance(body.get("tools"), list) else []
+        kwargs = body.get("chat_template_kwargs")
+        thinking = not (isinstance(kwargs, dict) and kwargs.get("enable_thinking") is False)
+        if tools:
+            self.stats["requests_with_tools"] += 1
+        if messages[-1].get("role") == "assistant":
+            self.stats["prefills"] += 1
+        script, results = _script(messages)
+        if results and (messages[-1].get("role") == "tool" or (
+                len(messages) > 1 and messages[-2].get("role") == "tool" and messages[-1].get("role") == "user")):
+            self.stats["tool_results_seen"] += 1
+        reply: Reply | None = None
+        if "mock:toolthinkforever" in script.lower() and thinking:
+            reply = Reply(reasoning="I need to think about this a little more. " * (THINK_FOREVER_TOKENS // 8),
+                          finish="length", endless=True)
+        elif tools and m.tools:
+            reply = tool_reply(script, results, tools, body.get("tool_choice", "auto"), self._empty_done)
+        if reply is None:
+            if results:  # after a tool result: say what it said
+                reply = Reply(content="The tool said: " + " ".join(results[-1].split())[:200])
+            else:
+                reasoning, content = compose_reply(last_user, m.id, think="think" in all_text.lower())
+                reply = Reply(reasoning=reasoning, content=content)
+        if not thinking:
+            reply.reasoning = ""
+        return reply
+
     async def _chat(self, request: web.Request, m: MockModel, body: dict[str, Any], all_text: str,
-                    last_user: str, n_messages: int) -> web.StreamResponse:
-        reasoning, content = compose_reply(last_user, m.id, think="think" in all_text.lower())
-        tokens = [("reasoning_content", t) for t in _tokens(reasoning)] + [("content", t) for t in _tokens(content)]
-        prompt_n = sum(len(t.split()) for t in all_text.splitlines()) + 4 * n_messages
+                    last_user: str, prompt_n: int) -> web.StreamResponse:
+        reply = self._reply(m, body, all_text, last_user)
+        events = reply.events()
         limit = _max_tokens(body)
+        if reply.endless and limit is None:
+            limit = len(events)
         if body.get("stream"):
             opts = body.get("stream_options")
             include_usage = isinstance(opts, dict) and bool(opts.get("include_usage"))
-            return await self._stream_chat(request, m, tokens, prompt_n, limit, include_usage, last_user)
+            return await self._stream_chat(request, m, reply, events, prompt_n, limit, include_usage, last_user)
         await asyncio.sleep(self.d(0.1))
-        finish = "stop"
-        if limit is not None and limit < len(tokens):
-            tokens, finish = tokens[:limit], "length"
-        msg: dict[str, Any] = {"role": "assistant",
-                               "content": "".join(t for k, t in tokens if k == "content")}
-        r = "".join(t for k, t in tokens if k == "reasoning_content")
+        if reply.error:
+            self.stats["chat_errors"] += 1
+            raise ApiError(500, reply.error)
+        finish = reply.finish or ("tool_calls" if reply.calls else "stop")
+        if limit is not None and (limit < len(events) or reply.endless):
+            events, finish = events[:limit], "length"
+        msg: dict[str, Any] = {"role": "assistant", "content": "".join(t for k, t in events if k == "content")}
+        r = "".join(t for k, t in events if k == "reasoning_content")
         if r:
             msg["reasoning_content"] = r
+        calls = _assemble_calls([t for k, t in events if k == "tool_calls"])
+        if calls:
+            msg["tool_calls"] = calls
+            self.stats["tool_calls_emitted"] += len(calls)
         self.stats["chat_completed"] += 1
         return web.json_response({
             "choices": [{"finish_reason": finish, "index": 0, "message": msg}],
             "created": int(time.time()), "model": m.id, "system_fingerprint": BUILD_INFO,
-            "object": "chat.completion", "usage": _usage(prompt_n, len(tokens)),
-            "id": "chatcmpl-" + secrets.token_hex(8), "timings": _timings(prompt_n, len(tokens), 100.0),
+            "object": "chat.completion", "usage": _usage(prompt_n, len(events)),
+            "id": "chatcmpl-" + secrets.token_hex(8), "timings": _timings(prompt_n, len(events), 100.0),
         }, dumps=_dumps)
 
-    async def _stream_chat(self, request: web.Request, m: MockModel, tokens: list[tuple[str, str]],
+    async def _stream_chat(self, request: web.Request, m: MockModel, reply: Reply, events: list[tuple[str, Any]],
                            prompt_n: int, limit: int | None, include_usage: bool, prompt: str) -> web.StreamResponse:
         resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream",
                                                        "Cache-Control": "no-cache"})
@@ -931,8 +1202,8 @@ class MockRouter:
             await resp.write(b":\n\n")  # keep-alive ping, as llama-server sends while it is busy
             t0 = loop.time()
             n = 0
-            finish = "stop"
-            for kind, text in tokens:
+            finish = reply.finish or ("tool_calls" if reply.calls else "stop")
+            for kind, text in events:
                 if limit is not None and n >= limit:
                     finish = "length"
                     break
@@ -946,8 +1217,16 @@ class MockRouter:
                 if m.status not in ("loaded", "sleeping"):
                     return resp  # the model was unloaded: its process is gone, the stream just ends
                 await asyncio.sleep(self.d(0.025))
-                await send(chunk({kind: text}))
+                await send(chunk({"tool_calls": [text]} if kind == "tool_calls" else {kind: text}))
                 n += 1
+            else:
+                if reply.endless:
+                    finish = "length"
+            if reply.error:  # llama.cpp could not read what the model wrote: an error instead of the end
+                self.stats["chat_errors"] += 1
+                await send({"error": {"code": 500, "type": "server_error", "message": reply.error}})
+                return resp
+            self.stats["tool_calls_emitted"] += len({t.get("index") for k, t in events[:n] if k == "tool_calls"})
             gen_ms = max(1.0, (loop.time() - t0) * 1000.0)
             m.last_used = time.monotonic()
             last = chunk({}, finish)
@@ -1066,6 +1345,324 @@ def _timings(prompt_n: int, predicted_n: int, predicted_ms: float) -> dict[str, 
     }
 
 
+# ---------------------------------------------------------------------------
+# Tokens
+# ---------------------------------------------------------------------------
+
+
+def mock_tokens(text: str, specials: Any = ()) -> list[int]:
+    """Token ids for ``text``: one for every four characters, and one for each of ``specials``
+    (control strings; the longest match wins) wherever it stands in the text. With no specials
+    a control string is ordinary text, so the two answers differ exactly when the text holds
+    one."""
+    out: list[int] = []
+    specials = [s for s in specials if s]
+    pattern = re.compile("|".join(re.escape(s) for s in specials)) if specials else None
+
+    def plain(piece: str) -> None:
+        for i in range(0, len(piece), 4):
+            out.append(1000 + sum((k + 1) * ord(ch) for k, ch in enumerate(piece[i:i + 4])) % 30000)
+
+    pos = 0
+    for found in (pattern.finditer(text) if pattern is not None else ()):
+        plain(text[pos:found.start()])
+        out.append(100 + specials.index(found.group()))
+        pos = found.end()
+    plain(text[pos:])
+    return out
+
+
+def prompt_tokens(body: dict[str, Any], m: MockModel) -> int:
+    """How many tokens the prompt of a chat request is: MESSAGE_TOKENS per message, the texts
+    at four characters a token, PICTURE_TOKENS per picture, and the tool list as JSON."""
+    total = 0
+    specials = m.control_strings()
+    for msg in body.get("messages") or ():
+        if not isinstance(msg, dict):
+            continue
+        total += MESSAGE_TOKENS
+        content = msg.get("content")
+        if isinstance(content, str):
+            total += len(mock_tokens(content, specials))
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                    total += len(mock_tokens(part["text"], specials))
+                elif isinstance(part, dict) and part.get("type") in ("image_url", "input_image"):
+                    total += PICTURE_TOKENS
+        if isinstance(msg.get("reasoning_content"), str):
+            total += math.ceil(len(msg["reasoning_content"]) / 4)
+        for call in msg.get("tool_calls") or ():
+            total += math.ceil(len(_dumps(call)) / 4)
+    tools = body.get("tools")
+    if isinstance(tools, list) and tools and m.tools:
+        total += math.ceil(len(_dumps(tools)) / 4) + 60
+    return total
+
+
+def _short_pictures(value: Any) -> Any:
+    """A copy of a request body in which long picture data is shortened (for /mock/stats)."""
+    if isinstance(value, dict):
+        return {k: _short_pictures(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_short_pictures(v) for v in value]
+    if isinstance(value, str) and value.startswith("data:") and len(value) > 80:
+        return value[:60] + f"...({len(value)} characters)"
+    return value
+
+
+# ---------------------------------------------------------------------------
+# Request checks (what llama-server refuses)
+# ---------------------------------------------------------------------------
+
+
+def check_chat_request(body: dict[str, Any], m: MockModel, has_image: bool) -> None:
+    """Raise ApiError for a chat request llama-server would refuse."""
+    messages = body["messages"]
+    tools = body.get("tools")
+    names: list[str] = []
+    if tools is not None:
+        if not isinstance(tools, list):
+            raise ApiError(400, "Expected 'tools' to be an array")
+        for tool in tools:
+            fn = tool.get("function") if isinstance(tool, dict) else None
+            if not isinstance(tool, dict) or tool.get("type") != "function" or not isinstance(fn, dict) \
+                    or not isinstance(fn.get("name"), str) or not fn["name"]:
+                raise ApiError(400, "Unsupported tool type")
+            names.append(fn["name"])
+    choice = body.get("tool_choice", "auto")
+    if isinstance(choice, dict):
+        fn = choice.get("function")
+        wanted = fn.get("name") if isinstance(fn, dict) else None
+        if choice.get("type") != "function" or names.count(wanted) != 1:
+            raise ApiError(400, "Invalid tool_choice: it must name exactly one of the supplied tools")
+    elif choice not in ("auto", "none", "required"):
+        raise ApiError(400, f"Invalid tool_choice: {choice}")
+    if names and choice != "none":
+        if body.get("response_format") is not None or body.get("json_schema") is not None:
+            raise ApiError(400, "Cannot use response_format or json_schema with tools.")
+        if body.get("grammar"):
+            raise ApiError(400, "Cannot use custom grammar constraints with tools.")
+    strict_system = m.template_name() == "qwen-new"
+    for i, msg in enumerate(messages):
+        role = msg.get("role")
+        if not isinstance(role, str) or not role:
+            raise ApiError(400, "Missing 'role' in message")
+        calls = msg.get("tool_calls")
+        if role != "assistant":
+            if msg.get("content") is None:
+                raise ApiError(400, "All non-assistant messages must contain 'content'")
+        elif msg.get("content") is None and not calls:
+            raise ApiError(400, "Expected 'content' or 'tool_calls' in the assistant message")
+        if role == "system" and i > 0 and strict_system:
+            raise ApiError(500, "System message must be at the beginning.")
+        for call in calls if isinstance(calls, list) else ():
+            fn = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or "arguments" not in fn:
+                raise ApiError(400, "Missing tool call name or arguments")
+            if isinstance(fn["arguments"], str):
+                try:
+                    json.loads(fn["arguments"])
+                except ValueError:
+                    raise ApiError(500, "Failed to parse tool call arguments as JSON") from None
+    last = messages[-1]
+    if last.get("role") == "assistant":
+        if last.get("tool_calls"):
+            raise ApiError(400, "Cannot continue an assistant message that contains tool calls.")
+        if len(messages) > 1 and messages[-2].get("role") == "assistant":
+            raise ApiError(400, "Cannot have 2 or more assistant messages at the end of the list.")
+    if has_image and not m.vision:
+        raise ApiError(400, "image input is not supported - hint: if this is unexpected, "
+                            "you may need to provide the mmproj")
+
+
+# ---------------------------------------------------------------------------
+# Tool calls
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Reply:
+    """What the model "writes" for one request."""
+
+    reasoning: str = ""
+    content: str = ""
+    calls: list[dict[str, Any]] = field(default_factory=list)  # {"name", "arguments" (text), "growing"}
+    finish: str = ""  # "": "tool_calls" with calls, else "stop"
+    cut: int = 0  # end with "length" this many pieces before the end of the last call's arguments
+    error: str = ""  # an error event takes the place of the end
+    endless: bool = False  # ends only at max_tokens
+
+    def events(self) -> list[tuple[str, Any]]:
+        """The pieces of the stream: ("reasoning_content" | "content", text) and
+        ("tool_calls", one entry of ``delta.tool_calls``)."""
+        out: list[tuple[str, Any]] = [("reasoning_content", t) for t in _tokens(self.reasoning)]
+        out += [("content", t) for t in _tokens(self.content)]
+        for index, call in enumerate(self.calls):
+            call_id = "call_" + secrets.token_hex(6)
+            pieces = re.findall(r".{1,12}", call["arguments"], re.DOTALL) or [""]
+            name = call["name"]
+            if call.get("growing") and len(name) > 1:
+                # llama.cpp sends the name again, in full, whenever its parser has read more of it.
+                out.append(("tool_calls", {"index": index, "id": call_id, "type": "function",
+                                           "function": {"name": name[:len(name) // 2], "arguments": ""}}))
+                out.append(("tool_calls", {"index": index, "id": call_id, "type": "function",
+                                           "function": {"name": name, "arguments": pieces[0]}}))
+            else:
+                out.append(("tool_calls", {"index": index, "id": call_id, "type": "function",
+                                           "function": {"name": name, "arguments": pieces[0]}}))
+            out += [("tool_calls", {"index": index, "function": {"arguments": piece}}) for piece in pieces[1:]]
+        if self.cut:
+            out = out[:max(1, len(out) - self.cut)]
+        return out
+
+
+def _assemble_calls(deltas: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``message.tool_calls`` of a reply that is not streamed, from the stream's pieces."""
+    calls: dict[int, dict[str, Any]] = {}
+    for delta in deltas:
+        call = calls.setdefault(delta["index"], {"id": "", "type": "function",
+                                                 "function": {"name": "", "arguments": ""}})
+        if delta.get("id"):
+            call["id"] = delta["id"]
+        fn = delta.get("function") or {}
+        if fn.get("name"):
+            call["function"]["name"] = fn["name"]
+        call["function"]["arguments"] += fn.get("arguments") or ""
+    return [calls[i] for i in sorted(calls)]
+
+
+def _script(messages: list[Any]) -> tuple[str, list[str]]:
+    """(the newest text the user typed, the texts of the tool results after it). A user
+    message that directly follows a tool result is not the user's: it carries a screenshot."""
+    at = -1
+    for i, msg in enumerate(messages):
+        if msg.get("role") == "user" and not (i > 0 and messages[i - 1].get("role") == "tool"):
+            at = i
+    script = _content_text(messages[at].get("content")) if at >= 0 else ""
+    results = [_content_text(msg.get("content")) for msg in messages[at + 1:] if msg.get("role") == "tool"]
+    return script, results
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p["text"] for p in content if isinstance(p, dict) and p.get("type") == "text"
+                         and isinstance(p.get("text"), str))
+    return ""
+
+
+_DIRECTIVE_RE = re.compile(r"mock:(toolbad|toolloop|toolthink|tooltext|toolempty|toolraw|tool2|tool)\b(?!forever)[ \t]*([^\n]*)")
+
+
+def _directive(script: str) -> tuple[str, str, str, str]:
+    """(kind, tool name, arguments as JSON text, shape) of the script's ``mock:tool...`` line;
+    kind "" when it has none."""
+    found = _DIRECTIVE_RE.search(script)
+    if found is None:
+        return "", "", "{}", ""
+    kind, rest = found.group(1), found.group(2).strip()
+    shape = ""
+    if kind == "toolbad":
+        shape, _, rest = rest.partition(" ")
+        rest = rest.strip()
+    name_match = re.match(r"[A-Za-z0-9_]+", rest)
+    name = name_match.group() if name_match else ""
+    rest = rest[len(name):].strip()
+    arguments = "{}"
+    if rest.startswith("{"):
+        try:
+            _, end = json.JSONDecoder().raw_decode(rest)
+            arguments = rest[:end]
+        except ValueError:
+            arguments = rest
+    return kind, name, arguments, shape
+
+
+def _filled_arguments(tool: dict[str, Any], text: str) -> str:
+    """Arguments for a call nobody scripted: the user's text in every required text field."""
+    params = tool["function"].get("parameters")
+    params = params if isinstance(params, dict) else {}
+    props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+    plain = " ".join(re.sub(r"mock:\S+", "", text).split())[:200] or "test"
+    args: dict[str, Any] = {}
+    for key in params.get("required") or ():
+        prop = props.get(key) if isinstance(props.get(key), dict) else {}
+        if isinstance(prop.get("enum"), list) and prop["enum"]:
+            args[key] = prop["enum"][0]
+        elif prop.get("type") in ("integer", "number"):
+            args[key] = 1
+        elif prop.get("type") == "boolean":
+            args[key] = True
+        else:
+            args[key] = plain
+    return _dumps(args)
+
+
+def tool_reply(script: str, results: list[str], tools: list[dict[str, Any]], choice: Any,
+               empty_done: set[str]) -> Reply | None:
+    """The reply to a request that offers tools, or None for an ordinary text reply."""
+    kind, name, arguments, shape = _directive(script)
+    by_name = {t["function"]["name"]: t for t in tools}
+    first = tools[0]["function"]["name"]
+    forced = ""
+    if isinstance(choice, dict):
+        forced = choice["function"]["name"]
+    elif choice == "required":
+        forced = name if name in by_name else first
+    if choice == "none":
+        return None
+    if forced:  # a forced call is always made
+        if name != forced or kind in ("", "toolbad"):
+            arguments = _filled_arguments(by_name[forced], script)
+        return Reply(calls=[{"name": forced, "arguments": arguments}])
+    if not kind:
+        return None
+    name = name or first
+    call = {"name": name, "arguments": arguments}
+    if kind == "toolloop":
+        return Reply(calls=[{"name": name, "arguments": arguments.replace("{n}", str(len(results) + 1))}])
+    if results:  # the call was made and answered
+        if kind == "toolempty" and script not in empty_done:
+            empty_done.add(script)
+            return Reply()
+        return None
+    if kind == "tool2":
+        return Reply(calls=[call, dict(call)])
+    if kind == "toolthink":
+        return Reply(reasoning="The user wants something I should look up. I will use a tool for it.", calls=[call])
+    if kind == "tooltext":
+        return Reply(content="Let me look that up.", calls=[call])
+    if kind == "toolraw":
+        return Reply(content="<tool_call>\n" + _dumps({"name": name, "arguments": json.loads(arguments)
+                                                        if _is_json(arguments) else {}}) + "\n</tool_call>")
+    if kind == "toolbad":
+        if shape == "unknown":
+            return Reply(calls=[{"name": "no_such_tool", "arguments": "{}"}])
+        if shape == "json":
+            return Reply(calls=[{"name": name, "arguments": '{"query": "half an answer'}])
+        if shape == "length":
+            return Reply(calls=[{"name": name, "arguments": '{"query": "this call is cut off before it ends"}'}],
+                         finish="length", cut=2)
+        if shape == "missing":
+            return Reply(calls=[{"name": name, "arguments": "{}"}])
+        if shape == "growing":
+            return Reply(calls=[{"name": name, "arguments": arguments, "growing": True}])
+        if shape == "parse-error":
+            return Reply(content="", calls=[], error=MSG_OUTPUT_MISMATCH)
+        return None
+    return Reply(calls=[call])
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
 def compose_reply(prompt: str, model_id: str, *, think: bool) -> tuple[str, str]:
     """(reasoning, content) for a prompt; markdown blocks depend on keywords in the prompt."""
     words = re.sub(r"[#*`|>\[\]_]", "", prompt).split()
@@ -1143,10 +1740,14 @@ def create_app(preset_path: str | None, api_key: str | list[str] | None, models_
     r.add_post("/models", router.download)
     r.add_delete("/models", router.delete)
     r.add_get("/props", router.props)
+    r.add_post("/tokenize", router.tokenize)
+    r.add_post("/v1/chat/completions/input_tokens", router.input_tokens)
     r.add_post("/v1/chat/completions", router.chat_completions)
     r.add_post("/chat/completions", router.chat_completions)
     r.add_post("/v1/completions", router.completions)
     r.add_get("/mock/stats", router.mock_stats)
+    r.add_post("/mock/sleep", router.mock_sleep)
+    r.add_post("/mock/no-count", router.mock_no_count)
     return app
 
 

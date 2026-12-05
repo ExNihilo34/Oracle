@@ -6,6 +6,12 @@ Base URL: `http://127.0.0.1:8484` on the PC, or the Tailscale HTTPS URL
 
 Errors: non-2xx with body `{"error": "plain English message"}`.
 
+Everything added in Oracle 2.0 (tools in chats, web search, Projects, screen control) is additive:
+new keys, new routes, one new stream event type (`step`) and one new status code (`423`, only
+while Oracle controls the screen). A client shows the new parts only when
+[`Status.features`](#status-and-events) lists them, never by comparing version numbers. A route of
+a part this PC's Oracle doesn't have answers `501 {"error":"This isn't available yet."}`.
+
 ## Authentication
 
 * PC browser: trusted automatically (see ARCHITECTURE.md "Local trust") unless
@@ -34,6 +40,12 @@ Errors: non-2xx with body `{"error": "plain English message"}`.
   "Require pairing on this PC too" is turned on while the PC browser streams), its `/v1` responses
   stop within about 2 seconds and its event streams (`/api/events`, chat streams) at their next
   event or `: ping`. Oracle then drops the connection to llama-server, which stops generating.
+* **Oracle's own page reader is refused.** The web tools fetch pages as a program of the owner's
+  Windows user, which local trust would accept. Every request whose `User-Agent` contains
+  `OracleLocalAI/` (the page reader's honest name) gets `403 Oracle's page reader can't open Oracle
+  itself.` on every route of both ports, the web app included, whatever else it carries.
+* **While Oracle controls the screen** (`Status.screen.active`), every `POST`, `PUT`, `PATCH` and
+  `DELETE` gets `423`, with four exceptions. See [423 Locked](#423-locked).
 
 ### PC-only actions
 
@@ -47,11 +59,25 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/remote` with a different mode | sending the current mode again is fine |
 | `POST /api/remote` with `resolve` or `target` | always, also when the mode stays the same: it changes what Tailscale shares |
 | `PUT /api/settings` changing `enginePath`, `engineBackend`, `remoteMode`, `requireLoginOnPC` or `startAtLogin` | values sent back unchanged are fine |
+| `PUT /api/settings` changing `webSearch`, `webSearchDefault`, `searxngUrl`, `screenControl`, `screenConfirm`, `screenMaxActions`, `screenMaxMinutes` or `screenKeepDays` | what leaves the PC, and what may act on it; values sent back unchanged are fine |
 | `PUT /api/settings` adding to `modelFolders` | removing folders is fine |
 | `POST /api/models/find`, `POST /api/models/find/cancel` | looking for models on the PC's disks |
 | `POST /api/folders/list` | the names of the PC's folders are shown on the PC only |
+| `POST` / `PATCH /api/chats…` with `"tools": {"screen": true}` | `Screen control can only be switched on at the PC itself.` Switching it off is fine. |
+| `POST /api/web/test` | a live query to every search service |
+| `POST /api/screen/check`, `POST /api/screen/test`, `DELETE /api/screen/shots` | everything about screen control except stopping it |
+| `GET /api/chats/{id}/shots/{run}/{n}.jpg` | screenshots show whatever was on the PC's screen |
+| `POST /api/diagnose` | the test report |
 
-API keys get `403` on every route they may not use (see [API keys](#api-keys)).
+The settings list is `PC_ONLY_SETTINGS` in `oracle/gateway/server.py`, and the web app keeps the
+same list in `assets/ui/access.js` (a test compares them).
+
+API keys get `403` on every route they may not use (see [API keys](#api-keys)); that includes every
+route added in Oracle 2.0.
+
+A paired device also never receives two things, although it may read the chats they belong to:
+screenshots of a screen run, and text that was typed during one. See
+[What a paired device is not sent](#what-a-paired-device-is-not-sent).
 
 ### Public routes (no auth)
 
@@ -70,7 +96,7 @@ API keys get `403` on every route they may not use (see [API keys](#api-keys)).
 | GET | `/api/devices` | `[]Device` (API keys are listed with `kind:"api"`; 503 while the device list can't be read) |
 | PATCH | `/api/devices?id=...` | `{"name":"..."}` (503 while the device list can't be read) |
 | DELETE | `/api/devices?id=...` | revoke (503 while the device list can't be read) |
-| POST | `/api/devices/pair-code` | PC only. Body `{}` or `{"kind":"browser"\|"app"\|"api"}` → `PairCode` (new code; QR encodes `URL`, which is `<best remote URL>/#pair=ABCD-EFGH`). `"api"` makes a code that pairs an API key; it works once. 503 while the device list can't be read (restart Oracle). |
+| POST | `/api/devices/pair-code` | PC only. Body `{}` or `{"kind":"browser"\|"app"\|"api"}` → `PairCode` (new code; QR encodes `URL`, which is `<best remote URL>/#pair=ABCD-EFGH`). `"api"` makes a code that pairs an API key; it works once. 503 while the device list can't be read (restart Oracle). While screen control is switched on, the request first waits for a Yes on the PC (see [Confirmed on the PC](#confirmed-on-the-pc)). |
 
 ## Status and events
 
@@ -81,11 +107,35 @@ API keys get `403` on every route they may not use (see [API keys](#api-keys)).
 | GET | `/api/hardware` | `Hardware` |
 | GET | `/api/logs?source=server\|app&tail=500` | `text/plain` |
 
+New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
+
+```json
+"features": ["tools", "projects", "screen"],
+"model":  { "...": "...", "tools": true, "contextSize": 16384 },
+"screen": { "enabled": false, "available": "", "checked": false, "model": "", "active": false,
+            "chatId": "", "action": 0, "maxActions": 15, "state": "", "phase": "", "seconds": 0, "ask": "" }
+```
+
+* `features`: what this PC's Oracle can do. Show the tools menu and sources only with `"tools"`,
+  Projects only with `"projects"`, the screen-control banner and its Stop only with `"screen"`. No
+  `features` means none. `"screen"` says that the banner and Stop exist, not that screen control is
+  switched on.
+* `model.tools`: present once the loaded model was asked whether it can use tools; absent = not
+  known yet (leave the switches usable; the PC decides when a message is sent).
+  `model.contextSize`: the real context size of the loaded model.
+* `screen` (absent when this PC has no screen control): `enabled` = the setting `screenControl`;
+  `available` = `""` or the reason it can't run on this PC right now; `checked` = "Check this PC"
+  has passed; `model` = `""` (not tested), `"pass"` or `"fail"` for the loaded model; `active` = a
+  run is going on (unsafe requests get 423); `chatId` = its chat; `action` of `maxActions`; `state`
+  = `""`, `"running"`, `"waiting"` or `"paused"`; `phase` = `""`, `"looking"`, `"deciding"`,
+  `"asking"` or `"acting"`; `seconds` = how long the current phase has lasted; `ask` = the question
+  on the PC's bar (without typed text for a reader that is not the PC).
+
 ## Models
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/models` | `{"current":"<id>","models":[]Model}` sorted: current first, then by name |
+| GET | `/api/models` | `{"current":"<id>","models":[]Model}` sorted: current first, then by name. Each model has `tools` (true or false) once Oracle has seen it loaded; absent = never loaded, not known. |
 | POST | `/api/models/select` | `{"id":"..."}` → 202. Unloads the old model, loads this one, remembers it. |
 | POST | `/api/models/unload` | → 202. Frees GPU memory (e.g. before gaming). |
 | POST | `/api/models/settings` | `{"id":"...","settings":ModelSettings}` → `Model`. Reloads the model if it is loaded. |
@@ -152,15 +202,110 @@ same answer.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/chats` | `[]ChatSummary`, newest first |
-| POST | `/api/chats` | `{"title":"","systemPrompt":""}` → `Chat` |
+| GET | `/api/chats` | `[]ChatSummary`, newest first. A chat in a project has `projectId`. |
+| POST | `/api/chats` | `{"title":"","systemPrompt":""}` → `Chat`. May carry `"projectId":"<id>"` and `"tools":{"web":bool,"screen":bool}`. Without `tools.web` the chat gets the setting `webSearchDefault`. 404 `That project doesn't exist any more.` |
 | GET | `/api/chats/{id}` | `Chat` (an in-progress reply is included with `pending:true`; a reply that was cut off because the model's context filled up while it was written has `truncated:true` and no `error`: its text is a normal reply, and clients show a note under it) |
-| PATCH | `/api/chats/{id}` | any of `{"title":"...","systemPrompt":"...","starred":true}` → `Chat` |
+| PATCH | `/api/chats/{id}` | any of `{"title":"...","systemPrompt":"...","starred":true,"projectId":"<id>","tools":{...}}` → `Chat`. Absent keys are left as they are; `"projectId":""` takes the chat out of its project; in `tools` only the keys given change. `tools.screen: true` is for the PC only (403) and gets 409 with a plain reason when screen control can't be switched on in this chat. |
 | DELETE | `/api/chats/{id}` | |
-| POST | `/api/chats/{id}/send` | `{"content":"...","images":["data:image/jpeg;base64,..."]}` → `{"message":Message,"assistantId":"..."}`; 409 if already generating. Pictures are PNG, JPEG or GIF data URLs; anything else, WebP included, gets 400 with a message that names the picture (the web app converts WebP to PNG before sending). The reply is generated on the PC even if the phone disconnects. |
-| POST | `/api/chats/{id}/regenerate` | → `{"assistantId":"..."}` replaces the last reply |
-| POST | `/api/chats/{id}/stop` | stops the reply in progress (keeps what was written). A stop that arrives while a send or regenerate is still being saved waits for it and stops that reply. |
-| GET | `/api/chats/{id}/stream` | SSE, each `data:` is a `StreamEvent`: first `snapshot` (or `idle` when no reply is being written; it carries the chat's last reply as `message`, if there is one), then `delta`s, then `done` or `error`. `done` and `error` carry the finished `message` (with `truncated:true` when the reply was cut off by a full context). Each event is one line: line-break characters inside the JSON (U+0085, U+2028, U+2029) are sent as `\u` escapes. Reconnect at any time to resume. |
+| POST | `/api/chats/{id}/send` | `{"content":"...","images":["data:image/jpeg;base64,..."]}` → `{"message":Message,"assistantId":"..."}`; 409 if already generating. Pictures are PNG, JPEG or GIF data URLs; anything else, WebP included, gets 400 with a message that names the picture (the web app converts WebP to PNG before sending). The reply is generated on the PC even if the phone disconnects. May carry `"force":"web_search"`: the reply's first step is a web search (400 for any other value; 409 `Web search is off in this chat.` or another plain reason when it can't be). |
+| POST | `/api/chats/{id}/regenerate` | → `{"assistantId":"..."}` replaces the last reply. The body is optional: none, `{}` or `{"force":"web_search"}` as for send. |
+| POST | `/api/chats/{id}/stop` | stops the reply in progress (keeps what was written). A stop that arrives while a send or regenerate is still being saved waits for it and stops that reply. Also stops the tools the reply is using. Never answered 423. |
+| GET | `/api/chats/{id}/stream` | SSE, each `data:` is a `StreamEvent`: first `snapshot` (or `idle` when no reply is being written; it carries the chat's last reply as `message`, if there is one), then `delta`s and `step`s, then `done` or `error`. `done` and `error` carry the finished `message` (with `truncated:true` when the reply was cut off by a full context). Each event is one line: line-break characters inside the JSON (U+0085, U+2028, U+2029) are sent as `\u` escapes. Reconnect at any time to resume. |
+
+### Tools in a chat
+
+Three facts keep older apps working: they ignore unknown keys, they ignore unknown stream event
+types, and they stop following a reply at the first `done` or `error`. So a reply that uses tools
+is still one assistant message with one `done`; `content` is always a string and `images` a list
+of strings; there are no new message roles.
+
+New keys of a `Chat`:
+
+| Key | Type | Meaning | Absent means |
+|---|---|---|---|
+| `projectId` | string | The project this chat belongs to. | No project. |
+| `tools` | `{"web": bool, "webBy": string}` | The chat's switches. `webBy`: who last changed web search, `"pc"` or a device id. The PC also gets `"screen": bool` (screen control is switched on for this chat; kept in memory only, so a restart switches it off). | Web search off. |
+| `systemPromptBy` | string | Who last changed `systemPrompt`: `"pc"` or a device id. | Not known (a chat from 1.0.x). |
+
+New keys of a `Message`:
+
+| Key | On | Type | Meaning |
+|---|---|---|---|
+| `via` | user | string | Where the message was sent from: `"pc"` or a device id. |
+| `steps` | assistant | `[]Step`, at most 80 | What the tools did in this reply, in order. |
+| `sources` | assistant | `[]Source`, at most 40 | What the reply could cite. Numbers start at 1 in every reply. |
+| `notices` | assistant | list of at most 5 strings of at most 300 characters | Quiet lines under the reply (`Web search was skipped: this model can't use tools.`). |
+| `stepsSummary` | assistant | string, at most 200 characters | The one-line summary of the work, written by the PC: `Thought for 9 s · Searched the web · Read a page`. |
+| `stats.steps` | assistant | integer | Model calls in this reply (absent or 1 = a plain reply). |
+
+```json
+{"id": "m8c1...", "role": "assistant", "content": "The router mode was added in ... [1]",
+ "modelId": "...", "modelName": "Gemma 4 12B", "createdAt": "2026-12-05T10:00:00.000Z",
+ "steps": [
+   {"id": "s1", "kind": "search", "tool": "web_search", "status": "done", "title": "Searched the web",
+    "detail": "llama.cpp router mode", "result": "5 results · DuckDuckGo", "ms": 1240, "at": 412},
+   {"id": "s2", "kind": "page", "tool": "read_page", "status": "done", "title": "Read a page",
+    "detail": "example.org · Router mode explained", "result": "Part 1 of 3", "ms": 2110, "at": 655}],
+ "sources": [
+   {"n": 1, "kind": "web", "title": "Router mode explained", "url": "https://example.org/blog/router",
+    "site": "example.org", "read": true, "cited": true},
+   {"n": 2, "kind": "web", "title": "...", "url": "https://...", "site": "...", "read": false}],
+ "notices": [],
+ "stepsSummary": "Thought for 9 s · Searched the web · Read a page",
+ "stats": {"promptTokens": 5210, "completionTokens": 640, "tokensPerSecond": 31.5, "durationMs": 41200, "steps": 3}}
+```
+
+`Step`: `id` (`"s1"`, `"s2"`, … within one message), `kind` (`"search"`, `"page"`, `"files"` or
+`"screen"`; picks the icon, anything else is shown as a generic step), `tool` (its name), `status`
+(`"running"`, `"waiting"`, `"done"`, `"error"`, `"refused"` or `"stopped"`), `title`, `detail`
+(the query, site, file name or screen action), `result`, `error` (a plain sentence for `"error"`
+and `"refused"`), `ms`, `at` (the length of the reply's `reasoning` when the step began: its place
+among the thinking), `ask` (the question on the PC's bar while `"waiting"`), and for screen steps
+`shot` (`"<run>/<n>"` of the screenshot, see [Screen control](#screen-control-and-the-test-report))
+and `acted: true` (the action was carried out). `"refused"` also stands for a call that was not run
+because a limit of the reply was reached, the model repeated itself, or no room was left. A call to
+a tool that does not exist has the kind `"other"` and the title `Tried to use a tool`.
+
+`Source`: `n`, `kind` (`"web"` or `"file"`), `title`, `read` (the model got its text) and `cited`
+(the finished reply contains `[n]`); for the web `url` and `site`; for a file `fileId`, `where`
+(`"page 3"`, `"sheet Costs"`) and `quote` (the first 200 characters of the passage).
+
+Tool result texts (page text, passages) and screenshots are not part of a message.
+
+One new stream event:
+
+```json
+{"type": "step", "messageId": "m8c1...", "step": { ...the whole Step... }, "sources": [ ...new or changed Source entries, optional... ]}
+```
+
+It is sent when a step starts and at every change of it: insert the step, or replace the one with
+the same `id`. Add the `sources` to the reply's: one whose `n` the reply already has replaces that
+entry (a search result that was then opened with `read_page` comes again with `read: true`), any
+other is appended. `snapshot`, `done` and `error` carry the whole message with
+`steps`, `sources`, `notices` and `stepsSummary`, so a reader that reconnects needs nothing else.
+`cited` and `stepsSummary` are only set in the finished message, and so is the notice that every
+web search of the reply failed.
+The text in `done` can differ from the streamed deltas (tool-call markup and links to addresses
+that are neither a source nor typed by the user are taken out): show the `done` text.
+
+A write by a caller that is not the PC to a chat that has screen control switched on (a message,
+the system prompt, `projectId`, the web switch), or to that chat's project, works as usual and
+switches screen control off for the chat.
+
+### What a paired device is not sent
+
+In chats (`GET`, and the answers to `POST` and `PATCH`), in the `snapshot`, `step`, `done` and
+`error` events and in `Status.screen`, a reader that is not the PC gets:
+
+* no `shot` in a step;
+* `Type (12 characters)` in place of typed text in a step's `detail` and `ask` and in
+  `screen.ask`: typed text can be something the model read on the screen;
+* no `screen` key in `Chat.tools`.
+
+(For implementers of the backend: a step, or `Status.screen`, says that it shows typed text with
+`"typed": <number of characters>`, and may give the wording for other readers in
+`"public": {"detail": "...", "ask": "..."}`. The gateway removes `public`, and replaces lines that
+begin `Type: ` or `after typing: ` in a screen step even when neither is given.)
 
 ## Settings, engine, remote
 
@@ -172,7 +317,7 @@ same answer.
 | POST | `/api/engine/install` | `{"backend":"auto"}` → 202 (also used to update) |
 | POST | `/api/server/restart` | → 202 |
 | GET | `/api/remote` | `RemoteStatus` |
-| POST | `/api/remote` | `{"mode":"off"\|"tailscale"\|"lan"}` → `RemoteStatus` |
+| POST | `/api/remote` | `{"mode":"off"\|"tailscale"\|"lan"}` → `RemoteStatus`. A change of mode waits for a Yes on the PC while screen control is switched on ([Confirmed on the PC](#confirmed-on-the-pc)). |
 | POST | `/api/remote` | PC only. `{"mode":"tailscale","resolve":"replace","target":"<conflict.target>"}` or `{"mode":"tailscale","resolve":"keep-both"}` → `RemoteStatus`. Settles a Tailscale conflict, see below. Can take up to 25 seconds. |
 
 **Settings revisions.** A page sends the whole `Settings` object back with the `revision` it
@@ -221,6 +366,139 @@ settle any more the request simply turns Tailscale mode on.
 on mains power, Oracle keeps Windows from putting the PC to sleep by itself. While a reply is
 being written it does so whatever the setting says.
 
+**Settings of web search and screen control** (all only changeable on the PC itself):
+
+| Key | Type, default | Allowed | Notes |
+|---|---|---|---|
+| `webSearch` | bool, `true` | | Master switch. Off: no chat can search. |
+| `webSearchDefault` | bool, `false` | | Web search switched on in new chats (it decides that new chats send words to a search service). |
+| `searxngUrl` | string, `""` | `""`, or an `http://` / `https://` address of at most 300 characters without a user name or password | The owner's own search service. It may point at this PC or the home network on purpose. Changing it waits for a Yes on the PC while screen control is switched on. |
+| `screenControl` | bool, `false` | | Master switch of screen control. Turning it on asks on the PC and needs "Check this PC" to have passed (403 `Screen control stays off.`, 409 `Check this PC first.`); turning it off stops a running screen run. |
+| `screenConfirm` | `"each"` | only `"each"` | When to ask. Anything else: 400 `Oracle 2.0 asks before every action.` |
+| `screenMaxActions` | int, `15` | 5 to 30 | |
+| `screenMaxMinutes` | int, `10` | 2 to 30 | |
+| `screenKeepDays` | int, `1` | 0, 1 or 7 | How long screenshots of screen runs are kept. 0: deleted when the run ends. |
+
+A value of the wrong kind or outside its range gets 400 with a plain sentence. An old page sends
+the whole settings object back with its revision, so keys it echoes unchanged are harmless, and it
+does not send keys it doesn't know.
+
+## Projects
+
+Chats grouped under instructions and files. Listed in `Status.features` as `"projects"`. Paired
+devices may do everything here (a paired device can already set a chat's system prompt and delete
+every chat); who did it is recorded (`instructionsBy`, `addedBy`: `"pc"` or a device id).
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/projects` | `[]ProjectSummary` `{id, name, description, starred, updatedAt, files, chats}` (`files` and `chats` are counts): starred first, then newest activity |
+| POST | `/api/projects` | `{"name":"...","description":"...","instructions":"..."}` (the last two optional) → 201 `Project`. 400 `Give the project a name.` · 409 `You can have up to 200 projects.` |
+| GET | `/api/projects/{id}` | `Project` = the summary with `files` as the list `[]ProjectFile` (newest first), plus `createdAt`, `instructions`, `instructionsBy` and `knowledge`. 404 `That project doesn't exist any more.` |
+| PATCH | `/api/projects/{id}` | any of `name`, `description`, `instructions`, `starred` → `Project` |
+| DELETE | `/api/projects/{id}?chats=keep` | → `{"ok":true}`. `chats=keep` (the default) leaves the project's chats as ordinary chats; `chats=delete` deletes them too. |
+| POST | `/api/projects/{id}/files` | `{"name":"Offer roof.pdf","data":"<base64>"}` → 201 `ProjectFile` with `status:"processing"`. See below. |
+| DELETE | `/api/projects/{id}/files/{fileId}` | → `{"ok":true}`. 404 `That file isn't in the project any more.` |
+| GET | `/api/projects/{id}/files/{fileId}/text?offset=0&limit=20000` | `{"text":"...","offset":0,"total":48211}`: the text the model reads, in pieces. `offset` 0 or more, `limit` 1 to 200,000 (400 outside that; nothing is clamped). |
+| GET | `/api/projects/{id}/files/{fileId}/download` | the original bytes, always as a download (see below) |
+
+```json
+ProjectFile: {"id": "a1b2c3d4e5f6", "name": "Offer roof.pdf", "kind": "pdf", "sizeBytes": 482113,
+              "addedAt": "...", "addedBy": "pc", "status": "ready", "note": "", "textChars": 48211,
+              "pages": 14, "truncated": false}
+knowledge:   {"mode": "full", "tokens": 12034, "budget": 13107, "contextSize": 32768, "exact": true,
+              "modelId": "...", "modelName": "Gemma 4 12B", "canSearch": true}
+```
+
+* `status`: `processing` (being read), `ready`, `empty` (no text found) or `failed` (`note` says
+  why). While a file is `processing`, read `GET /api/projects/{id}` again every second.
+* `knowledge.mode`: `full` (the model reads all the files), `search` (it looks things up in them),
+  `auto`, or absent when no model is selected. `exact: false`: `tokens` is an estimate.
+* Limits: 200 projects; name 200, description 2,000, instructions 200,000 characters; 50 files per
+  project, 20 MB each, 2 GB for all projects together; file names are cleaned and cut to 120
+  characters.
+* Ids of projects and files look like chat ids (`[a-f0-9]{8,32}`); anything else is a 404.
+
+**Uploading.** The body is JSON of at most 28 MiB (a 20 MB file as base64). The checks run in this
+order, so that a device can fill neither memory nor the disk:
+
+1. `Content-Length`: missing → 411; over 28 MiB → 413 `This file is larger than 20 MB.`
+2. One upload at a time for the whole PC: another one is running → 409 `Another file is being
+   uploaded. Try again in a moment.` (Clients upload one file after the other.)
+3. The project's limits, before the body is read: 404 gone · 409 already there, project full or
+   too many files waiting to be read · 507 all projects together too large, or the disk almost full.
+4. The body: 400 without a name, when `data` is not base64, when the file is empty or of a kind
+   Oracle can't read (the sentence names the kinds) · 413 when the file itself is over 20 MB · 408
+   when the body took more than 5 minutes to arrive.
+
+**Downloading.** A file somebody added is never shown as a page of Oracle, whatever it contains:
+
+```
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="Offer roof.pdf"; filename*=UTF-8''Offer%20roof.pdf
+Content-Security-Policy: sandbox
+X-Content-Type-Options: nosniff
+```
+
+`filename` is plain ASCII (other characters become `_`), `filename*` carries the real name; neither
+holds quotes, control characters or path separators.
+
+## Web search
+
+Listed in `Status.features` as `"tools"`. The per-chat switch is `Chat.tools.web`; the master
+switch is the setting `webSearch`.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/web/status` | `{"enabled":bool,"providers":[{"id","name","state","message","until"}]}`: `enabled` = the setting `webSearch`; one entry per search service in the order they are tried; `state` = `"ok"`, `"resting"` (it turned Oracle away; tried again at `until`), `"unknown"` or `"error"`; `message` is a plain sentence. |
+| POST | `/api/web/test` | PC only. `{}` → the same shape after one live query per service, plus `"offline":bool` (nothing answered at all). |
+
+## Screen control and the test report
+
+Listed in `Status.features` as `"screen"`. On a PC where its checks have not passed it simply
+stays unavailable (`Status.screen.available` and the 409 sentences say why).
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/screen/stop` | `{}` → `{"ok":true}`, also when nothing runs. Any paired device may stop a run. Never answered 423. |
+| POST | `/api/screen/check` | PC only. `{}` → `{"ok":bool,"problems":["..."],"message":"...","scaling":125,"at":"..."}` ("Check this PC"). 409 while a run is active. |
+| POST | `/api/screen/test` | PC only. `{}` → `{"hits":8,"total":9,"coords":"grid","habit":"","secondsPerAnswer":14.2,"tokensPerScreenshot":920,"verdict":"pass","message":"..."}` ("Test this model": `coords` `grid` or `pixels`; `habit` `""`, `pixels` or `swapped`; `verdict` `pass` or `fail`). 409 when no model is loaded, or it can't see pictures or use tools. |
+| GET | `/api/chats/{id}/shots/{run}/{n}.jpg` | PC only, **and** only with the request header `Sec-Fetch-Site: same-origin`, which a page of Oracle sends and a program that is merely handed the address (llama-server fetching a picture) does not. The screenshot the model saw after step `n` (`run`: 12 hex characters; `n`: 1 to 3 digits; `Step.shot` is `"<run>/<n>"`). 403, 404. |
+| DELETE | `/api/screen/shots` | PC only. → `{"ok":true}`: deletes every stored screenshot now. |
+| POST | `/api/diagnose` | PC only. `{}` → `{"path":"...","message":"Saved to your Desktop: Oracle test report 2026-12-05.txt"}`. The request stays open while the checks run (minutes). 409 while a reply is being written, a run is active or a report is already being made. |
+
+There is **no route that approves an action**. An action is allowed on the PC's own bar (a key or
+a click there) and nowhere else, so a web page, a paired device and a program that talks to this
+API can approve nothing.
+
+### 423 Locked
+
+While a screen run is active, these are answered `423` for every caller, the PC included:
+
+* every `POST`, `PUT`, `PATCH` and `DELETE` to `/api/*`, except `POST /api/chats/{id}/stop`,
+  `POST /api/screen/stop`, `POST /api/logout` and `POST /api/pair`;
+* every `POST`, `PUT`, `PATCH` and `DELETE` to `/v1/*`;
+* every request, reads included, to the classic llama.cpp page on port 8485 (it talks to
+  llama-server with Oracle's own key).
+
+`GET` requests on port 8484 and the event streams go on. The sentence is, on the PC: `Oracle is
+controlling the screen right now. Stop it first (press Esc), then try again.` and for another
+device: `Oracle is controlling the PC right now. Stop it (here, or with Esc on the PC), then try
+again.` Older apps show it as an ordinary error. (A request without valid sign-in still gets 401.)
+
+### Confirmed on the PC
+
+While the setting `screenControl` is on (whether or not a run is active), these wait for a Yes to a
+question that Windows shows on the PC itself, and get `403 Not confirmed on the PC.` after a No, no
+answer within 60 seconds, or while another such question is open:
+
+* `POST /api/devices/pair-code` (pairing codes and API keys);
+* `POST /api/remote` when it changes the mode, and always with `resolve`;
+* `PUT /api/settings` when it changes `remoteMode`, `requireLoginOnPC` or `searxngUrl`.
+
+The caller's right and the request itself are checked first: a paired device (403), a wrong value
+(400) and a value sent back unchanged never cause a question. While `screenControl` is off nothing
+is asked.
+
 ## OpenAI-compatible passthrough
 
 `/v1/*` (e.g. `POST /v1/chat/completions`, `GET /v1/models`) is forwarded to llama-server with
@@ -231,6 +509,14 @@ model (as listed by `GET /v1/models`) is passed on unchanged: the router loads t
 because only one model is loaded at a time, unloads the current one. The model selected in
 Oracle stays selected and is loaded again by the next chat message. The client's own `Authorization` and cookies are
 never passed on to llama-server.
+
+**Media addresses.** llama-server downloads picture, audio and video addresses in a request by
+itself, as a program on the PC. So an address in a `…_url` field (`image_url`, `audio_url`,
+`video_url`, as a string or as `{"url": "..."}`) or in the `url` of a media part must be a `data:`
+address or a public `http(s)` address on port 80 or 443. Anything on this PC, the home network or
+Tailscale, a host name without a dot, another port or scheme, or an address with a user name gets
+`400 Oracle doesn't fetch media from this PC or your home network. Send the file itself (a data:
+address).` Public picture addresses keep working.
 
 ## API keys
 

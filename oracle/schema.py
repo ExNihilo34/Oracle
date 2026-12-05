@@ -10,6 +10,7 @@ other Oracle module may import it.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal, Optional, Protocol, TypedDict
 from collections.abc import AsyncIterator
 
@@ -62,6 +63,8 @@ class CurrentModel(TypedDict, total=False):
     progress: float  # 0..1 while loading
     message: str  # e.g. why loading failed
     vision: bool  # accepts images
+    tools: bool  # its chat template can call tools; absent = not known yet (never loaded, or not asked)
+    contextSize: int  # the real context size in tokens, once the model is loaded
 
 
 class DownloadStatus(TypedDict, total=False):
@@ -95,7 +98,33 @@ class RemoteStatus(TypedDict, total=False):
     conflict: RemoteConflict  # only with state "error", when something else uses the Tailscale address
 
 
-class Status(TypedDict):
+# What a PC's Oracle can do, as listed in Status.features. Clients show Projects, the tools menu
+# and the screen-control banner only when the name is listed (never by comparing versions); a
+# status without "features" (Oracle 1.0.x) means none.
+FEATURES = ("tools", "projects", "screen")
+
+
+class ScreenStatus(TypedDict, total=False):
+    """Screen control, as every device sees it (Status.screen). Readers that are not the PC
+    never get typed text: see ``public`` and ``typed``."""
+
+    enabled: bool  # the setting screenControl
+    available: str  # "" or why it can't run on this PC right now (plain English)
+    checked: bool  # "Check this PC" has passed
+    model: str  # "" (not tested) | "pass" | "fail": the pointing test of the loaded model
+    active: bool  # a run is going on: unsafe requests get 423
+    chatId: str  # the chat of the run ("" when none)
+    action: int  # actions carried out so far
+    maxActions: int
+    state: str  # "" | "running" | "waiting" | "paused"
+    phase: str  # "" | "looking" | "deciding" | "asking" | "acting"
+    seconds: int  # how long the current phase has lasted
+    ask: str  # the question on the bar ("" when none)
+    typed: int  # ask shows typed text of this many characters (see Step.typed)
+    public: dict  # {"ask": "..."}: what readers that are not the PC get instead (see Step.public)
+
+
+class _StatusBase(TypedDict):
     app: AppInfo
     engine: EngineStatus
     server: ServerStatus
@@ -104,6 +133,11 @@ class Status(TypedDict):
     remote: RemoteStatus
     hardware: dict  # {"text": "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM"}
     firstRun: bool  # true until llama.cpp is installed and a model exists
+
+
+class Status(_StatusBase, total=False):
+    features: list[str]  # some of FEATURES; absent (Oracle 1.0.x) = none
+    screen: ScreenStatus  # absent = this PC has no screen control
 
 
 # ---------------------------------------------------------------------------
@@ -173,6 +207,7 @@ class Model(TypedDict, total=False):
     fitText: str
     usable: bool  # False when Oracle cannot load it (see problem)
     problem: str
+    tools: bool  # can call tools, as seen the last time it was loaded; absent = never loaded
 
 
 class CatalogEntry(TypedDict, total=False):
@@ -228,12 +263,63 @@ class FolderListing(TypedDict, total=False):
 # ---------------------------------------------------------------------------
 
 
+# Limits of what a stored message and chat may hold (oracle.chats cleans to them).
+MAX_STEPS = 80  # Message.steps
+MAX_SOURCES = 40  # Message.sources
+MAX_NOTICES = 5  # Message.notices
+MAX_NOTICE_CHARS = 300
+MAX_STEPS_SUMMARY = 200  # characters of Message.stepsSummary
+MAX_STEP_DETAIL = 200  # characters of Step.detail
+MAX_SOURCE_TITLE = 100  # characters of Source.title
+MAX_SOURCE_QUOTE = 200  # characters of Source.quote
+
+
+class Source(TypedDict, total=False):
+    """Something a reply could cite (Message.sources). Unknown keys are kept."""
+
+    n: int  # the number shown to the model and the user; starts at 1 in every reply
+    kind: str  # "web" | "file"
+    title: str  # page title or file name (at most 100 characters)
+    url: str  # web only
+    site: str  # web only: the host without "www."
+    read: bool  # the model got its text: read_page opened it, or a file passage was handed over
+    cited: bool  # set by the PC when the reply is finished: the text contains [n]
+    fileId: str  # file only
+    where: str  # file only: "page 3", "slide 2", "sheet Costs", a heading
+    quote: str  # file only: the first 200 characters of the passage
+
+
+class Step(TypedDict, total=False):
+    """One use of a tool in a reply (Message.steps, and the stream event "step"). Unknown
+    keys are kept.
+
+    Screen steps: ``shot`` is for the PC only, and a step that shows typed text says so with
+    ``typed``. A reader that is not the PC gets no ``shot``, and ``detail`` and ``ask`` of a
+    step with ``typed`` read "Type (n characters)", or what ``public`` gives for them."""
+
+    id: str  # "s1", "s2", ... within one message
+    kind: str  # "search" | "page" | "files" | "screen" (picks the icon; unknown = generic)
+    tool: str  # the tool's name
+    status: str  # "running" | "waiting" | "done" | "error" | "refused" | "stopped"
+    title: str  # "Searching the web" / "Searched the web"
+    detail: str  # the query, site, file name or screen action (at most 200 characters)
+    result: str  # "5 results · DuckDuckGo"
+    error: str  # a plain sentence when status is "error" or "refused"
+    ms: int  # how long the tool ran
+    at: int  # len(message["reasoning"]) when the step began: its place in the work row
+    shot: str  # screen only, PC readers only: "<runId>/<n>" of the screenshot after the action
+    ask: str  # status "waiting": the question shown on the bar
+    typed: int  # screen only: detail and/or ask show typed text of this many characters
+    public: dict  # screen only, optional: {"detail": "...", "ask": "..."} for readers that are not the PC
+
+
 class MessageStats(TypedDict, total=False):
     promptTokens: int
     completionTokens: int
     tokensPerSecond: float
     durationMs: int
     thinkingMs: int
+    steps: int  # model calls in this reply (absent or 1 = a plain reply)
 
 
 class Message(TypedDict, total=False):
@@ -249,6 +335,20 @@ class Message(TypedDict, total=False):
     pending: bool  # assistant reply still being written
     error: str  # set when generation failed or was stopped
     truncated: bool  # True: the reply was cut off because the model's context filled up while it was written
+    via: str  # user messages: where it was sent from, "pc" or a device id (absent: Oracle 1.0.x)
+    steps: list[Step]  # assistant: what the tools did in this reply, in order (at most MAX_STEPS)
+    sources: list[Source]  # assistant: what the reply could cite (at most MAX_SOURCES)
+    notices: list[str]  # assistant: quiet lines under the reply (at most MAX_NOTICES of MAX_NOTICE_CHARS)
+    stepsSummary: str  # assistant: "Thought for 9 s · Searched the web · Read a page"
+
+
+class ChatTools(TypedDict, total=False):
+    """The switches of one chat (Chat.tools). Only ``web`` and ``webBy`` are stored. Keys that
+    begin with "screen" exist only in answers to the PC itself."""
+
+    web: bool  # web search is on in this chat
+    webBy: str  # who last changed it: "pc" or a device id
+    screen: bool  # screen control is switched on for this chat (kept in memory, never stored)
 
 
 class Chat(TypedDict, total=False):
@@ -260,6 +360,9 @@ class Chat(TypedDict, total=False):
     messages: list[Message]
     generating: bool
     starred: bool
+    projectId: str  # the project this chat belongs to; absent = none
+    tools: ChatTools  # absent = web search off
+    systemPromptBy: str  # who last changed systemPrompt: "pc" or a device id; absent = not known
 
 
 class ChatSummary(TypedDict, total=False):
@@ -270,10 +373,11 @@ class ChatSummary(TypedDict, total=False):
     generating: bool
     messages: int
     starred: bool
+    projectId: str  # absent = no project
 
 
 class StreamEvent(TypedDict, total=False):
-    """One event of GET /api/chats/{id}/stream. type: snapshot|delta|done|error|idle"""
+    """One event of GET /api/chats/{id}/stream. type: snapshot|delta|step|done|error|idle"""
 
     type: str
     messageId: str
@@ -281,6 +385,116 @@ class StreamEvent(TypedDict, total=False):
     reasoning: str  # delta: new thinking text only
     message: Message  # snapshot/done: the full message
     error: str
+    step: Step  # step: the whole step (insert it, or replace the one with the same id)
+    sources: list[Source]  # step: the sources this step added (optional)
+
+
+# ---------------------------------------------------------------------------
+# Projects (chats grouped under instructions and files)
+# ---------------------------------------------------------------------------
+
+MAX_PROJECTS = 200
+MAX_PROJECT_NAME = 200  # characters
+MAX_PROJECT_DESCRIPTION = 2_000
+MAX_PROJECT_INSTRUCTIONS = 200_000
+MAX_PROJECT_FILES = 50  # per project
+MAX_PROJECT_FILE_BYTES = 20 * 1024 * 1024  # one file
+MAX_PROJECT_FILE_NAME = 120  # characters, after cleaning
+
+
+class ProjectFile(TypedDict, total=False):
+    id: str  # 12 hex characters
+    name: str  # the cleaned file name: what is shown and what the model is told
+    kind: str  # "pdf" | "docx" | "pptx" | "xlsx" | "epub" | "html" | "text"
+    sizeBytes: int
+    addedAt: str  # ISO 8601
+    addedBy: str  # "pc" or a device id
+    status: str  # "processing" | "ready" | "empty" (no text found) | "failed"
+    note: str  # plain English, e.g. why reading it failed; "" when there is nothing to say
+    textChars: int  # characters of text the model can read
+    pages: int  # pages, slides or sheets; 0 when the kind has none
+    truncated: bool  # only the first part of a very long file is used
+
+
+class Knowledge(TypedDict, total=False):
+    """How a project's files reach the loaded model (Project.knowledge)."""
+
+    mode: str  # "full" | "search" | "auto"; absent when no model is selected
+    tokens: int  # what the files take
+    budget: int  # what "read in full" may take with this model
+    contextSize: int
+    exact: bool  # False: tokens is an estimate (the model is not loaded)
+    modelId: str
+    modelName: str
+    canSearch: bool  # the model can use the file tools
+
+
+class ProjectSummary(TypedDict, total=False):
+    id: str  # 16 hex characters
+    name: str
+    description: str  # for the person only; the model never reads it
+    starred: bool
+    updatedAt: str  # the newer of the project's last change and its newest chat
+    files: int
+    chats: int
+
+
+class Project(TypedDict, total=False):
+    """GET /api/projects/{id}: the summary (with ``files`` as the list), plus the rest."""
+
+    id: str
+    name: str
+    description: str
+    starred: bool
+    createdAt: str
+    updatedAt: str
+    chats: int
+    instructions: str
+    instructionsBy: str  # who last changed the instructions: "pc" or a device id
+    files: list[ProjectFile]  # newest first
+    knowledge: Knowledge
+
+
+# ---------------------------------------------------------------------------
+# Web search and screen control (answers of their routes)
+# ---------------------------------------------------------------------------
+
+
+class WebProvider(TypedDict, total=False):
+    id: str  # "searxng" | "duckduckgo" | "mojeek" | "wikipedia"
+    name: str  # "DuckDuckGo"
+    state: str  # "ok" | "resting" | "unknown" | "error"
+    message: str  # plain English, e.g. "DuckDuckGo: working"
+    until: str  # resting: when it is tried again (ISO 8601); "" otherwise
+
+
+class WebStatus(TypedDict, total=False):
+    enabled: bool  # the setting webSearch
+    providers: list[WebProvider]
+    offline: bool  # POST /api/web/test only: nothing answered at all
+
+
+class ScreenCheck(TypedDict, total=False):
+    """POST /api/screen/check ("Check this PC")."""
+
+    ok: bool
+    problems: list[str]
+    message: str  # the sentence to show
+    scaling: int  # the display scaling in percent, e.g. 125
+    at: str  # ISO 8601
+
+
+class ScreenTest(TypedDict, total=False):
+    """POST /api/screen/test ("Test this model")."""
+
+    hits: int
+    total: int
+    coords: str  # "grid" | "pixels": how this model's answers are read
+    habit: str  # "" | "pixels" | "swapped"
+    secondsPerAnswer: float
+    tokensPerScreenshot: int
+    verdict: str  # "pass" | "fail"
+    message: str
 
 
 # ---------------------------------------------------------------------------
@@ -292,6 +506,22 @@ class StreamEvent(TypedDict, total=False):
 # oracle.app and the gateway, which checks paired devices against the same revisions.
 MSG_SETTINGS_STALE = ("These settings were changed somewhere else (another device or the tray icon) since this "
                       "page loaded them. Reload the page and try again.")
+
+# Sentences that more than one module says.
+MSG_NOT_YET = "This isn't available yet."
+MSG_PROJECT_GONE = "That project doesn't exist any more."
+MSG_FILE_GONE = "That file isn't in the project any more."
+MSG_SCREEN_PC_ONLY = "Screen control can only be switched on at the PC itself."
+MSG_SCREEN_SETTING_OFF = "Turn on screen control first: Settings → Tools."
+MSG_WEB_OFF_IN_CHAT = "Web search is off in this chat."
+MSG_NOT_CONFIRMED = "Not confirmed on the PC."
+# HTTP 423 while screen control is running: for the PC itself, and for every other device.
+MSG_LOCKED_PC = "Oracle is controlling the screen right now. Stop it first (press Esc), then try again."
+MSG_LOCKED_DEVICE = ("Oracle is controlling the PC right now. Stop it (here, or with Esc on the PC), "
+                     "then try again.")
+# What Backend.confirm_native may be asked (the native question names the action).
+NATIVE_CONFIRMATIONS = ("pair-code", "api-key", "remote", "requireLoginOnPC", "searxngUrl")
+SCREEN_KEEP_DAYS = (0, 1, 7)  # Settings.screenKeepDays
 
 
 class Settings(TypedDict, total=False):
@@ -310,6 +540,15 @@ class Settings(TypedDict, total=False):
     checkUpdates: bool
     digitalRain: bool  # faint falling-glyph animation on the sign-in and setup screens
     sendWithEnter: bool  # Enter sends, Shift+Enter = new line (default True)
+    # Tools (all of them can only be changed on the PC itself)
+    webSearch: bool  # web search can be switched on in chats (default True); off: no chat searches
+    webSearchDefault: bool  # new chats start with web search switched on (default False)
+    searxngUrl: str  # the owner's own SearXNG, searched first ("" = none); http(s), at most 300 characters
+    screenControl: bool  # screen control can be switched on in chats (default False)
+    screenConfirm: Literal["each"]  # when screen control asks: before every action (the only mode)
+    screenMaxActions: int  # a screen run stops after this many actions (5 to 30, default 15)
+    screenMaxMinutes: int  # ... and after this many minutes (2 to 30, default 10)
+    screenKeepDays: int  # how long screenshots of screen runs are kept: 0 (until the run ends), 1 or 7
     # Changes whenever the settings change (on any device, the tray icon or Oracle itself).
     # GET returns it; a PUT of the whole object sends back the revision it loaded, and then
     # only the fields that page changed are applied (an unknown revision gets 409).
@@ -370,6 +609,13 @@ class Busy(UserError):
         super().__init__(message, 409)
 
 
+class NotYet(UserError):
+    """A part of Oracle that isn't built in yet was asked for (501)."""
+
+    def __init__(self, message: str = MSG_NOT_YET):
+        super().__init__(message, 501)
+
+
 class Backend(Protocol):
     def status(self) -> Status: ...
     def subscribe(self) -> Subscription: ...
@@ -392,18 +638,74 @@ class Backend(Protocol):
     async def cancel_download(self, model_id: str) -> None: ...
     async def delete_model(self, model_id: str) -> None: ...
 
+    # Chats. ``from_pc``: the request came from the PC itself (AuthResult.from_pc). ``by`` and
+    # ``via``: who asked, "pc" or a device id. ``tools``: {"web": bool, "screen": bool}, only the
+    # keys given change (None: leave as it is; on create: web search as Settings says). The
+    # gateway has already refused ``tools["screen"] = True`` from anything but the PC.
     async def chats(self) -> list[ChatSummary]: ...
-    async def create_chat(self, title: str = "", system_prompt: str = "") -> Chat: ...
+    async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
+                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> Chat: ...
     async def get_chat(self, chat_id: str) -> Chat: ...
     async def update_chat(self, chat_id: str, title: Optional[str] = None,
                           system_prompt: Optional[str] = None,
-                          starred: Optional[bool] = None) -> Chat: ...
+                          starred: Optional[bool] = None, *, project_id: Optional[str] = None,
+                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> Chat:
+        """``project_id``: None = leave as it is, "" = no project."""
     async def delete_chat(self, chat_id: str) -> None: ...
-    async def send_message(self, chat_id: str, content: str,
-                           images: Optional[list[str]] = None) -> tuple[Message, str]: ...
-    async def regenerate(self, chat_id: str) -> str: ...
+    async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
+                           from_pc: bool = False, via: str = "", force: str = "") -> tuple[Message, str]:
+        """``force``: "" or "web_search" (the reply's first step must be a search; 409 with a
+        plain sentence when that isn't possible in this chat)."""
+    async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "") -> str: ...
     async def stop_generation(self, chat_id: str) -> None: ...
     def stream_chat(self, chat_id: str) -> AsyncIterator[StreamEvent]: ...
+
+    # Projects. Ids were checked by the gateway ([a-f0-9]{8,32}); a project or file that is gone
+    # raises NotFound(MSG_PROJECT_GONE) / NotFound(MSG_FILE_GONE).
+    async def projects(self) -> list[ProjectSummary]: ...
+    async def create_project(self, name: str, description: str = "", instructions: str = "", *,
+                             by: str = "pc") -> Project: ...
+    async def get_project(self, project_id: str) -> Project: ...
+    async def update_project(self, project_id: str, *, name: Optional[str] = None,
+                             description: Optional[str] = None, instructions: Optional[str] = None,
+                             starred: Optional[bool] = None, by: str = "pc") -> Project: ...
+    async def delete_project(self, project_id: str, *, delete_chats: bool = False, by: str = "pc") -> None: ...
+    def check_project_upload(self, project_id: str, size: int) -> None:
+        """Called before an upload's body is read; ``size`` is the most the file can be, in
+        bytes. Raises UserError when the project can't take it (404 gone, 409 full or too many
+        files waiting, 507 no room). Must not block."""
+    async def add_project_file(self, project_id: str, name: str, data: bytes, *, added_by: str) -> ProjectFile: ...
+    async def delete_project_file(self, project_id: str, file_id: str, *, by: str = "pc") -> None: ...
+    async def project_file_text(self, project_id: str, file_id: str, offset: int = 0,
+                                limit: int = 20_000) -> dict:
+        """{"text": str, "offset": int, "total": int}: the text the model reads, in pieces."""
+    def project_file_path(self, project_id: str, file_id: str) -> tuple[Path, str]:
+        """(path of the original file, its name for a download)."""
+
+    # Web search
+    async def web_status(self) -> WebStatus: ...
+    async def web_test(self) -> WebStatus:
+        """One live query per search service. PC-only in the gateway."""
+
+    # Screen control and the test report (all but stop_screen are PC-only in the gateway)
+    async def stop_screen(self) -> None:
+        """Stop a running screen run. Nothing happens when none is running."""
+    async def screen_check(self) -> ScreenCheck: ...
+    async def screen_test(self) -> ScreenTest: ...
+    def screenshot_path(self, chat_id: str, run_id: str, n: int) -> Path:
+        """The screenshot after step ``n`` of that run: <screens>/<chat_id>/<run_id>/NNN.jpg.
+        Raises NotFound when there is none."""
+    async def delete_screenshots(self) -> None: ...
+    async def diagnose(self) -> dict:
+        """Run the checks and save the test report: {"path": str, "message": str}."""
+    def locked_reason(self, *, from_pc: bool) -> str:
+        """Empty normally. While a screen run is active: the sentence for HTTP 423 (MSG_LOCKED_PC
+        for the PC itself, MSG_LOCKED_DEVICE for everyone else). Called for every unsafe request,
+        so it must be quick."""
+    async def confirm_native(self, what: str) -> bool:
+        """Ask the person at the PC with a native Yes/No question before a guarded action
+        (``what`` is one of NATIVE_CONFIRMATIONS). True at once while the setting screenControl
+        is off. False: No, no answer in 60 seconds, or another question is already open."""
 
     def settings(self) -> Settings: ...
     async def update_settings(self, settings: Settings) -> Settings: ...

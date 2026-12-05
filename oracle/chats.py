@@ -13,6 +13,14 @@ and re-attach at any time: each gets a ``snapshot`` of the reply so far, then
 message. A subscriber that can't keep up never slows the reply down: its
 backlog is dropped and replaced by a fresh snapshot.
 
+A reply can use tools (web search, project files, the screen). What a reply
+gets is decided by a ``ToolProvider`` (``oracle.toolkit``), the steps are run by
+``oracle.tools.loop.run_loop``, and this module keeps what the user sees of
+them on the one assistant message: ``steps``, ``sources``, ``notices`` and
+``stepsSummary``. There is still exactly one assistant message per reply and
+one ``done`` or ``error`` event; a ``step`` event is sent whenever a step
+starts or changes.
+
 Threading: use both classes from the event-loop thread only. Saves made while a
 reply is being written run in worker threads; a per-chat sequence number makes
 sure an older snapshot of a chat never overwrites a newer one on disk.
@@ -31,13 +39,33 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from oracle.config import write_bytes_atomic
-from oracle.schema import Busy, Chat, ChatSummary, Message, NotFound, StreamEvent, UserError
+from oracle.schema import (
+    MAX_NOTICE_CHARS,
+    MAX_NOTICES,
+    MAX_SOURCE_QUOTE,
+    MAX_SOURCE_TITLE,
+    MAX_SOURCES,
+    MAX_STEP_DETAIL,
+    MAX_STEPS,
+    MAX_STEPS_SUMMARY,
+    MSG_PROJECT_GONE,
+    Busy,
+    Chat,
+    ChatSummary,
+    Message,
+    NotFound,
+    StreamEvent,
+    UserError,
+)
+from oracle.tools import RunPlan, Source, Step, ToolContext, ToolProvider, defang
+from oracle.tools import prompt as texts
+from oracle.tools.loop import run_loop
 
 log = logging.getLogger(__name__)
 
@@ -73,17 +101,32 @@ TIMEOUT_ERROR = "The model took too long to answer. Try again in a moment."
 CONNECTION_ERROR = "Oracle lost the connection to llama.cpp while writing this reply. Try again in a moment."
 GENERIC_ERROR = "Something went wrong while writing this reply. Details are in Oracle's log."
 CLOSING = "Oracle is shutting down, so it can't write a reply right now."
+MODEL_CHANGED = "The model was changed while this reply was being written. Send your message again."
+CALL_UNREADABLE = ("The model tried to use a tool but wrote the request in a way Oracle couldn't read. "
+                   "Try again.")
+CONTEXT_FULL_IN_STEP = ("The chat reached the model's context size before the answer was finished. Start a new "
+                        "chat, or raise the context size: Settings → Models → {model} → Context size.")
 
-Completer = Callable[[str, list[dict], Callable[[str, str], None]], Awaitable[dict]]
-"""``(model_id, openai_messages, on_delta) -> result`` like ``RouterClient.chat_stream``:
-``on_delta(content, reasoning)`` gets new text only; the result is
-``{"content", "reasoning", "finishReason", "stats"}``."""
+MAX_COUNTS = 4  # exact token counts asked of llama.cpp while one request is being sized (fit_history)
+MAX_VIA = 64  # characters of Message.via, Chat.systemPromptBy and Chat.tools.webBy
+MAX_STEP_TEXT = 300  # characters of the other texts of a stored step
+MAX_SOURCE_URL = 2048
+
+Completer = Callable[..., Awaitable[dict]]
+"""``(model_id, openai_messages, on_delta, *, extra=None) -> result`` like
+``RouterClient.chat_stream``: ``on_delta(content, reasoning)`` gets new text only; the result is
+``{"content", "reasoning", "finishReason", "stats", "toolCalls"}``. ``extra`` holds request
+fields for this one request (``tools``, ``tool_choice``, ``max_tokens``, ...), which win over
+the model's own settings. It is passed **only when it is not empty**, so a completer that takes
+three arguments serves every reply without tools."""
 
 _ID_RE = re.compile(r"[a-f0-9]{8,32}")
 _ROLES = ("user", "assistant", "system")
-_CHAT_KEYS = ("id", "title", "systemPrompt", "createdAt", "updatedAt", "starred", "messages", "generating")
+_CHAT_KEYS = ("id", "title", "systemPrompt", "createdAt", "updatedAt", "starred", "messages", "generating",
+              "projectId", "tools", "systemPromptBy")
 _MESSAGE_KEYS = ("id", "role", "content", "images", "reasoning", "modelId", "modelName", "createdAt",
-                 "stats", "pending", "error", "truncated")
+                 "stats", "pending", "error", "truncated", "via", "steps", "sources", "notices", "stepsSummary")
+_EDIT_KEYS = ("title", "systemPrompt", "starred", "projectId", "tools", "systemPromptBy")
 _DATA_URL_RE = re.compile(r"data:image/(png|jpeg|jpg|webp|gif);base64,", re.IGNORECASE)
 _TITLE_MARKUP_RE = re.compile(r"^(?:#{1,6}\s+|>\s*)+")
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
@@ -233,8 +276,117 @@ def validate_images(images: Any) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _cut(value: Any, limit: int) -> Optional[str]:
+    return value[:limit] if isinstance(value, str) else None
+
+
+def _count(value: Any) -> Optional[int]:
+    """``value`` as a count (a whole number that is not negative), or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value < 0:
+        return None
+    return int(value) if value < 2 ** 53 else None
+
+
+def _clean_steps(raw: Any) -> Optional[list[Step]]:
+    """A tidy copy of Message.steps (None: not a list). A step without an id or with a second
+    use of an id is left out, texts are cut, numbers that are none are dropped; keys this
+    version does not know are kept."""
+    if not isinstance(raw, list):
+        return None
+    out: list[Step] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        sid = item.get("id")
+        if not isinstance(sid, str) or not 0 < len(sid) <= 16 or sid in seen:
+            continue
+        if len(out) >= MAX_STEPS:
+            break
+        seen.add(sid)
+        step: dict[str, Any] = {"id": sid}
+        for key, value in item.items():
+            if key == "id":
+                continue
+            if key in ("kind", "tool", "status", "title", "detail", "result", "error", "ask"):
+                text = _cut(value, MAX_STEP_DETAIL if key == "detail" else MAX_STEP_TEXT)
+                if text is not None:
+                    step[key] = text
+            elif key in ("ms", "at", "typed"):
+                number = _count(value)
+                if number is not None:
+                    step[key] = number
+            else:
+                step[key] = copy.deepcopy(value)
+        out.append(step)  # type: ignore[arg-type]
+    return out
+
+
+def _clean_sources(raw: Any) -> Optional[list[Source]]:
+    """A tidy copy of Message.sources (None: not a list). A source needs a number of its own
+    (1 or more) that no earlier source of the message has."""
+    if not isinstance(raw, list):
+        return None
+    out: list[Source] = []
+    seen: set[int] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        n = _count(item.get("n"))
+        if n is None or n < 1 or n > 9999 or n in seen:
+            continue
+        if len(out) >= MAX_SOURCES:
+            break
+        seen.add(n)
+        source: dict[str, Any] = {"n": n}
+        for key, value in item.items():
+            if key == "n":
+                continue
+            if key in ("kind", "title", "url", "site", "fileId", "where", "quote"):
+                limit = {"title": MAX_SOURCE_TITLE, "quote": MAX_SOURCE_QUOTE, "url": MAX_SOURCE_URL}.get(key, 300)
+                text = _cut(value, limit)
+                if text is not None:
+                    source[key] = text
+            elif key in ("read", "cited"):
+                if value is True:
+                    source[key] = True
+                elif value is False and key == "read":
+                    source[key] = False
+            else:
+                source[key] = copy.deepcopy(value)
+        out.append(source)  # type: ignore[arg-type]
+    return out
+
+
+def _clean_notices(raw: Any) -> Optional[list[str]]:
+    if not isinstance(raw, list):
+        return None
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip() and item[:MAX_NOTICE_CHARS] not in out:
+            out.append(item[:MAX_NOTICE_CHARS])
+    return out[:MAX_NOTICES]
+
+
+def _clean_tools(raw: Any) -> Optional[dict]:
+    """A tidy copy of Chat.tools (None: not an object). ``screen`` is never kept: screen
+    control lives in memory only, so nothing on disk can switch it on."""
+    if not isinstance(raw, dict):
+        return None
+    tools: dict[str, Any] = {"web": raw.get("web") is True}
+    by = _cut(raw.get("webBy"), MAX_VIA)
+    if by:
+        tools["webBy"] = by
+    for key, value in raw.items():
+        if key not in ("web", "webBy") and not (isinstance(key, str) and key.startswith("screen")):
+            tools[key] = copy.deepcopy(value)
+    return tools
+
+
 def _clean_message(raw: Any) -> Optional[Message]:
-    """A tidy copy of a stored message, or None if it is unusable."""
+    """A tidy copy of a stored message, or None if it is unusable. A ``steps``, ``sources``,
+    ``notices``, ``stepsSummary`` or ``via`` value of the wrong shape is dropped; the message
+    itself stays."""
     if not isinstance(raw, dict) or raw.get("role") not in _ROLES:
         return None
     mid = raw.get("id")
@@ -259,6 +411,14 @@ def _clean_message(raw: Any) -> Optional[Message]:
         msg["error"] = raw["error"]
     if raw.get("truncated") is True:
         msg["truncated"] = True
+    if isinstance(raw.get("via"), str) and raw["via"]:
+        msg["via"] = raw["via"][:MAX_VIA]
+    for key, clean in (("steps", _clean_steps), ("sources", _clean_sources), ("notices", _clean_notices)):
+        items = clean(raw[key]) if key in raw else None
+        if items:
+            msg[key] = items
+    if isinstance(raw.get("stepsSummary"), str) and raw["stepsSummary"]:
+        msg["stepsSummary"] = raw["stepsSummary"][:MAX_STEPS_SUMMARY]
     for key, value in raw.items():  # keep fields from newer versions
         if key not in _MESSAGE_KEYS:
             msg[key] = copy.deepcopy(value)
@@ -280,20 +440,96 @@ def _clean_chat(raw: Any, chat_id: str) -> Chat:
         "starred": raw.get("starred") is True,
         "messages": [m for m in (_clean_message(x) for x in msgs) if m is not None],
     }
+    if valid_id(raw.get("projectId")):
+        chat["projectId"] = raw["projectId"]
+    tools = _clean_tools(raw.get("tools"))
+    if tools is not None:
+        chat["tools"] = tools
+    if isinstance(raw.get("systemPromptBy"), str) and raw["systemPromptBy"]:
+        chat["systemPromptBy"] = raw["systemPromptBy"][:MAX_VIA]
     for key, value in raw.items():
         if key not in _CHAT_KEYS:
             chat[key] = copy.deepcopy(value)
     return chat  # type: ignore[return-value]
 
 
+def _has_outside_text(chat: Chat) -> bool:
+    """True when a reply in this chat may have had outside text in its context: the chat is in
+    a project, or one of its replies has sources or used a tool."""
+    if chat.get("projectId"):
+        return True
+    return any(isinstance(m, dict) and (m.get("sources") or m.get("steps")) for m in chat.get("messages") or ())
+
+
+def _allowed_addresses(chat: Chat) -> set[str]:
+    """What a reply in this chat may link to: the addresses of all web sources of the chat and
+    every address in a message the user typed."""
+    allowed: set[str] = set()
+    for msg in chat.get("messages") or ():
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") == "user" and isinstance(msg.get("content"), str):
+            allowed.update(texts.find_addresses(msg["content"]))
+        for source in msg.get("sources") or ():
+            if isinstance(source, dict) and isinstance(source.get("url"), str):
+                allowed.add(source["url"])
+    return allowed
+
+
+def _seal_reply(chat: Chat, msg: Message, outside: bool) -> None:
+    """What a reply needs before it is final, whether it ended well, with an error or in a
+    crash. In this order:
+
+    * ``outside`` (the reply had tools, or outside text in its context): tool-call markup the
+      model wrote as plain text is taken out, and every link the reply was not entitled to
+      becomes plain text (``oracle.tools.prompt.guard_links``).
+    * ``cited`` is set on each source whose ``[n]`` stands in the text outside code.
+    * ``stepsSummary`` is written for a reply that has steps, and an answer whose web searches
+      all failed gets the notice that says so (``oracle.tools.prompt.step_notices``).
+    * Steps that were still running or waiting become ``stopped``."""
+    content = msg.get("content") if isinstance(msg.get("content"), str) else ""
+    if outside and content:
+        content = texts.strip_call_markup(content)
+        content = texts.guard_links(content, _allowed_addresses(chat))
+        msg["content"] = content
+    sources = msg.get("sources")
+    if isinstance(sources, list) and sources:
+        cited = texts.cited_numbers(content)
+        for source in sources:
+            if isinstance(source, dict):
+                if source.get("n") in cited:
+                    source["cited"] = True
+                else:
+                    source.pop("cited", None)
+    steps = msg.get("steps")
+    if isinstance(steps, list) and steps:
+        stats = msg.get("stats") if isinstance(msg.get("stats"), dict) else {}
+        summary = texts.steps_summary(steps, stats.get("thinkingMs") or 0)
+        if summary:
+            msg["stepsSummary"] = summary
+        if content.strip() and not msg.get("error"):  # (an answer that had to do without its search)
+            notices = msg.get("notices") if isinstance(msg.get("notices"), list) else []
+            for text in texts.step_notices(steps):
+                if text not in notices and len(notices) < MAX_NOTICES:
+                    notices.append(text)
+            if notices:
+                msg["notices"] = notices
+        for step in steps:
+            if isinstance(step, dict) and step.get("status") in ("running", "waiting"):
+                step["status"] = "stopped"
+                step.pop("ask", None)
+
+
 def _recover_pending(chat: Chat) -> bool:
-    """Mark replies left half-written by a crash as interrupted. True if any changed."""
+    """Mark replies left half-written by a crash as interrupted, and finish what the reply
+    would have got at its end (see _seal_reply). True if any changed."""
     changed = False
     for msg in chat["messages"]:
         if msg.get("pending"):
             msg.pop("pending", None)
             if not msg.get("error"):
                 msg["error"] = INTERRUPTED
+            _seal_reply(chat, msg, _has_outside_text(chat))
             changed = True
     return changed
 
@@ -305,8 +541,12 @@ def _summary(chat: Chat) -> ChatSummary:
         if text.strip():
             preview = _one_line(text)[:PREVIEW_CHARS]
             break
-    return {"id": chat["id"], "title": chat["title"], "updatedAt": chat["updatedAt"], "preview": preview,
-            "generating": False, "messages": len(chat["messages"]), "starred": bool(chat.get("starred"))}
+    summary: ChatSummary = {"id": chat["id"], "title": chat["title"], "updatedAt": chat["updatedAt"],
+                            "preview": preview, "generating": False, "messages": len(chat["messages"]),
+                            "starred": bool(chat.get("starred"))}
+    if chat.get("projectId"):
+        summary["projectId"] = chat["projectId"]
+    return summary
 
 
 def _encode(record: Chat) -> bytes:
@@ -336,11 +576,30 @@ def _picture_note(count: int) -> str:
     return "[picture]" if count == 1 else f"[{count} pictures]"
 
 
+def _system_text(chat: Chat, system_extra: str = "") -> str:
+    """The one system message of a request: the chat's own system prompt, then ``system_extra``."""
+    system = chat.get("systemPrompt") if isinstance(chat.get("systemPrompt"), str) else ""
+    system = system if system.strip() else ""
+    extra = system_extra if isinstance(system_extra, str) and system_extra.strip() else ""
+    return f"{system}\n\n{extra}" if system and extra else system or extra
+
+
 def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[int] = None, *,
-                  old_pictures: bool = True) -> list[dict]:
+                  old_pictures: bool = True, system_extra: str = "", user_prefix: str = "",
+                  tags: Collection[str] = (), can_read_pages: bool = False) -> list[dict]:
     """The OpenAI ``messages`` for a reply to ``chat["messages"][:upto]``.
 
-    * The chat's system prompt first (none if it is empty).
+    * The chat's system prompt first (none if it is empty). ``system_extra`` (the project
+      block and the tools section) is appended to it after a blank line, or is the system
+      message when the chat has no prompt: there is never a second system message.
+    * ``user_prefix`` (passages from project files) is put in front of the text of the newest
+      user message, in the request only.
+    * An earlier reply that has ``sources`` or ``steps`` may echo text from a page or a file,
+      so it goes through ``defang`` (``tags``: the control tags of the answering model's own
+      template). One with web sources gets one more last line that lists them and says that
+      the page text is gone (``oracle.tools.prompt.sources_line``; ``can_read_pages``: the
+      reply being written has the ``read_page`` tool). What the tools returned is never sent
+      again.
     * Pending replies and assistant messages without text (e.g. failed or
       stopped before writing anything) are left out; a reply stopped part-way
       keeps its partial text.
@@ -353,7 +612,7 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
       models require user/assistant turns to alternate).
     * When the text exceeds ``max_chars`` (default ``MAX_HISTORY_CHARS``), the
       oldest turns are left out; the system prompt and the last user message
-      are always kept.
+      are always kept. The whole system message counts inside ``max_chars``.
     """
     limit = MAX_HISTORY_CHARS if max_chars is None else max_chars
     messages = chat.get("messages") or []
@@ -377,9 +636,18 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
                 note = _picture_note(len(images))
                 text = f"{text}\n\n{note}" if has_text else note
                 has_text, images = True, []
+            if msg is newest_user and isinstance(user_prefix, str) and user_prefix.strip():
+                text = f"{user_prefix}\n\n{text}" if has_text else user_prefix
+                has_text = True
         elif role == "assistant":
             if not has_text:
                 continue
+            if msg.get("sources") or msg.get("steps"):
+                text = defang(text, tags)
+                line = texts.sources_line(msg.get("sources") or [], can_read=can_read_pages) \
+                    if isinstance(msg.get("sources"), list) else ""
+                if line:
+                    text = f"{text.rstrip()}\n\n{line}"
         else:
             continue
         if turns and turns[-1][0] == role:
@@ -391,9 +659,8 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     while turns and turns[0][0] != "user":
         turns.pop(0)
 
-    system = chat.get("systemPrompt") if isinstance(chat.get("systemPrompt"), str) else ""
-    system = system if system.strip() else ""
-    sizes = [sum(len(t) for t in texts) for _, texts, _ in turns]
+    system = _system_text(chat, system_extra)
+    sizes = [sum(len(t) for t in parts) for _, parts, _ in turns]
     total = len(system) + sum(sizes)
     users = [i for i, t in enumerate(turns) if t[0] == "user"]
     last_user = users[-1] if users else len(turns)
@@ -409,8 +676,8 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     out: list[dict] = []
     if system:
         out.append({"role": "system", "content": system})
-    for role, texts, images in turns:
-        text = "\n\n".join(texts)
+    for role, pieces, images in turns:
+        text = "\n\n".join(pieces)
         if role == "user" and images:
             parts: list[dict] = [{"type": "text", "text": text}] if text else []
             parts.extend({"type": "image_url", "image_url": {"url": u}} for u in images)
@@ -418,6 +685,114 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         else:
             out.append({"role": role, "content": text})
     return out
+
+
+def _without_old_pictures(history: list[dict]) -> Optional[list[dict]]:
+    """``history`` with the pictures of every message but the last one replaced by the
+    "[picture]" note, or None when there are none."""
+    out = list(history)
+    changed = False
+    for i, message in enumerate(history[:-1]):
+        parts = message.get("content")
+        if message.get("role") != "user" or not isinstance(parts, list):
+            continue
+        pictures = sum(1 for p in parts if isinstance(p, dict) and p.get("type") == "image_url")
+        if not pictures:
+            continue
+        text = "\n\n".join(p["text"] for p in parts if isinstance(p, dict) and p.get("type") == "text"
+                           and isinstance(p.get("text"), str) and p["text"])
+        note = _picture_note(pictures)
+        out[i] = {"role": "user", "content": f"{text}\n\n{note}" if text else note}
+        changed = True
+    return out if changed else None
+
+
+def _without_oldest_turns(history: list[dict], tokens: float) -> Optional[list[dict]]:
+    """``history`` without its oldest turn (a user message and what follows it up to the next
+    user message), and without further turns until about ``tokens`` estimated tokens are gone.
+    The system message and the newest user message always stay. None: nothing left to drop."""
+    start = 1 if history and history[0].get("role") == "system" else 0
+    users = [i for i in range(start, len(history)) if history[i].get("role") == "user"]
+    if len(users) < 2:
+        return None
+    cut, gone = start, 0
+    for nxt in users[1:]:
+        gone += texts.est_messages_tokens(history[cut:nxt])
+        cut = nxt
+        if gone >= tokens:
+            break
+    return history[:start] + history[cut:]
+
+
+async def fit_history(chat: Chat, upto: Optional[int], plan: RunPlan, *, old_pictures: bool = True,
+                      tags: Collection[str] = ()) -> list[dict]:
+    """The request for one reply, sized for the model's context (see ``build_history`` for what
+    is in it; ``plan.system_text`` and ``plan.user_prefix`` are put in).
+
+    ``plan.history_tokens`` None (the context size is not known): the oldest turns are left out
+    beyond ``MAX_HISTORY_CHARS``, nothing else. Otherwise:
+
+    1. The history is built with room for ``plan.history_tokens`` of earlier conversation, at
+       three characters a token.
+    2. The request is counted by llama.cpp itself (``plan.count``: its own template, pictures
+       included) and may be ``plan.budget_ctx - plan.reserve - plan.tool_tokens`` tokens.
+    3. While it is larger: first the pictures of earlier messages become the "[picture]" note,
+       then the oldest turns are dropped (as many as the overshoot needs), and it is counted
+       again. After ``MAX_COUNTS`` counts the rest is trimmed by proportion, without asking.
+    4. Without a count (an older llama.cpp, or no ``plan.count``): the same with an estimate,
+       every picture at ``oracle.tools.prompt.PICTURE_TOKENS``.
+
+    The newest user message is never dropped: when it alone is too long, llama.cpp's own
+    "context full" answer is what the user gets."""
+    specs = [tool.spec for tool in plan.tools]
+    build = {"old_pictures": old_pictures, "system_extra": plan.system_text, "user_prefix": plan.user_prefix,
+             "tags": tags, "can_read_pages": any(spec.name == "read_page" for spec in specs)}
+    if plan.history_tokens is None:
+        return build_history(chat, upto, **build)  # type: ignore[arg-type]
+    plain = build_history(chat, upto, 0, **build)  # type: ignore[arg-type]  # (only what is always kept)
+    fixed = sum(len(p) if isinstance(p, str) else sum(len(x.get("text", "")) for x in p if isinstance(x, dict))
+                for p in (m.get("content") for m in plain))
+    history = build_history(chat, upto, max(0, plan.history_tokens) * 3 + fixed,
+                            **build)  # type: ignore[arg-type]
+    limit = plan.budget_ctx - plan.reserve - plan.tool_tokens
+    tools = [spec.openai() for spec in specs]
+    counts = 0
+    scale = 1.0  # real tokens per estimated token, from the last count
+
+    async def measure(messages: list[dict]) -> int:
+        nonlocal counts, scale
+        estimate = texts.est_messages_tokens(messages) + texts.est_tools_tokens(specs)
+        if plan.count is None or counts >= MAX_COUNTS:
+            return int(estimate * scale + 0.999)
+        counts += 1
+        body: dict[str, Any] = {"messages": messages}
+        if tools:
+            body["tools"] = tools
+        try:
+            exact = await plan.count(body)
+        except Exception as exc:  # noqa: BLE001 - the estimate stands in
+            log.debug("Counting a request failed: %s", exc.__class__.__name__)
+            exact = None
+        if isinstance(exact, bool) or not isinstance(exact, int) or exact <= 0:
+            counts = MAX_COUNTS  # this llama.cpp can't count: don't ask again for this reply
+            return estimate
+        scale = exact / estimate if estimate else 1.0
+        return exact
+
+    total = await measure(history)
+    if total > limit:
+        shorter = _without_old_pictures(history)
+        if shorter is not None:
+            history = shorter
+            total = await measure(history)
+    while total > limit:
+        over = (total - limit) / (scale or 1.0)
+        shorter = _without_oldest_turns(history, over if counts < MAX_COUNTS or plan.count is None else over * 1.1)
+        if shorter is None:
+            break
+        history = shorter
+        total = await measure(history)
+    return history
 
 
 # ---------------------------------------------------------------------------
@@ -501,10 +876,15 @@ class ChatStore:
         chat["generating"] = chat_id in self._generating
         return chat
 
-    def create(self, title: str = "", system_prompt: str = "") -> Chat:
-        """Create and save a new empty chat."""
+    def create(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
+               tools: Optional[dict] = None, by: str = "") -> Chat:
+        """Create and save a new empty chat. ``project_id``: the project it belongs to ("" for
+        none). ``tools``: its switches (``{"web": bool}``; only web search is stored). ``by``
+        says who creates it ("pc" or a device id) and is recorded as ``systemPromptBy`` when
+        there is a system prompt and as ``tools.webBy`` when there is a web switch."""
         title = self._check_title(title)
         system_prompt = self._check_prompt(system_prompt)
+        _, _, _, project_id, web, by = self._check_edit(None, None, None, project_id or "", tools, by)
         while True:
             chat_id = new_chat_id()
             if chat_id not in self._summaries and chat_id not in self._deleted and not self._path(chat_id).exists():
@@ -512,6 +892,12 @@ class ChatStore:
         now = now_iso()
         chat: Chat = {"id": chat_id, "title": title, "systemPrompt": system_prompt, "createdAt": now,
                       "updatedAt": now, "starred": False, "messages": []}
+        if project_id:
+            chat["projectId"] = project_id
+        if web is not None:
+            chat["tools"] = {"web": web, "webBy": by} if by else {"web": web}
+        if system_prompt and by:
+            chat["systemPromptBy"] = by
         try:
             self.save(chat)
         except OSError as exc:
@@ -522,34 +908,27 @@ class ChatStore:
         return result
 
     def update(self, chat_id: str, title: Optional[str] = None, system_prompt: Optional[str] = None,
-               starred: Optional[bool] = None) -> Chat:
-        """Change the title, system prompt and/or star; ``None`` leaves a field
-        as it is. Doesn't change ``updatedAt`` (that tracks conversation
+               starred: Optional[bool] = None, *, project_id: Optional[str] = None,
+               tools: Optional[dict] = None, by: str = "") -> Chat:
+        """Change the title, system prompt, star, project and/or switches; ``None`` leaves a
+        field as it is (``project_id=""`` takes the chat out of its project; ``tools`` is
+        ``{"web": bool}``). ``by`` says who makes the change ("pc" or a device id): a system
+        prompt that really changes records it as ``systemPromptBy``, a web switch that really
+        changes as ``tools.webBy``. Doesn't change ``updatedAt`` (that tracks conversation
         activity, which orders the chat list). Works while a reply is being
         written. Raises NotFound / UserError."""
         _require_id(chat_id)
-        if title is not None:
-            title = self._check_title(title)
-        if system_prompt is not None:
-            system_prompt = self._check_prompt(system_prompt)
-        if starred is not None and not isinstance(starred, bool):
-            raise UserError("“starred” must be true or false.")
+        edit = self._check_edit(title, system_prompt, starred, project_id, tools, by)
         if chat_id in self._deleted:
             raise NotFound(CHAT_NOT_FOUND)
         live = self._live.get(chat_id)
         chat = live.chat if live is not None else self._read(chat_id)
-        before = {k: chat.get(k) for k in ("title", "systemPrompt", "starred")}
-        if title is not None:
-            chat["title"] = title
-        if system_prompt is not None:
-            chat["systemPrompt"] = system_prompt
-        if starred is not None:
-            chat["starred"] = starred
-        if any(chat.get(k) != v for k, v in before.items()):
+        before = self._edit(chat, *edit)
+        if before is not None:
             try:
                 self.save(chat)
             except OSError as exc:
-                chat.update(before)  # type: ignore[typeddict-item]
+                self._restore(chat, before)
                 self._refresh_summary(chat)
                 raise _disk_error("save this chat", exc) from exc
         result = copy.deepcopy(chat) if live is not None else chat  # a chat read from disk is already ours
@@ -557,30 +936,20 @@ class ChatStore:
         return result
 
     async def update_async(self, chat_id: str, title: Optional[str] = None, system_prompt: Optional[str] = None,
-                           starred: Optional[bool] = None) -> Chat:
+                           starred: Optional[bool] = None, *, project_id: Optional[str] = None,
+                           tools: Optional[dict] = None, by: str = "") -> Chat:
         """Like update(), but reading and writing the chat's file happen in a worker thread.
         The chat is held in memory meanwhile, so a send or reply sees the same object."""
         _require_id(chat_id)
-        if title is not None:
-            title = self._check_title(title)
-        if system_prompt is not None:
-            system_prompt = self._check_prompt(system_prompt)
-        if starred is not None and not isinstance(starred, bool):
-            raise UserError("“starred” must be true or false.")
+        edit = self._check_edit(title, system_prompt, starred, project_id, tools, by)
         chat = await self._attach_async(chat_id)
         try:
-            before = {k: chat.get(k) for k in ("title", "systemPrompt", "starred")}
-            if title is not None:
-                chat["title"] = title
-            if system_prompt is not None:
-                chat["systemPrompt"] = system_prompt
-            if starred is not None:
-                chat["starred"] = starred
-            if any(chat.get(k) != v for k, v in before.items()):
+            before = self._edit(chat, *edit)
+            if before is not None:
                 try:
                     await self._save_checked_async(chat)
                 except OSError as exc:
-                    chat.update(before)  # type: ignore[typeddict-item]
+                    self._restore(chat, before)
                     self._refresh_summary(chat)
                     raise _disk_error("save this chat", exc) from exc
             result = copy.deepcopy(chat)
@@ -588,6 +957,39 @@ class ChatStore:
             return result
         finally:
             self._detach(chat_id)
+
+    def ids_in_project(self, project_id: str) -> list[str]:
+        """The ids of the chats that belong to this project (from the chat list in memory)."""
+        if not valid_id(project_id):
+            return []
+        return sorted(cid for cid, summary in self._summaries.items() if summary.get("projectId") == project_id)
+
+    def set_project(self, chat_ids: Iterable[str], project_id: str) -> list[str]:
+        """Put these chats into a project, or take them out of theirs (``project_id=""``).
+        Chats that are gone are skipped. Returns the ids of the chats that are now set as
+        asked. Raises NotFound for a ``project_id`` that can't be one. Reads and writes chat
+        files: see set_project_async for many chats."""
+        self._check_edit(None, None, None, project_id, None, "")
+        done: list[str] = []
+        for chat_id in list(chat_ids):
+            try:
+                self.update(chat_id, project_id=project_id)
+            except NotFound:
+                continue
+            done.append(chat_id)
+        return done
+
+    async def set_project_async(self, chat_ids: Iterable[str], project_id: str) -> list[str]:
+        """set_project() with the file access in worker threads."""
+        self._check_edit(None, None, None, project_id, None, "")
+        done: list[str] = []
+        for chat_id in list(chat_ids):
+            try:
+                await self.update_async(chat_id, project_id=project_id)
+            except NotFound:
+                continue
+            done.append(chat_id)
+        return done
 
     def delete(self, chat_id: str) -> None:
         """Delete the chat's file. A reply still being written into it is
@@ -739,6 +1141,71 @@ class ChatStore:
         if len(title) > MAX_TITLE:
             raise UserError(f"The chat title is too long (the limit is {MAX_TITLE} characters).")
         return title
+
+    @classmethod
+    def _check_edit(cls, title: Any, system_prompt: Any, starred: Any, project_id: Any, tools: Any,
+                    by: Any) -> tuple[Optional[str], Optional[str], Optional[bool], Optional[str], Optional[bool], str]:
+        """Check the fields of a create or an update (None: not given). Returns them tidy:
+        (title, system prompt, starred, project id, web switch, by)."""
+        if title is not None:
+            title = cls._check_title(title)
+        if system_prompt is not None:
+            system_prompt = cls._check_prompt(system_prompt)
+        if starred is not None and not isinstance(starred, bool):
+            raise UserError("“starred” must be true or false.")
+        if project_id is not None and project_id != "" and not valid_id(project_id):
+            raise NotFound(MSG_PROJECT_GONE)
+        web: Optional[bool] = None
+        if tools is not None:
+            if not isinstance(tools, dict):
+                raise UserError("“tools” must be an object.")
+            if tools.get("web") is not None:
+                if not isinstance(tools["web"], bool):
+                    raise UserError("“tools.web” must be true or false.")
+                web = tools["web"]
+        return title, system_prompt, starred, project_id, web, (by[:MAX_VIA] if isinstance(by, str) else "")
+
+    @staticmethod
+    def _edit(chat: Chat, title: Optional[str], system_prompt: Optional[str], starred: Optional[bool],
+              project_id: Optional[str], web: Optional[bool], by: str) -> Optional[dict]:
+        """Apply checked changes to ``chat``. Returns what it held before (for _restore) when
+        something changed, else None."""
+        before = {key: copy.deepcopy(chat[key]) for key in _EDIT_KEYS if key in chat}  # type: ignore[literal-required]
+        if title is not None:
+            chat["title"] = title
+        if system_prompt is not None and system_prompt != chat.get("systemPrompt"):
+            chat["systemPrompt"] = system_prompt
+            if by:
+                chat["systemPromptBy"] = by
+            else:  # changed, and nobody says by whom: "not known"
+                chat.pop("systemPromptBy", None)  # type: ignore[misc]
+        if starred is not None:
+            chat["starred"] = starred
+        if project_id is not None:
+            if project_id:
+                chat["projectId"] = project_id
+            else:
+                chat.pop("projectId", None)  # type: ignore[misc]
+        if web is not None:
+            switches = chat.get("tools") if isinstance(chat.get("tools"), dict) else None
+            if (switches is not None and switches.get("web") is True) != web:
+                switches = dict(switches or {})
+                switches["web"] = web
+                if by:
+                    switches["webBy"] = by
+                else:
+                    switches.pop("webBy", None)
+                chat["tools"] = switches  # type: ignore[typeddict-item]
+        after = {key: chat[key] for key in _EDIT_KEYS if key in chat}  # type: ignore[literal-required]
+        return before if after != before else None
+
+    @staticmethod
+    def _restore(chat: Chat, before: dict) -> None:
+        for key in _EDIT_KEYS:
+            if key in before:
+                chat[key] = before[key]  # type: ignore[literal-required]
+            else:
+                chat.pop(key, None)  # type: ignore[misc]
 
     @staticmethod
     def _check_prompt(prompt: Any) -> str:
@@ -894,12 +1361,18 @@ class _Subscriber:
 
 
 class _Generation:
-    """A reply being written into one chat."""
+    """A reply being written into one chat. It is also the ``StepSink`` of the tool loop:
+    ``on_delta``, ``step`` and ``notice`` write to the one message and tell the readers."""
 
-    def __init__(self, chat: Chat, message: Message):
+    def __init__(self, chat: Chat, message: Message, *, from_pc: bool = False, force: str = ""):
         self.chat_id: str = chat["id"]
         self.chat = chat
         self.message = message
+        self.from_pc = from_pc  # the reply was asked for at the PC itself
+        self.force = force  # "" or the tool the first step must call
+        self.run_id = uuid.uuid4().hex[:12]  # new for every reply (names its screenshots)
+        self.outside = False  # the reply has tools, or outside text in its context (see _seal_reply)
+        self._last_n = 0  # the highest source number handed out in this reply
         self.subscribers: set[_Subscriber] = set()
         self.task: Optional[asyncio.Task] = None
         self.saver: Optional[asyncio.Task] = None
@@ -946,6 +1419,74 @@ class _Generation:
         for sub in list(self.subscribers):
             sub.push(event)
 
+    def step(self, step: Step, sources: Sequence[Source] = ()) -> None:
+        """Insert a step, or replace the one with the same id, and tell every subscriber
+        (a ``step`` event). ``sources`` are new sources of the reply, or changed ones (same
+        ``n``). A new step is given ``at``: where in the thinking text it began."""
+        if self.finishing or not isinstance(step, dict) or not isinstance(step.get("id"), str):
+            return
+        msg = self.message
+        steps = msg.setdefault("steps", [])
+        item: Step = copy.deepcopy(dict(step))  # type: ignore[assignment]
+        for i, old in enumerate(steps):
+            if old.get("id") == item["id"]:
+                item["at"] = old.get("at", 0)
+                steps[i] = item
+                break
+        else:
+            if len(steps) >= MAX_STEPS:
+                return
+            item["at"] = len(msg.get("reasoning") or "")
+            steps.append(item)
+        changed = self.add_sources(sources)
+        self.dirty = True
+        for sub in list(self.subscribers):
+            event: StreamEvent = {"type": "step", "messageId": msg["id"], "step": copy.deepcopy(item)}
+            if changed:
+                event["sources"] = copy.deepcopy(changed)
+            sub.push(event)
+
+    def add_sources(self, sources: Iterable[Source]) -> list[Source]:
+        """Add sources to the reply; one whose number the reply already has replaces the old
+        entry. Returns copies of those that were added or replaced."""
+        changed: list[Source] = []
+        if self.finishing:
+            return changed
+        have = self.message.get("sources") or []
+        for source in sources or ():
+            n = source.get("n") if isinstance(source, dict) else None
+            if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+                continue
+            item: Source = copy.deepcopy(dict(source))  # type: ignore[assignment]
+            at = next((i for i, old in enumerate(have) if old.get("n") == n), None)
+            if at is not None:
+                have[at] = item
+            elif len(have) < MAX_SOURCES:
+                have.append(item)
+            else:
+                continue
+            self._last_n = max(self._last_n, n)
+            changed.append(copy.deepcopy(item))
+        if changed:
+            self.message["sources"] = have
+            self.dirty = True
+        return changed
+
+    def next_n(self) -> int:
+        """The next free source number of this reply (numbers start at 1 in every reply)."""
+        self._last_n += 1
+        return self._last_n
+
+    def notice(self, text: str) -> None:
+        """Add a quiet line that is shown under the reply (at most MAX_NOTICES, each once)."""
+        if self.finishing or not isinstance(text, str) or not text.strip():
+            return
+        text = _one_line(text)[:MAX_NOTICE_CHARS]
+        notices = self.message.setdefault("notices", [])
+        if text not in notices and len(notices) < MAX_NOTICES:
+            notices.append(text)
+            self.dirty = True
+
 
 def _snapshot(message: Message) -> StreamEvent:
     return {"type": "snapshot", "messageId": message["id"], "message": copy.deepcopy(message)}
@@ -962,15 +1503,30 @@ class ChatManager:
     def __init__(self, store: ChatStore, complete: Completer,
                  current_model: Callable[[], tuple[str, str]],
                  ensure_loaded: Callable[[], Awaitable[None]], *,
-                 sees_pictures: Optional[Callable[[str], bool]] = None):
+                 sees_pictures: Optional[Callable[[str], bool]] = None,
+                 tools: Optional[ToolProvider] = None,
+                 control_tags: Optional[Callable[[str], Collection[str]]] = None,
+                 load_epoch: Optional[Callable[[], int]] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
-        hears that it can't read them); pictures from earlier in the chat are left out."""
+        hears that it can't read them); pictures from earlier in the chat are left out.
+
+        ``tools``: decides for every reply which tools and which extra prompt text it gets
+        (None: none, replies are written exactly as without this parameter).
+        ``control_tags(model_id)``: the control tags of that model's chat template
+        (``ModelCaps.control_tags``), used to make earlier replies that quote outside text
+        harmless before they are sent again. ``load_epoch()``: a number that changes every
+        time the current model becomes "loaded" (also when it wakes up), so a reply with
+        several steps notices that its model was loaded again in between (its context size may
+        have changed). Without it, only a reload the reply had to wait for is noticed."""
         self._store = store
         self._complete = complete
         self._current_model = current_model
         self._ensure_loaded = ensure_loaded
         self._sees_pictures = sees_pictures
+        self._tools = tools
+        self._control_tags = control_tags
+        self._load_epoch = load_epoch
         self._gens: dict[str, _Generation] = {}
         self._starting: set[str] = set()  # chats whose send/regenerate is saving before its reply starts
         self._start_done: dict[str, asyncio.Event] = {}  # set when that send/regenerate has returned or failed
@@ -980,8 +1536,13 @@ class ChatManager:
 
     # -- public API ----------------------------------------------------------
 
-    async def send(self, chat_id: str, content: str, images: Optional[list[str]] = None) -> tuple[Message, str]:
+    async def send(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
+                   from_pc: bool = False, via: str = "", force: str = "") -> tuple[Message, str]:
         """Add a user message and start writing the reply in the background.
+
+        ``from_pc``: the message was sent at the PC itself. ``via`` says where from ("pc" or a
+        device id) and is stored on the user message. ``force``: "" or the name of the tool
+        the reply's first step must call. All three are for the tool provider.
 
         Returns ``(user_message, assistant_message_id)`` once both are saved.
         Raises NotFound, Busy (a reply is already being written in this chat)
@@ -1012,6 +1573,8 @@ class ChatManager:
                 user: Message = {"id": new_message_id(), "role": "user", "content": content, "createdAt": now}
                 if clean_images:
                     user["images"] = clean_images
+                if isinstance(via, str) and via:
+                    user["via"] = via[:MAX_VIA]
                 pending = self._new_reply(now)
                 before = (chat["title"], chat["updatedAt"], len(chat["messages"]))
                 chat["messages"].extend([user, pending])
@@ -1021,7 +1584,7 @@ class ChatManager:
                     chat["title"] = make_title(first) or ("Image" if clean_images else "")
                 chat["updatedAt"] = now
                 await self._save_or_rollback_async(chat, before)
-                await self._start_after_save(chat, pending)
+                await self._start_after_save(chat, pending, from_pc=from_pc, force=force)
             except BaseException:
                 self._store._detach(chat_id)
                 raise
@@ -1039,8 +1602,10 @@ class ChatManager:
         if done is not None:
             done.set()  # wakes a stop() that waited for the reply to start
 
-    async def regenerate(self, chat_id: str) -> str:
+    async def regenerate(self, chat_id: str, *, from_pc: bool = False, via: str = "", force: str = "") -> str:
         """Drop the last reply and write a new one. Returns the new reply's id.
+        ``from_pc`` and ``force`` as in send(). ``via`` is accepted for symmetry and changes
+        nothing: the user message keeps the ``via`` it was sent with.
         Raises NotFound, Busy or UserError (nothing to answer)."""
         self._check_open()
         _require_id(chat_id)
@@ -1069,7 +1634,7 @@ class ChatManager:
                     msgs.extend(removed)
                     self._store._refresh_summary(chat)
                     raise
-                await self._start_after_save(chat, pending)
+                await self._start_after_save(chat, pending, from_pc=from_pc, force=force)
             except BaseException:
                 self._store._detach(chat_id)
                 raise
@@ -1180,7 +1745,8 @@ class ChatManager:
             self._store._refresh_summary(chat)
             raise _disk_error("save this chat", exc) from exc
 
-    async def _start_after_save(self, chat: Chat, message: Message) -> None:
+    async def _start_after_save(self, chat: Chat, message: Message, *, from_pc: bool = False,
+                                force: str = "") -> None:
         """Start the reply, unless the chat was deleted or Oracle began shutting down while the
         new messages were being saved (then the reply is marked interrupted instead)."""
         if self._store._is_deleted(chat["id"]):
@@ -1190,10 +1756,10 @@ class ChatManager:
             message["error"] = INTERRUPTED
             await self._save_quietly(chat)
             raise UserError(CLOSING, 503)
-        self._start(chat, message)
+        self._start(chat, message, from_pc=from_pc, force=force)
 
-    def _start(self, chat: Chat, message: Message) -> None:
-        gen = _Generation(chat, message)
+    def _start(self, chat: Chat, message: Message, *, from_pc: bool = False, force: str = "") -> None:
+        gen = _Generation(chat, message, from_pc=bool(from_pc), force=force if isinstance(force, str) else "")
         self._gens[gen.chat_id] = gen
         self._store._set_generating(gen.chat_id, True)
         loop = asyncio.get_running_loop()
@@ -1219,11 +1785,30 @@ class ChatManager:
                 raise UserError(NO_MODEL)
             msg["modelId"], msg["modelName"] = model_id, model_name  # the model that actually answers
             upto = next((i for i, m in enumerate(gen.chat["messages"]) if m is msg), len(gen.chat["messages"]))
-            history = build_history(gen.chat, upto, old_pictures=self._can_see(model_id))
+            plan = RunPlan()
+            if self._tools is not None:
+                plan = await self._tools.plan(gen.chat, from_pc=gen.from_pc, model_id=model_id, force=gen.force)
+            if plan.error:
+                raise UserError(plan.error)
+            gen.outside = bool(plan.tools or plan.sources or plan.system_text.strip() or plan.user_prefix.strip())
+            for text in plan.notices:
+                gen.notice(text)
+            gen.add_sources(plan.sources)
+            history = await fit_history(gen.chat, upto, plan, old_pictures=self._can_see(model_id),
+                                        tags=self._tags(model_id))
             if not history or history[-1].get("role") != "user":
                 raise UserError(NOTHING_TO_ANSWER)
             gen.t_start = time.monotonic()
-            raw = await self._complete(model_id, history, gen.on_delta)
+            if not plan.tools:
+                if plan.step_extra:
+                    raw = await self._complete(model_id, history, gen.on_delta, extra=dict(plan.step_extra))
+                else:
+                    raw = await self._complete(model_id, history, gen.on_delta)
+            elif plan.session is not None:
+                async with plan.session:  # (a screen run: held from the first step to the last)
+                    raw = await self._run_tools(gen, model_id, history, plan, upto)
+            else:
+                raw = await self._run_tools(gen, model_id, history, plan, upto)
             result = raw if isinstance(raw, dict) else {}
         except asyncio.CancelledError:
             # We are the only ones who cancel this task (stop, shutdown, delete,
@@ -1240,18 +1825,91 @@ class ChatManager:
             error = GENERIC_ERROR
         await self._finish(gen, result, error)
 
+    def _tags(self, model_id: str) -> Collection[str]:
+        if self._control_tags is None:
+            return ()
+        try:
+            tags = self._control_tags(model_id)
+            return tuple(t for t in tags if isinstance(t, str)) if tags else ()
+        except Exception:  # noqa: BLE001 - defang's own list still applies
+            log.debug("control_tags() failed", exc_info=True)
+            return ()
+
+    async def _run_tools(self, gen: _Generation, model_id: str, history: list[dict], plan: RunPlan,
+                         upto: int) -> dict:
+        """Write the reply with the tools of ``plan`` (``oracle.tools.loop.run_loop``)."""
+        msg = gen.message
+        earlier = gen.chat["messages"][:upto]
+        epoch = self._epoch()
+        first = True
+
+        async def before_step() -> bool:
+            """Wait for the model if it is being loaded again; True when it was. Another model
+            being current now ends the reply."""
+            nonlocal epoch, first
+            if first:  # (the model was waited for a moment ago, before the reply began)
+                first = False
+                return False
+            waited = False
+
+            def mark() -> None:
+                nonlocal waited
+                waited = True
+
+            handle = asyncio.get_running_loop().call_soon(mark)  # runs only if we have to wait
+            try:
+                await self._ensure_loaded()
+            finally:
+                handle.cancel()
+            if self._model()[0] != model_id:
+                raise UserError(MODEL_CHANGED)
+            now = self._epoch()
+            reloaded = now != epoch if self._load_epoch is not None else waited
+            epoch = now
+            return reloaded
+
+        def make_context(budget_chars: int, more_room: bool) -> ToolContext:
+            return ToolContext(
+                chat_id=gen.chat_id, message_id=msg["id"], run_id=gen.run_id, from_pc=gen.from_pc,
+                model_id=model_id, n_ctx=plan.n_ctx, budget_chars=budget_chars, more_room=more_room,
+                user_texts=[m["content"] for m in earlier
+                            if m.get("role") == "user" and isinstance(m.get("content"), str)],
+                reply_sources=copy.deepcopy(msg.get("sources") or []),
+                earlier_sources=[copy.deepcopy(m["sources"]) for m in reversed(earlier)
+                                 if m.get("role") == "assistant" and m.get("sources")],
+                next_n=gen.next_n, update_step=lambda **_fields: None)
+
+        return await run_loop(complete=self._complete, model_id=model_id, history=history, plan=plan, sink=gen,
+                              make_context=make_context, before_step=before_step)
+
+    def _epoch(self) -> int:
+        if self._load_epoch is None:
+            return 0
+        try:
+            return int(self._load_epoch())
+        except Exception:  # noqa: BLE001 - then a reload is noticed only when it has to be waited for
+            log.debug("load_epoch() failed", exc_info=True)
+            return 0
+
     async def _finish(self, gen: _Generation, result: dict, error: str) -> None:
         gen.finishing = True
         if gen.saver is not None:
             gen.saver.cancel()
         msg = gen.message
+        outside = gen.outside or _has_outside_text(gen.chat)
         if not error:
             for key in ("content", "reasoning"):
                 if not msg.get(key) and isinstance(result.get(key), str):
                     msg[key] = result[key]
             msg["stats"] = self._stats(gen, result)
+            if outside and msg.get("content"):
+                msg["content"] = texts.strip_call_markup(msg["content"])  # (markup alone is no answer)
             if not (msg.get("content") or "").strip():
-                if not (msg.get("reasoning") or "").strip():
+                if result.get("problem") == "call-unreadable":
+                    error = CALL_UNREADABLE
+                elif result.get("problem") == "cut-in-call":
+                    error = CONTEXT_FULL_IN_STEP.format(model=msg.get("modelName") or "your model")
+                elif not (msg.get("reasoning") or "").strip():
                     error = EMPTY_REPLY
                 elif result.get("finishReason") == "length":
                     error = THOUGHT_TOO_LONG
@@ -1266,6 +1924,10 @@ class ChatManager:
             msg.pop("reasoning", None)
         if error:
             msg["error"] = error
+        try:
+            _seal_reply(gen.chat, msg, outside)
+        except Exception:  # noqa: BLE001 - the reply must end whatever its text holds
+            log.exception("Finishing the text of a reply in chat %s failed", gen.chat_id)
         gen.chat["updatedAt"] = now_iso()
         try:
             if not self._store._is_deleted(gen.chat_id):

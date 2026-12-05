@@ -32,7 +32,10 @@ test('canManageDevice: the PC manages every device, a paired device only itself'
 });
 
 test('PC-only settings match the gateway', () => {
-  assert.deepEqual([...PC_ONLY_SETTINGS].sort(), ['engineBackend', 'enginePath', 'remoteMode', 'requireLoginOnPC', 'startAtLogin']);
+  assert.deepEqual([...PC_ONLY_SETTINGS].sort(), [
+    'engineBackend', 'enginePath', 'remoteMode', 'requireLoginOnPC', 'screenConfirm', 'screenControl', 'screenKeepDays',
+    'screenMaxActions', 'screenMaxMinutes', 'searxngUrl', 'startAtLogin', 'webSearch', 'webSearchDefault',
+  ]);
   assert.ok(Object.isFrozen(PC_ONLY_SETTINGS));
   assert.equal(PC_ONLY_NOTE, 'You can change this on the PC running Oracle.');
 });

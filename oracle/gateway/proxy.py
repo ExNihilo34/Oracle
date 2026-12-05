@@ -14,6 +14,13 @@ While a response streams, the client's authentication is checked again on every
 chunk and every few seconds: a device that is removed (or a PC browser after
 "Require pairing on this PC too" is turned on) loses the rest of the stream, and the
 upstream connection is dropped so llama-server stops generating.
+
+Two rules protect the PC itself. llama-server downloads the picture, audio and video
+addresses in a request on its own, as a program of the owner's Windows user, which the
+gateway trusts: so on ``/v1`` such an address must be a ``data:`` address or pass
+``oracle.netguard.check_url`` (400 otherwise). And while screen control is running
+(``Backend.locked_reason``), every request to the classic app gets 423; the main gateway
+does the same for unsafe ``/v1`` requests in its own middleware.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ import aiohttp
 from aiohttp import web
 from yarl import URL
 
+from oracle import netguard
 from oracle.gateway.auth import (
     AUTH_RESULT, MSG_BAD_JSON, MSG_PAIRING_REQUIRED, Auth, AuthResult, add_security_headers, error_middleware,
     for_log, is_json_request, json_error, read_body,
@@ -47,6 +55,11 @@ MSG_UPSTREAM_DOWN = ("llama.cpp isn't running right now. Oracle starts it automa
                      "or open Oracle on your PC to see what's wrong.")
 MSG_UPSTREAM_UNREACHABLE = "Oracle couldn't reach llama.cpp. It may be restarting; try again in a moment."
 MSG_BAD_PATH = "That address isn't allowed."
+MSG_MEDIA_ADDRESS = ("Oracle doesn't fetch media from this PC or your home network. "
+                     "Send the file itself (a data: address).")
+# The "type" of a content part (or of its source) that carries its address as "url".
+_MEDIA_TYPES = frozenset({"image_url", "audio_url", "video_url", "file_url", "input_image", "input_audio",
+                          "input_video", "input_file", "image", "audio", "video", "file", "url"})
 
 # Only these client headers reach llama-server (allowlist: Authorization,
 # Cookie, X-Api-Key, Origin, forwarding and Tailscale identity headers never do).
@@ -89,6 +102,7 @@ class UpstreamClient:
 UPSTREAM_KEY = web.AppKey("oracle_upstream", UpstreamClient)
 STREAMS_KEY = web.AppKey("oracle_streams", set)
 AUTH_KEY = web.AppKey("oracle_classic_auth", Auth)  # the Auth of an app (main or classic)
+BACKEND_KEY = web.AppKey("oracle_classic_backend", object)  # the Backend of the classic app
 
 
 async def _upstream_ctx(app: web.Application):
@@ -166,12 +180,90 @@ def _dumps(obj: Any) -> bytes:
     return json.dumps(obj, ensure_ascii=False).encode("utf-8")
 
 
-async def rewrite_model(backend: Backend, body: bytes) -> bytes:
+def media_addresses(obj: Any) -> list[str]:
+    """Every picture, audio or video address in a request body, wherever it stands: the value
+    of a key that ends in ``_url`` (``"image_url": "..."`` or ``"image_url": {"url": "..."}``),
+    and the ``url`` of a part whose ``type`` names media (``{"type": "input_image", "url": ...}``,
+    ``{"type": "url", "url": ...}``)."""
+    found: list[str] = []
+    stack = [obj]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            kind = node.get("type")
+            if isinstance(node.get("url"), str) and isinstance(kind, str) and kind.lower() in _MEDIA_TYPES:
+                found.append(node["url"])
+            for key, value in node.items():
+                if isinstance(key, str) and key.lower().endswith("_url"):
+                    if isinstance(value, str):
+                        found.append(value)
+                    elif isinstance(value, dict) and isinstance(value.get("url"), str):
+                        found.append(value["url"])
+                if isinstance(value, (dict, list)):
+                    stack.append(value)
+    return found
+
+
+def check_media(obj: Any) -> None:
+    """Refuse (400) a request whose media addresses llama-server would fetch from this PC,
+    the home network or Tailscale. ``data:`` addresses carry the file itself and pass."""
+    _check_addresses(media_addresses(obj))
+
+
+def _check_addresses(urls: list[str]) -> None:
+    for url in urls:
+        url = url.strip()
+        if url[:5].lower() == "data:":
+            continue
+        try:
+            netguard.check_url(url)
+        except netguard.BlockedAddress:
+            raise UserError(MSG_MEDIA_ADDRESS, 400) from None
+
+
+class _Object(dict):
+    """A JSON object that remembers every ``url`` it was given: a name can stand twice in one
+    object, and which of the two a program reads is that program's own business."""
+
+    urls: list[str]
+
+
+def _loads_checked(body: bytes) -> Any:
+    """Parse a request body and apply the media rule to it (``check_media``), to every address
+    that is written in it: also one that a second entry of the same name hides."""
+    found: list[str] = []
+
+    def hook(pairs: list[tuple[str, Any]]) -> _Object:
+        obj = _Object(pairs)
+        obj.urls = [v for k, v in pairs if k == "url" and isinstance(v, str)]
+        if obj.urls and any(k == "type" and isinstance(v, str) and v.lower() in _MEDIA_TYPES for k, v in pairs):
+            found.extend(obj.urls)
+        for key, value in pairs:
+            if key.lower().endswith("_url"):
+                if isinstance(value, str):
+                    found.append(value)
+                elif isinstance(value, _Object):
+                    found.extend(value.urls)
+        return obj
+
+    try:
+        obj = json.loads(body, object_pairs_hook=hook)
+    except (ValueError, RecursionError) as exc:
+        raise UserError(MSG_BAD_JSON, 400) from exc
+    _check_addresses(found)
+    return obj
+
+
+async def rewrite_model(backend: Backend, body: bytes, *, media_rule: bool = False) -> bytes:
     """Replace the JSON body's "model" with the router model id the backend
     picks (unknown or missing names -> the current model). Large bodies are
-    parsed in a worker thread; the backend is only called on the event loop."""
+    parsed in a worker thread; the backend is only called on the event loop.
+    ``media_rule``: also refuse media addresses that are not public (``check_media``)."""
     big = len(body) > LARGE_BODY
-    obj = await asyncio.to_thread(_loads, body) if big else _loads(body)
+    loads = _loads_checked if media_rule else _loads
+    obj = await asyncio.to_thread(loads, body) if big else loads(body)
     if not isinstance(obj, dict):
         return body
     requested = obj.get("model")
@@ -233,8 +325,17 @@ async def forward(request: web.Request, backend: Backend, *, rewrite: bool) -> w
     base_url, api_key = target
     url = upstream_url(base_url, request)
     body = await read_body(request, MAX_PROXY_BODY)
-    if rewrite and request.method == "POST" and body.strip() and is_json_request(request):
-        body = await rewrite_model(backend, body)
+    if rewrite and body.strip():
+        if request.method == "POST" and is_json_request(request):
+            body = await rewrite_model(backend, body, media_rule=True)
+        else:
+            # Not sent as JSON (or not a POST), but llama-server reads what it gets: the media
+            # rule holds all the same. A body that isn't JSON after all is passed on as it is.
+            try:
+                await asyncio.to_thread(_loads_checked, body) if len(body) > LARGE_BODY else _loads_checked(body)
+            except UserError as exc:
+                if exc.message == MSG_MEDIA_ADDRESS:
+                    raise
     still_allowed = _auth_check(request)
     session = request.app[UPSTREAM_KEY].session()
     untrack = track_stream(request)
@@ -301,6 +402,7 @@ def setup_upstream(app: web.Application) -> None:
 async def _classic_auth(request: web.Request, handler: Callable) -> web.StreamResponse:
     auth = request.app[AUTH_KEY]
     auth.check_host(request)  # DNS rebinding
+    auth.check_not_own_reader(request)  # the web tools' page reader never gets in
     result = auth.authenticate(request)
     if result.kind not in ("local", "cookie") or result.api_only:
         raise UserError(MSG_PAIRING_REQUIRED, 401)
@@ -310,6 +412,11 @@ async def _classic_auth(request: web.Request, handler: Callable) -> web.StreamRe
     # models). llama.cpp's UI decides its own content types, so JSON isn't
     # required here.
     auth.check_csrf(request, result, require_json=False, ui_paths=CLASSIC_UI_PATHS)
+    # While screen control runs, nothing here answers: this page talks to llama-server with
+    # Oracle's own key, and the model that is clicking could open it.
+    locked = request.app[BACKEND_KEY].locked_reason(from_pc=result.from_pc)
+    if locked:
+        raise UserError(locked, 423)
     auth.touch(result, request)
     return await handler(request)
 
@@ -324,6 +431,7 @@ def create_classic_app(backend: Backend, *, auth: Auth) -> web.Application:
     Bind it to 127.0.0.1 only."""
     app = web.Application(middlewares=[error_middleware, _classic_auth], client_max_size=MAX_PROXY_BODY)
     app[AUTH_KEY] = auth
+    app[BACKEND_KEY] = backend
     setup_upstream(app)
     app.on_response_prepare.append(_classic_headers)
 
@@ -335,6 +443,7 @@ def create_classic_app(backend: Backend, *, auth: Auth) -> web.Application:
 
 
 __all__ = [
-    "MAX_PROXY_BODY", "UpstreamClient", "create_classic_app", "forward", "json_error", "rewrite_model",
-    "setup_upstream", "track_stream", "upstream_url", "v1_handler",
+    "MAX_PROXY_BODY", "MSG_MEDIA_ADDRESS", "UpstreamClient", "check_media", "create_classic_app", "forward",
+    "json_error", "media_addresses", "rewrite_model", "setup_upstream", "track_stream", "upstream_url",
+    "v1_handler",
 ]

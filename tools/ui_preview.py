@@ -109,6 +109,14 @@ PC_ONLY_SETTINGS = {
     "remoteMode": "Remote access",
     "requireLoginOnPC": "“Require pairing on this PC”",
     "startAtLogin": "“Start with Windows”",
+    "webSearch": "Web search",
+    "webSearchDefault": "“Web search in new chats”",
+    "searxngUrl": "The address of your own search service",
+    "screenControl": "Screen control",
+    "screenConfirm": "How screen control asks",
+    "screenMaxActions": "The limits of screen control",
+    "screenMaxMinutes": "The limits of screen control",
+    "screenKeepDays": "How long screenshots are kept",
 }
 MSG_PC_ONLY_CODES = ("For your security, pairing codes can only be made on the PC itself: "
                      "open Oracle there, then Settings → Connect iPhone.")

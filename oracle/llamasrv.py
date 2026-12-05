@@ -7,8 +7,10 @@
   checks that the program listening on the port is the one it started (``listener_owner``)
   before any request carries the key, restarts it after a crash and stops it (unloading models
   first).
-* ``RouterClient``: the router's model endpoints, its ``/models/sse`` event stream and streamed
-  chat completions.
+* ``RouterClient``: the router's model endpoints, its ``/models/sse`` event stream, streamed
+  chat completions (with tool calls), and what a loaded model says about itself: ``props``,
+  ``tokenize``, ``count_tokens``.
+* ``ModelCaps`` / ``parse_caps``: what a model can do, read from its ``/props`` answer.
 
 See docs/dev/research/llamacpp-server.md for the router's endpoints and JSON shapes.
 """
@@ -1404,6 +1406,100 @@ def parse_router_event(obj: Any) -> RouterEvent | None:
     return ev
 
 
+# ---------------------------------------------------------------------------
+# What a loaded model can do (GET /props)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ModelCaps:
+    """What a loaded model said about itself, read from ``GET /props`` (see parse_caps)."""
+
+    tools: bool = False  # its chat template can take tool definitions and write tool calls
+    system_role: bool = True  # its chat template has a system message
+    n_ctx: int = 0  # the real context size in tokens (0: not known)
+    effort_levels: tuple[str, ...] = ()  # trained thinking levels, lowest first ("low", "medium", ...)
+    family: str = "other"  # "qwen" | "gemma" | "other": which chat format the template writes
+    control_tags: tuple[str, ...] = ()  # every tag in the template text, for oracle.tools.defang
+    tools_first: bool = False  # the template writes the tool list before the system text
+    tool_images: bool = False  # the template shows pictures that are inside a tool result
+
+    def as_dict(self) -> dict[str, Any]:
+        """Plain JSON (lists for the tuples), e.g. for config.ToolState.set_caps."""
+        return {"tools": self.tools, "system_role": self.system_role, "n_ctx": self.n_ctx,
+                "effort_levels": list(self.effort_levels), "family": self.family,
+                "control_tags": list(self.control_tags), "tools_first": self.tools_first,
+                "tool_images": self.tool_images}
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> ModelCaps:
+        """The reverse of as_dict(); anything missing or of the wrong type gets its default."""
+        raw = raw if isinstance(raw, dict) else {}
+
+        def texts(value: Any) -> tuple[str, ...]:
+            return tuple(v for v in value if isinstance(v, str)) if isinstance(value, (list, tuple)) else ()
+
+        n_ctx = raw.get("n_ctx")
+        family = raw.get("family")
+        return cls(tools=raw.get("tools") is True, system_role=raw.get("system_role") is not False,
+                   n_ctx=n_ctx if isinstance(n_ctx, int) and not isinstance(n_ctx, bool) and n_ctx > 0 else 0,
+                   effort_levels=texts(raw.get("effort_levels")),
+                   family=family if family in ("qwen", "gemma") else "other",
+                   control_tags=texts(raw.get("control_tags")), tools_first=raw.get("tools_first") is True,
+                   tool_images=raw.get("tool_images") is True)
+
+
+CONTROL_TAG_RE = re.compile(r"<[|/]?[A-Za-z_][A-Za-z0-9_:=-]{0,40}[|]?>")
+MAX_CONTROL_TAGS = 200
+# Where a chat template writes the tool definitions, and where the text of the system message.
+_TEMPLATE_TOOLS_RE = re.compile(r"\bfor\s+\w+\s+in\s+tools\b|\btools\s*\|\s*tojson\b")
+_TEMPLATE_SYSTEM_RE = re.compile(
+    r"messages\[0\]\s*(?:\.\s*content|\[\s*['\"]content['\"]\s*\])|\bsystem_message\b|\bsystem_prompt\b")
+
+
+def parse_caps(props: Any) -> ModelCaps:
+    """ModelCaps from the answer of ``GET /props?model=<id>``.
+
+    * ``tools``: ``chat_template_caps.supports_tools`` and ``supports_tool_calls`` are both true.
+      An answer without ``chat_template_caps`` (an older llama.cpp, or ``{}`` for a model that
+      is not loaded) means False: llama.cpp would ignore ``tools`` without saying so.
+    * ``n_ctx``: ``default_generation_settings.n_ctx`` (0 when missing).
+    * ``effort_levels``: ``chat_template_caps.reasoning_effort_levels``.
+    * ``family``: "qwen" when the template text contains ``<|im_start|>``, "gemma" when it
+      contains ``<|turn>`` or ``<start_of_turn>``, else "other".
+    * ``control_tags``: every tag in the template text (``<|im_end|>``, ``</tool_response>``,
+      ``<turn|>``, ...), sorted, at most MAX_CONTROL_TAGS.
+    * ``tools_first``: the template writes the tool list before the system message's text (newer
+      Qwen templates), so switching a tool on or off changes the start of the prompt.
+    * ``tool_images``: the template shows a picture inside a tool result (the Qwen family when
+      the template writes ``<|vision_start|>``; Gemma keeps only the text of a tool result)."""
+    props = props if isinstance(props, dict) else {}
+    caps = props.get("chat_template_caps")
+    caps = caps if isinstance(caps, dict) else {}
+    template = props.get("chat_template")
+    template = template if isinstance(template, str) else ""
+    settings = props.get("default_generation_settings")
+    n_ctx = _as_int(settings.get("n_ctx")) if isinstance(settings, dict) else None
+    levels = caps.get("reasoning_effort_levels")
+    if "<|im_start|>" in template:
+        family = "qwen"
+    elif "<|turn>" in template or "<start_of_turn>" in template:
+        family = "gemma"
+    else:
+        family = "other"
+    tags = sorted(set(CONTROL_TAG_RE.findall(template)))[:MAX_CONTROL_TAGS]
+    tools_at = _TEMPLATE_TOOLS_RE.search(template)
+    system_at = _TEMPLATE_SYSTEM_RE.search(template)
+    return ModelCaps(
+        tools=caps.get("supports_tools") is True and caps.get("supports_tool_calls") is True,
+        system_role=caps.get("supports_system_role") is not False,
+        n_ctx=n_ctx if n_ctx is not None and n_ctx > 0 else 0,
+        effort_levels=tuple(v for v in levels if isinstance(v, str) and v) if isinstance(levels, list) else (),
+        family=family, control_tags=tuple(tags),
+        tools_first=tools_at is not None and (system_at is None or tools_at.start() < system_at.start()),
+        tool_images=family == "qwen" and "<|vision_start|>" in template)
+
+
 async def _iter_sse(chunks: AsyncIterator[bytes], max_event: int = 8 * 1024 * 1024) -> AsyncIterator[str]:
     """Yield the ``data`` of each Server-Sent Event (several data lines are joined with "\\n").
 
@@ -1468,6 +1564,11 @@ MSG_NO_VISION = "This model can't read images. Pick a model with vision, or send
 MSG_LOAD_FAILED = ("llama.cpp couldn't load this model. Try a smaller context size in the model's settings, or "
                    "check the server log in Settings.")
 MSG_MODEL_LIMIT = "llama.cpp is still unloading another model. Try again in a moment."
+
+
+class ModelOutputError(UserError):
+    """llama.cpp could not read what the model wrote (a tool call in a broken form): its final
+    parse failed with "... does not match the expected ... format". The tool loop tries again."""
 
 
 class ModelLimitReached(UserError):
@@ -1545,6 +1646,31 @@ class _ChatState:
         self.timings: dict = {}
         self.t_reasoning: float | None = None
         self.t_content: float | None = None
+        self.calls: dict[int, dict[str, str]] = {}  # tool calls by their index in the stream
+
+    def _feed_calls(self, calls: Any) -> None:
+        """Collect ``delta.tool_calls``. llama.cpp sends the call's id and name whenever they are
+        set or change, each time in full (a name can grow while it is being parsed), and the
+        arguments in pieces: so id and name are replaced, arguments are appended."""
+        if not isinstance(calls, list):
+            return
+        for pos, item in enumerate(calls):
+            if not isinstance(item, dict):
+                continue
+            index = _as_int(item.get("index"))
+            call = self.calls.setdefault(pos if index is None else index, {"id": "", "name": "", "arguments": ""})
+            if isinstance(item.get("id"), str) and item["id"]:
+                call["id"] = item["id"]
+            fn = item.get("function")
+            if not isinstance(fn, dict):
+                continue
+            if isinstance(fn.get("name"), str) and fn["name"]:
+                call["name"] = fn["name"]
+            args = fn.get("arguments")
+            if isinstance(args, str):
+                call["arguments"] += args
+            elif isinstance(args, dict):  # (a server that sends the arguments as an object, whole)
+                call["arguments"] = json.dumps(args, ensure_ascii=False)
 
     def feed(self, obj: dict, on_delta: Callable[[str, str], None], now: float) -> None:
         choices = obj.get("choices")
@@ -1555,6 +1681,7 @@ class _ChatState:
                 delta = ch.get("delta")
                 if not isinstance(delta, dict):
                     delta = ch.get("message") if isinstance(ch.get("message"), dict) else {}
+                self._feed_calls(delta.get("tool_calls"))
                 c = delta.get("content")
                 r = delta.get("reasoning_content")
                 c = c if isinstance(c, str) else ""
@@ -1600,8 +1727,10 @@ class _ChatState:
         stats["durationMs"] = max(0, int(round(duration)))
         if self.t_reasoning is not None:
             stats["thinkingMs"] = max(0, int(round(((self.t_content or end) - self.t_reasoning) * 1000.0)))
+        calls = [{"id": c["id"], "name": c["name"], "arguments": c["arguments"] if c["arguments"].strip() else "{}"}
+                 for _, c in sorted(self.calls.items())]
         return {"content": "".join(self.content), "reasoning": "".join(self.reasoning),
-                "finishReason": self.finish, "stats": stats}
+                "finishReason": self.finish, "stats": stats, "toolCalls": calls}
 
 
 class RouterClient:
@@ -1774,16 +1903,79 @@ class RouterClient:
         finally:
             resp.close()
 
+    async def props(self, model_id: str) -> dict:
+        """``GET /props?model=<id>&autoload=false``: what the loaded model says about itself
+        (``chat_template``, ``chat_template_caps``, ``default_generation_settings.n_ctx``, ...; see
+        parse_caps). ``{}`` when the model is not loaded (the question never loads it) or when
+        this llama.cpp has no such route. Raises UserError for every other failure."""
+        self._check_id(model_id)
+        try:
+            data = await self._call("GET", "/props", params={"model": model_id, "autoload": "false"},
+                                    action="read the model's details", ok_400=("not loaded", "not found"))
+        except UserError as e:
+            if e.status == 404:
+                return {}
+            raise
+        return data if isinstance(data, dict) else {}
+
+    async def tokenize(self, model_id: str, text: str, *, parse_special: bool = True) -> list[int] | None:
+        """``POST /tokenize?autoload=false``: the token ids of ``text`` for that model, without
+        the tokens a prompt starts with. ``parse_special``: read control strings such as
+        ``<|im_end|>`` as the model's control tokens (what llama-server does with a chat prompt)
+        or as ordinary text. None when it can't be answered (model not loaded, an llama.cpp
+        without the route, llama.cpp not reachable): never raises."""
+        if not isinstance(model_id, str) or not model_id or not isinstance(text, str):
+            return None
+        try:
+            data = await self._call("POST", "/tokenize", params={"autoload": "false"}, action="count tokens",
+                                    body={"model": model_id, "content": text, "add_special": False,
+                                          "parse_special": bool(parse_special)})
+        except UserError:
+            return None
+        tokens = data.get("tokens") if isinstance(data, dict) else None
+        if not isinstance(tokens, list):
+            return None
+        out: list[int] = []
+        for tok in tokens:
+            if isinstance(tok, dict):  # the "with_pieces" form
+                tok = tok.get("id")
+            if isinstance(tok, bool) or not isinstance(tok, int):
+                return None
+            out.append(tok)
+        return out
+
+    async def count_tokens(self, model_id: str, body: dict) -> int | None:
+        """``POST /v1/chat/completions/input_tokens``: how many prompt tokens a chat request with
+        this ``body`` (``messages``, ``tools``, ...) would be. llama.cpp applies the model's real
+        chat template and counts pictures without reading them in. None when it can't be answered
+        (an llama.cpp from before June 2026 answers 404; model not loaded; any other failure):
+        never raises."""
+        if not isinstance(model_id, str) or not model_id or not isinstance(body, dict):
+            return None
+        try:
+            data = await self._call("POST", "/v1/chat/completions/input_tokens", params={"autoload": "false"},
+                                    body={**body, "model": model_id}, action="count tokens")
+        except UserError:
+            return None
+        count = data.get("input_tokens") if isinstance(data, dict) else None
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            return None
+        return count
+
     async def chat_stream(self, model: str, messages: list[dict], *, options: dict | None = None,
                           on_delta: Callable[[str, str], None]) -> dict:
         """Stream ``POST /v1/chat/completions`` for ``model``.
 
         ``on_delta(content, reasoning)`` gets only the new text of each chunk. ``options`` are
-        extra request fields (temperature, max_tokens, ...). Returns ``{"content", "reasoning",
-        "finishReason", "stats": MessageStats}``. Raises UserError for HTTP errors (with the
-        server's message), errors sent mid-stream and lost connections; exceptions from
-        ``on_delta`` propagate unchanged. Cancelling the task closes the HTTP response at once,
-        which makes llama.cpp stop generating.
+        extra request fields (temperature, max_tokens, tools, tool_choice, ...). Returns
+        ``{"content", "reasoning", "finishReason", "stats": MessageStats, "toolCalls"}``;
+        ``toolCalls`` is a list of ``{"id", "name", "arguments"}`` in the order of the model's
+        calls, with the arguments as the raw string the model wrote (``"{}"`` when it wrote
+        none; cut off, and then not valid JSON, when ``finishReason`` is ``"length"``). Raises
+        UserError for HTTP errors (with the server's message), errors sent mid-stream and lost
+        connections, and its subclass ModelOutputError when llama.cpp could not read the
+        model's output; exceptions from ``on_delta`` propagate unchanged. Cancelling the task
+        closes the HTTP response at once, which makes llama.cpp stop generating.
         """
         if not isinstance(model, str) or not model:
             raise UserError("No model is selected. Pick a model first.", 400)
@@ -1810,6 +2002,8 @@ class RouterClient:
         try:
             if resp.status != 200:
                 msg, kind = _error_details(await _read_limited(resp, 256 * 1024))
+                if _OUTPUT_MISMATCH in msg.lower():
+                    raise _stream_error({"message": msg, "type": kind})
                 raise _http_error(resp.status, msg, kind, "write a reply")
             if "text/event-stream" not in resp.headers.get("Content-Type", ""):
                 # Not streamed (e.g. an older proxy): take the whole answer at once.
@@ -1854,9 +2048,15 @@ class RouterClient:
         return state.result(loop.time())
 
 
+_OUTPUT_MISMATCH = "does not match the expected"
+
+
 def _stream_error(err: Any) -> UserError:
     msg, kind = _error_fields(err)
     special = _special_error(msg, kind)
     if special is not None:
         return special
-    return UserError(f"The model stopped with an error: {msg}" if msg else "The model stopped with an error.", 502)
+    text = f"The model stopped with an error: {msg}" if msg else "The model stopped with an error."
+    if _OUTPUT_MISMATCH in msg.lower():
+        return ModelOutputError(text, 502)
+    return UserError(text, 502)

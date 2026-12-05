@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 from oracle import APP_ID
 
@@ -27,6 +28,10 @@ ENV_HOME = "ORACLE_LOCALAI_HOME"  # overrides the data folder (tests, portable u
 # honoured only when it can't be a database home (see _legacy_home).
 LEGACY_ENV_HOME = "ORACLE_HOME"
 MAX_IDLE_UNLOAD_MINUTES = 7 * 24 * 60  # a week; llama.cpp reads --sleep-idle-seconds as a 32-bit int
+MAX_SEARXNG_URL = 300  # characters of the setting searxngUrl
+# Whole-number settings with a range: key -> (lowest, highest).
+INT_RANGES = {"screenMaxActions": (5, 30), "screenMaxMinutes": (2, 30)}
+SCREEN_KEEP_DAYS = (0, 1, 7)  # the values of the setting screenKeepDays
 
 
 @dataclass(frozen=True)
@@ -43,6 +48,9 @@ class Paths:
     logs_dir: Path
     engine_dir: Path  # llama.cpp builds: engine/<tag>-<backend>/
     temp_dir: Path  # partial downloads
+    projects_dir: Path  # projects/<projectId>/: project.json, files/, text/
+    screens_dir: Path  # screens/<chatId>/<runId>/: what screen control saw and did
+    toolstate_file: Path  # toolstate.json: what Oracle's own checks found out (see ToolState)
 
     @classmethod
     def at(cls, root: os.PathLike | str) -> Paths:
@@ -60,6 +68,9 @@ class Paths:
             logs_dir=r / "logs",
             engine_dir=r / "engine",
             temp_dir=r / "tmp",
+            projects_dir=r / "projects",
+            screens_dir=r / "screens",
+            toolstate_file=r / "toolstate.json",
         )
 
     @classmethod
@@ -87,7 +98,8 @@ class Paths:
         return cls.at(Path(base) / APP_ID)
 
     def ensure(self) -> None:
-        for d in (self.data_dir, self.chats_dir, self.logs_dir, self.engine_dir, self.temp_dir):
+        for d in (self.data_dir, self.chats_dir, self.logs_dir, self.engine_dir, self.temp_dir,
+                  self.projects_dir, self.screens_dir):
             d.mkdir(parents=True, exist_ok=True)
 
 
@@ -148,6 +160,15 @@ def default_settings() -> dict[str, Any]:
         "checkUpdates": True,
         "digitalRain": True,
         "sendWithEnter": True,
+        # Tools. Only the PC itself may change these (oracle.gateway.server.PC_ONLY_SETTINGS).
+        "webSearch": True,  # the master switch: off = no chat can search the web
+        "webSearchDefault": False,  # new chats start with web search switched on
+        "searxngUrl": "",  # the owner's own SearXNG (searched first); may be on this PC or the home network
+        "screenControl": False,  # the master switch of screen control
+        "screenConfirm": "each",  # when screen control asks: before every action (the only mode so far)
+        "screenMaxActions": 15,
+        "screenMaxMinutes": 10,
+        "screenKeepDays": 1,  # how long screenshots of screen runs are kept: 0 (until the run ends), 1 or 7
     }
 
 
@@ -177,7 +198,32 @@ CHOICES = _CHOICES = {
     "openAs": ("app", "browser"),
     "remoteMode": ("off", "tailscale", "lan"),
     "engineBackend": ("auto", "cuda", "vulkan", "cpu", "hip", "sycl", "custom"),
+    "screenConfirm": ("each",),
 }
+
+
+def clean_searxng_url(value: object) -> str | None:
+    """The setting searxngUrl as it is stored, or None when it can't be one: "" (none), or an
+    http(s) address with a host, without a user name or password, at most MAX_SEARXNG_URL
+    characters. It may point at this PC or the home network on purpose."""
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    if not url:
+        return ""
+    if len(url) > MAX_SEARXNG_URL or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F or ch == "\\"
+                                         for ch in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - validates the port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return None
+    if parts.username is not None or parts.password is not None or parts.fragment:
+        return None
+    return url
 
 
 def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -205,6 +251,11 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
             else:
                 s[key] = default
     s["idleUnloadMinutes"] = max(0, min(MAX_IDLE_UNLOAD_MINUTES, s["idleUnloadMinutes"]))
+    for key, (lo, hi) in INT_RANGES.items():
+        s[key] = max(lo, min(hi, s[key]))
+    if s["screenKeepDays"] not in SCREEN_KEEP_DAYS:
+        s["screenKeepDays"] = d["screenKeepDays"]
+    s["searxngUrl"] = clean_searxng_url(s["searxngUrl"]) or ""
     s["modelFolders"] = [str(f) for f in s["modelFolders"] if isinstance(f, str) and f.strip()]
     # Per-model settings: an object of objects (an entry of any other kind is dropped).
     models = out["models"] if isinstance(out["models"], dict) else {}
@@ -360,6 +411,98 @@ class ConfigStore:
                 write_json_atomic(self.path, nxt)
             self._cfg = nxt
             return copy.deepcopy(nxt)
+
+
+class ToolState:
+    """toolstate.json: what Oracle's own checks found out about this PC and its models. It is
+    state, not settings: no route writes it directly, and losing it only means that a check runs
+    again.
+
+    * ``caps``: model id -> the capabilities seen the last time that model was loaded (a dict;
+      ``{"tools": bool, ...}``), for the model list.
+    * ``screenCheck``: the result of "Check this PC" (with the display scaling and the time).
+    * ``screenModels``: key (model id plus the projector file's size and date) -> the result of
+      "Test this model".
+
+    Thread-safe. Values are plain JSON; get() and the readers return copies. A file that is
+    missing or damaged counts as empty; keys this version doesn't know are kept. When the file
+    can't be written (disk full), the change is kept in memory and logged."""
+
+    KEYS = ("caps", "screenCheck", "screenModels")
+    MAX_ENTRIES = 500  # models remembered in caps and in screenModels (the oldest are dropped)
+
+    def __init__(self, path: os.PathLike | str):
+        self.path = Path(path)
+        self._lock = threading.Lock()
+        raw = read_json(self.path, None)
+        self._state: dict[str, Any] = self._clean(raw if isinstance(raw, dict) else {})
+
+    @classmethod
+    def _clean(cls, raw: dict[str, Any]) -> dict[str, Any]:
+        out = dict(raw)
+        for key in cls.KEYS:
+            if not isinstance(out.get(key), dict):
+                out[key] = {}
+        for key in ("caps", "screenModels"):
+            entries = {k: v for k, v in out[key].items() if isinstance(k, str) and isinstance(v, dict)}
+            out[key] = dict(list(entries.items())[-cls.MAX_ENTRIES:])
+        return out
+
+    def get(self) -> dict[str, Any]:
+        """Everything, as a copy: {"caps": {...}, "screenCheck": {...}, "screenModels": {...}}."""
+        with self._lock:
+            return copy.deepcopy(self._state)
+
+    def update(self, fn: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        """Apply ``fn`` to a copy of everything and save it atomically. Returns a copy."""
+        with self._lock:
+            nxt = copy.deepcopy(self._state)
+            fn(nxt)
+            nxt = self._clean(nxt)
+            if nxt != self._state:
+                self._state = nxt
+                try:
+                    write_json_atomic(self.path, nxt)
+                except OSError as e:
+                    log.warning("Can't save %s (%s); it will be written again at the next change.",
+                                self.path.name, e)
+            return copy.deepcopy(nxt)
+
+    def _entry(self, group: str, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            value = self._state[group].get(key)
+            return copy.deepcopy(value) if isinstance(value, dict) else None
+
+    def _set_entry(self, group: str, key: str, value: dict[str, Any] | None) -> None:
+        def change(state: dict[str, Any]) -> None:
+            state[group].pop(key, None)  # (a changed entry counts as the newest)
+            if value is not None:
+                state[group][key] = dict(value)
+
+        self.update(change)
+
+    def caps(self, model_id: str) -> dict[str, Any] | None:
+        """The last known capabilities of that model, or None when it was never loaded."""
+        return self._entry("caps", model_id)
+
+    def set_caps(self, model_id: str, caps: dict[str, Any] | None) -> None:
+        """Remember (or, with None, forget) what a model can do."""
+        self._set_entry("caps", model_id, caps)
+
+    def screen_check(self) -> dict[str, Any]:
+        """The stored result of "Check this PC" ({} when it never ran)."""
+        with self._lock:
+            return copy.deepcopy(self._state["screenCheck"])
+
+    def set_screen_check(self, result: dict[str, Any] | None) -> None:
+        self.update(lambda state: state.__setitem__("screenCheck", dict(result or {})))
+
+    def screen_model(self, key: str) -> dict[str, Any] | None:
+        """The stored pointing-test result under that key, or None."""
+        return self._entry("screenModels", key)
+
+    def set_screen_model(self, key: str, result: dict[str, Any] | None) -> None:
+        self._set_entry("screenModels", key, result)
 
 
 def write_json_atomic(path: os.PathLike | str, value: Any) -> None:

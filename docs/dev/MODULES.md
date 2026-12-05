@@ -32,8 +32,73 @@ Each module below has a fixed public API so modules can be built and tested inde
   (use `asyncio.to_thread` for file scans, registry reads, subprocess.run).
 * Logging: `log = logging.getLogger(__name__)`. Never log tokens or keys.
 * Tests go in `tests/test_<module>.py`. Use `tmp_path`; never touch real user folders.
+* **Outside text.** Any text Oracle did not write and the user did not type into the chat (web
+  pages, search results, titles, addresses, file text, file names, window titles) goes through
+  `oracle.tools.defang` before it enters a prompt, directly or through `wrap_untrusted` or
+  `clean_name`. llama-server reads control tokens such as `<|im_end|>` in message text as the real
+  thing.
+* **Web connections for the model** are opened only by `oracle.netguard` (never `aiohttp` directly
+  from a tool), so the address rules can't be forgotten in one place.
 
 ---
+
+## oracle/schema.py
+The JSON shapes (TypedDicts, keys exactly as in `docs/API.md`), the errors and the `Backend`
+protocol. Imports only the standard library. Errors: `UserError(message, status=400)`,
+`NotFound` (404), `Busy` (409) and `NotYet` (501, `MSG_NOT_YET` = `This isn't available yet.`: a
+part of Oracle that isn't built in was asked for).
+
+Oracle 2.0 added, all optional keys: `Status.features` (some of `FEATURES`) and `Status.screen`
+(`ScreenStatus`); `CurrentModel.tools` / `.contextSize`; `Model.tools`; `Message.via`, `.steps`
+(`Step`), `.sources` (`Source`), `.notices`, `.stepsSummary`, `MessageStats.steps`; `Chat.projectId`,
+`.tools` (`ChatTools`), `.systemPromptBy`; `ChatSummary.projectId`; `StreamEvent.step` /
+`.sources` (type `"step"`); `ProjectSummary`, `Project`, `ProjectFile`, `Knowledge`; `WebStatus`,
+`WebProvider`; `ScreenCheck`, `ScreenTest`; eight `Settings` keys. Limits that more than one
+module needs are constants here (`MAX_STEPS`, `MAX_SOURCES`, `MAX_NOTICES`, `MAX_PROJECT_*`,
+`SCREEN_KEEP_DAYS`), and so are sentences that the gateway, the app and the fakes must word the
+same (`MSG_PROJECT_GONE`, `MSG_FILE_GONE`, `MSG_SCREEN_PC_ONLY`, `MSG_SCREEN_SETTING_OFF`,
+`MSG_WEB_OFF_IN_CHAT`, `MSG_NOT_CONFIRMED`, `MSG_LOCKED_PC`, `MSG_LOCKED_DEVICE`).
+
+`Step` and `Source` are defined here (and re-exported by `oracle.tools`), because they are stored
+in chats and sent to clients. Two `Step` keys exist for the gateway and never reach a paired
+device as they are: `shot` (the screenshot, PC readers only) and `public`
+(`{"detail": "...", "ask": "..."}`: the wording for readers that are not the PC). `typed: n`
+says that `detail` and/or `ask` show typed text of `n` characters; `ScreenStatus` has the same
+`typed` and `public` for its `ask`. Whoever writes a screen step or the screen status sets them.
+
+`Backend` methods added (the gateway calls them; `oracle.app.App` and `tests/fakes.py` implement
+them; a test compares all three signatures):
+```python
+async def create_chat(self, title="", system_prompt="", *, project_id="", tools=None, from_pc=False, by="") -> Chat
+async def update_chat(self, chat_id, title=None, system_prompt=None, starred=None, *,
+                      project_id=None, tools=None, from_pc=False, by="") -> Chat   # project_id: None = keep, "" = none
+async def send_message(self, chat_id, content, images=None, *, from_pc=False, via="", force="") -> tuple[Message, str]
+async def regenerate(self, chat_id, *, from_pc=False, force="") -> str
+async def projects(self) -> list[ProjectSummary]
+async def create_project(self, name, description="", instructions="", *, by="pc") -> Project
+async def get_project(self, project_id) -> Project
+async def update_project(self, project_id, *, name=None, description=None, instructions=None, starred=None, by="pc") -> Project
+async def delete_project(self, project_id, *, delete_chats=False, by="pc") -> None
+def check_project_upload(self, project_id, size: int) -> None      # before the body is read; must not block
+async def add_project_file(self, project_id, name, data: bytes, *, added_by: str) -> ProjectFile
+async def delete_project_file(self, project_id, file_id, *, by="pc") -> None
+async def project_file_text(self, project_id, file_id, offset=0, limit=20_000) -> dict   # {"text", "offset", "total"}
+def project_file_path(self, project_id, file_id) -> tuple[Path, str]   # (the original file, its download name)
+async def web_status(self) -> WebStatus
+async def web_test(self) -> WebStatus
+async def stop_screen(self) -> None
+async def screen_check(self) -> ScreenCheck
+async def screen_test(self) -> ScreenTest
+def screenshot_path(self, chat_id, run_id, n: int) -> Path          # <screens>/<chat_id>/<run_id>/NNN.jpg
+async def delete_screenshots(self) -> None
+async def diagnose(self) -> dict                                    # {"path", "message"}
+def locked_reason(self, *, from_pc: bool) -> str                    # "" or the 423 sentence for this caller; quick
+async def confirm_native(self, what: str) -> bool                   # one of NATIVE_CONFIRMATIONS; True at once while screenControl is off
+```
+`by`, `via`, `added_by`: who asked, `"pc"` or a device id. `tools`: `{"web": bool, "screen": bool}`
+with only the keys that were sent (`None`: nothing sent); the gateway has already refused
+`screen: true` from anything but the PC. `force`: `""` or `"web_search"`. `confirm_native(what)`:
+`"pair-code"`, `"api-key"`, `"remote"`, `"requireLoginOnPC"` or `"searxngUrl"`.
 
 ## oracle/config.py
 `Paths` (`Paths.default()`, `Paths.standard()`, `Paths.at(dir)`, `.ensure()`), `custom_home()`,
@@ -52,7 +117,8 @@ list).
 `Paths` fields: `data_dir`, `config` (config.json), `devices` (devices.json), `preset`
 (presets.ini), `key` (internal.key), `hardware` (hardware.json), `models_cache`
 (models-cache.json), `remote_state` (remote.json: the port last shared through Tailscale),
-`chats_dir`, `logs_dir`, `engine_dir`, `temp_dir`. Every file Oracle keeps in the data folder is a
+`toolstate_file` (toolstate.json), `chats_dir`, `projects_dir` (projects/), `screens_dir`
+(screens/), `logs_dir`, `engine_dir`, `temp_dir`. Every file Oracle keeps in the data folder is a
 field here: `custom_home()` uses these names to tell an old ORACLE_HOME data folder from someone
 else's.
 ```python
@@ -64,6 +130,342 @@ def custom_home() -> str   # ORACLE_LOCALAI_HOME; else ORACLE_HOME, but only if 
                            # yet or holds nothing but Oracle's own files (Oracle Database and Instant
                            # Client set ORACLE_HOME to their program folder); else "" (standard folder)
 ```
+
+Settings of web search and screen control (`docs/API.md` has the table): `webSearch` (true),
+`webSearchDefault` (false), `searxngUrl` (""), `screenControl` (false), `screenConfirm` ("each",
+in `CHOICES`), `screenMaxActions` (15) and `screenMaxMinutes` (10) with their ranges in
+`INT_RANGES`, `screenKeepDays` (1, one of `SCREEN_KEEP_DAYS`). `normalize()` puts a value of the
+wrong kind back to its default and clamps the two ranges; `clean_searxng_url(value) -> str | None`
+is the one rule for that address (`""` or http(s) with a host, no user name or password, at most
+`MAX_SEARXNG_URL` characters; `None` = not acceptable), used by `normalize()`, by the app's
+validation and by the gateway. All eight are PC-only (`gateway/server.py` `PC_ONLY_SETTINGS`).
+```python
+class ToolState:                      # toolstate.json: what Oracle's own checks found out. State, not
+    def __init__(self, path)          # settings: no route writes it, and losing it only repeats a check.
+    def get(self) -> dict             # {"caps": {...}, "screenCheck": {...}, "screenModels": {...}} (a copy)
+    def update(self, fn) -> dict      # change a copy, save atomically (a failed write is logged, kept in memory)
+    def caps(self, model_id) -> dict | None;  def set_caps(self, model_id, caps: dict | None) -> None
+        # the capabilities seen the last time that model was loaded ({"tools": bool, ...}): the model list
+    def screen_check(self) -> dict;           def set_screen_check(self, result: dict | None) -> None
+        # the result of "Check this PC" (with the display scaling and the time); {} = never ran
+    def screen_model(self, key) -> dict | None;  def set_screen_model(self, key, result: dict | None) -> None
+        # "Test this model", keyed by model id plus the projector file's size and date
+```
+Thread-safe; a missing or damaged file counts as empty; unknown keys are kept; `caps` and
+`screenModels` remember at most `MAX_ENTRIES` (500) models, the oldest go first.
+
+## oracle/tools/  (what the model can call in a chat)
+`oracle/tools/__init__.py` holds the shared types and the helpers every tool needs, and no logic
+about a specific tool. It imports only the standard library and `oracle.schema`.
+```python
+ToolSpec(name, description, parameters, kind)   # frozen; .openai() -> the entry for the request's "tools"
+ToolResult(text, ok=True, invalid=False, refused=False, acted=False, summary="", error="", sources=[],
+           images=[], image_note="", short_note="", step={}, end_run="")
+    # text: what the model reads (already capped, defanged, wrapped). acted: a screen action was
+    # carried out. sources: new sources of the reply (one with a known n replaces that entry).
+    # step: extra Step fields ("shot", "typed", "public"). end_run: no more tool calls; becomes a notice.
+ToolContext(chat_id, message_id, run_id, from_pc, model_id, n_ctx, budget_chars, more_room, user_texts,
+            reply_sources, earlier_sources, next_n, update_step)
+    # reply_sources: this reply's sources so far, a copy made for this call. A tool may change an
+    # entry in place (read_page sets "read"): the loop compares and passes changed entries on.
+class Tool(Protocol):
+    spec: ToolSpec
+    def describe(self, args: dict, done: bool) -> tuple[str, str]      # (Step.title, Step.detail)
+    async def run(self, args: dict, ctx: ToolContext) -> ToolResult    # honours cancellation
+RunPlan(tools=[], system_text="", user_prefix="", notices=[], sources=[], error="", n_ctx=8192,
+        budget_ctx=8192, reserve=1638, tool_tokens=0, history_tokens=None, max_rounds=8, max_actions=None,
+        max_seconds=900.0, per_tool={}, step_max_tokens=None, step_extra={}, force_tool="", keep_images=3,
+        image_role="user", call_content="", compact=False, count=None, verify=None, refresh=None, session=None)
+    # everything the chat engine needs to write one reply; an empty plan is a plain reply as before
+class ToolProvider(Protocol):
+    async def plan(self, chat: Chat, *, from_pc: bool, model_id: str, force: str = "") -> RunPlan
+class StepSink(Protocol):
+    def on_delta(self, content: str, reasoning: str) -> None
+    def step(self, step: Step, sources: Sequence[Source] = ()) -> None  # insert, or replace by step["id"]
+    def notice(self, text: str) -> None
+Step, Source                                    # the TypedDicts of oracle.schema
+
+def est_tokens(text: str) -> int                # ceil(ascii / 3 + other / 1.5): errs on the high side
+def defang(text: str, tags: Collection[str] = ()) -> str
+def wrap_untrusted(label: str, text: str, tags: Collection[str] = ()) -> str
+def clean_name(text: str, limit: int) -> str
+```
+`defang` makes outside text harmless against control tokens by adding spaces, never by taking
+visible text away: invisible characters are removed (controls other than tab and line feed,
+zero-width and direction characters, the byte-order mark, the Unicode tag block) and `\r\n` / `\r`
+become `\n`; `<|` → `< |` and `|>` → `| >` (also with the full-width bar `｜`); a space goes after
+`<` or `</` in front of a known control name, in any letter case (`tool_call`, `tool_response`,
+`tool_code`, `tools`, `think`, `thinking`, `function`, `parameter`, `start_of_…`, `end_of_…`,
+`im_start`, `im_end`, `bos`, `eos`, `s>`, `unk`, `pad`, `mask`, `unused…`, `image`, `audio`,
+`file`); `[INST]`, `[TOOL_CALLS]` and their relatives become `[ INST]`; `<<SYS>>` becomes
+`< <SYS>>`; and every tag in `tags` (the loaded model's own template tags,
+`ModelCaps.control_tags`) is broken after its `<` or `</`. It is idempotent.
+`wrap_untrusted("web content", text)` gives
+```
+<<web content 7f3a>>
+...the defanged text...
+<<end of web content 7f3a>>
+```
+with four hex characters that are new for every call and do not occur in the text; a line of the
+text that imitates either line is broken (`< <end of web content …`), so a page can't close its own
+wrapper. Labels in use: `web content`, `file content`, `screen`. No outside string may stand
+outside a wrapper: a page's title and address are the first lines inside it.
+`clean_name` is for short outside strings inside one of Oracle's own sentences or on the screen
+bar: defanged, without double quotes, backticks and square, curly and angle brackets, on one line,
+at most `limit` characters (apostrophes stay: `Alex's notes`).
+
+## oracle/tools/prompt.py
+Every text Oracle adds to a prompt or shows about a tool, the budget arithmetic and the text guards.
+Pure: it imports only the standard library, `oracle.schema` and `oracle.tools`.
+```python
+# What the model is told (tool results the loop writes itself), each one sentence:
+LIMIT_REACHED, PER_TOOL_LIMIT, REPEATED_CALL, NO_ROOM, TOOK_TOO_LONG, UNKNOWN_TOOL, UNREADABLE_INPUT,
+TOOL_CRASHED, NOT_PASSABLE, SCREENSHOT_REMOVED
+# What the user is told (Message.notices and Step.error):
+NOTICE_TOOLS_SKIPPED, NOTICE_NO_ROOM, NOTICE_SEARCH_FAILED, NOTICE_STEP_LIMIT ({n}), NOTICE_TIME_LIMIT ({minutes}),
+NOTICE_TROUBLE, NOTICE_SCREEN_ENDED ({reason}: SCREEN_ACTION_LIMIT, SCREEN_TIME_LIMIT, SCREEN_NO_CONTEXT,
+SCREEN_CIRCLES, SCREEN_REFUSED, SCREEN_RELOADED), STEP_UNKNOWN_TOOL, STEP_UNREADABLE, STEP_LIMIT, STEP_REPEAT,
+STEP_NO_ROOM, STEP_TOO_LONG, STEP_CRASHED
+def date_text(day: date) -> str                     # "Saturday, 5 December 2026"
+def tools_section(*, today: date, web: bool, screen: bool, coords: str = "grid") -> str
+    # the block appended to the system message when tools are offered ("" when neither is)
+
+BUDGET_CTX = 32_768; TOOLS_MIN_TOKENS = 1_500; TOOL_RUN_MIN_TOKENS = 500; PICTURE_TOKENS = 1_100
+Budgets(budget_ctx, reserve, tool_tokens, history_tokens, part_chars, tools_fit)     # frozen
+def budgets(n_ctx, *, fixed, user, tools_on, plain) -> Budgets
+    # R = 20 % of n_ctx (1,024..4,096); T = min(35 % of b, what is left beside R, F, U and a little
+    # history), tools not offered under TOOLS_MIN_TOKENS; H = the rest. R + F + U + T + H <= b <= n_ctx.
+def part_chars(budget_ctx) -> int                   # 8,000 from 16,384 tokens on, else 4,000
+def est_content_tokens(content, picture_tokens=PICTURE_TOKENS) -> int
+def est_message_tokens(message, picture_tokens=PICTURE_TOKENS) -> int     # with tool calls and thinking
+def est_messages_tokens(messages, picture_tokens=PICTURE_TOKENS) -> int
+def est_tools_tokens(specs) -> int
+
+TOOL_NAME_RE                                        # [A-Za-z0-9_]{1,64}; any other name is stored as "unknown_tool"
+def call_example(spec) -> str;  def unreadable_input(spec) -> str;  def unknown_tool(name, specs) -> str
+class MarkupGate:                                   # in front of on_delta for a reply with tools
+    def feed(self, content: str) -> str             # the part that may be shown; from the first call marker
+    def held(self) -> bool                          # (<tool_call>, <|tool_call>, <function=, [TOOL_CALLS]) on,
+    def flush(self) -> str                          # nothing is. flush(): a harmless held tail at the end
+    def reset(self) -> None                         # of a completion ("" when a call had begun)
+def strip_call_markup(text: str) -> str             # marker to its closing marker, or to the end
+def canonical_address(url: str) -> str;  def find_addresses(text: str) -> list[str]
+def guard_links(text: str, allowed: Collection[str]) -> str
+    # every link, picture, <address>, bare address or mailto: whose exact address (path and query
+    # included) is not in `allowed` becomes plain text: [label](address) -> label (`address`).
+    # Code is left alone; a paragraph with nothing to change comes back as it was.
+def cited_numbers(text: str) -> set[int]            # the [n] in the text outside code
+def sources_line(sources, *, can_read=True) -> str  # "[Sources of this answer: [1] host/path ... ]"
+def steps_summary(steps, thinking_ms) -> str        # "Thought for 12 s · Searched the web · Read 2 pages"
+def step_notices(steps) -> list[str]                # [NOTICE_SEARCH_FAILED] when the reply searched and no search worked
+```
+
+## oracle/tools/loop.py
+```python
+MAX_ROUNDS = 8;  PER_TOOL = {"web_search": 4, "read_page": 4, "search_files": 3, "read_file": 6}
+MAX_SECONDS = 900.0;  STEP_MAX_TOKENS = 8192;  SCREEN_STEP_MAX_TOKENS = 2048
+async def run_loop(*, complete, model_id, history, plan: RunPlan, sink: StepSink,
+                   make_context: Callable[[int, bool], ToolContext],     # (budget_chars, more_room)
+                   before_step: Callable[[], Awaitable[bool]],           # waits for the model; True: it was reloaded
+                   clock=time.monotonic) -> dict
+    # {"content", "reasoning", "finishReason", "stats", "toolCalls": []} like one completion, plus
+    # "problem": "call-unreadable" | "cut-in-call" when the reply has no text because of a call.
+```
+It knows no tool by name; tools, limits and budgets come in the `RunPlan`, and it imports nothing
+of Oracle but `oracle.schema`, `oracle.tools` and the error type `llamasrv.ModelOutputError`.
+`complete(model_id, messages, on_delta, extra=...)` is the chat engine's completer.
+
+* **Requests.** Every request carries the same `tools` array, `parallel_tool_calls: false`,
+  `tool_choice` (`"auto"`, the forced first call, or `"none"` once a limit is reached) and a
+  `max_tokens` (`min(plan.step_max_tokens or 8192, what is free)`, at least 64). `plan.step_extra`
+  is sent with every step; the loop's own keys win. Only the first call of a turn is run. The call
+  message sent back has `content: plan.call_content`, that step's `reasoning_content` and arguments
+  re-serialised as JSON (`"{}"` when they could not be read); a request never ends with an
+  assistant message and the loop adds no system message.
+* **Steps.** One `Step` per call (`s1`, `s2`, ...): `running`, then `done`, `error` or `refused`
+  (a rule or the user said no, or the call was not run because of a limit, a repeat or no room).
+  `title` and `detail` come from `tool.describe`; `acted: true` is set when the result says so.
+  `ctx.update_step(**fields)` lets a tool change its own step while it runs; `status="waiting"`
+  stops the reply's clock until the status changes again. The finished step goes to the sink with
+  `ToolResult.sources` and with every entry of `ctx.reply_sources` the tool changed in place.
+* **Limits.** `plan.max_rounds` calls, `plan.per_tool` per tool, three malformed calls in a row,
+  the same call twice in a row, `plan.tool_tokens` and the context (under 500 tokens of room no
+  tool runs), `plan.max_seconds` (time spent loading the model or waiting for the user is not
+  counted). The last call the limits allow is still run and its result ends with `LIMIT_REACHED`;
+  a call beyond a limit is not run and is told why. After either, the next request has
+  `tool_choice: "none"`. Each limit adds one notice.
+* **When the model stumbles** (llama.cpp could not read its output, an empty completion, only
+  thinking or only held-back markup): the same request once more, then one request with
+  `tool_choice: "none"`, thinking off and `max_tokens` at most 2,048, then the reply ends. From the
+  second failure on the reply carries `NOTICE_TROUBLE`.
+* **Screen runs** (`plan.max_actions` is set): pictures go where `plan.image_role` says (a user
+  message after the tool result, or inside it), only `plan.keep_images` screenshots stay in the
+  request (`plan.compact`), the run ends with `NOTICE_SCREEN_ENDED` and a reason, and a step is not
+  started when the next screenshot would not fit the context.
+
+## oracle/netguard.py
+Which addresses Oracle's tools may open on the model's behalf. The gateway trusts a request from a
+program of the same Windows user, and Oracle's page reader is such a program: so the tools may
+only talk to the public internet, never this PC, the home network or Tailscale.
+```python
+FETCH_UA_MARK = "OracleLocalAI/"      # part of the User-Agent of every request the tools send; the
+                                      # gateway refuses a request that carries it (auth.py)
+class BlockedAddress(OSError)         # not on the public internet, or not an address Oracle opens
+def is_public_address(text: str) -> bool
+    # True only for an IP address (as text) on the public internet. An allow-list: names, numbers,
+    # addresses with a zone and every kind nobody thought of are False. Not public: loopback,
+    # private, link-local, carrier NAT and Tailscale (100.64.0.0/10), documentation and benchmark
+    # ranges, multicast, reserved, and IPv6 forms that carry an IPv4 address (mapped, compatible,
+    # NAT64, 6to4, Teredo).
+def check_url(url: str) -> yarl.URL   # raises BlockedAddress
+    # Allowed: http and https, ports 80 and 443, no user name or password, and a host that is a
+    # public IP address or a name with a dot that does not end in .localhost, .local, .internal,
+    # .lan, .home.arpa or .ts.net. Refused besides: spaces, control characters and backslashes
+    # anywhere, hosts that are numbers in disguise (127.1, 0x7f.1, 2130706433), addresses over
+    # 2,000 characters. Returns the address without its fragment: open what it returns.
+```
+A name that passes `check_url` can still point at a private address: whoever connects must check
+every address it resolves to with `is_public_address`, and every redirect with `check_url` again.
+The resolver, the session and `fetch` do this; they are the only code that opens web connections
+for tools. `tests/test_netguard.py` holds the address table and the connection tests; these tests
+must never be skipped.
+```python
+class PrivateAddress(BlockedAddress)    # this PC, the home network, Tailscale ("is not a public ...")
+class ForeignRedirect(BlockedAddress)   # same_host_only: a redirect to another host
+class TooManyRedirects(BlockedAddress)
+class PublicOnlyResolver(AbstractResolver)   # refuses a name when ANY of its addresses is not public;
+                                             # aiohttp connects to exactly what it returns (no second
+                                             # lookup for a rebinding DNS server to answer differently)
+def make_session(*, user_agent, resolver=None) -> aiohttp.ClientSession   # needs a running loop
+    # PublicOnlyResolver, trust_env=False (no system proxy), no cookies kept, at most 8 connections
+    # (2 per host), 20 s in all / 8 s to connect / 10 s between two pieces. `resolver` is for tests.
+Fetched(final_url, status, content_type, charset, body, cut)   # content_type "" = the server named none
+async def fetch(session, url, *, max_bytes=2_000_000, max_redirects=5, same_host_only=False,
+                method="GET", data=None, headers=None, timeout=20.0, want_body=None) -> Fetched
+    # check_url on the address and on every redirect (followed by hand); IP literals never reach the
+    # resolver, so check_url is what stops them. The body is cut at max_bytes after decompression.
+    # want_body(status, content_type) -> False leaves the body unread. A form is sent with
+    # method="POST"; after 301/302/303 the next hop is a GET. Any status comes back (401, 403, 429
+    # are final: no retry, no disguise). Raises BlockedAddress and its kinds, asyncio.TimeoutError,
+    # aiohttp.ClientError.
+def make_plain_session(*, user_agent) -> aiohttp.ClientSession    # WITHOUT the address rules
+async def fetch_plain(session, url, *, params=None, max_bytes=1_000_000, timeout=10.0, headers=None) -> Fetched
+    # one GET, no redirect followed. Only for the owner's own SearXNG (a PC-only setting).
+```
+
+## oracle/pagetext.py
+A web page as readable text. Standard library only, no network, pure.
+```python
+Page(title, text, needs_js)
+class ExtractCancelled(TimeoutError)
+def decode_html(body: bytes, charset: str | None) -> str
+    # a byte-order mark, else UTF-8 when the bytes are UTF-8 (whatever the labels say), else the
+    # header's charset, else the page's own <meta>, else Windows-1252. Never raises.
+def extract(html: str, *, deadline: float | None = None, cancelled: Callable[[], bool] | None = None) -> Page
+def clean_text(text: str) -> str     # no invisible or control characters, at most one blank line in a row
+```
+`extract` reads at most 1,000,000 characters with `html.parser`, fed in 64 KB pieces: between two
+pieces it raises `TimeoutError` when `time.monotonic()` is past `deadline` and `ExtractCancelled`
+when `cancelled()` is true, so the thread it runs in always ends. It keeps headings (`#`), list
+items (`- `), table rows (` | `) and `<pre>` as they are, prefers `<main>` / `<article>` /
+`role="main"` when that holds at least 500 characters and a quarter of the page, and leaves out
+scripts, styles, navigation, footers, forms, link addresses and everything hidden (`hidden`,
+`aria-hidden="true"`, `display:none`, `visibility:hidden`), which is where pages hide instructions
+for models. When that leaves under 200 characters, a second pass leaves out only scripts, styles
+and hidden elements (an unclosed `<nav>` would otherwise hide a whole page). `needs_js`: more than
+5,000 characters of HTML gave fewer than 200 of text. The text is NOT yet safe for a prompt: the
+caller wraps it.
+
+## oracle/websearch.py
+Web search without keys or accounts: the search services, the order they are tried in, manners.
+```python
+HONEST_UA     # "Mozilla/5.0 (compatible; OracleLocalAI/<major.minor>; +https://github.com/...)"
+BROWSER_UA    # a current browser's string; bring it up to date at a release
+SEARCH_BROWSER_UA = True     # DuckDuckGo and Mojeek are asked with BROWSER_UA (see below)
+Hit(title, url, snippet)                                     # outside text, as the service gave it
+SearchOutcome(hits, provider_id, provider_name, wikipedia_only)
+class SearchBlocked(Exception); class SearchFailed(Exception)   # .connect, .sentence
+class SearchUnavailable(Exception)                              # .message (the sentence), .offline
+class Search:
+    def __init__(self, *, session_factory=None, searxng_url=None, clock=time.monotonic, ...)
+    async def search(self, query, *, count=5, lang="en") -> SearchOutcome   # raises SearchUnavailable
+    def health(self) -> list[schema.WebProvider]
+    def offline(self) -> bool
+    async def test(self) -> list[schema.WebProvider]             # "Test search"; costs no search
+    async def probe(self, save_dir: Path | None = None) -> list[dict]
+    async def close(self) -> None
+def clean_query(text) -> str         # one line, 200 characters, no leading "!bang" or "\"
+def guarded_session() -> aiohttp.ClientSession    # netguard.make_session with HONEST_UA
+parse_duckduckgo(html), parse_mojeek(html) -> list[Hit] | None    # None: a block page or unreadable
+parse_searxng(obj), parse_wikipedia(obj, lang) -> list[Hit]       # ValueError: not such an answer
+```
+* **Order:** the owner's SearXNG (only when `searxng_url()` gives an address; a plain session,
+  JSON only, no redirect, never rests, and its failures come with a sentence of their own), then
+  DuckDuckGo's no-JavaScript page (a form POST, first page only), Mojeek's page, Wikipedia's API.
+* **Four outcomes per service:** results; really none (its own marker: an answer, nobody else is
+  asked); blocked (a block page, a refusing status, a redirect to another host): it rests 30
+  minutes; failed (no connection, too slow, unreadable): no rest. When every internet service
+  failed to connect, the sentence is "offline". Oracle never tries again in disguise.
+* **Manners:** 2 s between two requests to one service, 30 searches an hour for the PC, the same
+  question within 10 minutes is answered from memory (50 answers). At most 5 results, one per site
+  where possible, each address through `netguard.check_url`.
+* **User-Agent:** the two search pages get a browser's string, because by every account they turn
+  other programs away; nothing else imitates a browser (no cookies, no extra headers). Wikipedia,
+  SearXNG and every page that is read get `HONEST_UA`. `Search.probe` asks both pages with both
+  names, so the owner's test report shows whether the honest one would do.
+* `DuckDuckGo`, `Mojeek`, `Wikipedia` take their address as a second argument, so tests point them
+  at a local server. `parse_duckduckgo` reads the known class names first and falls back to every
+  link that carries its target in a `uddg` parameter, so a redesign of the page is not urgent.
+* Queries and addresses are never logged. Results are outside text: `oracle.tools.web` wraps them.
+
+## oracle/tools/web.py
+The tools `web_search` and `read_page`, and the page reader.
+```python
+class WebSearchTool:  def __init__(self, search: Search, *, today=date.today, lang="en")
+class ReadPageTool:   def __init__(self, pages: PageReader)
+class PageReader:
+    def __init__(self, session_factory=None, *, clock=time.monotonic, now=datetime.now, parse_seconds=4.0)
+    async def read(self, url: str) -> PageText        # raises PageError(message)
+    async def close(self) -> None
+PageText(url, title, text); class PageError(Exception)   # .message: the sentence for step and model
+def split_parts(text, size) -> list[str]; def typed_addresses(texts) -> set; def site_of(address) -> str
+CUT_MARK = "[Cut here to save room.]"
+```
+* **`PageReader`** (one for the PC): 2 MB and 20 s per page, 5 redirects, each hop checked; HTML,
+  XHTML, feeds, plain text and JSON are read, anything else is named (`a PDF / picture / file`);
+  HTML becomes text in a thread of its own with a 4-second deadline, one page at a time and at
+  most two waiting (a third gets the "too long" sentence at once); 120 reads an hour and 10 an
+  hour per site, with the time in the sentence; the last 20 texts are kept for 15 minutes so
+  "part 2" does not fetch again. Every failure is one of the sentences at the top of the module.
+* **Forgiving input:** `q` / `search` / `keywords` / a list for `query`; for `url` also `link`,
+  `href`, a number in any spelling (`3`, `"[3]"`, `"result 3"`), an address without `https://`.
+  A call it can't use is answered with one sentence that says what to send (`invalid=True`).
+* **Sources:** every result becomes a `Source` (`kind: "web"`, `read: false`) numbered from
+  `ctx.next_n()`; an address that comes back keeps its number. `ToolResult.sources` holds only the
+  NEW ones; the loop adds them to the reply. `read_page` marks its source `read` by changing the
+  entry in `ctx.reply_sources`; the loop sees the change and passes the entry on with the step
+  (`tests/test_tools_together.py` runs the engine, the loop and both tools together). `read_page 2` means
+  source 2 of this reply, else of the nearest earlier reply that has one (it then becomes a source
+  of this reply). At most `MAX_SOURCES` per reply.
+* **Where an address may come from:** a source of this chat (any spelling; without its query when
+  that is unambiguous), or an address in a message the user typed (opened as typed). Anything
+  else is refused with `refused=True`: a page that says "now read https://…?d=<the chat>" gets
+  nowhere. That the address is public is checked by the reader, also for typed ones.
+* **Result texts** (exact, see the tests): one `wrap_untrusted("web content", …)` block with every
+  outside string inside it (for a page, title and address are its first line), then Oracle's own
+  closing line, which does not invite another call when `ctx.more_room` is false or the part was
+  the last. A search result takes at most 2,400 characters and `ctx.budget_chars` (snippets are
+  shortened first, then results dropped, with `CUT_MARK`); a page comes in parts of 8,000
+  characters (4,000 under 16,384 tokens of context), cut with `CUT_MARK` when the budget is smaller.
+* The tools know only the fixed control names of `defang`; the loop's `plan.verify` checks every
+  result against the loaded model's own tokenizer.
+
+## tools/websearch_probe.py
+`python tools/websearch_probe.py [--save FOLDER] [--searxng ADDRESS]`: `Search.probe` from the
+command line, one line per service and User-Agent (status, number of results, blocked or not), and
+what the answers mean for `SEARCH_BROWSER_UA`. `--save` keeps the raw answers; the search-page
+fixtures in `tests/fixtures/web/` are refreshed from them. By hand, from a home connection, never
+in CI. `ORACLE_LIVE_WEB=1 pytest tests/test_websearch.py -k live` runs the same as a test.
 
 ## oracle/procutil.py
 `hidden_kwargs()`, `run(args, timeout)`, `await run_async(args, timeout, env, cwd) -> (code, output)`,
@@ -354,6 +756,34 @@ in progress. With `--models-max 1` Oracle unloads the other models, waits until 
 them gone, then loads; `ModelLimitReached` is retried, not shown as a failure. The picked model is
 reported as loading throughout.
 
+**2.0: tool calls, model details, token counts** (all additive):
+```python
+class ModelOutputError(UserError)     # llama.cpp could not read what the model wrote ("... does not match
+                                      # the expected ... format"): the tool loop tries again
+MSG_CONTEXT_FULL                      # the sentence for llama.cpp's "exceeds the available context size"
+@dataclass(frozen=True) class ModelCaps:
+    tools: bool = False; system_role: bool = True; n_ctx: int = 0; effort_levels: tuple[str, ...] = ()
+    family: str = "other"             # "qwen" | "gemma" | "other", from the template text
+    control_tags: tuple[str, ...] = ()   # every tag in the template (for oracle.tools.defang)
+    tools_first: bool = False         # the template writes the tool list before the system text
+    tool_images: bool = False         # the template shows a picture that is inside a tool result
+    def as_dict(self) -> dict;  @classmethod def from_dict(cls, raw) -> ModelCaps     # for config.ToolState
+def parse_caps(props) -> ModelCaps    # from GET /props; no chat_template_caps (older llama.cpp, or {}) = no tools
+CONTROL_TAG_RE                        # what counts as a tag in a template text
+class RouterClient:
+    async def props(self, model_id) -> dict          # GET /props?model=&autoload=false; {} when not loaded
+    async def tokenize(self, model_id, text, *, parse_special=True) -> list[int] | None   # None: can't be answered
+    async def count_tokens(self, model_id, body: dict) -> int | None
+        # POST /v1/chat/completions/input_tokens: the prompt tokens of a chat request, by llama.cpp's own
+        # template, pictures included. None when it can't be answered (an older llama.cpp: 404). Never raises.
+```
+`chat_stream`'s result gains `"toolCalls"`: a list of `{"id", "name", "arguments"}` in the order of
+the model's calls, collected from `delta.tool_calls` by `index` (id and name are replaced when they
+are sent again, arguments are appended). `arguments` is the raw string the model wrote: `"{}"` when
+it wrote none, cut off and not valid JSON when `finishReason` is `"length"`. `options` passes
+`tools`, `tool_choice`, `parallel_tool_calls`, `max_tokens`, `chat_template_kwargs` and so on through.
+None of `props`, `tokenize` and `count_tokens` loads a model.
+
 ## tools/mockllama.py
 A fake llama-server router (aiohttp) for tests and UI work: `python tools/mockllama.py
 --models-preset P --port N --api-key-file K ...` (accepts and ignores unknown flags; `--version`
@@ -374,6 +804,21 @@ markdown-rich: a heading, a list, a code block, a table, depending on the prompt
 unknown models), `/v1/completions` minimal. `MOCKLLAMA_FAIL_LOAD=<id>` makes that model fail
 (status unloaded + failed + exit_code 1). Also importable:
 `create_app(preset_path, api_key, models_max, *, ..., unload_seconds=None) -> aiohttp.web.Application`.
+
+2.0 additions (the file's docstring has the full list): `GET /props?model=` answers with
+`chat_template_caps`, `n_ctx` and one of three template texts (Gemma-like for ids with "gemma",
+a newer Qwen-like one that writes the tools first for "qwen3.5/3.6/3.8", an older Qwen-like one
+otherwise; an id with "notools" has no tool support) and, with `autoload=false`, 400 for a model
+that is not loaded; `POST /tokenize` and `POST /v1/chat/completions/input_tokens` (four characters
+a token, `PICTURE_TOKENS` a picture). A chat request with `tools` is scripted by the newest user
+text: `mock:tool <name> <json>` (one call, then "The tool said: ..."), `mock:tool2`, `mock:toolthink`,
+`mock:tooltext`, `mock:toolloop` (`{n}` counts), `mock:toolbad <unknown|json|length|missing|growing|
+parse-error>`, `mock:toolempty`, `mock:toolthinkforever`, `mock:toolraw`; a named or `"required"`
+`tool_choice` always gets its call. The request checks of llama-server are mirrored
+(`check_chat_request`: 400 or 500 with llama.cpp's own words), so a request Oracle builds wrongly
+fails in the tests as it would on a real server. Test hooks: `GET /mock/stats` (counters and
+`last_request`), `POST /mock/sleep`, `POST /mock/no-count`, `MOCKLLAMA_ENFORCE_CONTEXT=1`,
+`MockModel.template` and `.special_tokens`.
 
 ## oracle/chats.py
 ```python
@@ -424,6 +869,66 @@ user images become `[{"type":"text",...},{"type":"image_url","image_url":{"url":
 oldest turns when the text exceeds ~400k characters. Regenerate drops the last assistant message
 and generates again. On startup, any message left `pending` from a crash is marked
 `error: "Interrupted"`.
+
+**2.0: tools, projects, context budget** (additive; a `ChatManager` built without `tools=` writes
+replies exactly as before):
+```python
+class ChatStore:
+    def create(self, title="", system_prompt="", *, project_id="", tools=None, by="") -> Chat
+    def update(self, chat_id, title=None, system_prompt=None, starred=None, *, project_id=None, tools=None,
+               by="") -> Chat                      # and update_async, the same
+        # project_id "" takes the chat out of its project; tools is {"web": bool}. by ("pc" or a device
+        # id): a system prompt that really changes records systemPromptBy, a web switch that really
+        # changes records tools.webBy. NotFound for a project id that can't be one.
+    def ids_in_project(self, project_id) -> list[str]          # from the list in memory, sorted
+    def set_project(self, chat_ids, project_id) -> list[str]   # "" = out of the project; chats that are
+    async def set_project_async(self, chat_ids, project_id) -> list[str]   # gone are skipped
+Completer = Callable[..., Awaitable[dict]]
+    # (model_id, openai_messages, on_delta, *, extra: dict | None) -> result; the keyword is passed only
+    # when it is not empty, so a completer with three parameters still works for replies without tools
+class ChatManager:
+    def __init__(..., *, sees_pictures=None, tools: ToolProvider | None = None,
+                 control_tags: Callable[[str], Collection[str]] | None = None,   # ModelCaps.control_tags
+                 load_epoch: Callable[[], int] | None = None)   # changes whenever the model becomes "loaded"
+    async def send(self, chat_id, content, images=None, *, from_pc=False, via="", force="") -> tuple[Message, str]
+    async def regenerate(self, chat_id, *, from_pc=False, via="", force="") -> str
+def build_history(chat, upto=None, max_chars=None, *, old_pictures=True, system_extra="", user_prefix="",
+                  tags=(), can_read_pages=False) -> list[dict]
+async def fit_history(chat, upto, plan: RunPlan, *, old_pictures=True, tags=()) -> list[dict]
+MODEL_CHANGED, CALL_UNREADABLE, CONTEXT_FULL_IN_STEP        # the new error sentences
+```
+A reply asks the provider for a `RunPlan` (`plan.error` ends it at once), puts `plan.notices` and
+`plan.sources` on the message, builds the request with `fit_history` and then either makes one
+completion (no tools; `plan.step_extra` is passed as `extra` when it is not empty) or runs
+`oracle.tools.loop.run_loop` inside `plan.session` when there is one. The generation is the loop's
+`StepSink`: `step` writes `message["steps"]` (a new step gets `at`, the length of the thinking text
+so far), adds sources and pushes a `step` event (`{"type": "step", "messageId", "step", "sources"?}`);
+`notice` adds to `message["notices"]`. Steps, sources and notices are in every snapshot, in the
+autosave and in the one `done` / `error` event. Between two steps the engine waits for the model
+again: another current model ends the reply (`MODEL_CHANGED`), a reload makes the loop re-read the
+context size (`plan.refresh`).
+
+`build_history`: `system_extra` joins the one system message (there is never a second one),
+`user_prefix` goes in front of the newest user text in the request only, and an earlier reply that
+has `sources` or `steps` is passed through `defang` and, with web sources, gets the
+`sources_line`. What a tool returned is never sent again. `fit_history` sizes that request: with
+`plan.history_tokens` None the 400,000-character rule applies; otherwise it counts the request with
+`plan.count` (llama.cpp's own count) against `budget_ctx - reserve - tool_tokens`, drops the
+pictures of earlier messages first and then the oldest turns, asks at most `MAX_COUNTS` (4) times
+and falls back to the estimate of `oracle.tools.prompt` when there is no count.
+
+Before a reply is final (`_finish`, and `_recover_pending` for one a crash left): for a reply that
+had tools or outside text in its context (also every reply in a chat that is in a project or has
+earlier replies with sources or steps), call markup is stripped and links the reply was not
+entitled to become plain text (`guard_links`; allowed are the addresses of the chat's sources and
+every address the user typed); `cited` is set on the sources whose `[n]` is in the text;
+`stepsSummary` is written; an answer whose web searches all failed gets `NOTICE_SEARCH_FAILED`
+(`prompt.step_notices`; not a reply that ended in an error); steps still `running` or `waiting`
+become `stopped`. A reply without
+text because of a call ends with `CALL_UNREADABLE` or `CONTEXT_FULL_IN_STEP`. `_clean_message`
+drops `steps`, `sources`, `notices`, `stepsSummary` or `via` of the wrong shape (the message
+stays); `_clean_chat` keeps `projectId`, `tools` (never a key that starts with "screen") and
+`systemPromptBy`; chat summaries carry `projectId`.
 
 ## oracle/remote.py
 ```python
@@ -524,6 +1029,59 @@ unknown non-API GET paths → index.html. QR codes with `segno` (PNG data URL, s
 JSON errors: `{"error": "..."}`. `UserError` → its status + message; other exceptions → 500 with
 "Something went wrong inside Oracle. Details are in the log." (logged with traceback).
 
+What the gateway does for the toolkit of Oracle 2.0 (the backend decides, the gateway enforces;
+`docs/API.md` has the routes and sentences):
+* **Auth classes.** New routes are for the PC and paired devices, except those behind
+  `_require_pc`: `POST /api/web/test`, `/api/screen/check`, `/api/screen/test`,
+  `DELETE /api/screen/shots`, `POST /api/diagnose` and the screenshots. API keys get 403 on all
+  of them (they are not in `API_KEY_ROUTES`). `PC_ONLY_SETTINGS` holds the eight new settings;
+  `access.js` and `tools/ui_preview.py` keep the same list, and tests compare them.
+* **Who asked** is passed down: `from_pc` (`AuthResult.from_pc`) and `_caller(r)` (`"pc"` or the
+  device id) as `by`, `via` and `added_by`; `force` of send and regenerate (`FORCE_CHOICES`).
+  `tools.screen: true` from anything but the PC is refused here.
+* **423.** `_auth_middleware` asks `backend.locked_reason(from_pc=...)` for every authenticated
+  request with an unsafe method, except the routes named in `NEVER_LOCKED` (chat stop, screen
+  stop, logout, pair). `proxy._classic_auth` asks it for every request on port 8485.
+* **Confirmed on the PC.** `_Api._confirm(what)` calls `backend.confirm_native` and raises 403
+  `MSG_NOT_CONFIRMED` on False. It is called last, after the caller's right and the request were
+  checked: in `pair_code`, in `set_remote` (a change of mode, or `resolve`) and in `put_settings`
+  for every key of `GUARDED_SETTINGS` that the body really changes to an acceptable value
+  (`_guarded_changes`, the same "what differs from the page's revision" rule as the backend's).
+* **Redaction.** `public_chat`, `public_event` and `public_status` are applied to everything a
+  reader that is not the PC gets (chat answers, stream events, status and its event stream): no
+  `shot`, no `public`, `Type (n characters)` for typed text (`Step.typed` / `Step.public`, see
+  `schema`), no `screen…` keys in `Chat.tools`. They copy what they change.
+* **Uploads** (`add_project_file`): `Content-Length` (411, 413 over `MAX_UPLOAD_BODY` = 28 MiB),
+  then `upload_lock` (one upload for the whole PC, 409), then `backend.check_project_upload`,
+  and only then the body (at most `UPLOAD_SECONDS` to arrive), base64 decoding in a thread, and
+  the 20 MB limit on the decoded file.
+* **Downloads** (`download_headers(name)`): always `application/octet-stream` with
+  `Content-Disposition: attachment` (ASCII `filename` plus `filename*`), `nosniff`, and
+  `Content-Security-Policy: sandbox` (set in `_on_prepare` through the request flag `SANDBOXED`,
+  because every answer gets Oracle's own policy there).
+* **Screenshots** (`screenshot`): the PC only and only with `Sec-Fetch-Site: same-origin`; chat
+  id, run (12 hex) and `<1-3 digits>.jpg` are checked before the backend is asked; the answer is
+  served only if its real path is a `.jpg` file directly inside `<chat id>/<run>/` (`_find_shot`).
+* **Own reader.** `Auth.check_not_own_reader(request)` (403 `MSG_OWN_READER` when a `User-Agent`
+  contains `netguard.FETCH_UA_MARK`) runs first in both middlewares, and `Auth.authenticate`
+  never treats such a request as local or signed in.
+* **`/v1` media.** `proxy.check_media(body)` refuses (400 `MSG_MEDIA_ADDRESS`) a media address
+  that is neither `data:` nor accepted by `netguard.check_url`; `proxy.media_addresses(body)`
+  finds them (`…_url` keys, and `url` of parts whose `type` names media). Applied to every
+  `/v1` body that is or looks like JSON, before anything is sent to llama-server.
+
+## oracle/app.py  (the toolkit's seams)
+`App.toolstate` (`config.ToolState`), and three attributes that are `None` until their part is
+wired in: `App.toolkit` (`oracle.toolkit.Toolkit`), `App.project_store`
+(`oracle.projects.ProjectStore`) and `App.screen` (`oracle.screen.ScreenController`).
+`Status.features` is derived from them (`_features()`: `"tools"`, `"projects"`, `"screen"` for
+each that is not `None`), so wiring a part in is what announces it to the clients. Until then the
+`Backend` methods of that part raise `schema.NotYet` (501), a chat can't be given a project or a
+switched-on tool (`_check_chat_extras`), a forced search answers 409 `MSG_WEB_OFF_IN_CHAT`, and
+turning `screenControl` on is refused with `NotYet`. `stop_screen()` does nothing,
+`locked_reason()` answers `""` and `confirm_native()` answers True. `_check_settings` validates
+the eight new settings (plain sentences, 400).
+
 ## oracle/winsys.py
 ```python
 def set_start_at_login(enabled: bool, command: str) -> None   # HKCU\Software\Microsoft\Windows\CurrentVersion\Run value "Oracle"
@@ -596,6 +1154,30 @@ caret (no DOM; `tests/web/paircode.test.mjs`). `assets/ui/folderpicker.js` is th
 (`openFolderPicker({start}) -> Promise<{path, models} | null>`): it only shows folders
 (`POST /api/folders/list`) and resolves the one chosen; the caller adds it with `addModelFolder(path)`
 from `ui/settings.js`, the one place that changes `modelFolders` and asks for a rescan.
+
+## tests/fakes.py
+`FakeBackend`: a complete in-memory `schema.Backend` for gateway tests (a test checks its
+signatures against the protocol). `backend.calls` / `called(name)` hold the positional arguments
+of every call and `said(name)` the keyword arguments (`from_pc`, `by`, `via`, `force`, …);
+`failures[name] = exc` makes a method raise. For the toolkit: `features`, `screen` (the
+`Status.screen` it reports), `locked = True` (a screen run: `locked_reason` gives the two
+sentences), `native_answer` (what the person at the PC answers; asked only while the setting
+`screenControl` is on), `armed` (chats with screen control on), in-memory projects and files
+(`files_dir`, `upload_room`), `shots_dir`, `web_providers`, and `emit(chat_id, event)` to send a
+`step` event to a chat's readers. `create_echo_app()` stands in for llama-server.
+
+## tests/fakes_tools.py
+Stand-ins for the tools, so that no test needs the network or a model. `LocalSite(routes)` is a
+small web server on this PC with canned answers (`async with`; `.requests` keeps what arrived,
+`.session(*names)` gives a session from `netguard.make_session` in which those made-up public
+names lead to it, so the real address checks stay in the way of every test request);
+`local_session(port, *names, extra=, guarded=)` and `FakeResolver(table)` are the pieces behind
+it (`guarded` is a made-up DNS behind the real `PublicOnlyResolver`); `closed_port()`.
+`FakeSearch(answers)` and `FakePages(pages)` stand in for `websearch.Search` and
+`tools.web.PageReader`; `hits(n)` makes results. For the loop: `tool_context(**overrides)` (a
+`ToolContext`; `ctx.steps` collects `update_step` calls), `FakeTool(name, results)`,
+`ScriptedCompleter(script)` with `said(content, calls=[call(name, args)])` in the shape of
+`llamasrv`'s chat result.
 
 ## tools/ui_preview.py
 Serves `oracle/web` and fakes the whole HTTP API in memory (`--first-run`, `--unauth`, `--remote`;

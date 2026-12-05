@@ -27,9 +27,13 @@ from oracle import hardware as hardware_mod
 from oracle import llamasrv
 from oracle import models as models_mod
 from oracle import remote as remote_mod
-from oracle.config import CHOICES, MAX_IDLE_UNLOAD_MINUTES, ConfigStore, Paths, default_settings
+from oracle.config import (
+    CHOICES, INT_RANGES, MAX_IDLE_UNLOAD_MINUTES, MAX_SEARXNG_URL, SCREEN_KEEP_DAYS, ConfigStore, Paths, ToolState,
+    clean_searxng_url, default_settings,
+)
 from oracle.schema import (
     MSG_SETTINGS_STALE,
+    MSG_WEB_OFF_IN_CHAT,
     CatalogEntry,
     Chat,
     ChatSummary,
@@ -39,11 +43,18 @@ from oracle.schema import (
     Model,
     ModelSettings,
     NotFound,
+    NotYet,
+    Project,
+    ProjectFile,
+    ProjectSummary,
     RemoteStatus,
+    ScreenCheck,
+    ScreenTest,
     Settings,
     Status,
     StreamEvent,
     UserError,
+    WebStatus,
 )
 
 log = logging.getLogger(__name__)
@@ -83,7 +94,15 @@ _SETTING_LABELS = {
     "autoLoadLastModel": "Load the last model at startup", "requireLoginOnPC": "Require pairing on this PC too",
     "checkUpdates": "Check for updates", "digitalRain": "Background animation", "sendWithEnter": "Send with Enter",
     "keepAwake": "Keep this PC awake",
+    "webSearch": "Web search", "webSearchDefault": "Web search in new chats",
+    "searxngUrl": "The address of your own search service", "screenControl": "Screen control",
+    "screenMaxActions": "Actions per screen run", "screenMaxMinutes": "Minutes per screen run",
+    "screenKeepDays": "How long screenshots are kept",
 }
+MSG_SCREEN_CONFIRM = "Oracle 2.0 asks before every action."
+MSG_SEARXNG_URL = (f"The address of your own search service must start with http:// or https:// and have no "
+                   f"user name or password (at most {MAX_SEARXNG_URL} characters).")
+MSG_SCREEN_KEEP_DAYS = "Screenshots can be kept for 0 days (deleted after each run), 1 day or 7 days."
 _MODEL_SETTINGS_KEYS = {
     "contextSize", "gpuLayers", "thinking", "temperature", "topP", "topK", "minP",
     "presencePenalty", "vision", "systemPrompt",
@@ -200,6 +219,14 @@ class App:
         self.remote = remote_mod.RemoteManager(remote_mod.Tailscale(), cfg["port"],
                                                state_path=self.paths.remote_state)
         self.gateway = None  # created in start()
+
+        # The toolkit of Oracle 2.0. What Oracle found out by itself (never settings):
+        self.toolstate = ToolState(self.paths.toolstate_file)
+        # Each part is None until its package wires it in. Status.features lists what is there
+        # (see _features), and until then the Backend methods of a part answer NotYet.
+        self.toolkit: Any = None  # oracle.toolkit.Toolkit: tools in chats, web search
+        self.project_store: Any = None  # oracle.projects.ProjectStore
+        self.screen: Any = None  # oracle.screen.ScreenController
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -349,7 +376,14 @@ class App:
             "remote": dict(self._remote_status),
             "hardware": {"text": hardware_mod.summary(self._hw) if self._hw else "Checking your PC…"},
             "firstRun": not (engine_ready and has_models),
+            "features": self._features(),
         }
+
+    def _features(self) -> list[str]:
+        """Status.features: the parts of the toolkit this Oracle really has. Clients show
+        Projects, the tools menu and the screen-control banner only for a name listed here."""
+        parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
+        return [name for name, part in parts if part is not None]
 
     def subscribe(self) -> _Subscription:
         sub = _Subscription(self)
@@ -1635,7 +1669,15 @@ class App:
             c["generating"] = self.chat_manager.generating(c["id"])
         return out
 
-    async def create_chat(self, title: str = "", system_prompt: str = "") -> Chat:
+    def _check_chat_extras(self, project_id: Optional[str], tools: Optional[dict]) -> None:
+        """Until the toolkit is wired in, a chat can't be put into a project and none of its
+        switches can be turned on. "No project" and "off" are what every chat has: accepted."""
+        if project_id or (tools and (tools.get("web") or tools.get("screen"))):
+            raise NotYet()
+
+    async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
+                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> Chat:
+        self._check_chat_extras(project_id, tools)
         if not system_prompt:
             mid = self.config.get()["lastModelId"]
             system_prompt = self.config.get()["models"].get(mid, {}).get("systemPrompt", "") if mid else ""
@@ -1647,7 +1689,10 @@ class App:
         return chat
 
     async def update_chat(self, chat_id: str, title: Optional[str] = None,
-                          system_prompt: Optional[str] = None, starred: Optional[bool] = None) -> Chat:
+                          system_prompt: Optional[str] = None, starred: Optional[bool] = None, *,
+                          project_id: Optional[str] = None, tools: Optional[dict] = None,
+                          from_pc: bool = False, by: str = "") -> Chat:
+        self._check_chat_extras(project_id, tools)
         return await self.chat_store.update_async(chat_id, title=title, system_prompt=system_prompt,
                                                   starred=starred)
 
@@ -1656,13 +1701,18 @@ class App:
             await self.chat_manager.stop(chat_id)
         self.chat_store.delete(chat_id)
 
-    async def send_message(self, chat_id: str, content: str,
-                           images: Optional[list[str]] = None) -> tuple[Message, str]:
+    async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
+                           from_pc: bool = False, via: str = "", force: str = "") -> tuple[Message, str]:
+        # from_pc and via (who sent it) are for the tool loop, which is not wired in yet.
+        if force:
+            raise UserError(MSG_WEB_OFF_IN_CHAT, 409)  # no chat can have web search on yet
         if images and not self._model_vision(self.config.get()["lastModelId"]):
             raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
         return await self.chat_manager.send(chat_id, content, images or [])
 
-    async def regenerate(self, chat_id: str) -> str:
+    async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "") -> str:
+        if force:
+            raise UserError(MSG_WEB_OFF_IN_CHAT, 409)
         return await self.chat_manager.regenerate(chat_id)
 
     async def stop_generation(self, chat_id: str) -> None:
@@ -1670,6 +1720,81 @@ class App:
 
     def stream_chat(self, chat_id: str) -> AsyncIterator[StreamEvent]:
         return self.chat_manager.stream(chat_id)
+
+    # ------------------------------------------------------------------
+    # the toolkit: projects, web search, screen control, the test report
+    # ------------------------------------------------------------------
+    #
+    # Stubs: each answers "This isn't available yet." (NotYet, HTTP 501) until the package that
+    # owns the part fills it in. The gateway, its checks and docs/API.md are complete already.
+
+    async def projects(self) -> list[ProjectSummary]:
+        raise NotYet()
+
+    async def create_project(self, name: str, description: str = "", instructions: str = "", *,
+                             by: str = "pc") -> Project:
+        raise NotYet()
+
+    async def get_project(self, project_id: str) -> Project:
+        raise NotYet()
+
+    async def update_project(self, project_id: str, *, name: Optional[str] = None,
+                             description: Optional[str] = None, instructions: Optional[str] = None,
+                             starred: Optional[bool] = None, by: str = "pc") -> Project:
+        raise NotYet()
+
+    async def delete_project(self, project_id: str, *, delete_chats: bool = False, by: str = "pc") -> None:
+        raise NotYet()
+
+    def check_project_upload(self, project_id: str, size: int) -> None:
+        raise NotYet()
+
+    async def add_project_file(self, project_id: str, name: str, data: bytes, *, added_by: str) -> ProjectFile:
+        raise NotYet()
+
+    async def delete_project_file(self, project_id: str, file_id: str, *, by: str = "pc") -> None:
+        raise NotYet()
+
+    async def project_file_text(self, project_id: str, file_id: str, offset: int = 0,
+                                limit: int = 20_000) -> dict:
+        raise NotYet()
+
+    def project_file_path(self, project_id: str, file_id: str) -> tuple[Path, str]:
+        raise NotYet()
+
+    async def web_status(self) -> WebStatus:
+        raise NotYet()
+
+    async def web_test(self) -> WebStatus:
+        raise NotYet()
+
+    async def stop_screen(self) -> None:
+        """Stop a screen run. Nothing to do while none can exist: stopping always works."""
+
+    async def screen_check(self) -> ScreenCheck:
+        raise NotYet()
+
+    async def screen_test(self) -> ScreenTest:
+        raise NotYet()
+
+    def screenshot_path(self, chat_id: str, run_id: str, n: int) -> Path:
+        raise NotYet()
+
+    async def delete_screenshots(self) -> None:
+        raise NotYet()
+
+    async def diagnose(self) -> dict:
+        raise NotYet()
+
+    def locked_reason(self, *, from_pc: bool) -> str:
+        """Empty normally; while Oracle controls the screen, the sentence a caller gets with 423
+        (schema.MSG_LOCKED_PC or MSG_LOCKED_DEVICE). No screen run can exist yet."""
+        return ""
+
+    async def confirm_native(self, what: str) -> bool:
+        """The question on the PC itself before a guarded action (schema.NATIVE_CONFIRMATIONS).
+        True at once while screen control is switched off, which it always is for now."""
+        return True
 
     # ------------------------------------------------------------------
     # settings
@@ -1743,7 +1868,29 @@ class App:
         out: dict[str, Any] = {}
         for key, v in incoming.items():
             default = defaults[key]
-            if key in CHOICES:
+            if key == "screenConfirm":
+                if v != "each":
+                    raise UserError(MSG_SCREEN_CONFIRM)
+            elif key == "screenControl":
+                if not isinstance(v, bool):
+                    raise UserError(f"{_SETTING_LABELS[key]} must be on or off (true or false).")
+                if v and not old.get(key):
+                    raise NotYet()  # until screen control is wired in, it can't be switched on
+            elif key in INT_RANGES:
+                lo, hi = INT_RANGES[key]
+                if (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                        or v != int(v) or not lo <= v <= hi):
+                    raise UserError(f"{_SETTING_LABELS[key]} must be a whole number from {lo} to {hi}.")
+                v = int(v)
+            elif key == "screenKeepDays":
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or v not in SCREEN_KEEP_DAYS:
+                    raise UserError(MSG_SCREEN_KEEP_DAYS)
+                v = int(v)
+            elif key == "searxngUrl":
+                v = clean_searxng_url(v)
+                if v is None:
+                    raise UserError(MSG_SEARXNG_URL)
+            elif key in CHOICES:
                 if v not in CHOICES[key]:
                     raise UserError(f"{_SETTING_LABELS.get(key, key)} must be one of: "
                                     f"{', '.join(CHOICES[key])}.")

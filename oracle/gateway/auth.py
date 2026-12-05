@@ -51,6 +51,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from oracle.config import write_json_atomic
+from oracle.netguard import FETCH_UA_MARK
 from oracle.schema import Device, UserError
 
 log = logging.getLogger(__name__)
@@ -119,6 +120,7 @@ MSG_DEVICES_UNREADABLE = ("Oracle couldn't open its list of paired devices, so i
                           "Restart Oracle and try again.")
 MSG_API_ONLY = ("This key only works with the OpenAI-compatible API (/v1). To use the Oracle app on this "
                 "device, pair it with a new code from your PC.")
+MSG_OWN_READER = "Oracle's page reader can't open Oracle itself."
 GENERIC_ERROR = "Something went wrong inside Oracle. Details are in the log."
 
 CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
@@ -1123,6 +1125,21 @@ class Auth:
                             f"http://127.0.0.1:{port}/ instead.", 403)
 
     @staticmethod
+    def from_own_reader(request: web.BaseRequest) -> bool:
+        """True when the request names itself as Oracle's own page reader (its User-Agent holds
+        ``OracleLocalAI/``, as every request of the web tools does). The reader runs on this PC
+        as the owner, so a page read that reached Oracle's own ports would otherwise be trusted
+        like the owner's browser."""
+        return any(FETCH_UA_MARK.lower() in value.lower() for value in request.headers.getall("User-Agent", []))
+
+    @staticmethod
+    def check_not_own_reader(request: web.BaseRequest) -> None:
+        """Refuse (403) Oracle's own page reader on every route. The network guard
+        (oracle.netguard) already keeps it away from this PC; this is the second lock."""
+        if Auth.from_own_reader(request):
+            raise UserError(MSG_OWN_READER, 403)
+
+    @staticmethod
     def client_ip(request: web.BaseRequest) -> str:
         """The client's IP for rate limits and the devices list. Behind
         tailscale serve (a loopback peer with X-Forwarded-Host and
@@ -1176,6 +1193,8 @@ class Auth:
         paired on this PC before that rule existed is tied to the PC the first
         time its cookie arrives from the PC (a cookie that does was stored for
         127.0.0.1 or localhost, so it lives in a browser here)."""
+        if self.from_own_reader(request):
+            return AuthResult(None, None, False)  # never local, never signed in (see check_not_own_reader)
         try:
             from_pc = self.is_local_request(request)
         except Exception:  # pragma: no cover - defensive: fail closed
