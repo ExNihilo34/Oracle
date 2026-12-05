@@ -3,7 +3,7 @@
 //   node --test tests/web/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PACE, paceStep, arrivalRate, clusterEnd, newReveal, feedReveal, revealStep, revealAll, advance } from '../../oracle/web/assets/ui/typewriter.js';
+import { PACE, paceStep, arrivalRate, clusterEnd, newReveal, feedReveal, revealStep, revealAll, advance, gateAt, gateOpen } from '../../oracle/web/assets/ui/typewriter.js';
 import { renderMarkdown, renderMarkdownBlocks, normalizeMarkdown } from '../../oracle/web/assets/markdown.js';
 
 const FRAME = 1000 / 60;
@@ -517,4 +517,37 @@ test('open: only the very end is treated that way, and plain renderMarkdown neve
   // A link without an address has no href at all (nothing to click, nothing unsafe).
   assert.doesNotMatch(openHtml('[x](javascript:alert(1)'), /href/);
   assert.doesNotMatch(openHtml('[<img src=x onerror=alert(1)>'), /<img/);
+});
+
+// ---- tools: a step waits behind the reveal (design 1.1, "Tools and the typewriter") -----------
+
+test('a step waits behind the reveal of the text that arrived before it', () => {
+  const text = 'Let me look that up so the answer is current.';
+  const content = newReveal('', 0);
+  const reasoning = newReveal('', 0);
+  feedReveal(content, 0);
+  // The step arrives when all of this text has arrived, but little of it is on screen.
+  const gate = gateAt(text.length, 0);
+  revealStep(content, text, FRAME);
+  assert.ok(content.shown < text.length);
+  assert.equal(gateOpen(gate, content, reasoning), false, 'the step is not shown before the text in front of it');
+  let now = FRAME;
+  while (revealStep(content, text, (now += FRAME), true)) { /* the reply ends: the rest is typed out */ }
+  assert.equal(content.shown, text.length);
+  assert.equal(gateOpen(gate, content, reasoning), true, 'once that text is on screen, so is the step');
+});
+
+test('a step also waits for the thinking before it, and a snapshot opens every gate', () => {
+  const thinking = 'I should search for this.';
+  const reasoning = newReveal('', 0);
+  feedReveal(reasoning, 0);
+  const gate = gateAt(0, thinking.length);
+  revealStep(reasoning, thinking, FRAME);
+  assert.equal(gateOpen(gate, null, reasoning), false);
+  revealAll(reasoning, thinking);
+  assert.equal(gateOpen(gate, null, reasoning), true);
+  // No gate (a step from a snapshot or a finished reply) or no reveal running: shown at once.
+  assert.equal(gateOpen(undefined, null, null), true);
+  assert.equal(gateOpen(gateAt(500, 500), null, null), true);
+  assert.deepEqual(gateAt(-3, 2.7), { content: 0, reasoning: 2 });
 });

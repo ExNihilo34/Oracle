@@ -478,6 +478,8 @@ class Toolkit:
                  device_name=..., today=date.today)
     search: websearch.Search; pages: PageReader         # one each for the PC (a test may swap them)
     async def plan(self, chat, *, from_pc, model_id, force="") -> RunPlan
+    async def project_knowledge(self, project_id, *, model_id, n_ctx, can_search, web_on, system_prompt="",
+                                count_exact, tags=(), screen=False) -> (projects.Knowledge, budget_ctx)
     def force_problem(self, chat, model_id, force) -> str          # "" or the 409 sentence
     def availability(self, model_id, *, from_pc, chat=None) -> dict  # {"web": "", "screen": "..."}
     async def close(self) -> None
@@ -500,6 +502,19 @@ def in_test_mode(environ=None) -> bool;  def make_test_tools() -> list[Tool];  d
   (the context size after a reload). `per_tool = loop.PER_TOOL`, `step_extra = {"presence_penalty": 0}`.
 * **"Web search was switched on from {device}."** once, on the first reply after a paired device
   that did not send the message switched web search on (`Chat.tools.webBy`); never for the PC.
+* **Projects** (design 5.4), for a chat whose `projectId` names a project that exists (one that is
+  gone is ignored: an ordinary chat): `project_knowledge` works out `full_budget` (F_other = the
+  chat's prompt, the project's head, and the web tools when they are offered, which also keep their
+  T_min) and asks `ProjectStore.knowledge` (counts through the answering model). The project block
+  comes before the tools section in the one system message. "full": every file text passes the
+  control-token check once per project version and model (kept in memory), and each file is a
+  source (`read: true`; 20 numbers stay free when web search is on). "search" / "auto": the best
+  passages for the newest user message (with the one before when it is short) go into
+  `plan.user_prefix` (checked like a tool result) and are sources 1, 2, 3...; "search" adds
+  `search_files` and `read_file` after the web tools. When the tools' share doesn't fit, they are
+  dropped and the list loses its lines about them (the passages stay). Instructions over 25 % of
+  the budget context end the reply with `instructions_problem`'s sentence (`plan.error`). A reply
+  with project text budgets against `min(n_ctx, 32,768)`, and its history is always sized.
 * **Test mode** (`ORACLE_TEST_TOOLS=1`, read once by `App.__init__`, never in the installed
   program): `canned_web()` answers searches and pages from three example.org/.com/.net texts without
   the network, and a message that names `get_code` gets that tool forced with `max_rounds=1`
@@ -1203,10 +1218,10 @@ What the gateway does for the toolkit of Oracle 2.0 (the backend decides, the ga
 `App.toolstate` (`config.ToolState`), and three attributes for the parts of the toolkit:
 `App.toolkit` (`oracle.toolkit.Toolkit`, wired in), `App.project_store`
 (`oracle.projects.ProjectStore`) and `App.screen` (`oracle.screen.ScreenController`), the last two
-`None` until their part is wired in. `Status.features` is derived from them (`_features()`:
+`None` until their part is wired in (the project store is). `Status.features` is derived from them (`_features()`:
 `"tools"`, `"projects"`, `"screen"` for each that is not `None`), so wiring a part in is what
 announces it to the clients. Until then the `Backend` methods of that part raise `schema.NotYet`
-(501), a chat can't be given a project or screen control (`_check_chat_extras`), and turning
+(501), a chat can't be given screen control (`_check_chat_extras`), and turning
 `screenControl` on is refused with `NotYet`. `stop_screen()` does nothing, `locked_reason()`
 answers `""` and `confirm_native()` answers True. `_check_settings` validates the eight new
 settings (plain sentences, 400).
@@ -1226,6 +1241,26 @@ Tools in chats (wired in):
 * `web_status()` = `{"enabled": webSearch, "providers": search.health()}`; `web_test()` adds one
   live query per service and `"offline"`. `stop()` closes the search and page connections.
 * `App.testing`: `ORACLE_TEST_TOOLS` as read at start (see `oracle/toolkit.py`).
+
+Projects (wired in): `App.project_store = ProjectStore(paths.projects_dir, tokenize=_count_tokens)`,
+handed to the toolkit as `projects=`; `start()` starts reading files left waiting, `stop()` shuts
+the reader down, deleting a downloaded model drops its token counts (`forget_model`).
+* `_count_tokens(model_id, text)`: `/tokenize` only for a model whose process runs; callers ask
+  only while it is loaded and awake (the Projects page) or a reply is running.
+* `get_project` / `create_project` / `update_project` add `knowledge`, worked out as for a new chat
+  in the project (the model's own system prompt; web search as `webSearch` and `webSearchDefault`
+  give it): `tokens`, `exact`; `modelId`, `modelName` with a selected model; `mode`, `budget`,
+  `canSearch` when its context size is known (now, or from `ToolState.caps`); `contextSize` only
+  while it is loaded or asleep.
+* `delete_project(delete_chats=...)`: the chats first (deleted, or taken out of the project), then
+  the folder. Project writes run in a worker thread.
+* A chat's `projectId` must name a project (404 `MSG_PROJECT_GONE`); one whose project is gone is
+  left out of `chats()` / `get_chat()` / `update_chat()` answers and cleared by the next
+  `update_chat`.
+* `_device_wrote(chat_ids, who)`: a write by a caller that is not the PC (a message, regenerate,
+  the system prompt, `projectId` or web switch of a chat; the name, description, instructions or
+  files of its project) calls `screen.disarm(chat_id, "Switched off: this chat was changed from
+  {device}.")` for every armed chat concerned. Does nothing while `App.screen` is `None`.
 
 ## oracle/winsys.py
 ```python

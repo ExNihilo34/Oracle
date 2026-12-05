@@ -2,12 +2,15 @@
 // with the greeting decode, and the composer dock.
 import { api, readSSE } from '../api.js';
 import { renderMarkdown, renderMarkdownBlocks, normalizeMarkdown } from '../markdown.js';
-import { PACE, newReveal, feedReveal, revealStep, revealAll } from './typewriter.js';
+import { PACE, newReveal, feedReveal, revealStep, revealAll, gateAt, gateOpen } from './typewriter.js';
 import { h, icon, mark, iconButton, clear, fmtNumber, greetingFor, kbd, copyText, announce, isIOS, isStandalone, isPhone, reducedMotion, storage } from './dom.js';
 import { state, set, on, notify, navigate } from './store.js';
 import { openMenu } from './overlay.js';
 import { toast } from './toasts.js';
 import { createComposer, modelInfo } from './composer.js';
+import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workLabel, summaryParts, stepLine, sourceList,
+  sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon } from './steps.js';
+import { webState, draftTools, resetDraftTools } from './toolsmenu.js';
 import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './chatops.js';
 
 const SUGGESTIONS = [
@@ -137,6 +140,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   let typing = null;
   let instant = false; // Stop was pressed: what still arrives of this reply is shown as it comes
   const afterDraw = []; // things to do once the reply is on screen in full ("Reply finished.")
+  // Where each tool step of a reply came in: message id -> step id -> gate (typewriter.js, gateAt).
+  // A step is drawn once the text and thinking that arrived before it are on screen.
+  const gates = new Map();
   // A message (or a retry) is on its way to the PC and the reply hasn't started there yet. Until it
   // has, the PC has nothing to stop or to stream, so Stop is remembered and applied afterwards.
   let sending = false;
@@ -258,6 +264,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (pairTip() && isIOS && !isStandalone() && storage('tipDismissed') !== '1') {
       const close = iconButton('x', 'Dismiss tip', { size: 14, onClick: () => { storage('tipDismissed', '1'); renderFoot(); } });
       foot.appendChild(h('div', { class: 'tip' }, icon('share', 16), h('span', {}, 'Tip: tap Share → Add to Home Screen to use Oracle like an app.'), close));
+    } else if (webState().on) {
+      foot.append(icon('globe', 12), 'Runs on your PC. Web search is on: search words go to the internet.');
     } else {
       foot.append(icon('lock', 12), 'Runs privately on your PC.');
     }
@@ -464,18 +472,27 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   function assistantNode(m) {
     const modelEl = h('div', { class: 'msg-model', hidden: true });
     const thinkLabel = h('span', { class: 'thinking-label' });
-    const thinkToggle = h('button', { type: 'button', class: 'thinking-toggle', 'aria-expanded': 'false' }, icon('clock', 16), thinkLabel, icon('chevronRight', 14, 'chev'));
+    const thinkIcon = h('span', { class: 'thinking-icon', hidden: true });
+    const thinkToggle = h('button', { type: 'button', class: 'thinking-toggle', 'aria-expanded': 'false' }, thinkIcon, thinkLabel, icon('chevronRight', 14, 'chev'));
     const thinkBody = h('div', { class: 'thinking-body md', hidden: true });
-    const thinking = h('div', { class: 'thinking', hidden: true }, thinkToggle, thinkBody);
+    // A reply that used tools: the same row, opened to one timeline (thinking, step, thinking, ...).
+    const workBody = h('div', { class: 'work-body', hidden: true });
+    const thinking = h('div', { class: 'thinking', hidden: true }, thinkToggle, thinkBody, workBody);
     const body = h('div', { class: 'md msg-body' });
     const dot = h('span', { class: 'stream-dot', 'aria-hidden': 'true' });
+    const sources = h('div', { class: 'msg-sources', hidden: true });
+    const notes = h('div', { hidden: true });
     const notice = h('div', { hidden: true });
     const copyBtn = iconButton('copy', 'Copy reply', { size: 16, tip: 'Copy' });
     const retryBtn = iconButton('retry', 'Retry', { size: 16, tip: 'Retry' });
+    const searchBtn = h('button', { type: 'button', class: 'msg-search', hidden: true }, icon('globe', 16), 'Search the web for this');
     const stats = h('span', { class: 'msg-stats' });
-    const actions = h('div', { class: 'msg-actions', hidden: true }, copyBtn, retryBtn, stats);
-    const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, thinking, body, notice, actions);
-    const node = { el, role: 'assistant', modelEl, thinking, thinkToggle, thinkLabel, thinkBody, body, dot, notice, actions, copyBtn, retryBtn, stats, last: {}, md: null, thinkMd: null, msg: m };
+    const actions = h('div', { class: 'msg-actions', hidden: true }, copyBtn, retryBtn, searchBtn, stats);
+    const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, thinking, body, sources, notes, notice, actions);
+    const node = {
+      el, role: 'assistant', modelEl, thinking, thinkToggle, thinkIcon, thinkLabel, thinkBody, workBody, body, dot, sources, notes, notice, actions,
+      copyBtn, retryBtn, searchBtn, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
+    };
     thinkToggle.addEventListener('click', () => {
       const id = node.msg.id;
       if (expanded.has(id)) expanded.delete(id);
@@ -492,14 +509,36 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       } else toast("Couldn't copy. Select the text and copy it instead.", { kind: 'error' });
     });
     retryBtn.addEventListener('click', () => regenerate());
+    searchBtn.addEventListener('click', () => regenerate({ force: 'web_search' }));
     return node;
   }
 
+  // A window made narrower or wider: the Sources rows fold their chips again (two rows at most).
+  let refitFrame = 0;
+  window.addEventListener('resize', () => {
+    cancelAnimationFrame(refitFrame);
+    refitFrame = requestAnimationFrame(() => {
+      for (const box of document.querySelectorAll('.msg-sources > .sources')) fitSourcesRow(box);
+    });
+  });
+
+  /** Opens the work row of a reply at the list of all its sources ("+12 results"). */
+  function openSources(node) {
+    expanded.add(node.msg.id);
+    node.last.expanded = null;
+    updateAssistant(node, node.msg, node.opts);
+    const list = node.workBody.querySelector('.step-sources');
+    if (!list) return;
+    list.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    list.querySelector('a, button')?.focus({ preventScroll: true });
+  }
+
   /** Render markdown into el. Text the renderer can't handle is shown as plain text, so one odd reply never hides the chat. */
-  function setMarkdown(el, text) {
+  function setMarkdown(el, text, onBlock = null) {
     try {
       el.innerHTML = renderMarkdown(text);
       el.classList.remove('is-plain');
+      onBlock?.(el);
     } catch (err) {
       console.warn('markdown failed', err);
       el.textContent = text;
@@ -513,10 +552,12 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
    * alone, and of the others only what is different is touched (patch), so a long reply costs no
    * more per frame than a short one, and a selection in it survives. st is what the last call for
    * this el returned; returns the same for the next call (null once the text is final).
+   * onBlock(blockEl) is called for every block that was drawn or changed (and with el itself after
+   * a whole redraw): the pass of ui/steps.js (citations, the live link rule) runs there.
    */
-  function drawMarkdown(el, st, text, live, caret = null) {
+  function drawMarkdown(el, st, text, live, caret = null, onBlock = null) {
     if (!st && !live) {
-      setMarkdown(el, text);
+      setMarkdown(el, text, onBlock);
       return null;
     }
     try {
@@ -538,6 +579,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           const fresh = blockElement(b.html);
           el.insertBefore(fresh, ref ? ref.nextSibling : el.firstChild);
           st.tail[k] = { html: b.html, el: fresh };
+          onBlock?.(fresh);
         } else if (old.html !== b.html) {
           const fresh = blockElement(b.html);
           if (fresh.nodeName === old.el.nodeName) patch(old.el, fresh, caret);
@@ -546,6 +588,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
             old.el = fresh;
           }
           old.html = b.html;
+          onBlock?.(old.el);
         }
         ref = st.tail[k].el;
       });
@@ -563,6 +606,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       // Final: what is on screen must be exactly the ordinary rendering of the whole text.
       const whole = renderMarkdown(src);
       if (st.kept.join('') + blocks.map((b) => b.html).join('') !== whole) el.innerHTML = whole;
+      onBlock?.(el);
       return null;
     } catch (err) {
       console.warn('markdown failed', err);
@@ -572,11 +616,124 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }
   }
 
+  const thinkMs = (m) => m.stats?.thinkingMs || (m._thinkStart && m._thinkEnd ? m._thinkEnd - m._thinkStart : 0);
+
   function thinkingText(m) {
     if (m.pending && !m.content) return { text: 'Thinking…', live: true };
-    const ms = m.stats?.thinkingMs || (m._thinkStart && m._thinkEnd ? m._thinkEnd - m._thinkStart : 0);
+    const ms = thinkMs(m);
     if (ms) return { text: `Thought for ${Math.max(1, Math.round(ms / 1000))} s`, live: false };
     return { text: 'Thought for a few seconds', live: false };
+  }
+
+  /**
+   * The steps of m that are on screen. While m is being typed out, a step waits until the text and
+   * thinking that arrived before it are shown (its gate, see the "step" event); then it appears at
+   * once. Steps the page found already there (a chat opened, a snapshot) have no gate.
+   */
+  function shownSteps(m) {
+    const steps = stepsOf(m);
+    const t = typing && typing.id === m.id ? typing : null;
+    if (!t) return steps;
+    const g = gates.get(m.id);
+    return steps.filter((st) => gateOpen(g?.get(st.id), t.content, t.reasoning));
+  }
+
+  /** The addresses the reply being written may link to (the live link rule), or null when it doesn't apply. */
+  function linkRule(node, m) {
+    const chat = state.chat;
+    if (!chat || !guardsLinks(chat, m)) return null;
+    const key = `${chat.messages.length}|${(m.sources || []).length}|${(chat.messages.at(-2)?.content || '').length}`;
+    if (node.allowed?.key !== key) node.allowed = { key, set: allowedAddresses(chat, m.sources || []) };
+    return node.allowed.set;
+  }
+
+  /** Say each step once, politely, when it starts and when it ends (never letter by letter). */
+  function announceSteps(node, m, steps) {
+    for (const st of steps) {
+      const say = st.status === 'error' || st.status === 'refused' ? [st.title, st.error].filter(Boolean).join('. ') : st.title || '';
+      const key = `${st.status}|${say}`;
+      if (node.said.get(st.id) === key) continue;
+      node.said.set(st.id, key);
+      if (m.pending && say && st.status !== 'stopped') announce(say);
+    }
+  }
+
+  /** The kind of tool the work row's icon shows: the step happening now, else the first one. */
+  function rowKind(steps) {
+    return (steps.find((st) => st.status === 'running' || st.status === 'waiting') || steps[0]).kind;
+  }
+
+  /** The label of the thinking or work row: a live label shimmers, a finished summary is quiet. */
+  function drawRowLabel(node, label, tools, steps) {
+    node.thinkLabel.classList.toggle('is-live', label.live);
+    if (tools && !label.live) {
+      node.thinkLabel.replaceChildren(...summaryParts(label.text).flatMap((p, i) => [
+        i ? h('span', { class: 'sep', 'aria-hidden': 'true' }, ' · ') : null,
+        h('span', { class: p.failed ? 'is-failed' : '' }, p.text)]).filter(Boolean));
+    } else node.thinkLabel.textContent = label.text;
+    // A reply without tools keeps the Thinking row as it was (no icon in front).
+    node.thinkIcon.hidden = !tools;
+    if (tools) {
+      node.thinkIcon.replaceChildren(icon(stepIcon(rowKind(steps)), 16));
+    }
+  }
+
+  /**
+   * The opened work row: thinking passages and step lines in the order they happened, then (once
+   * the reply is finished) every source with its number. Parts that didn't change stay as they are;
+   * only the passage being written grows.
+   */
+  function drawTimeline(node, m, reasoning, steps, live, thinkLive) {
+    const tl = node.tl;
+    const items = timeline(reasoning, steps);
+    const want = [];
+    items.forEach((it, k) => {
+      if (it.type === 'step') {
+        const key = `s:${it.step.id}`;
+        const sig = JSON.stringify(it.step);
+        let rec = tl.items.get(key);
+        if (!rec || rec.sig !== sig) {
+          const el = stepLine(it.step);
+          rec?.el.replaceWith(el);
+          rec = { el, sig };
+          tl.items.set(key, rec);
+        }
+        want.push(rec.el);
+        return;
+      }
+      const key = `t:${it.start}`;
+      let rec = tl.items.get(key);
+      if (!rec) {
+        rec = { el: h('div', { class: 'work-think md' }), text: null, md: null, live: false };
+        tl.items.set(key, rec);
+      }
+      const passageLive = thinkLive && k === items.length - 1;
+      if (rec.text !== it.text || rec.live !== passageLive) {
+        rec.md = drawMarkdown(rec.el, rec.md, it.text, passageLive);
+        rec.text = it.text;
+        rec.live = passageLive;
+      }
+      want.push(rec.el);
+    });
+    const srcs = live ? [] : sourcesOf(m);
+    if (srcs.length) {
+      const sig = JSON.stringify(srcs);
+      let rec = tl.items.get('sources');
+      if (!rec || rec.sig !== sig) {
+        const el = sourceList(srcs);
+        rec?.el.replaceWith(el);
+        rec = { el, sig };
+        tl.items.set('sources', rec);
+      }
+      want.push(rec.el);
+    }
+    const keep = new Set(want);
+    for (const [key, rec] of tl.items) if (!keep.has(rec.el)) { rec.el.remove(); tl.items.delete(key); }
+    let ref = node.workBody.firstChild;
+    for (const el of want) {
+      if (el === ref) { ref = ref.nextSibling; continue; }
+      node.workBody.insertBefore(el, ref);
+    }
   }
 
   function updateAssistant(node, m, opts) {
@@ -598,34 +755,56 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.modelEl.hidden = !opts.showModel;
       node.modelEl.textContent = m.modelName || '';
     }
-    // Thinking
+    // Thinking, or for a reply that used tools the work row that takes its place
+    const steps = shownSteps(m);
+    const tools = steps.length > 0;
+    announceSteps(node, m, steps);
     const hasThinking = !!m.reasoning && /\S/.test(m.reasoning);
-    node.thinking.hidden = !hasThinking;
-    if (hasThinking) {
-      const t = thinkingText(m);
-      if (L.thinkText !== t.text) {
-        L.thinkText = t.text;
-        node.thinkLabel.textContent = t.text;
-        node.thinkLabel.classList.toggle('is-live', t.live);
+    node.thinking.hidden = !hasThinking && !tools;
+    if (hasThinking || tools) {
+      let label;
+      if (tools) {
+        const gate = gates.get(m.id)?.get(steps[steps.length - 1].id);
+        const writing = gate ? content.length > gate.content : !!content;
+        label = workLabel(m, { live, steps, writing, thinkingMs: thinkMs(m) });
+      } else label = thinkingText(m);
+      const labelKey = `${tools ? 1 : 0}|${label.live ? 1 : 0}|${label.text}|${tools ? rowKind(steps) : ''}`;
+      if (L.thinkText !== labelKey) {
+        L.thinkText = labelKey;
+        drawRowLabel(node, label, tools, steps);
       }
       const isOpen = expanded.has(m.id);
-      if (L.expanded !== isOpen) {
+      if (L.expanded !== isOpen || L.tools !== tools) {
         L.expanded = isOpen;
+        L.tools = tools;
         node.thinkToggle.setAttribute('aria-expanded', String(isOpen));
-        node.thinkBody.hidden = !isOpen;
+        node.thinkBody.hidden = !isOpen || tools;
+        node.workBody.hidden = !isOpen || !tools;
         L.reasoning = null;
       }
       // (Still being written: while the answer hasn't started, or its last letters are on their way.)
-      const thinkLive = live && (!m.content || reasoning.length < m.reasoning.length);
-      if (isOpen && (L.reasoning !== reasoning || L.thinkLive !== thinkLive)) {
+      const thinkLive = live && (!m.content || reasoning.length < (m.reasoning || '').length);
+      if (isOpen && tools) drawTimeline(node, m, reasoning, steps, live, live);
+      else if (isOpen && (L.reasoning !== reasoning || L.thinkLive !== thinkLive)) {
         L.reasoning = reasoning;
         L.thinkLive = thinkLive;
         node.thinkMd = drawMarkdown(node.thinkBody, node.thinkMd, reasoning, thinkLive);
       }
     }
-    // Body
+    // Body: drawn as Markdown, then citations become links to their sources and, while the reply
+    // is being written in a chat with outside text, links the chat doesn't hold become plain text.
+    const srcs = sourcesOf(m);
+    const srcKey = srcs.map((x) => `${x.n}:${x.url || x.fileId || ''}`).join(' ');
     const waiting = live && !content;
-    const waitKey = waiting ? `${hasThinking ? 1 : 0}|${hasThinking ? '' : modelInfo().state}` : '';
+    const waitKey = waiting ? `${hasThinking || tools ? 1 : 0}|${hasThinking || tools ? '' : modelInfo().state}` : '';
+    if (!live && (node.unlinked || (L.srcKey !== undefined && L.srcKey !== srcKey))) {
+      // Finished: what the PC wrote is shown as it is (a link held back while it streamed comes
+      // back if the PC kept it), and citations follow the reply's final sources.
+      node.unlinked = false;
+      node.md = null;
+      L.body = null;
+    }
+    L.srcKey = srcKey;
     if (waiting) {
       if (L.wait !== waitKey) {
         L.wait = waitKey;
@@ -635,7 +814,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         node.body.classList.remove('is-plain');
         node.body.replaceChildren(h('div', { class: 'msg-pending-dots' }, h('span', { class: 'stream-dot' }),
           loading && !hasThinking ? h('span', { class: 'msg-waiting' }, `Waiting for ${modelInfo().name} to finish loading…`) : null));
-        node.body.hidden = hasThinking;
+        node.body.hidden = hasThinking || tools;
       }
     } else if (L.wait || L.body !== content || L.live !== live) {
       if (L.wait) node.body.replaceChildren(); // the waiting dots
@@ -643,9 +822,29 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       L.body = content;
       L.live = live;
       node.body.hidden = !content && !live;
-      node.md = drawMarkdown(node.body, node.md, content, live, node.dot);
+      const allowed = live ? linkRule(node, m) : null;
+      const onBlock = srcs.length || allowed ? (blk) => { if (decorate(blk, { sources: srcs, allowed })) node.unlinked = true; } : null;
+      node.md = drawMarkdown(node.body, node.md, content, live, node.dot, onBlock);
       if (live) placeCaret(node.body, node.dot);
       else node.dot.remove();
+    }
+    // Sources and notices: with Copy and Retry, once the reply is on screen in full.
+    const srcShowKey = live ? '' : JSON.stringify(srcs);
+    if (L.sources !== srcShowKey) {
+      L.sources = srcShowKey;
+      node.sources.hidden = !srcShowKey || !srcs.length;
+      if (node.sources.hidden) node.sources.replaceChildren();
+      else {
+        node.sources.replaceChildren(sourcesRow(srcs, { onMore: () => openSources(node) }));
+        requestAnimationFrame(() => fitSourcesRow(node.sources.firstChild));
+      }
+    }
+    const notes = live ? [] : noticesOf(m);
+    const notesKey = notes.join('\n');
+    if (L.notes !== notesKey) {
+      L.notes = notesKey;
+      node.notes.hidden = !notes.length;
+      node.notes.replaceChildren(...(notes.length ? [noticeLines(notes)] : []));
     }
     // Error / stopped / cut off
     const err = live ? '' : m.error || '';
@@ -685,7 +884,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.copyBtn.hidden = !m.content;
       // A failed reply already offers Retry in its notice: one Retry is enough.
       const noticeHasRetry = !!err && err !== 'Stopped';
-      node.retryBtn.hidden = !(opts.isLast && !opts.generating) || noticeHasRetry;
+      const newest = !!opts.isLast && !opts.generating;
+      node.retryBtn.hidden = !newest || noticeHasRetry;
+      // Small models often answer "I can't browse" with the tool in front of them: one click
+      // writes the reply again with a web search as its first step.
+      node.searchBtn.hidden = !(newest && !err && m.content && !stepsOf(m).length && webState().on);
       const s = m.stats;
       const bits = [];
       if (s && s.tokensPerSecond) bits.push(`${s.tokensPerSecond >= 10 ? Math.round(s.tokensPerSecond) : s.tokensPerSecond.toFixed(1)} tok/s`);
@@ -790,7 +993,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!chat || chat.id !== chatId || !ev || typeof ev.type !== 'string') return false;
     switch (ev.type) {
       case 'snapshot':
-        if (ev.message) upsertMessage(ev.message);
+        if (ev.message) {
+          upsertMessage(ev.message);
+          // Steps the PC already had are shown at once (a reload, a reconnect), each where it was.
+          const g = new Map();
+          for (const st of stepsOf(ev.message)) g.set(st.id, gateAt((ev.message.content || '').length, (ev.message.reasoning || '').length));
+          gates.set(ev.message.id, g);
+        }
         endTyping(); // what the PC has so far is shown at once; what arrives after it is typed out
         chat.generating = true;
         scheduleRender();
@@ -814,6 +1023,24 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           m.content = (m.content || '') + ev.content;
           if (t) feedReveal(t.content, now);
         }
+        m.pending = true;
+        scheduleRender();
+        return false;
+      }
+      case 'step': {
+        if (!ev.step || typeof ev.step !== 'object' || typeof ev.messageId !== 'string') return false;
+        let m = findMsg(ev.messageId);
+        if (!m) {
+          upsertMessage({ id: ev.messageId, role: 'assistant', content: '', reasoning: '', pending: true });
+          m = findMsg(ev.messageId);
+        }
+        // A new step waits behind the text and thinking that arrived before it (rule 1 of "Tools
+        // and the typewriter"); a change to a step that is there already shows at once.
+        let g = gates.get(m.id);
+        if (!g) gates.set(m.id, (g = new Map()));
+        if (typeof ev.step.id === 'string' && !g.has(ev.step.id)) g.set(ev.step.id, gateAt((m.content || '').length, (m.reasoning || '').length));
+        m.steps = mergeStep(m.steps, ev.step);
+        m.sources = mergeSources(m.sources, ev.sources);
         m.pending = true;
         scheduleRender();
         return false;
@@ -934,6 +1161,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     endTyping();
     instant = false;
     nodes.clear();
+    gates.clear();
     clear(thread);
     stick = true;
     set({ chat: null, chatStatus: 'loading', chatError: '' });
@@ -966,6 +1194,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     endTyping();
     instant = false;
     nodes.clear();
+    gates.clear();
+    resetDraftTools();
     clear(thread);
     set({ chat: null, chatStatus: 'idle', chatError: '' });
     renderMode();
@@ -1028,7 +1258,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       if (creating) {
         let created;
         try {
-          created = await api.post('/api/chats', { title: '', systemPrompt: '' });
+          // A switch changed in the menu before the chat existed goes with it; otherwise the PC
+          // applies "On in new chats".
+          const tools = draftTools();
+          created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(tools ? { tools } : {}) });
         } catch (err) {
           giveBack(err.message);
           return;
@@ -1036,6 +1269,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         if (state.chat !== chat) { composer.restore(content, images); return; } // the owner moved on meanwhile
         Object.assign(chat, created, { messages: chat.messages, generating: true });
         delete chat._draft;
+        resetDraftTools();
         notify('chat');
         navigate(`#/chat/${chat.id}`);
       }
@@ -1106,7 +1340,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }, 2000);
   }
 
-  async function regenerate() {
+  /** Write the last reply again. force: 'web_search' makes its first step a web search. */
+  async function regenerate({ force = '' } = {}) {
     const chat = state.chat;
     if (!chat || chat.generating || sending) return;
     if (!modelInfo().usable) {
@@ -1128,7 +1363,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     renderThread();
     if (hadFocus) composer.focus();
     try {
-      const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/regenerate`, {});
+      const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/regenerate`, force ? { force } : {});
       if (state.chat !== chat) return;
       if (res.assistantId) {
         const node = nodes.get(placeholder.id);
@@ -1195,6 +1430,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
 
   // ---- subscriptions ---------------------------------------------------------------------
   on('chat route sidebarCollapsed connection auth', renderTopbar);
+  // The line under the message box says when a new chat would send search words to the internet.
+  let footKey = '';
+  on('chat settings status draftTools', () => {
+    const key = `${webState().on}`;
+    if (key !== footKey && main.classList.contains('is-empty')) renderFoot();
+    footKey = key;
+  });
   on('connection', renderBanner);
   on('chat chatStatus', () => scheduleRender());
   on('chats', noticeList);

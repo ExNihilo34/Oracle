@@ -1,6 +1,7 @@
 // Settings: a centred dialog with a left nav on desktop; a full-screen sheet with a grouped list on
-// phones. Pages: General, Models (installed, per-model settings, folders, Download), Connect
-// iPhone (called Devices on other devices), Remote access, llama.cpp, Logs, About.
+// phones. Pages: General, Models (installed, per-model settings, folders, Download), Tools (web
+// search; only when the PC lists "tools" in Status.features), Connect iPhone (called Devices on
+// other devices), Remote access, llama.cpp, Logs, About.
 //
 // On a paired device (not the PC itself) the controls only the PC may use are left out, with one
 // short line saying where to change them instead (see access.js for the list).
@@ -22,6 +23,7 @@ const VC_REDIST_URL = 'https://aka.ms/vc14/vc_redist.x64.exe';
 export const TABS = [
   { id: 'general', label: 'General', icon: 'sliders' },
   { id: 'models', label: 'Models', icon: 'cube' },
+  { id: 'tools', label: 'Tools', icon: 'tool', feature: 'tools' },
   { id: 'iphone', label: 'Connect iPhone', remoteLabel: 'Devices', icon: 'phone' },
   { id: 'remote', label: 'Remote access', icon: 'globe' },
   { id: 'engine', label: 'llama.cpp', icon: 'chip' },
@@ -162,7 +164,8 @@ export async function loadSettings() {
   return settings;
 }
 
-async function saveSettings(patch) {
+/** Save some settings (the PC applies only what changed; a stale page loads them again once). */
+export async function saveSettings(patch) {
   let prev = state.settings || {};
   set({ settings: { ...prev, ...patch } });
   try {
@@ -974,6 +977,91 @@ function remotePage(ctx) {
     group(pc ? 'This PC' : 'Your PC', [row({ label: pc ? 'Keep this PC awake' : 'Keep the PC awake', desc: 'While remote access is on and the PC is plugged in, Windows won’t put it to sleep by itself. Closing a laptop’s lid or choosing Sleep still stops access.', control: settingSwitch('keepAwake', pc ? 'Keep this PC awake' : 'Keep the PC awake') })]));
 }
 
+// ---- Tools ----------------------------------------------------------------------------------
+
+const WEB_PRIVACY = 'When web search is on in a chat, the words the model searches for are sent to a search service (DuckDuckGo, or Mojeek, Wikipedia, or your own SearXNG), and the sites it reads see your internet address, just as when you browse. Your chats stay on this PC. Every search and every page it reads is shown in the chat.';
+const WEB_OFFLINE = "This PC doesn't seem to be connected to the internet.";
+const PROVIDER_DOTS = { ok: 'ok', resting: 'warn', error: 'err' };
+
+/** On a paired device a PC-only switch is shown as its state in words. */
+function stateText(on) {
+  return h('span', { class: 'row-value' }, on ? 'On' : 'Off');
+}
+
+function toolsPage(ctx) {
+  const s = state.settings || {};
+  const pc = !isRemoteClient();
+  let searx = null;
+  if (pc) {
+    searx = h('input', { class: 'input mono', type: 'url', value: s.searxngUrl || '', placeholder: 'http://127.0.0.1:8888', maxlength: '300', 'aria-labelledby': 'set-searxng', spellcheck: 'false', autocomplete: 'off' });
+    const saveSearx = () => {
+      const v = searx.value.trim();
+      if (v === (state.settings?.searxngUrl || '')) return;
+      searx.classList.remove('is-invalid');
+      saveSettings({ searxngUrl: v }).catch(() => searx.classList.add('is-invalid'));
+    };
+    searx.addEventListener('blur', saveSearx);
+    searx.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveSearx(); } });
+    searx.addEventListener('input', () => searx.classList.remove('is-invalid'));
+  }
+  const web = group('Web search', [
+    row({ label: 'Web search', desc: 'Lets the model look things up on the internet in chats where you switch it on.', control: pc ? settingSwitch('webSearch', 'Web search') : stateText(s.webSearch !== false) }),
+    row({ label: 'On in new chats', desc: 'New chats start with web search switched on.', control: pc ? settingSwitch('webSearchDefault', 'On in new chats') : stateText(s.webSearchDefault === true) }),
+    pc
+      ? row({ label: 'Your own SearXNG address (optional)', id: 'set-searxng', desc: 'If you run SearXNG, Oracle searches through it first. Example: http://127.0.0.1:8888', control: searx, cls: 'wrap-control searx-row' })
+      : row({ label: 'Your own SearXNG address', desc: s.searxngUrl ? h('code', { class: 'row-desc mono' }, s.searxngUrl) : 'Not set' }),
+  ], { note: pc ? undefined : pcOnlyNote('You can change these on the PC running Oracle.') });
+
+  // The search services, in the order Oracle tries them, and how each one did last.
+  const list = h('div', { class: 'group-body', 'aria-live': 'polite' }, h('div', { class: 'row' }, h('div', { class: 'row-text' }, h('div', { class: 'skeleton-line', style: { width: '40%' } }))));
+  let testBtn = null;
+  function renderProviders(st) {
+    const rows = [];
+    if (st.offline) rows.push(h('div', { class: 'status-card' }, h('span', { class: 'dot err' }), h('div', { class: 'row-text' }, h('div', { class: 'status-card-title' }, WEB_OFFLINE))));
+    for (const p of Array.isArray(st.providers) ? st.providers : []) {
+      rows.push(h('div', { class: 'row provider-row' }, h('span', { class: `dot ${PROVIDER_DOTS[p.state] || ''}`.trim(), 'aria-hidden': 'true' }),
+        h('div', { class: 'row-text' }, h('div', { class: 'row-desc' }, typeof p.message === 'string' && p.message ? p.message : p.name || ''))));
+    }
+    if (!rows.length) rows.push(h('div', { class: 'row' }, h('div', { class: 'row-text' }, h('div', { class: 'row-desc' }, 'No search service is set up.'))));
+    list.replaceChildren(...rows);
+  }
+  async function load() {
+    try {
+      renderProviders(await api.get('/api/web/status'));
+    } catch (err) {
+      list.replaceChildren(errorBox(err.message, load));
+    }
+  }
+  if (pc) {
+    testBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-focus-key': 'web-test' }, 'Test search');
+    testBtn.addEventListener('click', async () => {
+      if (testBtn.getAttribute('aria-disabled') === 'true') return;
+      testBtn.setAttribute('aria-disabled', 'true');
+      testBtn.replaceChildren(h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Testing…');
+      try {
+        renderProviders(await api.post('/api/web/test', {}));
+      } catch (err) {
+        toast(err.message, { kind: 'error' });
+      }
+      testBtn.removeAttribute('aria-disabled');
+      testBtn.replaceChildren('Test search');
+    });
+  }
+  const services = h('section', { class: 'group' }, h('div', { class: 'group-label' }, h('span', {}, 'Search services'), testBtn), list,
+    h('p', { class: 'group-note' }, pc ? 'Oracle tries them in this order. “Test search” asks each one once.' : 'Oracle tries them in this order.'));
+  load();
+  ctx.watch('settings', () => {
+    // Changed somewhere else (the tray, another device): the switches follow.
+    const now = state.settings || {};
+    for (const [key, label] of [['webSearch', 'Web search'], ['webSearchDefault', 'On in new chats']]) {
+      const sw = web.querySelector(`.switch[aria-label="${label}"]`);
+      if (sw) sw.setAttribute('aria-checked', String(key === 'webSearch' ? now[key] !== false : now[key] === true));
+    }
+    if (searx && document.activeElement !== searx) searx.value = now.searxngUrl || '';
+  });
+  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services);
+}
+
 // ---- llama.cpp ------------------------------------------------------------------------------
 
 /**
@@ -1165,7 +1253,10 @@ function aboutPage() {
     ]));
 }
 
-const PAGES = { general: generalPage, models: modelsPage, iphone: iphonePage, remote: remotePage, engine: enginePage, logs: logsPage, about: aboutPage };
+const PAGES = { general: generalPage, models: modelsPage, tools: toolsPage, iphone: iphonePage, remote: remotePage, engine: enginePage, logs: logsPage, about: aboutPage };
+
+/** A tab that needs a part of Oracle this PC doesn't have (Status.features) is left out. */
+const tabShown = (t) => !t.feature || (Array.isArray(state.status?.features) && state.status.features.includes(t.feature));
 
 // ---------------------------------------------------------------------------------------------
 // Dialog
@@ -1197,7 +1288,7 @@ export function openSettings(tab, sub, { navigateTo, onClose }) {
     const nav = h('nav', { class: 'settings-nav', 'aria-label': 'Settings' },
       h('div', { class: 'settings-nav-head' }, h('h2', { id: 'settings-title' }, 'Settings'), done), tablist);
     const tabs = {};
-    for (const t of TABS) {
+    for (const t of TABS.filter(tabShown)) {
       const b = h('button', { type: 'button', class: 'settings-tab', role: 'tab', id: `settings-tab-${t.id}`, 'aria-selected': 'false', 'aria-controls': 'settings-panel', 'data-tab': t.id },
         icon(t.icon, 16), h('span', {}, tabLabel(t)), icon('chevronRight', 16, 'chev'));
       b.addEventListener('click', () => go(t.id, ''));
@@ -1274,7 +1365,7 @@ function showPage(tab, sub, navigateTo) {
   d.sub = sub || '';
   if (!tab) { d.page.replaceChildren(); return; }
   d.backLabel.textContent = tab === 'models' && d.sub.startsWith('model:') ? 'Models' : 'Settings';
-  const fn = PAGES[tab] || PAGES.general;
+  const fn = (TABS.some((t) => t.id === tab && tabShown(t)) && PAGES[tab]) || PAGES.general;
   const ctx = {
     /** Go to another settings page; asks first when this page has changes that weren't saved. */
     show: (t, s) => d.go(t, s),

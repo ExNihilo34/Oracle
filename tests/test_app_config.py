@@ -449,11 +449,12 @@ async def test_the_toolkit_is_not_wired_in_yet(tmp_path: Path) -> None:
     """What the App answers until the later parts fill it in: only the parts that are there are
     listed in Status.features (web search is), every missing method says so plainly, and what
     always works already works."""
-    from oracle.schema import MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Backend, NotYet, UserError
+    from oracle.schema import MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Backend, NotFound, NotYet, UserError
 
     app = _app(tmp_path)
-    assert app.status()["features"] == ["tools"] and "screen" not in app.status()
-    assert app.toolkit is not None and (app.project_store, app.screen) == (None, None)
+    assert app.status()["features"] == ["tools", "projects"] and "screen" not in app.status()
+    assert app.toolkit is not None and app.project_store is not None and app.screen is None
+    store = app.project_store
     assert isinstance(app.toolstate, config.ToolState) and app.toolstate.path == app.paths.toolstate_file
     # Status.features lists a part as soon as it is there.
     toolkit, app.toolkit = app.toolkit, None
@@ -461,15 +462,11 @@ async def test_the_toolkit_is_not_wired_in_yet(tmp_path: Path) -> None:
     assert app.status()["features"] == ["projects"]
     app.toolkit, app.screen = object(), object()
     assert app.status()["features"] == ["tools", "projects", "screen"]
-    app.project_store = app.screen = None
-    app.toolkit = toolkit
+    app.screen = None
+    app.toolkit, app.project_store = toolkit, store
 
     pid, fid = "abcdef1234567890", "abcdef123456"
     stubs = [
-        lambda: app.projects(), lambda: app.create_project("Roof"), lambda: app.get_project(pid),
-        lambda: app.update_project(pid, name="Roof 2", by="pc"), lambda: app.delete_project(pid, delete_chats=True),
-        lambda: app.add_project_file(pid, "a.txt", b"x", added_by="pc"),
-        lambda: app.delete_project_file(pid, fid, by="pc"), lambda: app.project_file_text(pid, fid, 0, 100),
         lambda: app.screen_check(), lambda: app.screen_test(),
         lambda: app.delete_screenshots(), lambda: app.diagnose(),
     ]
@@ -477,26 +474,35 @@ async def test_the_toolkit_is_not_wired_in_yet(tmp_path: Path) -> None:
         with pytest.raises(NotYet) as refused:
             await call()
         assert (refused.value.message, refused.value.status) == (MSG_NOT_YET, 501)
-    for call in (lambda: app.check_project_upload(pid, 100), lambda: app.project_file_path(pid, fid),
-                 lambda: app.screenshot_path(pid, "abcdefabcdef", 1)):
-        with pytest.raises(NotYet):
+    with pytest.raises(NotYet):
+        app.screenshot_path(pid, "abcdefabcdef", 1)
+    # Projects are wired in: a project that isn't there is simply not found.
+    assert await app.projects() == []
+    for call in (lambda: app.get_project(pid), lambda: app.update_project(pid, name="Roof 2", by="pc"),
+                 lambda: app.delete_project(pid, delete_chats=True),
+                 lambda: app.add_project_file(pid, "a.txt", b"x", added_by="pc"),
+                 lambda: app.delete_project_file(pid, fid, by="pc"), lambda: app.project_file_text(pid, fid, 0, 100)):
+        with pytest.raises(NotFound):
+            await call()
+    for call in (lambda: app.check_project_upload(pid, 100), lambda: app.project_file_path(pid, fid)):
+        with pytest.raises(NotFound):
             call()
     # No screen run can exist: nothing is locked, guarded actions pass, and stopping always works.
     assert app.locked_reason(from_pc=True) == "" and app.locked_reason(from_pc=False) == ""
     assert await app.confirm_native("pair-code") is True and await app.confirm_native("searxngUrl") is True
     assert await app.stop_screen() is None
 
-    # Chats take the new arguments. "No project" and "off" are what every chat has; anything else
-    # but web search waits.
+    # Chats take the new arguments. "No project" and "off" are what every chat has; a project
+    # must exist, and screen control waits.
     chat = await app.create_chat("T", "", project_id="", tools=None, from_pc=True, by="pc")
     chat = await app.update_chat(chat["id"], title="T2", project_id="", tools={"web": False, "screen": False},
                                  from_pc=False, by="abcdef12")
     assert chat["title"] == "T2"
     assert (await app.update_chat(chat["id"], starred=True, project_id=None, tools={}))["starred"] is True
-    for kwargs in ({"project_id": pid}, {"tools": {"screen": True}}):
-        with pytest.raises(NotYet):
+    for kwargs, refusal in (({"project_id": pid}, NotFound), ({"tools": {"screen": True}}, NotYet)):
+        with pytest.raises(refusal):
             await app.create_chat("T", "", **kwargs)
-        with pytest.raises(NotYet):
+        with pytest.raises(refusal):
             await app.update_chat(chat["id"], **kwargs)
     for call in (lambda: app.send_message(chat["id"], "hi", None, from_pc=True, via="pc", force="web_search"),
                  lambda: app.regenerate(chat["id"], from_pc=True, force="web_search")):

@@ -85,7 +85,7 @@ def _chat(text: str = "What is new?", *, web: bool | None = True, by: str = "", 
 
 def make_toolkit(caps: ModelCaps | None = None, *, settings: dict | None = None, router: Any = None,
                  reported: bool | None = None, tests: bool = False, names: dict | None = None,
-                 search: Any = None, pages: Any = None) -> Toolkit:
+                 search: Any = None, pages: Any = None, projects: Any = None) -> Toolkit:
     caps = caps if caps is not None else ModelCaps(tools=True, n_ctx=32_768)
     settings = {"webSearch": True, "webSearchDefault": False, **(settings or {})}
 
@@ -94,7 +94,7 @@ def make_toolkit(caps: ModelCaps | None = None, *, settings: dict | None = None,
 
     return Toolkit(settings=lambda: settings, caps=lambda mid: caps if mid == MODEL else None, fetch_caps=fetch,
                    router=lambda: router, search=search or FakeSearch(), pages=pages or FakePages(),
-                   test_tools=make_test_tools() if tests else (), caps_reported=lambda _mid: reported,
+                   projects=projects, test_tools=make_test_tools() if tests else (), caps_reported=lambda _mid: reported,
                    model_name=lambda mid: "Qwen Test" if mid == MODEL else mid,
                    device_name=lambda dev: (names or {}).get(dev, ""), today=lambda: TODAY)
 
@@ -486,3 +486,212 @@ async def test_closing_closes_the_web_parts() -> None:
     kit = make_toolkit(search=search, pages=pages)
     await kit.close()
     assert search.closed and pages.closed
+
+
+# ---------------------------------------------------------------------------
+# Projects: how a project's files reach the model in a reply (design 5.4)
+# ---------------------------------------------------------------------------
+
+NOTES = "The roof offer is 12,400 euros. Tiles are red."
+BIG = ("\n\n".join(f"# Part {i}\n" + f"Notes about topic number {i}. " * 40 for i in range(60))
+       + "\n\n# Insulation\n" + "The roof needs 20 cm of mineral wool insulation. Insulation costs 4,200 euros. " * 25)
+
+
+async def _read_text(source: Path, kind: str) -> Any:
+    from oracle.extract import Extracted
+
+    text = (await asyncio.to_thread(Path(source).read_bytes)).decode("utf-8")
+    return Extracted(text, 0, False, "ready", "")
+
+
+@pytest.fixture
+async def store(tmp_path: Path):
+    from oracle.projects import ProjectStore
+
+    counted: list[tuple[str, int]] = []
+
+    async def tokenize(model_id: str, text: str) -> int:
+        counted.append((model_id, len(text)))
+        return len(text) // 4  # (about what llama.cpp's tokenizers give for English)
+
+    made = ProjectStore(tmp_path / "projects", tokenize=tokenize, extract=_read_text, free_bytes=lambda _p: 10**12)
+    made.counted = counted  # type: ignore[attr-defined]
+    yield made
+    await made.shutdown()
+
+
+async def _project(store: Any, files: dict[str, str], *, instructions: str = "Answer briefly.") -> str:
+    made = store.create("House", instructions=instructions)
+    for name, text in files.items():
+        await store.add_file(made["id"], name, text.encode(), added_by="pc")
+    await store.wait_idle()
+    return made["id"]
+
+
+def _in_project(project_id: str, text: str = "How much does the insulation cost?", **kw: Any) -> dict:
+    chat = _chat(text, web=kw.pop("web", None), **kw)
+    chat["projectId"] = project_id
+    return chat
+
+
+def _file_ids(store: Any, project_id: str) -> dict[str, str]:
+    return {f["name"]: f["id"] for f in store.get(project_id)["files"]}
+
+
+async def test_files_that_fit_are_read_in_full_with_every_message(store) -> None:
+    from oracle.projects import project_block
+
+    project_id = await _project(store, {"notes.txt": NOTES, "more.md": "Second file."})
+    router = FakeRouter()
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768), router=router, projects=store)
+    plan = await kit.plan(_in_project(project_id), from_pc=True, model_id=MODEL)
+
+    # Newest file first, in the one system message; no tools, nothing in front of the message.
+    assert plan.system_text == project_block("House", "Answer briefly.", [("more.md", "Second file."),
+                                                                           ("notes.txt", NOTES)])
+    assert plan.system_text.startswith("# Project: House\n\nAnswer briefly.\n\n# Project files\n\n")
+    assert '<file name="notes.txt">\n' + NOTES + "\n</file>" in plan.system_text
+    assert plan.tools == [] and plan.user_prefix == "" and plan.error == "" and plan.notices == []
+    # Every file the model read is a source of the reply, so the chips show it.
+    ids = _file_ids(store, project_id)
+    assert plan.sources == [
+        {"n": 1, "kind": "file", "title": "more.md", "fileId": ids["more.md"], "read": True},
+        {"n": 2, "kind": "file", "title": "notes.txt", "fileId": ids["notes.txt"], "read": True}]
+    # Project text: the budget is against at most 32,768 tokens, and the history is sized.
+    assert (plan.budget_ctx, plan.reserve) == (32_768, 4_096) and plan.history_tokens is not None
+    # The files were counted with the answering model's tokenizer, and the counts are kept.
+    assert store.counted and {mid for mid, _n in store.counted} == {MODEL}
+    asked = len(store.counted)
+    await kit.plan(_in_project(project_id), from_pc=True, model_id=MODEL)
+    assert len(store.counted) == asked
+
+
+async def test_file_text_passes_the_control_token_check_once_per_version(store) -> None:
+    project_id = await _project(store, {"notes.txt": "Before <secret_tag> after."})
+    router = FakeRouter(tokens=_tokens("<secret_tag>"))
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768), router=router, projects=store)
+    plan = await kit.plan(_in_project(project_id), from_pc=True, model_id=MODEL)
+    assert "<secret_tag>" not in plan.system_text and "Before ‹secret_tag› after." in plan.system_text
+    assert '<file name="notes.txt">' in plan.system_text  # (Oracle's own tags stay)
+    asked = len(router.tokenize_calls)
+    assert asked >= 2
+    again = await kit.plan(_in_project(project_id), from_pc=True, model_id=MODEL)
+    assert again.system_text == plan.system_text and len(router.tokenize_calls) == asked  # (kept)
+    store.update(project_id, instructions="Answer in full.")  # a new version is checked again
+    await kit.plan(_in_project(project_id), from_pc=True, model_id=MODEL)
+    assert len(router.tokenize_calls) > asked
+
+
+async def test_too_much_to_read_gives_passages_and_the_file_tools(store) -> None:
+    project_id = await _project(store, {"big.md": BIG, "notes.txt": NOTES})
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=16_384), router=FakeRouter(), projects=store)
+    plan = await kit.plan(_in_project(project_id), from_pc=True, model_id=MODEL)
+
+    assert names(plan) == ["search_files", "read_file"] and plan.error == "" and plan.notices == []
+    # The list of files, with the lines about the tools; then the tools section (no web lines).
+    assert plan.system_text.startswith("# Project: House\n\nAnswer briefly.\n\n# Project files\n\nThis project has "
+                                       "2 files, too many to read at once.")
+    assert "use search_files with other words" in plan.system_text and "- big.md (" in plan.system_text
+    assert NOTES not in plan.system_text and "Web search is on." not in plan.system_text
+    assert plan.system_text.endswith(texts.tools_section(today=TODAY, web=False, screen=False))
+    # The best passages in front of the message, numbered from 1, each a source that was read.
+    assert plan.user_prefix.startswith("<<file content ") and not plan.user_prefix.endswith("\n")
+    assert "[1] big.md, Insulation\n" in plan.user_prefix and "4,200 euros" in plan.user_prefix
+    assert plan.user_prefix.endswith("When you use one, name its number like this: [1].")
+    assert [s["n"] for s in plan.sources] == list(range(1, len(plan.sources) + 1)) and 1 <= len(plan.sources) <= 3
+    first = plan.sources[0]
+    assert (first["kind"], first["title"], first["where"], first["read"]) == ("file", "big.md", "Insulation", True)
+    assert first["fileId"] == _file_ids(store, project_id)["big.md"] and 0 < len(first["quote"]) <= 200
+    assert plan.per_tool["search_files"] == 3 and plan.verify is not None and plan.tool_tokens >= 1_500
+
+    # The file tools search this project.
+    found = await plan.tools[0].run({"query": "mineral wool"}, tool_context(n_ctx=16_384))
+    assert "[1] big.md, Insulation" in found.text
+
+    # With web search on as well: four tools, web first, and the passages stay.
+    web = await kit.plan(_in_project(project_id, web=True), from_pc=True, model_id=MODEL)
+    assert names(web) == ["web_search", "read_page", "search_files", "read_file"]
+    assert "Web search is on." in web.system_text and web.user_prefix and web.sources
+
+
+async def test_a_model_that_cant_call_tools_gets_the_passages_only(store) -> None:
+    project_id = await _project(store, {"big.md": BIG})
+    kit = make_toolkit(ModelCaps(tools=False, n_ctx=16_384), router=FakeRouter(), projects=store)
+    plan = await kit.plan(_in_project(project_id, "What are the notes about topic number 7?"), from_pc=True,
+                          model_id=MODEL)
+    assert plan.tools == [] and plan.user_prefix and plan.sources
+    assert "This project has 1 file, too long to read at once." in plan.system_text
+    assert "search_files" not in plan.system_text and "# Tools" not in plan.system_text
+    # 5 passages from a budget context of 16,000 ("auto" mode): more than in "search" mode.
+    assert [s["n"] for s in plan.sources] == [1, 2, 3, 4, 5] and plan.sources[0]["where"] == "Part 7"
+
+
+async def test_a_short_message_is_searched_together_with_the_one_before(store) -> None:
+    project_id = await _project(store, {"big.md": BIG})
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=16_384), router=FakeRouter(), projects=store)
+    chat = _in_project(project_id, "And the price?")
+    chat["messages"][:0] = [{"id": "m0", "role": "user", "content": "Tell me about the mineral wool insulation."},
+                            {"id": "m0a", "role": "assistant", "content": "It is in the files."}]
+    plan = await kit.plan(chat, from_pc=True, model_id=MODEL)
+    assert plan.sources and plan.sources[0]["where"] == "Insulation"
+
+
+async def test_the_file_tools_are_left_out_when_they_dont_fit(store) -> None:
+    project_id = await _project(store, {"big.md": BIG})
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=8_192), router=FakeRouter(), projects=store)
+    chat = _in_project(project_id, prompt="Be thorough and careful. " * 500)
+    plan = await kit.plan(chat, from_pc=True, model_id=MODEL)
+    assert plan.tools == [] and plan.tool_tokens == 0 and plan.notices == []
+    assert "too long to read at once" in plan.system_text and "search_files" not in plan.system_text
+    assert plan.user_prefix and plan.sources  # (Oracle's own passages still come with the message)
+
+
+async def test_instructions_that_are_too_long_end_the_reply_with_a_reason(store) -> None:
+    project_id = await _project(store, {}, instructions="Always answer in the style of a report. " * 240)
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=8_192), router=FakeRouter(), projects=store)
+    plan = await kit.plan(_in_project(project_id), from_pc=True, model_id=MODEL)
+    assert plan.error == ("This project's instructions are too long for this model. Shorten them, or raise the "
+                          "context size: Settings → Models → Qwen Test → Context size.")
+    bigger = make_toolkit(ModelCaps(tools=True, n_ctx=32_768), router=FakeRouter(), projects=store)
+    assert (await bigger.plan(_in_project(project_id), from_pc=True, model_id=MODEL)).error == ""
+
+
+async def test_a_project_without_files_adds_its_instructions(store) -> None:
+    project_id = await _project(store, {})
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768), router=FakeRouter(), projects=store)
+    chat = _in_project(project_id, prompt="You are helpful.")
+    plan = await kit.plan(chat, from_pc=True, model_id=MODEL)
+    assert plan.system_text == "# Project: House\n\nAnswer briefly."
+    assert plan.sources == [] and plan.user_prefix == "" and plan.tools == []
+
+
+async def test_a_chat_whose_project_is_gone_is_an_ordinary_chat(store) -> None:
+    project_id = await _project(store, {"notes.txt": NOTES})
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768), router=FakeRouter(), projects=store)
+    store.delete(project_id)
+    plan = await kit.plan(_in_project(project_id), from_pc=True, model_id=MODEL)
+    ordinary = await kit.plan(_chat(web=None), from_pc=True, model_id=MODEL)
+    assert (plan.system_text, plan.user_prefix, plan.sources, plan.budget_ctx) == ("", "", [], ordinary.budget_ctx)
+    # Without a project store (or a project id at all) nothing changes either.
+    none = await make_toolkit(ModelCaps(tools=True, n_ctx=32_768)).plan(_in_project(project_id), from_pc=True,
+                                                                          model_id=MODEL)
+    assert none.system_text == "" and none.sources == []
+
+
+async def test_project_knowledge_keeps_room_for_web_search(store) -> None:
+    # About 2,500 tokens of files: read in full at 8,192 tokens, but not when web search needs
+    # its share too (design 2.5: 3,277 and about 2,000).
+    project_id = await _project(store, {"medium.md": "Plain words about the garden. " * 340})
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=8_192), router=FakeRouter(), projects=store)
+    plain, budget_ctx = await kit.project_knowledge(project_id, model_id=MODEL, n_ctx=8_192, can_search=True,
+                                                    web_on=False, count_exact=True)
+    web, _ = await kit.project_knowledge(project_id, model_id=MODEL, n_ctx=8_192, can_search=True,
+                                         web_on=True, count_exact=True)
+    assert budget_ctx == 8_192 and (plain.mode, web.mode) == ("full", "search")
+    assert plain.budget == 3_277
+    assert plain.budget > web.budget and plain.exact and plain.tokens == web.tokens
+    # Not counted while the model may not be asked: the estimate, and "exact" says so.
+    fresh = await _project(store, {"other.md": "Something else entirely. " * 100})
+    guess, _ = await kit.project_knowledge(fresh, model_id=MODEL, n_ctx=16_384, can_search=True, web_on=False,
+                                           count_exact=False)
+    assert guess.exact is False and guess.tokens > 0

@@ -15,6 +15,7 @@ export const state = {
   sidebarCollapsed: false,
   drawerOpen: false,
   search: '',
+  draftTools: null, // {web} chosen in the "+" menu before the new chat exists (ui/toolsmenu.js)
 };
 
 const subs = new Map();

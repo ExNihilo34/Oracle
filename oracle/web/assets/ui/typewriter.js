@@ -57,6 +57,24 @@ export function arrivalRate(rate, arrived, dtMs) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Things that wait behind the reveal: a tool step
+// ---------------------------------------------------------------------------------------------
+//
+// Things appear in the order they happened (design 1.1, "Tools and the typewriter"). A step line
+// is not typed, it appears at once, but only when the text and thinking that arrived before it
+// are on screen: a gate holds how long the two texts were when the step arrived.
+
+/** The gate of something that arrived when the reply's text and thinking had these lengths. */
+export function gateAt(contentLength, reasoningLength) {
+  return { content: Math.max(0, contentLength | 0), reasoning: Math.max(0, reasoningLength | 0) };
+}
+
+/** Is everything that arrived before the gate on screen? (content and reasoning: the two reveals.) */
+export function gateOpen(gate, content, reasoning) {
+  return !gate || ((content?.shown ?? Infinity) >= gate.content && (reasoning?.shown ?? Infinity) >= gate.reasoning);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Units: where the text may be cut
 // ---------------------------------------------------------------------------------------------
 //

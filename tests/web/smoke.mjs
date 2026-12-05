@@ -27,7 +27,9 @@
 // Screenshots go to $ORACLE_SHOTS (default /tmp/claude-0/oracle-shots/). Exits non-zero on any
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
-// (setup, elsewhere, app, behaviour, reveal, conflict, problems, paired, phone, real).
+// (setup, elsewhere, app, behaviour, reveal, conflict, problems, paired, phone, tools, real).
+// The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review.
 import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -2718,6 +2720,413 @@ async function phone(browser, base, P = 'phone') {
 
 // ---------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------
+// Tools: the "+" menu, web search replies, Sources, notices, Settings → Tools (design 1.1, 1.2)
+// ---------------------------------------------------------------------------------------------
+
+const WEB_FOOT = 'Runs on your PC. Web search is on: search words go to the internet.';
+const WEB_NOTE_TEXT = 'The words the model searches for go to a search service (DuckDuckGo unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC.';
+const HOSTILE_TAG = '<img src=x onerror="console.error(1)">';
+const GEMMA = 'gemma-4-12b-it-Q4_K_M';
+const LLAMA = 'llama-3.3-8b-instruct-Q8_0';
+
+/** The screen sizes of the tools part: CI's, or others for a screenshot review. */
+function toolsSizes() {
+  const parse = (v) => (/^(\d+)x(\d+)$/.exec(v || '') || []).slice(1).map(Number);
+  const [dw, dh] = parse(process.env.ORACLE_TOOLS_DESKTOP);
+  const [pw, ph] = parse(process.env.ORACLE_TOOLS_PHONE);
+  return {
+    desktop: { viewport: { width: dw || 1440, height: dh || 900 }, deviceScaleFactor: 1 },
+    phone: pw ? { ...devices['iPhone 15 Pro'], viewport: { width: pw, height: ph }, deviceScaleFactor: 1 } : { ...devices['iPhone 15 Pro'] },
+  };
+}
+
+const toolsMenu = (page) => page.locator('.tools-menu');
+const webRow = (page) => page.locator('.tools-menu .tool-row[data-focus-key="tool-web"]');
+
+async function openToolsMenu(page) {
+  await page.locator('.attach-btn').click();
+  await toolsMenu(page).waitFor();
+  await page.waitForTimeout(200);
+}
+
+async function closeToolsMenu(page) {
+  await page.keyboard.press('Escape');
+  await toolsMenu(page).waitFor({ state: 'detached' });
+}
+
+async function selectModel(base, id) {
+  await postJSON(base, '/api/models/select', { id });
+  await until(async () => {
+    const st = await (await fetch(`${base}/api/status`)).json();
+    return st.model?.id === id && st.model?.state === 'loaded';
+  }, `${id} to load`, 10000);
+}
+
+/** Records in the page: every label of the newest reply's work row, the live labels on screen at
+ * once, what the announcer said, and whether a step line was ever shown before its thinking. */
+async function recordReply(page) {
+  await page.evaluate(() => {
+    const rec = { labels: [], maxLive: 0, said: [], early: [], markup: false };
+    window.__rec = rec;
+    const announcer = document.getElementById('announcer');
+    new MutationObserver(() => {
+      const t = announcer.textContent.trim();
+      if (t) rec.said.push(t);
+    }).observe(announcer, { childList: true, characterData: true, subtree: true });
+    new MutationObserver(() => {
+      const last = [...document.querySelectorAll('.msg-assistant')].pop();
+      if (!last) return;
+      rec.maxLive = Math.max(rec.maxLive, document.querySelectorAll('.thinking-label.is-live').length);
+      const label = last.querySelector('.thinking-label');
+      const text = label && !last.querySelector('.thinking').hidden ? label.textContent : '';
+      if (text && rec.labels[rec.labels.length - 1] !== text) rec.labels.push(text);
+      if (/tool_call|<\|/.test(last.querySelector('.msg-body')?.textContent || '')) rec.markup = true;
+      // A step line in the opened work row: the thinking in front of it is all there.
+      for (const st of last.querySelectorAll('.work-body .step')) {
+        const prev = st.previousElementSibling;
+        if (prev && prev.classList.contains('work-think') && !/\.\s*$/.test(prev.textContent.trim())) rec.early.push(prev.textContent);
+      }
+    }).observe(document.body, { childList: true, characterData: true, subtree: true });
+  });
+}
+const recorded = (page) => page.evaluate(() => window.__rec);
+
+async function newChat(page) {
+  await page.goto(page.url().replace(/#.*$/, '#/new'));
+  await composer(page).waitFor();
+  await page.waitForTimeout(300);
+}
+
+async function turnWebOn(page) {
+  await openToolsMenu(page);
+  if (await webRow(page).getAttribute('aria-checked') !== 'true') await webRow(page).click();
+  await until(async () => await webRow(page).getAttribute('aria-checked') === 'true', 'the web switch to turn on');
+  await closeToolsMenu(page);
+}
+
+async function openWorkRow(page) {
+  const toggle = lastAssistant(page).locator('.thinking-toggle');
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  await lastAssistant(page).locator('.work-body:not([hidden])').waitFor();
+}
+
+async function tools(browser, base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = toolsSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  // Paired by link on an iPhone: the "Add to Home Screen" tip stands where the line is; put it away.
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+
+  await step(page, P, 'tools: the "+" menu, the switch, the first-use note and the pill', async () => {
+    const plus = page.locator('.attach-btn');
+    assert(await plus.getAttribute('aria-label') === 'Add pictures and tools', `"+" is called ${await plus.getAttribute('aria-label')}`);
+    assert(await plus.getAttribute('aria-haspopup') === 'menu', 'the "+" does not say it opens a menu');
+    assert(/Runs privately on your PC\./.test(await page.locator('.empty-foot').innerText()), 'the line under the box changed before web search was on');
+    if (phone) await plus.tap();
+    else {
+      // Keyboard only: Enter opens the menu at its first row, arrows move, Space switches.
+      await plus.focus();
+      await page.keyboard.press('Enter');
+    }
+    await toolsMenu(page).waitFor();
+    await page.waitForTimeout(250);
+    const text = await toolsMenu(page).innerText();
+    for (const want of ['Add pictures', 'Tools', 'Web search', 'Look things up on the internet', 'Tool settings']) {
+      assert(text.includes(want), `the menu has no "${want}": ${text}`);
+    }
+    assert(await webRow(page).getAttribute('role') === 'menuitemcheckbox', 'the web row is not a menu checkbox');
+    assert(await webRow(page).getAttribute('aria-checked') === 'false', 'web search starts on in a new chat');
+    await shot(page, P, 'tools-menu');
+    if (phone) {
+      const rowH = await webRow(page).evaluate((e) => e.getBoundingClientRect().height);
+      assert(rowH >= 52, `the web row is ${rowH} px high in the sheet`);
+      await webRow(page).tap();
+    } else {
+      assert(await focusIs(page, '.tools-menu [data-focus-key="tool-pictures"]'), 'the menu did not open at "Add pictures"');
+      await page.keyboard.press('ArrowDown');
+      assert(await focusIs(page, '.tools-menu [data-focus-key="tool-web"]'), 'Arrow Down did not reach "Web search"');
+      await page.keyboard.press('Space');
+    }
+    await until(async () => await webRow(page).getAttribute('aria-checked') === 'true', 'the switch to turn on');
+    const note = page.locator('.tool-note');
+    await note.waitFor();
+    const noteText = await note.innerText();
+    assert(noteText.includes(WEB_NOTE_TEXT), `the first-use note says: ${noteText}`);
+    if (phone) {
+      assert(noteText.includes('The PC does the searching.'), 'the phone note does not say the PC searches');
+      assert(await page.locator('.tool-check').count() === 0, '"Keep it on in new chats" is shown on another device');
+    } else {
+      assert(!noteText.includes('The PC does the searching.'), 'the PC is told the PC does the searching');
+      const box = page.locator('.tool-check');
+      assert((await box.innerText()).trim() === 'Keep it on in new chats', 'no "Keep it on in new chats" checkbox');
+      assert(await box.getAttribute('aria-checked') === 'false', 'the checkbox starts ticked');
+    }
+    await shot(page, P, 'tools-menu-note');
+    if (phone) await page.locator('.sheet-scrim').click({ position: { x: 10, y: 10 } });
+    else await page.keyboard.press('Escape');
+    await toolsMenu(page).waitFor({ state: 'detached' });
+    if (!phone) assert(await focusIs(page, '.attach-btn'), 'closing the menu did not give the keyboard back to "+"');
+    // The pill: text with an x on a wide window, a round icon on a narrow one.
+    if (phone) {
+      const round = page.locator('.tool-pill.is-icon');
+      assert(await round.isVisible(), 'no round web pill on the phone');
+      assert(await round.getAttribute('aria-label') === 'Web search is on. Turn off', 'the round pill has no spoken state');
+      const hit = await hitSize(page, '.tool-pill.is-icon');
+      assert(hit.w >= 44 && hit.h >= 44, `the round pill is ${hit.w}x${hit.h} to a finger`);
+    } else {
+      const pill = page.locator('.tool-pill.only-desktop');
+      assert(await pill.isVisible() && (await pill.innerText()).includes('Web search'), 'no "Web search" pill');
+      assert(await page.locator('.tool-pill-x').getAttribute('aria-label') === 'Turn off web search', 'the x has no label');
+    }
+    await page.locator('.empty-foot', { hasText: WEB_FOOT }).waitFor();
+    await shot(page, P, 'tools-pill');
+    // The x turns it off; the note is not shown a second time.
+    await page.locator(phone ? '.tool-pill.is-icon' : '.tool-pill-x').click();
+    await page.locator('.empty-foot', { hasText: 'Runs privately on your PC.' }).waitFor();
+    assert(await page.locator('.tool-pills .tool-pill:visible').count() === 0, 'the pill stays after the x');
+    await openToolsMenu(page);
+    await webRow(page).click();
+    await until(async () => await webRow(page).getAttribute('aria-checked') === 'true', 'the switch to turn on again');
+    assert(await page.locator('.tool-note').count() === 0, 'the first-use note came back');
+    await closeToolsMenu(page);
+  });
+
+  await step(page, P, 'tools: rows greyed with the reason for a model without tools, and with web search off', async () => {
+    await selectModel(base, LLAMA);
+    await page.waitForTimeout(400);
+    await openToolsMenu(page);
+    const pics = page.locator('.tools-menu [data-focus-key="tool-pictures"]');
+    assert(await pics.getAttribute('aria-disabled') === 'true', '"Add pictures" usable for a model that cannot see');
+    await page.locator('#tool-why-pictures', { hasText: "This model can't see pictures." }).waitFor();
+    assert(await webRow(page).getAttribute('aria-disabled') === 'true', 'web row usable for a model without tools');
+    await page.locator('#tool-why-web', { hasText: "This model can't use tools." }).waitFor();
+    await shot(page, P, 'tools-menu-no-tools');
+    await page.locator('#tool-why-web .link-btn', { hasText: 'Choose a model' }).click();
+    await page.locator('.model-picker').waitFor();
+    const picker = await page.locator('.model-picker').innerText();
+    assert(/No tools/.test(picker) && /\bTools\b/.test(picker), `the model picker does not say which models can use tools: ${picker}`);
+    await shot(page, P, 'tools-model-picker');
+    await page.keyboard.press('Escape');
+    await page.locator('.model-picker').waitFor({ state: 'detached' });
+    await selectModel(base, GEMMA);
+    if (!phone) {
+      // The master switch (PC only): the row says where to turn it back on, and the pill goes.
+      const s = await (await fetch(`${base}/api/settings`)).json();
+      await fetch(`${base}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...s, webSearch: false }) });
+      await page.reload();
+      await composer(page).waitFor();
+      await page.waitForTimeout(400);
+      await openToolsMenu(page);
+      await page.locator('#tool-why-web', { hasText: 'Web search is turned off in Settings → Tools.' }).waitFor();
+      assert(await page.locator('.tool-pills .tool-pill:visible').count() === 0, 'the pill shows while web search is off in Settings');
+      await shot(page, P, 'tools-menu-master-off');
+      await closeToolsMenu(page);
+      const s2 = await (await fetch(`${base}/api/settings`)).json();
+      await fetch(`${base}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...s2, webSearch: true }) });
+      await page.reload();
+      await composer(page).waitFor();
+    } else {
+      await closeToolsMenu(page).catch(() => {});
+    }
+  });
+
+  await step(page, P, 'tools: search — one live label at a time, steps in order, the summary, citations and sources', async () => {
+    await newChat(page);
+    await turnWebOn(page);
+    await recordReply(page);
+    await sendMessage(page, 'search the web: what is router mode?');
+    await lastAssistant(page).locator('.thinking-toggle').waitFor();
+    await openWorkRow(page);
+    await page.locator('.thinking-label', { hasText: 'Searching the web…' }).waitFor();
+    await shot(page, P, 'tools-search-live');
+    await page.locator('.thinking-label', { hasText: 'Reading example.org…' }).waitFor();
+    await waitReplyDone(page, 30000);
+    await page.waitForTimeout(600);
+    const rec = await recorded(page);
+    assert(rec.maxLive <= 1, `${rec.maxLive} live labels at once`);
+    const order = ['Thinking…', 'Searching the web…', 'Reading example.org…'].map((l) => rec.labels.indexOf(l));
+    assert(order.every((i) => i >= 0) && order[0] < order[1] && order[1] < order[2], `labels out of order: ${rec.labels.join(' | ')}`);
+    assert(!rec.early.length, `a step line came before the thinking in front of it: ${rec.early[0]}`);
+    const summary = await lastAssistant(page).locator('.thinking-label').innerText();
+    assert(/^Thought for \d+ s · Searched the web · Read a page$/.test(summary), `summary: ${summary}`);
+    // Each step change said once, politely; never a letter at a time.
+    const said = rec.said.join('. ').split('. ').filter(Boolean);
+    for (const want of ['Searching the web', 'Searched the web', 'Reading example.org', 'Read a page']) {
+      assert(said.filter((t) => t === want).length === 1, `"${want}" was announced ${said.filter((t) => t === want).length} times: ${said.join(' | ')}`);
+    }
+    // The timeline, in order: thinking, search, thinking, page, thinking, then all sources.
+    const kinds = await lastAssistant(page).locator('.work-body > *').evaluateAll((els) => els.map((e) => e.className.split(' ')[0]));
+    assert(kinds.join(',') === 'work-think,step,work-think,step,work-think,step-sources', `timeline: ${kinds}`);
+    assert((await lastAssistant(page).locator('.step[data-step="s1"] .step-result').innerText()) === '5 results · DuckDuckGo', 'no result on the search line');
+    // [1] links to source 1; [9] (no such source) stays text; a link to elsewhere is plain text.
+    const cite = lastAssistant(page).locator('.msg-body a.cite').first();
+    assert(await cite.getAttribute('href') === 'https://example.org/blog/router', 'the [1] link goes elsewhere');
+    assert(await cite.getAttribute('aria-label') === 'Source 1: example.org', `[1] is called ${await cite.getAttribute('aria-label')}`);
+    assert(await lastAssistant(page).locator('.msg-body a[href*="tracker.example.net"]').count() === 0, 'a link that is not a source is a link');
+    assert(/\(https:\/\/tracker\.example\.net\/collect\?d=router-mode\)/.test(await lastAssistant(page).locator('.msg-body').innerText()), 'the address of the removed link is not visible');
+    assert(/\[9\]/.test(await lastAssistant(page).locator('.msg-body').innerText()), '[9] is gone');
+    assert(await lastAssistant(page).locator('.msg-body a', { hasText: 'router guide' }).count() === 1, 'the link to a source is not a link');
+    // Chips for the read and cited sources, the rest behind "+3 results".
+    const chips = await lastAssistant(page).locator('.src-chip').evaluateAll((els) => els.map((e) => e.textContent));
+    assert(chips.join('|') === '1example.org|2docs.example.com', `chips: ${chips.join('|')}`);
+    assert((await lastAssistant(page).locator('.sources-label').innerText()) === 'Sources', 'no "Sources" label');
+    assert(await lastAssistant(page).locator('.src-chip').first().getAttribute('aria-label') === 'Source 1: example.org', 'a chip has no spoken name');
+    if (phone) {
+      const hit = await hitSize(page, '.msg-assistant:last-child .src-chip');
+      assert(hit.h >= 44, `a chip is ${hit.h} px high to a finger`);
+    }
+    await lastAssistant(page).locator('.thinking-toggle').click(); // closed
+    await lastAssistant(page).locator('.work-body').waitFor({ state: 'hidden' });
+    await shot(page, P, 'tools-search-done');
+    const more = lastAssistant(page).locator('.src-more');
+    assert((await more.innerText()) === '+3 results', `the overflow chip says ${await more.innerText()}`);
+    await more.click();
+    await lastAssistant(page).locator('.step-sources').waitFor();
+    assert(await lastAssistant(page).locator('.step-sources li').count() === 5, 'not every result is listed');
+    await shot(page, P, 'tools-search-open');
+  });
+
+  await step(page, P, 'tools: search text — the sentence, the search, then the answer; no markup', async () => {
+    await newChat(page);
+    await recordReply(page);
+    await sendMessage(page, 'search text: router mode');
+    await waitReplyDone(page, 30000);
+    await page.waitForTimeout(400);
+    const rec = await recorded(page);
+    assert(!rec.markup, 'tool-call markup was visible');
+    const paras = await lastAssistant(page).locator('.msg-body > p').evaluateAll((els) => els.map((e) => e.textContent));
+    assert(paras.length === 2 && paras[0].startsWith('Let me look that up'), `paragraphs: ${paras.join(' | ')}`);
+    assert(/Searched the web/.test(await lastAssistant(page).locator('.thinking-label').innerText()), 'no summary');
+    await shot(page, P, 'tools-search-text');
+  });
+
+  await step(page, P, 'tools: search fail — the warning summary, the errors, the notice', async () => {
+    await newChat(page);
+    await sendMessage(page, 'search fail');
+    await waitReplyDone(page, 30000);
+    await page.waitForTimeout(400);
+    const failed = lastAssistant(page).locator('.thinking-label .is-failed');
+    assert((await failed.innerText()) === "Web search didn't work", 'no failed phrase');
+    const colour = await failed.evaluate((e) => getComputedStyle(e).color);
+    assert(colour === 'rgb(229, 180, 84)', `the failed phrase is ${colour}, not the warning colour`);
+    await lastAssistant(page).locator('.msg-note', { hasText: "Web search didn't work this time, so this answer comes from what the model already knows." }).waitFor();
+    assert(await lastAssistant(page).locator('.msg-notes [role="alert"]').count() === 0, 'a notice is an alert');
+    await shot(page, P, 'tools-search-fail');
+    await openWorkRow(page);
+    const errors = await lastAssistant(page).locator('.step-error').allInnerTexts();
+    assert(errors[0] === "This PC doesn't seem to be connected to the internet." && /short break until 14:30\./.test(errors[1]), `errors: ${errors.join(' | ')}`);
+    await shot(page, P, 'tools-search-fail-open');
+  });
+
+  await step(page, P, 'tools: no search — "Search the web for this" runs a forced search', async () => {
+    await newChat(page);
+    await turnWebOn(page);
+    await sendMessage(page, 'no search: what is router mode?');
+    await waitReplyDone(page, 30000);
+    const btn = lastAssistant(page).locator('.msg-search');
+    await btn.waitFor();
+    assert((await btn.innerText()).trim() === 'Search the web for this', 'wrong action text');
+    await shot(page, P, 'tools-no-search');
+    await btn.click();
+    await page.locator('.thinking-label', { hasText: 'Searching the web…' }).waitFor();
+    await waitReplyDone(page, 30000);
+    await page.waitForTimeout(400);
+    assert(/Searched the web/.test(await lastAssistant(page).locator('.thinking-label').innerText()), 'the forced reply did not search');
+    assert(await lastAssistant(page).locator('.msg-search:visible').count() === 0, '"Search the web for this" under a reply that searched');
+    await shot(page, P, 'tools-forced-search');
+  });
+
+  await step(page, P, 'tools: the step-limit and too-little-context notices', async () => {
+    await newChat(page);
+    await sendMessage(page, 'step limit');
+    await waitReplyDone(page, 30000);
+    await lastAssistant(page).locator('.msg-note', { hasText: 'The model reached the limit of 3 tool steps and answered with what it had.' }).waitFor();
+    assert(/Searched the web 3 times/.test(await lastAssistant(page).locator('.thinking-label').innerText()), 'step-limit summary');
+    await shot(page, P, 'tools-step-limit');
+    await sendMessage(page, 'too little context');
+    await waitReplyDone(page, 30000);
+    await lastAssistant(page).locator('.msg-note', { hasText: "Web search was skipped: there isn't enough context size left in this chat." }).waitFor();
+    const gap = await lastAssistant(page).locator('.msg-notes').evaluate((e) => parseFloat(getComputedStyle(e).marginTop));
+    assert(gap === 8, `the notice is ${gap} px under the reply`);
+    await shot(page, P, 'tools-no-context');
+  });
+
+  await step(page, P, 'tools: a reply reloaded mid-search shows its steps from the snapshot', async () => {
+    await newChat(page);
+    await sendMessage(page, 'slow search');
+    await page.locator('.thinking-label', { hasText: 'Searching the web…' }).waitFor({ timeout: 15000 });
+    await page.reload();
+    await composer(page).waitFor();
+    await page.locator('.thinking-label', { hasText: 'Searching the web…' }).waitFor({ timeout: 3000 });
+    await openWorkRow(page);
+    await lastAssistant(page).locator('.step[data-step="s1"].is-running').waitFor();
+    await shot(page, P, 'tools-reloaded');
+    await waitReplyDone(page, 30000);
+    await page.locator('.thinking-label', { hasText: 'Searched the web' }).waitFor();
+  });
+
+  await step(page, P, 'tools: hostile strings stay text', async () => {
+    await newChat(page);
+    await sendMessage(page, 'hostile strings');
+    await waitReplyDone(page, 30000);
+    await page.waitForTimeout(400);
+    await openWorkRow(page);
+    await page.waitForTimeout(300);
+    const made = await page.evaluate(() => document.querySelectorAll('img[src="x"], [onerror]').length);
+    assert(made === 0, `${made} element(s) made from outside strings`);
+    const shown = await lastAssistant(page).innerText();
+    assert(shown.includes(`query ${HOSTILE_TAG}`) && shown.includes(`Notice with ${HOSTILE_TAG} in it.`), 'the strings are not shown as text');
+    assert(await lastAssistant(page).locator('a[href^="javascript:"]').count() === 0, 'a javascript: address became a link');
+    await shot(page, P, 'tools-hostile');
+  });
+
+  await step(page, P, 'tools: Settings → Tools', async () => {
+    if (phone) {
+      await page.locator('.topbar').getByRole('button', { name: 'Open chats' }).tap();
+      await page.locator('.app.drawer-open').waitFor();
+      await page.waitForTimeout(300);
+      await page.locator('.account-row').tap();
+      await page.locator('.settings-tab[data-tab="tools"]').tap();
+      await page.locator('.settings.show-page .settings-page h1').first().waitFor();
+      await page.locator('.settings-page .provider-row').first().waitFor();
+    } else {
+      await openSettingsTab(page, 'tools');
+      await page.locator('.settings-page .provider-row').first().waitFor();
+    }
+    const text = await pageText(page);
+    for (const want of ['Web search', 'Lets the model look things up on the internet in chats where you switch it on.', 'On in new chats',
+      'New chats start with web search switched on.', 'DuckDuckGo: working']) assert(text.includes(want), `Settings → Tools has no "${want}"`);
+    if (phone) {
+      assert(await page.locator('.settings-page .switch').count() === 0, 'a PC-only switch on another device');
+      assert(await page.getByRole('button', { name: 'Test search' }).count() === 0, '"Test search" on another device');
+      await page.locator('.settings-page .pc-only-note', { hasText: 'You can change these on the PC running Oracle.' }).waitFor();
+      await shot(page, P, 'tools-settings-paired');
+    } else {
+      assert(text.includes('Your own SearXNG address (optional)') && text.includes('Example: http://127.0.0.1:8888'), 'no SearXNG field');
+      await shot(page, P, 'tools-settings');
+      await postJSON(base, '/__preview/web?state=offline');
+      await page.getByRole('button', { name: 'Test search' }).click();
+      await page.locator('.settings-page .status-card-title', { hasText: "This PC doesn't seem to be connected to the internet." }).waitFor();
+      await shot(page, P, 'tools-settings-offline');
+      await postJSON(base, '/__preview/web?state=ok');
+      await page.getByRole('switch', { name: 'On in new chats' }).click();
+      await until(async () => (await (await fetch(`${base}/api/settings`)).json()).webSearchDefault === true, 'the setting to save');
+      await page.getByRole('switch', { name: 'On in new chats' }).click();
+    }
+  });
+
+  if (con.errors.length) failures.push(`${P} tools: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
   for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
@@ -2783,6 +3192,11 @@ async function main() {
       } else {
         log('  (WebKit is not installed: the phone part ran in Chromium only. "npx playwright install webkit" adds it.)');
       }
+    }
+    if (wanted('tools')) {
+      log('Tools (desktop and paired phone): the "+" menu, web search replies, Settings → Tools');
+      await tools(browser, await preview([]), 'desktop');
+      await tools(browser, await preview([]), 'phone');
     }
     if (wanted('real')) {
       log('Desktop (1440x900): the real gateway with a stand-in for llama.cpp');

@@ -290,3 +290,153 @@ async def test_test_helpers_refuse_what_they_do_not_know(pc):
     assert (await pc.post("/__preview/delay?what=everything&seconds=1")).status == 400
     assert (await pc.post("/__preview/engine-problem?kind=gremlins")).status == 400
     assert (await pc.post("/__preview/delay?what=send&seconds=0")).status == 200
+
+
+# ---- tools (web search) ------------------------------------------------------------------------
+
+
+async def _reply(client: TestClient, cid: str, *, seconds: float = 20.0) -> dict[str, Any]:
+    async def done():
+        chat = await (await client.get(f"/api/chats/{cid}")).json()
+        last = chat["messages"][-1]
+        return last if last["role"] == "assistant" and not last.get("pending") else None
+    return await _wait_for(done, "the reply to finish", seconds)
+
+
+async def _chat(client: TestClient, **body: Any) -> str:
+    r = await client.post("/api/chats", json={"title": "", "systemPrompt": "", **body})
+    assert r.status == 200
+    return (await r.json())["id"]
+
+
+def test_the_preview_uses_the_real_words_for_web_search():
+    from oracle.gateway.server import MSG_PC_ONLY_WEB_TEST
+    from oracle.schema import MSG_WEB_OFF_IN_CHAT
+
+    assert preview.MSG_FORCE_OFF == MSG_WEB_OFF_IN_CHAT
+    assert preview.MSG_PC_ONLY_WEB_TEST == MSG_PC_ONLY_WEB_TEST
+
+
+async def test_status_lists_tools_and_what_each_model_can_do(pc):
+    st = await (await pc.get("/api/status")).json()
+    assert st["features"] == ["tools"]
+    assert st["model"]["tools"] is True and st["model"]["contextSize"] > 0
+    models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
+    assert models["llama-3.3-8b-instruct-Q8_0"]["tools"] is False
+    assert "tools" not in models["deepseek-r2-distill-qwen-32b-instruct-preview-Q5_K_M"]  # never loaded
+
+
+async def test_a_new_chat_takes_the_switch_or_the_setting_and_patch_changes_it(pc):
+    cid = await _chat(pc)
+    assert (await (await pc.get(f"/api/chats/{cid}")).json())["tools"]["web"] is False
+    settings = await (await pc.get("/api/settings")).json()
+    assert (await pc.put("/api/settings", json={**settings, "webSearchDefault": True})).status == 200
+    assert (await (await pc.get(f"/api/chats/{await _chat(pc)}")).json())["tools"]["web"] is True
+    cid = await _chat(pc, tools={"web": False})
+    assert (await (await pc.get(f"/api/chats/{cid}")).json())["tools"]["web"] is False
+    r = await pc.patch(f"/api/chats/{cid}", json={"tools": {"web": True}})
+    assert (await r.json())["tools"]["web"] is True
+
+
+async def test_a_forced_search_needs_web_search_on_in_the_chat(pc):
+    cid = await _chat(pc)
+    r = await pc.post(f"/api/chats/{cid}/send", json={"content": "no search please", "force": "web_search"})
+    assert r.status == 409 and (await r.json())["error"] == preview.MSG_FORCE_OFF
+    assert (await pc.post(f"/api/chats/{cid}/send", json={"content": "hi", "force": "teleport"})).status == 400
+    await pc.patch(f"/api/chats/{cid}", json={"tools": {"web": True}})
+    assert (await pc.post(f"/api/chats/{cid}/send", json={"content": "no search please"})).status == 200
+    plain = await _reply(pc, cid)
+    assert "steps" not in plain
+    r = await pc.post(f"/api/chats/{cid}/regenerate", json={"force": "web_search"})
+    assert r.status == 200
+    forced = await _reply(pc, cid)
+    assert forced["steps"][0]["kind"] == "search" and forced["sources"]
+
+
+async def test_the_search_scenario_streams_steps_and_finishes_like_the_pc(pc):
+    cid = await _chat(pc, tools={"web": True})
+    assert (await pc.post(f"/api/chats/{cid}/send", json={"content": "search the web: router mode?"})).status == 200
+    resp = await pc.get(f"/api/chats/{cid}/stream")
+    events = []
+    async for line in resp.content:
+        if line.startswith(b"data: "):
+            ev = preview.json.loads(line[6:])
+            events.append(ev)
+            if ev["type"] in ("done", "error"):
+                break
+    kinds = [ev["type"] for ev in events]
+    assert kinds[0] == "snapshot" and kinds[-1] == "done" and "step" in kinds
+    steps = [ev["step"] for ev in events if ev["type"] == "step"]
+    assert [(s["id"], s["status"]) for s in steps] == [("s1", "running"), ("s1", "done"), ("s2", "running"), ("s2", "done")]
+    assert steps[1]["at"] <= steps[2]["at"]  # in the order they happened
+    done = events[-1]["message"]
+    assert done["stepsSummary"].endswith("Searched the web · Read a page")
+    assert done["stats"]["steps"] == 3 and done["stats"]["thinkingMs"] > 0
+    by_n = {s["n"]: s for s in done["sources"]}
+    assert by_n[1]["read"] is True and by_n[1]["cited"] is True and by_n[2]["cited"] is True and "cited" not in by_n[3]
+    # The link to elsewhere is plain text in the stored reply; the one to a source stays a link.
+    assert "(`https://tracker.example.net/collect?d=router-mode`)" in done["content"]
+    assert "[router guide](https://example.org/blog/router)" in done["content"]
+
+
+async def test_a_reply_reloaded_mid_search_has_its_steps_in_the_snapshot(pc):
+    cid = await _chat(pc, tools={"web": True})
+    await pc.post(f"/api/chats/{cid}/send", json={"content": "slow search"})
+
+    async def running():
+        chat = await (await pc.get(f"/api/chats/{cid}")).json()
+        steps = chat["messages"][-1].get("steps") or []
+        return steps if steps and steps[0]["status"] == "running" else None
+    steps = await _wait_for(running, "the search to start")
+    assert steps[0]["title"] == "Searching the web"
+    await pc.post(f"/api/chats/{cid}/stop")
+
+
+@pytest.mark.parametrize(("prompt", "summary", "notice"), [
+    ("search fail", "Web search didn't work", "Web search didn't work this time"),
+    ("step limit", "Searched the web 3 times", "The model reached the limit of 3 tool steps"),
+    ("too little context", "", "Web search was skipped: there isn't enough context size left"),
+])
+def test_the_scenarios_say_what_the_pc_would(prompt, summary, notice):
+    _events, final = preview.play_script(preview.tool_script(prompt, model_name="Gemma 4 12B"), "m1")
+    assert final["stepsSummary"].endswith(summary)
+    assert any(n.startswith(notice) for n in final["notices"])
+
+
+def test_a_failed_search_shows_the_offline_and_the_hourly_limit_sentences():
+    _events, final = preview.play_script(preview.tool_script("search fail"), "m1")
+    assert [s["error"] for s in final["steps"]] == [preview.MSG_OFFLINE, preview.MSG_SEARCH_BREAK]
+    assert "14:30" in preview.MSG_SEARCH_BREAK
+
+
+def test_plain_prompts_have_no_tool_script():
+    for prompt in ("hello", "no search", "do some research", "think about it", "fail"):
+        assert preview.tool_script(prompt) is None, prompt
+
+
+async def test_web_status_and_the_pc_only_test(pc, device):
+    st = await (await pc.get("/api/web/status")).json()
+    assert st["enabled"] is True and [p["message"] for p in st["providers"]][0] == "DuckDuckGo: working"
+    assert (await pc.post("/__preview/web?state=offline")).status == 200
+    tested = await (await pc.post("/api/web/test", json={})).json()
+    assert tested["offline"] is True and all(p["state"] == "error" for p in tested["providers"])
+    assert (await pc.post("/__preview/web?state=sideways")).status == 400
+    r = await device.post("/api/web/test", json={})
+    assert r.status == 403 and (await r.json())["error"] == preview.MSG_PC_ONLY_WEB_TEST
+    assert (await device.get("/api/web/status")).status == 200
+    settings = await (await device.get("/api/settings")).json()
+    r = await device.put("/api/settings", json={**settings, "webSearch": False})
+    assert r.status == 403
+
+
+def test_export_fixtures_writes_the_search_reply_and_damaged_variants(tmp_path):
+    written = preview.export_fixtures(tmp_path / "fx")
+    names = {p.name for p in written}
+    assert {"search_chat.json", "search_events.json", "search_reply_damaged.json"} <= names
+    chat = preview.json.loads((tmp_path / "fx" / "search_chat.json").read_text(encoding="utf-8"))
+    reply = chat["messages"][-1]
+    assert reply["steps"] and reply["sources"] and reply["stepsSummary"] and chat["tools"]["web"] is True
+    events = preview.json.loads((tmp_path / "fx" / "search_events.json").read_text(encoding="utf-8"))
+    assert {ev["type"] for ev in events} == {"delta", "step", "done"}
+    damaged = preview.json.loads((tmp_path / "fx" / "search_reply_damaged.json").read_text(encoding="utf-8"))
+    assert isinstance(damaged["notices"], str) and any(not isinstance(s, dict) or "id" not in s for s in damaged["steps"])

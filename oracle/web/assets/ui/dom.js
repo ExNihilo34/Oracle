@@ -191,9 +191,10 @@ export function fitInfo(m) {
 /**
  * The detail line under a model name: "Q4_K_M · 7.3 GB · Images · Fits your GPU". The quant/size
  * part shortens with an ellipsis when space runs out; the fit label never does (and moves to its
- * own line on narrow screens).
+ * own line on narrow screens). tools: also say "Tools" or "No tools" when Oracle has seen the
+ * model loaded (Model.tools; nothing when it never was).
  */
-export function metaLine(m, { cls = '', params = false, size = true, fit = true } = {}) {
+export function metaLine(m, { cls = '', params = false, size = true, fit = true, tools = false } = {}) {
   const specs = [m.quant, params ? m.params : '', size && m.sizeBytes ? fmtBytes(m.sizeBytes) : ''].filter(Boolean);
   const line = h('div', { class: `meta-line ${cls}`.trim() });
   const sep = (extra = '') => h('span', { class: `sep ${extra}`.trim(), 'aria-hidden': 'true' }, '·');
@@ -208,6 +209,10 @@ export function metaLine(m, { cls = '', params = false, size = true, fit = true 
   if (m.vision) {
     if (line.firstChild) line.appendChild(sep());
     line.appendChild(h('span', {}, 'Images'));
+  }
+  if (tools && typeof m.tools === 'boolean') {
+    if (line.firstChild) line.appendChild(sep());
+    line.appendChild(h('span', { class: m.tools ? 'tools-yes' : 'tools-no' }, m.tools ? 'Tools' : 'No tools'));
   }
   const f = fitInfo(m);
   if (fit && f.text) {
@@ -310,11 +315,21 @@ document.addEventListener('pointerdown', () => { lastInput = 'pointer'; }, true)
 /** True when the person's last action was a key press (they are driving the app with the keyboard). */
 export const usingKeyboard = () => lastInput === 'keyboard';
 
+let announcing = [];
+/**
+ * Say something politely to a screen reader (the #announcer live region). Things said within the
+ * same moment (a step that ended and the next one that started) are said together, in order.
+ */
 export function announce(text) {
   const el = document.getElementById('announcer');
-  if (!el) return;
+  if (!el || !text) return;
+  announcing.push(String(text));
+  if (announcing.length > 1) return;
   el.textContent = '';
-  setTimeout(() => { el.textContent = text; }, 30);
+  setTimeout(() => {
+    el.textContent = announcing.join('. ');
+    announcing = [];
+  }, 30);
 }
 
 export function storage(key, value) {

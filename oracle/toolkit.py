@@ -17,9 +17,15 @@ program): web search and page reading answer from canned texts without touching 
 and a message that names the tool ``get_code`` gets it as a forced first step (it returns
 ``ZX-417``) with one tool round, so a real model's run is short and predictable.
 
-Dependency rule: this module imports ``oracle.tools`` (and its ``prompt`` and ``web``),
-``oracle.websearch``, ``oracle.llamasrv`` (types only), ``oracle.config`` (types only) and
-``oracle.schema``; nothing imports it but ``oracle.app``.
+Projects (design 5.4): for a chat in a project, the plan carries the project block in the
+system message (the instructions, and the files when they fit), the best passages in front of the
+newest user message when they don't, ``search_files`` and ``read_file`` when the model can call
+tools, and the file sources that were handed over. ``project_knowledge`` makes the same decision
+for the Projects page. A chat whose project is gone is an ordinary chat.
+
+Dependency rule: this module imports ``oracle.tools`` (and its ``prompt``, ``web`` and
+``files``), ``oracle.projects``, ``oracle.websearch``, ``oracle.llamasrv`` (types only),
+``oracle.config`` (types only) and ``oracle.schema``; nothing imports it but ``oracle.app``.
 """
 
 from __future__ import annotations
@@ -29,16 +35,20 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Awaitable, Callable, Sequence
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Collection, Sequence
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from oracle import projects as projects_mod
 from oracle import websearch
 from oracle.llamasrv import ModelCaps, parse_caps
-from oracle.schema import MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Chat, Message
+from oracle.schema import MAX_SOURCES, MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Chat, Message, NotFound, Source
 from oracle.tools import RunPlan, Tool, ToolContext, ToolResult, ToolSpec, clean_name, est_tokens
 from oracle.tools import loop as loop_mod
 from oracle.tools import prompt as texts
+from oracle.tools.files import ReadFileTool, SearchFilesTool
 from oracle.tools.web import PageError, PageReader, PageText, ReadPageTool, WebSearchTool
 
 log = logging.getLogger(__name__)
@@ -55,6 +65,8 @@ ANOTHER_DEVICE = "another device"
 
 ASSUMED_CTX = 8_192  # the context size a reply with tools assumes while the real one is unknown
 FORCE_CHOICES = ("web_search",)
+WEB_SOURCES_ROOM = 20  # source numbers kept free for web search in a reply whose files are read in full
+KEEP_CHECKED = 64  # file texts kept after the control-token check (per project version and model)
 TEST_ENV = "ORACLE_TEST_TOOLS"
 TEST_CODE = "ZX-417"
 
@@ -308,6 +320,23 @@ def _calm_brackets(text: str) -> str:
     return text[:a] + text[a:b].replace("[", "(").replace("]", ")") + text[b:]
 
 
+@dataclass
+class _ProjectPart:
+    """What a chat's project adds to one reply (see ``Toolkit._project``)."""
+
+    project_id: str
+    knowledge: projects_mod.Knowledge
+    budget_ctx: int
+    name: str
+    instructions: str
+    block: str  # the project block for the system message
+    fixed: int  # its tokens (F), with the counted tokens of files read in full
+    prefix: str = ""  # the passages in front of the newest user message
+    sources: list[Source] = field(default_factory=list)
+    tools: list[Tool] = field(default_factory=list)  # search_files and read_file ("search" mode)
+    error: str = ""
+
+
 class Toolkit:
     """Decides what one reply gets (see the module's text).
 
@@ -317,6 +346,7 @@ class Toolkit:
     the current ``RouterClient`` or None. ``search`` and ``pages`` are the PC's one
     ``websearch.Search`` and ``tools.web.PageReader`` (attributes: a test may swap them).
     ``model_name(model_id)`` and ``device_name(device_id)`` give names for the person.
+    ``projects`` is the ``projects.ProjectStore`` (None: chats are never in a project).
     ``test_tools`` are offered (and forced) only in a reply to a message that names them."""
 
     def __init__(self, *, settings: Callable[[], dict], caps: Callable[[str], ModelCaps | None],
@@ -344,6 +374,8 @@ class Toolkit:
         self._device_name = device_name
         self._today = today
         self._web_seen: dict[str, str] = {}  # chat id -> tools.webBy at its last reply
+        # (project id, version, model id, file name) -> the file text after the control-token check
+        self._checked: OrderedDict[tuple[str, int, str, str], str] = OrderedDict()
 
     async def close(self) -> None:
         for part in (self.search, self.pages):
@@ -424,6 +456,16 @@ class Toolkit:
                 tools += [WebSearchTool(self.search, today=self._today), ReadPageTool(self.pages)]
             else:
                 notices.append(texts.NOTICE_TOOLS_SKIPPED)
+        web = bool(tools)
+
+        project = await self._project(chat, model_id=model_id, caps=caps, n_ctx=n_ctx, web_on=web)
+        if project is not None:
+            if project.error:
+                return RunPlan(error=project.error, n_ctx=n_ctx, budget_ctx=project.budget_ctx)
+            tools += project.tools
+            if project.knowledge.notice:
+                notices.append(project.knowledge.notice)
+
         force_tool, max_rounds = "", loop_mod.MAX_ROUNDS
         wanted_tests = [t for t in self._test_tools if t.spec.name in newest_text]
         if wanted_tests and can_call:
@@ -432,33 +474,156 @@ class Toolkit:
         elif force in FORCE_CHOICES and any(t.spec.name == force for t in tools):
             force_tool = force
 
-        system_text = ""
+        block = project.block if project is not None else ""
+        prefix = project.prefix if project is not None else ""
+        user = _user_tokens(newest) + (texts.MESSAGE_TOKENS + est_tokens(prefix) if prefix else 0)
         budget = None
+        system_text = block
         if tools:
-            web = any(t.spec.name == "web_search" for t in tools)
-            system_text = texts.tools_section(today=self._today(), web=web, screen=False)
-            specs = [t.spec for t in tools]
-            budget = texts.budgets(n_ctx, fixed=_fixed_tokens(chat, system_text, specs),
-                                   user=_user_tokens(newest), tools_on=True, plain=False)
+            section = texts.tools_section(today=self._today(), web=web, screen=False)
+            system_text = "\n\n".join(part for part in (block, section) if part)
+            budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, section, [t.spec for t in tools]),
+                                   user=user, tools_on=True, plain=False)
             if not budget.tools_fit:
                 if web:
                     notices.append(texts.NOTICE_NO_ROOM.format(model=self._name(model_id)))
-                tools, system_text, force_tool, max_rounds, budget = [], "", "", loop_mod.MAX_ROUNDS, None
+                tools, force_tool, max_rounds, budget = [], "", loop_mod.MAX_ROUNDS, None
+                if project is not None and project.tools:  # the passages stay, without the tools' lines
+                    block = self._without_file_tools(project)
+                    project.fixed += est_tokens(block) - est_tokens(project.block)
+                    project.block = block
+                system_text = block
         if budget is None:
-            budget = texts.budgets(n_ctx, fixed=_fixed_tokens(chat, "", ()), user=_user_tokens(newest),
-                                   tools_on=False, plain=True)
+            budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, "", ()), user=user, tools_on=False,
+                                   plain=project is None)
 
-        plan = RunPlan(tools=tools, system_text=system_text, notices=notices, n_ctx=n_ctx,
+        plan = RunPlan(tools=tools, system_text=system_text, user_prefix=prefix, notices=notices, n_ctx=n_ctx,
                        budget_ctx=budget.budget_ctx, reserve=budget.reserve, tool_tokens=budget.tool_tokens,
                        # The context size is not known: a plain reply keeps the old character limit.
-                       history_tokens=budget.history_tokens if (known_ctx or tools) else None,
+                       history_tokens=budget.history_tokens if (known_ctx or tools or project is not None) else None,
                        max_rounds=max_rounds, force_tool=force_tool, count=self._counter(model_id))
+        if project is not None:
+            plan.sources = list(project.sources)
         if tools:
             plan.per_tool = dict(loop_mod.PER_TOOL)
             plan.step_extra = {"presence_penalty": 0}
             plan.verify = self._verifier(model_id)
             plan.refresh = self._refresher(model_id, n_ctx)
         return plan
+
+    @staticmethod
+    def _fixed(chat: Chat, project: _ProjectPart | None, section: str, specs: Sequence[ToolSpec]) -> int:
+        """F: the chat's own system prompt, the project block (its files at their counted size),
+        the tools section and the tool definitions."""
+        return _fixed_tokens(chat, section, specs) + (project.fixed if project is not None else 0)
+
+    # -- projects ---------------------------------------------------------------
+
+    async def project_knowledge(self, project_id: str, *, model_id: str, n_ctx: int, can_search: bool,
+                                web_on: bool, system_prompt: str = "", count_exact: bool,
+                                tags: Collection[str] = (), screen: bool = False
+                                ) -> tuple[projects_mod.Knowledge, int]:
+        """How the project's files reach ``model_id`` (design 5.4), and the budget context it was
+        decided against. ``n_ctx``: the model's context size; ``can_search``: it can call tools;
+        ``web_on``: web search is offered in the reply (it keeps its room, T_min);
+        ``system_prompt``: the chat's own; ``count_exact``: missing token counts may be asked of
+        the model (only while it is loaded and awake, or a reply is running). Raises NotFound."""
+        store = self.projects
+        if store is None:
+            raise NotFound(projects_mod.MSG_PROJECT_GONE)
+        instructions, _by = store.instructions_of(project_id)
+        head = projects_mod.project_block(store.name_of(project_id), instructions)
+        budget_ctx = min(max(1, int(n_ctx)), texts.BUDGET_CTX)
+        specs = [WebSearchTool.spec, ReadPageTool.spec] if web_on else []
+        section = texts.tools_section(today=self._today(), web=True, screen=False) if web_on else ""
+        other = _fixed_tokens({"systemPrompt": system_prompt}, "\n\n".join(p for p in (head, section) if p), specs)
+        knowledge = await store.knowledge(
+            project_id, model_id=model_id,
+            full_budget=projects_mod.full_budget(n_ctx, fixed_other=other, web_on=web_on),
+            list_budget=projects_mod.list_budget(budget_ctx), can_search=can_search, count_exact=count_exact,
+            tags=tags, screen=screen)
+        return knowledge, budget_ctx
+
+    async def _project(self, chat: Chat, *, model_id: str, caps: ModelCaps | None, n_ctx: int,
+                       web_on: bool, screen: bool = False) -> _ProjectPart | None:
+        """What the chat's project adds to this reply, or None (no project, or one that is gone:
+        then the chat is an ordinary chat)."""
+        store = self.projects
+        project_id = chat.get("projectId")
+        if store is None or not isinstance(project_id, str) or not project_id or not store.exists(project_id):
+            return None
+        tags = caps.control_tags if caps is not None else ()
+        can_call = caps is not None and caps.tools
+        system_prompt = chat.get("systemPrompt") if isinstance(chat.get("systemPrompt"), str) else ""
+        try:
+            knowledge, budget_ctx = await self.project_knowledge(
+                project_id, model_id=model_id, n_ctx=n_ctx, can_search=can_call, web_on=web_on,
+                system_prompt=system_prompt, count_exact=bool(model_id), tags=tags, screen=screen)
+            name = store.name_of(project_id)
+            instructions, _by = store.instructions_of(project_id)
+            files = {f["name"]: f["id"] for f in store.get(project_id).get("files") or ()}
+        except NotFound:  # (deleted this moment)
+            return None
+        part = _ProjectPart(project_id, knowledge, budget_ctx, name, instructions, knowledge.system_text,
+                            texts.MESSAGE_TOKENS + est_tokens(knowledge.system_text))
+        part.error = projects_mod.instructions_problem(knowledge.instructions_tokens, budget_ctx,
+                                                       self._name(model_id))
+        if part.error:
+            return part
+        if knowledge.mode == "full":
+            checked = [(file_name, await self._checked_text(project_id, knowledge.version, model_id, file_name, text))
+                       for file_name, text in knowledge.file_texts]
+            part.block = projects_mod.project_block(name, instructions, checked)
+            counted = knowledge.tokens - projects_mod.FILE_TOKENS * len(checked)
+            part.fixed = texts.MESSAGE_TOKENS + est_tokens(part.block) - sum(est_tokens(t) for _, t in checked) \
+                + max(0, counted)
+            room = MAX_SOURCES - (WEB_SOURCES_ROOM if web_on else 0)
+            part.sources = [Source(n=n, kind="file", title=clean_name(file_name, 100) or "file",
+                                   fileId=files.get(file_name, ""), read=True)
+                            for n, (file_name, _text) in enumerate(checked[:room], start=1)]
+        elif knowledge.mode in ("search", "auto"):
+            texts_of_user = [m["content"] for m in chat.get("messages") or ()
+                             if isinstance(m, dict) and m.get("role") == "user" and not m.get("pending")
+                             and isinstance(m.get("content"), str)]
+            count = projects_mod.passage_count(knowledge.mode, budget_ctx)
+            query = projects_mod.passage_query(texts_of_user)
+            try:
+                found = await asyncio.to_thread(store.passages, project_id, query, count) if query else []
+            except NotFound:
+                return None
+            numbers = list(range(1, len(found) + 1))
+            if found:
+                prefix = projects_mod.passages_prefix(found, numbers, tags).rstrip("\n")
+                part.prefix = await self._verifier(model_id)(prefix) if model_id else prefix
+                part.sources = projects_mod.passage_sources(found, numbers)
+            if knowledge.mode == "search":
+                part.tools = [SearchFilesTool(store, project_id), ReadFileTool(store, project_id)]
+        return part
+
+    def _without_file_tools(self, part: _ProjectPart) -> str:
+        """The list block of a project whose file tools don't fit this reply ("auto" wording)."""
+        try:
+            files = self.projects.file_names(part.project_id)
+        except NotFound:  # (deleted this moment: the reply goes on with what it has)
+            return part.block
+        return projects_mod.list_block(part.name, part.instructions, files, tools=False,
+                                       budget_tokens=projects_mod.list_budget(part.budget_ctx))
+
+    async def _checked_text(self, project_id: str, version: int, model_id: str, name: str, text: str) -> str:
+        """A file's text after the control-token check of design 2.7 on the model's own
+        tokenizer, once per project version and model (then kept)."""
+        key = (project_id, version, model_id, name)
+        found = self._checked.get(key)
+        if found is not None:
+            self._checked.move_to_end(key)
+            return found
+        checked = await self._verifier(model_id)(text) if model_id else text
+        if self._router() is None:
+            return checked  # (not checked at all: ask again next time)
+        self._checked[key] = checked
+        while len(self._checked) > KEEP_CHECKED:
+            self._checked.popitem(last=False)
+        return checked
 
     def _name(self, model_id: str) -> str:
         try:

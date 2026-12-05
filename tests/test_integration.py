@@ -588,3 +588,116 @@ async def test_a_model_that_cant_use_tools_answers_with_a_notice(oracle_app, mon
         assert final["notices"] == ["Web search was skipped: this model can't use tools."]
         assert "steps" not in final and final["content"].strip() and not final.get("error")
         assert "tools" not in (await _mock_stats(app))["last_request"] and search.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Projects with the real App, the real program that reads files, and mockllama
+# ---------------------------------------------------------------------------
+
+ROOF_NOTES = "The roof offer is 12,400 euros. The tiles are red."
+BIG_NOTES = ("\n\n".join(f"# Part {i}\n" + f"Notes about topic number {i}. " * 40 for i in range(60))
+             + "\n\n# Insulation\n" + "The roof needs 20 cm of mineral wool insulation. It costs 4,200 euros. " * 25)
+
+
+async def _add_file(c: Http, project_id: str, name: str, text: str) -> dict:
+    import base64
+
+    added = await c.json("POST", f"/api/projects/{project_id}/files",
+                         {"name": name, "data": base64.b64encode(text.encode()).decode()}, expect=201)
+    assert added["status"] == "processing"
+
+    async def ready():
+        project = await c.json("GET", f"/api/projects/{project_id}")
+        found = next(f for f in project["files"] if f["id"] == added["id"])
+        return project if found["status"] != "processing" else None
+
+    project = await _wait(ready, 60, f"{name} to be read", interval=0.2)
+    assert next(f for f in project["files"] if f["id"] == added["id"])["status"] == "ready"
+    return project
+
+
+def _user_turn(request: dict) -> str:
+    """The text of the newest user message of a chat request."""
+    content = next(m for m in reversed(request["messages"]) if m["role"] == "user")["content"]
+    return content if isinstance(content, str) else "\n".join(p.get("text", "") for p in content)
+
+
+async def test_a_project_in_each_mode(oracle_app, monkeypatch):
+    monkeypatch.setenv("MOCKLLAMA_SPEED", "10")
+    app, port = oracle_app
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        st = await _download_and_load(c, TOOLS_MODEL)
+        assert "projects" in st["features"]
+        project = await c.json("POST", "/api/projects", {"name": "House", "instructions": "Answer briefly."},
+                               expect=201)
+        project_id = project["id"]
+        assert project["instructionsBy"] == "pc" and project["files"] == []
+
+        # Read in full: the files are in the system message.
+        opened = await _add_file(c, project_id, "notes.txt", ROOF_NOTES)
+        knowledge = opened["knowledge"]
+        assert (knowledge["mode"], knowledge["contextSize"], knowledge["exact"], knowledge["canSearch"]) == \
+            ("full", 8192, True, True)
+        chat = await c.json("POST", "/api/chats", {"projectId": project_id})
+        assert chat["projectId"] == project_id
+        final = (await _ask(c, chat["id"], "What does the roof cost?"))["message"]
+        last = (await _mock_stats(app))["last_request"]
+        system = last["messages"][0]
+        assert system["role"] == "system" and system["content"].startswith("# Project: House\n\nAnswer briefly.")
+        assert '<file name="notes.txt">\n' + ROOF_NOTES + "\n</file>" in system["content"] and "tools" not in last
+        assert [(x["n"], x["kind"], x["title"], x["read"]) for x in final["sources"]] == [(1, "file", "notes.txt", True)]
+
+        # Too much to read at once, and a model that can call tools: the list, the passages and the tools.
+        opened = await _add_file(c, project_id, "big.md", BIG_NOTES)
+        assert (opened["knowledge"]["mode"], opened["knowledge"]["canSearch"]) == ("search", True)
+        got = await _ask(c, chat["id"], 'mock:tool search_files {"query": "mineral wool insulation"}')
+        final = got["message"]
+        (step,) = final["steps"]
+        assert (step["kind"], step["tool"], step["status"], step["title"]) == \
+            ("files", "search_files", "done", "Searched the project files")
+        assert step["detail"] == "mineral wool insulation" and step["result"] in ("1 passage", "2 passages",
+                                                                                  "3 passages")
+        assert final["content"].startswith("The tool said:") and not final.get("error")
+        files = [x for x in final["sources"] if x["kind"] == "file"]
+        assert files and all(x["read"] for x in files) and files[0]["n"] == 1 and files[0]["title"] == "big.md"
+        assert [x["n"] for x in final["sources"]] == list(range(1, len(final["sources"]) + 1))
+        last = (await _mock_stats(app))["last_request"]
+        assert [t["function"]["name"] for t in last["tools"]] == ["search_files", "read_file"]
+        assert "too many to read at once" in last["messages"][0]["content"]
+        assert _user_turn(last).startswith("<<file content ") and "[1] big.md, Insulation" in _user_turn(last)
+
+        # A model that can't call tools: the list and the passages, no tools.
+        await _download_and_load(c, NOTOOLS_MODEL)
+        opened = await c.json("GET", f"/api/projects/{project_id}")
+        assert (opened["knowledge"]["mode"], opened["knowledge"]["canSearch"]) == ("auto", False)
+        final = (await _ask(c, chat["id"], "How much is the mineral wool insulation?"))["message"]
+        last = (await _mock_stats(app))["last_request"]
+        assert "tools" not in last and "search_files" not in last["messages"][0]["content"]
+        assert "[1] big.md, Insulation" in _user_turn(last)
+        assert _user_turn(last).endswith("How much is the mineral wool insulation?")
+        assert final["sources"] and all(x["kind"] == "file" and x["read"] for x in final["sources"])
+
+        # Deleting: chats=keep leaves ordinary chats, chats=delete deletes them.
+        listed = await c.json("GET", "/api/projects")
+        assert [(p["id"], p["files"], p["chats"]) for p in listed] == [(project_id, 2, 1)]
+        await c.json("DELETE", f"/api/projects/{project_id}?chats=keep")
+        assert "projectId" not in await c.json("GET", f"/api/chats/{chat['id']}")
+        await c.json("GET", f"/api/projects/{project_id}", expect=404)
+        second = await c.json("POST", "/api/projects", {"name": "Garden"}, expect=201)
+        doomed = await c.json("POST", "/api/chats", {"projectId": second["id"]})
+        await c.json("DELETE", f"/api/projects/{second['id']}?chats=delete")
+        await c.json("GET", f"/api/chats/{doomed['id']}", expect=404)
+        assert await c.json("GET", "/api/projects") == []
+        refused = await c.json("POST", "/api/chats", {"projectId": second["id"]}, expect=404)
+        assert refused["error"] == "That project doesn't exist any more."
+
+        # A chat whose project is gone behind its back is an ordinary chat.
+        third = await c.json("POST", "/api/projects", {"name": "Car"}, expect=201)
+        await _add_file(c, third["id"], "car.txt", "The car needs new tyres.")
+        stale = await c.json("POST", "/api/chats", {"projectId": third["id"]})
+        app.project_store.delete(third["id"])
+        assert "projectId" not in await c.json("GET", f"/api/chats/{stale['id']}")
+        final = (await _ask(c, stale["id"], "What does the car need?"))["message"]
+        last = (await _mock_stats(app))["last_request"]
+        assert "sources" not in final and all(m["role"] != "system" for m in last["messages"])

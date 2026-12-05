@@ -1623,12 +1623,15 @@ async def test_new_chats_follow_the_web_search_default(make_app) -> None:
     chat = await app.update_chat(chat["id"], tools={"web": True}, by="d3v1ce00")
     assert chat["tools"] == {"web": True, "webBy": "d3v1ce00"}
     assert (await app.get_chat(chat["id"]))["tools"] == {"web": True, "webBy": "d3v1ce00"}
-    # Projects and screen control are not here yet.
-    for kwargs in ({"project_id": "abcdef1234567890"}, {"tools": {"screen": True}}):
-        with pytest.raises(NotYet):
-            await app.create_chat("D", "", **kwargs)
-        with pytest.raises(NotYet):
-            await app.update_chat(chat["id"], **kwargs)
+    # A project that doesn't exist is refused; screen control is not here yet.
+    with pytest.raises(NotFound, match="That project doesn't exist any more."):
+        await app.create_chat("D", "", project_id="abcdef1234567890")
+    with pytest.raises(NotFound, match="That project doesn't exist any more."):
+        await app.update_chat(chat["id"], project_id="abcdef1234567890")
+    with pytest.raises(NotYet):
+        await app.create_chat("D", "", tools={"screen": True})
+    with pytest.raises(NotYet):
+        await app.update_chat(chat["id"], tools={"screen": True})
 
 
 async def test_web_status_and_test_search(make_app) -> None:
@@ -1705,3 +1708,225 @@ async def test_test_mode_runs_a_forced_tool_and_canned_search(make_app, monkeypa
         assert [s["url"] for s in done["message"]["sources"]] == [
             "https://example.org/router", "https://example.com/presets", "https://example.net/sleep"]
         assert done["message"]["steps"][0]["result"] == "3 results · Test search"
+
+
+# ---------------------------------------------------------------------------
+# Projects: the Backend methods, project knowledge, chats in projects
+# ---------------------------------------------------------------------------
+
+ROOF_NOTES = "The roof offer is 12,400 euros. The tiles are red."
+
+
+async def read_as_text(source: Path, kind: str) -> Any:
+    """Stands in for the child process that reads files (tests/test_extract.py covers that)."""
+    from oracle.extract import Extracted
+
+    text = (await asyncio.to_thread(Path(source).read_bytes)).decode("utf-8")
+    return Extracted(text, 0, False, "ready" if text.strip() else "empty", "")
+
+
+async def with_project(app: App, files: dict[str, str] | None = None, **kw: Any) -> str:
+    app.project_store._extract = read_as_text
+    made = await app.create_project("House", "Offers for the roof", "Answer briefly.", **kw)
+    for name, text in (files or {}).items():
+        await app.add_project_file(made["id"], name, text.encode(), added_by="pc")
+    await app.project_store.wait_idle()
+    return made["id"]
+
+
+async def test_a_project_chat_gets_its_instructions_files_and_sources(make_app, tmp_path: Path) -> None:
+    mid = "qwen3.6-local"
+    ns = await make_app(router=True, local_models=[local(mid, str(tmp_path / "q.gguf"))])
+    app, router = ns.app, ns.router
+    assert "projects" in app.status()["features"]
+
+    # No model picked yet: what the files take, as an estimate, and nothing about a model.
+    project_id = await with_project(app, {"notes.txt": ROOF_NOTES})
+    opened = await app.get_project(project_id)
+    assert opened["knowledge"] == {"tokens": opened["knowledge"]["tokens"], "exact": False}
+    assert (opened["instructions"], opened["instructionsBy"], opened["description"]) == \
+        ("Answer briefly.", "pc", "Offers for the roof")
+    assert [f["name"] for f in opened["files"]] == ["notes.txt"] and opened["files"][0]["status"] == "ready"
+
+    async with watching(app):
+        await app.select_model(mid)
+        await loaded_in_oracle_and_llama(ns, mid)
+        await wait_for(lambda: "contextSize" in app.status()["model"], what="the caps")
+        knowledge = (await app.get_project(project_id))["knowledge"]
+        assert knowledge == {"mode": "full", "tokens": knowledge["tokens"], "budget": 13_107, "contextSize": 32_768,
+                             "exact": True, "modelId": mid, "modelName": app._model_name(mid), "canSearch": True}
+        assert router.stats["tokenize_calls"] >= 1  # counted by the loaded model itself
+
+        chat = await app.create_chat(project_id=project_id, by="pc")
+        assert chat["projectId"] == project_id
+        await app.send_message(chat["id"], "What does the roof cost?", from_pc=True, via="pc")
+        done = await reply_of(app, chat["id"])
+        assert done["type"] == "done", done
+        system = router.last_request["messages"][0]
+        assert system["role"] == "system" and system["content"].startswith("# Project: House\n\nAnswer briefly.")
+        assert '<file name="notes.txt">\n' + ROOF_NOTES + "\n</file>" in system["content"]
+        assert "tools" not in router.last_request  # (everything fits: no file tools)
+        (source,) = done["message"]["sources"]
+        assert (source["n"], source["kind"], source["title"], source["read"]) == (1, "file", "notes.txt", True)
+        assert [p["chats"] for p in await app.projects()] == [1]
+
+        # Asleep: the page doesn't wake the model to count a new file; the count is an estimate.
+        await app.add_project_file(project_id, "more.txt", b"More words about the garden.", added_by="pc")
+        await app.project_store.wait_idle()
+        m = router.models[mid]
+        m.status = "sleeping"
+        router.notify_status(m, "sleeping")
+        await wait_for(lambda: app._router_models[mid].status == "sleeping", what="sleeping")
+        before = dict(router.stats)
+        knowledge = (await app.get_project(project_id))["knowledge"]
+        assert knowledge["exact"] is False and knowledge["contextSize"] == 32_768 and knowledge["mode"] == "full"
+        assert router.stats["tokenize_calls"] == before["tokenize_calls"] and router.stats["wakes"] == before["wakes"]
+
+        # Unloaded: the mode from the last time it was loaded, but no context size to show.
+        await app.unload_model()
+        await wait_for(lambda: "contextSize" not in app.status()["model"], what="unloaded")
+        knowledge = (await app.get_project(project_id))["knowledge"]
+        assert knowledge["mode"] == "full" and "contextSize" not in knowledge and knowledge["modelId"] == mid
+    assert await app._count_tokens(mid, "anything") is None  # (asking would load it)
+
+
+async def test_deleting_a_project_keeps_or_deletes_its_chats(make_app) -> None:
+    app = (await make_app()).app
+    project_id = await with_project(app, {"notes.txt": ROOF_NOTES})
+    kept = [await app.create_chat(f"Kept {i}", project_id=project_id, by="pc") for i in range(2)]
+    outside = await app.create_chat("Outside", by="pc")
+    assert app.chat_store.ids_in_project(project_id) == sorted(c["id"] for c in kept)
+    await app.delete_project(project_id)  # chats=keep
+    for chat in kept:
+        assert "projectId" not in await app.get_chat(chat["id"])
+    assert app.chat_store.ids_in_project(project_id) == [] and await app.projects() == []
+    assert not app.project_store.exists(project_id)
+    assert not (app.paths.projects_dir / project_id).exists()
+    with pytest.raises(NotFound, match="That project doesn't exist any more."):
+        await app.get_project(project_id)
+    with pytest.raises(NotFound, match="That project doesn't exist any more."):
+        await app.delete_project(project_id)
+
+    project_id = await with_project(app, {"notes.txt": ROOF_NOTES})
+    gone = [await app.create_chat(f"Gone {i}", project_id=project_id, by="pc") for i in range(2)]
+    await app.delete_project(project_id, delete_chats=True)
+    for chat in gone:
+        with pytest.raises(NotFound):
+            await app.get_chat(chat["id"])
+    assert {c["id"] for c in await app.chats()} == {outside["id"], *(c["id"] for c in kept)}
+
+
+async def test_a_chat_whose_project_is_gone_is_an_ordinary_chat(make_app, tmp_path: Path) -> None:
+    mid = "qwen3.6-local"
+    ns = await make_app(router=True, local_models=[local(mid, str(tmp_path / "q.gguf"))])
+    app, router = ns.app, ns.router
+    project_id = await with_project(app, {"notes.txt": ROOF_NOTES})
+    chat = await app.create_chat("In a project", project_id=project_id, by="pc")
+    app.project_store.delete(project_id)  # (behind the chats' back: a damaged project.json, say)
+
+    assert "projectId" not in await app.get_chat(chat["id"])
+    assert all("projectId" not in c for c in await app.chats())
+    async with watching(app):
+        await app.select_model(mid)
+        await loaded_in_oracle_and_llama(ns, mid)
+        await app.send_message(chat["id"], "What does the roof cost?", from_pc=True, via="pc")
+        done = await reply_of(app, chat["id"])
+    assert done["type"] == "done" and "sources" not in done["message"]
+    assert router.last_request["messages"][0]["role"] == "user"  # (no project block, no system message)
+    # The next change of the chat clears the old id.
+    assert app.chat_store.ids_in_project(project_id) == [chat["id"]]
+    await app.update_chat(chat["id"], title="Renamed", by="pc", from_pc=True)
+    assert app.chat_store.ids_in_project(project_id) == []
+    assert (await app.get_chat(chat["id"]))["title"] == "Renamed"
+
+
+async def test_moving_chats_and_who_changed_the_instructions(make_app) -> None:
+    app = (await make_app()).app
+    project_id = await with_project(app)
+    chat = await app.create_chat("Loose", by="pc")
+    moved = await app.update_chat(chat["id"], project_id=project_id, by="d3v1ce00")
+    assert moved["projectId"] == project_id and [p["chats"] for p in await app.projects()] == [1]
+    out = await app.update_chat(chat["id"], project_id="", by="d3v1ce00")
+    assert "projectId" not in out
+
+    changed = await app.update_project(project_id, instructions="Prices in euros.", by="d3v1ce00")
+    assert (changed["instructions"], changed["instructionsBy"]) == ("Prices in euros.", "d3v1ce00")
+    starred = await app.update_project(project_id, starred=True, by="pc")
+    assert starred["starred"] is True and starred["instructionsBy"] == "d3v1ce00"
+    renamed = await app.update_project(project_id, name="Roof", by="pc")
+    assert renamed["name"] == "Roof" and (await app.projects())[0]["name"] == "Roof"
+
+    # Files: added, read, shown as text, downloaded, removed.
+    added = await app.add_project_file(project_id, "notes.txt", ROOF_NOTES.encode(), added_by="d3v1ce00")
+    assert added["status"] == "processing" and added["addedBy"] == "d3v1ce00"
+    await app.project_store.wait_idle()
+    assert await app.project_file_text(project_id, added["id"], 4, 5) == {"text": "roof ", "offset": 4,
+                                                                          "total": len(ROOF_NOTES)}
+    path, name = app.project_file_path(project_id, added["id"])
+    assert name == "notes.txt" and path.read_bytes() == ROOF_NOTES.encode()
+    app.check_project_upload(project_id, 1000)
+    with pytest.raises(UserError, match="This file is larger than 20 MB.") as refused:
+        app.check_project_upload(project_id, 21 * 1024 * 1024)
+    assert refused.value.status == 413
+    await app.delete_project_file(project_id, added["id"], by="pc")
+    assert (await app.get_project(project_id))["files"] == []
+    with pytest.raises(NotFound, match="That file isn't in the project any more."):
+        await app.project_file_text(project_id, added["id"])
+
+
+class FakeScreen:
+    """What the app asks of screen control when a device writes (oracle.screen arrives later)."""
+
+    def __init__(self, *armed: str) -> None:
+        self.on = set(armed)
+        self.why: dict[str, str] = {}
+
+    def armed(self, chat_id: str) -> bool:
+        return chat_id in self.on
+
+    def disarm(self, chat_id: str, why: str = "") -> None:
+        self.on.discard(chat_id)
+        self.why[chat_id] = why
+
+
+async def test_a_write_from_a_device_switches_screen_control_off(make_app) -> None:
+    app = (await make_app()).app
+    devices = {"d3v1ce00": {"name": "Alex's iPhone"}}
+    app.gateway = SimpleNamespace(auth=SimpleNamespace(devices=SimpleNamespace(public=devices.get)))
+    project_id = await with_project(app)
+    chat = await app.create_chat("Armed", project_id=project_id, by="pc")
+    other = await app.create_chat("Not in it", by="pc")
+    app.screen = screen = FakeScreen(chat["id"], other["id"])
+    switched_off = "Switched off: this chat was changed from Alex's iPhone."
+
+    # The PC itself, and a device that only stars the project or renames the chat: still on.
+    await app.update_project(project_id, instructions="From the PC.", by="pc")
+    await app.update_project(project_id, starred=True, by="d3v1ce00")
+    await app.update_chat(chat["id"], title="Renamed", by="d3v1ce00")
+    await app.add_project_file(project_id, "pc.txt", b"From the PC.", added_by="pc")
+    assert screen.on == {chat["id"], other["id"]}
+
+    # A device changes the project: every chat of the project is switched off, no other.
+    for write in (lambda: app.update_project(project_id, instructions="From the phone.", by="d3v1ce00"),
+                  lambda: app.add_project_file(project_id, "phone.txt", b"From the phone.", added_by="d3v1ce00"),
+                  lambda: app.delete_project_file(project_id, app.project_store.get(project_id)["files"][0]["id"],
+                                                  by="d3v1ce00"),
+                  lambda: app.update_chat(chat["id"], system_prompt="Be short.", by="d3v1ce00"),
+                  lambda: app.update_chat(chat["id"], tools={"web": False}, by="d3v1ce00"),
+                  lambda: app.send_message(chat["id"], "Hello", via="d3v1ce00")):
+        screen.on.add(chat["id"])
+        screen.why.clear()
+        await write()
+        assert screen.on == {other["id"]} and screen.why == {chat["id"]: switched_off}
+    await app.project_store.wait_idle()
+    await reply_of(app, chat["id"])  # (no model: the reply ends with an error)
+
+    # A device whose name isn't known; and the PC sending a message changes nothing.
+    screen.on.add(chat["id"])
+    await app.update_chat(chat["id"], system_prompt="Be brief.", by="")
+    assert screen.why[chat["id"]] == "Switched off: this chat was changed from another device."
+    screen.on.add(chat["id"])
+    await app.send_message(chat["id"], "Hello", from_pc=True, via="pc")
+    await reply_of(app, chat["id"])
+    assert chat["id"] in screen.on
+    app.screen = None

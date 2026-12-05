@@ -15,7 +15,10 @@ oracle/web/assets/markdown.js    (safe markdown renderer, see below)
 oracle/web/assets/rain.js        (the quiet background animation for sign-in and setup screens)
 oracle/web/assets/icons.js       (one consistent inline-SVG icon set)
 oracle/web/assets/ui/*.js        (components: sidebar, chat, composer, model picker, settings, pairing, toasts;
-                                  access.js and paircode.js have no DOM and are unit-tested in tests/web/)
+                                  toolsmenu.js: the "+" menu and the tool pills; steps.js: the work row,
+                                  Sources, notices and citation links of replies that used tools;
+                                  access.js, paircode.js and the top half of steps.js have no DOM and
+                                  are unit-tested in tests/web/)
 oracle/web/icons/*               (icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png (180),
                                   favicon-32.png, favicon.svg, tray.png)
 ```
@@ -411,6 +414,81 @@ sheets.
   `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'`).
 * Performance: first paint < 300 ms on the PC; no layout shift when the model status changes;
   virtualize nothing (chats are small) but render long chats incrementally.
+
+## Tools (web search): the "+" menu, the work row, Sources
+
+Shown only when `Status.features` lists `"tools"` (an Oracle 1.0 PC keeps the plain "Add images"
+button). Exact words: design 1.1 and 1.2 (`ui/toolsmenu.js`, `ui/steps.js` and `settings.js` hold
+them as constants).
+
+* **"+" menu** (`ui/toolsmenu.js`): the "+" in the message box (tooltip `Add pictures and tools`)
+  opens a menu, a popover on the PC (320 px, above the "+", `top-start`) and the bottom sheet on a
+  phone: `Add pictures`, heading `Tools`, one row per tool (`Web search` / `Look things up on the
+  internet`) with the switch at the right, `Tool settings` (opens Settings → Tools). The menu is a
+  `role="menu"`; a tool row is one `menuitemcheckbox` (the switch inside is drawn from its
+  `aria-checked`), arrow keys move, Space or Enter switches, Esc closes and gives the keyboard back
+  to "+". A row that can't be used stays focusable with `aria-disabled` and a reason line under it
+  (`aria-describedby`); "This model can't use tools." ends with `Choose a model` (opens the model
+  picker). The switch belongs to the open chat (`PATCH /api/chats/{id}` `{"tools":{"web":…}}`,
+  changed at once and put back with a toast when the PC refuses); on the new-chat screen it is
+  kept in `state.draftTools` and sent with `POST /api/chats`; until it is touched the setting
+  `webSearchDefault` decides. The first time web search is switched on in a browser (localStorage
+  `oracle.webNoteSeen`, set when the menu closes) a note in the menu says what leaves the PC; on
+  the PC it has the checkbox `Keep it on in new chats` (the setting `webSearchDefault`), on another
+  device it adds `The PC does the searching.` Other tools add their rows with `addToolRow(fn)`.
+* **Pill**: a tool that is on shows left of the model button: `Web search` with an x (28 px high,
+  `--accent-subtle`, 13 px `--accent`) on windows ≥ 900 px, a 32 px round globe below that
+  (spoken `Web search is on. Turn off`, 44 px tap area). Turning it off is the same as the switch.
+  The line under the box on the new-chat screen reads `Runs on your PC. Web search is on: search
+  words go to the internet.` with a globe while it is on.
+* **Work row** (`ui/chat.js` with `ui/steps.js`): a reply with steps has one row in place of
+  Thinking, with the icon of the current (else the first) step's kind. While the reply is written
+  it shows one live label with the shimmer: `Thinking…`, `Searching the web…`, `Reading
+  example.org…`; once answer text follows the last step it is quiet. Finished, it is the PC's
+  `stepsSummary` (phrases joined with ` · `; `Web search didn't work` in `--warning`). Opened, it
+  is one timeline: thinking passages and step lines in the order they happened (`Step.at` cuts the
+  thinking), then, once the reply is finished, every source with its number. A step line: 16 px
+  icon, title 14 px `--text`, detail 13 px `--text-secondary` with an ellipsis, result 12 px mono
+  `--text-tertiary` at the right, error 13 px `--warning` under it; 32 px high (44 px on touch).
+  Each change of a step is said once through the polite announcer (title, or title and error),
+  never letter by letter.
+* **Tools and the typewriter**: a `step` event records a gate (`typewriter.gateAt`: how much text
+  and thinking had arrived); the step is shown only when the reveal has put that much on screen
+  (`gateOpen`), then at once (never typed). Steps from a snapshot, a reload or a finished reply
+  have no gate. The Sources row, the notices and `Search the web for this` appear with Copy and
+  Retry, after the reveal has ended. `renderMarkdown` stays a pure function of the text: citation
+  links and the live link rule are a pass over the drawn blocks (`steps.decorate`), so the rule
+  "what is streamed equals `renderMarkdown(text)` for every prefix" still holds.
+* **Sources** under the answer: label `Sources` (12 px, 500, tertiary), then chips (28 px,
+  radius 8, 1 px `--border`, `--surface`; number 12 px mono tertiary, name 13 px secondary, at
+  most 180 px). A chip is shown for a source that was read or is cited, else for the first three;
+  the rest sit behind `+n results` (no border), which opens the work row at the list of all
+  sources. Desktop: at most two rows, chips that would start a third fold into `+n`; phone: one
+  row that scrolls sideways. A web chip opens the page in a new tab (only http/https, after
+  `safeUrl`); a file chip calls the opener set with `setFileSourceOpener` (projects).
+* **Citations**: a `[2]` in the answer text becomes a 12 px mono accent link to source 2 when this
+  reply has a source 2 (`Source 2: example.org`); other numbers, and anything in code, stay text.
+* **Links while a reply streams in a chat with outside text** (a tool was used, or the chat is in
+  a project): a link whose address (path and query included, compared as
+  `prompt.canonical_address` does) is neither a source of the chat nor typed by the user is shown
+  as `label (address)`, the address as code, the same as the PC stores it when the reply ends.
+* **Notices**: quiet lines under the reply, 13 px `--text-secondary`, 8 px above, 4 px apart, no
+  icon and no alert role.
+* **`Search the web for this`**: under the newest reply of a chat with web search on when that
+  reply used no tool, a ghost button (13 px, 16 px globe) next to Copy and Retry; it regenerates
+  with `{"force":"web_search"}`.
+* **Model picker**: rows of models Oracle has seen loaded say `Tools` or `No tools` in the meta
+  line.
+* **Settings → Tools** (tab shown with the feature): the privacy paragraph, the switches `Web
+  search` and `On in new chats`, the field `Your own SearXNG address (optional)` (saved on Enter or
+  when it loses focus; red when the PC refuses it), and `Search services`: one line per service in
+  the order they are tried (`GET /api/web/status`) with `Test search` (`POST /api/web/test`) and
+  the offline sentence. On another device the switches are their state in words with "You can
+  change these on the PC running Oracle." and there is no `Test search`.
+* **Outside strings are text**: step titles, details, results and errors, source titles and site
+  names, notices are put into text nodes only (`steps.js` builds its elements with
+  `createElement`/`textContent`); only the reply text goes through the Markdown renderer. The
+  smoke test sends `<img src=x onerror=…>` through all of them and checks nothing was made.
 
 ## Quality bar (check before calling it done)
 

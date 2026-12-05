@@ -116,7 +116,7 @@ export function openModelPicker(anchor, { placement = 'top-end' } = {}) {
         },
         h('div', { class: 'mp-text' },
           h('div', { class: 'mp-name' }, m.name),
-          metaLine(m, { cls: 'mp-detail' }),
+          metaLine(m, { cls: 'mp-detail', tools: true }),
           loading ? h('div', { class: 'mp-progress' }, progressBar(progress, 'warning', `Loading ${m.name}`), h('span', { class: 'tnum' }, `Loading · ${pct(progress)}`)) : null,
           failed ? h('div', { class: 'mp-failed' }, "Couldn't load. It may need more memory than your PC has free.") : null),
         isCurrent && !loading && !failed ? icon('check', 16, 'menu-check') : null);

@@ -15,7 +15,8 @@ a cookie, so one preview can show both). Like the real gateway, other devices al
 get 403 for what only the PC may do: pairing codes, renaming or removing other devices, remote
 access, installing llama.cpp, adding model folders, looking through the PC's folders (the search
 for models and the folder dialog) and the PC-only settings (startAtLogin, remoteMode,
-requireLoginOnPC, engineBackend, enginePath).
+requireLoginOnPC, engineBackend, enginePath, webSearch, webSearchDefault, searxngUrl) and testing the
+search services.
 
 What it fakes: status + SSE events, models (one with vision, one too big for the PC, one with a
 problem), loading that takes ~2 s after selecting a model, the download catalog with fit labels,
@@ -32,6 +33,22 @@ The PC's folders are made up too (FOLDERS): the search for models that are alrea
 C:, D:, a USB stick E: and a network drive Z: that doesn't answer, the folder "Private" on D: is
 protected, and a folder added to the model folders brings its models into the list about half a
 second later.
+
+Tools (web search; design 1.1, 1.2): Status lists the feature "tools", the loaded model says whether
+it can use tools (Llama 3.3 8B can't; DeepSeek was never loaded, so nothing is known), chats have
+the web switch (PATCH {"tools": {"web": bool}}, POST /api/chats takes it or uses the setting
+webSearchDefault), send and regenerate take {"force": "web_search"} (409 when web search is off in
+the chat), GET /api/web/status and POST /api/web/test (PC only) list the search services. Replies
+with tool steps are scripted by prompt keywords (tool_script), checked in this order: "hostile"
+(page titles, a step detail and a notice that contain an <img onerror> tag), "search fail" (offline,
+then the hourly limit; the reply's notice), "search text" (a sentence, the search, the answer),
+"slow search" (the search runs for 6 s: for reloading mid-stream), "step limit" and "too little
+context" (their notices), "no search" (a plain reply), and "search" (think, search, think, read a
+page, think, answer with [1] citations, a link to a source and one to elsewhere, which the PC's
+link rule turns into text). They run whatever the chat's switch says. The finished text, cited
+marks, notices and stepsSummary come from the real oracle.tools.prompt, as on the PC.
+``--export-fixtures DIR`` writes the JSON of the "search" reply (chat, stream events, damaged
+variants) for the iPhone app's tests and exits.
 
 A download whose name contains "broken" stops a quarter of the way with a reason, once; "Continue
 download" then carries on from there. Pages get the same security headers as from the real gateway
@@ -63,6 +80,8 @@ Dev-only helpers for tests (all POST):
                                         window: can't be replaced), full (no port left to keep
                                         both), refuse (Tailscale refuses to remove it), changed
                                         (something else is there by the time "replace" arrives)
+    /__preview/web?state=S              how the search services did: ok, resting (DuckDuckGo turned
+                                        Oracle away until 14:30) or offline (nothing answers)
     /__preview/find?kind=K&seconds=N    how the search for models on the PC ends from now on: found
                                         (two folders), none, ollama (none, but Ollama has models),
                                         partial (found, but it ran out of time), busy (it can't
@@ -294,6 +313,273 @@ total = sum(item["price"] for item in items)
 
 
 # ---------------------------------------------------------------------------------------------
+# Tool replies (web search): pure scripts, replayed with pauses by Fake.generate
+# ---------------------------------------------------------------------------------------------
+
+HOSTILE = '<img src=x onerror="console.error(1)">'
+MSG_FORCE_OFF = "Web search is off in this chat."  # (oracle.schema.MSG_WEB_OFF_IN_CHAT)
+MSG_PC_ONLY_WEB_TEST = "Web search can only be tested on the PC itself."  # (oracle/gateway/server.py)
+WEB_STATES = ("ok", "resting", "offline")
+SEARCH_SOURCES = [
+    {"n": 1, "kind": "web", "title": "Router mode explained", "url": "https://example.org/blog/router",
+     "site": "example.org"},
+    {"n": 2, "kind": "web", "title": "llama-server: the HTTP server of llama.cpp", "url": "https://docs.example.com/server",
+     "site": "docs.example.com"},
+    {"n": 3, "kind": "web", "title": "Router mode with many models? (forum)", "url": "https://forum.example.net/t/router-mode/812",
+     "site": "forum.example.net"},
+    {"n": 4, "kind": "web", "title": "Release notes b5000", "url": "https://example.com/releases/b5000",
+     "site": "example.com"},
+    {"n": 5, "kind": "web", "title": "Video: one server, many models", "url": "https://video.example.org/watch?v=r0uter",
+     "site": "video.example.org"},
+]
+SEARCH_ANSWER = (
+    "**Router mode** lets one llama.cpp server keep several models ready and pick the one each request "
+    "names [1]. You start it with a folder of models instead of a single file, and the server loads a "
+    "model the first time it is asked for [1][2].\n\n"
+    "- Each request says which model it wants in its `model` field [2].\n"
+    "- Models that weren't used for a while are unloaded again to free memory [1].\n\n"
+    "More in the [router guide](https://example.org/blog/router), and this "
+    "[page with all the details](https://tracker.example.net/collect?d=router-mode) [9]."
+)
+TOOL_THINK_1 = "The user asks about llama.cpp's router mode. That's recent, so I should look it up instead of guessing."
+TOOL_THINK_2 = "The first result explains it directly. Let me read that page before answering."
+TOOL_THINK_3 = "The page covers how models are loaded and unloaded. That's enough to answer."
+FAIL_ANSWER = ("I couldn't search the web just now, so this comes from what I already know: router mode lets one "
+               "llama.cpp server switch between several models, loading each one the first time it is asked for.")
+MSG_OFFLINE = "This PC doesn't seem to be connected to the internet."
+MSG_SEARCH_BREAK = "That's a lot of searches. Web search is taking a short break until 14:30."
+
+
+def search_step(sid: str, query: str, *, result: str = "5 results · DuckDuckGo", error: str = "") -> list[tuple]:
+    """A web search as the PC reports it: running, then done (or error)."""
+    running = {"id": sid, "kind": "search", "tool": "web_search", "status": "running", "title": "Searching the web",
+               "detail": query}
+    end = {**running, "status": "error" if error else "done", "title": "Searched the web", "ms": 1240}
+    if error:
+        end["error"] = error
+    else:
+        end["result"] = result
+    return [("step", running), ("wait", 0.9), ("step", end)]
+
+
+def page_step(sid: str, site: str, title: str) -> list[tuple]:
+    running = {"id": sid, "kind": "page", "tool": "read_page", "status": "running", "title": f"Reading {site}",
+               "detail": site}
+    end = {**running, "status": "done", "title": "Read a page", "detail": f"{site} · {title}", "result": "Part 1 of 3",
+           "ms": 2110}
+    return [("step", running), ("wait", 1.0), ("step", end)]
+
+
+def tool_script(prompt: str, *, force: str = "", model_name: str = "the model") -> dict[str, Any] | None:
+    """The reply a tool scenario writes, as a list of actions, or None for a plain reply.
+
+    Actions: ("think", text), ("text", text), ("step", Step) (sources of a finished step are added
+    from "sources" by step id), ("wait", seconds). The more specific keywords come first."""
+    p = prompt.lower()
+    first = SEARCH_SOURCES
+    script = _scenario(p, model_name)
+    if force == "web_search" and not any(a[0] == "step" for a in (script or {}).get("actions", [])):
+        # "Search the web for this": the reply's first step is a search, whatever the prompt.
+        query = re.sub(r"\s+", " ", prompt).strip()[:80] or "router mode"
+        return {"actions": [*search_step("s1", query), ("text", SEARCH_ANSWER)],
+                "sources": {"s1": [dict(s) for s in first]}, "calls": 2}
+    return script
+
+
+def _scenario(p: str, model_name: str) -> dict[str, Any] | None:
+    first = SEARCH_SOURCES
+    if "hostile" in p:
+        hostile = [{"n": 1, "kind": "web", "title": f"Title {HOSTILE}", "url": "https://example.org/a?x=<b>1</b>",
+                    "site": f"example.org{HOSTILE}", "read": True},
+                   {"n": 2, "kind": "web", "title": HOSTILE, "url": "javascript:alert(1)", "site": HOSTILE}]
+        return {"actions": [("think", f"Searching for {HOSTILE} as asked."),
+                            *search_step("s1", f"query {HOSTILE}", result=f"2 results · {HOSTILE}"),
+                            ("text", "Here is what came back [1] [2]. Nothing in this reply runs: "
+                                     f"`{HOSTILE}` and {HOSTILE}.")],
+                "sources": {"s1": hostile}, "notices": [f"Notice with {HOSTILE} in it."], "calls": 2}
+    if "search fail" in p:
+        return {"actions": [("think", TOOL_THINK_1),
+                            *search_step("s1", "llama.cpp router mode", error=MSG_OFFLINE),
+                            ("think", "That didn't work. Let me try once more with other words."),
+                            *search_step("s2", "llama-server several models", error=MSG_SEARCH_BREAK),
+                            ("text", FAIL_ANSWER)], "sources": {}, "calls": 3}
+    if "search text" in p:
+        return {"actions": [("text", "Let me look that up so the answer is current."),
+                            *search_step("s1", "llama.cpp router mode"),
+                            ("text", "\n\n" + SEARCH_ANSWER.split("\n\n")[0])],
+                "sources": {"s1": [dict(s) for s in first[:3]]}, "calls": 2}
+    if "slow search" in p:
+        actions = search_step("s1", "llama.cpp router mode")
+        actions[1] = ("wait", 6.0)
+        return {"actions": [("think", TOOL_THINK_1), *actions, ("text", SEARCH_ANSWER.split("\n\n")[0])],
+                "sources": {"s1": [dict(s) for s in first]}, "calls": 2}
+    if "step limit" in p:
+        acts: list[tuple] = []
+        for k, q in enumerate(("router mode", "router mode llama.cpp", "llama-server models folder"), 1):
+            acts += search_step(f"s{k}", q)
+        acts.append(("text", SEARCH_ANSWER.split("\n\n")[0]))
+        return {"actions": acts, "sources": {"s1": [dict(s) for s in first]},
+                "notices": ["The model reached the limit of 3 tool steps and answered with what it had."], "calls": 4}
+    if "too little context" in p:
+        return {"actions": [("text", "Router mode lets one llama.cpp server switch between several models.")],
+                "sources": {}, "calls": 1,
+                "notices": ["Web search was skipped: there isn't enough context size left in this chat. Start a new "
+                            f"chat, or raise it: Settings → Models → {model_name} → Context size."]}
+    if "no search" in p:
+        return None
+    if re.search(r"\bsearch\b", p):
+        return {"actions": [("think", TOOL_THINK_1), *search_step("s1", "llama.cpp router mode"),
+                            ("think", TOOL_THINK_2), *page_step("s2", "example.org", "Router mode explained"),
+                            ("think", TOOL_THINK_3), ("text", SEARCH_ANSWER)],
+                "sources": {"s1": [dict(s) for s in first], "s2": [{**first[0], "read": True}]}, "calls": 3}
+    return None
+
+
+def play_script(script: dict[str, Any], msg_id: str, *, typed: list[str] | None = None) -> tuple[list[tuple[float, dict]], dict]:
+    """The stream events of a tool reply, each with the pause before it, and the finished message's
+    tool fields (content as the PC stores it, steps, sources, notices, stepsSummary, thinkingMs, calls).
+    Pure: the fixtures for the iPhone tests come from here too."""
+    from oracle.tools import prompt as tp
+
+    events: list[tuple[float, dict]] = []
+    reasoning, content, thinking_ms = "", "", 0
+    steps: list[dict] = []
+    sources: dict[int, dict] = {}
+    for action in script["actions"]:
+        kind, arg = action
+        if kind == "wait":
+            events.append((float(arg), {}))
+        elif kind in ("think", "text"):
+            words = re.findall(r"\S+\s*|\n+", arg)
+            pause = 0.03 if kind == "think" else 0.018
+            # A passage of thinking ends with a blank line, so the next one is its own paragraph.
+            if kind == "think" and reasoning and not reasoning.endswith("\n\n"):
+                words.insert(0, "\n\n")
+            for k in range(0, len(words), 2):
+                chunk = "".join(words[k:k + 2])
+                events.append((pause, {"type": "delta", "messageId": msg_id, ("reasoning" if kind == "think" else "content"): chunk}))
+                if kind == "think":
+                    reasoning += chunk
+                    thinking_ms += 160 * len(chunk.split())  # as long as a real model would think
+                else:
+                    content += chunk
+        elif kind == "step":
+            step = dict(arg)
+            known = next((s for s in steps if s["id"] == step["id"]), None)
+            step["at"] = known["at"] if known else len(reasoning)
+            ev: dict[str, Any] = {"type": "step", "messageId": msg_id, "step": step}
+            if step["status"] == "done":
+                new = [dict(s) for s in script.get("sources", {}).get(step["id"], [])]
+                if new:
+                    ev["sources"] = new
+                    for s in new:
+                        sources[s["n"]] = {**sources.get(s["n"], {}), **s}
+            if known:
+                steps[steps.index(known)] = step
+            else:
+                steps.append(step)
+            events.append((0.0, ev))
+    srcs = [sources[n] for n in sorted(sources)]
+    if steps:
+        allowed = [s["url"] for s in srcs if s.get("url")] + list(typed or [])
+        content = tp.guard_links(content, allowed)
+        cited = tp.cited_numbers(content)
+        for s in srcs:
+            if s["n"] in cited:
+                s["cited"] = True
+    notices = [*tp.step_notices(steps), *script.get("notices", [])][:5]
+    final = {"content": content, "reasoning": reasoning, "steps": steps, "sources": srcs, "notices": notices,
+             "stepsSummary": tp.steps_summary(steps, thinking_ms), "thinkingMs": thinking_ms,
+             "calls": script.get("calls", 1)}
+    return events, final
+
+
+def apply_event(msg: dict[str, Any], ev: dict[str, Any]) -> None:
+    """What the PC's copy of a pending reply looks like after an event (for snapshots)."""
+    if ev.get("type") == "delta":
+        msg["content"] = msg.get("content", "") + ev.get("content", "")
+        msg["reasoning"] = msg.get("reasoning", "") + ev.get("reasoning", "")
+    elif ev.get("type") == "step":
+        steps = msg.setdefault("steps", [])
+        step = ev["step"]
+        i = next((k for k, s in enumerate(steps) if s["id"] == step["id"]), None)
+        if i is None:
+            steps.append(step)
+        else:
+            steps[i] = step
+        have = {s["n"]: s for s in msg.setdefault("sources", [])}
+        for s in ev.get("sources", []):
+            have[s["n"]] = {**have.get(s["n"], {}), **s}
+        msg["sources"] = [have[n] for n in sorted(have)]
+
+
+def web_providers(state: str, searxng: str) -> dict[str, Any]:
+    """GET /api/web/status as the real oracle.websearch words it (state: one of WEB_STATES)."""
+    out = []
+    if searxng:
+        out.append({"id": "searxng", "name": "SearXNG", "state": "error",
+                    "message": "Your SearXNG: nothing answers at that address. Is it running?", "until": ""})
+    if state == "offline":
+        for pid, name in (("duckduckgo", "DuckDuckGo"), ("mojeek", "Mojeek"), ("wikipedia", "Wikipedia")):
+            out.append({"id": pid, "name": name, "state": "error", "message": f"{name}: couldn't be reached", "until": ""})
+    else:
+        ddg = ({"state": "resting", "message": "DuckDuckGo: resting until 14:30 (it refused automated searches)",
+                "until": "2026-12-05T14:30:00+01:00"} if state == "resting"
+               else {"state": "ok", "message": "DuckDuckGo: working", "until": ""})
+        out.append({"id": "duckduckgo", "name": "DuckDuckGo", **ddg})
+        out.append({"id": "mojeek", "name": "Mojeek", "state": "ok", "message": "Mojeek: working", "until": ""})
+        out.append({"id": "wikipedia", "name": "Wikipedia", "state": "unknown", "message": "Wikipedia: not tried yet",
+                    "until": ""})
+    return {"providers": out}
+
+
+def export_fixtures(folder: Path) -> list[Path]:
+    """--export-fixtures: the JSON of the search scenario (2) and damaged variants, for the iPhone
+    app's tests. Returns the files written."""
+    folder.mkdir(parents=True, exist_ok=True)
+    msg_id = "m8c1a2b3c4d5"
+    events, final = play_script(tool_script("search the web: what is router mode?") or {}, msg_id)
+    created = "2026-12-05T10:00:00.000Z"
+    reply = {"id": msg_id, "role": "assistant", "content": final["content"], "reasoning": final["reasoning"],
+             "modelId": "gemma-4-12b-it-Q4_K_M", "modelName": "Gemma 4 12B", "createdAt": created,
+             "steps": final["steps"], "sources": final["sources"], "notices": final["notices"],
+             "stepsSummary": final["stepsSummary"],
+             "stats": {"promptTokens": 5210, "completionTokens": 640, "tokensPerSecond": 31.5, "durationMs": 41200,
+                       "thinkingMs": final["thinkingMs"], "steps": final["calls"]}}
+    chat = {"id": "c0ffee1234abcd56", "title": "What is router mode?", "systemPrompt": "", "createdAt": created,
+            "updatedAt": created, "generating": False, "starred": False, "tools": {"web": True, "webBy": "pc"},
+            "messages": [{"id": "m1a2b3c4d5e6", "role": "user", "content": "Search the web: what is router mode?",
+                          "createdAt": created, "via": "pc"}, reply]}
+    stream = [ev for _pause, ev in events if ev]
+    stream.append({"type": "done", "messageId": msg_id, "message": reply})
+    damaged = copy.deepcopy(reply)
+    damaged["steps"] = [
+        "not a step",
+        {"kind": "search", "status": "done", "title": "A step without an id"},
+        {"id": "s7", "kind": "teleport", "tool": "beam", "status": "exploded", "title": "Unknown kind and status",
+         "at": "soon"},
+        {"id": "s8", "kind": "page", "status": "done", "title": 42, "detail": ["list"], "result": None, "at": -5},
+        *reply["steps"],
+    ]
+    damaged["sources"] = [{"n": "1", "kind": "web", "title": "n is a string"}, {"n": 2, "kind": "ftp", "url": "ftp://x"},
+                          {"n": 3, "kind": "web", "url": "javascript:alert(1)", "title": "no http"}, 7, None]
+    damaged["notices"] = "not a list"
+    damaged["stepsSummary"] = {"not": "a string"}
+    files = {
+        "search_chat.json": chat,
+        "search_events.json": stream,
+        "search_reply_damaged.json": damaged,
+        "search_reply_steps_string.json": {**copy.deepcopy(reply), "steps": "s1,s2", "sources": {"n": 1}},
+    }
+    written = []
+    for name, data in files.items():
+        path = folder / name
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        written.append(path)
+    return written
+
+
+# ---------------------------------------------------------------------------------------------
 # Fake backend
 # ---------------------------------------------------------------------------------------------
 
@@ -315,6 +601,7 @@ class Fake:
         self.engine_problem = ""  # "install" or "vc": how the next install goes wrong
         self.vc_runtime_ok = True
         self.find_kind, self.find_seconds = "found", FIND_SECONDS  # see /__preview/find
+        self.web_state = "ok"  # see /__preview/web
         self.find_cancel = asyncio.Event()
         self.jobs: set[asyncio.Task] = set()  # folder scans under way
         self.server_error = ""
@@ -335,6 +622,9 @@ class Fake:
             "checkUpdates": True,
             "digitalRain": True,
             "sendWithEnter": True,
+            "webSearch": True,
+            "webSearchDefault": False,
+            "searxngUrl": "",
         }
         # Settings revisions, as in oracle.app: GET /api/settings carries "revision", and a PUT from an
         # older one applies only the fields that page changed.
@@ -384,7 +674,7 @@ class Fake:
 
     def _model(self, mid_: str, name: str, quant: str, params: str, size_gb: float, *, vision: bool = False,
                fit: str = "gpu", fit_text: str = "Fits your GPU", source: str = "folder", usable: bool = True,
-               problem: str = "", ctx: int = 131072, arch: str = "gemma3") -> None:
+               problem: str = "", ctx: int = 131072, arch: str = "gemma3", tools: bool | None = None) -> None:
         self.models[mid_] = {
             "id": mid_, "name": name, "quant": quant, "params": params, "arch": arch,
             "sizeBytes": int(size_gb * GIB), "contextMax": ctx, "vision": vision, "source": source,
@@ -392,12 +682,14 @@ class Fake:
             "state": "unloaded", "progress": 0.0, "current": False, "settings": {}, "fit": fit,
             "fitText": fit_text, "usable": usable, "problem": problem,
         }
+        if tools is not None:  # what Oracle learned the last time the model was loaded (absent: never loaded)
+            self.models[mid_]["tools"] = tools
 
     def _seed_models(self) -> None:
-        self._model("gemma-4-12b-it-Q4_K_M", "Gemma 4 12B", "Q4_K_M", "12B", 7.3, vision=True)
+        self._model("gemma-4-12b-it-Q4_K_M", "Gemma 4 12B", "Q4_K_M", "12B", 7.3, vision=True, tools=True)
         self._model("qwen3.6-35b-a3b-UD-Q4_K_XL", "Qwen 3.6 35B A3B", "UD-Q4_K_XL", "35B-A3B", 20.6,
-                    fit="partial", fit_text="Runs partly on CPU, still quick", source="cache", arch="qwen3moe")
-        self._model("llama-3.3-8b-instruct-Q8_0", "Llama 3.3 8B Instruct", "Q8_0", "8B", 8.5, arch="llama")
+                    fit="partial", fit_text="Runs partly on CPU, still quick", source="cache", arch="qwen3moe", tools=True)
+        self._model("llama-3.3-8b-instruct-Q8_0", "Llama 3.3 8B Instruct", "Q8_0", "8B", 8.5, arch="llama", tools=False)
         self._model("deepseek-r2-distill-qwen-32b-instruct-preview-Q5_K_M",
                     "DeepSeek R2 Distill Qwen 32B Instruct Preview (Long Name Edition)", "Q5_K_M", "32B", 21.7,
                     fit="partial", fit_text="Runs partly on CPU, slower", arch="qwen2")
@@ -570,6 +862,10 @@ class Fake:
         if not m:
             return {}
         out = {"id": m["id"], "name": m["name"], "state": m["state"], "vision": m["vision"]}
+        if m["state"] == "loaded":
+            if "tools" in m:
+                out["tools"] = m["tools"]
+            out["contextSize"] = int(m.get("settings", {}).get("contextSize") or 16384)
         if m["state"] == "loading":
             out["progress"] = round(m["progress"], 3)
         if m["state"] == "failed":
@@ -589,6 +885,7 @@ class Fake:
             "remote": dict(self.remote),
             "hardware": {"text": HW_TEXT},
             "firstRun": self.first_run(),
+            "features": ["tools"],
         }
 
     # ---- remote access: something else is already shared on the Tailscale address --------------
@@ -787,19 +1084,32 @@ class Fake:
             with contextlib.suppress(asyncio.QueueFull):
                 q.put_nowait(event)
 
-    def start_reply(self, cid: str) -> str:
+    def start_reply(self, cid: str, force: str = "") -> str:
         c = self.chats[cid]
         cur = self.models.get(self.current, {})
         msg = {"id": mid(), "role": "assistant", "content": "", "reasoning": "", "modelId": self.current,
                "modelName": cur.get("name", ""), "createdAt": now_iso(), "pending": True}
         c["messages"].append(msg)
         c["updatedAt"] = now_iso()
-        task = asyncio.ensure_future(self.generate(cid, msg))
+        task = asyncio.ensure_future(self.generate(cid, msg, force))
         self.tasks[cid] = task
         task.add_done_callback(lambda _t: self.tasks.pop(cid, None) if self.tasks.get(cid) is _t else None)
         return msg["id"]
 
-    async def generate(self, cid: str, msg: dict[str, Any]) -> None:
+    async def play(self, cid: str, msg: dict[str, Any], script: dict[str, Any]) -> dict[str, Any]:
+        """Replay a tool scenario (tool_script) as the PC streams it; the finished tool fields."""
+        from oracle.tools import prompt as tp
+
+        typed = [a for m in self.chats[cid]["messages"] if m["role"] == "user" for a in tp.find_addresses(m.get("content", ""))]
+        events, final = play_script(script, msg["id"], typed=typed)
+        for pause, ev in events:
+            await asyncio.sleep(pause)
+            if ev:
+                apply_event(msg, ev)
+                self.publish(cid, ev)
+        return final
+
+    async def generate(self, cid: str, msg: dict[str, Any], force: str = "") -> None:
         c = self.chats[cid]
         prompt = next((m["content"] for m in reversed(c["messages"]) if m["role"] == "user"), "").lower()
         try:
@@ -812,6 +1122,26 @@ class Fake:
             msg["modelId"], msg["modelName"] = cur["id"], cur["name"]
             t0 = time.monotonic()
             thinking_ms = 0
+            script = tool_script(prompt, force=force, model_name=cur["name"])
+            if script is not None:
+                final = await self.play(cid, msg, script)
+                msg["content"] = final["content"]
+                for key in ("steps", "sources", "notices", "stepsSummary"):
+                    if final[key]:
+                        msg[key] = final[key]
+                msg["stats"] = {"promptTokens": 5210, "completionTokens": int(len(final["content"]) / 4),
+                                "tokensPerSecond": round(random.uniform(30, 40), 1),
+                                "durationMs": int((time.monotonic() - t0) * 1000)}
+                if final["thinkingMs"]:
+                    msg["stats"]["thinkingMs"] = final["thinkingMs"]
+                if final["calls"] > 1:
+                    msg["stats"]["steps"] = final["calls"]
+                msg["pending"] = False
+                if not msg["reasoning"]:
+                    msg.pop("reasoning")
+                c["updatedAt"] = now_iso()
+                self.publish(cid, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)})
+                return
             if "think" in prompt:
                 for chunk in re.findall(r"\S+\s*", THINKING):
                     await asyncio.sleep(0.03)
@@ -1305,6 +1635,18 @@ def create_app(fake: Fake) -> web.Application:
     def get_chat(request) -> dict[str, Any] | None:
         return fake.chats.get(request.match_info["id"])
 
+    def force_problem(c: dict[str, Any], force: Any) -> web.Response | None:
+        """send/regenerate with "force": 400 for anything but web_search, 409 when it can't be."""
+        if force in ("", None):
+            return None
+        if force != "web_search":
+            return err('"force" can only be "web_search".')
+        if not c.get("tools", {}).get("web") or fake.settings["webSearch"] is not True:
+            return err(MSG_FORCE_OFF, 409)
+        if fake.models.get(fake.current, {}).get("tools") is False:
+            return err("This model can't use tools.", 409)
+        return None
+
     @routes.get("/api/chats")
     async def chats(_r):
         return web.json_response(fake.summaries())
@@ -1314,9 +1656,11 @@ def create_app(fake: Fake) -> web.Application:
         data = await body(request)
         await late("create")
         cid = uuid.uuid4().hex[:16]
+        tools = data.get("tools") if isinstance(data.get("tools"), dict) else {}
+        web_on = tools["web"] if isinstance(tools.get("web"), bool) else fake.settings["webSearchDefault"] is True
         fake.chats[cid] = {"id": cid, "title": str(data.get("title", "")), "systemPrompt": str(data.get("systemPrompt", "")),
                            "createdAt": now_iso(), "updatedAt": now_iso(), "messages": [], "generating": False,
-                           "starred": False}
+                           "starred": False, "tools": {"web": web_on, "webBy": "pc" if from_pc(request) else "device"}}
         return web.json_response(fake.chat_public(cid))
 
     @routes.get("/api/chats/{id}")
@@ -1337,6 +1681,9 @@ def create_app(fake: Fake) -> web.Application:
             c["systemPrompt"] = str(data["systemPrompt"])
         if "starred" in data:
             c["starred"] = bool(data["starred"])
+        tools = data.get("tools")
+        if isinstance(tools, dict) and isinstance(tools.get("web"), bool):
+            c["tools"] = {"web": tools["web"], "webBy": "pc" if from_pc(request) else "device"}
         return web.json_response(fake.chat_public(c["id"]))
 
     @routes.delete("/api/chats/{id}")
@@ -1363,6 +1710,10 @@ def create_app(fake: Fake) -> web.Application:
             return err("Type a message first.")
         if images and not fake.models.get(fake.current, {}).get("vision"):
             return err("This model can't see images. Pick a model that supports images.")
+        force = data.get("force", "")
+        problem = force_problem(c, force)
+        if problem:
+            return problem
         await late("send")
         if c["id"] not in fake.chats:
             return err("This chat was deleted.", 404)
@@ -1375,7 +1726,7 @@ def create_app(fake: Fake) -> web.Application:
         if not c["title"]:
             first = (content.strip().splitlines() or ["Image"])[0]
             c["title"] = first if len(first) <= 60 else first[:60].rsplit(" ", 1)[0] + "…"
-        aid = fake.start_reply(c["id"])
+        aid = fake.start_reply(c["id"], force)
         return web.json_response({"message": msg, "assistantId": aid})
 
     @routes.post("/api/chats/{id}/regenerate")
@@ -1385,9 +1736,13 @@ def create_app(fake: Fake) -> web.Application:
             return err("This chat was deleted.", 404)
         if c["id"] in fake.tasks:
             return err("Oracle is still writing a reply in this chat.", 409)
+        force = (await body(request)).get("force", "")
+        problem = force_problem(c, force)
+        if problem:
+            return problem
         if c["messages"] and c["messages"][-1]["role"] == "assistant":
             c["messages"].pop()
-        return web.json_response({"assistantId": fake.start_reply(c["id"])})
+        return web.json_response({"assistantId": fake.start_reply(c["id"], force)})
 
     @routes.post("/api/chats/{id}/stop")
     async def chat_stop(request):
@@ -1440,6 +1795,31 @@ def create_app(fake: Fake) -> web.Application:
         finally:
             fake.chat_subs.get(cid, set()).discard(q)
         return resp
+
+    # ---- web search ------------------------------------------------------------------------
+
+    @routes.get("/api/web/status")
+    async def web_status(_r):
+        return web.json_response({"enabled": fake.settings["webSearch"] is True,
+                                  **web_providers(fake.web_state, fake.settings["searxngUrl"])})
+
+    @routes.post("/api/web/test")
+    async def web_test(request):
+        refused = pc_only(request, MSG_PC_ONLY_WEB_TEST)
+        if refused:
+            return refused
+        await asyncio.sleep(0.6)
+        return web.json_response({"enabled": fake.settings["webSearch"] is True,
+                                  **web_providers(fake.web_state, fake.settings["searxngUrl"]),
+                                  "offline": fake.web_state == "offline"})
+
+    @routes.post("/__preview/web")
+    async def web_preview(request):
+        state = request.query.get("state", "ok")
+        if state not in WEB_STATES:
+            return err(f"state must be one of {', '.join(WEB_STATES)}.")
+        fake.web_state = state
+        return web.json_response({})
 
     # ---- settings, engine, remote ----------------------------------------------------------
 
@@ -1597,7 +1977,13 @@ def main() -> None:
                     help="the browser is a paired device, not the PC (or open the page once with ?as=device)")
     ap.add_argument("--remote-conflict", choices=REMOTE_CONFLICTS, default="",
                     help="Tailscale mode with something else already shared on the PC's Tailscale address")
+    ap.add_argument("--export-fixtures", metavar="DIR", default="",
+                    help="write the JSON of the tool scenarios (and damaged variants) for the iPhone tests, then exit")
     args = ap.parse_args()
+    if args.export_fixtures:
+        for path in export_fixtures(Path(args.export_fixtures)):
+            print(path)
+        return
     fake = Fake(first_run=args.first_run, unauth=args.unauth, remote=args.remote)
     if args.remote_conflict:
         fake.set_remote_conflict(args.remote_conflict)

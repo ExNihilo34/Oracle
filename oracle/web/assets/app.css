@@ -1688,3 +1688,210 @@ ul, ol { margin: 0; padding: 0; }
 .msg-waiting { margin-left: var(--s3); font-size: var(--fs-14); color: var(--text-tertiary); }
 
 .list-empty, .thread-error, .drop-overlay p { text-wrap: balance; }
+
+/* Tools (design 1.1, 1.2, 1.5) -------------------------------------------------------------- */
+
+/* The "+" menu: Add pictures, the tools with their switches, Tool settings. */
+.popover.tools-pop { padding: var(--s1); }
+.tools-menu { display: flex; flex-direction: column; }
+.tools-menu .menu-item { min-height: 44px; }
+.tools-menu .menu-item .icon { flex: none; width: 18px; height: 18px; }
+.tools-menu .menu-item[aria-disabled="true"] { color: var(--text-tertiary); cursor: default; }
+.tools-menu .menu-item[aria-disabled="true"] .icon { color: var(--text-tertiary); }
+@media (hover: hover) {
+  .tools-menu .menu-item[aria-disabled="true"]:hover { background: transparent; }
+}
+.tools-menu .menu-item[aria-disabled="true"]:focus-visible { background: var(--hover); }
+.tool-row { padding-top: var(--s1); padding-bottom: var(--s1); }
+.tool-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.tool-label { font-size: var(--fs-14); color: var(--text); line-height: 1.35; }
+.tool-help { font-size: var(--fs-13); color: var(--text-secondary); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-row[aria-disabled="true"] .tool-label, .tool-row[aria-disabled="true"] .tool-help { color: var(--text-tertiary); }
+.tool-row[aria-disabled="true"] .switch { opacity: 0.5; }
+/* The switch is drawn from the row's state (the row is the menuitemcheckbox). */
+.tool-row .switch { pointer-events: none; }
+.tool-row[aria-checked="true"] .switch { background: var(--accent); box-shadow: none; }
+.tool-row[aria-checked="true"] .switch::after { transform: translateX(16px); background: var(--text); }
+.tool-why { padding: 0 var(--s3) var(--s2) calc(var(--s3) + 18px + var(--s3)); margin-top: calc(-1 * var(--s1)); font-size: var(--fs-13); line-height: 1.45; color: var(--text-tertiary); }
+.tool-why:has(.link-btn) { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--s1); }
+.tool-why .link-btn { font-size: var(--fs-13); margin-left: -2px; }
+.tool-note {
+  margin: var(--s1) var(--s2) var(--s2); padding: var(--s3); border-radius: var(--r-md);
+  background: var(--surface); box-shadow: inset 0 0 0 1px var(--border);
+  font-size: var(--fs-13); line-height: 1.5; color: var(--text-secondary);
+}
+.tool-note p { margin: 0; }
+.tool-check {
+  display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: 32px; margin-top: var(--s2); padding: 0 var(--s1);
+  margin-left: calc(-1 * var(--s1)); border-radius: var(--r-sm); font-size: var(--fs-13); color: var(--text); text-align: left;
+}
+@media (hover: hover) {
+  .tool-check:hover { background: var(--hover); }
+}
+.tool-check:focus-visible { background: var(--hover); box-shadow: none; }
+.check-box {
+  flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center;
+  box-shadow: inset 0 0 0 1px var(--border-strong); color: transparent;
+  transition: background-color var(--t-hover) var(--ease);
+}
+.check-box .icon { width: 12px; height: 12px; stroke-width: 2.4; }
+.tool-check[aria-checked="true"] .check-box { background: var(--accent); box-shadow: none; color: var(--on-accent); }
+.sheet .tools-menu .menu-item { min-height: 52px; }
+.sheet .tool-label { font-size: var(--fs-16); }
+.sheet .tool-why { padding-left: calc(var(--s3) + 18px + var(--s3)); }
+.sheet .tool-check { min-height: 44px; font-size: var(--fs-14); }
+
+/* The pill of a tool that is on, left of the model button. */
+.tool-pills { display: inline-flex; align-items: center; gap: var(--s1); flex: none; }
+.tool-pills[hidden] { display: none; }
+.tool-pill {
+  display: inline-flex; align-items: center; gap: var(--s1); height: 28px; padding: 0 0 0 var(--s2); border-radius: var(--r-pill);
+  background: var(--accent-subtle); color: var(--accent); font-size: var(--fs-13); font-weight: 500; white-space: nowrap;
+}
+.tool-pill .icon { width: 16px; height: 16px; color: var(--accent); }
+.tool-pill-x {
+  position: relative; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--accent);
+  transition: background-color var(--t-hover) var(--ease);
+}
+@media (hover: hover) {
+  .tool-pill-x:hover { background: var(--accent-subtle); }
+  .tool-pill.is-icon:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+}
+.tool-pill-x:focus-visible { box-shadow: var(--focus-ring); }
+.tool-pill.is-icon { width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: 50%; position: relative; }
+.tool-pill.is-icon:focus-visible { box-shadow: var(--focus-ring); }
+
+/* The work row: a reply that used tools. The same row as Thinking, with the tool's icon in front.
+   A summary longer than the column wraps under itself (left-aligned) instead of overflowing. */
+.thinking-toggle { height: auto; min-height: 28px; max-width: 100%; padding-top: 4px; padding-bottom: 4px; text-align: left; }
+.thinking-label { min-width: 0; line-height: 20px; }
+.thinking-toggle > .icon, .thinking-icon { align-self: flex-start; }
+.thinking-icon { margin-top: 2px; }
+.thinking-toggle > .chev { margin-top: 3px; }
+.thinking-icon { display: inline-flex; }
+.thinking-icon[hidden] { display: none; }
+.thinking-icon .icon { width: 16px; height: 16px; }
+.thinking-label .is-failed { color: var(--warning); }
+.thinking-label .sep { color: var(--text-tertiary); }
+/* (Its own class, not .thinking-body: the same left rule, but a list of parts instead of one text.) */
+.work-body {
+  display: flex; flex-direction: column; gap: var(--s1); margin: var(--s2) 0 var(--s1); padding: 0 0 0 var(--s4);
+  border-left: 2px solid var(--border-strong); font-size: var(--fs-14); line-height: 1.6; color: var(--text-secondary);
+}
+.work-body[hidden] { display: none; }
+.work-think { font-size: var(--fs-14); line-height: 1.6; color: var(--text-secondary); }
+.work-think > :first-child { margin-top: 0; }
+.work-think > :last-child { margin-bottom: 0; }
+.step { min-width: 0; }
+.step-head { display: flex; align-items: center; gap: var(--s2); min-height: 32px; min-width: 0; }
+.step-icon { flex: none; width: 16px; height: 16px; color: var(--text-tertiary); }
+.step.is-running .step-icon, .step.is-waiting .step-icon { color: var(--accent); }
+.step.is-error .step-icon, .step.is-refused .step-icon { color: var(--warning); }
+.step-title { flex: none; font-size: var(--fs-14); color: var(--text); white-space: nowrap; }
+.step-detail { flex: 1 1 0; min-width: 0; font-size: var(--fs-13); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-result { flex: none; margin-left: auto; padding-left: var(--s2); font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); white-space: nowrap; font-feature-settings: "tnum"; }
+.step-error, .step-ask { padding: 0 0 var(--s1) calc(16px + var(--s2)); font-size: var(--fs-13); line-height: 1.45; }
+.step-error { color: var(--warning); }
+.step-ask { color: var(--text-secondary); }
+.step-sources { list-style: none; margin: var(--s2) 0 0; padding: var(--s2) 0 0; display: flex; flex-direction: column; gap: 2px; box-shadow: inset 0 1px 0 var(--border); }
+.step-sources:focus-visible { box-shadow: var(--focus-ring); border-radius: var(--r-sm); }
+.src-item {
+  display: flex; align-items: baseline; gap: var(--s2); min-height: 28px; padding: var(--s1) var(--s2); margin-left: calc(-1 * var(--s2));
+  border-radius: var(--r-sm); font-size: var(--fs-13); color: var(--text-secondary); text-decoration: none; min-width: 0;
+}
+a.src-item { transition: background-color var(--t-hover) var(--ease); }
+@media (hover: hover) {
+  a.src-item:hover { background: var(--hover); color: var(--text); }
+}
+.src-item .src-n { flex: none; min-width: 16px; font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); font-feature-settings: "tnum"; }
+.src-site { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); }
+
+/* Sources under the reply text. */
+.msg-sources { margin-top: var(--s3); }
+.msg-sources[hidden] { display: none; }
+.sources-label { font-size: var(--fs-12); font-weight: 500; color: var(--text-tertiary); margin-bottom: var(--s2); }
+.src-chips { display: flex; flex-wrap: wrap; gap: var(--s2); min-width: 0; }
+.src-chip {
+  display: inline-flex; align-items: center; gap: var(--s2); height: 28px; max-width: 180px; padding: 0 var(--s2); flex: none;
+  border-radius: var(--r-md); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border);
+  font-size: var(--fs-13); color: var(--text-secondary); text-decoration: none; min-width: 0;
+  transition: background-color var(--t-hover) var(--ease), box-shadow var(--t-hover) var(--ease);
+}
+.src-chip .src-n { flex: none; font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); }
+.src-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) {
+  a.src-chip:hover, button.src-chip:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--text); }
+  .src-more:hover { background: var(--hover); color: var(--text-secondary); }
+}
+.src-chip:focus-visible, .src-more:focus-visible { box-shadow: var(--focus-ring); }
+.src-more {
+  display: inline-flex; align-items: center; height: 28px; padding: 0 var(--s2); flex: none; border-radius: var(--r-md);
+  font-size: var(--fs-13); color: var(--text-tertiary); transition: background-color var(--t-hover) var(--ease);
+}
+.src-more[hidden] { display: none; }
+.src-chip[hidden] { display: none; }
+
+/* A [2] in the reply text that points at source 2. */
+.cite-group { white-space: nowrap; font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); }
+.md .cite, .cite { font-family: var(--font-mono); font-size: var(--fs-12); color: var(--accent); text-decoration: none; padding: 0 1px; border-radius: 3px; }
+.md a.cite:hover, .md button.cite:hover { text-decoration: underline; }
+.cite.is-static { color: var(--text-tertiary); }
+
+/* Quiet lines under a reply, as "Stopped". */
+.msg-notes { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s1); }
+.msg-notes[hidden] { display: none; }
+.msg-note { margin: 0; font-size: var(--fs-13); line-height: 1.5; color: var(--text-secondary); }
+
+/* "Search the web for this", next to Copy and Retry. */
+.msg-search {
+  display: inline-flex; align-items: center; gap: var(--s1); height: 28px; padding: 0 var(--s2); border-radius: var(--r-sm);
+  font-size: var(--fs-13); color: var(--text-secondary); white-space: nowrap; flex: none;
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+.msg-search[hidden] { display: none; }
+.msg-search .icon { width: 16px; height: 16px; color: var(--text-tertiary); }
+@media (hover: hover) {
+  .msg-search:hover { background: var(--hover); color: var(--text); }
+}
+.msg-search:focus-visible { box-shadow: var(--focus-ring); }
+
+/* Model picker: what Oracle learned about a model's tools the last time it was loaded. */
+.tools-yes, .tools-no { white-space: nowrap; }
+.tools-no { color: var(--text-tertiary); }
+
+/* Settings → Tools. */
+.row-value { font-size: var(--fs-14); color: var(--text-secondary); }
+.provider-row { min-height: 44px; gap: var(--s3); }
+.provider-row .row-desc { margin-top: 0; color: var(--text); font-size: var(--fs-14); }
+.searx-row .row-control .input { width: 260px; }
+
+@media (max-width: 899px) {
+  /* One row of chips that scrolls sideways; nothing is folded into "+n". */
+  /* (The scroller's padding leaves room for the chips' taller tap areas, which it would cut off.) */
+  .src-chips {
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+    margin: calc(-1 * var(--s2)) calc(-1 * var(--s4)) 0; padding: var(--s2) var(--s4); scroll-padding: 0 var(--s4);
+  }
+  .src-chips::-webkit-scrollbar { display: none; }
+  .src-chip, .src-more, .msg-search, .tool-pill-x, .tool-pill.is-icon, .cite, .src-item { position: relative; }
+  .src-chip::before, .src-more::before, .msg-search::before { content: ""; position: absolute; inset: -8px 0; }
+  .tool-pill-x::before { content: ""; position: absolute; inset: -8px; }
+  .tool-pill.is-icon::before { content: ""; position: absolute; inset: -6px; }
+  .cite::before { content: ""; position: absolute; inset: -12px -6px; }
+  .step-head { min-height: 44px; }
+  .src-item { min-height: 44px; align-items: center; }
+  /* A step line on a narrow screen: the result goes under the title, so the detail keeps its room. */
+  .step-head { flex-wrap: wrap; column-gap: var(--s2); row-gap: 0; padding: var(--s1) 0; }
+  .step-result { flex-basis: 100%; margin-left: calc(16px + var(--s2)); padding-left: 0; }
+  /* (Room between the pill's tap area and the model button's.) */
+  .tool-pills { margin-right: var(--s2); }
+  .msg-search { height: 36px; }
+  .searx-row .row-control .input { width: 100%; }
+}
+@media (pointer: coarse) {
+  .step-head { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thinking-label.is-live .is-failed { color: var(--warning); }
+}

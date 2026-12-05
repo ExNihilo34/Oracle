@@ -7,6 +7,7 @@ Threading model: everything here runs on one asyncio event loop. The tray icon
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import logging
 import math
@@ -26,6 +27,7 @@ from oracle import engine as engine_mod
 from oracle import hardware as hardware_mod
 from oracle import llamasrv
 from oracle import models as models_mod
+from oracle import projects as projects_mod
 from oracle import remote as remote_mod
 from oracle import toolkit as toolkit_mod
 from oracle import websearch
@@ -34,6 +36,7 @@ from oracle.config import (
     clean_searxng_url, default_settings,
 )
 from oracle.schema import (
+    MSG_PROJECT_GONE,
     MSG_SETTINGS_STALE,
     CatalogEntry,
     Chat,
@@ -57,6 +60,7 @@ from oracle.schema import (
     UserError,
     WebStatus,
 )
+from oracle.tools import clean_name
 from oracle.tools.web import PageReader
 
 log = logging.getLogger(__name__)
@@ -105,6 +109,10 @@ MSG_SCREEN_CONFIRM = "Oracle 2.0 asks before every action."
 MSG_SEARXNG_URL = (f"The address of your own search service must start with http:// or https:// and have no "
                    f"user name or password (at most {MAX_SEARXNG_URL} characters).")
 MSG_SCREEN_KEEP_DAYS = "Screenshots can be kept for 0 days (deleted after each run), 1 day or 7 days."
+# Why screen control was switched off for a chat (design 1.4): a device that is not the PC wrote
+# to the chat or to its project. {device} is the device's name.
+MSG_DISARMED_BY_DEVICE = "Switched off: this chat was changed from {device}."
+ANOTHER_DEVICE = "another device"
 _MODEL_SETTINGS_KEYS = {
     "contextSize", "gpuLayers", "thinking", "temperature", "topP", "topK", "minP",
     "presencePenalty", "vision", "systemPrompt",
@@ -226,11 +234,13 @@ class App:
             pages = PageReader()
         # Each part is None until its package wires it in. Status.features lists what is there
         # (see _features), and until then the Backend methods of a part answer NotYet.
-        self.project_store: Any = None  # oracle.projects.ProjectStore
+        # Projects: folders under projects/, files read one at a time in a child process.
+        self.project_store: Any = projects_mod.ProjectStore(self.paths.projects_dir, tokenize=self._count_tokens)
         self.screen: Any = None  # oracle.screen.ScreenController
-        self.toolkit: Any = toolkit_mod.Toolkit(  # tools in chats, web search
+        self.toolkit: Any = toolkit_mod.Toolkit(  # tools in chats, web search, project knowledge
             settings=lambda: self.config.get()["settings"], caps=self.caps.get, fetch_caps=self.caps.current,
             sees_pictures=self._model_vision, router=self._router_client, search=search, pages=pages,
+            projects=self.project_store,
             test_tools=toolkit_mod.make_test_tools() if self.testing else (), caps_reported=self.caps.reported,
             model_name=self._model_name, device_name=self._device_name)
         self.chat_manager = chats_mod.ChatManager(
@@ -269,6 +279,10 @@ class App:
         self._spawn(self._apply_remote(cfg["settings"]["remoteMode"], quiet=True))
         self._spawn(self._remote_watch_loop())
         self._spawn(self._update_check_loop())
+        try:
+            await self.project_store.start()  # files left waiting at the last exit are read now
+        except Exception:  # noqa: BLE001 - Projects still open; reading starts with the next upload
+            log.exception("starting to read project files failed")
         self._emit()
 
     async def stop(self) -> None:
@@ -279,6 +293,10 @@ class App:
             await asyncio.wait_for(self.chat_manager.shutdown(), 5)
         except Exception:  # noqa: BLE001
             log.exception("saving chats on exit failed")
+        try:  # a file being read is read again at the next start
+            await asyncio.wait_for(self.project_store.shutdown(), 5)
+        except Exception:  # noqa: BLE001
+            log.exception("stopping the reading of project files failed")
         stopped = await self._stop_supervisor(None)
         self.caps.forget_all()  # (ends a question to llama.cpp that may still be under way)
         if self.toolkit is not None:
@@ -457,6 +475,18 @@ class App:
     def _control_tags(self, model_id: str) -> tuple[str, ...]:
         caps = self.caps.get(model_id)
         return caps.control_tags if caps is not None else ()
+
+    async def _count_tokens(self, model_id: str, text: str) -> Optional[int]:
+        """How many tokens ``text`` is for that model (project files and instructions), through
+        llama.cpp's ``/tokenize``. Only for a model whose process runs: None for any other
+        (asking would load it). The callers ask only while the model is awake or a reply runs,
+        because a count would wake a sleeping model (design 5.3)."""
+        rm = self._router_models.get(model_id)
+        client = self._router_client()
+        if client is None or rm is None or rm.status not in ("loaded", "sleeping"):
+            return None
+        tokens = await client.tokenize(model_id, text, parse_special=False)
+        return len(tokens) if tokens is not None else None
 
     def _device_name(self, device_id: str) -> str:
         """The name a paired device was given ("" when not known)."""
@@ -1666,6 +1696,7 @@ class App:
                 if isinstance(e, Exception):
                     log.info("deleting %s ended with an error, but the model is gone: %s", model_id, e)
                     self._sizes.pop(model_id, None)
+                    self._forget_model_counts(model_id)
                     return
                 raise
             self.config.update(put_back)
@@ -1680,7 +1711,15 @@ class App:
             log.exception("deleting %s failed", model_id)
             raise UserError("Oracle couldn't delete this model. Try again in a moment.", 503) from e
         self._sizes.pop(model_id, None)
+        self._forget_model_counts(model_id)
         await self._refresh_router_models(reload=True)
+
+    def _forget_model_counts(self, model_id: str) -> None:
+        """A deleted model's token counts are dropped from every project (design 5.3)."""
+        try:
+            self.project_store.forget_model(model_id)
+        except Exception:  # noqa: BLE001 - only stale counts stay behind
+            log.exception("forgetting the token counts of %s failed", model_id)
 
     async def _delete_download(self, sup: Any, model_id: str, running: bool, source: str) -> None:
         """The steps of delete_model that talk to llama.cpp. Raises UserError (503) when llama.cpp
@@ -1737,18 +1776,46 @@ class App:
         out = self.chat_store.list()
         for c in out:
             c["generating"] = self.chat_manager.generating(c["id"])
+            self._hide_gone_project(c)
         return out
 
+    def _project_gone(self, project_id: Any) -> bool:
+        """A chat's projectId whose project doesn't exist (any more): it counts as none."""
+        return bool(project_id) and not self.project_store.exists(project_id)
+
+    def _hide_gone_project(self, chat: Any) -> Any:
+        if isinstance(chat, dict) and self._project_gone(chat.get("projectId")):
+            chat.pop("projectId", None)
+        return chat
+
     def _check_chat_extras(self, project_id: Optional[str], tools: Optional[dict]) -> Optional[dict]:
-        """Until Projects and screen control are wired in, a chat can't be put into a project
-        and screen control can't be switched on for it ("no project" and "off" are what every
-        chat has: accepted). Returns the switches the chat store keeps (``{"web": bool}``) or
-        None when web search isn't among them."""
-        if (project_id and self.project_store is None) or (tools and tools.get("screen") and self.screen is None):
+        """A chat can be put only into a project that exists (404 otherwise; "" takes it out of
+        its project). Until screen control is wired in it can't be switched on for a chat ("off"
+        is what every chat has: accepted). Returns the switches the chat store keeps
+        (``{"web": bool}``) or None when web search isn't among them."""
+        if tools and tools.get("screen") and self.screen is None:
             raise NotYet()
+        if project_id and not self.project_store.exists(project_id):
+            raise NotFound(MSG_PROJECT_GONE)
         if not isinstance(tools, dict) or not isinstance(tools.get("web"), bool):
             return None
         return {"web": tools["web"]}
+
+    def _device_wrote(self, chat_ids: Any, who: str) -> None:
+        """A caller that is not the PC (``who``: a device id, or "" when not known) changed these
+        chats or their project: screen control is switched off for each of them that has it
+        switched on (design 3.5), and the PC's row says which device it was. "pc" changes
+        nothing. Never raises: the write itself has already happened."""
+        screen = self.screen
+        if who == "pc" or screen is None:
+            return
+        device = clean_name(self._device_name(who) or "", 60) or ANOTHER_DEVICE
+        for chat_id in list(chat_ids or ()):
+            try:
+                if screen.armed(chat_id):
+                    screen.disarm(chat_id, MSG_DISARMED_BY_DEVICE.format(device=device))
+            except Exception:  # noqa: BLE001
+                log.exception("switching screen control off for a chat failed")
 
     async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> Chat:
@@ -1767,15 +1834,23 @@ class App:
     async def get_chat(self, chat_id: str) -> Chat:
         chat = await self.chat_store.get_async(chat_id)
         chat["generating"] = self.chat_manager.generating(chat_id)
-        return chat
+        return self._hide_gone_project(chat)
 
     async def update_chat(self, chat_id: str, title: Optional[str] = None,
                           system_prompt: Optional[str] = None, starred: Optional[bool] = None, *,
                           project_id: Optional[str] = None, tools: Optional[dict] = None,
                           from_pc: bool = False, by: str = "") -> Chat:
+        """Change a chat; ``None`` leaves a field as it is. A projectId whose project is gone is
+        cleared with this save. A change of the system prompt, the project or the web switch
+        from a device switches screen control off for the chat."""
         switches = self._check_chat_extras(project_id, tools)
-        return await self.chat_store.update_async(chat_id, title=title, system_prompt=system_prompt,
+        chat = await self.chat_store.update_async(chat_id, title=title, system_prompt=system_prompt,
                                                   starred=starred, project_id=project_id, tools=switches, by=by)
+        if not from_pc and (system_prompt is not None or project_id is not None or tools is not None):
+            self._device_wrote([chat_id], by)
+        if project_id is None and self._project_gone(chat.get("projectId")):
+            chat = await self.chat_store.update_async(chat_id, project_id="")
+        return self._hide_gone_project(chat)
 
     async def delete_chat(self, chat_id: str) -> None:
         if self.chat_manager.generating(chat_id):
@@ -1797,11 +1872,17 @@ class App:
         await self._check_force(chat_id, force)
         if images and not self._model_vision(self.config.get()["lastModelId"]):
             raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
-        return await self.chat_manager.send(chat_id, content, images or [], from_pc=from_pc, via=via, force=force)
+        sent = await self.chat_manager.send(chat_id, content, images or [], from_pc=from_pc, via=via, force=force)
+        if not from_pc:
+            self._device_wrote([chat_id], via)
+        return sent
 
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "") -> str:
         await self._check_force(chat_id, force)
-        return await self.chat_manager.regenerate(chat_id, from_pc=from_pc, force=force)
+        started = await self.chat_manager.regenerate(chat_id, from_pc=from_pc, force=force)
+        if not from_pc:
+            self._device_wrote([chat_id], "")
+        return started
 
     async def stop_generation(self, chat_id: str) -> None:
         await self.chat_manager.stop(chat_id)
@@ -1813,42 +1894,121 @@ class App:
     # the toolkit: projects, web search, screen control, the test report
     # ------------------------------------------------------------------
     #
-    # Projects and screen control are stubs: each answers "This isn't available yet." (NotYet,
-    # HTTP 501) until the package that owns the part fills it in. Web search is wired in.
+    # Screen control and the test report are stubs: each answers "This isn't available yet."
+    # (NotYet, HTTP 501) until the package that owns the part fills it in. Projects and web
+    # search are wired in.
+    #
+    # Projects (oracle.projects): the store's quick methods take a lock and write small files, so
+    # those that write run in a worker thread; reading text, searching and counting are async or
+    # threaded in the store and the toolkit. Writes by a device switch screen control off for the
+    # project's chats (_device_wrote).
 
     async def projects(self) -> list[ProjectSummary]:
-        raise NotYet()
+        return self.project_store.list(self.chat_store.list())
+
+    async def _project_out(self, project_id: str) -> Project:
+        """The project as GET /api/projects/{id} shows it, with ``knowledge``."""
+        project = self.project_store.get(project_id, self.chat_store.list())
+        project["knowledge"] = await self._knowledge(project_id)  # type: ignore[typeddict-item]
+        return project
+
+    async def _knowledge(self, project_id: str) -> dict:
+        """Project.knowledge: how the project's files reach the selected model, worked out as for
+        a new chat in this project (the model's own system prompt; web search as new chats get
+        it). Token counts are asked of llama.cpp only while the model is loaded and awake.
+
+        * ``tokens`` and ``exact`` always; ``modelId`` and ``modelName`` when a model is selected.
+        * ``mode``, ``budget`` and ``canSearch`` when that model's context size is known: now, or
+          from the last time it was loaded.
+        * ``contextSize`` only while the model is loaded (or asleep): without it the page says
+          that a model has to be loaded to see how much of this it can read."""
+        mid = self.config.get()["lastModelId"]
+        rm = self._router_models.get(mid) if mid else None
+        state = _router_state(rm) if rm is not None else "unloaded"
+        caps = self.caps.get(mid) if mid and state in ("loaded", "sleeping") else None
+        if caps is None and mid and state == "loaded":
+            with contextlib.suppress(Exception):
+                caps = await asyncio.wait_for(self.caps.current(mid), 5)
+        live = caps is not None and caps.n_ctx > 0
+        if not live and mid:
+            last = self.toolstate.caps(mid)
+            caps = llamasrv.ModelCaps.from_dict(last) if isinstance(last, dict) else None
+        known = caps is not None and caps.n_ctx > 0
+        n_ctx = caps.n_ctx if caps is not None and known else toolkit_mod.ASSUMED_CTX
+        can_search = bool(caps is not None and caps.tools)
+        settings = self.config.get()["settings"]
+        web_on = can_search and settings.get("webSearch") is True and settings.get("webSearchDefault") is True
+        prompt = self.config.get()["models"].get(mid, {}).get("systemPrompt", "") if mid else ""
+        found, _budget_ctx = await self.toolkit.project_knowledge(
+            project_id, model_id=mid, n_ctx=n_ctx, can_search=can_search, web_on=web_on,
+            system_prompt=prompt if isinstance(prompt, str) else "",
+            count_exact=live and state == "loaded", tags=caps.control_tags if live and caps is not None else ())
+        out = found.as_dict()
+        if not mid:
+            return {"tokens": out["tokens"], "exact": out["exact"]}
+        out.update(modelId=mid, modelName=self._model_name(mid), canSearch=can_search)
+        if not known:
+            for key in ("mode", "budget", "canSearch"):
+                out.pop(key, None)
+        if live and caps is not None:
+            out["contextSize"] = caps.n_ctx
+        return out
 
     async def create_project(self, name: str, description: str = "", instructions: str = "", *,
                              by: str = "pc") -> Project:
-        raise NotYet()
+        made = await asyncio.to_thread(self.project_store.create, name, description, instructions, by=by or "pc")
+        return await self._project_out(made["id"])
 
     async def get_project(self, project_id: str) -> Project:
-        raise NotYet()
+        return await self._project_out(project_id)
 
     async def update_project(self, project_id: str, *, name: Optional[str] = None,
                              description: Optional[str] = None, instructions: Optional[str] = None,
                              starred: Optional[bool] = None, by: str = "pc") -> Project:
-        raise NotYet()
+        """Change what is given (None: leave it). Instructions record who changed them
+        (``instructionsBy``); a change of anything but the star from a device switches screen
+        control off for the project's chats."""
+        await asyncio.to_thread(self.project_store.update, project_id, name=name, description=description,
+                                instructions=instructions, starred=starred, by=by or "pc")
+        if name is not None or description is not None or instructions is not None:
+            self._device_wrote(self.chat_store.ids_in_project(project_id), by)
+        return await self._project_out(project_id)
 
     async def delete_project(self, project_id: str, *, delete_chats: bool = False, by: str = "pc") -> None:
-        raise NotYet()
+        """Delete a project. Its chats first (design 5.7), so a crash in between leaves nothing
+        that points nowhere: ``delete_chats`` deletes them (a reply being written in one is
+        stopped), otherwise they become ordinary chats (a reply being written in one finishes
+        with what it has). Then the project's folder with its files."""
+        if not self.project_store.exists(project_id):
+            raise NotFound(MSG_PROJECT_GONE)
+        chat_ids = self.chat_store.ids_in_project(project_id)
+        self._device_wrote(chat_ids, by)
+        if delete_chats:
+            for chat_id in chat_ids:
+                with contextlib.suppress(NotFound):
+                    await self.delete_chat(chat_id)
+        else:
+            await self.chat_store.set_project_async(chat_ids, "")
+        await asyncio.to_thread(self.project_store.delete, project_id)
 
     def check_project_upload(self, project_id: str, size: int) -> None:
-        raise NotYet()
+        self.project_store.check_upload(project_id, size)
 
     async def add_project_file(self, project_id: str, name: str, data: bytes, *, added_by: str) -> ProjectFile:
-        raise NotYet()
+        added = await self.project_store.add_file(project_id, name, data, added_by=added_by or "pc")
+        self._device_wrote(self.chat_store.ids_in_project(project_id), added_by)
+        return added
 
     async def delete_project_file(self, project_id: str, file_id: str, *, by: str = "pc") -> None:
-        raise NotYet()
+        await asyncio.to_thread(self.project_store.delete_file, project_id, file_id)
+        self._device_wrote(self.chat_store.ids_in_project(project_id), by)
 
     async def project_file_text(self, project_id: str, file_id: str, offset: int = 0,
                                 limit: int = 20_000) -> dict:
-        raise NotYet()
+        return await asyncio.to_thread(self.project_store.file_text, project_id, file_id, offset, limit)
 
     def project_file_path(self, project_id: str, file_id: str) -> tuple[Path, str]:
-        raise NotYet()
+        return self.project_store.file_path(project_id, file_id)
 
     async def web_status(self) -> WebStatus:
         return {"enabled": self.config.get()["settings"].get("webSearch") is True,

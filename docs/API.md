@@ -413,6 +413,14 @@ knowledge:   {"mode": "full", "tokens": 12034, "budget": 13107, "contextSize": 3
   why). While a file is `processing`, read `GET /api/projects/{id}` again every second.
 * `knowledge.mode`: `full` (the model reads all the files), `search` (it looks things up in them),
   `auto`, or absent when no model is selected. `exact: false`: `tokens` is an estimate.
+  `knowledge` is worked out for the selected model as for a new chat in this project. `mode`,
+  `budget` and `canSearch` are present once that model's context size is known (now, or from the
+  last time it was loaded); `contextSize` only while it is loaded (or asleep): without it, show
+  that a model has to be loaded to see how much of the project it can read.
+* In a chat of a project every reply carries the file sources it was given (`kind: "file"`,
+  `read: true`): each file when they are read in full, else the passages put in front of the
+  message, numbered from 1. A chat whose `projectId` names a project that is gone is answered as
+  an ordinary chat and is shown without `projectId`.
 * Limits: 200 projects; name 200, description 2,000, instructions 200,000 characters; 50 files per
   project, 20 MB each, 2 GB for all projects together; file names are cleaned and cut to 120
   characters.

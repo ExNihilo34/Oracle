@@ -1,8 +1,10 @@
-// Composer: auto-growing message box, image attachments (button, drag & drop, paste), model picker
-// button, Send / Stop, and the status line under it (model loading, no model, load failure).
+// Composer: auto-growing message box, image attachments (button, drag & drop, paste), the "+" menu
+// with the tools (ui/toolsmenu.js) and the pills of the tools that are on, model picker button,
+// Send / Stop, and the status line under it (model loading, no model, load failure).
 import { h, icon, iconButton, progressBar, setProgress, coarsePointer, kbd, pct } from './dom.js';
 import { state, on } from './store.js';
 import { toast } from './toasts.js';
+import { hasTools, openToolsMenu, toolPills, TOOLS_TIP } from './toolsmenu.js';
 
 const MAX_IMAGES = 8;
 const MAX_SIDE = 1600;
@@ -63,11 +65,12 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   const modelName = h('span', { class: 'model-btn-name' });
   const modelBtn = h('button', { type: 'button', class: 'model-btn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'data-tip': 'Choose a model' },
     ring, modelName, icon('chevronDown', 14));
+  const pills = toolPills();
   const sendBtn = h('button', { type: 'submit', class: 'send-btn', 'aria-label': 'Send message', 'data-tip': 'Send message', 'data-kbd': kbd('enter') }, icon('arrowUp', 18));
   const thumbs = h('div', { class: 'attachments', hidden: true });
   const form = h('form', { class: 'composer', novalidate: true, 'aria-label': 'Message' },
     thumbs, textarea,
-    h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), modelBtn, sendBtn));
+    h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, modelBtn, sendBtn));
   const statusEl = h('div', { class: 'composer-status', 'aria-live': 'polite' });
 
   // ---- behaviour -------------------------------------------------------------------------
@@ -104,8 +107,19 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
       sendBtn.dataset.kbd = state.settings?.sendWithEnter === false ? kbd('mod', 'enter') : kbd('enter');
     }
     const m = modelInfo();
-    attachBtn.setAttribute('aria-disabled', String(!m.vision));
-    attachBtn.dataset.tip = m.vision ? 'Add images' : NO_VISION;
+    if (hasTools()) {
+      // The "+" opens the menu of pictures and tools (it is never greyed: the menu says what can't be used).
+      attachBtn.removeAttribute('aria-disabled');
+      attachBtn.setAttribute('aria-haspopup', 'menu');
+      attachBtn.setAttribute('aria-label', TOOLS_TIP);
+      attachBtn.dataset.tip = TOOLS_TIP;
+    } else {
+      attachBtn.removeAttribute('aria-haspopup');
+      attachBtn.setAttribute('aria-label', 'Add images');
+      attachBtn.setAttribute('aria-disabled', String(!m.vision));
+      attachBtn.dataset.tip = m.vision ? 'Add images' : NO_VISION;
+    }
+    pills.update();
   }
 
   function renderModel() {
@@ -262,7 +276,18 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
       addFiles(files);
     }
   });
+  const choosePictures = () => {
+    if (!modelInfo().vision) {
+      toast(NO_VISION, { kind: 'warning' });
+      return;
+    }
+    fileInput.click();
+  };
   attachBtn.addEventListener('click', () => {
+    if (hasTools()) {
+      openToolsMenu(attachBtn, { onPictures: choosePictures, openModelPicker: () => openModelPicker(modelBtn, { placement: 'top-end' }) });
+      return;
+    }
     if (!modelInfo().vision) {
       toast(NO_VISION, { kind: 'warning' });
       return;
@@ -315,7 +340,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   }
 
   on('status', renderModel);
-  on('chat connection settings', () => { updateButtons(); renderStatus(); });
+  on('chat connection settings draftTools', () => { updateButtons(); renderStatus(); });
   renderModel();
 
   return {
