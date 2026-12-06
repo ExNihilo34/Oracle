@@ -6,6 +6,7 @@ import { openMenu } from './overlay.js';
 import { chatTitle, setStarred, renameChat, deleteChat } from './chatops.js';
 import { projectsSupported, projectName, starredProjects } from './projectops.js';
 import { openMoveDialog, renameProject, deleteProject, setProjectStarred } from './projects.js';
+import { plainChats, threadsSupported, stateOf } from './threadstate.js';
 
 /** "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM" → "RTX 4070 (12 GB) · 32 GB RAM" (fits the row). */
 function shortHardware(text) {
@@ -181,7 +182,9 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
       return;
     }
     const q = state.search.trim().toLowerCase();
-    const chats = q ? state.chats.filter((c) => chatTitle(c).toLowerCase().includes(q)) : state.chats;
+    // (A project's own chat and its threads are on the project's page, not among the chats.)
+    const own = plainChats(state.chats);
+    const chats = q ? own.filter((c) => chatTitle(c).toLowerCase().includes(q)) : own;
     if (!chats.length) {
       list.appendChild(h('div', { class: 'list-empty' },
         icon(q ? 'search' : 'compose', 18),
@@ -237,6 +240,11 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
       const rowEl = h('div', { class: `chat-row project-row${current ? ' is-current' : ''}`, role: 'listitem', 'data-project': p.id });
       const link = h('a', { class: 'chat-link', href: `#/project/${encodeURIComponent(p.id)}`, 'aria-current': current ? 'page' : undefined, draggable: 'false' },
         icon('folder', 16), h('span', { class: 'chat-title' }, name));
+      // A dot when one of its threads has a question or a result to look at.
+      const waiting = threadsSupported(state.status) ? state.chats.filter((c) => c.projectId === p.id && c.kind === 'thread' && ['waiting', 'review', 'failed'].includes(stateOf(c))).length : 0;
+      if (waiting) {
+        link.appendChild(h('span', { class: 'row-dot', role: 'img', 'aria-label': waiting === 1 ? '1 thread needs you' : `${waiting} threads need you` }));
+      }
       link.addEventListener('click', () => closeDrawer());
       const more = iconButton('more', `More options for ${name}`, { size: 16, cls: 'sm chat-more', tip: 'More options', attrs: { 'aria-haspopup': 'menu' } });
       more.addEventListener('click', (e) => {

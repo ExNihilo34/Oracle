@@ -20,6 +20,8 @@ import { createQueue } from './queue.js';
 import { queueOf, T as QUEUE_T } from './queuestate.js';
 import { mountArtifactPanel } from './artifacts.js';
 import { parseArtifacts, titleKey, kindOf } from './artifactparse.js';
+import { kindOf as chatKind, oracleNote, canRegenerate, stateOf as threadState, T as THREAD_T } from './threadstate.js';
+import { createThreadBar, noteEl, onThreadChange } from './threads.js';
 
 const SUGGESTIONS = [
   { icon: 'book', label: 'Explain a concept', text: 'Explain this concept in simple terms: ' },
@@ -115,6 +117,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const topbar = h('header', { class: 'topbar' }, topLeft, crumb, titleBtn, titleMenuBtn, h('div', { class: 'topbar-right' }, remotePill, newBtnPhone));
 
   const banner = h('div', { class: 'banner', role: 'status', hidden: true });
+  // A thread's state, checklist and question (or the project chat's threads), above the conversation.
+  const threadBar = createThreadBar();
 
   // ---- thread ----------------------------------------------------------------------------
   const thread = h('div', { class: 'thread', role: 'log', 'aria-label': 'Conversation' });
@@ -154,7 +158,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   };
 
   const main = h('main', { class: 'main is-empty', id: 'main' },
-    rainCanvas, topbar, banner, scroller,
+    rainCanvas, topbar, banner, threadBar.el, scroller,
     h('div', { class: 'empty-spacer top' }), hero, dock, chips, foot, h('div', { class: 'empty-spacer bottom' }));
   composer.attachDropTarget(main);
 
@@ -198,11 +202,20 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     expandBtn.hidden = !collapsed;
     newBtnDesktop.hidden = !collapsed;
     topMark.hidden = !collapsed;
+    const own = inChat ? chatKind(chat) : '';
     if (!renaming) {
       titleBtn.hidden = !inChat;
-      titleMenuBtn.hidden = !inChat;
+      titleMenuBtn.hidden = !inChat || own === 'project-chat';
       titleText.textContent = inChat ? chatTitle(chat) : '';
+      titleBtn.disabled = own === 'project-chat';
+      if (own === 'project-chat') titleBtn.removeAttribute('data-tip');
+      else titleBtn.dataset.tip = 'Rename';
     }
+    threadBar.render(inChat ? chat : null);
+    const box = composer.el.querySelector('.composer-input');
+    const words = own === 'project-chat' ? THREAD_T.placeholder
+      : own === 'thread' ? (threadState(chat) === 'waiting' ? 'Type your answer' : 'Write to this thread') : 'How can I help you today?';
+    if (box && box.placeholder !== words) box.placeholder = words;
     const project = inChat && chat.projectId && projectsSupported() ? state.projects.find((p) => p.id === chat.projectId) : null;
     crumb.hidden = !project || renaming;
     topbar.classList.toggle('in-project', !!project);
@@ -248,7 +261,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     openMenu(anchor, [
       { label: chat.starred ? 'Unstar' : 'Star', icon: chat.starred ? 'starFilled' : 'star', onSelect: () => setStarred(chat.id, !chat.starred) },
       { label: 'Rename', icon: 'pencil', keepFocus: true, onSelect: () => startRenameTitle() },
-      projectsSupported() ? { label: 'Move to project…', icon: 'folder', onSelect: () => openMoveDialog(chat) } : null,
+      projectsSupported() && !chatKind(chat) ? { label: 'Move to project…', icon: 'folder', onSelect: () => openMoveDialog(chat) } : null,
       { sep: true },
       { label: 'Delete', icon: 'trash', danger: true, onSelect: () => deleteChat(chat.id) },
     ].filter(Boolean), { placement: 'bottom-start', title: chatTitle(chat) });
@@ -496,11 +509,17 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   }
 
   function updateUser(node, m) {
-    const sig = `${m.content}|${(m.images || []).length}`;
+    const sig = `${m.content}|${(m.images || []).length}|${m.via || ''}`;
     if (node.sig === sig) return;
     node.sig = sig;
     node.el.dataset.id = m.id;
     node.el.replaceChildren();
+    const note = oracleNote(m); // the task, "go on", a thread's report: Oracle's words, not the person's
+    node.el.classList.toggle('msg-oracle', !!note);
+    if (note) {
+      node.el.appendChild(noteEl(note));
+      return;
+    }
     if (m.images && m.images.length) {
       const imgs = h('div', { class: 'msg-images' });
       m.images.forEach((src, i) => {
@@ -946,7 +965,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.copyBtn.hidden = !m.content;
       // A failed reply already offers Retry in its notice: one Retry is enough.
       const noticeHasRetry = !!err && err !== 'Stopped';
-      const newest = !!opts.isLast && !opts.generating;
+      const newest = !!opts.isLast && !opts.generating && canRegenerate(state.chat);
       node.retryBtn.hidden = !newest || noticeHasRetry;
       // Small models often answer "I can't browse" with the tool in front of them: one click
       // writes the reply again with a web search as its first step.
@@ -1405,7 +1424,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     renderMode();
     navigate(`#/chat/${encodeURIComponent(chat.id)}`);
     refreshChats();
-    send(payload);
+    if (chat.generating) {
+      // (The project chat is answering a thread's report: the message waits its turn.)
+      connectStream(chat.id);
+      renderThread();
+      queueMessage(payload);
+    } else {
+      send(payload);
+    }
     resetDraftEffort(); // (the level chosen on the project's page went with the first message)
   }
 
@@ -1722,6 +1748,31 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   on('chat chatStatus', () => scheduleRender());
   on('chat chatStatus status', renderQueue);
   on('chats', noticeList);
+  on('chats', () => { if (state.route.name === 'chat' && state.chat && chatKind(state.chat)) threadBar.render(state.chat); });
+  // Oracle works in project chats and threads by itself: when the PC says something changed there
+  // (Status.threads.version), the open one is read again, and a reply being written is followed.
+  let threadsVersion = null;
+  const followWork = () => {
+    const chat = state.chat;
+    if (!chat || !chat.id || state.route.name !== 'chat' || !chatKind(chat)) return;
+    refreshChats(); // (the state and the checklist of the open thread come with the list)
+    catchUp();
+  };
+  on('status', () => {
+    const v = state.status?.threads?.version ?? null;
+    if (v === threadsVersion) return;
+    const first = threadsVersion === null;
+    threadsVersion = v;
+    if (!first) followWork();
+  });
+  onThreadChange((fresh) => {
+    const chat = state.chat;
+    if (fresh && chat && fresh.id === chat.id && !chat.generating && !sending) {
+      Object.assign(chat, { thread: fresh.thread, kind: fresh.kind, updatedAt: chat.updatedAt });
+      notify('chat');
+    }
+    followWork();
+  });
   on('status', () => { if (state.chat?.generating) scheduleRender(); });
   on('settings', syncRain);
   on('settings', () => {

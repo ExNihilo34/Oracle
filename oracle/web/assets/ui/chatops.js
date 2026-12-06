@@ -54,6 +54,12 @@ export async function refreshChats() {
       else delete state.chat.projectId;
       notify('chat');
     }
+    // A thread's state and checklist change while it works: the open one shows what the list says.
+    if (open && open.kind && JSON.stringify(open.thread || null) !== JSON.stringify(state.chat.thread || null)) {
+      state.chat.kind = open.kind;
+      if (open.thread) state.chat.thread = open.thread;
+      notify('chat');
+    }
   } catch {
     if (!state.chatsLoaded) set({ chatsLoaded: true });
   }

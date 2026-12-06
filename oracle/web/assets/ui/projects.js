@@ -6,7 +6,7 @@
 // Everything that comes from outside (names, descriptions, instructions, file names, a file's
 // text) is put on the page as text nodes; the text viewer is one <pre>.
 import { api } from '../api.js';
-import { h, icon, iconButton, clear, kbd, timeAgo, coarsePointer, announce, usingKeyboard } from './dom.js';
+import { h, icon, iconButton, clear, kbd, timeAgo, coarsePointer, announce, usingKeyboard, segmented } from './dom.js';
 import { state, set, on, notify, navigate } from './store.js';
 import { openMenu, openModal, confirmDialog, choiceDialog, promptDialog } from './overlay.js';
 import { toast } from './toasts.js';
@@ -20,8 +20,15 @@ import {
   loadProjects, getProject, createProject, patchProject, removeFile, fileText, downloadUrl, moveChat, pendingDeletes,
   uploadsOf, queueUploads, dropUpload, retryUpload, dropUploadsOf, setUploadListener,
 } from './projectops.js';
+import { T as TT, threadsSupported, plainChats, groupThreads, countsLine, summaryBadge } from './threadstate.js';
+import { projectChat, newThreadDialog, threadCard, onThreadChange } from './threads.js';
+import { openMemory } from './memory.js';
+import { memorySupported } from './memorystate.js';
+import { artifactPanel } from './artifacts.js';
+import { artifactIcon, describeArtifact } from './artifactparse.js';
 
 const enc = encodeURIComponent;
+const LIB_ICONS = { page: 'globe', image: 'image', doc: 'fileText', code: 'code' };
 const fileCount = (p) => (Array.isArray(p?.files) ? p.files.length : Number(p?.files) || 0);
 
 // ---------------------------------------------------------------------------------------------
@@ -447,6 +454,8 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
       h('div', { class: 'proj-card-name' }, h('span', {}, name), p.starred ? icon('starFilled', 14, 'proj-star') : null),
       h('p', { class: 'proj-card-desc' }, typeof p.description === 'string' ? p.description : ''),
       h('div', { class: 'proj-card-meta' }, metaLine(p, timeAgo(p.updatedAt))));
+    const badge = threadsSupported(state.status) ? summaryBadge(p) : '';
+    if (badge) a.appendChild(h('div', { class: `proj-card-work${p.review > 0 ? ' is-you' : ''}` }, h('span', { class: 'th-dot', 'aria-hidden': 'true' }), badge));
     if (p.starred) a.setAttribute('aria-label', `${name}, starred`);
     return a;
   }
@@ -507,14 +516,39 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
   });
   const back = h('a', { class: 'proj-back', href: '#/projects' }, icon('chevronLeft', 16), 'Projects');
   const head = h('div', { class: 'proj-head' });
-  const composerBox = h('div', { class: 'proj-composer' }, composer.el, composer.statusEl);
+  // Where a message typed here goes: the project chat (which can start threads), or a new chat.
+  let target = 'project';
+  const useProjectChat = () => threadsSupported(state.status) && target === 'project';
+  const targetPick = segmented([{ value: 'project', label: TT.projectChat }, { value: 'chat', label: 'New chat' }], target, (v) => {
+    target = v;
+    syncTarget();
+    composer.focus();
+  }, { label: 'Where your message goes' });
+  const targetHelp = h('p', { class: 'proj-target-help' });
+  const targetBox = h('div', { class: 'proj-target', hidden: true }, targetPick, targetHelp);
+  const composerBox = h('div', { class: 'proj-composer' }, targetBox, composer.el, composer.statusEl);
   const instrCard = h('section', { class: 'proj-box instr-box', 'aria-label': 'Instructions' });
   const filesCard = h('section', { class: 'proj-box files-box', 'aria-label': 'Files' });
   const filesHome = h('div', { class: 'files-home' }, filesCard);
-  const side = h('div', { class: 'proj-side' }, instrCard, filesHome);
+  const memoryCard = h('section', { class: 'proj-box memory-box', 'aria-label': TT.memory, hidden: true });
+  const libraryCard = h('section', { class: 'proj-box library-box', 'aria-label': TT.library, hidden: true });
+  const libraryHome = h('div', { class: 'files-home' }, libraryCard);
+  const side = h('div', { class: 'proj-side' }, instrCard, filesHome, memoryCard, libraryHome);
   const phoneRows = h('div', { class: 'proj-rows' });
+  const pchatBox = h('section', { class: 'proj-pchat', 'aria-label': TT.projectChat, hidden: true });
+  const threadsBox = h('section', { class: 'proj-threads', 'aria-label': TT.threads, hidden: true });
   const chatsBox = h('section', { class: 'proj-chats', 'aria-label': 'Chats in this project' });
-  const layout = h('div', { class: 'proj-layout' }, head, composerBox, side, phoneRows, chatsBox);
+  const lower = h('div', { class: 'proj-lower' }, pchatBox, threadsBox, chatsBox);
+  const layout = h('div', { class: 'proj-layout' }, head, composerBox, side, phoneRows, lower);
+
+  function syncTarget() {
+    const on = threadsSupported(state.status);
+    targetBox.hidden = !on;
+    targetPick.setValue(target);
+    targetHelp.textContent = target === 'project' ? TT.projectChatHelp : 'A chat of your own in this project, with its instructions, files and memory.';
+    const input = composer.el.querySelector('.composer-input');
+    if (input) input.placeholder = useProjectChat() ? TT.placeholder : T.placeholder;
+  }
   const gone = h('div', { class: 'proj-gone', hidden: true });
   const projectNote = h('div', { class: 'proj-list-note' });
   const projectPage = h('div', { class: 'proj-detail' }, back, projectNote, layout, gone);
@@ -534,8 +568,12 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
     composer.update();
     let created;
     try {
-      const tools = newChatTools();
-      created = await api.post('/api/chats', { title: '', systemPrompt: '', projectId: p.id, ...(tools ? { tools } : {}) });
+      if (useProjectChat()) {
+        created = await projectChat(p.id);
+      } else {
+        const tools = newChatTools();
+        created = await api.post('/api/chats', { title: '', systemPrompt: '', projectId: p.id, ...(tools ? { tools } : {}) });
+      }
     } catch (err) {
       composer.restore(payload.content, payload.images);
       if (err.status === 404) showGone();
@@ -725,6 +763,142 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
       icon('chevronRight', 16, 'proj-row-chev'));
     filesRow.addEventListener('click', () => openFilesSheet());
     phoneRows.append(instr, filesRow);
+    const row = (iconName, title, sub, onClick) => {
+      const b = h('button', { type: 'button', class: 'proj-row' }, icon(iconName, 18),
+        h('span', { class: 'proj-row-text' }, h('span', { class: 'proj-row-title' }, title), h('span', { class: 'proj-row-sub' }, sub)),
+        icon('chevronRight', 16, 'proj-row-chev'));
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    if (memorySupported(state.status)) {
+      const n = Number(p.memoryNotes) || 0;
+      phoneRows.appendChild(row('bookmark', TT.memory, n ? plural(n, 'note') : 'Nothing yet', () => showMemory(p)));
+    }
+    if (threadsSupported(state.status) || Number(p.artifacts) > 0) {
+      const n = Number(p.artifacts) || 0;
+      phoneRows.appendChild(row('layers', TT.library, n ? plural(n, 'item') : 'Nothing yet', () => openSheet(libraryCard, libraryHome)));
+    }
+  }
+
+  // ---- project chat, threads, memory, library (2.1) ---------------------------------------
+  function showMemory(p) {
+    openMemory({ scope: p.id, title: projectName(p), onChange: () => loadProject({ quiet: true }) });
+  }
+
+  function renderProjectChat(p) {
+    const on = !!p && threadsSupported(state.status);
+    pchatBox.hidden = !on;
+    if (!on) return;
+    clear(pchatBox);
+    const threads = Array.isArray(p.threads) ? p.threads : [];
+    const summary = p.chatId ? state.chats.find((c) => c.id === p.chatId) : null;
+    if (!p.chatId) return void (pchatBox.hidden = true);
+    const line = countsLine(threads);
+    pchatBox.appendChild(h('a', { class: 'proj-chat proj-pchat-link', href: `#/chat/${enc(p.chatId)}` },
+      h('span', { class: 'proj-chat-title' }, icon('chat', 16, 'proj-pchat-icon'), TT.projectChat,
+        summary?.generating ? h('span', { class: 'th-pill is-live' }, h('span', { class: 'th-dot', 'aria-hidden': 'true' }), 'Writing') : null,
+        h('span', { class: 'proj-chat-when' }, summary ? timeAgo(summary.updatedAt) : '')),
+      h('span', { class: 'proj-chat-preview' }, line ? `Threads: ${line}` : summary?.preview ? plainPreview(summary.preview) : 'Open the conversation with this project.')));
+  }
+
+  function renderThreads(p) {
+    const on = !!p && threadsSupported(state.status);
+    threadsBox.hidden = !on;
+    if (!on) return;
+    const focusId = threadsBox.contains(document.activeElement) ? document.activeElement.closest('[data-id]')?.dataset.id : null;
+    clear(threadsBox);
+    const add = h('button', { type: 'button', class: 'btn btn-secondary btn-sm th-new' }, icon('plus', 14), TT.newThread);
+    add.addEventListener('click', () => newThreadDialog(p));
+    threadsBox.appendChild(h('div', { class: 'proj-threads-head' }, h('h2', { class: 'proj-chats-label' }, TT.threads), add));
+    const model = state.status?.model;
+    const note = !model || model.state !== 'loaded' ? TT.noModel : model.tools === false ? TT.needsModel : '';
+    const threads = Array.isArray(p.threads) ? p.threads : [];
+    if (note && (threads.length || model?.tools === false)) threadsBox.appendChild(h('p', { class: 'proj-threads-note' }, icon('info', 14), h('span', {}, note)));
+    if (!threads.length) {
+      threadsBox.appendChild(h('p', { class: 'proj-no-chats' }, TT.noThreads));
+      return;
+    }
+    for (const g of groupThreads(threads)) {
+      const list = h('div', { class: 'th-list', role: 'list', 'aria-label': g.title });
+      for (const c of g.threads) list.appendChild(threadCard(c));
+      threadsBox.append(h('h3', { class: `th-group is-${g.key}` }, g.title, h('span', { class: 'th-group-n' }, String(g.threads.length))), list);
+    }
+    if (focusId) threadsBox.querySelector(`[data-id="${CSS.escape(focusId)}"] .th-card-link`)?.focus({ preventScroll: true });
+  }
+
+  function renderMemoryBox(p) {
+    const on = !!p && memorySupported(state.status);
+    memoryCard.hidden = !on;
+    if (!on) return;
+    clear(memoryCard);
+    const n = Number(p.memoryNotes) || 0;
+    const open = h('button', { type: 'button', class: 'btn btn-secondary btn-sm files-add' }, n ? 'Open' : 'Add a note');
+    open.addEventListener('click', () => showMemory(p));
+    memoryCard.append(h('div', { class: 'box-head' }, h('h2', {}, TT.memory), open),
+      h('p', { class: 'box-help' }, n ? `${plural(n, 'note')}. ${TT.memoryHelp}` : TT.memoryHelp));
+  }
+
+  // The library: what the project's chats and threads made (artifacts), newest first.
+  let library = { id: '', key: '', items: null };
+  async function loadLibrary(p) {
+    const key = `${p.id}|${p.artifacts}|${state.status?.threads?.version ?? ''}`;
+    if (library.key === key) return;
+    library = { id: p.id, key, items: library.id === p.id ? library.items : null };
+    try {
+      const got = await api.get(`/api/artifacts?project=${enc(p.id)}`);
+      if (library.key !== key) return;
+      library.items = Array.isArray(got?.artifacts) ? got.artifacts : [];
+    } catch {
+      if (library.key !== key) return;
+      library.items = library.items || [];
+      library.key = '';
+    }
+    if (mode === 'project' && state.project?.id === p.id) renderLibrary(state.project);
+  }
+
+  function renderLibrary(p) {
+    const on = !!p && (threadsSupported(state.status) || Number(p.artifacts) > 0);
+    libraryCard.hidden = !on;
+    if (!on) return;
+    clear(libraryCard);
+    libraryCard.appendChild(h('div', { class: 'box-head' }, h('h2', {}, TT.library)));
+    const items = library.id === p.id ? library.items : null;
+    if (!Number(p.artifacts) && !(items && items.length)) {
+      libraryCard.appendChild(h('p', { class: 'box-help' }, TT.noLibrary));
+      return;
+    }
+    if (!items) {
+      libraryCard.append(h('span', { class: 'skeleton-line', style: { width: '80%' } }), h('span', { class: 'skeleton-line', style: { width: '60%' } }));
+    } else {
+      const list = h('div', { class: 'file-list lib-list', role: 'list' });
+      for (const a of items) {
+        if (!a || typeof a.id !== 'string') continue;
+        const title = typeof a.title === 'string' && a.title.trim() ? a.title : 'Untitled';
+        const b = h('button', { type: 'button', class: 'file-row lib-row', role: 'listitem', 'data-id': a.id },
+          icon(LIB_ICONS[artifactIcon(a.kind)] || 'code', 16, 'file-icon'),
+          h('span', { class: 'file-main' }, h('span', { class: 'file-name' }, title),
+            h('span', { class: 'file-sub' }, [describeArtifact(a), typeof a.chatTitle === 'string' && a.chatTitle ? `from “${a.chatTitle}”` : ''].filter(Boolean).join(' · '))));
+        b.addEventListener('click', () => {
+          libSheet?.close();
+          artifactPanel()?.openKept(a);
+        });
+        list.appendChild(b);
+      }
+      libraryCard.appendChild(list);
+    }
+    loadLibrary(p);
+  }
+
+  let libSheet = null;
+  function openSheet(card, home) {
+    if (libSheet) return;
+    const id = `pdlg-${++dlgSeq}`;
+    const closeBtn = h('button', { type: 'button', class: 'sheet-done' }, 'Done');
+    const sheet = h('div', { class: 'dialog full-sheet', 'aria-labelledby': id },
+      h('div', { class: 'full-sheet-head' }, h('h2', { id }, projectName(state.project)), closeBtn),
+      h('div', { class: 'full-sheet-body scroll' }, card));
+    libSheet = openModal(sheet, { onClose: () => { libSheet = null; home.appendChild(card); }, initialFocus: closeBtn });
+    closeBtn.addEventListener('click', () => libSheet?.close());
   }
 
   function openFilesSheet() {
@@ -754,7 +928,7 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
       }
       return;
     }
-    const chats = chatsOf(state.chats, p.id);
+    const chats = chatsOf(plainChats(state.chats), p.id);
     chatsBox.appendChild(h('h2', { class: 'proj-chats-label' }, 'Chats'));
     if (!chats.length) {
       chatsBox.appendChild(h('p', { class: 'proj-no-chats' }, T.noChats));
@@ -780,6 +954,11 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
     renderInstructions(p);
     renderFiles(p);
     renderRows(p);
+    syncTarget();
+    renderProjectChat(p);
+    renderThreads(p);
+    renderMemoryBox(p);
+    renderLibrary(p);
     renderChats(p);
     if (p && p.files?.some((f) => f.addedBy && f.addedBy !== 'pc') && !devices && state.auth?.local) loadDevices();
   }
@@ -978,6 +1157,7 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
     projectId = '';
     clearTimeout(pollTimer);
     filesSheet?.close();
+    libSheet?.close();
     if (state.project) set({ project: null });
   }
 
@@ -995,7 +1175,28 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
   });
   on('projects projectsLoaded projectsError', () => renderList());
   on('project', () => { if (mode === 'project' && state.project) renderProject(); });
-  on('chats', () => { if (mode === 'project') renderChats(state.project && state.project.id === projectId ? state.project : null); });
+  on('chats', () => {
+    if (mode !== 'project') return;
+    const p = state.project && state.project.id === projectId ? state.project : null;
+    renderChats(p);
+    renderProjectChat(p);
+  });
+  // A thread changed (here, or the PC says so): the page asks again, quietly.
+  onThreadChange(() => {
+    refreshChats();
+    loadProjects();
+    if (mode === 'project') loadProject({ quiet: true });
+  });
+  let workKey = '';
+  on('status', () => {
+    const key = `${state.status?.threads?.version ?? ''}|${state.status?.memory?.version ?? ''}|${threadsSupported(state.status)}`;
+    if (key === workKey) return;
+    const first = !workKey;
+    workKey = key;
+    if (first) return;
+    if (mode === 'project') loadProject({ quiet: true });
+    else if (mode === 'list') loadProjects();
+  });
   on('uploads', () => {
     if (mode !== 'project') return;
     const p = state.project && state.project.id === projectId ? state.project : null;

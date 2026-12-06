@@ -918,9 +918,16 @@ class ThreadRunner:
 
     # -- what the chat manager tells -------------------------------------------
 
+    def _announce(self, chat_id: str) -> None:
+        """A reply began or ended in a project chat or a thread: pages that show it look again
+        (Status.threads.version), so somebody watching sees the work as it happens."""
+        if any(s["id"] == chat_id and s.get("kind") for s in self._store.list()):
+            self._touch()
+
     def reply_started(self, chat_id: str) -> None:
         """A reply starts somewhere. One the runner did not start is the person's: the thread
         reply being written makes room for it and is written again later."""
+        self._announce(chat_id)
         if chat_id == self._expected:
             self._expected = ""
             return
@@ -937,6 +944,7 @@ class ThreadRunner:
 
     def reply_done(self, chat_id: str, msg: Message, error: str) -> None:
         """A reply has ended somewhere."""
+        self._announce(chat_id)
         offered = self._offered.pop(chat_id, False)
         turn = self._turn
         if turn is not None and turn.chat_id == chat_id:

@@ -1159,7 +1159,471 @@ def add_screen_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
         return web.json_response(fake.screen_status())
 
 
-class Fake(ScreenFake):
+# ---------------------------------------------------------------------------------------------
+# Project chat and threads (2.1): a small stand-in for oracle.threads.ThreadRunner
+# ---------------------------------------------------------------------------------------------
+
+THREAD_STEPS = ["Read the task and the project's notes", "Collect what is needed", "Write the result",
+                "Check it once more"]
+THREAD_QUESTION = "Which budget should the plan use?"
+THREAD_OPTIONS = ["Up to 1,000", "Up to 2,000", "No limit"]
+THREAD_DOC = """Artifact: {title}
+```markdown
+# {title}
+
+## What was asked
+{task}
+
+## What I found
+- The two offers differ mostly in the price of the scaffolding.
+- Wood fibre boards cost more than mineral wool, and keep the attic cooler in summer.
+- Work can start in the second week of May.
+
+## Suggestion
+Take the first offer and ask for the scaffolding to be shared with the neighbours.
+```
+
+That is the draft. I'll read it once more before I finish."""
+
+
+def work_step(sid: str, tool: str, kind: str, running: str, done: str, detail: str = "", result: str = "") -> list[tuple]:
+    """A step of project work (a thread started, the checklist, memory) as the PC reports it."""
+    start = {"id": sid, "kind": kind, "tool": tool, "status": "running", "title": running, "detail": detail}
+    end = {**start, "status": "done", "title": done, "ms": 12}
+    if result:
+        end["result"] = result
+    return [("step", start), ("wait", 0.35), ("step", end)]
+
+
+def checklist_of(done: int) -> list[dict[str, str]]:
+    out = [{"text": t, "state": "done" if k < done else "todo"} for k, t in enumerate(THREAD_STEPS)]
+    for step in out:
+        if step["state"] == "todo":
+            step["state"] = "doing"
+            break
+    return out
+
+
+class ThreadFake:
+    """What a page can tell of the project chat and its threads: one thread works at a time, its
+    checklist fills, it may ask, it finishes, and its report arrives in the project chat."""
+
+    def threads_init(self) -> None:
+        self.thread_rev = 1
+        self.thread_done: set[str] = set()  # threads whose reply in work called finish
+        self.thread_person: set[str] = set()  # chats whose reply in work is the person's own turn
+
+    # ---- what the pages read -------------------------------------------------------------------
+
+    def thread_summaries(self, pid: str | None = None) -> list[dict[str, Any]]:
+        out = [s for s in self.summaries() if s.get("kind") == "thread" and (pid is None or s.get("projectId") == pid)]
+        order = {"waiting": 0, "working": 1, "queued": 2, "review": 3, "failed": 3, "stopped": 4, "done": 5}
+        out.sort(key=lambda s: order.get(s["thread"].get("state"), 9))
+        return out
+
+    def threads_status(self) -> dict[str, Any]:
+        states = [(s["id"], s["thread"].get("state")) for s in self.thread_summaries()]
+        return {"version": self.thread_rev,
+                "working": next((cid for cid, st in states if st == "working"), ""),
+                "queued": sum(1 for _c, st in states if st == "queued"),
+                "waiting": sum(1 for _c, st in states if st == "waiting"),
+                "review": sum(1 for _c, st in states if st in ("review", "failed"))}
+
+    def thread_changed(self) -> None:
+        self.thread_rev += 1
+        self.emit()
+
+    def project_chat_id(self, pid: str) -> str:
+        return next((c["id"] for c in self.chats.values()
+                     if c.get("kind") == "project-chat" and c.get("projectId") == pid), "")
+
+    # ---- what the person does ------------------------------------------------------------------
+
+    def project_chat(self, pid: str) -> dict[str, Any]:
+        from oracle import threads as real
+
+        cid = self.project_chat_id(pid)
+        if not cid:
+            cid = uuid.uuid4().hex[:16]
+            self.chats[cid] = {"id": cid, "title": real.PROJECT_CHAT_TITLE, "systemPrompt": "", "createdAt": now_iso(),
+                               "updatedAt": now_iso(), "messages": [], "generating": False, "starred": False,
+                               "projectId": pid, "kind": "project-chat", "tools": {"web": True}}
+            self.thread_changed()
+        return self.chats[cid]
+
+    def start_thread(self, pid: str, title: str, task: str, by: str, parent_id: str = "") -> dict[str, Any]:
+        from oracle import threads as real
+        from oracle.schema import MAX_THREAD_TASK, MAX_THREAD_TITLE, MAX_THREADS_OPEN, UserError
+
+        task = task.strip()[:MAX_THREAD_TASK].strip() if isinstance(task, str) else ""
+        if not task:
+            raise UserError(real.MSG_NEEDS_TASK, 400)
+        title = " ".join(str(title or "").split())[:MAX_THREAD_TITLE] or " ".join(task.split())[:60]
+        open_now = sum(1 for s in self.thread_summaries(pid) if s["thread"].get("state") in ("queued", "working", "waiting"))
+        if open_now >= MAX_THREADS_OPEN:
+            raise UserError(real.MSG_TOO_MANY.format(n=open_now), 409)
+        cid = uuid.uuid4().hex[:16]
+        info: dict[str, Any] = {"state": "queued", "task": task, "createdAt": now_iso(), "startedBy": by}
+        if parent_id:
+            info["parentId"] = parent_id
+        self.chats[cid] = {"id": cid, "title": title, "systemPrompt": "", "createdAt": now_iso(), "updatedAt": now_iso(),
+                           "messages": [], "generating": False, "starred": False, "projectId": pid, "kind": "thread",
+                           "thread": info, "tools": {"web": True}}
+        self.thread_changed()
+        self.thread_kick()
+        return self.chats[cid]
+
+    def thread_action(self, cid: str, action: str, answer: str, by: str) -> dict[str, Any]:
+        from oracle import threads as real
+        from oracle.schema import MAX_THREADS_OPEN, Busy, UserError
+
+        c = self.chats[cid]
+        info = c.get("thread")
+        if c.get("kind") != "thread" or not isinstance(info, dict):
+            raise UserError(real.MSG_NOT_A_THREAD, 409)
+        state = info.get("state")
+        if action == "stop":
+            if state in ("queued", "working", "waiting"):
+                info.update(state="stopped", finishedAt=now_iso())
+                info.pop("question", None)
+                info.pop("options", None)
+            if cid in self.tasks:
+                self.tasks[cid].cancel()
+        elif action == "resume":
+            if state in ("queued", "working"):
+                raise UserError(real.MSG_CANT_RESUME, 409)
+            open_now = sum(1 for s in self.thread_summaries(c.get("projectId"))
+                           if s["thread"].get("state") in ("queued", "working", "waiting"))
+            if open_now >= MAX_THREADS_OPEN:
+                raise UserError(real.MSG_TOO_MANY.format(n=open_now), 409)
+            info["state"] = "queued"
+            for key in ("question", "options", "note", "finishedAt", "reported", "turns"):
+                info.pop(key, None)
+        elif action == "done":
+            if state in ("queued", "working"):
+                raise UserError("Stop the thread first.", 409)
+            info.update(state="done", reported=True)
+            info.pop("question", None)
+            info.pop("options", None)
+        elif action == "answer":
+            if state != "waiting":
+                raise UserError(real.MSG_NO_QUESTION, 409)
+            text = answer.strip() if isinstance(answer, str) else ""
+            if not text:
+                raise UserError(real.MSG_ANSWER_EMPTY, 400)
+            if cid in self.tasks:
+                raise Busy("This thread is still writing. Try again in a moment.")
+            self.thread_person_writes(c)
+            c["messages"].append({"id": mid(), "role": "user", "content": text, "createdAt": now_iso(),
+                                  **({} if by == "pc" else {"via": by})})
+            self.start_reply(cid)
+        else:
+            raise UserError(real.MSG_BAD_ACTION, 400)
+        c["updatedAt"] = now_iso()
+        self.thread_changed()
+        self.thread_kick()
+        return c
+
+    def thread_person_writes(self, c: dict[str, Any]) -> None:
+        """Before a message of the person in a chat (as ThreadRunner.person_writes): a thread that
+        waits goes on by itself after the reply; in any other thread the reply is the person's own."""
+        info = c.get("thread")
+        if c.get("kind") != "thread" or not isinstance(info, dict):
+            return
+        if info.get("state") == "waiting":
+            info["state"] = "working"
+            info.pop("question", None)
+            info.pop("options", None)
+            self.thread_changed()
+        else:
+            self.thread_person.add(c["id"])
+
+    # ---- the runner ----------------------------------------------------------------------------
+
+    def thread_kick(self) -> None:
+        """Let the oldest waiting thread begin, when no thread and no project chat is writing."""
+        from oracle import threads as real
+
+        chats = [c for c in self.chats.values() if c.get("kind") == "thread"]
+        if any(c["thread"].get("state") == "working" for c in chats):
+            return
+        if any(c["id"] in self.tasks for c in self.chats.values() if c.get("kind") == "project-chat"):
+            return  # (a report is being answered: its turn first)
+        queued = sorted((c for c in chats if c["thread"].get("state") == "queued"), key=lambda c: c["thread"]["createdAt"])
+        if not queued or self.models.get(self.current, {}).get("state") != "loaded":
+            return
+        c = queued[0]
+        info = c["thread"]
+        info["state"] = "working"
+        info.setdefault("startedAt", now_iso())
+        fresh = not c["messages"]
+        c["messages"].append({"id": mid(), "role": "user", "content": info["task"] if fresh else real.RESUME,
+                              "createdAt": now_iso(), "via": real.VIA_TASK if fresh else real.VIA_GO_ON})
+        self.start_reply(c["id"])
+        self.thread_changed()
+
+    def thread_script(self, c: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """The reply a project chat or a thread writes next, with what its steps do when they end
+        ({step id: function}); None for an ordinary reply."""
+        from oracle import threads as real
+
+        last = next((m for m in reversed(c["messages"]) if m["role"] == "user"), None)
+        if last is None:
+            return None
+        prompt = last.get("content", "")
+        low = prompt.lower()
+        if c.get("kind") == "project-chat":
+            if last.get("via") == real.VIA_REPORT:
+                title = prompt.split("“", 1)[-1].split("”", 1)[0]
+                failed = "could not finish" in prompt.splitlines()[0]
+                text = (f"The thread “{title}” could not finish. Open it under Threads to see how far it got, or tell "
+                        "me to start it again." if failed else
+                        f"“{title}” is done. Its result is under Threads on the project's page, and what it made is in "
+                        "the library. Tell me if anything in it should change.")
+                return {"actions": [("text", text)], "sources": {}, "calls": 1}, {}
+            if re.search(r"\b(hi|hello|hey|thanks)\b", low):
+                return None
+            if "remember" in low:
+                fact = re.sub(r"(?i)^.*?remember( that)?\s*", "", prompt).strip() or prompt.strip()
+                pid = c["projectId"]
+
+                def save() -> None:
+                    self.memory_store.remember(pid, "Decisions", fact[:300])
+                    self.memory_changed()
+
+                return ({"actions": [*work_step("s1", "remember", "memory", "Saving to memory", "Saved to memory", "Decisions"),
+                                     ("text", "I saved that in the project's memory, so every thread knows it.")],
+                         "sources": {}, "calls": 2}, {"s1": save})
+            if re.search(r"\b(status|how far|threads)\b", low):
+                lines = [f"- **{s['title']}**: {s['thread'].get('state')}" for s in self.thread_summaries(c["projectId"])]
+                text = "Here is where the threads are:\n\n" + "\n".join(lines) if lines else "This project has no threads yet."
+                return ({"actions": [*work_step("s1", "list_threads", "thread-info", "Looking at the threads",
+                                                "Looked at the threads", "", f"{len(lines)} threads"), ("text", text)],
+                         "sources": {}, "calls": 2}, {})
+            topic = (prompt.strip().splitlines() or [""])[0].rstrip(".?!")
+            short = topic if len(topic) <= 48 else topic[:48].rsplit(" ", 1)[0]
+            plans = [(f"Research: {short}", f"Find out what is needed for this request and write the findings down. "
+                                           f"The request: {prompt.strip()}"),
+                     (f"Write up: {short}", f"Write a short plan for this request that a person can follow step by "
+                                            f"step. The request: {prompt.strip()}")]
+            if "ask" in low:
+                plans[1] = (plans[1][0], plans[1][1] + " Ask the person about the budget first.")
+            actions: list[tuple] = [("think", "This takes several steps. Two threads can do it one after the other.")]
+            effects: dict[str, Any] = {}
+            for k, (title, task) in enumerate(plans, 1):
+                actions += work_step(f"s{k}", "start_thread", "thread", "Starting a thread", "Started a thread", title)
+                effects[f"s{k}"] = (lambda title=title, task=task: self._start_quietly(c, title, task))
+            actions.append(("text", f"I started two threads. **{plans[0][0]}** collects what we need, and "
+                                    f"**{plans[1][0]}** turns it into a plan you can follow. They work one after the "
+                                    "other, and I'll tell you here when each one is done."))
+            return {"actions": actions, "sources": {}, "calls": 3}, effects
+        info = c.get("thread")
+        if c.get("kind") != "thread" or not isinstance(info, dict) or c["id"] in self.thread_person:
+            return None
+        cid = c["id"]
+        task = info.get("task", "")
+        turn = info["turns"] = int(info.get("turns") or 0) + 1
+        done = sum(1 for s in info.get("checklist") or [] if s.get("state") == "done")
+
+        def tick(n: int) -> Any:
+            def apply() -> None:
+                info["checklist"] = checklist_of(n)
+                self.thread_changed()
+            return apply
+
+        def check(sid: str, n: int) -> list[tuple]:
+            return work_step(sid, "update_checklist", "checklist", "Updating the checklist", "Updated the checklist",
+                             "", f"{n} of {len(THREAD_STEPS)} done")
+
+        if not info.get("checklist"):
+            return ({"actions": [("think", "First a plan, then the work, one step after another."), *check("s1", 0),
+                                 ("text", "I have a plan of four steps. I'm starting with the task and the project's notes.")],
+                     "sources": {}, "calls": 2}, {"s1": tick(0)})
+        if "fail" in task.lower() and done == 1:
+            raise RuntimeError("The model stopped unexpectedly. Try again, or pick a smaller model.")
+        if "ask the person" in task.lower() and done == 1 and not info.get("asked"):
+            def ask() -> None:
+                info.update(state="waiting", question=THREAD_QUESTION, options=list(THREAD_OPTIONS), asked=True)
+                self.thread_changed()
+
+            return ({"actions": [*work_step("s1", "ask_user", "checklist", "Asking you a question", "Asked you a question",
+                                            THREAD_QUESTION),
+                                 ("text", "I need one decision from you before I go on: " + THREAD_QUESTION)],
+                     "sources": {}, "calls": 2}, {"s1": ask})
+        if done == 0:
+            return ({"actions": [*check("s1", 1), ("text", "The task is clear and I read the project's notes. Next I "
+                                                           "collect what is needed.")],
+                     "sources": {}, "calls": 2}, {"s1": tick(1)})
+        if done == 1:
+            pid = c["projectId"]
+
+            def note() -> None:
+                self.memory_store.remember(pid, "Findings", f"{c['title']}: work can start in the second week of May.")
+                self.memory_changed()
+
+            return ({"actions": [*check("s1", 2), *work_step("s2", "remember", "memory", "Saving to memory",
+                                                             "Saved to memory", "Findings"),
+                                 ("text", "I have what I need, and saved the one fact other threads will want.")],
+                     "sources": {}, "calls": 3}, {"s1": tick(2), "s2": note})
+        if done == 2:
+            title = c["title"].split(": ", 1)[-1][:60] or "Result"
+            return ({"actions": [*check("s1", 3), ("text", THREAD_DOC.format(title=title, task=task[:300]))],
+                     "sources": {}, "calls": 2}, {"s1": tick(3)})
+
+        summary = "The work is done: the result is written up as a document, with a suggestion at the end."
+
+        def finish() -> None:
+            info["checklist"] = checklist_of(len(THREAD_STEPS))
+            info["result"] = summary
+            self.thread_done.add(cid)
+            self.thread_changed()
+
+        _ = turn
+        return ({"actions": [*work_step("s1", "finish", "checklist", "Finishing", "Finished", "", ""),
+                             ("text", summary)], "sources": {}, "calls": 2}, {"s1": finish})
+
+    def _start_quietly(self, parent: dict[str, Any], title: str, task: str) -> None:
+        from oracle.schema import UserError
+
+        with contextlib.suppress(UserError):
+            self.start_thread(parent["projectId"], title, task, "project-chat", parent["id"])
+
+    def thread_reply_done(self, cid: str, msg: dict[str, Any], *, error: bool = False) -> None:
+        """A reply ended in a project chat or a thread: what the runner does next."""
+        from oracle import threads as real
+
+        c = self.chats.get(cid)
+        if c is None or not c.get("kind"):
+            return
+        self.thread_changed()
+        loop = asyncio.get_event_loop()
+        if c["kind"] == "project-chat":
+            loop.call_later(0.05, self.thread_kick)
+            return
+        info = c["thread"]
+        if cid in self.thread_person:  # the person's own turn in a thread: it is as it was
+            self.thread_person.discard(cid)
+            loop.call_later(0.05, self.thread_kick)
+            return
+        state = info.get("state")
+        if state != "working":  # stopped by the person, or it asked a question
+            loop.call_later(0.05, self.thread_kick)
+            return
+        if error or cid in self.thread_done:
+            failed = error and cid not in self.thread_done
+            self.thread_done.discard(cid)
+            info.update(state="failed" if failed else "review", finishedAt=now_iso(), reported=True)
+            if failed:
+                info["note"] = str(msg.get("error") or "The reply could not be written.")
+            lines = [(real.REPORT_FAILED if failed else real.REPORT_DONE).format(title=c["title"])]
+            lines.append(info.get("note") if failed else info.get("result") or real.REPORT_NO_RESULT)
+            made = [a["title"] for a in self.artifact_store.list([cid])]
+            if made:
+                lines.append(real.REPORT_MADE.format(what=", ".join(f"“{t}”" for t in made[:5])))
+            parent = self.project_chat(c["projectId"])
+            if parent["id"] not in self.tasks:
+                parent["messages"].append({"id": mid(), "role": "user", "content": "\n".join(lines),
+                                           "createdAt": now_iso(), "via": real.VIA_REPORT})
+                parent["updatedAt"] = now_iso()
+                loop.call_soon(self.start_reply, parent["id"])
+            loop.call_later(0.05, self.thread_kick)
+            self.thread_changed()
+            return
+        c["messages"].append({"id": mid(), "role": "user", "content": real.GO_ON, "createdAt": now_iso(),
+                              "via": real.VIA_GO_ON})
+        loop.call_soon(self.start_reply, cid)
+
+    def thread_stopped(self, cid: str) -> None:
+        """Stop was pressed while a thread wrote (the chat's own Stop button, or "Stop" on its card)."""
+        c = self.chats.get(cid)
+        if c is None or c.get("kind") != "thread":
+            return
+        self.thread_done.discard(cid)
+        if cid in self.thread_person:
+            self.thread_person.discard(cid)
+        elif c["thread"].get("state") == "working":
+            c["thread"].update(state="stopped", finishedAt=now_iso())
+        self.thread_changed()
+        asyncio.get_event_loop().call_later(0.05, self.thread_kick)
+
+    def seed_threads(self, pid: str) -> None:
+        """A project that has been at work: a project chat, and threads that wait, finished, and stopped."""
+        from oracle import threads as real
+
+        gemma = {"modelId": "gemma-4-12b-it-Q4_K_M", "modelName": "Gemma 4 12B"}
+        parent = self.project_chat(pid)
+        ago = dt.timedelta(hours=3)
+
+        def thread(title: str, task: str, state: str, minutes: int, done: int, **more: Any) -> dict[str, Any]:
+            cid = uuid.uuid4().hex[:16]
+            at = now_iso(-ago + dt.timedelta(minutes=minutes))
+            info = {"state": state, "task": task, "createdAt": now_iso(-ago), "startedAt": at, "startedBy": "project-chat",
+                    "parentId": parent["id"], "checklist": checklist_of(done), "turns": done + 1, **more}
+            if state in ("review", "done", "failed", "stopped"):
+                info["finishedAt"] = at
+            messages = [{"id": mid(), "role": "user", "content": task, "createdAt": now_iso(-ago), "via": real.VIA_TASK},
+                        {"id": mid(), "role": "assistant", "content": "I have a plan of four steps. I'm starting with the "
+                         "task and the project's notes.", "createdAt": at, **gemma,
+                         "steps": [work_step("s1", "update_checklist", "checklist", "", "Updated the checklist")[-1][1]],
+                         "stepsSummary": "Updated the checklist"}]
+            self.chats[cid] = {"id": cid, "title": title, "systemPrompt": "", "createdAt": now_iso(-ago), "updatedAt": at,
+                               "messages": messages, "generating": False, "starred": False, "projectId": pid,
+                               "kind": "thread", "thread": info, "tools": {"web": True}}
+            return self.chats[cid]
+
+        said = "Compare the two roof offers and tell me which one to take. Then plan the attic insulation."
+        roof = thread("Compare the roof offers", "Compare the two roof offers in the project's files: price, what is "
+                      "included, and when work can start. Say which one to take and why.", "review", 24, 4, reported=True,
+                      result="The first offer is 1,150 cheaper and includes the battens. The second starts two weeks "
+                             "earlier. I suggest the first one; the comparison is in the document.")
+        made = {"id": mid(), "role": "assistant", "createdAt": now_iso(-ago + dt.timedelta(minutes=22)), **gemma,
+                "content": THREAD_DOC.format(title="Roof offers compared", task="Compare the two roof offers: price, "
+                                             "what is included, and when work can start.")}
+        self.seal(roof["id"], made)
+        roof["messages"] += [
+            {"id": mid(), "role": "user", "content": real.GO_ON, "createdAt": now_iso(-ago + dt.timedelta(minutes=21)),
+             "via": real.VIA_GO_ON}, made,
+            {"id": mid(), "role": "user", "content": real.GO_ON, "createdAt": now_iso(-ago + dt.timedelta(minutes=23)),
+             "via": real.VIA_GO_ON},
+            {"id": mid(), "role": "assistant", "createdAt": now_iso(-ago + dt.timedelta(minutes=24)), **gemma,
+             "content": roof["thread"]["result"],
+             "steps": [work_step("s1", "finish", "checklist", "", "Finished")[-1][1]], "stepsSummary": "Finished the work"}]
+        thread("Plan the attic insulation", "Plan the attic insulation: material, thickness and the order of the work.",
+               "waiting", 41, 1, question=THREAD_QUESTION, options=list(THREAD_OPTIONS))
+        thread("List the permits needed", "Find out which permits a new roof needs here and list them.", "done", 12, 4,
+               reported=True, result="No permit is needed for a like-for-like roof. Scaffolding on the pavement needs "
+                                     "a notice to the town, two weeks ahead.")
+        thread("Draft a letter to the neighbours", "Write a short, friendly letter that tells the neighbours about the "
+               "building work and the scaffolding.", "stopped", 8, 1)
+        parent["messages"] = [
+            {"id": mid(), "role": "user", "content": said, "createdAt": now_iso(-ago)},
+            {"id": mid(), "role": "assistant", "createdAt": now_iso(-ago + dt.timedelta(minutes=1)), **gemma,
+             "content": "I started three threads. **Compare the roof offers** reads both offers, **Plan the attic "
+                        "insulation** works out material and thickness, and **List the permits needed** checks the "
+                        "paperwork. They work one after the other, and I'll tell you here when each one is done.",
+             "steps": [{**work_step(f"s{k}", "start_thread", "thread", "", "Started a thread", t)[-1][1], "at": 0}
+                       for k, t in enumerate(("Compare the roof offers", "Plan the attic insulation",
+                                              "List the permits needed"), 1)],
+             "stepsSummary": "Started 3 threads"},
+            {"id": mid(), "role": "user", "createdAt": now_iso(-ago + dt.timedelta(minutes=13)), "via": real.VIA_REPORT,
+             "content": real.REPORT_DONE.format(title="List the permits needed") + "\nNo permit is needed for a "
+                        "like-for-like roof. Scaffolding on the pavement needs a notice to the town, two weeks ahead."},
+            {"id": mid(), "role": "assistant", "createdAt": now_iso(-ago + dt.timedelta(minutes=14)), **gemma,
+             "content": "Good news on the paperwork: a like-for-like roof needs no permit. The one thing to do is to "
+                        "tell the town about the scaffolding two weeks before work starts."},
+            {"id": mid(), "role": "user", "createdAt": now_iso(-ago + dt.timedelta(minutes=25)), "via": real.VIA_REPORT,
+             "content": real.REPORT_DONE.format(title="Compare the roof offers") + "\nThe first offer is 1,150 cheaper "
+                        "and includes the battens. The second starts two weeks earlier. I suggest the first one; the "
+                        "comparison is in the document.\n" + real.REPORT_MADE.format(what="“Roof offers compared”")},
+            {"id": mid(), "role": "assistant", "createdAt": now_iso(-ago + dt.timedelta(minutes=26)), **gemma,
+             "content": "“Compare the roof offers” is done. The first offer is 1,150 cheaper and includes the battens; "
+                        "the second could start two weeks earlier. The thread suggests the first one. The insulation "
+                        "thread has a question for you about the budget."},
+        ]
+        parent["updatedAt"] = now_iso(-ago + dt.timedelta(minutes=41))
+
+
+class Fake(ScreenFake, ThreadFake):
     def __init__(self, *, first_run: bool, unauth: bool, remote: bool = False) -> None:
         self.remote_view = remote  # every browser is another device unless its page said ?as=pc
         self.tokens: dict[str, str] = {}  # token -> device id
@@ -1237,7 +1701,7 @@ class Fake(ScreenFake):
         self.file_texts: dict[tuple[str, str], str] = {}
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
-        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory"]  # see /__preview/features
+        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads"]  # see /__preview/features
         # Artifacts and memory are the PC's own stores (oracle.artifacts, oracle.memory) in a
         # folder that lasts as long as this preview.
         from oracle.artifacts import ArtifactStore
@@ -1249,6 +1713,7 @@ class Fake(ScreenFake):
         self.memory_rev = 1
         self.memory_recent: dict[str, list[dict[str, Any]]] = {}
         self.screen_init()  # (screen control: see ScreenFake and /__preview/screen)
+        self.threads_init()  # (project chat and threads: see ThreadFake)
         if first_run:
             self.engine: dict[str, Any] = {"state": "missing", "message": "llama.cpp isn't installed yet."}
         else:
@@ -1260,6 +1725,7 @@ class Fake(ScreenFake):
             self._seed_projects()
             self._seed_artifacts()
             self._seed_memory()
+            self.seed_threads("9f2c4e1ab07d4c11")
             self.current = "gemma-4-12b-it-Q4_K_M"
             self.models[self.current]["state"] = "loaded"
 
@@ -1531,9 +1997,12 @@ class Fake(ScreenFake):
         return max(times)
 
     def project_summary(self, p: dict[str, Any]) -> dict[str, Any]:
+        states = [s["thread"].get("state") for s in self.thread_summaries(p["id"])]
         return {"id": p["id"], "name": p["name"], "description": p["description"], "starred": p["starred"],
                 "updatedAt": self.project_updated(p), "files": len(p["files"]),
-                "chats": sum(1 for c in self.chats.values() if c.get("projectId") == p["id"])}
+                "chats": sum(1 for c in self.chats.values() if c.get("projectId") == p["id"] and not c.get("kind")),
+                "threads": sum(1 for st in states if st in ("queued", "working", "waiting")),
+                "review": sum(1 for st in states if st in ("review", "failed"))}
 
     def project_list(self) -> list[dict[str, Any]]:
         out = [self.project_summary(p) for p in self.projects.values()]
@@ -1574,8 +2043,12 @@ class Fake(ScreenFake):
     def project_public(self, pid: str) -> dict[str, Any]:
         p = self.projects[pid]
         files = [{k: v for k, v in f.items() if k != "sha256"} for f in p["files"]]
+        ids = [c["id"] for c in self.chats.values() if c.get("projectId") == pid]
         return {**self.project_summary(p), "createdAt": p["createdAt"], "instructions": p["instructions"],
-                "instructionsBy": p["instructionsBy"], "files": files, "knowledge": self.knowledge(p)}
+                "instructionsBy": p["instructionsBy"], "files": files, "knowledge": self.knowledge(p),
+                "chatId": self.project_chat_id(pid), "threads": self.thread_summaries(pid),
+                "artifacts": len(self.artifact_store.list(ids)) if ids else 0,
+                "memoryNotes": len(self.memory_store.notes(pid))}
 
     def add_file(self, pid: str, name: str, data: bytes, by: str) -> tuple[int, dict[str, Any]]:
         """POST /api/projects/{id}/files after the body arrived: (status, ProjectFile or {"error"})."""
@@ -1774,6 +2247,7 @@ class Fake(ScreenFake):
             "firstRun": self.first_run(),
             "features": list(self.features),
             **({"memory": {"version": self.memory_rev, "learning": False}} if "memory" in self.features else {}),
+            **({"threads": self.threads_status()} if "threads" in self.features else {}),
             **({"screen": self.screen_status()} if "screen" in self.features else {}),
         }
 
@@ -1963,6 +2437,10 @@ class Fake(ScreenFake):
                         "generating": c["id"] in self.tasks, "messages": len(c["messages"]), "starred": c["starred"]})
             if c.get("projectId") in self.projects:
                 out[-1]["projectId"] = c["projectId"]
+                if c.get("kind"):  # the project's own chat, or one of its threads
+                    out[-1]["kind"] = c["kind"]
+                    if isinstance(c.get("thread"), dict):
+                        out[-1]["thread"] = copy.deepcopy(c["thread"])
         out.sort(key=lambda s: s["updatedAt"], reverse=True)
         return out
 
@@ -1973,6 +2451,8 @@ class Fake(ScreenFake):
         c["generating"] = cid in self.tasks
         if c.get("projectId") not in self.projects:  # a chat of a deleted project is an ordinary chat
             c.pop("projectId", None)
+            c.pop("kind", None)
+            c.pop("thread", None)
         c["tools"] = self.screen_tools(cid, c.get("tools") or {})
         return c if pc else public_chat(c)
 
@@ -1993,6 +2473,8 @@ class Fake(ScreenFake):
         c["updatedAt"] = now_iso()
         task = asyncio.ensure_future(self.generate(cid, msg, force))
         self.tasks[cid] = task
+        if c.get("kind"):  # (as the PC: pages that show a project chat or a thread look again)
+            self.thread_changed()
         task.add_done_callback(lambda _t: self.tasks.pop(cid, None) if self.tasks.get(cid) is _t else None)
         return msg["id"]
 
@@ -2016,8 +2498,10 @@ class Fake(ScreenFake):
     def publish_queue(self, cid: str) -> None:
         self.publish(cid, {"type": "queue", "queue": copy.deepcopy(self.chats[cid].get("queue") or [])})
 
-    async def play(self, cid: str, msg: dict[str, Any], script: dict[str, Any]) -> dict[str, Any]:
-        """Replay a tool scenario (tool_script) as the PC streams it; the finished tool fields."""
+    async def play(self, cid: str, msg: dict[str, Any], script: dict[str, Any],
+                   effects: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Replay a tool scenario (tool_script) as the PC streams it; the finished tool fields.
+        ``effects``: what a step does when it ends ({step id: function})."""
         from oracle.tools import prompt as tp
 
         typed = [a for m in self.chats[cid]["messages"] if m["role"] == "user" for a in tp.find_addresses(m.get("content", ""))]
@@ -2025,6 +2509,9 @@ class Fake(ScreenFake):
         for pause, ev in events:
             await asyncio.sleep(pause)
             if ev:
+                step = ev.get("step") or {}
+                if effects and step.get("status") == "done" and step.get("id") in effects:
+                    effects.pop(step["id"])()
                 apply_event(msg, ev)
                 self.publish(cid, ev)
         return final
@@ -2047,8 +2534,11 @@ class Fake(ScreenFake):
             t0 = time.monotonic()
             thinking_ms = 0
             script = tool_script(prompt, force=force, model_name=cur["name"])
+            effects = None
+            if c.get("kind") and "threads" in self.features:
+                script, effects = self.thread_script(c) or (script, None)
             if script is not None:
-                final = await self.play(cid, msg, script)
+                final = await self.play(cid, msg, script, effects)
                 msg["content"] = final["content"]
                 for key in ("steps", "sources", "notices", "stepsSummary"):
                     if final[key]:
@@ -2064,8 +2554,10 @@ class Fake(ScreenFake):
                 if not msg["reasoning"]:
                     msg.pop("reasoning")
                 self.owe_screen_notice(cid, msg)
+                self.seal(cid, msg)
                 c["updatedAt"] = now_iso()
                 self.finish_done(cid, msg)
+                self.thread_reply_done(cid, msg)
                 return
             level = c.get("effort", "auto")
             can_think = cur.get("thinking") is not False
@@ -2134,6 +2626,7 @@ class Fake(ScreenFake):
             self.seal(cid, msg)
             c["updatedAt"] = now_iso()
             self.finish_done(cid, msg)
+            self.thread_reply_done(cid, msg)
         except asyncio.CancelledError:
             msg["pending"] = False
             msg["error"] = "Stopped"
@@ -2141,6 +2634,7 @@ class Fake(ScreenFake):
             self.screen_stop_notice(cid, msg)
             c["updatedAt"] = now_iso()
             self.publish(cid, with_queue(c, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)}))
+            self.thread_stopped(cid)
             raise
         except ThoughtTooLong as e:
             from oracle.chats import ChatManager
@@ -2160,6 +2654,7 @@ class Fake(ScreenFake):
             c["updatedAt"] = now_iso()
             self.publish(cid, with_queue(c, {"type": "error", "messageId": msg["id"], "error": str(e),
                                              "message": copy.deepcopy(msg)}))
+            self.thread_reply_done(cid, msg, error=True)
 
 
 def with_queue(c: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
@@ -2793,6 +3288,7 @@ def create_app(fake: Fake) -> web.Application:
         msg = {"id": mid(), "role": "user", "content": content, "createdAt": now_iso()}
         if images:
             msg["images"] = images[:8]
+        fake.thread_person_writes(c)
         c["messages"].append(msg)
         if c["id"] in fake.screen_armed and fake.settings.get("screenControl") is True:
             if from_pc(request):
@@ -3025,6 +3521,41 @@ def create_app(fake: Fake) -> web.Application:
             return problem
         p = get_project(request)
         return web.json_response(fake.project_public(p["id"])) if p else err(MSG_PROJECT_GONE, 404)
+
+    @routes.post("/api/projects/{id}/chat")
+    async def project_chat(request):
+        p = get_project(request)
+        if not p:
+            return err(MSG_PROJECT_GONE, 404)
+        return web.json_response(fake.chat_public(fake.project_chat(p["id"])["id"], from_pc(request)))
+
+    @routes.post("/api/projects/{id}/threads")
+    async def thread_start(request):
+        p = get_project(request)
+        if not p:
+            return err(MSG_PROJECT_GONE, 404)
+        data = await body(request)
+        title, task = data.get("title") or "", data.get("task") or ""
+        if not isinstance(title, str) or not isinstance(task, str) or not task.strip():
+            return err("Say what the thread should do.")
+        try:
+            c = fake.start_thread(p["id"], title, task, caller(request))
+        except UserError as e:
+            return user_error(e)
+        return web.json_response(fake.chat_public(c["id"], from_pc(request)), status=201)
+
+    @routes.post("/api/chats/{id}/thread")
+    async def thread_action(request):
+        c = get_chat(request)
+        if not c:
+            return err("This chat was deleted.", 404)
+        data = await body(request)
+        answer = data.get("answer") if isinstance(data.get("answer"), str) else ""
+        try:
+            fake.thread_action(c["id"], data.get("action"), answer, caller(request))
+        except UserError as e:
+            return user_error(e)
+        return web.json_response(fake.chat_public(c["id"], from_pc(request)))
 
     @routes.patch("/api/projects/{id}")
     async def project_patch(request):
@@ -3371,7 +3902,8 @@ def create_app(fake: Fake) -> web.Application:
     @routes.post("/__preview/features")
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
-        fake.features = [f for f in request.query.get("list", "").split(",") if f in ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads")]
+        known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads")
+        fake.features = [f for f in request.query.get("list", "").split(",") if f in known]
         fake.emit()
         return web.json_response({"features": fake.features})
 

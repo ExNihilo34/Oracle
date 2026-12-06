@@ -558,6 +558,22 @@ function buildShell() {
     on('chat route project projects status', updateTitle);
     // Status says whether the PC has projects at all; the first time it does, load them.
     on('status', () => { if (projectsSupported() && !state.projectsLoaded) loadProjects(); });
+    // Threads work by themselves: when the PC says one changed, the lists that show them ask again
+    // (at most twice a second, however fast a thread works).
+    let threadsSeen = null;
+    let threadsTimer = 0;
+    on('status', () => {
+      const v = state.status?.threads?.version ?? null;
+      if (v === threadsSeen) return;
+      const first = threadsSeen === null;
+      threadsSeen = v;
+      if (first || threadsTimer) return;
+      threadsTimer = setTimeout(() => {
+        threadsTimer = 0;
+        refreshChats();
+        loadProjects();
+      }, 500);
+    });
     window.addEventListener('hashchange', applyRoute);
     document.addEventListener('keydown', onKeyDown);
   }
