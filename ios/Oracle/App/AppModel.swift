@@ -594,11 +594,13 @@ final class AppModel {
 
     func chatSections(matching query: String) -> [ChatSection] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        // (A project's own chat and its threads are listed on the project, not among the chats.)
+        let own = chats.filter { $0.isPlain }
         let filtered: [ChatSummary]
         if needle.isEmpty {
-            filtered = chats
+            filtered = own
         } else {
-            filtered = chats.filter { chat in
+            filtered = own.filter { chat in
                 chat.title.localizedCaseInsensitiveContains(needle) || chat.preview.localizedCaseInsensitiveContains(needle)
             }
         }

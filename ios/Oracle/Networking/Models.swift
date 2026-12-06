@@ -304,12 +304,15 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
     var effort = ""
     /// Set on a reply that thought until it ran out of room: the level its Retry offers.
     var retryEffort = ""
+    /// Who sent a user message: "" or "pc" or a device id for the person; "oracle:task",
+    /// "oracle:go-on", "oracle:report", "oracle:note" for what Oracle sent itself (Oracle 2.1).
+    var via = ""
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, images, reasoning, modelId, modelName, createdAt, stats, pending, error, truncated
-        case steps, sources, notices, stepsSummary, effort, retryEffort
+        case steps, sources, notices, stepsSummary, effort, retryEffort, via
     }
 
     init(from decoder: Decoder) throws {
@@ -332,9 +335,23 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
         stepsSummary = c.value(.stepsSummary, default: "")
         effort = c.value(.effort, default: "")
         retryEffort = c.value(.retryEffort, default: "")
+        via = c.value(.via, default: "")
     }
 
     var isUser: Bool { role == "user" }
+
+    /// A message Oracle sent itself in a project chat or a thread (the task, "go on", a report).
+    var isFromOracle: Bool { isUser && via.hasPrefix("oracle") }
+
+    /// The label above such a message.
+    var oracleLabel: String {
+        switch via {
+        case "oracle:task": return "Task"
+        case "oracle:report": return "Report from a thread"
+        case "oracle:go-on": return "Oracle asked it to go on"
+        default: return "Note from Oracle"
+        }
+    }
 
     /// The quiet "stopped by you" state, shown as tertiary text instead of an error.
     var wasStopped: Bool { error.trimmingCharacters(in: .whitespaces).lowercased() == "stopped" }
@@ -377,10 +394,14 @@ struct Chat: Decodable, Equatable, Identifiable {
     var effort = ""
     /// Messages waiting to be sent after the reply, oldest first.
     var queue: [QueuedMessage] = []
+    /// "" for an ordinary chat; "project-chat" or "thread" for a project's own chats (Oracle 2.1).
+    var kind = ""
+    /// A thread's state ("" when the chat is not a thread).
+    var threadState = ""
 
     enum CodingKeys: String, CodingKey {
         case id, title, systemPrompt, createdAt, updatedAt, messages, generating, starred
-        case projectId, tools, effort, queue
+        case projectId, tools, effort, queue, kind, thread
     }
 
     init(from decoder: Decoder) throws {
@@ -397,6 +418,36 @@ struct Chat: Decodable, Equatable, Identifiable {
         tools = c.value(.tools, default: ChatTools())
         effort = c.value(.effort, default: "")
         queue = c.list(.queue)
+        kind = c.value(.kind, default: "")
+        let info: ThreadRecord? = c.maybe(.thread)
+        threadState = info?.state ?? ""
+    }
+}
+
+/// The part of a thread's record this app shows: its state (queued, working, waiting, review,
+/// done, failed, stopped).
+struct ThreadRecord: Decodable, Equatable, Hashable {
+    var state = ""
+
+    enum CodingKeys: String, CodingKey { case state }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = c.value(.state, default: "")
+    }
+
+    /// The words for a state, as the PC's page says them.
+    static func label(_ state: String) -> String {
+        switch state {
+        case "queued": return "Waiting its turn"
+        case "working": return "Working"
+        case "waiting": return "Needs your answer"
+        case "review": return "Ready to look at"
+        case "done": return "Done"
+        case "failed": return "Failed"
+        case "stopped": return "Stopped"
+        default: return ""
+        }
     }
 }
 
@@ -410,8 +461,12 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
     var starred = false
     /// The project this chat belongs to ("" = none).
     var projectId = ""
+    /// "" for an ordinary chat; "project-chat" or "thread" for a project's own chats (Oracle 2.1).
+    var kind = ""
+    /// A thread's state ("" when the chat is not a thread).
+    var threadState = ""
 
-    init(id: String, title: String, updatedAt: Date?, preview: String, generating: Bool, messages: Int, starred: Bool, projectId: String = "") {
+    init(id: String, title: String, updatedAt: Date?, preview: String, generating: Bool, messages: Int, starred: Bool, projectId: String = "", kind: String = "", threadState: String = "") {
         self.id = id
         self.title = title
         self.updatedAt = updatedAt
@@ -420,7 +475,12 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
         self.messages = messages
         self.starred = starred
         self.projectId = projectId
+        self.kind = kind
+        self.threadState = threadState
     }
+
+    /// An ordinary chat of the person (not a project's own chat or a thread).
+    var isPlain: Bool { kind.isEmpty }
 
     init(chat: Chat) {
         self.init(
@@ -431,11 +491,13 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
             generating: chat.generating,
             messages: chat.messages.count,
             starred: chat.starred,
-            projectId: chat.projectId
+            projectId: chat.projectId,
+            kind: chat.kind,
+            threadState: chat.threadState
         )
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, updatedAt, preview, generating, messages, starred, projectId }
+    enum CodingKeys: String, CodingKey { case id, title, updatedAt, preview, generating, messages, starred, projectId, kind, thread }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -447,6 +509,9 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
         messages = c.value(.messages, default: 0)
         starred = c.value(.starred, default: false)
         projectId = c.value(.projectId, default: "")
+        kind = c.value(.kind, default: "")
+        let info: ThreadRecord? = c.maybe(.thread)
+        threadState = info?.state ?? ""
     }
 
     var displayTitle: String {

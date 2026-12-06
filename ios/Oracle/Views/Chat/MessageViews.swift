@@ -1,6 +1,36 @@
 import SwiftUI
 
 /// Your message: a right-aligned surface bubble, with photos above the text.
+/// What Oracle sent itself in a project chat or a thread (the task, "go on", a thread's
+/// report): a quiet note across the conversation, not a bubble of the person.
+struct OracleNote: View {
+    let message: ChatMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(message.oracleLabel)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+            if message.via != "oracle:go-on" && !message.content.isEmpty {
+                Text(verbatim: message.content)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.Space.md)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
+                .strokeBorder(Theme.textTertiary.opacity(0.35), lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct UserBubble: View {
     let message: ChatMessage
     let controller: ChatController

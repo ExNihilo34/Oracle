@@ -359,4 +359,37 @@ final class ToolModelsTests: XCTestCase {
             }
         }
     }
+
+    // MARK: Oracle 2.1: a project's own chat and its threads
+
+    func testThreadsAndOraclesOwnMessagesDecode() throws {
+        let json = """
+        {"id": "aa11bb22cc33dd44", "title": "Compare the offers", "projectId": "9f2c4e1ab07d4c11", "kind": "thread",
+         "thread": {"state": "waiting", "task": "Compare the three roof offers.", "question": "Which one?", "checklist": [{"text": "Read", "state": "done"}]},
+         "messages": [
+           {"id": "m1", "role": "user", "content": "Compare the three roof offers.", "via": "oracle:task"},
+           {"id": "m2", "role": "assistant", "content": "On it."},
+           {"id": "m3", "role": "user", "content": "Go on with the next step.", "via": "oracle:go-on"},
+           {"id": "m4", "role": "user", "content": "The cheaper one.", "via": "pc"}]}
+        """
+        let chat = try JSONDecoder().decode(Chat.self, from: Data(json.utf8))
+        XCTAssertEqual(chat.kind, "thread")
+        XCTAssertEqual(chat.threadState, "waiting")
+        XCTAssertEqual(chat.messages.map(\.isFromOracle), [true, false, true, false])
+        XCTAssertEqual(chat.messages[0].oracleLabel, "Task")
+        XCTAssertTrue(chat.messages[3].isUser)
+
+        let summary = ChatSummary(chat: chat)
+        XCTAssertFalse(summary.isPlain)
+        XCTAssertEqual(summary.threadState, "waiting")
+        XCTAssertEqual(ThreadRecord.label(summary.threadState), "Needs your answer")
+
+        // What a 2.0 PC sends has none of this: an ordinary chat, as before.
+        let old = try JSONDecoder().decode(ChatSummary.self, from: Data(#"{"id": "c1", "title": "Hi", "thread": 5, "kind": null}"#.utf8))
+        XCTAssertTrue(old.isPlain)
+        XCTAssertEqual(old.threadState, "")
+        let listed = try JSONDecoder().decode(ChatSummary.self, from: Data(#"{"id": "c2", "kind": "project-chat", "projectId": "p"}"#.utf8))
+        XCTAssertEqual(listed.kind, "project-chat")
+        XCTAssertFalse(listed.isPlain)
+    }
 }

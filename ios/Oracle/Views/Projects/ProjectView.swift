@@ -112,6 +112,7 @@ struct ProjectView: View {
         } else if let project {
             List {
                 overview(project)
+                threadsSection
                 chatsSection
                 instructionsSection(project)
                 ProjectFilesSection(project: project, onAdd: { importing = true }, onRemove: { removingFile = $0 })
@@ -171,9 +172,51 @@ struct ProjectView: View {
         .listRowBackground(Theme.surface)
     }
 
+    /// The project's own chat and its threads (Oracle 2.1): shown when the PC has any.
+    @ViewBuilder
+    private var threadsSection: some View {
+        let all = projects.chats(of: projectId)
+        let own = all.filter { $0.kind == "project-chat" }
+        let threads = all.filter { $0.kind == "thread" }
+        if !own.isEmpty || !threads.isEmpty {
+            Section {
+                ForEach(own + threads) { chat in
+                    Button {
+                        app.openChatFromProjects(chat.id)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.sm) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(chat.kind == "project-chat" ? "Project chat" : chat.displayTitle)
+                                    .font(.body)
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                let state = chat.kind == "thread" ? ThreadRecord.label(chat.threadState) : "Starts threads and gets their reports"
+                                if !state.isEmpty {
+                                    Text(verbatim: state)
+                                        .font(.footnote)
+                                        .foregroundStyle(chat.threadState == "waiting" || chat.threadState == "review" ? Theme.accent : Theme.textSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: Theme.Space.xs)
+                            if chat.generating {
+                                PulsingDot(color: Theme.accent, size: 6)
+                                    .accessibilityLabel("Writing a reply")
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text("Project chat and threads")
+            }
+            .listRowBackground(Theme.surface)
+        }
+    }
+
     @ViewBuilder
     private var chatsSection: some View {
-        let chats = projects.chats(of: projectId)
+        let chats = projects.chats(of: projectId).filter { $0.isPlain }
         Section {
             if chats.isEmpty {
                 Text(ProjectText.noChats)

@@ -136,7 +136,9 @@ struct MessageRow: View, Equatable {
     }
 
     var body: some View {
-        if row.message.isUser {
+        if row.message.isFromOracle {
+            OracleNote(message: row.message)
+        } else if row.message.isUser {
             UserBubble(message: row.message, controller: controller)
         } else {
             AssistantMessage(row: row, controller: controller)
