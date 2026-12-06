@@ -37,6 +37,7 @@ async def served(make_app, tmp_path: Path, monkeypatch) -> tuple[Any, int, list]
         return [{"id": "ddg", "name": "DuckDuckGo", "ua": "browser", "status": 200, "results": 5}]
 
     monkeypatch.setattr(app.toolkit.search, "probe", probe)
+    app.threads.start()  # (as App.start() does: threads work by themselves)
     port = free_port()
     runner = web.AppRunner(create_app(app, port=port, devices_path=tmp_path / "devices.json", web_dir=WEB_DIR,
                                       version="2.0.0"), access_log=None)
@@ -61,10 +62,12 @@ async def test_the_feature_checks_pass_against_oracle(make_app, tmp_path: Path, 
             await asyncio.to_thread(e2e.check_features, e2e.Client(port), lambda name, **info: steps.append((name, info)),
                                     model_id=e2e.TINY_MODELS[0], source=True)
     finally:
+        await app.threads.close()
         for r in runners:
             await r.cleanup()
     names = [name for name, _ in steps]
-    assert names == ["2.0 features listed", "test report", "tool loop", "thinking level", "project", "queue"], steps
+    assert names == ["2.0 features listed", "test report", "tool loop", "thinking level", "project", "queue",
+                     "2.1 memory, artifacts and threads"], steps
     info = dict(steps)
     assert info["2.0 features listed"]["tools"] is True and info["2.0 features listed"]["contextSize"] > 0
     assert info["test report"]["results"]["Tool call"].startswith("Pass")

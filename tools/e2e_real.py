@@ -594,6 +594,66 @@ def check_project(c: Client) -> dict:
     return {"readSeconds": read_s, "tokens": knowledge.get("tokens"), "reply": message["content"][:120]}
 
 
+def check_v21(c: Client) -> dict:
+    """What Oracle 2.1 adds, with the real engine: the features are listed; a note in Oracle's
+    memory can be written, read, exported and deleted; the list of artifacts answers; a project
+    has a chat of its own; and a thread started by hand begins to work by itself (its task
+    appears as its first message and a reply is being written or has been) and stops when told.
+    What a tiny model then writes is not judged: that it works by itself is."""
+    features = c.ok("GET", "/api/status").get("features") or []
+    for need in ("artifacts", "memory", "threads"):
+        if need not in features:
+            raise Fail(f"Status lists no feature {need!r}: {features}")
+    note = c.ok("POST", "/api/memory/notes", {"name": "E2E check", "text": "- The test word is heliotrope."})
+    read = c.ok("GET", f"/api/memory/notes/{note['id']}")
+    if "heliotrope" not in (read.get("text") or ""):
+        raise Fail(f"the memory note came back without its text: {_short(read)}")
+    listed = [n.get("id") for n in c.ok("GET", "/api/memory").get("notes") or []]
+    if note["id"] not in listed:
+        raise Fail(f"the memory does not list the new note: {listed}")
+    code, body, _ctype = c.raw("/api/memory/export")
+    if code != 200 or b"heliotrope" not in body:
+        raise Fail(f"the memory's copy to save: GET /api/memory/export -> {code}, {len(body)} bytes")
+    c.ok("DELETE", f"/api/memory/notes/{note['id']}", {})
+    if not isinstance(c.ok("GET", "/api/artifacts").get("artifacts"), list):
+        raise Fail("GET /api/artifacts returned no list")
+
+    project = c.ok("POST", "/api/projects", {"name": "E2E threads", "description": "", "instructions": ""})
+    pid = project["id"]
+    try:
+        own = c.ok("POST", f"/api/projects/{pid}/chat", {})
+        if own.get("kind") != "project-chat" or c.ok("POST", f"/api/projects/{pid}/chat", {}).get("id") != own["id"]:
+            raise Fail(f"the project's own chat: {_short(own)}")
+        thread = c.ok("POST", f"/api/projects/{pid}/threads",
+                      {"title": "E2E thread", "task": "Write one short sentence about roofs, then call finish."})
+        tid = thread["id"]
+
+        def begun():
+            chat = c.ok("GET", f"/api/chats/{tid}")
+            state = (chat.get("thread") or {}).get("state")
+            if state == "failed":
+                raise Fail(f"the thread failed: {_short(chat.get('thread'))}")
+            messages = chat.get("messages") or []
+            started = bool(messages) and messages[0].get("via") == "oracle:task"
+            return chat if started and (chat.get("generating") or len(messages) > 1 or state != "working") else None
+
+        t = time.monotonic()
+        chat = wait_until(begun, 180, "the thread to begin its work by itself")
+        begun_s = round(time.monotonic() - t, 1)
+        state = (chat.get("thread") or {}).get("state")
+        if state in ("queued", "working", "waiting"):
+            stopped = c.ok("POST", f"/api/chats/{tid}/thread", {"action": "stop"})
+            if (stopped.get("thread") or {}).get("state") != "stopped":
+                raise Fail(f"the thread did not stop: {_short(stopped.get('thread'))}")
+        wait_until(lambda: not c.ok("GET", f"/api/chats/{tid}").get("generating"), 60, "the thread to stop writing")
+        threads = c.ok("GET", f"/api/projects/{pid}").get("threads") or []
+        if [x.get("id") for x in threads] != [tid]:
+            raise Fail(f"the project lists its threads as {_short(threads)}")
+    finally:
+        c.ok("DELETE", f"/api/projects/{pid}?chats=delete", {})
+    return {"beganSeconds": begun_s, "stateWhenSeen": state}
+
+
 def check_queue(c: Client) -> dict:
     """Waiting messages, as the message box lines them up while a reply is being written: one
     goes out by itself when the reply ends; "Send now" stops the reply and sends at once."""
@@ -663,6 +723,7 @@ def check_features(c: Client, step, *, model_id: str, source: bool) -> None:
         step("thinking level skipped", reason="the model can't think")
     step("project", **check_project(c))
     step("queue", **check_queue(c))
+    step("2.1 memory, artifacts and threads", **check_v21(c))
 
 
 def _expect(code: int, allowed: tuple[int, ...], what: str) -> None:
