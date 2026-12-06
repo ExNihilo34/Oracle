@@ -23,9 +23,16 @@ newest user message when they don't, ``search_files`` and ``read_file`` when the
 tools, and the file sources that were handed over. ``project_knowledge`` makes the same decision
 for the Projects page. A chat whose project is gone is an ordinary chat.
 
+Screen control (design 6.1): a reply in a chat that is switched on for it asks the
+``ScreenController`` (``oracle.screen``) whether it may get the ``computer`` tool. When it may, the
+plan offers that tool and nothing else, with the screen run's own budget (2.5: at most 2,000
+tokens of earlier conversation, pictures compacted), limits and the run itself (``plan.session``);
+the project's instructions stay, its files are not used. When it may not, the reply is an ordinary
+one with the gate's notice.
+
 Dependency rule: this module imports ``oracle.tools`` (and its ``prompt``, ``web`` and
-``files``), ``oracle.projects``, ``oracle.websearch``, ``oracle.llamasrv`` (types only),
-``oracle.config`` (types only) and ``oracle.schema``; nothing imports it but ``oracle.app``.
+``files``), ``oracle.projects``, ``oracle.websearch``, ``oracle.screen``, ``oracle.llamasrv`` (types
+only), ``oracle.config`` (types only) and ``oracle.schema``; nothing imports it but ``oracle.app``.
 """
 
 from __future__ import annotations
@@ -42,6 +49,7 @@ from datetime import date
 from typing import Any
 
 from oracle import projects as projects_mod
+from oracle import screen as screen_mod
 from oracle import websearch
 from oracle.llamasrv import ModelCaps, parse_caps
 from oracle.schema import MAX_SOURCES, MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Chat, Message, NotFound, Source
@@ -67,6 +75,9 @@ ASSUMED_CTX = 8_192  # the context size a reply with tools assumes while the rea
 FORCE_CHOICES = ("web_search",)
 WEB_SOURCES_ROOM = 20  # source numbers kept free for web search in a reply whose files are read in full
 KEEP_CHECKED = 64  # file texts kept after the control-token check (per project version and model)
+# Sampling for the steps of a screen run with a Qwen-family model whose sampling the person left
+# as it came (design 2.4: the vendor's "precise" values).
+SCREEN_QWEN_SAMPLING = {"temperature": 0.6, "top_p": 0.95, "top_k": 20}
 TEST_ENV = "ORACLE_TEST_TOOLS"
 TEST_CODE = "ZX-417"
 
@@ -347,7 +358,13 @@ class Toolkit:
     ``websearch.Search`` and ``tools.web.PageReader`` (attributes: a test may swap them).
     ``model_name(model_id)`` and ``device_name(device_id)`` give names for the person.
     ``projects`` is the ``projects.ProjectStore`` (None: chats are never in a project).
-    ``test_tools`` are offered (and forced) only in a reply to a message that names them."""
+    ``test_tools`` are offered (and forced) only in a reply to a message that names them.
+    ``screen`` is the ``screen.ScreenController`` (None: no screen control); ``screen_key(model_id)``
+    the key its pointing test is stored under (``screen.model_key``); ``screen_stop(chat_id,
+    notice)`` stops that chat's reply with the notice (the person stopped the run on the PC);
+    ``sampling_changed(model_id)``: the person changed the model's temperature, top-p or top-k.
+    ``screen_owed(chat_id)``: the notice owed to a reply whose message switched the chat off (a
+    message from another device to a chat that was switched on); asked once per reply."""
 
     def __init__(self, *, settings: Callable[[], dict], caps: Callable[[str], ModelCaps | None],
                  fetch_caps: Callable[[str], Awaitable[ModelCaps | None]],
@@ -358,6 +375,10 @@ class Toolkit:
                  caps_reported: Callable[[str], bool | None] = lambda _mid: None,
                  model_name: Callable[[str], str] = lambda mid: mid,
                  device_name: Callable[[str], str] = lambda _id: "",
+                 screen_key: Callable[[str], str] = lambda mid: screen_mod.model_key(mid, None),
+                 screen_stop: Callable[[str, str], None] = lambda _chat_id, _notice: None,
+                 sampling_changed: Callable[[str], bool] = lambda _mid: False,
+                 screen_owed: Callable[[str], str] = lambda _chat_id: "",
                  today: Callable[[], date] = date.today) -> None:
         self._settings = settings
         self._caps = caps
@@ -372,6 +393,10 @@ class Toolkit:
         self._caps_reported = caps_reported
         self._model_name = model_name
         self._device_name = device_name
+        self._screen_key = screen_key
+        self._screen_stop = screen_stop
+        self._sampling_changed = sampling_changed
+        self._screen_owed = screen_owed
         self._today = today
         self._web_seen: dict[str, str] = {}  # chat id -> tools.webBy at its last reply
         # (project id, version, model id, file name) -> the file text after the control-token check
@@ -407,16 +432,44 @@ class Toolkit:
             return ""
         return MSG_UPDATE_LLAMA if self._caps_reported(model_id) is False else MSG_NO_TOOLS
 
-    def availability(self, model_id: str, *, from_pc: bool, chat: Chat | None = None) -> dict:
+    def availability(self, model_id: str, *, from_pc: bool, chat: Chat | None = None, app_window: bool = True) -> dict:
         """Why a tool can't be switched on now: ``{"web": "", "screen": "..."}`` ("" = it can).
-        The lines are those of design 1.1 (a model whose capabilities are not known yet counts
-        as able: the PC decides when the message is sent)."""
+        The lines are those of design 1.1 and 1.4 (a model whose capabilities are not known yet
+        counts as able: the PC decides when the message is sent)."""
         if self._setting("webSearch") is not True:
             web = MSG_WEB_MASTER_OFF
         else:
             web = self._tools_line(model_id)
-        screen = MSG_NOT_YET if self.screen is None else ""
-        return {"web": web, "screen": screen}
+        return {"web": web, "screen": self.screen_problem(chat or {}, model_id, from_pc=from_pc,
+                                                          app_window=app_window)}
+
+    def screen_problem(self, chat: Chat, model_id: str, *, from_pc: bool, app_window: bool = True) -> str:
+        """"" when screen control may be switched on for this chat now, else the line of design
+        1.4 that says why (``ScreenController.arm_problem`` with what is known of the model)."""
+        ctl = self.screen
+        if ctl is None:
+            return MSG_NOT_YET
+        caps = self._known_caps(model_id)
+        return ctl.arm_problem(chat, from_pc=from_pc, app_window=app_window, model_key=self._key(model_id),
+                               model_name=self._name(model_id) if model_id else "",
+                               sees=self._sees(model_id) if model_id else None,
+                               tools=caps.tools if caps is not None else None,
+                               n_ctx=caps.n_ctx if caps is not None and caps.n_ctx > 0 else None)
+
+    def _key(self, model_id: str) -> str:
+        try:
+            return self._screen_key(model_id) if model_id else ""
+        except Exception:  # noqa: BLE001 - no key: the model counts as not tested
+            log.debug("screen_key() failed", exc_info=True)
+            return ""
+
+    def _sees(self, model_id: str) -> bool:
+        if self._sees_pictures is None:
+            return False
+        try:
+            return bool(self._sees_pictures(model_id))
+        except Exception:  # noqa: BLE001
+            return False
 
     def force_problem(self, chat: Chat, model_id: str, force: str) -> str:
         """"" when a reply may be forced to start with ``force``, else the sentence for 409. Asked
@@ -444,6 +497,12 @@ class Toolkit:
         newest = _newest_user(chat)
         newest_text = newest.get("content") if newest is not None and isinstance(newest.get("content"), str) else ""
         notices: list[str] = []
+
+        screen_ok, screen_notice = self._screen_gate(chat, from_pc=from_pc, model_id=model_id, caps=caps)
+        if screen_ok and caps is not None:
+            return await self._screen_plan(chat, model_id=model_id, caps=caps, newest=newest)
+        if screen_notice:
+            notices.append(screen_notice)
 
         tools: list[Tool] = []
         switches = chat.get("tools") if isinstance(chat.get("tools"), dict) else {}
@@ -510,6 +569,90 @@ class Toolkit:
             plan.verify = self._verifier(model_id)
             plan.refresh = self._refresher(model_id, n_ctx)
         return plan
+
+    # -- screen control ---------------------------------------------------------
+
+    def _screen_gate(self, chat: Chat, *, from_pc: bool, model_id: str, caps: ModelCaps | None) -> tuple[bool, str]:
+        """May this reply get the ``computer`` tool (design 6.1)? (True, "") or (False, the notice
+        for the reply; "" for a chat that isn't switched on for it). The controller checks the
+        cheap conditions first, so a reply that can't get the tool makes no call to the screen."""
+        ctl = self.screen
+        try:
+            owed = self._screen_owed(str(chat.get("id") or ""))
+        except Exception:  # noqa: BLE001
+            owed = ""
+        if ctl is None or not model_id:
+            return False, owed if not from_pc else ""
+        instructions, by = "", ""
+        project_id = chat.get("projectId")
+        if self.projects is not None and isinstance(project_id, str) and project_id:
+            try:
+                if self.projects.exists(project_id):
+                    instructions, by = self.projects.instructions_of(project_id)
+            except NotFound:
+                instructions, by = "", ""
+        try:
+            ok, notice = ctl.gate(chat, from_pc=from_pc, model_key=self._key(model_id), sees=self._sees(model_id),
+                                  tools=caps is not None and caps.tools,
+                                  n_ctx=caps.n_ctx if caps is not None else 0,
+                                  project_instructions=instructions if isinstance(instructions, str) else "",
+                                  project_instructions_by=by if isinstance(by, str) else "")
+        except Exception:  # noqa: BLE001 - no screen control for this reply; the reply goes on
+            log.exception("Asking whether a reply may use the screen failed")
+            return False, ""
+        if not ok and not notice and owed and not from_pc:
+            notice = owed
+        return ok, notice
+
+    async def _screen_plan(self, chat: Chat, *, model_id: str, caps: ModelCaps, newest: Message | None) -> RunPlan:
+        """The plan of a screen run: ``computer`` and nothing else, the run's own budget and
+        limits (design 2.4, 2.5, 6.1), and the run itself as ``plan.session``."""
+        ctl = self.screen
+        chat_id = str(chat.get("id") or "")
+        n_ctx = caps.n_ctx
+        notices: list[str] = []
+        project = await self._project(chat, model_id=model_id, caps=caps, n_ctx=n_ctx, web_on=False, screen=True)
+        if project is not None:
+            if project.error:
+                return RunPlan(error=project.error, n_ctx=n_ctx, budget_ctx=project.budget_ctx)
+            if project.knowledge.notice:
+                notices.append(project.knowledge.notice)
+        coords = ctl.coords(self._key(model_id))
+        tool = ctl.tool(coords, image_role=screen_mod.IMAGE_ROLE)
+        section = texts.tools_section(today=self._today(), web=False, screen=True, coords=coords)
+        block = project.block if project is not None else ""
+        system_text = "\n\n".join(part for part in (block, section) if part)
+        budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, section, [tool.spec]),
+                               user=_user_tokens(newest), tools_on=False, plain=False)
+        max_actions = ctl.max_actions()
+        minutes = self._setting("screenMaxMinutes")
+        minutes = minutes if isinstance(minutes, int) and not isinstance(minutes, bool) and 2 <= minutes <= 30 else 10
+        task = newest.get("content") if newest is not None and isinstance(newest.get("content"), str) else ""
+
+        def stop(notice: str) -> None:
+            self._screen_stop(chat_id, notice)
+
+        step_extra: dict[str, Any] = {"presence_penalty": 0}
+        if caps.family == "qwen" and not self._changed_sampling(model_id):
+            step_extra.update(SCREEN_QWEN_SAMPLING)  # the vendor's "precise" values (design 2.4)
+        plan = RunPlan(tools=[tool], system_text=system_text, notices=notices, n_ctx=n_ctx,
+                       budget_ctx=budget.budget_ctx, reserve=budget.reserve, tool_tokens=0,
+                       history_tokens=min(budget.history_tokens, screen_mod.HISTORY_TOKENS),
+                       max_rounds=2 * max_actions, max_actions=max_actions, max_seconds=float(minutes * 60),
+                       step_max_tokens=loop_mod.SCREEN_STEP_MAX_TOKENS, step_extra=step_extra,
+                       keep_images=screen_mod.KEEP_IMAGES, image_role=screen_mod.IMAGE_ROLE,
+                       call_content=screen_mod.CALL_CONTENT if screen_mod.IMAGE_ROLE == "user" else "",
+                       compact=True, count=self._counter(model_id),
+                       session=ctl.session(chat_id, task=task, stop=stop, max_actions=max_actions, coords=coords))
+        plan.verify = self._verifier(model_id)
+        plan.refresh = self._refresher(model_id, n_ctx)
+        return plan
+
+    def _changed_sampling(self, model_id: str) -> bool:
+        try:
+            return bool(self._sampling_changed(model_id))
+        except Exception:  # noqa: BLE001 - not known: leave the model's own values alone
+            return True
 
     @staticmethod
     def _fixed(chat: Chat, project: _ProjectPart | None, section: str, specs: Sequence[ToolSpec]) -> int:

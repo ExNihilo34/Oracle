@@ -268,6 +268,37 @@ def wants_awake(app: Any, on_battery: bool = False) -> bool:
     return (app.status().get("remote") or {}).get("state") == "on"  # other devices can reach Oracle
 
 
+def wants_display(app: Any) -> bool:
+    """Whether the screen must stay on: while screen control runs (the model looks at it)."""
+    screen = getattr(app, "screen", None)
+    locked = getattr(screen, "locked", None)
+    try:
+        return bool(callable(locked) and locked())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+ES_DISPLAY_REQUIRED = 0x00000002
+
+
+def keep_display_on(on: bool) -> bool:
+    """Ask Windows to keep the display on (and the PC awake), or let it go again. The request
+    belongs to the calling thread: call it from the one thread that keeps it (the event loop's).
+    Does nothing on other systems."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    flags = ES_CONTINUOUS | (ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED if on else 0)
+    try:
+        return bool(ctypes.windll.kernel32.SetThreadExecutionState(flags))  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        log.debug("could not change the display request", exc_info=True)
+        return False
+
+
 # ---------------------------------------------------------------------------
 # the app thread
 # ---------------------------------------------------------------------------
@@ -340,14 +371,20 @@ class Runner:
         from oracle import winsys
 
         self.keep_awake = winsys.KeepAwake(KEEP_AWAKE_REASON)
+        display = False
         try:
             while True:
                 try:
                     self.keep_awake.set(wants_awake(self.app, winsys.on_battery()))
+                    if wants_display(self.app) != display:
+                        display = not display
+                        keep_display_on(display)
                 except Exception:  # noqa: BLE001 - never worth stopping Oracle for
                     log.debug("keep-awake check failed", exc_info=True)
-                await asyncio.sleep(KEEP_AWAKE_CHECK_SECONDS)
+                await asyncio.sleep(KEEP_AWAKE_CHECK_SECONDS if not display else 1.0)
         finally:
+            if display:
+                keep_display_on(False)
             self.keep_awake.close()
 
     def _should_open_window(self) -> bool:
@@ -467,6 +504,16 @@ class StartupError(Exception):
     """A plain-English reason Oracle could not start."""
 
 
+def stop_screen(app: Any) -> None:
+    """The tray's "Stop screen control": stops the run at once, from the tray's thread."""
+    screen = getattr(app, "screen", None)
+    if screen is not None:
+        try:
+            screen.stop("tray")
+        except Exception:  # noqa: BLE001
+            log.exception("stopping screen control from the tray failed")
+
+
 def _make_tray(runner_ref: list[Runner]) -> Any:
     """Build the tray icon; None if the tray is unavailable (e.g. no desktop)."""
     try:
@@ -495,6 +542,7 @@ def _make_tray(runner_ref: list[Runner]) -> Any:
         on_quit=lambda: r().quit(),
         on_select_model=lambda mid: call("select_model", mid),
         on_toggle_start_at_login=lambda enabled: call("update_settings", {"startAtLogin": bool(enabled)}),
+        on_stop_screen=lambda: stop_screen(r().app),
     )
     icons = Path(__file__).with_name("web") / "icons"
     try:

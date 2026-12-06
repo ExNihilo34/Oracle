@@ -46,6 +46,7 @@ from typing import Any, Optional
 
 from oracle.config import write_bytes_atomic
 from oracle.schema import (
+    EFFORTS,
     MAX_NOTICE_CHARS,
     MAX_NOTICES,
     MAX_SOURCE_QUOTE,
@@ -54,6 +55,7 @@ from oracle.schema import (
     MAX_STEP_DETAIL,
     MAX_STEPS,
     MAX_STEPS_SUMMARY,
+    MSG_EFFORT,
     MSG_PROJECT_GONE,
     Busy,
     Chat,
@@ -94,6 +96,13 @@ EMPTY_REPLY = "The model didn't write anything. Try again, or pick another model
 # Small thinking models can think in circles until the context is full, then stop without an answer.
 THOUGHT_TOO_LONG = ("The model used all its room for thinking and never got to an answer. Try again, or turn "
                     "off Thinking for this model in Settings → Models.")
+# The same, for a model whose thinking can be chosen in the message box (Chat.effort): by the level
+# the reply was written with. The reply's "retryEffort" names the level its Retry button offers.
+_ROOM = "The model used all its room for thinking and never got to an answer."
+THOUGHT_TOO_LONG_AUTO = f"{_ROOM} Try again with Thinking set to Low or Medium."
+THOUGHT_TOO_LONG_LEVEL = f"{_ROOM} Try again with less thinking, or start a new chat."
+THOUGHT_TOO_LONG_LOW = f"{_ROOM} Try again with Thinking turned off, or start a new chat."
+THOUGHT_TOO_LONG_OFF = f"{_ROOM} Try again, or pick another model."
 NO_ANSWER_AFTER_THINKING = "The model finished thinking but didn't write an answer. Try again, or pick another model."
 NO_MODEL = "No model is selected yet. Pick one with the model button next to Send."
 NOTHING_TO_ANSWER = "There's no message to answer yet. Send a message first."
@@ -123,10 +132,12 @@ three arguments serves every reply without tools."""
 _ID_RE = re.compile(r"[a-f0-9]{8,32}")
 _ROLES = ("user", "assistant", "system")
 _CHAT_KEYS = ("id", "title", "systemPrompt", "createdAt", "updatedAt", "starred", "messages", "generating",
-              "projectId", "tools", "systemPromptBy")
+              "projectId", "tools", "systemPromptBy", "effort")
 _MESSAGE_KEYS = ("id", "role", "content", "images", "reasoning", "modelId", "modelName", "createdAt",
-                 "stats", "pending", "error", "truncated", "via", "steps", "sources", "notices", "stepsSummary")
-_EDIT_KEYS = ("title", "systemPrompt", "starred", "projectId", "tools", "systemPromptBy")
+                 "stats", "pending", "error", "truncated", "via", "steps", "sources", "notices", "stepsSummary",
+                 "effort", "retryEffort")
+_EDIT_KEYS = ("title", "systemPrompt", "starred", "projectId", "tools", "systemPromptBy", "effort")
+_STORED_EFFORTS = tuple(e for e in EFFORTS if e != "auto")  # "auto" is never stored: absent means it
 _DATA_URL_RE = re.compile(r"data:image/(png|jpeg|jpg|webp|gif);base64,", re.IGNORECASE)
 _TITLE_MARKUP_RE = re.compile(r"^(?:#{1,6}\s+|>\s*)+")
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
@@ -383,6 +394,35 @@ def _clean_tools(raw: Any) -> Optional[dict]:
     return tools
 
 
+def check_effort(value: Any) -> str:
+    """A thinking level from a client: one of EFFORTS, else UserError (400)."""
+    if not isinstance(value, str) or value not in EFFORTS:
+        raise UserError(MSG_EFFORT)
+    return value
+
+
+def chat_effort(chat: Chat) -> str:
+    """The chat's thinking level ("auto" when it has none)."""
+    value = chat.get("effort")
+    return value if value in _STORED_EFFORTS else "auto"
+
+
+def _set_effort(record: dict, effort: str) -> None:
+    if effort in _STORED_EFFORTS:
+        record["effort"] = effort
+    else:
+        record.pop("effort", None)
+
+
+def _merge_fields(base: dict, fields: dict) -> dict:
+    """Request fields ``fields`` over ``base``; ``chat_template_kwargs`` are merged, not replaced."""
+    out = {**base, **fields}
+    a, b = base.get("chat_template_kwargs"), fields.get("chat_template_kwargs")
+    if isinstance(a, dict) and isinstance(b, dict):
+        out["chat_template_kwargs"] = {**a, **b}
+    return out
+
+
 def _clean_message(raw: Any) -> Optional[Message]:
     """A tidy copy of a stored message, or None if it is unusable. A ``steps``, ``sources``,
     ``notices``, ``stepsSummary`` or ``via`` value of the wrong shape is dropped; the message
@@ -419,6 +459,9 @@ def _clean_message(raw: Any) -> Optional[Message]:
             msg[key] = items
     if isinstance(raw.get("stepsSummary"), str) and raw["stepsSummary"]:
         msg["stepsSummary"] = raw["stepsSummary"][:MAX_STEPS_SUMMARY]
+    for key in ("effort", "retryEffort"):
+        if raw.get(key) in _STORED_EFFORTS:
+            msg[key] = raw[key]
     for key, value in raw.items():  # keep fields from newer versions
         if key not in _MESSAGE_KEYS:
             msg[key] = copy.deepcopy(value)
@@ -447,6 +490,8 @@ def _clean_chat(raw: Any, chat_id: str) -> Chat:
         chat["tools"] = tools
     if isinstance(raw.get("systemPromptBy"), str) and raw["systemPromptBy"]:
         chat["systemPromptBy"] = raw["systemPromptBy"][:MAX_VIA]
+    if raw.get("effort") in _STORED_EFFORTS:
+        chat["effort"] = raw["effort"]
     for key, value in raw.items():
         if key not in _CHAT_KEYS:
             chat[key] = copy.deepcopy(value)
@@ -909,21 +954,23 @@ class ChatStore:
 
     def update(self, chat_id: str, title: Optional[str] = None, system_prompt: Optional[str] = None,
                starred: Optional[bool] = None, *, project_id: Optional[str] = None,
-               tools: Optional[dict] = None, by: str = "") -> Chat:
+               tools: Optional[dict] = None, by: str = "", effort: Optional[str] = None) -> Chat:
         """Change the title, system prompt, star, project and/or switches; ``None`` leaves a
         field as it is (``project_id=""`` takes the chat out of its project; ``tools`` is
         ``{"web": bool}``). ``by`` says who makes the change ("pc" or a device id): a system
         prompt that really changes records it as ``systemPromptBy``, a web switch that really
-        changes as ``tools.webBy``. Doesn't change ``updatedAt`` (that tracks conversation
+        changes as ``tools.webBy``. ``effort``: the chat's thinking level (one of EFFORTS;
+        "auto" removes it). Doesn't change ``updatedAt`` (that tracks conversation
         activity, which orders the chat list). Works while a reply is being
         written. Raises NotFound / UserError."""
         _require_id(chat_id)
         edit = self._check_edit(title, system_prompt, starred, project_id, tools, by)
+        effort = check_effort(effort) if effort is not None else None
         if chat_id in self._deleted:
             raise NotFound(CHAT_NOT_FOUND)
         live = self._live.get(chat_id)
         chat = live.chat if live is not None else self._read(chat_id)
-        before = self._edit(chat, *edit)
+        before = self._edit(chat, *edit, effort=effort)
         if before is not None:
             try:
                 self.save(chat)
@@ -937,14 +984,15 @@ class ChatStore:
 
     async def update_async(self, chat_id: str, title: Optional[str] = None, system_prompt: Optional[str] = None,
                            starred: Optional[bool] = None, *, project_id: Optional[str] = None,
-                           tools: Optional[dict] = None, by: str = "") -> Chat:
+                           tools: Optional[dict] = None, by: str = "", effort: Optional[str] = None) -> Chat:
         """Like update(), but reading and writing the chat's file happen in a worker thread.
         The chat is held in memory meanwhile, so a send or reply sees the same object."""
         _require_id(chat_id)
         edit = self._check_edit(title, system_prompt, starred, project_id, tools, by)
+        effort = check_effort(effort) if effort is not None else None
         chat = await self._attach_async(chat_id)
         try:
-            before = self._edit(chat, *edit)
+            before = self._edit(chat, *edit, effort=effort)
             if before is not None:
                 try:
                     await self._save_checked_async(chat)
@@ -1167,7 +1215,8 @@ class ChatStore:
 
     @staticmethod
     def _edit(chat: Chat, title: Optional[str], system_prompt: Optional[str], starred: Optional[bool],
-              project_id: Optional[str], web: Optional[bool], by: str) -> Optional[dict]:
+              project_id: Optional[str], web: Optional[bool], by: str, *,
+              effort: Optional[str] = None) -> Optional[dict]:
         """Apply checked changes to ``chat``. Returns what it held before (for _restore) when
         something changed, else None."""
         before = {key: copy.deepcopy(chat[key]) for key in _EDIT_KEYS if key in chat}  # type: ignore[literal-required]
@@ -1196,6 +1245,8 @@ class ChatStore:
                 else:
                     switches.pop("webBy", None)
                 chat["tools"] = switches  # type: ignore[typeddict-item]
+        if effort is not None:
+            _set_effort(chat, effort)  # type: ignore[arg-type]
         after = {key: chat[key] for key in _EDIT_KEYS if key in chat}  # type: ignore[literal-required]
         return before if after != before else None
 
@@ -1364,12 +1415,15 @@ class _Generation:
     """A reply being written into one chat. It is also the ``StepSink`` of the tool loop:
     ``on_delta``, ``step`` and ``notice`` write to the one message and tell the readers."""
 
-    def __init__(self, chat: Chat, message: Message, *, from_pc: bool = False, force: str = ""):
+    def __init__(self, chat: Chat, message: Message, *, from_pc: bool = False, force: str = "",
+                 effort: str = "auto"):
         self.chat_id: str = chat["id"]
         self.chat = chat
         self.message = message
         self.from_pc = from_pc  # the reply was asked for at the PC itself
         self.force = force  # "" or the tool the first step must call
+        self.effort = effort  # the thinking level of this reply (EFFORTS)
+        self.choices: Optional[list[str]] = None  # the levels the model offers; None: no thinking control
         self.run_id = uuid.uuid4().hex[:12]  # new for every reply (names its screenshots)
         self.outside = False  # the reply has tools, or outside text in its context (see _seal_reply)
         self._last_n = 0  # the highest source number handed out in this reply
@@ -1506,7 +1560,8 @@ class ChatManager:
                  sees_pictures: Optional[Callable[[str], bool]] = None,
                  tools: Optional[ToolProvider] = None,
                  control_tags: Optional[Callable[[str], Collection[str]]] = None,
-                 load_epoch: Optional[Callable[[], int]] = None):
+                 load_epoch: Optional[Callable[[], int]] = None,
+                 effort: Optional[Callable[[str, str], Awaitable[Optional[tuple[dict, list[str]]]]]] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
         hears that it can't read them); pictures from earlier in the chat are left out.
@@ -1518,7 +1573,12 @@ class ChatManager:
         harmless before they are sent again. ``load_epoch()``: a number that changes every
         time the current model becomes "loaded" (also when it wakes up), so a reply with
         several steps notices that its model was loaded again in between (its context size may
-        have changed). Without it, only a reload the reply had to wait for is noticed."""
+        have changed). Without it, only a reload the reply had to wait for is noticed.
+
+        ``effort(model_id, level)``: how a reply at that thinking level is asked for: ``(request
+        fields, the levels the model offers)``, or None when the model has no thinking control
+        (it can't think, or that isn't known). The fields go with every request of the reply,
+        the steps of a tool run included. None: nothing is sent for any level."""
         self._store = store
         self._complete = complete
         self._current_model = current_model
@@ -1527,6 +1587,7 @@ class ChatManager:
         self._tools = tools
         self._control_tags = control_tags
         self._load_epoch = load_epoch
+        self._effort = effort
         self._gens: dict[str, _Generation] = {}
         self._starting: set[str] = set()  # chats whose send/regenerate is saving before its reply starts
         self._start_done: dict[str, asyncio.Event] = {}  # set when that send/regenerate has returned or failed
@@ -1537,12 +1598,14 @@ class ChatManager:
     # -- public API ----------------------------------------------------------
 
     async def send(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
-                   from_pc: bool = False, via: str = "", force: str = "") -> tuple[Message, str]:
+                   from_pc: bool = False, via: str = "", force: str = "",
+                   effort: Optional[str] = None) -> tuple[Message, str]:
         """Add a user message and start writing the reply in the background.
 
         ``from_pc``: the message was sent at the PC itself. ``via`` says where from ("pc" or a
         device id) and is stored on the user message. ``force``: "" or the name of the tool
-        the reply's first step must call. All three are for the tool provider.
+        the reply's first step must call. All three are for the tool provider. ``effort``: the
+        thinking level (EFFORTS); it becomes the chat's level. None: the chat's own level.
 
         Returns ``(user_message, assistant_message_id)`` once both are saved.
         Raises NotFound, Busy (a reply is already being written in this chat)
@@ -1556,6 +1619,8 @@ class ChatManager:
             raise UserError(f"This message is too long (the limit is {MAX_CONTENT:,} characters). "
                             "Try sending it in parts.")
         content = _clean_text(content)
+        if effort is not None:
+            effort = check_effort(effort)
         clean_images = await asyncio.to_thread(validate_images, images) if images else []
         if not content.strip() and not clean_images:
             raise UserError("Type a message or attach an image first.")
@@ -1575,16 +1640,23 @@ class ChatManager:
                     user["images"] = clean_images
                 if isinstance(via, str) and via:
                     user["via"] = via[:MAX_VIA]
-                pending = self._new_reply(now)
+                level = chat_effort(chat) if effort is None else effort
+                pending = self._new_reply(now, level)
                 before = (chat["title"], chat["updatedAt"], len(chat["messages"]))
+                old_effort = chat.get("effort")
+                _set_effort(chat, level)  # type: ignore[arg-type]
                 chat["messages"].extend([user, pending])
                 if not chat["title"].strip():
                     first = next((m.get("content", "") for m in chat["messages"]
                                   if m.get("role") == "user" and (m.get("content") or "").strip()), "")
                     chat["title"] = make_title(first) or ("Image" if clean_images else "")
                 chat["updatedAt"] = now
-                await self._save_or_rollback_async(chat, before)
-                await self._start_after_save(chat, pending, from_pc=from_pc, force=force)
+                try:
+                    await self._save_or_rollback_async(chat, before)
+                except BaseException:
+                    _set_effort(chat, old_effort or "auto")  # type: ignore[arg-type]
+                    raise
+                await self._start_after_save(chat, pending, from_pc=from_pc, force=force, effort=level)
             except BaseException:
                 self._store._detach(chat_id)
                 raise
@@ -1602,13 +1674,17 @@ class ChatManager:
         if done is not None:
             done.set()  # wakes a stop() that waited for the reply to start
 
-    async def regenerate(self, chat_id: str, *, from_pc: bool = False, via: str = "", force: str = "") -> str:
+    async def regenerate(self, chat_id: str, *, from_pc: bool = False, via: str = "", force: str = "",
+                         effort: Optional[str] = None) -> str:
         """Drop the last reply and write a new one. Returns the new reply's id.
-        ``from_pc`` and ``force`` as in send(). ``via`` is accepted for symmetry and changes
-        nothing: the user message keeps the ``via`` it was sent with.
+        ``from_pc``, ``force`` and ``effort`` as in send() (so "try again with less thinking" is
+        one request). ``via`` is accepted for symmetry and changes nothing: the user message
+        keeps the ``via`` it was sent with.
         Raises NotFound, Busy or UserError (nothing to answer)."""
         self._check_open()
         _require_id(chat_id)
+        if effort is not None:
+            effort = check_effort(effort)
         self._check_free(chat_id)
         self._begin_start(chat_id)
         try:
@@ -1625,16 +1701,20 @@ class ChatManager:
                 removed = msgs[cut:]
                 del msgs[cut:]
                 now = now_iso()
-                pending = self._new_reply(now)
+                level = chat_effort(chat) if effort is None else effort
+                pending = self._new_reply(now, level)
                 msgs.append(pending)
                 chat["updatedAt"] = now
+                old_effort = chat.get("effort")
+                _set_effort(chat, level)  # type: ignore[arg-type]
                 try:
                     await self._save_or_rollback_async(chat, (before[0], before[1], cut))
                 except BaseException:
                     msgs.extend(removed)
+                    _set_effort(chat, old_effort or "auto")  # type: ignore[arg-type]
                     self._store._refresh_summary(chat)
                     raise
-                await self._start_after_save(chat, pending, from_pc=from_pc, force=force)
+                await self._start_after_save(chat, pending, from_pc=from_pc, force=force, effort=level)
             except BaseException:
                 self._store._detach(chat_id)
                 raise
@@ -1669,6 +1749,16 @@ class ChatManager:
         ``error``; then the iterator ends. Safe to abandon and re-open at any
         time. Raises NotFound (when iterated) for an unknown chat."""
         return self._stream(chat_id)
+
+    def stop_soon(self, chat_id: str, notice: str = "") -> None:
+        """Stop the reply being written in this chat without waiting for it (on the event loop;
+        screen control stopped on the PC). ``notice`` is added under the reply first. Nothing
+        happens when no reply is being written."""
+        gen = self._gens.get(chat_id)
+        if gen is None or gen.finishing:
+            return
+        gen.notice(notice)
+        gen.end("stopped")
 
     def generating(self, chat_id: str) -> bool:
         """True while a reply is being written in this chat."""
@@ -1719,10 +1809,12 @@ class ChatManager:
             log.debug("sees_pictures() failed", exc_info=True)
             return True
 
-    def _new_reply(self, now: str) -> Message:
+    def _new_reply(self, now: str, effort: str = "auto") -> Message:
         model_id, model_name = self._model()
-        return {"id": new_message_id(), "role": "assistant", "content": "", "reasoning": "",
-                "modelId": model_id, "modelName": model_name, "createdAt": now, "pending": True}
+        reply: Message = {"id": new_message_id(), "role": "assistant", "content": "", "reasoning": "",
+                          "modelId": model_id, "modelName": model_name, "createdAt": now, "pending": True}
+        _set_effort(reply, effort)  # type: ignore[arg-type]
+        return reply
 
     def _save_or_rollback(self, chat: Chat, before: tuple[str, str, int]) -> None:
         """Save after adding messages; on a disk error undo the change
@@ -1746,7 +1838,7 @@ class ChatManager:
             raise _disk_error("save this chat", exc) from exc
 
     async def _start_after_save(self, chat: Chat, message: Message, *, from_pc: bool = False,
-                                force: str = "") -> None:
+                                force: str = "", effort: str = "auto") -> None:
         """Start the reply, unless the chat was deleted or Oracle began shutting down while the
         new messages were being saved (then the reply is marked interrupted instead)."""
         if self._store._is_deleted(chat["id"]):
@@ -1756,10 +1848,12 @@ class ChatManager:
             message["error"] = INTERRUPTED
             await self._save_quietly(chat)
             raise UserError(CLOSING, 503)
-        self._start(chat, message, from_pc=from_pc, force=force)
+        self._start(chat, message, from_pc=from_pc, force=force, effort=effort)
 
-    def _start(self, chat: Chat, message: Message, *, from_pc: bool = False, force: str = "") -> None:
-        gen = _Generation(chat, message, from_pc=bool(from_pc), force=force if isinstance(force, str) else "")
+    def _start(self, chat: Chat, message: Message, *, from_pc: bool = False, force: str = "",
+               effort: str = "auto") -> None:
+        gen = _Generation(chat, message, from_pc=bool(from_pc), force=force if isinstance(force, str) else "",
+                          effort=effort if effort in EFFORTS else "auto")
         self._gens[gen.chat_id] = gen
         self._store._set_generating(gen.chat_id, True)
         loop = asyncio.get_running_loop()
@@ -1790,6 +1884,9 @@ class ChatManager:
                 plan = await self._tools.plan(gen.chat, from_pc=gen.from_pc, model_id=model_id, force=gen.force)
             if plan.error:
                 raise UserError(plan.error)
+            fields = await self._effort_fields(gen, model_id)
+            if fields:  # (the same thinking level for every request of the reply)
+                plan.step_extra = _merge_fields(dict(plan.step_extra), fields)
             gen.outside = bool(plan.tools or plan.sources or plan.system_text.strip() or plan.user_prefix.strip())
             for text in plan.notices:
                 gen.notice(text)
@@ -1824,6 +1921,42 @@ class ChatManager:
             log.exception("Writing a reply in chat %s failed", gen.chat_id)
             error = GENERIC_ERROR
         await self._finish(gen, result, error)
+
+    async def _effort_fields(self, gen: _Generation, model_id: str) -> dict:
+        """The request fields of the reply's thinking level (see ``effort`` in __init__); also
+        notes on ``gen`` which levels the model offers."""
+        if self._effort is None:
+            return {}
+        try:
+            found = await self._effort(model_id, gen.effort)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - then the model's own setting decides
+            log.warning("Working out the thinking level of a reply failed", exc_info=True)
+            return {}
+        if not found:
+            return {}
+        fields, choices = found
+        gen.choices = [c for c in choices if c in EFFORTS]
+        return dict(fields) if isinstance(fields, dict) else {}
+
+    @staticmethod
+    def _thought_too_long(gen: _Generation) -> tuple[str, str]:
+        """The error of a reply that only thought until it ran out of room, and the level its
+        Retry offers ("" when the message box has nothing to offer)."""
+        choices = gen.choices
+        if not choices:
+            return THOUGHT_TOO_LONG, ""
+        level = gen.effort
+        if level == "auto":
+            return THOUGHT_TOO_LONG_AUTO, "low" if "low" in choices else "off"
+        if level == "off":
+            return THOUGHT_TOO_LONG_OFF, ""
+        lower = [c for c in ("off", "low", "medium", "high")[:("off", "low", "medium", "high").index(level)]
+                 if c in choices]
+        if lower == ["off"]:
+            return THOUGHT_TOO_LONG_LOW, "off"
+        return THOUGHT_TOO_LONG_LEVEL, lower[-1] if lower else "off"
 
     def _tags(self, model_id: str) -> Collection[str]:
         if self._control_tags is None:
@@ -1912,7 +2045,9 @@ class ChatManager:
                 elif not (msg.get("reasoning") or "").strip():
                     error = EMPTY_REPLY
                 elif result.get("finishReason") == "length":
-                    error = THOUGHT_TOO_LONG
+                    error, retry = self._thought_too_long(gen)
+                    if retry:
+                        msg["retryEffort"] = retry
                 else:
                     error = NO_ANSWER_AFTER_THINKING
             elif result.get("finishReason") == "length":

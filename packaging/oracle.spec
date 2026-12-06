@@ -46,7 +46,8 @@ a = Analysis(  # noqa: F821
     # oracle.main imports oracle.extract only for "Oracle.exe --extract", which imports pypdf
     # only when a PDF is read (and pypdf picks some of its own modules at run time).
     hiddenimports=["pystray._win32", "oracle.main", "oracle.app", "oracle.gateway", "oracle.remote",
-                   "oracle.extract", "oracle.projects", "oracle.tools.files", *collect_submodules("pypdf")],
+                   "oracle.extract", "oracle.projects", "oracle.tools.files", "oracle.screen", "oracle.winscreen",
+                   *collect_submodules("pypdf")],
     excludes=["tkinter", "unittest", "pydoc", "test", "lib2to3", "IPython", "numpy"],
     noarchive=False,
 )

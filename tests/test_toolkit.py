@@ -695,3 +695,98 @@ async def test_project_knowledge_keeps_room_for_web_search(store) -> None:
     guess, _ = await kit.project_knowledge(fresh, model_id=MODEL, n_ctx=16_384, can_search=True, web_on=False,
                                            count_exact=False)
     assert guess.exact is False and guess.tokens > 0
+
+
+# ---------------------------------------------------------------------------
+# Screen control: the gate of design 6.1 and the plan of a screen run
+# ---------------------------------------------------------------------------
+
+
+def screen_toolkit(tmp_path: Path, *, caps: ModelCaps | None = None, model: str = "pass", sees: bool = True,
+                   owed: str = "", changed: bool = False, settings: dict | None = None) -> tuple[Toolkit, Any, list]:
+    from tests.fakes_screen import MODEL_KEY, FakeScreen, controller
+
+    fake = FakeScreen()
+    ctl = controller(fake, tmp_path, model=model, settings=settings)
+    caps = caps if caps is not None else ModelCaps(tools=True, n_ctx=32_768, family="qwen")
+    stopped: list[tuple[str, str]] = []
+    owed_box = {"c0ffee01": owed} if owed else {}
+
+    async def fetch(model_id: str) -> ModelCaps | None:
+        return caps if model_id == MODEL else None
+
+    kit = Toolkit(settings=lambda: {"webSearch": True, "screenMaxMinutes": 5, **ctl.values},
+                  caps=lambda mid: caps if mid == MODEL else None, fetch_caps=fetch,
+                  sees_pictures=lambda mid: sees, search=FakeSearch(), pages=FakePages(), screen=ctl,
+                  model_name=lambda mid: "Qwen Test", today=lambda: TODAY, screen_key=lambda mid: MODEL_KEY,
+                  screen_stop=lambda chat_id, notice: stopped.append((chat_id, notice)),
+                  sampling_changed=lambda mid: changed, screen_owed=lambda chat_id: owed_box.pop(chat_id, ""))
+    return kit, fake, stopped
+
+
+async def test_an_armed_chat_from_the_pc_gets_only_the_computer_tool(tmp_path: Path) -> None:
+    from oracle import screen as screen_mod
+
+    kit, fake, stopped = screen_toolkit(tmp_path)
+    kit.screen.arm("c0ffee01")
+    plan = await kit.plan(_chat("Open Notepad and type hello."), from_pc=True, model_id=MODEL)
+    assert names(plan) == ["computer"] and plan.session is not None
+    assert plan.max_actions == 15 and plan.max_rounds == 30 and plan.max_seconds == 300.0
+    assert plan.history_tokens <= screen_mod.HISTORY_TOKENS and plan.tool_tokens == 0
+    assert plan.step_max_tokens == loop_mod.SCREEN_STEP_MAX_TOKENS and plan.compact is True
+    assert plan.keep_images == screen_mod.KEEP_IMAGES and plan.image_role == screen_mod.IMAGE_ROLE
+    assert plan.step_extra == {"presence_penalty": 0, **toolkit_mod.SCREEN_QWEN_SAMPLING}
+    assert plan.system_text.endswith(texts.tools_section(today=TODAY, web=False, screen=True, coords="grid"))
+    assert fake.inputs == [] and stopped == []  # nothing happens until the run starts
+
+
+async def test_sampling_the_person_changed_is_left_alone(tmp_path: Path) -> None:
+    kit, _, _ = screen_toolkit(tmp_path, changed=True)
+    kit.screen.arm("c0ffee01")
+    plan = await kit.plan(_chat(), from_pc=True, model_id=MODEL)
+    assert plan.step_extra == {"presence_penalty": 0}
+    kit, _, _ = screen_toolkit(tmp_path, caps=ModelCaps(tools=True, n_ctx=32_768, family="gemma"))
+    kit.screen.arm("c0ffee01")
+    assert (await kit.plan(_chat(), from_pc=True, model_id=MODEL)).step_extra == {"presence_penalty": 0}
+
+
+@pytest.mark.parametrize("case", ["device", "untested", "failed", "blind", "no-tools", "not-armed"])
+async def test_a_reply_that_may_not_use_the_screen_is_an_ordinary_one(tmp_path: Path, case: str) -> None:
+    from oracle import screen as screen_mod
+
+    kit, fake, _ = screen_toolkit(tmp_path, model={"untested": "", "failed": "fail"}.get(case, "pass"),
+                                  sees=case != "blind",
+                                  caps=ModelCaps(tools=False, n_ctx=32_768) if case == "no-tools" else None)
+    if case != "not-armed":
+        kit.screen.arm("c0ffee01")
+    plan = await kit.plan(_chat(via="" if case == "device" else "pc"), from_pc=case != "device", model_id=MODEL)
+    assert "computer" not in names(plan) and plan.session is None
+    assert fake.calls == [] or set(fake.names_called()) <= {"problem", "display"}
+    if case == "not-armed":
+        assert not any(n.startswith("Screen control") for n in plan.notices)
+    else:
+        assert any(n.startswith(screen_mod.SKIPPED_NOTICE.split("{")[0]) for n in plan.notices), plan.notices
+
+
+async def test_the_owed_notice_reaches_a_reply_to_a_device(tmp_path: Path) -> None:
+    from oracle import screen as screen_mod
+
+    owed = screen_mod.SKIPPED_NOTICE.format(reason=screen_mod.SKIP_NOT_PC)
+    kit, fake, _ = screen_toolkit(tmp_path, owed=owed)  # the device's message switched the chat off already
+    plan = await kit.plan(_chat(via=DEVICE), from_pc=False, model_id=MODEL)
+    assert plan.notices == [owed] and names(plan) == ["web_search", "read_page"]
+    plan = await kit.plan(_chat(via=DEVICE), from_pc=False, model_id=MODEL)  # once
+    assert plan.notices == []
+    assert fake.inputs == []
+
+
+def test_availability_says_why_screen_control_is_greyed(tmp_path: Path) -> None:
+    from oracle import screen as screen_mod
+
+    kit, _, _ = screen_toolkit(tmp_path)
+    assert kit.availability(MODEL, from_pc=True) == {"web": "", "screen": ""}
+    assert kit.availability(MODEL, from_pc=False)["screen"] == screen_mod.ARM_PC_ONLY
+    kit, _, _ = screen_toolkit(tmp_path, settings={"screenControl": False})
+    assert kit.availability(MODEL, from_pc=True)["screen"] == screen_mod.ARM_OFF
+    kit, _, _ = screen_toolkit(tmp_path, model="")
+    assert "Test this model" in kit.availability(MODEL, from_pc=True)["screen"]

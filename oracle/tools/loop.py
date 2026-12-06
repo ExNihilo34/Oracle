@@ -33,7 +33,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from oracle.llamasrv import ModelOutputError
+from oracle.llamasrv import EFFORT_FIELDS, ModelOutputError
 from oracle.schema import MAX_STEP_DETAIL
 from oracle.tools import RunPlan, StepSink, Tool, ToolContext, ToolResult, clean_name
 from oracle.tools import prompt as texts
@@ -365,7 +365,10 @@ class _Run:
         if self.no_think:
             kwargs = extra.get("chat_template_kwargs")
             extra["chat_template_kwargs"] = {**(kwargs if isinstance(kwargs, dict) else {}), "enable_thinking": False}
-        elif TOOL_REASONING_BUDGET is not None and self.choice != "none":
+            for key in EFFORT_FIELDS:  # (the reply's thinking level: a template may refuse it with thinking off)
+                extra.pop(key, None)
+        elif (TOOL_REASONING_BUDGET is not None and self.choice != "none"
+              and not any(key in extra for key in EFFORT_FIELDS)):
             extra["reasoning_budget_tokens"] = TOOL_REASONING_BUDGET
         return extra
 

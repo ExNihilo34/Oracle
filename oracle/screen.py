@@ -240,7 +240,7 @@ TEST_PIXELS = "This model answers in screenshot pixels. Oracle will read its ans
               "buttons hit.{speed}"
 TEST_POOR = "{hits} of {total} buttons hit. This model points too poorly, so screen control stays off for it."
 TEST_SWAPPED = "This model mixes up left-right and up-down, so screen control stays off for it."
-TEST_SPEED = " About {seconds} seconds per step."
+TEST_SPEED = " About {seconds} per step."  # "14 seconds" (see speed_line)
 POINTING_QUESTION = "Click the button labelled {n}."
 
 
@@ -2122,7 +2122,8 @@ class ScreenSession:
         if action.kind == "wait":
             self._set_phase("acting")
             await self.c.sleep(action.seconds)
-            return await self._result(ctx, image_role, f"Waited {action.seconds:g} seconds.", acted=False)
+            return await self._result(ctx, image_role, f"Waited {action.seconds:g} seconds.", acted=False,
+                                      step={"title": _TITLES["wait"][1]})
 
         # Rules 3 and 4: is the person, or Windows, in the way?
         foreground = await self._call(backend.foreground)
@@ -2409,6 +2410,10 @@ class ScreenSession:
         notes = [MASKED.format(name=name) for name in hidden]
         body = " ".join([text, *notes])
         fields = dict(step or {})
+        if not acted and "title" not in fields:
+            # Nothing was done (the first look, a look again, a pause, a changed screen): the step
+            # must not keep the title of the action the model asked for ("Clicked").
+            fields["title"] = _TITLES["screenshot"][1]
         if self.run_dir is not None and self.keep_trail:
             fields["shot"] = f"{self.run_dir.name}/{shot.n}"
         summary = " ".join(MASKED_STEP.format(name=name) for name in hidden)
@@ -2620,9 +2625,18 @@ def score_pointing(answers: Sequence[tuple[int, tuple[float, float] | None]],
     return {"grid": grid, "pixels": pixels, "swapped": swapped}
 
 
+def speed_line(seconds: float) -> str:
+    """" About 14 seconds per step." after a passed test; "" under half a second per step, where
+    "About 0 seconds" would only mislead."""
+    if not isinstance(seconds, (int, float)) or seconds < 0.5:
+        return ""
+    n = int(round(seconds))
+    return TEST_SPEED.format(seconds=f"{n} second" if n == 1 else f"{n} seconds")
+
+
 def pointing_verdict(scores: Mapping[str, int], total: int = POINTING_TOTAL, seconds: float = 0.0) -> dict:
     """The table of 6.10: pass on the grid, pass as pixels, fail swapped, or fail."""
-    speed = TEST_SPEED.format(seconds=int(round(seconds))) if seconds > 0 else ""
+    speed = speed_line(seconds)
     if scores["grid"] >= POINTING_PASS:
         hits = scores["grid"]
         return {"hits": hits, "coords": "grid", "habit": "", "verdict": "pass",

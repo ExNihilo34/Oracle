@@ -28,9 +28,13 @@
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
 // (setup, elsewhere, app, behaviour, reveal, conflict, problems, paired, phone, tools, projects,
-// real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// effort, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
 // ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
-// and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px).
+// and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px;
+// ORACLE_EFFORT_DESKTOP and ORACLE_EFFORT_PHONE for the thinking part; ORACLE_SCREEN_DESKTOP and
+// ORACLE_SCREEN_PHONE for screen control: the PC's app window and a paired device, scenarios 9 and
+// 10). The real part also runs screen control in the real app with a drawn stand-in for the
+// desktop (ORACLE_TEST_SCREEN=fake; scenario 12).
 import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -2426,11 +2430,11 @@ async def main():
 asyncio.run(main())
 `;
 
-async function startRealOracle(python) {
+async function startRealOracle(python, { launcher = REAL_LAUNCHER, env = {}, extraArgs = [] } = {}) {
   const port = await freePort();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oracle-smoke-'));
-  const proc = spawn(python, ['-c', REAL_LAUNCHER, home, String(port), path.join(ROOT, 'tools', 'mockllama.py')], {
-    cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PYTHONPATH: ROOT },
+  const proc = spawn(python, ['-c', launcher, home, String(port), path.join(ROOT, 'tools', 'mockllama.py'), ...extraArgs], {
+    cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env, PYTHONPATH: ROOT },
   });
   servers.push(proc);
   proc.on('exit', () => fs.rmSync(home, { recursive: true, force: true }));
@@ -3129,6 +3133,444 @@ async function tools(browser, base, P) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Screen control (design 1.4, 1.5; scenarios 9 and 10): the PC's own page (the app window) and a
+// paired device, at 1440x900 and as an iPhone 15 Pro (ORACLE_SCREEN_DESKTOP / ORACLE_SCREEN_PHONE)
+// ---------------------------------------------------------------------------------------------
+
+const SCREEN = Object.freeze({
+  task: 'Shopping list: milk, eggs, bread',
+  off: 'Off. Turn it on in Settings → Tools.',
+  unchecked: 'Check this PC first: Settings → Tools.',
+  notApp: 'Screen control works from the Oracle app window. Open it from the tray icon.',
+  see: 'Screen control needs a model that can see pictures.',
+  untested: 'Test this model first: Settings → Tools.',
+  failed: 'This model points too poorly for screen control.',
+  webRow: 'Off while screen control is on',
+  controlling: 'Oracle is controlling the PC.',
+  sendLocked: 'Oracle is controlling the PC. You can send again when it has finished.',
+  waiting: 'Waiting for your answer on the bar at the bottom of the screen.',
+  pcOnly: 'You can change this on the PC running Oracle.',
+  stopped: 'Screen control stopped: you pressed Stop.',
+  skipped: 'Screen control was skipped: it only works for messages sent from the PC itself.',
+});
+
+function screenSizes() {
+  const parse = (v) => (/^(\d+)x(\d+)$/.exec(v || '') || []).slice(1).map(Number);
+  const [dw, dh] = parse(process.env.ORACLE_SCREEN_DESKTOP);
+  const [pw, ph] = parse(process.env.ORACLE_SCREEN_PHONE);
+  return {
+    desktop: { viewport: { width: dw || 1440, height: dh || 900 }, deviceScaleFactor: 1 },
+    phone: pw ? { ...devices['iPhone 15 Pro'], viewport: { width: pw, height: ph }, deviceScaleFactor: 1 } : { ...devices['iPhone 15 Pro'] },
+  };
+}
+
+const screenRowOf = (page) => page.locator('.tools-menu .tool-row[data-focus-key="tool-screen"]');
+const screenWhy = (page) => page.locator('#tool-why-screen');
+const screenCover = (page) => page.locator('.screen-cover');
+const screenBanner = (page) => page.locator('.screen-banner');
+const setScreenPreview = (base, body) => postJSON(base, '/__preview/screen', body);
+const screenNow = async (base) => (await getJSON(base, '/api/status')).screen || {};
+
+/** A call from outside the page (the preview counts it as the PC): {status, body}. */
+async function callJSON(base, method, urlPath, body) {
+  const res = await fetch(`${base}${urlPath}`, {
+    method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* no body */ }
+  return { status: res.status, body: data };
+}
+
+async function openToolsSettings(page, phone) {
+  if (phone) {
+    await page.locator('.topbar').getByRole('button', { name: 'Open chats' }).tap();
+    await page.locator('.app.drawer-open').waitFor();
+    await page.waitForTimeout(300);
+    await page.locator('.account-row').tap();
+    await page.locator('.settings-tab[data-tab="tools"]').tap();
+    await page.locator('.settings.show-page .settings-page h1').first().waitFor();
+  } else {
+    await openSettingsTab(page, 'tools');
+  }
+  await page.locator('.settings-page .group-label, .settings-page h2', { hasText: 'Screen control (experimental)' }).first().waitFor();
+}
+
+/** Leave Settings (or any page) for a new chat, without a reload. */
+async function toNewChat(page) {
+  await page.evaluate(() => { location.hash = '#/new'; });
+  await page.locator('.settings').waitFor({ state: 'detached' });
+  await composer(page).waitFor();
+  await page.waitForTimeout(300);
+}
+
+/** Open the "+" menu (left open) and return the screen row's reason line ("" when it can be used). */
+async function screenReasonText(page) {
+  await openToolsMenu(page);
+  await screenRowOf(page).waitFor();
+  if (await screenRowOf(page).getAttribute('aria-disabled') !== 'true') return '';
+  return (await screenWhy(page).innerText()).trim().replace(/\s+/g, ' ');
+}
+
+/** Wait until the screen row says `want` (the PC's status reaches the page a moment later). */
+async function expectReason(page, want, what) {
+  let got = '';
+  await until(async () => {
+    got = await screenReasonText(page);
+    if (got === want) return true;
+    await closeToolsMenu(page);
+    return false;
+  }, `${what}: the row to say "${want}" (it says "${got}")`, 6000);
+}
+
+/** Scroll the Screen control section into view for a screenshot. */
+async function showScreenSection(page, at = 'Screen control (experimental)') {
+  await page.locator('.settings-page').getByText(at, { exact: true }).first().evaluate((e) => {
+    e.scrollIntoView({ block: 'start' });
+    // (Below the page's own header, which stays at the top.)
+    for (let p = e.parentElement; p; p = p.parentElement) {
+      if (p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY)) { p.scrollBy(0, -72); break; }
+    }
+  });
+  await page.waitForTimeout(200);
+}
+
+async function screenPC(browser, base, P) {
+  const phone = P.endsWith('phone');
+  const sizes = screenSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  await page.goto(`${base}/?as=pc&w=app`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(400);
+
+  await step(page, P, 'screen: nothing of it on a PC without screen control', async () => {
+    await openToolsMenu(page);
+    assert(await screenRowOf(page).count() === 0, 'a screen control row on a PC that has none');
+    await closeToolsMenu(page);
+    await setScreenPreview(base, {});
+    await until(() => page.evaluate(() => fetch('/api/status').then((r) => r.json()).then((s) => (s.features || []).includes('screen'))), 'the PC to list screen control');
+    await expectReason(page, SCREEN.off, 'switched off in Settings');
+    assert(await screenRowOf(page).getAttribute('aria-checked') === 'false', 'the row starts switched on');
+    assert((await screenRowOf(page).innerText()).includes('Let the model use the mouse and keyboard'), 'the row has no help line');
+    await shot(page, P, 'menu-off');
+    await closeToolsMenu(page);
+  });
+
+  await step(page, P, 'screen: Settings → Tools, step by step', async () => {
+    await openToolsSettings(page, phone);
+    const sw = page.getByRole('switch', { name: 'Screen control', exact: true });
+    assert(await sw.getAttribute('aria-disabled') === 'true', 'the switch can be used before "Check this PC"');
+    let text = await pageText(page);
+    for (const want of ['Screen control (experimental)', 'Check this PC', 'Check this PC first.', 'Test this model', 'Stop after',
+      'Keep screenshots', 'Delete screenshots now', 'Oracle asks you before every action.', 'it stops after 15 actions']) {
+      assert(text.includes(want), `the section has no "${want}"`);
+    }
+    await showScreenSection(page);
+    await shot(page, P, 'settings-unchecked');
+
+    await setScreenPreview(base, { check: "the screen couldn't be captured" });
+    await tap(page.getByRole('button', { name: 'Check this PC' }));
+    await page.locator('.settings-page .screen-result.is-warn', { hasText: "Screen control can't work on this PC yet: the screen couldn't be captured." }).waitFor();
+    assert(await sw.getAttribute('aria-disabled') === 'true', 'the switch can be used after a failed check');
+    await showScreenSection(page);
+    await shot(page, P, 'settings-check-failed');
+
+    await setScreenPreview(base, { check: 'ok' });
+    await tap(page.getByRole('button', { name: 'Check this PC' }));
+    await page.locator('.settings-page .screen-result.is-ok', { hasText: 'This PC is ready for screen control.' }).waitFor();
+    await until(async () => await sw.getAttribute('aria-disabled') !== 'true', 'the switch to be usable');
+    await tap(sw);
+    await until(async () => (await getJSON(base, '/api/settings')).screenControl === true, 'screen control to be switched on');
+
+    await setScreenPreview(base, { test: 'fail' });
+    await tap(page.getByRole('button', { name: 'Test this model' }));
+    await page.locator('.settings-page .screen-result.is-warn', { hasText: '3 of 9 buttons hit. This model points too poorly, so screen control stays off for it.' }).waitFor();
+    await showScreenSection(page, 'Test this model');
+    await shot(page, P, 'settings-test-failed');
+
+    await setScreenPreview(base, { test: 'pass' });
+    await tap(page.getByRole('button', { name: 'Test this model' }));
+    await page.locator('.settings-page .screen-result.is-ok', { hasText: '8 of 9 buttons hit. Good enough for screen control. About 14 seconds per step.' }).waitFor();
+    await page.locator('.settings-page .screen-seconds', { hasText: 'About 14 seconds per step with Gemma 4 12B.' }).waitFor();
+    text = await pageText(page);
+    assert(!text.includes('Check this PC first.'), 'still "Check this PC first." after the check');
+    await showScreenSection(page, 'Test this model');
+    await shot(page, P, 'settings-ready');
+
+    await tap(page.getByRole('button', { name: 'Delete screenshots now' }));
+    await page.locator('.toast', { hasText: 'Screenshots deleted' }).waitFor();
+    await toNewChat(page);
+  });
+
+  await step(page, P, "screen: the row's reasons, in the PC's own order", async () => {
+    await selectModel(base, LLAMA);
+    await expectReason(page, `${SCREEN.see} Choose a model`, "a model that can't see");
+    assert(await screenWhy(page).getByRole('button', { name: 'Choose a model' }).count() === 1, 'no "Choose a model" link');
+    await shot(page, P, 'menu-see');
+    await closeToolsMenu(page);
+    await selectModel(base, GEMMA);
+    for (const [body, want] of [[{ model: 'none' }, SCREEN.untested], [{ model: 'fail' }, `${SCREEN.failed} Choose a model`],
+      [{ model: 'pass', checked: false }, SCREEN.unchecked], [{ checked: true, available: 'the screen is locked' }, 'The screen is locked.']]) {
+      await setScreenPreview(base, body);
+      await expectReason(page, want, JSON.stringify(body));
+      await closeToolsMenu(page);
+    }
+    await setScreenPreview(base, { available: '' });
+    // The same PC in an ordinary browser tab (not the app window Oracle opens).
+    const tab = await ctx.newPage();
+    await tab.goto(`${base}/?as=pc`);
+    await composer(tab).waitFor();
+    await tab.waitForTimeout(300);
+    await expectReason(tab, SCREEN.notApp, 'an ordinary browser tab');
+    await shot(tab, P, 'menu-not-app');
+    await tab.close();
+  });
+
+  await step(page, P, 'screen: switched on, the web row greys and the pill shows', async () => {
+    await page.bringToFront();
+    await page.waitForTimeout(300);
+    await expectReason(page, '', 'everything ready');
+    await tap(screenRowOf(page));
+    await until(async () => await screenRowOf(page).getAttribute('aria-checked') === 'true', 'the row to switch on');
+    assert(await webRow(page).getAttribute('aria-disabled') === 'true', 'web search can be switched on with screen control');
+    assert((await page.locator('#tool-why-web').innerText()).trim() === SCREEN.webRow, 'the web row does not say why');
+    await shot(page, P, 'menu-on');
+    await closeToolsMenu(page);
+    const pill = page.locator('.tool-pills .tool-pill:visible');
+    await pill.first().waitFor();
+    if (phone) assert(await pill.first().getAttribute('aria-label') === 'Screen control is on. Turn off', 'no round pill on the phone');
+    else assert((await pill.first().innerText()).includes('Screen control'), 'the pill does not say "Screen control"');
+    await shot(page, P, 'pill');
+  });
+
+  await step(page, P, "screen: a run covers the PC's page, then its steps show their screenshots", async () => {
+    await setScreenPreview(base, { hold: true });
+    await sendMessage(page, 'Open Notepad and write my shopping list');
+    await screenCover(page).waitFor({ state: 'visible' });
+    assert((await screenCover(page).innerText()).includes(SCREEN.controlling), 'the cover does not say what is going on');
+    assert(await page.title() === 'Oracle', `the window is called "${await page.title()}" during a run`);
+    assert(await page.evaluate(() => document.getElementById('app').hasAttribute('inert')), 'the page behind the cover can be used');
+    await until(async () => (await screenNow(base)).state === 'waiting', 'the first question on the bar');
+    // Every change waits during a run (423); the ways out answer.
+    const locked = await callJSON(base, 'PUT', '/api/settings', await getJSON(base, '/api/settings'));
+    assert(locked.status === 423, `a settings change during a run got ${locked.status}`);
+    await shot(page, P, 'cover');
+    await setScreenPreview(base, { hold: false });
+    await screenCover(page).waitFor({ state: 'hidden', timeout: 20000 });
+    await waitReplyDone(page, 20000);
+    await openWorkRow(page);
+    const thumbs = lastAssistant(page).locator('.step-shot img');
+    await until(async () => await thumbs.count() === 4, 'four screenshots in the steps', 8000);
+    await until(() => thumbs.evaluateAll((list) => list.every((img) => img.complete && img.naturalWidth > 0)), 'the screenshots to load');
+    await lastAssistant(page).locator('.step-shot').nth(1).scrollIntoViewIfNeeded();
+    await shot(page, P, 'steps');
+    await tap(lastAssistant(page).locator('.step-shot').nth(2));
+    const view = page.locator('.shot-view');
+    await view.waitFor();
+    await until(() => view.locator('img').evaluate((img) => img.complete && img.naturalWidth > 0), 'the picture to load');
+    await shot(page, P, 'shot-view');
+    await tap(view.getByRole('button', { name: 'Close' }));
+    await view.waitFor({ state: 'detached' });
+  });
+
+  await step(page, P, 'screen: Stop on the cover ends the run with its notice', async () => {
+    await setScreenPreview(base, { hold: true });
+    await sendMessage(page, 'Do it once more');
+    await screenCover(page).waitFor({ state: 'visible' });
+    await until(async () => (await screenNow(base)).state === 'waiting', 'the first question on the bar');
+    await tap(screenCover(page).getByRole('button', { name: 'Stop' }));
+    await screenCover(page).waitFor({ state: 'hidden' });
+    await waitReplyDone(page);
+    await setScreenPreview(base, { hold: false });
+    await lastAssistant(page).getByText(SCREEN.stopped).waitFor();
+    assert(await lastAssistant(page).locator('.msg-stopped:visible').count() === 0, '"Stopped" shows next to the notice');
+    await page.mouse.move(5, 5);
+    await shot(page, P, 'stopped');
+  });
+
+  if (con.errors.length) failures.push(`${P} screen: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
+async function screenPaired(browser, base, P) {
+  const phone = P.endsWith('phone');
+  const sizes = screenSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  await setScreenPreview(base, { enabled: true, checked: true, model: 'pass' });
+  await page.goto(`${base}/?as=device#pair=${PAIR_CODE}`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+  let chatId = '';
+
+  await step(page, P, 'screen: another device has no switch, and Settings says where to change it', async () => {
+    await openToolsMenu(page);
+    assert(await screenRowOf(page).count() === 0, 'a screen control row on another device');
+    await closeToolsMenu(page);
+    await openToolsSettings(page, phone);
+    await page.locator('.settings-page .pc-only-note', { hasText: SCREEN.pcOnly }).waitFor();
+    assert(await page.getByRole('button', { name: 'Check this PC' }).count() === 0, '"Check this PC" on another device');
+    await showScreenSection(page);
+    await shot(page, P, 'settings');
+    await toNewChat(page);
+  });
+
+  await step(page, P, 'screen: during a run on the PC, a banner with Stop, and Send waits', async () => {
+    const made = await callJSON(base, 'POST', '/api/chats', { title: 'Shopping list', tools: { screen: true } });
+    assert(made.status === 200 && made.body.tools?.screen === true, `the PC could not switch a chat on: ${made.status}`);
+    chatId = made.body.id;
+    await setScreenPreview(base, { hold: true });
+    await postJSON(base, `/api/chats/${chatId}/send`, { content: 'Open Notepad and write my shopping list' });
+    await screenBanner(page).waitFor({ state: 'visible' });
+    assert((await screenBanner(page).innerText()).includes(SCREEN.controlling), 'the banner does not say what is going on');
+    assert(await screenCover(page).isVisible() === false, 'the cover shows on another device');
+    // A new message waits until the run has finished.
+    await composer(page).fill('Are you done yet?');
+    assert(await page.locator('.send-btn').isDisabled() || await page.locator('.send-btn').getAttribute('aria-disabled') === 'true', 'Send can be used during a run');
+    await page.getByText(SCREEN.sendLocked).waitFor();
+    await shot(page, P, 'banner-send');
+    await composer(page).fill('');
+    await page.evaluate((id) => { location.hash = `#/chat/${id}`; }, chatId);
+    await page.locator('.msg-user .bubble', { hasText: 'Open Notepad' }).waitFor();
+    // The second question: typing, whose words stay on the PC.
+    await until(async () => (await screenNow(base)).state === 'waiting', 'the first question on the bar');
+    await setScreenPreview(base, { release: true });
+    await until(async () => (await screenNow(base)).typed > 0, 'the typing question', 8000);
+    await openWorkRow(page);
+    await lastAssistant(page).locator('.step-wait', { hasText: SCREEN.waiting }).waitFor();
+    const body = await page.locator('body').innerText();
+    assert(!body.includes('milk, eggs'), 'the typed words reached another device');
+    assert(/\d+ characters/.test(body), 'the typing step does not say how much is typed');
+    assert(await lastAssistant(page).locator('.step.is-waiting .step-ask:not(.step-wait)').count() === 0, 'the typing step says its count twice');
+    assert(await page.locator('.step-shot').count() === 0, 'screenshots on another device');
+    await shot(page, P, 'banner');
+    await tap(screenBanner(page).getByRole('button', { name: 'Stop' }));
+    await screenBanner(page).waitFor({ state: 'hidden' });
+    await waitReplyDone(page);
+    await setScreenPreview(base, { hold: false });
+    await lastAssistant(page).getByText(SCREEN.stopped).waitFor();
+    assert(await page.locator('.step-shot').count() === 0, 'screenshots on another device after the run');
+  });
+
+  await step(page, P, 'screen: a message from this device switches the chat off and says why', async () => {
+    const armed = await callJSON(base, 'PATCH', `/api/chats/${chatId}`, { tools: { screen: true } });
+    assert(armed.status === 200, `the PC could not switch the chat on again: ${armed.status}`);
+    await sendMessage(page, 'Thanks, that was all');
+    await waitReplyDone(page);
+    await lastAssistant(page).getByText(SCREEN.skipped).waitFor();
+    assert(await screenBanner(page).isVisible() === false, 'the banner shows though nothing runs');
+    const chat = (await callJSON(base, 'GET', `/api/chats/${chatId}`)).body;
+    assert(chat.tools?.screen !== true && /^Switched off: this chat was changed from /.test(chat.tools?.screenWhy || ''), `the chat is still on: ${JSON.stringify(chat.tools)}`);
+    await page.mouse.move(5, 5);
+    await shot(page, P, 'skipped');
+  });
+
+  if (con.errors.length) failures.push(`${P} screen: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Screen control against the real gateway (scenario 12): oracle.app.App with tools/mockllama.py and
+// ORACLE_TEST_SCREEN=fake (a drawn desktop that answers every question on the bar with Allow). A
+// model folder holds a model that can see (its projector beside it); the page checks the PC, switches
+// screen control on, tests the model, switches a chat on and runs five scripted clicks.
+// ---------------------------------------------------------------------------------------------
+
+const SCREEN_LAUNCHER = `
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[4]) / "tests"))
+from test_gguf import model_kvs, projector_kvs, write_gguf
+folder = Path(sys.argv[1]) / "my-models" / "screen-helper"
+template = "{% for t in tools %}{{ t | tojson }}{% endfor %}{{ messages }}"
+write_gguf(folder / "screen-helper-7b-Q4_K_M.gguf", model_kvs(name="Screen Helper 7B", context=32768, chat_template=template))
+write_gguf(folder / "mmproj-F16.gguf", projector_kvs())
+import oracle.app as _oa
+_start = _oa.App.start
+async def _start_with_folder(self):
+    await _start(self)
+    await self.update_settings({"modelFolders": [str(folder.parent)], "screenMaxActions": 5})
+_oa.App.start = _start_with_folder
+` + REAL_LAUNCHER;
+
+async function realScreen(browser, python) {
+  const P = 'real-screen';
+  const sizes = screenSizes();
+  const ctx = await browser.newContext(sizes.desktop);
+  ctx.setDefaultTimeout(15000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const clicks = 'mock:toolloop computer {"action":"left_click","x":4{n}0,"y":500}';
+
+  await step(page, P, 'screen: the real app checks the PC, asks, tests the model and switches on', async () => {
+    const base = await startRealOracle(python, { launcher: SCREEN_LAUNCHER, env: { ORACLE_TEST_SCREEN: 'fake' }, extraArgs: [ROOT] });
+    await page.goto(`${base}/?w=app`);
+    await composer(page).waitFor();
+    const st = await page.evaluate(() => fetch('/api/status').then((r) => r.json()));
+    assert((st.features || []).includes('screen'), `the real PC does not list screen control: ${JSON.stringify(st.features)}`);
+    await page.locator('.composer .model-btn').click();
+    const row = page.locator('.model-picker .mp-row', { hasText: 'Screen Helper 7B' });
+    await row.waitFor();
+    await row.click();
+    await page.locator('.toast', { hasText: 'Switched to Screen Helper 7B' }).waitFor({ timeout: 20000 });
+    await page.mouse.move(5, 5);
+    await expectReason(page, SCREEN.off, 'the real PC, switched off');
+    await closeToolsMenu(page);
+    await openSettingsTab(page, 'tools');
+    await page.getByRole('button', { name: 'Check this PC' }).click();
+    await page.locator('.settings-page .screen-result.is-ok', { hasText: 'This PC is ready for screen control.' }).waitFor();
+    const sw = page.getByRole('switch', { name: 'Screen control', exact: true });
+    await until(async () => await sw.getAttribute('aria-disabled') !== 'true', 'the switch to be usable');
+    await sw.click(); // the PC's own question is answered Yes in this test mode
+    await until(() => page.evaluate(() => fetch('/api/settings').then((r) => r.json()).then((s) => s.screenControl === true)), 'screen control to be on');
+    await page.getByRole('button', { name: 'Test this model' }).click();
+    await page.locator('.settings-page .screen-result.is-ok', { hasText: '9 of 9 buttons hit. Good enough for screen control.' }).waitFor({ timeout: 30000 });
+    await showScreenSection(page);
+    await shot(page, P, 'settings');
+    await toNewChat(page);
+  });
+
+  await step(page, P, 'screen: a run from the PC does five clicks and ends once', async () => {
+    await expectReason(page, '', 'the real PC, ready');
+    await screenRowOf(page).click();
+    await until(async () => await screenRowOf(page).getAttribute('aria-checked') === 'true', 'the row to switch on');
+    await closeToolsMenu(page);
+    await sendMessage(page, clicks);
+    await screenCover(page).waitFor({ state: 'visible' });
+    assert(await page.title() === 'Oracle', `the window is called "${await page.title()}" during a run`);
+    await shot(page, P, 'cover');
+    await screenCover(page).waitFor({ state: 'hidden', timeout: 60000 });
+    await waitReplyDone(page, 30000);
+    await lastAssistant(page).getByText('Screen control stopped: the limit of 5 actions was reached.').waitFor();
+    await openWorkRow(page);
+    const thumbs = lastAssistant(page).locator('.step-shot img');
+    await until(async () => await thumbs.count() >= 5, 'a screenshot with every step', 8000);
+    await until(() => thumbs.evaluateAll((list) => list.every((img) => img.complete && img.naturalWidth > 0)), 'the screenshots to load');
+    const acted = await lastAssistant(page).locator('.work-body .step.is-done').count();
+    assert(acted >= 5, `only ${acted} steps finished`);
+    await shot(page, P, 'steps');
+    await lastAssistant(page).locator('.step-shot').first().click();
+    await page.locator('.shot-view img').waitFor();
+    await until(() => page.locator('.shot-view img').evaluate((img) => img.complete && img.naturalWidth > 0), 'the picture to load');
+    await shot(page, P, 'shot-view');
+    await page.locator('.shot-view').getByRole('button', { name: 'Close' }).click();
+  });
+
+  await step(page, P, 'no console errors (real gateway, screen control)', async () => {
+    assert(con.errors.length === 0, `console errors: ${con.errors.join(' | ')}`);
+  });
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------------------------------------
 // Projects (design 1.3; scenario 8): both pages in every state, the dialogs, the upload queue,
 // a chat started in a project, moving chats, delete with Undo, a file dropped on a chat
 // ---------------------------------------------------------------------------------------------
@@ -3647,9 +4089,203 @@ async function projectsPart(browser, base, P) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Thinking: the level button next to the model button, its menu, a level per chat, the reason a
+// model can't think, and the Retry of a reply that thought until it ran out of room.
+// ---------------------------------------------------------------------------------------------
+
+const QWEN36 = 'qwen3.6-35b-a3b-UD-Q4_K_XL';
+
+/** The screen sizes of the thinking part: CI's, or others for a screenshot review. */
+function effortSizes() {
+  const parse = (v) => (/^(\d+)x(\d+)$/.exec(v || '') || []).slice(1).map(Number);
+  const [dw, dh] = parse(process.env.ORACLE_EFFORT_DESKTOP);
+  const [pw, ph] = parse(process.env.ORACLE_EFFORT_PHONE);
+  return {
+    desktop: { viewport: { width: dw || 1440, height: dh || 900 }, deviceScaleFactor: 1 },
+    phone: pw ? { ...devices['iPhone 15 Pro'], viewport: { width: pw, height: ph }, deviceScaleFactor: 1 } : { ...devices['iPhone 15 Pro'] },
+  };
+}
+
+const effortBtn = (page) => page.locator('.composer .effort-btn');
+const effortMenu = (page) => page.locator('.effort-menu');
+const effortRows = (page) => page.locator('.effort-menu .effort-row');
+
+async function effortPart(browser, base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = effortSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const S = `${P}-effort`;
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const api = async (method, urlPath) => (await fetch(`${base}${urlPath}`, { method })).json();
+  const label = async () => (await effortBtn(page).innerText()).trim();
+  async function openMenu() {
+    await tap(effortBtn(page));
+    await effortMenu(page).waitFor();
+    await page.waitForTimeout(250);
+  }
+  async function closeMenu() {
+    if (phone) await page.locator('.sheet-scrim').click({ position: { x: 10, y: 10 } });
+    else await page.keyboard.press('Escape');
+    await effortMenu(page).waitFor({ state: 'detached' });
+  }
+  async function pick(word) {
+    await openMenu();
+    await tap(effortRows(page).filter({ hasText: word }));
+    await effortMenu(page).waitFor({ state: 'detached' });
+  }
+  const chatIdNow = () => page.evaluate(() => (/#\/chat\/([^/]+)/.exec(location.hash) || [])[1] || '');
+
+  await selectModel(base, GEMMA);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+
+  await step(page, P, 'thinking: the button sits next to the model button and opens its menu', async () => {
+    await effortBtn(page).waitFor();
+    const order = await page.evaluate(() => {
+      const btn = document.querySelector('.composer .effort-btn');
+      return btn.nextElementSibling?.classList.contains('model-btn');
+    });
+    assert(order, 'the Thinking button is not right before the model button');
+    assert(await label() === 'Auto', `a new chat starts at "${await label()}"`);
+    assert(await effortBtn(page).getAttribute('aria-label') === 'Thinking: Auto. Change', 'the button has no spoken level');
+    assert(await effortBtn(page).getAttribute('aria-haspopup') === 'menu', 'the button does not say it opens a menu');
+    if (phone) {
+      const hit = await hitSize(page, '.composer .effort-btn');
+      assert(hit.w >= 44 && hit.h >= 44, `the Thinking button is ${hit.w}x${hit.h} to a finger`);
+      await shot(page, S, 'button');
+      await openMenu();
+    } else {
+      await shot(page, S, 'button');
+      // Keyboard only: Enter opens the menu at the chosen level, arrows move, Enter picks.
+      await effortBtn(page).focus();
+      await page.keyboard.press('Enter');
+      await effortMenu(page).waitFor();
+      await page.waitForTimeout(250);
+      assert(await focusIs(page, '.effort-menu [data-focus-key="effort-auto"]'), 'the menu did not open at the chosen level');
+    }
+    const words = await effortRows(page).locator('.tool-label').allInnerTexts();
+    assert(words.join('|') === 'Auto|Off|Low|Medium|High', `the levels are ${words.join('|')}`);
+    const text = await effortMenu(page).innerText();
+    for (const want of ["The model's own setting", 'Answer straight away', 'Think hard', 'For this chat.']) {
+      assert(text.includes(want), `the menu has no "${want}": ${text}`);
+    }
+    assert(await effortRows(page).first().getAttribute('role') === 'menuitemradio', 'a level is not a menu radio');
+    assert(await effortRows(page).first().getAttribute('aria-checked') === 'true', 'Auto is not ticked');
+    if (phone) {
+      const rowH = await effortRows(page).first().evaluate((e) => e.getBoundingClientRect().height);
+      assert(rowH >= 52, `a level is ${rowH} px high in the sheet`);
+    }
+    await shot(page, S, 'menu');
+    if (phone) {
+      await effortRows(page).filter({ hasText: 'Medium' }).tap();
+    } else {
+      for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
+      assert(await focusIs(page, '.effort-menu [data-focus-key="effort-medium"]'), 'Arrow Down did not reach "Medium"');
+      await page.keyboard.press('Enter');
+    }
+    await effortMenu(page).waitFor({ state: 'detached' });
+    if (!phone) assert(await focusIs(page, '.composer .effort-btn'), 'closing the menu did not give the keyboard back');
+    await until(async () => await label() === 'Medium', 'the button to say Medium');
+    assert(await effortBtn(page).evaluate((e) => e.classList.contains('is-set')), 'a chosen level does not stand out');
+    await shot(page, S, 'medium');
+  });
+
+  await step(page, P, 'thinking: the level goes with the first message and stays with the chat', async () => {
+    await sendMessage(page, 'hello');
+    await page.waitForURL(/#\/chat\//);
+    await waitReplyDone(page);
+    const id = await chatIdNow();
+    const chat = await api('GET', `/api/chats/${id}`);
+    assert(chat.effort === 'medium', `the chat was made at ${chat.effort}`);
+    assert(chat.messages.at(-1).reasoning, 'a reply at Medium did not think');
+    assert(await label() === 'Medium', 'the button went back after sending');
+    // Off in the open chat: saved on the PC at once.
+    await pick('Off');
+    await until(async () => (await api('GET', `/api/chats/${id}`)).effort === 'off', 'the PC to keep Off');
+    assert(await label() === 'Off', 'the button does not say Off');
+    // A new chat starts at Auto again; the old chat keeps its level.
+    await newChat(page);
+    assert(await label() === 'Auto', `a new chat starts at ${await label()}`);
+    await page.evaluate((x) => { location.hash = `#/chat/${x}`; }, id);
+    await lastAssistant(page).waitFor();
+    await until(async () => await label() === 'Off', 'the chat to show its own level');
+    await sendMessage(page, 'hello again');
+    await waitReplyDone(page);
+    const again = await api('GET', `/api/chats/${id}`);
+    assert(!again.messages.at(-1).reasoning, 'a reply at Off thought');
+  });
+
+  await step(page, P, 'thinking: a model with fewer levels offers only those', async () => {
+    await selectModel(base, QWEN36);
+    await page.locator('.composer .model-btn', { hasText: 'Qwen 3.6' }).waitFor();
+    await openMenu();
+    const words = await effortRows(page).locator('.tool-label').allInnerTexts();
+    assert(words.join('|') === 'Auto|Off|Low|High', `Qwen 3.6 offers ${words.join('|')}`);
+    await shot(page, S, 'fewer-levels');
+    await closeMenu();
+  });
+
+  await step(page, P, "thinking: a model that can't think says why and offers another model", async () => {
+    await selectModel(base, LLAMA);
+    await page.locator('.composer .model-btn', { hasText: 'Llama 3.3' }).waitFor();
+    await until(() => effortBtn(page).evaluate((e) => e.getAttribute('aria-disabled') === 'true'), 'the button to grey');
+    assert(await label() === '', 'the greyed button still shows a level');
+    assert(/can't think/.test(await effortBtn(page).getAttribute('aria-label')), 'the greyed button does not say why');
+    await shot(page, S, 'cannot-button');
+    // Greyed with aria-disabled, not disabled: it still opens, to say why (Playwright needs force).
+    await (phone ? effortBtn(page).tap({ force: true }) : effortBtn(page).click({ force: true }));
+    await effortMenu(page).waitFor();
+    await page.waitForTimeout(250);
+    assert(await effortRows(page).count() === 0, 'levels are offered for a model that cannot think');
+    const why = await page.locator('.effort-why').innerText();
+    assert(why.includes("This model can't think before it answers.") && why.includes('Choose a model'), `the reason says: ${why}`);
+    await shot(page, S, 'cannot-menu');
+    await tap(page.locator('.effort-why').getByRole('button', { name: 'Choose a model' }));
+    await page.locator('.model-picker .mp-row').first().waitFor();
+    await tap(page.locator('.model-picker .mp-row', { hasText: 'Gemma 4 12B' }));
+    await page.locator('.composer .model-btn', { hasText: 'Gemma 4 12B' }).waitFor({ timeout: 10000 });
+    await until(async () => await label() === 'Off', 'the chat level to come back with a model that thinks', 10000);
+  });
+
+  await step(page, P, 'thinking: a reply that thought until it ran out of room offers less thinking', async () => {
+    await pick('High');
+    await sendMessage(page, 'think forever');
+    const notice = lastAssistant(page).locator('.msg-notice');
+    await notice.waitFor({ timeout: 20000 });
+    const text = await notice.innerText();
+    assert(/Try again with less thinking/.test(text), `the notice says: ${text}`);
+    const lower = notice.locator('.msg-retry-effort');
+    assert((await lower.innerText()).trim() === 'Retry with Medium thinking', `the button says ${await lower.innerText()}`);
+    await shot(page, S, 'thought-too-long');
+    await tap(lower);
+    await until(async () => await label() === 'Medium', 'the chat to move to Medium');
+    await lastAssistant(page).locator('.msg-notice').waitFor({ timeout: 20000 });
+    const id = await chatIdNow();
+    assert((await api('GET', `/api/chats/${id}`)).effort === 'medium', 'the PC did not keep Medium');
+    assert(/Retry with Low thinking/.test(await lastAssistant(page).locator('.msg-notice').innerText()), 'Medium did not offer Low next');
+  });
+
+  await step(page, P, 'thinking: an older PC has no Thinking button', async () => {
+    await postJSON(base, '/__preview/features?list=tools,projects');
+    await until(() => effortBtn(page).evaluate((e) => e.hidden), 'the button to go', 8000);
+    await postJSON(base, '/__preview/features?list=tools,projects,effort');
+    await until(() => effortBtn(page).evaluate((e) => !e.hidden), 'the button to come back', 8000);
+  });
+
+  if (con.errors.length) failures.push(`${P} thinking: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
-  for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
+  for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real|screen)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
   const python = findPython();
   const only = (process.env.ORACLE_SMOKE_ONLY || '').split(',').map((x) => x.trim()).filter(Boolean);
   const wanted = (name) => !only.length || only.includes(name);
@@ -3723,9 +4359,23 @@ async function main() {
       await projectsPart(browser, await preview([]), 'desktop');
       await projectsPart(browser, await preview([]), 'phone');
     }
+    if (wanted('effort')) {
+      log('Thinking (desktop and paired phone): the level button, its menu, a level per chat');
+      await effortPart(browser, await preview([]), 'desktop');
+      await effortPart(browser, await preview([]), 'phone');
+    }
+    if (wanted('screen')) {
+      log('Screen control (the PC\'s app window and a paired device, desktop and phone): Settings, the switch, a run');
+      await screenPC(browser, await preview([]), 'screen-desktop');
+      await screenPC(browser, await preview([]), 'screen-phone');
+      await screenPaired(browser, await preview([]), 'screen-paired-desktop');
+      await screenPaired(browser, await preview([]), 'screen-paired-phone');
+    }
     if (wanted('real')) {
       log('Desktop (1440x900): the real gateway with a stand-in for llama.cpp');
       await realGateway(browser, python);
+      log('Screen control in the real app with a drawn stand-in for the desktop');
+      await realScreen(browser, python);
     }
   } finally {
     await browser.close();

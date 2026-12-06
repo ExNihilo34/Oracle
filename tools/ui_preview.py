@@ -50,6 +50,14 @@ marks, notices and stepsSummary come from the real oracle.tools.prompt, as on th
 ``--export-fixtures DIR`` writes the JSON of the "search" reply (chat, stream events, damaged
 variants) for the iPhone app's tests and exits.
 
+Thinking (the effort picker; docs/API.md "Thinking"): Status lists "effort" too. Gemma 4 12B offers
+Off / Low / Medium / High, Qwen 3.6 only Off / Low / High (a template with two trained levels),
+Llama 3.3 8B can't think (Status.model.thinking false: the picker says why), DeepSeek was never
+loaded (nothing is known: every level is offered). Chats keep "effort" (PATCH, send and regenerate
+take it; 400 with the PC's sentence for anything else); a reply at Low, Medium or High thinks first,
+at Off never; "think forever" thinks until the room is used up and ends with the PC's
+"used all its room for thinking" error and its retryEffort.
+
 Projects (design 1.3, 5; scenario 8): Status lists "projects" too. Four projects are seeded: "House
 renovation" (starred, instructions, two files read in full and a scanned PDF without text, two
 chats), "Tax return 2026" (seven bank statements: too much to read at once), "Garden plans" (empty)
@@ -66,6 +74,16 @@ A download whose name contains "broken" stops a quarter of the way with a reason
 download" then carries on from there. Pages get the same security headers as from the real gateway
 (oracle.gateway.auth), so what its Content-Security-Policy would block is blocked here too.
 
+Screen control (design 1.4; scenarios 9 and 10): with "screen" in Status.features (POST
+/__preview/screen adds it), Status.screen, the switch of a chat (tools.screen, with the real reasons
+of oracle/screen.py), "Check this PC", "Test this model", the screenshots (PC only) and "Delete
+screenshots now" are faked. A message sent from the PC to a chat with screen control on gets a
+screen run: it looks, then opens Notepad, types a list and saves it, each action asked on the bar
+first (the PC's page shows its cover meanwhile; another device the banner, and Send waits). Every
+change request during a run is answered 423, except the four ways out. A message from another
+device switches the chat off and its reply says why. Another device never gets screenshots or the
+typed text (oracle.gateway's own redaction).
+
 Dev-only helpers for tests (all POST):
 
     /__preview/drop-events?seconds=N    close every /api/events stream and refuse new ones for N
@@ -77,8 +95,9 @@ Dev-only helpers for tests (all POST):
                                         /api/chats/{id}), create (POST /api/chats), projects (GET
                                         /api/projects and /api/projects/{id}) or upload (the body of
                                         a file upload arrives over N seconds); 0 turns it off
-    /__preview/features?list=L          Status.features from now on: a comma list of tools and
-                                        projects (?list=tools is an Oracle without projects)
+    /__preview/features?list=L          Status.features from now on: a comma list of tools,
+                                        projects and effort (?list=tools is an Oracle without
+                                        projects or the Thinking button)
     /__preview/hostile-project          adds a starred project whose name, description, instructions
                                         and file name contain markup; answers {"id": ...}
     /__preview/stall-streams            every open reply stream goes silent without closing, like a
@@ -104,6 +123,13 @@ Dev-only helpers for tests (all POST):
                                         (two folders), none, ollama (none, but Ollama has models),
                                         partial (found, but it ran out of time), busy (it can't
                                         start: 503); seconds: how long it takes (default 1.2)
+    /__preview/screen                   screen control, from a JSON body: features (false takes
+                                        "screen" away again), enabled, checked, model (pass, pixels,
+                                        fail, swapped or none: the loaded model's stored test),
+                                        available (why it can't work here, "" for nothing), check
+                                        (ok or the problem the next "Check this PC" finds), test (the
+                                        next "Test this model"), hold (a run waits at each question
+                                        until release: true), stop (end the run: esc, button, ...)
 """
 
 from __future__ import annotations
@@ -680,7 +706,360 @@ def export_fixtures(folder: Path) -> list[Path]:
 # ---------------------------------------------------------------------------------------------
 
 
-class Fake:
+# ---- screen control (design 1.4; scenarios 9 and 10) --------------------------------------------
+
+MSG_CHECK_PC_FIRST = "Check this PC first."  # (oracle.app)
+MSG_TEST_NEEDS_MODEL = "Load a model first. Then test it."
+MSG_TEST_NEEDS_VISION = "This model can't see pictures, so it can't be tested for screen control."
+MSG_TEST_NEEDS_TOOLS = "This model can't use tools, so it can't be tested for screen control."
+MSG_SHOT_GONE = "That screenshot isn't there any more."
+SCREEN_CHECK_SECONDS = 1.0  # "Check this PC" here (the real one: a few seconds)
+SCREEN_TEST_SECONDS = 1.5  # "Test this model" here (the real one: nine questions, a minute or two)
+SCREEN_ANSWER_SECONDS = 1.2  # how long the person at the PC takes to answer the bar
+SCREEN_TASK = "Shopping list: milk, eggs, bread"
+# The run every message from the PC to a chat with screen control on gets: (running title, done
+# title, the question on the bar, the window it acts in, typed text or None).
+SCREEN_ACTIONS = (
+    ("Opening Notepad", "Opened Notepad", "Open Notepad", "Windows · Desktop", None),
+    ("Typing", "Typed", f"Type: {SCREEN_TASK}", "Notepad · Untitled - Notepad", SCREEN_TASK),
+    ("Pressing keys", "Pressed Ctrl+S", "Press Ctrl+S", "Notepad · Untitled - Notepad", None),
+)
+SCREEN_TEST_RESULTS = {
+    "pass": {"hits": 8, "total": 9, "coords": "grid", "habit": "", "secondsPerAnswer": 14.2, "tokensPerScreenshot": 920,
+             "verdict": "pass"},
+    "pixels": {"hits": 8, "total": 9, "coords": "pixels", "habit": "pixels", "secondsPerAnswer": 21.6,
+               "tokensPerScreenshot": 1180, "verdict": "pass"},
+    "fail": {"hits": 3, "total": 9, "coords": "grid", "habit": "", "secondsPerAnswer": 9.8, "tokensPerScreenshot": 640,
+             "verdict": "fail"},
+    "swapped": {"hits": 1, "total": 9, "coords": "grid", "habit": "swapped", "secondsPerAnswer": 11.0,
+                "tokensPerScreenshot": 700, "verdict": "fail"},
+}
+# Paths that answer during a run (oracle/gateway/server.py NEVER_LOCKED).
+SCREEN_NEVER_LOCKED = re.compile(r"^/api/(pair|logout|screen/stop|chats/[^/]+/stop)$")
+
+
+def screen_test_result(kind: str) -> dict[str, Any]:
+    """What POST /api/screen/test answers, with the real sentences of oracle/screen.py."""
+    from oracle import screen as real
+
+    r = dict(SCREEN_TEST_RESULTS.get(kind, SCREEN_TEST_RESULTS["pass"]))
+    speed = real.speed_line(r["secondsPerAnswer"])
+    if r["habit"] == "swapped":
+        r["message"] = real.TEST_SWAPPED
+    elif r["verdict"] == "fail":
+        r["message"] = real.TEST_POOR.format(hits=r["hits"], total=r["total"])
+    elif r["coords"] == "pixels":
+        r["message"] = real.TEST_PIXELS.format(hits=r["hits"], total=r["total"], speed=speed)
+    else:
+        r["message"] = real.TEST_PASS.format(hits=r["hits"], total=r["total"], speed=speed)
+    return r
+
+
+def screen_picture(n: int) -> bytes:
+    """A made-up screenshot after step n: a desktop with Notepad, the list typed from step 3 on."""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (960, 540), (22, 52, 74))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, 510, 959, 539), fill=(18, 20, 22))  # the taskbar
+    if n >= 2:
+        draw.rectangle((160, 80, 800, 450), fill=(250, 250, 250), outline=(90, 90, 90))
+        draw.rectangle((160, 80, 800, 108), fill=(232, 236, 240))
+        draw.text((172, 88), "Untitled - Notepad" if n < 4 else "Shopping list.txt - Notepad", fill=(30, 30, 30))
+        if n >= 3:
+            draw.text((176, 124), SCREEN_TASK, fill=(20, 20, 20))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=80)
+    return buf.getvalue()
+
+
+class ScreenFake:
+    """Screen control as the PC's Oracle reports it (Status.screen, a chat's switch, a run with its
+    questions on the bar), for the page. Mixed into Fake."""
+
+    def screen_init(self) -> None:
+        self.screen = {"available": "", "checked": False, "checkMessage": ""}
+        self.screen_next = {"check": "ok", "test": "pass"}  # see /__preview/screen
+        self.screen_tests: dict[str, dict[str, Any]] = {}  # model id -> the stored "Test this model"
+        self.screen_armed: set[str] = set()
+        self.screen_why: dict[str, str] = {}  # chat id -> why it was switched off from elsewhere
+        self.screen_pending: set[str] = set()  # chats whose next reply is a screen run
+        self.screen_owed: dict[str, str] = {}  # chat id -> the notice owed to the next reply
+        self.screen_stopped: dict[str, str] = {}  # chat id -> the notice of a run that was stopped
+        self.screen_run: dict[str, Any] | None = None
+        self.screen_hold = False  # see /__preview/screen: the next question waits for a release
+        self.screen_release = asyncio.Event()
+        self.screen_shots: dict[str, set[str]] = {}  # chat id -> "<run>/<n>" of its stored screenshots
+
+    def screen_status(self) -> dict[str, Any]:
+        run = self.screen_run
+        test = self.screen_tests.get(self.current) if self.models.get(self.current, {}).get("state") == "loaded" else None
+        out: dict[str, Any] = {
+            "enabled": self.settings.get("screenControl") is True, "available": self.screen["available"],
+            "checked": self.screen["checked"], "model": test["verdict"] if test else "", "active": run is not None,
+            "chatId": run["chatId"] if run else "", "action": run["action"] if run else 0,
+            "maxActions": run["maxActions"] if run else self.settings.get("screenMaxActions", 15),
+            "state": run["state"] if run else "", "phase": run["phase"] if run else "",
+            "seconds": int(time.monotonic() - run["since"]) if run else 0, "ask": run["ask"] if run else "",
+            "armed": sorted(self.screen_armed), "checkMessage": self.screen["checkMessage"]}
+        if run and run.get("typed") is not None:
+            out["typed"] = run["typed"]
+            out["public"] = {"ask": run["public"]}
+        if test:
+            out["test"] = {"message": test["message"], "secondsPerStep": round(test["secondsPerAnswer"])}
+        return out
+
+    def screen_reason(self, c: dict[str, Any] | None, *, pc: bool) -> str:
+        """Why a chat can't be switched on (oracle/screen.py arm_problem, the same order and words)."""
+        from oracle import screen as real
+
+        if not pc:
+            return real.ARM_PC_ONLY
+        if self.settings.get("screenControl") is not True:
+            return real.ARM_OFF
+        if not self.screen["checked"]:
+            return real.ARM_UNCHECKED
+        cur = self.models.get(self.current, {})
+        if not cur or cur.get("state") != "loaded" or not cur.get("vision"):
+            return real.ARM_SEE
+        if cur.get("tools") is False:
+            return real.ARM_TOOLS
+        test = self.screen_tests.get(self.current)
+        if not test:
+            return real.ARM_UNTESTED
+        if test["verdict"] != "pass":
+            return real.ARM_FAILED
+        if c and real.has_web_sources(c):
+            return real.ARM_WEB
+        if self.screen["available"]:
+            return self.screen["available"][:1].upper() + self.screen["available"][1:] + "."
+        return ""
+
+    def screen_disarm(self, cid: str, why: str = "") -> None:
+        if cid in self.screen_armed:
+            self.screen_armed.discard(cid)
+            if why:
+                self.screen_why[cid] = why
+            self.emit()
+
+    def screen_tools(self, cid: str, tools: dict[str, Any]) -> dict[str, Any]:
+        """Chat.tools as the PC sees it: "screen" while switched on, "screenWhy" once switched off."""
+        out = {k: v for k, v in tools.items() if not k.startswith("screen")}
+        if cid in self.screen_armed:
+            out["screen"] = True
+        elif self.screen_why.get(cid):
+            out["screenWhy"] = self.screen_why[cid]
+        return out
+
+    def screen_locked(self, request: web.Request) -> bool:
+        return (self.screen_run is not None and request.method not in ("GET", "HEAD", "OPTIONS")
+                and request.path.startswith(("/api/", "/v1/")) and not SCREEN_NEVER_LOCKED.match(request.path))
+
+    def owe_screen_notice(self, cid: str, msg: dict[str, Any]) -> None:
+        notice = self.screen_owed.pop(cid, "")
+        if notice:
+            msg["notices"] = [notice, *msg.get("notices", [])][:5]
+
+    def screen_stop_notice(self, cid: str, msg: dict[str, Any]) -> None:
+        notice = self.screen_stopped.pop(cid, "")
+        if notice:
+            msg["notices"] = [*msg.get("notices", []), notice][:5]
+
+    def stop_screen(self, reason: str = "chat") -> bool:
+        """Stop the run (any device may): its reply ends with the notice."""
+        from oracle import screen as real
+
+        run = self.screen_run
+        if run is None:
+            return False
+        cid = run["chatId"]
+        self.screen_stopped[cid] = real.NOTICE_ENDED.format(reason=real.STOP_REASONS.get(reason, reason))
+        task = self.tasks.get(cid)
+        if task:
+            task.cancel()
+        self.screen_release.set()
+        return True
+
+    def screen_phase(self, phase: str, *, state: str = "running", ask: str = "", typed: str | None = None) -> None:
+        run = self.screen_run
+        if run is None:
+            return
+        run.update(phase=phase, state=state, ask=ask, since=time.monotonic())
+        run.pop("typed", None)
+        run.pop("public", None)
+        if typed is not None:  # (a count, as oracle/screen.py reports it; the text is in "ask")
+            run["typed"] = len(typed)
+            run["public"] = f"Type ({len(typed)} characters)"
+        self.emit()
+
+    async def screen_reply(self, c: dict[str, Any], msg: dict[str, Any]) -> None:
+        """A screen run: look, then three actions, each asked on the bar first; then the answer."""
+        cid = c["id"]
+        run_id = uuid.uuid4().hex[:12]
+        self.screen_run = {"chatId": cid, "action": 0, "maxActions": self.settings.get("screenMaxActions", 15),
+                           "state": "running", "phase": "looking", "since": time.monotonic(), "ask": ""}
+        self.screen_release.clear()
+        self.emit()
+        t0 = time.monotonic()
+        steps: dict[str, dict[str, Any]] = {}
+
+        def step(s: dict[str, Any]) -> None:
+            s = {"kind": "screen", "tool": "computer", "at": len(msg.get("reasoning", "")), **s}
+            if s["id"] in steps:
+                s["at"] = steps[s["id"]]["at"]
+            steps[s["id"]] = s
+            if s.get("shot"):
+                self.screen_shots.setdefault(cid, set()).add(s["shot"])
+            ev = {"type": "step", "messageId": msg["id"], "step": s}
+            apply_event(msg, ev)
+            self.publish(cid, ev)
+
+        async def say(kind: str, text: str) -> None:
+            for chunk in re.findall(r"\S+\s*", text):
+                await asyncio.sleep(0.03)
+                msg[kind] = msg.get(kind, "") + chunk
+                self.publish(cid, {"type": "delta", "messageId": msg["id"], kind: chunk})
+
+        try:
+            await asyncio.sleep(0.5)
+            step({"id": "s1", "status": "done", "title": "Looked at the screen", "detail": "Windows · Desktop",
+                  "shot": f"{run_id}/1", "ms": 420})
+            self.screen_phase("deciding")
+            await say("reasoning", "The desktop is showing. I will open Notepad, type the list and save it.")
+            for k, (running, done, ask, where, typed) in enumerate(SCREEN_ACTIONS, 2):
+                sid = f"s{k}"
+                step({"id": sid, "status": "running", "title": running, "detail": where})
+                self.screen_phase("asking", state="waiting", ask=ask, typed=typed)
+                step({"id": sid, "status": "waiting", "title": running, "detail": where, "ask": ask,
+                      **({"typed": len(typed)} if typed else {})})
+                if self.screen_hold:
+                    await self.screen_release.wait()
+                    self.screen_release.clear()
+                else:
+                    await asyncio.sleep(SCREEN_ANSWER_SECONDS)
+                self.screen_phase("acting")
+                await asyncio.sleep(0.3)
+                self.screen_run["action"] += 1
+                step({"id": sid, "status": "done", "title": done, "detail": where, "acted": True,
+                      "shot": f"{run_id}/{k}", "ms": 900 + 120 * k})
+                self.screen_phase("looking")
+                await asyncio.sleep(0.3)
+                self.screen_phase("deciding")
+            await say("content", "Notepad is open with your shopping list, saved as Shopping list.txt.")
+            msg["steps"] = list(steps.values())
+            msg["stepsSummary"] = "3 screen actions"
+            msg["stats"] = {"promptTokens": 6120, "completionTokens": 210, "tokensPerSecond": 31.4,
+                            "durationMs": int((time.monotonic() - t0) * 1000), "steps": 5}
+            msg["pending"] = False
+            if not msg.get("reasoning"):
+                msg.pop("reasoning", None)
+            c["updatedAt"] = now_iso()
+            self.publish(cid, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)})
+        finally:
+            self.screen_run = None
+            self.emit()
+
+
+def add_screen_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_only: Any, body: Any) -> None:
+    """POST /api/screen/check, /test and /stop, DELETE /api/screen/shots, the screenshots, and
+    /__preview/screen."""
+    from oracle.gateway.server import MSG_PC_ONLY_SCREEN, MSG_PC_ONLY_SHOTS, MSG_PC_ONLY_SHOTS_DELETE
+
+    @routes.post("/api/screen/check")
+    async def screen_check(request):
+        from oracle import screen as real
+
+        if (refused := pc_only(request, MSG_PC_ONLY_SCREEN)) is not None:
+            return refused
+        await asyncio.sleep(SCREEN_CHECK_SECONDS)
+        problem = "" if fake.screen_next["check"] == "ok" else fake.screen_next["check"]
+        fake.screen.update(checked=not problem,
+                           checkMessage=real.CHECK_FAILED.format(problem=problem) if problem else real.CHECK_OK)
+        fake.emit()
+        return web.json_response({"ok": not problem, "problems": [problem] if problem else [],
+                                  "message": fake.screen["checkMessage"], "scaling": 100, "at": now_iso()})
+
+    @routes.post("/api/screen/test")
+    async def screen_test(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_SCREEN)) is not None:
+            return refused
+        cur = fake.models.get(fake.current, {})
+        if not cur or cur.get("state") != "loaded":
+            return err(MSG_TEST_NEEDS_MODEL, 409)
+        if not cur.get("vision"):
+            return err(MSG_TEST_NEEDS_VISION, 409)
+        if cur.get("tools") is False:
+            return err(MSG_TEST_NEEDS_TOOLS, 409)
+        await asyncio.sleep(SCREEN_TEST_SECONDS)
+        result = screen_test_result(fake.screen_next["test"])
+        fake.screen_tests[cur["id"]] = result
+        fake.emit()
+        return web.json_response(result)
+
+    @routes.post("/api/screen/stop")
+    async def screen_stop(_r):
+        fake.stop_screen("chat")
+        return web.json_response({"ok": True})
+
+    @routes.delete("/api/screen/shots")
+    async def screen_shots_delete(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_SHOTS_DELETE)) is not None:
+            return refused
+        run = fake.screen_run
+        keep = {cid: shots for cid, shots in fake.screen_shots.items() if run and cid == run["chatId"]}
+        fake.screen_shots = keep
+        return web.json_response({"ok": True})
+
+    @routes.get("/api/chats/{id}/shots/{run}/{name}")
+    async def screenshot(request):
+        if not from_pc(request) or request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+            return err(MSG_PC_ONLY_SHOTS, 403)
+        found = re.match(r"^([0-9]{1,3})\.jpg$", request.match_info["name"])
+        key = f"{request.match_info['run']}/{int(found.group(1))}" if found else ""
+        if not found or key not in fake.screen_shots.get(request.match_info["id"], set()):
+            return err(MSG_SHOT_GONE, 404)
+        return web.Response(body=screen_picture(int(found.group(1))), content_type="image/jpeg",
+                            headers={"Cache-Control": "no-store"})
+
+    @routes.post("/__preview/screen")
+    async def preview_screen(request):
+        """Script screen control: {"features", "enabled", "checked", "model", "available", "check",
+        "test", "hold", "release", "stop"} (see the module docstring)."""
+        data = await body(request)
+        if data.get("features") is not False and "screen" not in fake.features:
+            fake.features.append("screen")
+        if data.get("features") is False and "screen" in fake.features:
+            fake.features.remove("screen")
+        if isinstance(data.get("enabled"), bool):
+            fake.settings["screenControl"] = data["enabled"]
+            if not data["enabled"]:
+                fake.screen_armed.clear()
+        if isinstance(data.get("checked"), bool):
+            fake.screen["checked"] = data["checked"]
+            fake.screen["checkMessage"] = "This PC is ready for screen control." if data["checked"] else ""
+        if data.get("model") in SCREEN_TEST_RESULTS:
+            fake.screen_tests[fake.current] = screen_test_result(data["model"])
+        elif data.get("model") == "none":
+            fake.screen_tests.pop(fake.current, None)
+        if isinstance(data.get("available"), str):
+            fake.screen["available"] = data["available"]
+        if isinstance(data.get("check"), str):
+            fake.screen_next["check"] = data["check"] or "ok"
+        if data.get("test") in SCREEN_TEST_RESULTS:
+            fake.screen_next["test"] = data["test"]
+        if isinstance(data.get("hold"), bool):
+            fake.screen_hold = data["hold"]
+        if data.get("release") or data.get("hold") is False:
+            fake.screen_release.set()
+        if data.get("stop"):
+            fake.stop_screen(str(data["stop"]) if isinstance(data["stop"], str) else "esc")
+        fake.emit()
+        return web.json_response(fake.screen_status())
+
+
+class Fake(ScreenFake):
     def __init__(self, *, first_run: bool, unauth: bool, remote: bool = False) -> None:
         self.remote_view = remote  # every browser is another device unless its page said ?as=pc
         self.tokens: dict[str, str] = {}  # token -> device id
@@ -721,6 +1100,11 @@ class Fake:
             "webSearch": True,
             "webSearchDefault": False,
             "searxngUrl": "",
+            "screenControl": False,
+            "screenConfirm": "each",
+            "screenMaxActions": 15,
+            "screenMaxMinutes": 10,
+            "screenKeepDays": 1,
         }
         # Settings revisions, as in oracle.app: GET /api/settings carries "revision", and a PUT from an
         # older one applies only the fields that page changed.
@@ -748,7 +1132,8 @@ class Fake:
         self.file_texts: dict[tuple[str, str], str] = {}
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
-        self.features = ["tools", "projects"]  # Status.features; see /__preview/features
+        self.features = ["tools", "projects", "effort"]  # Status.features; see /__preview/features
+        self.screen_init()  # (screen control: see ScreenFake and /__preview/screen)
         if first_run:
             self.engine: dict[str, Any] = {"state": "missing", "message": "llama.cpp isn't installed yet."}
         else:
@@ -777,7 +1162,8 @@ class Fake:
 
     def _model(self, mid_: str, name: str, quant: str, params: str, size_gb: float, *, vision: bool = False,
                fit: str = "gpu", fit_text: str = "Fits your GPU", source: str = "folder", usable: bool = True,
-               problem: str = "", ctx: int = 131072, arch: str = "gemma3", tools: bool | None = None) -> None:
+               problem: str = "", ctx: int = 131072, arch: str = "gemma3", tools: bool | None = None,
+               thinking: bool | None = None, effort: list[str] | None = None) -> None:
         self.models[mid_] = {
             "id": mid_, "name": name, "quant": quant, "params": params, "arch": arch,
             "sizeBytes": int(size_gb * GIB), "contextMax": ctx, "vision": vision, "source": source,
@@ -787,12 +1173,19 @@ class Fake:
         }
         if tools is not None:  # what Oracle learned the last time the model was loaded (absent: never loaded)
             self.models[mid_]["tools"] = tools
+        if thinking is not None:  # the same for thinking; the levels the picker offers ride along (not listed)
+            self.models[mid_]["thinking"] = thinking
+            self.models[mid_]["_effort"] = (list(effort) if effort is not None else
+                                           ["off", "low", "medium", "high"]) if thinking else []
 
     def _seed_models(self) -> None:
-        self._model("gemma-4-12b-it-Q4_K_M", "Gemma 4 12B", "Q4_K_M", "12B", 7.3, vision=True, tools=True)
+        self._model("gemma-4-12b-it-Q4_K_M", "Gemma 4 12B", "Q4_K_M", "12B", 7.3, vision=True, tools=True,
+                    thinking=True)
         self._model("qwen3.6-35b-a3b-UD-Q4_K_XL", "Qwen 3.6 35B A3B", "UD-Q4_K_XL", "35B-A3B", 20.6,
-                    fit="partial", fit_text="Runs partly on CPU, still quick", source="cache", arch="qwen3moe", tools=True)
-        self._model("llama-3.3-8b-instruct-Q8_0", "Llama 3.3 8B Instruct", "Q8_0", "8B", 8.5, arch="llama", tools=False)
+                    fit="partial", fit_text="Runs partly on CPU, still quick", source="cache", arch="qwen3moe", tools=True,
+                    thinking=True, effort=["off", "low", "high"])
+        self._model("llama-3.3-8b-instruct-Q8_0", "Llama 3.3 8B Instruct", "Q8_0", "8B", 8.5, arch="llama", tools=False,
+                    thinking=False)
         self._model("deepseek-r2-distill-qwen-32b-instruct-preview-Q5_K_M",
                     "DeepSeek R2 Distill Qwen 32B Instruct Preview (Long Name Edition)", "Q5_K_M", "32B", 21.7,
                     fit="partial", fit_text="Runs partly on CPU, slower", arch="qwen2")
@@ -1158,6 +1551,9 @@ class Fake:
             if "tools" in m:
                 out["tools"] = m["tools"]
             out["contextSize"] = int(m.get("settings", {}).get("contextSize") or 16384)
+        if "thinking" in m:  # (the picker in the message box; known from the last load too)
+            out["thinking"] = m["thinking"]
+            out["effort"] = list(m.get("_effort") or [])
         if m["state"] == "loading":
             out["progress"] = round(m["progress"], 3)
         if m["state"] == "failed":
@@ -1178,6 +1574,7 @@ class Fake:
             "hardware": {"text": HW_TEXT},
             "firstRun": self.first_run(),
             "features": list(self.features),
+            **({"screen": self.screen_status()} if "screen" in self.features else {}),
         }
 
     # ---- remote access: something else is already shared on the Tailscale address --------------
@@ -1234,6 +1631,7 @@ class Fake:
         for m in self.models.values():
             m = copy.deepcopy(m)
             m["current"] = m["id"] == self.current
+            m.pop("_effort", None)
             out.append(m)
         out.sort(key=lambda m: (not m["current"], m["name"].lower()))
         return out
@@ -1368,23 +1766,29 @@ class Fake:
         out.sort(key=lambda s: s["updatedAt"], reverse=True)
         return out
 
-    def chat_public(self, cid: str) -> dict[str, Any]:
+    def chat_public(self, cid: str, pc: bool = True) -> dict[str, Any]:
+        from oracle.gateway.server import public_chat
+
         c = copy.deepcopy(self.chats[cid])
         c["generating"] = cid in self.tasks
         if c.get("projectId") not in self.projects:  # a chat of a deleted project is an ordinary chat
             c.pop("projectId", None)
-        return c
+        c["tools"] = self.screen_tools(cid, c.get("tools") or {})
+        return c if pc else public_chat(c)
 
     def publish(self, cid: str, event: dict[str, Any]) -> None:
         for q in list(self.chat_subs.get(cid, ())):
             with contextlib.suppress(asyncio.QueueFull):
                 q.put_nowait(event)
 
-    def start_reply(self, cid: str, force: str = "") -> str:
+    def start_reply(self, cid: str, force: str = "", effort: str | None = None) -> str:
         c = self.chats[cid]
         cur = self.models.get(self.current, {})
         msg = {"id": mid(), "role": "assistant", "content": "", "reasoning": "", "modelId": self.current,
                "modelName": cur.get("name", ""), "createdAt": now_iso(), "pending": True}
+        if effort is not None:  # as the PC: the level becomes the chat's own ("auto" is not stored)
+            set_level(c, effort)
+        set_level(msg, c.get("effort", "auto"))
         c["messages"].append(msg)
         c["updatedAt"] = now_iso()
         task = asyncio.ensure_future(self.generate(cid, msg, force))
@@ -1416,6 +1820,10 @@ class Fake:
             if not cur or cur["state"] != "loaded":
                 raise RuntimeError("No model is ready. Pick a model from the model button in the message box, then try again.")
             msg["modelId"], msg["modelName"] = cur["id"], cur["name"]
+            if cid in self.screen_pending:  # a message from the PC in a chat with screen control on
+                self.screen_pending.discard(cid)
+                await self.screen_reply(c, msg)
+                return
             t0 = time.monotonic()
             thinking_ms = 0
             script = tool_script(prompt, force=force, model_name=cur["name"])
@@ -1435,10 +1843,20 @@ class Fake:
                 msg["pending"] = False
                 if not msg["reasoning"]:
                     msg.pop("reasoning")
+                self.owe_screen_notice(cid, msg)
                 c["updatedAt"] = now_iso()
                 self.publish(cid, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)})
                 return
-            if "think" in prompt:
+            level = c.get("effort", "auto")
+            can_think = cur.get("thinking") is not False
+            if "think forever" in prompt and can_think and level != "off":
+                # Thinks until the model's room is used up, and never answers ("THOUGHT_TOO_LONG").
+                for chunk in re.findall(r"\S+\s*", THINKING * 3):
+                    await asyncio.sleep(0.01)
+                    msg["reasoning"] += chunk
+                    self.publish(cid, {"type": "delta", "messageId": msg["id"], "reasoning": chunk})
+                raise ThoughtTooLong(level, cur.get("_effort") if cur.get("thinking") else None)
+            if can_think and (level in ("low", "medium", "high") or ("think" in prompt and level != "off")):
                 for chunk in re.findall(r"\S+\s*", THINKING):
                     await asyncio.sleep(0.03)
                     msg["reasoning"] += chunk
@@ -1479,19 +1897,59 @@ class Fake:
                 msg["truncated"] = True
             if not msg["reasoning"]:
                 msg.pop("reasoning")
+            self.owe_screen_notice(cid, msg)
             c["updatedAt"] = now_iso()
             self.publish(cid, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)})
         except asyncio.CancelledError:
             msg["pending"] = False
             msg["error"] = "Stopped"
+            self.screen_stop_notice(cid, msg)
             c["updatedAt"] = now_iso()
             self.publish(cid, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)})
             raise
+        except ThoughtTooLong as e:
+            from oracle.chats import ChatManager
+
+            gen = type("Gen", (), {"effort": e.level, "choices": e.choices})()
+            error, retry = ChatManager._thought_too_long(gen)  # the PC's own words and suggestion
+            msg["pending"] = False
+            msg["error"] = error
+            if retry:
+                msg["retryEffort"] = retry
+            c["updatedAt"] = now_iso()
+            self.publish(cid, {"type": "error", "messageId": msg["id"], "error": error, "message": copy.deepcopy(msg)})
         except RuntimeError as e:
             msg["pending"] = False
             msg["error"] = str(e)
             c["updatedAt"] = now_iso()
             self.publish(cid, {"type": "error", "messageId": msg["id"], "error": str(e), "message": copy.deepcopy(msg)})
+
+
+class ThoughtTooLong(Exception):
+    """A "think forever" reply: the model thought until its room was used up."""
+
+    def __init__(self, level: str, choices: list[str] | None):
+        super().__init__(level)
+        self.level, self.choices = level, choices
+
+
+def set_level(record: dict[str, Any], level: str) -> None:
+    """Chat.effort / Message.effort as the PC keeps them: "auto" is not stored."""
+    if level == "auto":
+        record.pop("effort", None)
+    else:
+        record["effort"] = level
+
+
+def effort_problem(data: dict[str, Any]) -> web.Response | None:
+    """A thinking level in a request body: 400 with the PC's sentence when it isn't one."""
+    from oracle.chats import MSG_EFFORT
+    from oracle.schema import EFFORTS
+
+    value = data.get("effort")
+    if value is None or (isinstance(value, str) and value in EFFORTS):
+        return None
+    return web.json_response({"error": MSG_EFFORT}, status=400)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1561,6 +2019,10 @@ def create_app(fake: Fake) -> web.Application:
         public = (not path.startswith("/api/") and not path.startswith("/v1/")) or path in ("/api/ping", "/api/auth", "/api/pair")
         if not public and pairing_needed(request) and not device_for(request):
             return err("pairing required", 401)
+        if fake.screen_locked(request):  # Oracle controls the PC: changes wait (the real gateway's 423)
+            from oracle.schema import MSG_LOCKED_DEVICE, MSG_LOCKED_PC
+
+            return err(MSG_LOCKED_PC if from_pc(request) else MSG_LOCKED_DEVICE, 423)
         resp = await handler(request)
         want = request.query.get("as")
         if want in ("device", "pc") and not path.startswith(("/api/", "/v1/", "/__preview/")):
@@ -1681,8 +2143,11 @@ def create_app(fake: Fake) -> web.Application:
     # ---- status ----------------------------------------------------------------------------
 
     @routes.get("/api/status")
-    async def status(_r):
-        return web.json_response(fake.status())
+    async def status(request):
+        from oracle.gateway.server import public_status
+
+        st = fake.status()
+        return web.json_response(st if from_pc(request) else public_status(st))
 
     @routes.get("/api/events")
     async def events(request):
@@ -1693,8 +2158,14 @@ def create_app(fake: Fake) -> web.Application:
         await resp.prepare(request)
         q: asyncio.Queue = asyncio.Queue(maxsize=200)
         fake.status_subs.add(q)
+        from oracle.gateway.server import public_status
+
+        def view(st: dict[str, Any]) -> dict[str, Any]:  # another device: no typed text
+            return st if pc else public_status(st)
+
+        pc = from_pc(request)
         try:
-            await resp.write(f"event: status\ndata: {json.dumps(fake.status())}\n\n".encode())
+            await resp.write(f"event: status\ndata: {json.dumps(view(fake.status()))}\n\n".encode())
             while True:
                 try:
                     st = await asyncio.wait_for(q.get(), 20)
@@ -1703,7 +2174,7 @@ def create_app(fake: Fake) -> web.Application:
                     continue
                 if st is None:
                     break
-                await resp.write(f"event: status\ndata: {json.dumps(st)}\n\n".encode())
+                await resp.write(f"event: status\ndata: {json.dumps(view(st))}\n\n".encode())
         except (ConnectionResetError, asyncio.CancelledError):
             pass
         finally:
@@ -1962,19 +2433,24 @@ def create_app(fake: Fake) -> web.Application:
             return err(MSG_PROJECT_GONE, 404)
         cid = uuid.uuid4().hex[:16]
         tools = data.get("tools") if isinstance(data.get("tools"), dict) else {}
+        if tools.get("screen") is True and (why := fake.screen_reason(None, pc=from_pc(request))):
+            return err(why, 409 if from_pc(request) else 403)
         web_on = tools["web"] if isinstance(tools.get("web"), bool) else fake.settings["webSearchDefault"] is True
         fake.chats[cid] = {"id": cid, "title": str(data.get("title", "")), "systemPrompt": str(data.get("systemPrompt", "")),
                            "createdAt": now_iso(), "updatedAt": now_iso(), "messages": [], "generating": False,
                            "starred": False, "tools": {"web": web_on, "webBy": "pc" if from_pc(request) else "device"}}
         if project_id:
             fake.chats[cid]["projectId"] = project_id
-        return web.json_response(fake.chat_public(cid))
+        if tools.get("screen") is True:
+            fake.screen_armed.add(cid)
+            fake.emit()
+        return web.json_response(fake.chat_public(cid, from_pc(request)))
 
     @routes.get("/api/chats/{id}")
     async def chat_get(request):
         await late("chat")
         c = get_chat(request)
-        return web.json_response(fake.chat_public(c["id"])) if c else err("This chat was deleted.", 404)
+        return web.json_response(fake.chat_public(c["id"], from_pc(request))) if c else err("This chat was deleted.", 404)
 
     @routes.patch("/api/chats/{id}")
     async def chat_patch(request):
@@ -1999,9 +2475,27 @@ def create_app(fake: Fake) -> web.Application:
             else:
                 c.pop("projectId", None)
         tools = data.get("tools")
+        screen = tools.get("screen") if isinstance(tools, dict) else None
+        if screen is True and (why := fake.screen_reason(c, pc=from_pc(request))):
+            return err(why, 409 if from_pc(request) else 403)
         if isinstance(tools, dict) and isinstance(tools.get("web"), bool):
             c["tools"] = {"web": tools["web"], "webBy": "pc" if from_pc(request) else "device"}
-        return web.json_response(fake.chat_public(c["id"]))
+        if isinstance(screen, bool):
+            if screen:
+                fake.screen_armed.add(c["id"])
+                fake.screen_why.pop(c["id"], None)
+                fake.emit()
+            else:
+                fake.screen_disarm(c["id"])
+        elif not from_pc(request) and ("systemPrompt" in data or isinstance(tools, dict)):
+            dev = device_for(request)
+            fake.screen_disarm(c["id"], f"Switched off: this chat was changed from {(dev or {}).get('name') or 'another device'}.")
+        problem = effort_problem(data)
+        if problem:
+            return problem
+        if data.get("effort") is not None:
+            set_level(c, data["effort"])
+        return web.json_response(fake.chat_public(c["id"], from_pc(request)))
 
     @routes.delete("/api/chats/{id}")
     async def chat_delete(request):
@@ -2028,7 +2522,7 @@ def create_app(fake: Fake) -> web.Application:
         if images and not fake.models.get(fake.current, {}).get("vision"):
             return err("This model can't see images. Pick a model that supports images.")
         force = data.get("force", "")
-        problem = force_problem(c, force)
+        problem = force_problem(c, force) or effort_problem(data)
         if problem:
             return problem
         await late("send")
@@ -2040,10 +2534,19 @@ def create_app(fake: Fake) -> web.Application:
         if images:
             msg["images"] = images[:8]
         c["messages"].append(msg)
+        if c["id"] in fake.screen_armed and fake.settings.get("screenControl") is True:
+            if from_pc(request):
+                fake.screen_pending.add(c["id"])
+            else:  # only the PC itself may start a screen run: this one switches the chat off
+                from oracle import screen as real
+
+                dev = device_for(request)
+                fake.screen_disarm(c["id"], f"Switched off: this chat was changed from {(dev or {}).get('name') or 'another device'}.")
+                fake.screen_owed[c["id"]] = real.SKIPPED_NOTICE.format(reason=real.SKIP_NOT_PC)
         if not c["title"]:
             first = (content.strip().splitlines() or ["Image"])[0]
             c["title"] = first if len(first) <= 60 else first[:60].rsplit(" ", 1)[0] + "…"
-        aid = fake.start_reply(c["id"], force)
+        aid = fake.start_reply(c["id"], force, data.get("effort"))
         return web.json_response({"message": msg, "assistantId": aid})
 
     @routes.post("/api/chats/{id}/regenerate")
@@ -2053,18 +2556,21 @@ def create_app(fake: Fake) -> web.Application:
             return err("This chat was deleted.", 404)
         if c["id"] in fake.tasks:
             return err("Oracle is still writing a reply in this chat.", 409)
-        force = (await body(request)).get("force", "")
-        problem = force_problem(c, force)
+        data = await body(request)
+        force = data.get("force", "")
+        problem = force_problem(c, force) or effort_problem(data)
         if problem:
             return problem
         if c["messages"] and c["messages"][-1]["role"] == "assistant":
             c["messages"].pop()
-        return web.json_response({"assistantId": fake.start_reply(c["id"], force)})
+        return web.json_response({"assistantId": fake.start_reply(c["id"], force, data.get("effort"))})
 
     @routes.post("/api/chats/{id}/stop")
     async def chat_stop(request):
         c = get_chat(request)
-        if c and c["id"] in fake.tasks:
+        if c and fake.screen_run and fake.screen_run["chatId"] == c["id"]:
+            fake.stop_screen("chat")
+        elif c and c["id"] in fake.tasks:
             fake.tasks[c["id"]].cancel()
         return web.json_response({})
 
@@ -2077,8 +2583,12 @@ def create_app(fake: Fake) -> web.Application:
                                            "X-Accel-Buffering": "no"})
         await resp.prepare(request)
 
+        from oracle.gateway.server import public_event
+
+        pc = from_pc(request)
+
         async def send(ev: dict[str, Any]) -> None:
-            await resp.write(f"data: {json.dumps(ev)}\n\n".encode())
+            await resp.write(f"data: {json.dumps(ev if pc else public_event(ev))}\n\n".encode())
 
         cid = c["id"]
         if cid not in fake.tasks:
@@ -2332,7 +2842,7 @@ def create_app(fake: Fake) -> web.Application:
     @routes.post("/__preview/features")
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
-        fake.features = [f for f in request.query.get("list", "").split(",") if f in ("tools", "projects")]
+        fake.features = [f for f in request.query.get("list", "").split(",") if f in ("tools", "projects", "effort", "screen")]
         fake.emit()
         return web.json_response({"features": fake.features})
 
@@ -2406,7 +2916,14 @@ def create_app(fake: Fake) -> web.Application:
                     # A stale page listing a folder the PC removed meanwhile didn't add it: reload.
                     stale = loaded is not fake.settings and added <= {f.strip() for f in loaded["modelFolders"]}
                     return err(MSG_SETTINGS_STALE, 409) if stale else err(MSG_PC_ONLY_FOLDERS, 403)
+        if changed.get("screenControl") is True and not fake.settings.get("screenControl") and not fake.screen["checked"]:
+            return err(MSG_CHECK_PC_FIRST, 409)  # (on the PC, Oracle then asks with a native question: Yes here)
+        if changed.get("screenControl") is False and fake.settings.get("screenControl") is True:
+            fake.stop_screen("setting")
+            fake.screen_armed.clear()
         fake.settings.update(changed)
+        if "screenControl" in changed:
+            fake.emit()
         if "modelFolders" in changed:  # as in Oracle: new folders are read at once
             fake.rescan_soon()
         return web.json_response(fake.settings_out())
@@ -2515,6 +3032,7 @@ def create_app(fake: Fake) -> web.Application:
 
     app = web.Application(middlewares=[middleware], client_max_size=64 * 1024**2)
     app.on_response_prepare.append(security_headers)
+    add_screen_routes(routes, fake, from_pc=from_pc, pc_only=pc_only, body=body)
     app.add_routes(routes)
     return app
 

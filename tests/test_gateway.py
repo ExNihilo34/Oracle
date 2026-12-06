@@ -2759,7 +2759,7 @@ async def test_paired_devices_cannot_change_web_search_or_screen_control(client,
 
 async def test_status_lists_what_this_oracle_can_do(client, backend):
     st = await (await client.get("/api/status", headers=local(client))).json()
-    assert st["features"] == ["tools", "projects", "screen"]
+    assert st["features"] == ["tools", "projects", "screen", "effort"]
     assert st["screen"]["enabled"] is False and st["screen"]["active"] is False
     backend.features = []
     assert (await (await client.get("/api/status", headers=local(client))).json())["features"] == []
@@ -2935,6 +2935,10 @@ def test_public_views_copy_and_leave_the_rest_alone():
     for odd in (None, "x", [], {"messages": "x"}, {"messages": [None, {"steps": "x"}, {"steps": [None, 3]}]}):
         assert server_mod.public_chat(odd) == odd
     assert server_mod.public_status({"app": {}}) == {"app": {}}
+    # The PC's own keys (the chats switched on, the Settings lines) stay on the PC.
+    pc = {"screen": {"enabled": True, "active": False, "armed": ["c1"], "checkMessage": "This PC is ready.",
+                     "test": {"message": "9 of 9 buttons hit.", "secondsPerStep": 4}}}
+    assert server_mod.public_status(pc) == {"screen": {"enabled": True, "active": False}}
     assert server_mod.typed_line(5) == "Type (5 characters)" and server_mod.typed_line("x") == "Type (0 characters)"
 
 

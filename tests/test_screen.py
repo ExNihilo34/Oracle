@@ -908,6 +908,14 @@ async def test_first_call_must_look(tmp_path):
     assert first.text.startswith(screen.FIRST_LOOK)
     assert first.images and not first.acted and not fake.inputs
     assert "show" not in [n for n, a in fake.calls if a == ("asking",)]
+    # Nothing was clicked: the step says what happened, not what the model asked for.
+    assert first.step["title"] == "Looked at the screen"
+
+
+async def test_a_wait_keeps_its_own_title(tmp_path):
+    fake, ctl = setup(tmp_path)
+    (_look, waited), _, _ = await run_steps(ctl, [LOOK, {"action": "wait", "seconds": 1}])
+    assert not waited.acted and waited.step["title"] == "Waited"
 
 
 async def test_a_click_that_is_allowed(tmp_path):
@@ -1748,6 +1756,13 @@ def test_pointing_verdicts(scores, verdict, coords, habit_name):
                                  f"seconds per step."
     if habit_name == "swapped":
         assert out["message"] == screen.TEST_SWAPPED
+
+
+def test_pointing_verdict_leaves_out_a_speed_under_half_a_second():
+    assert screen.pointing_verdict({"grid": 9, "pixels": 0, "swapped": 0}, seconds=0.2)["message"] == \
+        "9 of 9 buttons hit. Good enough for screen control."
+    assert screen.pointing_verdict({"grid": 9, "pixels": 0, "swapped": 0}, seconds=0.6)["message"].endswith(
+        "About 1 second per step.")
 
 
 def test_pointing_answer_reads_what_models_send():

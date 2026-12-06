@@ -6,6 +6,9 @@ import { h, icon, iconButton, progressBar, setProgress, coarsePointer, kbd, pct 
 import { state, on } from './store.js';
 import { toast } from './toasts.js';
 import { hasTools, openToolsMenu, toolPills, TOOLS_TIP } from './toolsmenu.js';
+import { effortButton } from './effortpicker.js';
+import { chatLevel } from './effort.js';
+import { screenRunning, T as SCREEN_T } from './screenstate.js';
 
 const MAX_IMAGES = 8;
 const MAX_SIDE = 1600;
@@ -72,11 +75,13 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   const modelBtn = h('button', { type: 'button', class: 'model-btn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'data-tip': 'Choose a model' },
     ring, modelName, icon('chevronDown', 14));
   const pills = toolPills();
+  // Thinking: Auto / Off / Low / Medium / High for this chat (ui/effortpicker.js), left of the model button.
+  const effort = effortButton({ openModelPicker: () => openModelPicker(modelBtn, { placement: 'top-end' }) });
   const sendBtn = h('button', { type: 'submit', class: 'send-btn', 'aria-label': 'Send message', 'data-tip': 'Send message', 'data-kbd': kbd('enter') }, icon('arrowUp', 18));
   const thumbs = h('div', { class: 'attachments', hidden: true });
   const form = h('form', { class: 'composer', novalidate: true, 'aria-label': 'Message' },
     thumbs, textarea,
-    h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, modelBtn, sendBtn));
+    h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, effort.el, modelBtn, sendBtn));
   const statusEl = h('div', { class: 'composer-status', 'aria-live': 'polite' });
 
   // ---- behaviour -------------------------------------------------------------------------
@@ -91,7 +96,8 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
 
   function canSend() {
     const m = modelInfo();
-    return m.usable && (textarea.value.trim().length > 0 || attachments.length > 0) && !attachments.some((a) => !a.data);
+    // While Oracle controls the PC, Send waits (design 1.4; the PC would answer 423).
+    return m.usable && !screenRunning() && (textarea.value.trim().length > 0 || attachments.length > 0) && !attachments.some((a) => !a.data);
   }
 
   function updateButtons() {
@@ -154,6 +160,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     if (m.state === 'loading') key = `loading:${m.name}`;
     else if (!m.id && state.status) key = 'none';
     else if (m.state === 'failed') key = `failed:${m.name}`;
+    if (screenRunning()) key = 'screen';
     if (conn === 'offline' || conn === 'reconnecting') key = '';
     if (key !== statusKey) {
       statusKey = key;
@@ -165,6 +172,8 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
         const pick = h('button', { type: 'button', class: 'link-btn' }, 'Choose a model');
         pick.addEventListener('click', () => openModelPicker(modelBtn, { placement: 'top-end' }));
         statusEl.append(h('span', {}, 'No model selected.'), pick);
+      } else if (key === 'screen') {
+        statusEl.append(h('span', { class: 'status-screen' }, SCREEN_T.sendLocked));
       } else if (key.startsWith('failed')) {
         const pick = h('button', { type: 'button', class: 'link-btn' }, 'Choose another');
         pick.addEventListener('click', () => openModelPicker(modelBtn, { placement: 'top-end' }));
@@ -186,7 +195,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     if (!canSend()) return;
     const content = textarea.value.replace(/\s+$/, '');
     const images = attachments.map((a) => a.data);
-    onSend({ content, images });
+    onSend({ content, images, effort: chatLevel() });
     textarea.value = '';
     attachments = [];
     renderThumbs();

@@ -59,12 +59,12 @@ def _models() -> list[dict[str, Any]]:
         {"id": CURRENT_MODEL, "name": "Gemma 3 4B", "quant": "Q4_K_M", "params": "4B", "arch": "gemma3",
          "sizeBytes": 2_500_000_000, "contextMax": 131072, "vision": True, "source": "folder",
          "path": "C:/Models/gemma-3-4b-it-Q4_K_M.gguf", "state": "loaded", "progress": 1.0, "current": True,
-         "settings": {}, "fit": "gpu", "fitText": "Fits your GPU", "usable": True, "problem": ""},
+         "settings": {}, "fit": "gpu", "fitText": "Fits your GPU", "usable": True, "problem": "", "thinking": False},
         {"id": "qwen3-8b-Q4_K_M", "name": "Qwen3 8B", "quant": "Q4_K_M", "params": "8B", "arch": "qwen3",
          "sizeBytes": 5_000_000_000, "contextMax": 40960, "vision": False, "source": "folder",
          "path": "C:/Models/qwen3-8b-Q4_K_M.gguf", "state": "loading", "progress": 0.4, "current": False,
          "settings": {"thinking": "on"}, "fit": "gpu", "fitText": "Fits your GPU", "usable": True,
-         "problem": ""},
+         "problem": "", "thinking": True},
         {"id": "unsloth/Apertus-8B-GGUF:Q4_K_M", "name": "Apertus 8B", "quant": "Q4_K_M", "params": "8B",
          "arch": "apertus", "sizeBytes": 5_100_000_000, "contextMax": 65536, "vision": False,
          "source": "cache", "path": "", "state": "unloaded", "progress": 0.0, "current": False, "settings": {},
@@ -107,6 +107,22 @@ class FakeSubscription:
             self._queue.put_nowait(None)
         except asyncio.QueueFull:
             pass
+
+
+def _given(**kwargs: Any) -> dict[str, Any]:
+    """The keyword arguments that were given (not None), for the recorded calls: a test that
+    doesn't use a newer argument sees the same record as before it existed."""
+    return {k: v for k, v in kwargs.items() if v is not None}
+
+
+def _set_effort(chat: dict[str, Any], effort: Optional[str]) -> None:
+    """Chat.effort as the PC keeps it: "auto" is not stored; None leaves it as it is."""
+    if effort is None:
+        return
+    if effort == "auto":
+        chat.pop("effort", None)
+    else:
+        chat["effort"] = effort
 
 
 class FakeBackend:
@@ -373,11 +389,13 @@ class FakeBackend:
 
     async def update_chat(self, chat_id: str, title: Optional[str] = None, system_prompt: Optional[str] = None,
                           starred: Optional[bool] = None, *, project_id: Optional[str] = None,
-                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> dict[str, Any]:
+                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
+                          effort: Optional[str] = None) -> dict[str, Any]:
         self._call("update_chat", chat_id, title, system_prompt, starred, project_id=project_id, tools=tools,
-                   from_pc=from_pc, by=by)
+                   from_pc=from_pc, by=by, **_given(effort=effort))
         chat = self._chat(chat_id)
         self._set_chat_extras(chat, project_id, tools, by)
+        _set_effort(chat, effort)
         if title is not None:
             chat["title"] = title
         if system_prompt is not None:
@@ -399,8 +417,10 @@ class FakeBackend:
             raise UserError(MSG_WEB_OFF_IN_CHAT, 409)
 
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
-                           from_pc: bool = False, via: str = "", force: str = "") -> tuple[dict[str, Any], str]:
-        self._call("send_message", chat_id, content, images, from_pc=from_pc, via=via, force=force)
+                           from_pc: bool = False, via: str = "", force: str = "",
+                           effort: Optional[str] = None) -> tuple[dict[str, Any], str]:
+        self._call("send_message", chat_id, content, images, from_pc=from_pc, via=via, force=force,
+                   **_given(effort=effort))
         chat = self._chat(chat_id)
         if chat_id in self._tasks:
             raise UserError("Oracle is still writing a reply in this chat.", 409)
@@ -415,15 +435,18 @@ class FakeBackend:
         chat["messages"].append(user)
         if not chat["title"]:
             chat["title"] = content.strip().splitlines()[0][:60] if content.strip() else "Image"
+        _set_effort(chat, effort)
         assistant_id = self._start_reply(chat)
         return copy.deepcopy(user), assistant_id
 
-    async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "") -> str:
-        self._call("regenerate", chat_id, from_pc=from_pc, force=force)
+    async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
+                         effort: Optional[str] = None) -> str:
+        self._call("regenerate", chat_id, from_pc=from_pc, force=force, **_given(effort=effort))
         chat = self._chat(chat_id)
         if chat_id in self._tasks:
             raise UserError("Oracle is still writing a reply in this chat.", 409)
         self._check_force(chat, force)
+        _set_effort(chat, effort)
         if chat["messages"] and chat["messages"][-1]["role"] == "assistant":
             chat["messages"].pop()
         return self._start_reply(chat)

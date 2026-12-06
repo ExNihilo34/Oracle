@@ -391,7 +391,7 @@ def _app(tmp_path: Path):
 
 
 async def test_the_app_accepts_the_new_settings(tmp_path: Path) -> None:
-    from oracle.schema import MSG_NOT_YET, NotYet, UserError
+    from oracle.schema import MSG_NOT_YET, UserError
 
     app = _app(tmp_path)
     loaded = app.settings()
@@ -436,45 +436,40 @@ async def test_the_app_accepts_the_new_settings(tmp_path: Path) -> None:
         await app.update_settings({"screenKeepDays": 2})
     with pytest.raises(UserError, match="must start with http:// or https://"):
         await app.update_settings({"searxngUrl": "nas:8888"})
-    # Screen control can't be switched on before it exists; off is what it is.
-    with pytest.raises(NotYet) as refused:
+    # Screen control can't be switched on before "Check this PC" has passed; off is what it is.
+    with pytest.raises(UserError) as refused:
         await app.update_settings({"screenControl": True})
-    assert (refused.value.message, refused.value.status) == (MSG_NOT_YET, 501)
+    assert (refused.value.message, refused.value.status) == ("Check this PC first.", 409)
     assert MSG_NOT_YET == "This isn't available yet."
     assert app.settings()["screenControl"] is False
     assert (await app.update_settings({**app.settings(), "userName": "Neo"}))["userName"] == "Neo"
 
 
-async def test_the_toolkit_is_not_wired_in_yet(tmp_path: Path) -> None:
-    """What the App answers until the later parts fill it in: only the parts that are there are
-    listed in Status.features (web search is), every missing method says so plainly, and what
+async def test_the_toolkit_is_wired_in(tmp_path: Path) -> None:
+    """What the App answers now that the parts are there: only the parts that are there are
+    listed in Status.features, the test report says plainly that it isn't there yet, and what
     always works already works."""
     from oracle.schema import MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Backend, NotFound, NotYet, UserError
 
     app = _app(tmp_path)
-    assert app.status()["features"] == ["tools", "projects"] and "screen" not in app.status()
-    assert app.toolkit is not None and app.project_store is not None and app.screen is None
+    assert app.status()["features"][:3] == ["tools", "projects", "screen"]
+    assert app.toolkit is not None and app.project_store is not None and app.screen is not None
+    screen = app.screen
     store = app.project_store
     assert isinstance(app.toolstate, config.ToolState) and app.toolstate.path == app.paths.toolstate_file
     # Status.features lists a part as soon as it is there.
     toolkit, app.toolkit = app.toolkit, None
-    app.project_store = object()
-    assert app.status()["features"] == ["projects"]
-    app.toolkit, app.screen = object(), object()
-    assert app.status()["features"] == ["tools", "projects", "screen"]
-    app.screen = None
+    app.project_store, app.screen = object(), None
+    assert app._features()[:1] == ["projects"]
+    app.toolkit, app.screen = object(), screen
+    assert app._features()[:3] == ["tools", "projects", "screen"]
     app.toolkit, app.project_store = toolkit, store
 
     pid, fid = "abcdef1234567890", "abcdef123456"
-    stubs = [
-        lambda: app.screen_check(), lambda: app.screen_test(),
-        lambda: app.delete_screenshots(), lambda: app.diagnose(),
-    ]
-    for call in stubs:
-        with pytest.raises(NotYet) as refused:
-            await call()
-        assert (refused.value.message, refused.value.status) == (MSG_NOT_YET, 501)
-    with pytest.raises(NotYet):
+    with pytest.raises(NotYet) as refused:
+        await app.diagnose()
+    assert (refused.value.message, refused.value.status) == (MSG_NOT_YET, 501)
+    with pytest.raises(NotFound, match="That screenshot isn't there any more."):
         app.screenshot_path(pid, "abcdefabcdef", 1)
     # Projects are wired in: a project that isn't there is simply not found.
     assert await app.projects() == []
@@ -487,19 +482,20 @@ async def test_the_toolkit_is_not_wired_in_yet(tmp_path: Path) -> None:
     for call in (lambda: app.check_project_upload(pid, 100), lambda: app.project_file_path(pid, fid)):
         with pytest.raises(NotFound):
             call()
-    # No screen run can exist: nothing is locked, guarded actions pass, and stopping always works.
+    # No screen run: nothing is locked, guarded actions pass (screen control is off), and stopping
+    # always works.
     assert app.locked_reason(from_pc=True) == "" and app.locked_reason(from_pc=False) == ""
     assert await app.confirm_native("pair-code") is True and await app.confirm_native("searxngUrl") is True
     assert await app.stop_screen() is None
 
     # Chats take the new arguments. "No project" and "off" are what every chat has; a project
-    # must exist, and screen control waits.
+    # must exist, and screen control is switched on only when it can be.
     chat = await app.create_chat("T", "", project_id="", tools=None, from_pc=True, by="pc")
     chat = await app.update_chat(chat["id"], title="T2", project_id="", tools={"web": False, "screen": False},
                                  from_pc=False, by="abcdef12")
     assert chat["title"] == "T2"
     assert (await app.update_chat(chat["id"], starred=True, project_id=None, tools={}))["starred"] is True
-    for kwargs, refusal in (({"project_id": pid}, NotFound), ({"tools": {"screen": True}}, NotYet)):
+    for kwargs, refusal in (({"project_id": pid}, NotFound), ({"tools": {"screen": True}}, UserError)):
         with pytest.raises(refusal):
             await app.create_chat("T", "", **kwargs)
         with pytest.raises(refusal):

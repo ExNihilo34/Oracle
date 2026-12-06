@@ -16,6 +16,7 @@ export const state = {
   drawerOpen: false,
   search: '',
   draftTools: null, // {web} chosen in the "+" menu before the new chat exists (ui/toolsmenu.js)
+  draftEffort: null, // the thinking level chosen before the new chat exists (ui/effort.js)
   projects: [], // ProjectSummary[] (ui/projectops.js)
   projectsLoaded: false,
   projectsError: '', // the last load failed: the pages keep what they had, greyed

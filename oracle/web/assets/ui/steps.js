@@ -14,6 +14,8 @@ const STEP_ICONS = { search: 'search', page: 'fileText', files: 'folder', screen
 /** The summary phrase that says every web search of a reply failed (shown in the warning colour). */
 export const FAILED_PHRASE = "Web search didn't work";
 const MAX_CITE = 999;
+/** A screen step waiting for the person at the PC (design 1.4). */
+export const SCREEN_WAITING = 'Waiting for your answer on the bar at the bottom of the screen.';
 
 const str = (v) => (typeof v === 'string' ? v : '');
 const isStep = (s) => !!s && typeof s === 'object' && !Array.isArray(s) && typeof s.id === 'string' && !!s.id;
@@ -121,7 +123,7 @@ export function summaryParts(summary) {
 
 /** The line of a step that is shown while it runs: "Searching the web…", "Reading example.org…". */
 export function activeLabel(step) {
-  if (step.status === 'waiting') return 'Waiting for your answer on the bar…';
+  if (step.status === 'waiting') return step.kind === 'screen' ? SCREEN_WAITING : 'Waiting for your answer on the bar…';
   const title = str(step.title).trim() || 'Using a tool';
   return /[….]$/.test(title) ? title : `${title}…`;
 }
@@ -335,6 +337,26 @@ export function setFileSourceOpener(fn) {
   openFileSource = typeof fn === 'function' ? fn : null;
 }
 
+let shotSource = null;
+/**
+ * Who knows a screen step's screenshot (the PC's own page only): fn(step) -> {src, open()} or null.
+ * Until one is set, screen steps have no picture.
+ */
+export function setShotSource(fn) {
+  shotSource = typeof fn === 'function' ? fn : null;
+}
+
+function shotThumb(step) {
+  let shot = null;
+  try { shot = shotSource ? shotSource(step) : null; } catch { shot = null; }
+  if (!shot || typeof shot.src !== 'string') return null;
+  const img = el('img', { src: shot.src, alt: '', width: '96', height: '54', loading: 'lazy', decoding: 'async' });
+  img.addEventListener('error', () => btn.remove()); // deleted meanwhile (its days were up)
+  const btn = el('button', { type: 'button', class: 'step-shot', 'aria-label': 'Open the screenshot of this step' }, img);
+  btn.addEventListener('click', () => shot.open?.());
+  return btn;
+}
+
 /** One step line of the opened work row: icon, title, detail, then the result or the error. */
 export function stepLine(step) {
   const status = statusOf(step);
@@ -344,10 +366,13 @@ export function stepLine(step) {
     svg(stepIcon(step.kind), 16, 'step-icon'),
     el('span', { class: 'step-title' }, str(step.title).trim() || 'Used a tool'),
     str(step.detail).trim() ? el('span', { class: 'step-detail' }, step.detail) : null,
-    result ? el('span', { class: 'step-result' }, result) : null);
+    result ? el('span', { class: 'step-result' }, result) : null,
+    step.kind === 'screen' && step.shot ? shotThumb(step) : null);
   const kids = [head];
   if (failed && str(step.error).trim()) kids.push(el('div', { class: 'step-error' }, step.error));
-  if (status === 'waiting' && str(step.ask).trim()) kids.push(el('div', { class: 'step-ask' }, step.ask));
+  // (Another device gets the same words for the detail and the question of a typing step: once is enough.)
+  if (status === 'waiting' && str(step.ask).trim() && str(step.ask).trim() !== str(step.detail).trim()) kids.push(el('div', { class: 'step-ask' }, step.ask));
+  if (status === 'waiting' && step.kind === 'screen') kids.push(el('div', { class: 'step-ask step-wait' }, SCREEN_WAITING));
   return el('div', { class: `step is-${status}`, 'data-step': step.id }, kids);
 }
 

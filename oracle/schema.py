@@ -65,6 +65,8 @@ class CurrentModel(TypedDict, total=False):
     vision: bool  # accepts images
     tools: bool  # its chat template can call tools; absent = not known yet (never loaded, or not asked)
     contextSize: int  # the real context size in tokens, once the model is loaded
+    thinking: bool  # it can think before it answers; absent = not known (never loaded, or not asked)
+    effort: list[str]  # the levels the picker offers besides "auto" (some of EFFORTS); [] when it can't think
 
 
 class DownloadStatus(TypedDict, total=False):
@@ -101,7 +103,13 @@ class RemoteStatus(TypedDict, total=False):
 # What a PC's Oracle can do, as listed in Status.features. Clients show Projects, the tools menu
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
-FEATURES = ("tools", "projects", "screen")
+FEATURES = ("tools", "projects", "screen", "effort")
+
+# How much the model thinks before it answers (the picker in the message box): Chat.effort,
+# the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
+# (Settings → Models → Thinking); it is never stored (an absent Chat.effort means "auto").
+EFFORTS = ("auto", "off", "low", "medium", "high")
+MSG_EFFORT = "“effort” must be “auto”, “off”, “low”, “medium” or “high”."  # 400 for any other value
 
 
 class ScreenStatus(TypedDict, total=False):
@@ -208,6 +216,7 @@ class Model(TypedDict, total=False):
     usable: bool  # False when Oracle cannot load it (see problem)
     problem: str
     tools: bool  # can call tools, as seen the last time it was loaded; absent = never loaded
+    thinking: bool  # can think before it answers, as seen the last time it was loaded; absent = not known
 
 
 class CatalogEntry(TypedDict, total=False):
@@ -340,6 +349,8 @@ class Message(TypedDict, total=False):
     sources: list[Source]  # assistant: what the reply could cite (at most MAX_SOURCES)
     notices: list[str]  # assistant: quiet lines under the reply (at most MAX_NOTICES of MAX_NOTICE_CHARS)
     stepsSummary: str  # assistant: "Thought for 9 s · Searched the web · Read a page"
+    effort: str  # assistant: the thinking level it was written with ("off" ... "high"); absent = "auto"
+    retryEffort: str  # assistant: the level its "used all its room for thinking" error suggests trying
 
 
 class ChatTools(TypedDict, total=False):
@@ -363,6 +374,7 @@ class Chat(TypedDict, total=False):
     projectId: str  # the project this chat belongs to; absent = none
     tools: ChatTools  # absent = web search off
     systemPromptBy: str  # who last changed systemPrompt: "pc" or a device id; absent = not known
+    effort: str  # the chat's thinking level ("off", "low", "medium", "high"); absent = "auto"
 
 
 class ChatSummary(TypedDict, total=False):
@@ -649,14 +661,19 @@ class Backend(Protocol):
     async def update_chat(self, chat_id: str, title: Optional[str] = None,
                           system_prompt: Optional[str] = None,
                           starred: Optional[bool] = None, *, project_id: Optional[str] = None,
-                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> Chat:
-        """``project_id``: None = leave as it is, "" = no project."""
+                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
+                          effort: Optional[str] = None) -> Chat:
+        """``project_id``: None = leave as it is, "" = no project. ``effort``: None = leave as it
+        is, else one of EFFORTS ("auto" removes the chat's level)."""
     async def delete_chat(self, chat_id: str) -> None: ...
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
-                           from_pc: bool = False, via: str = "", force: str = "") -> tuple[Message, str]:
+                           from_pc: bool = False, via: str = "", force: str = "",
+                           effort: Optional[str] = None) -> tuple[Message, str]:
         """``force``: "" or "web_search" (the reply's first step must be a search; 409 with a
-        plain sentence when that isn't possible in this chat)."""
-    async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "") -> str: ...
+        plain sentence when that isn't possible in this chat). ``effort``: None = the chat's own
+        level, else one of EFFORTS, which also becomes the chat's level."""
+    async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
+                         effort: Optional[str] = None) -> str: ...
     async def stop_generation(self, chat_id: str) -> None: ...
     def stream_chat(self, chat_id: str) -> AsyncIterator[StreamEvent]: ...
 

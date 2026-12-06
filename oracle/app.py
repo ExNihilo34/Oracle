@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import json
 import logging
 import math
 import os
@@ -20,6 +21,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from oracle import APP_NAME, __version__
 from oracle import chats as chats_mod
@@ -29,6 +31,7 @@ from oracle import llamasrv
 from oracle import models as models_mod
 from oracle import projects as projects_mod
 from oracle import remote as remote_mod
+from oracle import screen as screen_mod
 from oracle import toolkit as toolkit_mod
 from oracle import websearch
 from oracle.config import (
@@ -36,6 +39,8 @@ from oracle.config import (
     clean_searxng_url, default_settings,
 )
 from oracle.schema import (
+    MSG_LOCKED_DEVICE,
+    MSG_LOCKED_PC,
     MSG_PROJECT_GONE,
     MSG_SETTINGS_STALE,
     CatalogEntry,
@@ -113,10 +118,49 @@ MSG_SCREEN_KEEP_DAYS = "Screenshots can be kept for 0 days (deleted after each r
 # to the chat or to its project. {device} is the device's name.
 MSG_DISARMED_BY_DEVICE = "Switched off: this chat was changed from {device}."
 ANOTHER_DEVICE = "another device"
+# Screen control (design 1.4, 3.5, 3.6): the native questions and the answers around them.
+SCREEN_QUESTION_TITLE = "Oracle: screen control"
+SCREEN_QUESTION = ("Allow Oracle to control the mouse and keyboard of this PC?\n\n"
+                   "The model will be able to click and type in your programs, only in chats where you switch it "
+                   "on. It asks before every action. It can make mistakes, so watch while it works. Press Esc at "
+                   "any time to stop it.")
+CONFIRM_TITLE = "Oracle: please confirm"
+CONFIRM_QUESTIONS = {
+    "pair-code": "Make a pairing code for a new device?", "api-key": "Make a new API key?",
+    "remote": "Change remote access?", "requireLoginOnPC": 'Change "Require pairing on this PC"?',
+    "searxngUrl": "Change the SearXNG address?",
+}
+CONFIRM_WHY = "You are seeing this because screen control is switched on."
+MSG_SCREEN_STAYS_OFF = "Screen control stays off."
+MSG_CHECK_PC_FIRST = "Check this PC first."
+MSG_SHOT_GONE = "That screenshot isn't there any more."
+MSG_TEST_NEEDS_MODEL = "Load a model first. Then test it."
+MSG_TEST_NEEDS_VISION = "This model can't see pictures, so it can't be tested for screen control."
+MSG_TEST_NEEDS_TOOLS = "This model can't use tools, so it can't be tested for screen control."
+SCREEN_TICK_SECONDS = 60.0  # how often switched-on chats are checked for their 30 minutes
+SCREEN_PURGE_SECONDS = 24 * 3600.0  # screenshots past their keep-days are removed once a day
 _MODEL_SETTINGS_KEYS = {
     "contextSize", "gpuLayers", "thinking", "temperature", "topP", "topK", "minP",
     "presencePenalty", "vision", "systemPrompt",
 }
+
+
+async def _test_pointer(model_id: str, messages: list[dict], on_delta: Any, *, extra: Optional[dict] = None) -> dict:
+    """The model of "Test this model" with ORACLE_TEST_SCREEN=fake: it points at the middle of the
+    button it was asked for, so the browser smoke test can switch screen control on."""
+    text = ""
+    for part in (messages[-1].get("content") if messages else None) or []:
+        if isinstance(part, dict) and part.get("type") == "text":
+            text = str(part.get("text") or "")
+    found = re.search(r"labelled (\d+)", text)
+    rect = dict(screen_mod.POINTING_BUTTONS).get(int(found.group(1))) if found else None
+    if rect is None:
+        return {"content": "", "stats": {"promptTokens": 40}}
+    w, h = screen_mod.PICTURE_SIZE
+    x = (rect[0] + rect[2]) * 500 // w
+    y = (rect[1] + rect[3]) * 500 // h
+    call = {"id": "call_test", "name": "computer", "arguments": json.dumps({"action": "left_click", "x": x, "y": y})}
+    return {"content": "", "toolCalls": [call], "stats": {"promptTokens": 940}}
 
 
 class _Subscription:
@@ -236,17 +280,29 @@ class App:
         # (see _features), and until then the Backend methods of a part answer NotYet.
         # Projects: folders under projects/, files read one at a time in a child process.
         self.project_store: Any = projects_mod.ProjectStore(self.paths.projects_dir, tokenize=self._count_tokens)
-        self.screen: Any = None  # oracle.screen.ScreenController
+        # Screen control: one controller for the whole PC. Its backend is Windows' own (WinScreen),
+        # a drawn stand-in when ORACLE_TEST_SCREEN=fake (never in the installed program), or None
+        # elsewhere: then screen control simply isn't available, but its banner and Stop are.
+        backend = screen_mod.make_backend()
+        self.screen_testing = isinstance(backend, screen_mod.TestScreen)
+        self.screen: Any = screen_mod.ScreenController(
+            backend, settings=lambda: self.config.get()["settings"], state=self.toolstate,
+            shots_dir=self.paths.screens_dir, on_change=self._emit, names=self._screen_names,
+            ports=self._screen_ports)
+        self._armed_seen: set[str] = set()  # chats switched on here (Status.screen.armed reads them)
+        self._owed: dict[str, str] = {}  # chat id -> the notice owed to the reply of a device's message
         self.toolkit: Any = toolkit_mod.Toolkit(  # tools in chats, web search, project knowledge
             settings=lambda: self.config.get()["settings"], caps=self.caps.get, fetch_caps=self.caps.current,
             sees_pictures=self._model_vision, router=self._router_client, search=search, pages=pages,
             projects=self.project_store,
             test_tools=toolkit_mod.make_test_tools() if self.testing else (), caps_reported=self.caps.reported,
-            model_name=self._model_name, device_name=self._device_name)
+            model_name=self._model_name, device_name=self._device_name, screen=self.screen,
+            screen_key=self._screen_key, screen_stop=self._screen_stop, sampling_changed=self._sampling_changed,
+            screen_owed=self._screen_owed)
         self.chat_manager = chats_mod.ChatManager(
             self.chat_store, self._complete, self._current_model, self._ensure_loaded,
             sees_pictures=self._model_vision, tools=self.toolkit, control_tags=self._control_tags,
-            load_epoch=lambda: self.caps.epoch)
+            load_epoch=lambda: self.caps.epoch, effort=self._effort)
         cfg = self.config.get()
         # remote.json remembers the port last shared through Tailscale, so that share is still
         # recognised as Oracle's own after the port changes (--port).
@@ -283,11 +339,13 @@ class App:
             await self.project_store.start()  # files left waiting at the last exit are read now
         except Exception:  # noqa: BLE001 - Projects still open; reading starts with the next upload
             log.exception("starting to read project files failed")
+        self._spawn(self._screen_loop())  # screenshots past their days go now and once a day
         self._emit()
 
     async def stop(self) -> None:
         self._stopping = True  # from now on _spawn() starts no new work
         self._find_cancel.set()  # a search for models ends its thread at the next folder
+        self.screen.stop("quit")  # first: no more input, before anything else is taken down
         await self._cancel_background(STOP_TASKS_SECONDS)
         try:
             await asyncio.wait_for(self.chat_manager.shutdown(), 5)
@@ -417,13 +475,97 @@ class App:
             "hardware": {"text": hardware_mod.summary(self._hw) if self._hw else "Checking your PC…"},
             "firstRun": not (engine_ready and has_models),
             "features": self._features(),
+            "screen": self._screen_status(cfg),
         }
 
     def _features(self) -> list[str]:
         """Status.features: the parts of the toolkit this Oracle really has. Clients show
         Projects, the tools menu and the screen-control banner only for a name listed here."""
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
-        return [name for name, part in parts if part is not None]
+        return [name for name, part in parts if part is not None] + ["effort"]
+
+    # -- screen control: the parts the status and the toolkit read --------------------------
+
+    def _screen_status(self, cfg: dict) -> dict:
+        """Status.screen as the PC sees it (the gateway takes typed text out for other readers),
+        with ``armed``: the chats switched on for screen control right now; ``checkMessage``: the
+        sentence of the last "Check this PC"; ``test``: the loaded model's "Test this model"
+        sentence and seconds per step (absent when it wasn't tested)."""
+        mid = cfg["lastModelId"]
+        key = self._screen_key(mid) if mid else ""
+        out = self.screen.state(for_pc=True, model_key=key)
+        armed = sorted(cid for cid in self._armed_seen if self.screen.armed(cid))
+        self._armed_seen.intersection_update(armed)
+        out["armed"] = armed
+        try:
+            check = self.toolstate.screen_check() or {}
+            result = self.screen.model_result(key) if key else None
+        except Exception:  # noqa: BLE001 - only what Settings shows under its buttons
+            check, result = {}, None
+        out["checkMessage"] = check.get("message") if isinstance(check.get("message"), str) else ""
+        if isinstance(result, dict):
+            seconds = result.get("secondsPerAnswer")
+            out["test"] = {"message": result.get("message") if isinstance(result.get("message"), str) else "",
+                           "secondsPerStep": round(seconds) if isinstance(seconds, (int, float)) else 0}
+        return out
+
+    def _screen_key(self, mid: str) -> str:
+        """The key a model's pointing test is kept under: its id and its projector file."""
+        projector = next((m.mmproj for m in self._local if m.id == mid and m.mmproj), None)
+        return screen_mod.model_key(mid, projector)
+
+    def _screen_names(self) -> list[str]:
+        """This PC's names on Tailscale (rule 13: never typed by screen control)."""
+        url = self._remote_status.get("url") or ""
+        try:
+            host = urlsplit(str(url)).hostname or ""
+        except ValueError:
+            host = ""
+        return [n for n in dict.fromkeys((host, host.split(".")[0])) if n and n not in ("127.0.0.1", "localhost")]
+
+    def _screen_ports(self) -> list[int]:
+        """Oracle's own ports (rule 8: a window showing one of them is Oracle's)."""
+        cfg = self.config.get()
+        ports = [cfg.get("port"), cfg.get("classicPort"), getattr(self.gateway, "port", None)]
+        return sorted({p for p in ports if isinstance(p, int) and not isinstance(p, bool) and p > 0})
+
+    def _screen_stop(self, chat_id: str, notice: str) -> None:
+        """The person stopped a screen run on the PC (Esc, a corner, the bar, the tray): the
+        reply stops like any stopped reply, with the run's notice."""
+        self.chat_manager.stop_soon(chat_id, notice)
+
+    def _screen_owed(self, chat_id: str) -> str:
+        return self._owed.pop(chat_id, "")
+
+    def _owe_notice(self, chat_id: str) -> None:
+        """A message from another device goes to a chat switched on for screen control: its
+        reply says that screen control was skipped (the chat is switched off by the write)."""
+        if self.screen.armed(chat_id):
+            self._owed[chat_id] = screen_mod.SKIPPED_NOTICE.format(reason=screen_mod.SKIP_NOT_PC)
+
+    def _sampling_changed(self, mid: str) -> bool:
+        own = self.config.get()["models"].get(mid, {})
+        return any(key in own for key in ("temperature", "topP", "topK"))
+
+    def _arm(self, chat_id: str) -> None:
+        self.screen.arm(chat_id)
+        self._armed_seen.add(chat_id)
+
+    async def _screen_loop(self) -> None:
+        """Screenshots past their keep-days go at start and once a day; a chat whose 30 minutes
+        are over is shown as switched off."""
+        purged = -math.inf
+        while True:
+            if time.monotonic() - purged >= SCREEN_PURGE_SECONDS:
+                purged = time.monotonic()
+                try:
+                    await asyncio.to_thread(self.screen.purge)
+                except Exception:  # noqa: BLE001 - tried again tomorrow
+                    log.exception("removing old screenshots failed")
+            before = set(self._armed_seen)
+            if before and {cid for cid in before if self.screen.armed(cid)} != before:
+                self._emit()
+            await asyncio.sleep(SCREEN_TICK_SECONDS)
 
     def subscribe(self) -> _Subscription:
         sub = _Subscription(self)
@@ -514,6 +656,8 @@ class App:
             current = self.config.get()["lastModelId"]
             items = [(mid, name, mid == current) for mid, name in self._model_names()]
             self.tray.set_models(items)
+            if hasattr(self.tray, "set_screen_active"):  # the active icon and "Stop screen control"
+                self.tray.set_screen_active(bool((st.get("screen") or {}).get("active")))
         except Exception:  # noqa: BLE001
             log.exception("tray update failed")
 
@@ -543,7 +687,33 @@ class App:
             out["tools"] = caps.tools
             if caps.n_ctx > 0:
                 out["contextSize"] = caps.n_ctx
+        thinking = self._known_thinking(mid)
+        if thinking is not None:  # (the picker in the message box; from the last load when not loaded now)
+            out["thinking"] = thinking.thinking is True
+            out["effort"] = llamasrv.effort_choices(thinking)
         return out
+
+    def _known_thinking(self, model_id: str) -> Optional[llamasrv.ModelCaps]:
+        """What the model said about itself while it is loaded, else the last time it was loaded;
+        None when that is not known (never loaded, or no template text to tell)."""
+        caps = self.caps.get(model_id)
+        if caps is None:
+            saved = self.toolstate.caps(model_id)
+            caps = llamasrv.ModelCaps.from_dict(saved) if isinstance(saved, dict) else None
+        return caps if caps is not None and caps.thinking is not None else None
+
+    async def _effort(self, model_id: str, level: str) -> Optional[tuple[dict, list[str]]]:
+        """ChatManager's ``effort``: the request fields of a reply at this thinking level and the
+        levels the model offers, or None when it has no thinking control (llamasrv.effort_fields).
+        Asked of the model itself when it is loaded and not known yet."""
+        caps = self.caps.get(model_id)
+        if caps is None:
+            with contextlib.suppress(Exception):
+                caps = await asyncio.wait_for(self.caps.current(model_id), 5)
+        fields = llamasrv.effort_fields(level, caps)
+        if fields is None:
+            return None
+        return fields, llamasrv.effort_choices(caps)
 
     # ------------------------------------------------------------------
     # hardware + engine
@@ -1218,6 +1388,9 @@ class App:
             tools = self.caps.known_tools(mid)
             if tools is not None:
                 entry["tools"] = tools
+            thinking = self._known_thinking(mid)
+            if thinking is not None:
+                entry["thinking"] = thinking.thinking is True
         items = list(out.values())
         items.sort(key=lambda m: (not m.get("current"), m.get("name", "").lower()))
         return items
@@ -1790,11 +1963,8 @@ class App:
 
     def _check_chat_extras(self, project_id: Optional[str], tools: Optional[dict]) -> Optional[dict]:
         """A chat can be put only into a project that exists (404 otherwise; "" takes it out of
-        its project). Until screen control is wired in it can't be switched on for a chat ("off"
-        is what every chat has: accepted). Returns the switches the chat store keeps
-        (``{"web": bool}``) or None when web search isn't among them."""
-        if tools and tools.get("screen") and self.screen is None:
-            raise NotYet()
+        its project). Returns the switches the chat store keeps (``{"web": bool}``) or None when
+        web search isn't among them. (Screen control is never stored: see _screen_switch.)"""
         if project_id and not self.project_store.exists(project_id):
             raise NotFound(MSG_PROJECT_GONE)
         if not isinstance(tools, dict) or not isinstance(tools.get("web"), bool):
@@ -1810,18 +1980,61 @@ class App:
         if who == "pc" or screen is None:
             return
         device = clean_name(self._device_name(who) or "", 60) or ANOTHER_DEVICE
+        changed = False
         for chat_id in list(chat_ids or ()):
             try:
                 if screen.armed(chat_id):
                     screen.disarm(chat_id, MSG_DISARMED_BY_DEVICE.format(device=device))
+                    changed = True
             except Exception:  # noqa: BLE001
                 log.exception("switching screen control off for a chat failed")
+        if changed:
+            self._emit()
+
+    def _screen_problem(self, chat: Any, *, from_pc: bool) -> None:
+        """Screen control may be switched on for this chat now, or UserError with the line of
+        design 1.4 (403 from another device, 409 otherwise). The page itself says when it is
+        not Oracle's app window: the PC can't tell one window of its own from another."""
+        problem = self.toolkit.screen_problem(chat if isinstance(chat, dict) else {}, self.config.get()["lastModelId"],
+                                              from_pc=from_pc)
+        if problem:
+            raise UserError(problem, 403 if problem == screen_mod.ARM_PC_ONLY else 409)
+
+    def _screen_switch(self, chat_id: str, on: bool) -> None:
+        if on:
+            self._arm(chat_id)
+        else:
+            self.screen.disarm(chat_id)
+            self._armed_seen.discard(chat_id)
+            self._emit()
+
+    def _with_screen(self, chat: Any) -> Any:
+        """Chat.tools as the PC sees it: ``screen`` while the chat is switched on for screen
+        control, ``screenWhy`` when it was switched off from elsewhere (never stored; the
+        gateway leaves both out for other devices)."""
+        if not isinstance(chat, dict) or not isinstance(chat.get("id"), str):
+            return chat
+        on = self.screen.armed(chat["id"])
+        why = "" if on else self.screen.why_off(chat["id"])
+        if on or why:
+            tools = dict(chat.get("tools") or {})
+            tools.pop("screen", None)
+            tools.pop("screenWhy", None)
+            if on:
+                tools["screen"] = True
+            else:
+                tools["screenWhy"] = why
+            chat["tools"] = tools
+        return chat
 
     async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> Chat:
         """A new chat. Without a web switch it gets the setting webSearchDefault, as switched on
         at the PC (that setting can only be changed there)."""
         switches = self._check_chat_extras(project_id, tools)
+        screen = tools.get("screen") if isinstance(tools, dict) else None
+        if screen is True:
+            self._screen_problem({}, from_pc=from_pc)
         if not system_prompt:
             mid = self.config.get()["lastModelId"]
             system_prompt = self.config.get()["models"].get(mid, {}).get("systemPrompt", "") if mid else ""
@@ -1829,33 +2042,45 @@ class App:
                                       tools=switches, by=by)
         if switches is None and self.config.get()["settings"].get("webSearchDefault") is True:
             chat = await self.chat_store.update_async(chat["id"], tools={"web": True}, by="pc")
-        return chat
+        if screen is True:
+            self._screen_switch(chat["id"], True)
+        return self._with_screen(chat)
 
     async def get_chat(self, chat_id: str) -> Chat:
         chat = await self.chat_store.get_async(chat_id)
         chat["generating"] = self.chat_manager.generating(chat_id)
-        return self._hide_gone_project(chat)
+        return self._with_screen(self._hide_gone_project(chat))
 
     async def update_chat(self, chat_id: str, title: Optional[str] = None,
                           system_prompt: Optional[str] = None, starred: Optional[bool] = None, *,
                           project_id: Optional[str] = None, tools: Optional[dict] = None,
-                          from_pc: bool = False, by: str = "") -> Chat:
-        """Change a chat; ``None`` leaves a field as it is. A projectId whose project is gone is
-        cleared with this save. A change of the system prompt, the project or the web switch
+                          from_pc: bool = False, by: str = "", effort: Optional[str] = None) -> Chat:
+        """Change a chat; ``None`` leaves a field as it is (``effort``: its thinking level). A
+        projectId whose project is gone is cleared with this save. A change of the system prompt, the project or the web switch
         from a device switches screen control off for the chat."""
         switches = self._check_chat_extras(project_id, tools)
+        screen = tools.get("screen") if isinstance(tools, dict) else None
+        if screen is True:
+            self._screen_problem(await self.chat_store.get_async(chat_id), from_pc=from_pc)
         chat = await self.chat_store.update_async(chat_id, title=title, system_prompt=system_prompt,
-                                                  starred=starred, project_id=project_id, tools=switches, by=by)
+                                                  starred=starred, project_id=project_id, tools=switches, by=by,
+                                                  effort=effort)
         if not from_pc and (system_prompt is not None or project_id is not None or tools is not None):
             self._device_wrote([chat_id], by)
+        if isinstance(screen, bool) and (from_pc or not screen):
+            self._screen_switch(chat_id, screen)
         if project_id is None and self._project_gone(chat.get("projectId")):
             chat = await self.chat_store.update_async(chat_id, project_id="")
-        return self._hide_gone_project(chat)
+        return self._with_screen(self._hide_gone_project(chat))
 
     async def delete_chat(self, chat_id: str) -> None:
+        if self.screen.active_chat() == chat_id:
+            self.screen.stop("chat")
         if self.chat_manager.generating(chat_id):
             await self.chat_manager.stop(chat_id)
         self.chat_store.delete(chat_id)
+        self._screen_switch(chat_id, False)
+        await asyncio.to_thread(self.screen.delete_chat, chat_id)  # its screenshots go with it
 
     async def _check_force(self, chat_id: str, force: str) -> None:
         """A reply that must start with a web search ("Search the web for this") is refused with
@@ -1868,23 +2093,32 @@ class App:
             raise UserError(problem, 409)
 
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
-                           from_pc: bool = False, via: str = "", force: str = "") -> tuple[Message, str]:
+                           from_pc: bool = False, via: str = "", force: str = "",
+                           effort: Optional[str] = None) -> tuple[Message, str]:
         await self._check_force(chat_id, force)
         if images and not self._model_vision(self.config.get()["lastModelId"]):
             raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
-        sent = await self.chat_manager.send(chat_id, content, images or [], from_pc=from_pc, via=via, force=force)
+        if not from_pc:
+            self._owe_notice(chat_id)
+        sent = await self.chat_manager.send(chat_id, content, images or [], from_pc=from_pc, via=via, force=force,
+                                            effort=effort)
         if not from_pc:
             self._device_wrote([chat_id], via)
         return sent
 
-    async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "") -> str:
+    async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
+                         effort: Optional[str] = None) -> str:
         await self._check_force(chat_id, force)
-        started = await self.chat_manager.regenerate(chat_id, from_pc=from_pc, force=force)
+        if not from_pc:
+            self._owe_notice(chat_id)
+        started = await self.chat_manager.regenerate(chat_id, from_pc=from_pc, force=force, effort=effort)
         if not from_pc:
             self._device_wrote([chat_id], "")
         return started
 
     async def stop_generation(self, chat_id: str) -> None:
+        if self.screen.active_chat() == chat_id:
+            self.screen.stop("chat")  # (the run's notice goes on the reply, then it stops)
         await self.chat_manager.stop(chat_id)
 
     def stream_chat(self, chat_id: str) -> AsyncIterator[StreamEvent]:
@@ -1894,9 +2128,8 @@ class App:
     # the toolkit: projects, web search, screen control, the test report
     # ------------------------------------------------------------------
     #
-    # Screen control and the test report are stubs: each answers "This isn't available yet."
-    # (NotYet, HTTP 501) until the package that owns the part fills it in. Projects and web
-    # search are wired in.
+    # The test report is a stub: it answers "This isn't available yet." (NotYet, HTTP 501) until
+    # the package that owns it fills it in. Projects, web search and screen control are wired in.
     #
     # Projects (oracle.projects): the store's quick methods take a lock and write small files, so
     # those that write run in a worker thread; reading text, searching and counting are async or
@@ -2020,32 +2253,70 @@ class App:
                 "offline": bool(self.toolkit.search.offline())}
 
     async def stop_screen(self) -> None:
-        """Stop a screen run. Nothing to do while none can exist: stopping always works."""
+        """Stop a screen run (anyone who may use Oracle may stop it). Nothing happens when none
+        runs."""
+        self.screen.stop("chat")
 
     async def screen_check(self) -> ScreenCheck:
-        raise NotYet()
+        """"Check this PC" (design 6.10): a few seconds on the real desktop."""
+        return await self.screen.check_pc()  # type: ignore[return-value]
 
     async def screen_test(self) -> ScreenTest:
-        raise NotYet()
+        """"Test this model" (design 6.10) with the loaded model: nine questions about a picture,
+        nothing is clicked. 409 when no model is loaded, or it can't see or can't use tools."""
+        mid = self.config.get()["lastModelId"]
+        rm = self._router_models.get(mid) if mid else None
+        if not mid or rm is None or _router_state(rm) not in ("loaded", "sleeping"):
+            raise UserError(MSG_TEST_NEEDS_MODEL, 409)
+        if not self._model_vision(mid):
+            raise UserError(MSG_TEST_NEEDS_VISION, 409)
+        caps = await self.caps.current(mid)
+        if caps is None or not caps.tools:
+            raise UserError(MSG_TEST_NEEDS_TOOLS, 409)
+        complete = _test_pointer if self.screen_testing else self._complete
+        result = await self.screen.pointing_test(complete, mid, self._screen_key(mid))
+        return {k: v for k, v in result.items() if k != "scores"}  # type: ignore[return-value]
 
     def screenshot_path(self, chat_id: str, run_id: str, n: int) -> Path:
-        raise NotYet()
+        path = self.screen.shot_path(chat_id, run_id, n)
+        if path is None:
+            raise NotFound(MSG_SHOT_GONE)
+        return path
 
     async def delete_screenshots(self) -> None:
-        raise NotYet()
+        """"Delete screenshots now": every stored screenshot (the running run's stay)."""
+        await asyncio.to_thread(self.screen.purge, everything=True)
 
     async def diagnose(self) -> dict:
         raise NotYet()
 
     def locked_reason(self, *, from_pc: bool) -> str:
         """Empty normally; while Oracle controls the screen, the sentence a caller gets with 423
-        (schema.MSG_LOCKED_PC or MSG_LOCKED_DEVICE). No screen run can exist yet."""
-        return ""
+        (schema.MSG_LOCKED_PC or MSG_LOCKED_DEVICE)."""
+        if not self.screen.locked():
+            return ""
+        return MSG_LOCKED_PC if from_pc else MSG_LOCKED_DEVICE
 
     async def confirm_native(self, what: str) -> bool:
-        """The question on the PC itself before a guarded action (schema.NATIVE_CONFIRMATIONS).
-        True at once while screen control is switched off, which it always is for now."""
-        return True
+        """The question on the PC itself before a guarded action (schema.NATIVE_CONFIRMATIONS),
+        while screen control is switched on in Settings: True only for Yes. True at once while
+        it is off. No, no answer in 60 seconds, or another question already open: False."""
+        if self.config.get()["settings"].get("screenControl") is not True:
+            return True
+        question = CONFIRM_QUESTIONS.get(what, "Go ahead?")
+        try:
+            return await self._ask_native(CONFIRM_TITLE, f"{question}\n\n{CONFIRM_WHY}")
+        except UserError:  # another question is open
+            return False
+
+    async def _ask_native(self, title: str, message: str) -> bool:
+        """A native Yes/No question on the PC (winsys.ask_yes_no, in a thread of its own). Raises
+        UserError 409 while another one is open. ORACLE_TEST_SCREEN=fake answers Yes."""
+        if self.screen_testing:
+            return True
+        from oracle import winsys
+
+        return await asyncio.to_thread(winsys.ask_yes_no, title, message)
 
     # ------------------------------------------------------------------
     # settings
@@ -2103,6 +2374,11 @@ class App:
             await self._apply_remote(new["remoteMode"])
         if new["modelFolders"] != old["modelFolders"]:
             self._spawn(self._rescan(force_reload=True))
+        if old.get("screenControl") is True and new.get("screenControl") is not True:
+            self.screen.switched_off()  # a run stops and every chat is switched off
+            self._armed_seen.clear()
+        if new.get("screenKeepDays") != old.get("screenKeepDays"):
+            self._spawn(asyncio.to_thread(self.screen.purge))
         if (new["idleUnloadMinutes"] != old["idleUnloadMinutes"]
                 or (new["engineBackend"] == "custom") != (old["engineBackend"] == "custom")
                 or new.get("enginePath") != old.get("enginePath")):
@@ -2125,8 +2401,8 @@ class App:
             elif key == "screenControl":
                 if not isinstance(v, bool):
                     raise UserError(f"{_SETTING_LABELS[key]} must be on or off (true or false).")
-                if v and not old.get(key):
-                    raise NotYet()  # until screen control is wired in, it can't be switched on
+                if v and not old.get(key) and not await self._screen_yes():
+                    raise UserError(MSG_SCREEN_STAYS_OFF, 403)
             elif key in INT_RANGES:
                 lo, hi = INT_RANGES[key]
                 if (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
@@ -2181,6 +2457,14 @@ class App:
                 raise UserError(f"{_SETTING_LABELS.get(key, key)} has the wrong type.")
             out[key] = v
         return out
+
+    async def _screen_yes(self) -> bool:
+        """Switching screen control on (design 1.4): "Check this PC" must have passed (409), and
+        the person at the PC must say Yes to the native question (409 while another question
+        is open)."""
+        if not self.screen.pc_checked():
+            raise UserError(MSG_CHECK_PC_FIRST, 409)
+        return await self._ask_native(SCREEN_QUESTION_TITLE, SCREEN_QUESTION)
 
     def _sync_start_at_login(self) -> None:
         """Show the real "start with Windows" state (the user can also switch it

@@ -1,6 +1,6 @@
 // Settings: a centred dialog with a left nav on desktop; a full-screen sheet with a grouped list on
 // phones. Pages: General, Models (installed, per-model settings, folders, Download), Tools (web
-// search; only when the PC lists "tools" in Status.features), Connect iPhone (called Devices on
+// search, and screen control from ui/screenbar.js; only with "tools" in Status.features), Connect iPhone (called Devices on
 // other devices), Remote access, llama.cpp, Logs, About.
 //
 // On a paired device (not the PC itself) the controls only the PC may use are left out, with one
@@ -15,6 +15,7 @@ import { onPC, canManageDevice, reachableFromOtherDevices, remoteConflictView, P
 import { openApiKeyDialog } from './apikey.js';
 import { downloadSlot, downloadState } from './downloads.js';
 import { openFolderPicker } from './folderpicker.js';
+import { screenSettings } from './screenbar.js';
 
 const REPO_URL = 'https://github.com/ExNihilo34/oracle';
 const DOCS_URL = 'https://github.com/ExNihilo34/oracle/tree/main/docs';
@@ -1059,7 +1060,8 @@ function toolsPage(ctx) {
     }
     if (searx && document.activeElement !== searx) searx.value = now.searxngUrl || '';
   });
-  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services);
+  const screen = screenSettings(ctx, { row, group, selectControl, pcOnlySection, saveSettings });
+  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services, screen);
 }
 
 // ---- llama.cpp ------------------------------------------------------------------------------

@@ -11,6 +11,8 @@
   chat completions (with tool calls), and what a loaded model says about itself: ``props``,
   ``tokenize``, ``count_tokens``.
 * ``ModelCaps`` / ``parse_caps``: what a model can do, read from its ``/props`` answer.
+* ``effort_choices`` / ``effort_fields``: the thinking ("effort") levels a model offers and the
+  request fields of each, for the picker in the message box.
 
 See docs/dev/research/llamacpp-server.md for the router's endpoints and JSON shapes.
 """
@@ -42,7 +44,7 @@ import aiohttp
 
 from oracle import procutil
 from oracle.config import write_bytes_atomic
-from oracle.schema import MessageStats, ModelSettings, UserError
+from oracle.schema import EFFORTS, MessageStats, ModelSettings, UserError
 
 log = logging.getLogger(__name__)
 
@@ -1423,13 +1425,14 @@ class ModelCaps:
     control_tags: tuple[str, ...] = ()  # every tag in the template text, for oracle.tools.defang
     tools_first: bool = False  # the template writes the tool list before the system text
     tool_images: bool = False  # the template shows pictures that are inside a tool result
+    thinking: bool | None = None  # the model can think before it answers (None: not known, no template text)
 
     def as_dict(self) -> dict[str, Any]:
         """Plain JSON (lists for the tuples), e.g. for config.ToolState.set_caps."""
         return {"tools": self.tools, "system_role": self.system_role, "n_ctx": self.n_ctx,
                 "effort_levels": list(self.effort_levels), "family": self.family,
                 "control_tags": list(self.control_tags), "tools_first": self.tools_first,
-                "tool_images": self.tool_images}
+                "tool_images": self.tool_images, "thinking": self.thinking}
 
     @classmethod
     def from_dict(cls, raw: Any) -> ModelCaps:
@@ -1446,7 +1449,8 @@ class ModelCaps:
                    effort_levels=texts(raw.get("effort_levels")),
                    family=family if family in ("qwen", "gemma") else "other",
                    control_tags=texts(raw.get("control_tags")), tools_first=raw.get("tools_first") is True,
-                   tool_images=raw.get("tool_images") is True)
+                   tool_images=raw.get("tool_images") is True,
+                   thinking=raw["thinking"] if isinstance(raw.get("thinking"), bool) else None)
 
 
 CONTROL_TAG_RE = re.compile(r"<[|/]?[A-Za-z_][A-Za-z0-9_:=-]{0,40}[|]?>")
@@ -1455,6 +1459,11 @@ MAX_CONTROL_TAGS = 200
 _TEMPLATE_TOOLS_RE = re.compile(r"\bfor\s+\w+\s+in\s+tools\b|\btools\s*\|\s*tojson\b")
 _TEMPLATE_SYSTEM_RE = re.compile(
     r"messages\[0\]\s*(?:\.\s*content|\[\s*['\"]content['\"]\s*\])|\bsystem_message\b|\bsystem_prompt\b")
+# A chat template that can think: it reads one of the thinking variables, or writes a thinking
+# block (the test llama.cpp's own web UI uses; /props has no "supports thinking" flag).
+_TEMPLATE_THINKING_RE = re.compile(
+    r"\benable_thinking\b|\breasoning_effort\b|\bthinking_budget\b|</?think>|</?thinking>|<\|think\|>"
+    r"|<\|channel>thought|\[/?THINK\]|<\|(?:START|END)_THINKING\|>", re.IGNORECASE)
 
 
 def parse_caps(props: Any) -> ModelCaps:
@@ -1472,7 +1481,11 @@ def parse_caps(props: Any) -> ModelCaps:
     * ``tools_first``: the template writes the tool list before the system message's text (newer
       Qwen templates), so switching a tool on or off changes the start of the prompt.
     * ``tool_images``: the template shows a picture inside a tool result (the Qwen family when
-      the template writes ``<|vision_start|>``; Gemma keeps only the text of a tool result)."""
+      the template writes ``<|vision_start|>``; Gemma keeps only the text of a tool result).
+    * ``thinking``: the model can think before it answers: it has trained effort levels, or the
+      template reads ``enable_thinking`` / ``reasoning_effort`` / ``thinking_budget`` or writes a
+      thinking block (``<think>``, Gemma's ``<|channel>thought``, ...). None when the answer has
+      no template text (an llama.cpp too old to send it, or a model that is not loaded)."""
     props = props if isinstance(props, dict) else {}
     caps = props.get("chat_template_caps")
     caps = caps if isinstance(caps, dict) else {}
@@ -1490,14 +1503,106 @@ def parse_caps(props: Any) -> ModelCaps:
     tags = sorted(set(CONTROL_TAG_RE.findall(template)))[:MAX_CONTROL_TAGS]
     tools_at = _TEMPLATE_TOOLS_RE.search(template)
     system_at = _TEMPLATE_SYSTEM_RE.search(template)
+    effort_levels = tuple(v for v in levels if isinstance(v, str) and v) if isinstance(levels, list) else ()
+    if effort_levels or caps.get("supports_reasoning_effort") is True:
+        thinking: bool | None = True
+    elif template.strip():
+        thinking = _TEMPLATE_THINKING_RE.search(template) is not None
+    else:
+        thinking = None
     return ModelCaps(
         tools=caps.get("supports_tools") is True and caps.get("supports_tool_calls") is True,
         system_role=caps.get("supports_system_role") is not False,
         n_ctx=n_ctx if n_ctx is not None and n_ctx > 0 else 0,
-        effort_levels=tuple(v for v in levels if isinstance(v, str) and v) if isinstance(levels, list) else (),
+        effort_levels=effort_levels,
         family=family, control_tags=tuple(tags),
         tools_first=tools_at is not None and (system_at is None or tools_at.start() < system_at.start()),
-        tool_images=family == "qwen" and "<|vision_start|>" in template)
+        tool_images=family == "qwen" and "<|vision_start|>" in template,
+        thinking=thinking)
+
+
+# ---------------------------------------------------------------------------
+# How much a model thinks ("effort"): the levels of the picker and their request fields
+# ---------------------------------------------------------------------------
+
+# Thinking budgets in tokens for models without trained levels, as llama.cpp's own web UI uses
+# them, but never more than a share of the context in use (Oracle's automatic context can be 8K).
+EFFORT_BUDGETS = {"low": (512, 16), "medium": (2048, 8), "high": (8192, 4)}  # level -> (tokens, n_ctx divisor)
+EFFORT_FALLBACK_CTX = 8192  # the context size assumed when it is not known
+# Forced into the thinking block when its budget runs out, just before the end-of-thinking tag,
+# so the model knows it should answer now instead of reasoning on in the answer.
+EFFORT_BUDGET_MESSAGE = "\n\nThat is enough thinking. I will write my answer now.\n"
+_NO_EFFORT_LEVELS = ("none", "off", "default")  # names in reasoning_effort_levels that are not a level
+
+
+def _trained_levels(caps: ModelCaps) -> dict[str, str]:
+    """Low / Medium / High mapped onto the template's own levels (lowest first): Low = the
+    lowest, High = the highest, Medium = "medium" when the template has it, else the middle one;
+    no Medium with only two levels, and only High with one."""
+    levels = [v for v in caps.effort_levels if v.strip().lower() not in _NO_EFFORT_LEVELS]
+    if not levels:
+        return {}
+    if len(levels) == 1:
+        return {"high": levels[0]}
+    out = {"low": levels[0], "high": levels[-1]}
+    if len(levels) >= 3:
+        out["medium"] = "medium" if "medium" in levels[1:-1] else levels[len(levels) // 2]
+    return out
+
+
+def effort_choices(caps: ModelCaps | None) -> list[str]:
+    """The levels this model offers besides "auto", in picker order: ``["off", "low", "medium",
+    "high"]`` for a model that can think (fewer for one with only two or one trained levels),
+    ``[]`` for one that can't or when that is not known."""
+    if caps is None or caps.thinking is not True:
+        return []
+    trained = _trained_levels(caps)
+    if trained:
+        return ["off", *(level for level in ("low", "medium", "high") if level in trained)]
+    return ["off", "low", "medium", "high"]
+
+
+def effort_budget(level: str, n_ctx: int) -> int:
+    """The thinking budget in tokens of "low", "medium" or "high" at this context size."""
+    tokens, divisor = EFFORT_BUDGETS[level]
+    ctx = n_ctx if n_ctx > 0 else EFFORT_FALLBACK_CTX
+    return max(64, min(tokens, ctx // divisor))
+
+
+def effort_fields(level: str, caps: ModelCaps | None) -> dict[str, Any] | None:
+    """The request fields for one reply at this thinking level (see docs/API.md, "Thinking").
+
+    * None: the model has no thinking control (it can't think, or that isn't known yet); nothing
+      is sent, and llama.cpp would ignore the fields anyway.
+    * ``{}`` for "auto": the model's own setting (Settings → Models → Thinking) decides.
+    * "off": ``chat_template_kwargs.enable_thinking`` false (never ``reasoning_effort: "none"``,
+      which a preset's ``reasoning = on`` would override).
+    * "low" / "medium" / "high": ``enable_thinking`` true (so a model set to Off still thinks) and,
+      for a template with trained levels, its own level as ``reasoning_effort``; for any other
+      model a ``thinking_budget_tokens`` cap (effort_budget) with EFFORT_BUDGET_MESSAGE. A level
+      the model doesn't offer (Medium on a template with two levels) takes the next one up."""
+    choices = effort_choices(caps)
+    if not choices or caps is None:
+        return None
+    if level not in EFFORTS or level == "auto":
+        return {}
+    if level == "off":
+        return {"chat_template_kwargs": {"enable_thinking": False}}
+    if level not in choices:
+        level = next((c for c in ("high", "medium", "low") if c in choices), "high")
+    fields: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": True}}
+    trained = _trained_levels(caps)
+    if trained:
+        fields["reasoning_effort"] = trained[level]
+    else:
+        fields["thinking_budget_tokens"] = effort_budget(level, caps.n_ctx)
+        fields["reasoning_budget_message"] = EFFORT_BUDGET_MESSAGE
+    return fields
+
+
+EFFORT_FIELDS = ("reasoning_effort", "thinking_budget_tokens", "reasoning_budget_tokens", "reasoning_budget_message")
+"""The request fields of a thinking level besides ``chat_template_kwargs`` (dropped when a
+request switches thinking off for itself, see oracle.tools.loop)."""
 
 
 async def _iter_sse(chunks: AsyncIterator[bytes], max_event: int = 8 * 1024 * 1024) -> AsyncIterator[str]:

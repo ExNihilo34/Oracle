@@ -816,3 +816,54 @@ def test_light_icon_with_real_pystray(real_pystray, callbacks, icon_files):
     probe.light = False
     assert t.update_theme() is True
     assert icon.icon.getpixel((0, 0)) == DARK_PX
+
+
+# ---------------------------------------------------------------------------
+# Screen control: "Stop screen control", the dot and the tooltip while a run goes on
+# ---------------------------------------------------------------------------
+
+
+def test_stop_screen_control_is_first_only_while_a_run_goes_on(callbacks, rec):
+    stopped: list[bool] = []
+    callbacks.on_stop_screen = lambda: stopped.append(True)
+    assert texts(build_menu([], False, callbacks)) == EXPECTED_TOP
+    entries = build_menu([], False, callbacks, screen_active=True)
+    assert texts(entries) == [tray_mod.TEXT_STOP_SCREEN, "-", *EXPECTED_TOP]
+    assert tray_mod.TEXT_STOP_SCREEN == "Stop screen control"
+    entries[0].action()
+    assert stopped == [True] and rec.calls == []
+    assert [e.text for e in entries if e.default] == ["Open Oracle"]  # a left click still opens Oracle
+    assert tray_mod.TrayCallbacks(**{k: v for k, v in vars(callbacks).items() if k != "on_stop_screen"}
+                                  ).on_stop_screen() is None  # (callers that don't know it)
+
+
+def test_the_active_icon_has_a_warning_dot_in_the_middle():
+    base = tray_mod.default_icon_image(64)
+    dotted = tray_mod.active_icon_image(base)
+    assert dotted.size == base.size and dotted is not base
+    assert dotted.getpixel((32, 32)) == tray_mod.WARNING
+    assert dotted.getpixel((0, 0)) == base.convert("RGBA").getpixel((0, 0))
+    assert base.convert("RGBA").getpixel((32, 32)) != tray_mod.WARNING
+
+
+def test_a_run_changes_the_icon_the_tooltip_and_the_menu(fake_pystray, callbacks, tmp_path):
+    t = Tray(tmp_path / "missing.png", callbacks)
+    t.set_status("Oracle · Gemma 4 12B (ready)")
+    th = start_run(t)
+    try:
+        wait_for(lambda: FakeIcon.instances and FakeIcon.instances[-1].visible)
+        icon = FakeIcon.instances[-1]
+        normal = icon.icon
+        t.set_screen_active(True)
+        assert icon.title == tray_mod.TOOLTIP_SCREEN == "Oracle is controlling this PC. Esc stops."
+        assert icon.icon is not normal and icon.icon.getpixel((32, 32)) == tray_mod.WARNING
+        assert [("-" if i is FakeMenu.SEPARATOR else i.text) for i in icon.menu.items][:2] == [
+            "Stop screen control", "-"]
+        t.set_status("Oracle · Qwen (ready)")  # the status changes underneath: the run's tooltip stays
+        assert icon.title == tray_mod.TOOLTIP_SCREEN
+        t.set_screen_active(False)
+        assert icon.title == "Oracle · Qwen (ready)" and icon.icon.getpixel((32, 32)) != tray_mod.WARNING
+        assert [("-" if i is FakeMenu.SEPARATOR else i.text) for i in icon.menu.items] == EXPECTED_TOP
+    finally:
+        t.stop()
+        th.join(5)

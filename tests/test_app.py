@@ -1607,8 +1607,6 @@ async def test_a_step_of_the_tool_loop_goes_over_the_sampling_settings(make_app)
 
 
 async def test_new_chats_follow_the_web_search_default(make_app) -> None:
-    from oracle.schema import NotYet
-
     app = (await make_app()).app
     chat = await app.create_chat("A", "", from_pc=True, by="pc")
     assert "tools" not in chat
@@ -1623,15 +1621,19 @@ async def test_new_chats_follow_the_web_search_default(make_app) -> None:
     chat = await app.update_chat(chat["id"], tools={"web": True}, by="d3v1ce00")
     assert chat["tools"] == {"web": True, "webBy": "d3v1ce00"}
     assert (await app.get_chat(chat["id"]))["tools"] == {"web": True, "webBy": "d3v1ce00"}
-    # A project that doesn't exist is refused; screen control is not here yet.
+    # A project that doesn't exist is refused; screen control can't be switched on yet.
     with pytest.raises(NotFound, match="That project doesn't exist any more."):
         await app.create_chat("D", "", project_id="abcdef1234567890")
     with pytest.raises(NotFound, match="That project doesn't exist any more."):
         await app.update_chat(chat["id"], project_id="abcdef1234567890")
-    with pytest.raises(NotYet):
-        await app.create_chat("D", "", tools={"screen": True})
-    with pytest.raises(NotYet):
-        await app.update_chat(chat["id"], tools={"screen": True})
+    for call in (lambda: app.create_chat("D", "", tools={"screen": True}, from_pc=True, by="pc"),
+                 lambda: app.update_chat(chat["id"], tools={"screen": True}, from_pc=True, by="pc")):
+        with pytest.raises(UserError, match=r"^Turn on screen control first: Settings → Tools\.$") as off:
+            await call()
+        assert off.value.status == 409
+    with pytest.raises(UserError, match="only be switched on at the PC itself") as device:
+        await app.update_chat(chat["id"], tools={"screen": True}, by="d3v1ce00")
+    assert device.value.status == 403
 
 
 async def test_web_status_and_test_search(make_app) -> None:
@@ -1874,21 +1876,6 @@ async def test_moving_chats_and_who_changed_the_instructions(make_app) -> None:
         await app.project_file_text(project_id, added["id"])
 
 
-class FakeScreen:
-    """What the app asks of screen control when a device writes (oracle.screen arrives later)."""
-
-    def __init__(self, *armed: str) -> None:
-        self.on = set(armed)
-        self.why: dict[str, str] = {}
-
-    def armed(self, chat_id: str) -> bool:
-        return chat_id in self.on
-
-    def disarm(self, chat_id: str, why: str = "") -> None:
-        self.on.discard(chat_id)
-        self.why[chat_id] = why
-
-
 async def test_a_write_from_a_device_switches_screen_control_off(make_app) -> None:
     app = (await make_app()).app
     devices = {"d3v1ce00": {"name": "Alex's iPhone"}}
@@ -1896,7 +1883,13 @@ async def test_a_write_from_a_device_switches_screen_control_off(make_app) -> No
     project_id = await with_project(app)
     chat = await app.create_chat("Armed", project_id=project_id, by="pc")
     other = await app.create_chat("Not in it", by="pc")
-    app.screen = screen = FakeScreen(chat["id"], other["id"])
+    screen = app.screen
+    for chat_id in (chat["id"], other["id"]):
+        app._arm(chat_id)
+
+    def on() -> set[str]:
+        return {cid for cid in (chat["id"], other["id"]) if screen.armed(cid)}
+
     switched_off = "Switched off: this chat was changed from Alex's iPhone."
 
     # The PC itself, and a device that only stars the project or renames the chat: still on.
@@ -1904,7 +1897,9 @@ async def test_a_write_from_a_device_switches_screen_control_off(make_app) -> No
     await app.update_project(project_id, starred=True, by="d3v1ce00")
     await app.update_chat(chat["id"], title="Renamed", by="d3v1ce00")
     await app.add_project_file(project_id, "pc.txt", b"From the PC.", added_by="pc")
-    assert screen.on == {chat["id"], other["id"]}
+    assert on() == {chat["id"], other["id"]}
+    assert (await app.get_chat(chat["id"]))["tools"]["screen"] is True
+    assert app.status()["screen"]["armed"] == sorted([chat["id"], other["id"]])
 
     # A device changes the project: every chat of the project is switched off, no other.
     for write in (lambda: app.update_project(project_id, instructions="From the phone.", by="d3v1ce00"),
@@ -1914,19 +1909,289 @@ async def test_a_write_from_a_device_switches_screen_control_off(make_app) -> No
                   lambda: app.update_chat(chat["id"], system_prompt="Be short.", by="d3v1ce00"),
                   lambda: app.update_chat(chat["id"], tools={"web": False}, by="d3v1ce00"),
                   lambda: app.send_message(chat["id"], "Hello", via="d3v1ce00")):
-        screen.on.add(chat["id"])
-        screen.why.clear()
+        app._arm(chat["id"])
         await write()
-        assert screen.on == {other["id"]} and screen.why == {chat["id"]: switched_off}
+        assert on() == {other["id"]} and screen.why_off(chat["id"]) == switched_off
+        assert (await app.get_chat(chat["id"]))["tools"].get("screenWhy") == switched_off
+        assert app.status()["screen"]["armed"] == [other["id"]]
     await app.project_store.wait_idle()
     await reply_of(app, chat["id"])  # (no model: the reply ends with an error)
 
     # A device whose name isn't known; and the PC sending a message changes nothing.
-    screen.on.add(chat["id"])
+    app._arm(chat["id"])
     await app.update_chat(chat["id"], system_prompt="Be brief.", by="")
-    assert screen.why[chat["id"]] == "Switched off: this chat was changed from another device."
-    screen.on.add(chat["id"])
+    assert screen.why_off(chat["id"]) == "Switched off: this chat was changed from another device."
+    app._arm(chat["id"])
     await app.send_message(chat["id"], "Hello", from_pc=True, via="pc")
     await reply_of(app, chat["id"])
-    assert chat["id"] in screen.on
-    app.screen = None
+    assert chat["id"] in on()
+    # Deleting a chat switches it off too.
+    await app.delete_chat(other["id"])
+    assert other["id"] not in app.status()["screen"]["armed"]
+
+
+# ---------------------------------------------------------------------------
+# Screen control (design 1.4, 6.1): the controller wired into the app
+# ---------------------------------------------------------------------------
+
+CLICKS = 'mock:toolloop computer {"action":"left_click","x":4{n}0,"y":500}'
+
+
+async def screen_app(make_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, answers: Any = (),
+                     tested: bool = True, switch_on: bool = True, max_actions: int = 5) -> SimpleNamespace:
+    """The app with the "sees" model (it sees pictures and uses tools) loaded, a FakeScreen for
+    the desktop, "Check this PC" passed, the model's pointing test stored (``tested``), and the
+    setting switched on with Yes to the native question (``switch_on``)."""
+    from tests.fakes_screen import FakeClock, FakeScreen
+
+    sees = local("sees", str(tmp_path / "sees.gguf"), mmproj=str(tmp_path / "mmproj-sees.gguf"))
+    ns = await make_app(router=True, local_models=[sees])
+    app = ns.app
+    await no_restart(app, monkeypatch)
+    clock = FakeClock()
+    fake = FakeScreen(clock=clock, answers=list(answers))
+    app.screen.backend, app.screen.clock, app.screen.sleep = fake, clock, clock.sleep
+    asked: list[tuple[str, str]] = []
+
+    async def ask(title: str, message: str) -> bool:
+        asked.append((title, message))
+        return ns.yes
+
+    monkeypatch.setattr(app, "_ask_native", ask)
+    ns.yes, ns.asked, ns.fake, ns.clock = True, asked, fake, clock
+    async with watching(app):
+        await app.select_model("sees")
+        await loaded_in_oracle_and_llama(ns, "sees")
+    assert (await app.screen_check())["ok"] is True
+    if tested:
+        app.toolstate.set_screen_model(app._screen_key("sees"), {"verdict": "pass", "coords": "grid", "hits": 9})
+    await app.update_settings({"screenMaxActions": max_actions})
+    if switch_on:
+        await app.update_settings({"screenControl": True})
+    fake.calls.clear()
+    return ns
+
+
+async def test_a_screen_run_from_the_pc_acts_and_ends_with_one_done(make_app, tmp_path: Path, monkeypatch) -> None:
+    ns = await screen_app(make_app, tmp_path, monkeypatch, answers=["allow"] * 30)
+    app, fake = ns.app, ns.fake
+    assert app.settings()["screenControl"] is True and ns.asked[0][0] == "Oracle: screen control"
+    chat = await app.create_chat("Notepad", tools={"screen": True}, from_pc=True, by="pc")
+    assert chat["tools"]["screen"] is True and app.status()["screen"]["armed"] == [chat["id"]]
+    events: list[dict] = []
+
+    async def follow() -> None:
+        async for ev in app.stream_chat(chat["id"]):
+            events.append(ev)
+            if ev["type"] in ("done", "error"):
+                return
+
+    await app.send_message(chat["id"], CLICKS, from_pc=True, via="pc")
+    await asyncio.wait_for(follow(), 30)
+    ends = [ev for ev in events if ev["type"] in ("done", "error")]
+    assert [ev["type"] for ev in ends] == ["done"], ends
+    clicks = [args for name, args in fake.inputs if name == "click"]
+    assert len(clicks) == 5 and all(320 <= x < 1600 and 160 <= y < 900 for x, y, *_ in clicks), clicks
+    assert fake.finished == 1 and not app.screen.locked() and app.status()["screen"]["active"] is False
+    reply = ends[0]["message"]
+    steps = [s for s in reply.get("steps") or [] if s.get("kind") == "screen"]
+    assert len(steps) == 6 and sum(1 for s in steps if s.get("acted")) == 5 and all(s.get("shot") for s in steps)
+    assert reply["notices"] == ["Screen control stopped: the limit of 5 actions was reached."]
+    # The screenshots of the run are served to the PC, and "Delete screenshots now" removes them.
+    run_id, _, n = steps[-1]["shot"].partition("/")
+    assert app.screenshot_path(chat["id"], run_id, int(n)).is_file()
+    await app.delete_screenshots()
+    with pytest.raises(NotFound, match="isn't there any more"):
+        app.screenshot_path(chat["id"], run_id, int(n))
+
+
+async def test_a_paired_device_message_gets_the_notice_and_never_the_screen(make_app, tmp_path: Path,
+                                                                             monkeypatch) -> None:
+    ns = await screen_app(make_app, tmp_path, monkeypatch, answers=["allow"] * 30)
+    app, fake = ns.app, ns.fake
+    chat = await app.create_chat("Notepad", tools={"screen": True}, from_pc=True, by="pc")
+    fake.calls.clear()
+    await app.send_message(chat["id"], CLICKS, via="d3v1ce00")
+    reply = await reply_of(app, chat["id"])
+    assert reply["type"] == "done", reply
+    # Nothing but the status's reads (is the desktop there, the display): no look, no input.
+    assert set(fake.names_called()) <= {"problem", "display"} and fake.inputs == []
+    from oracle import screen as screen_mod
+
+    notice = screen_mod.SKIPPED_NOTICE.format(reason=screen_mod.SKIP_NOT_PC)
+    assert notice in (reply["message"].get("notices") or []), reply["message"]
+    assert not app.screen.armed(chat["id"]) and app.status()["screen"]["armed"] == []
+    assert (await app.get_chat(chat["id"]))["tools"].get("screenWhy", "").startswith("Switched off")
+    # A device can't switch it back on (403); the PC can.
+    with pytest.raises(UserError) as refused:
+        await app.update_chat(chat["id"], tools={"screen": True}, by="d3v1ce00")
+    assert refused.value.status == 403
+    assert (await app.update_chat(chat["id"], tools={"screen": True}, from_pc=True, by="pc"))["tools"]["screen"]
+
+
+async def test_screen_control_stays_off_without_a_check_or_a_yes(make_app, tmp_path: Path, monkeypatch) -> None:
+    ns = await screen_app(make_app, tmp_path, monkeypatch, switch_on=False)
+    app = ns.app
+    ns.yes = False
+    with pytest.raises(UserError, match=r"^Screen control stays off\.$") as no:
+        await app.update_settings({"screenControl": True})
+    assert no.value.status == 403 and app.settings()["screenControl"] is False and len(ns.asked) == 1
+    app.toolstate.set_screen_check({})
+    ns.yes = True
+    with pytest.raises(UserError, match=r"^Check this PC first\.$") as unchecked:
+        await app.update_settings({"screenControl": True})
+    assert unchecked.value.status == 409 and app.settings()["screenControl"] is False and len(ns.asked) == 1
+    assert (await app.screen_check())["ok"] is True
+    assert (await app.update_settings({"screenControl": True}))["screenControl"] is True
+    # Switching it off needs no question, stops every chat and is not asked again.
+    chat = await app.create_chat("x", tools={"screen": True}, from_pc=True, by="pc")
+    assert (await app.update_settings({"screenControl": False}))["screenControl"] is False
+    assert not app.screen.armed(chat["id"]) and len(ns.asked) == 2
+
+
+async def test_an_untested_model_never_gets_the_tool(make_app, tmp_path: Path, monkeypatch) -> None:
+    ns = await screen_app(make_app, tmp_path, monkeypatch, tested=False, answers=["allow"] * 30)
+    app, fake = ns.app, ns.fake
+    with pytest.raises(UserError) as refused:
+        await app.create_chat("x", tools={"screen": True}, from_pc=True, by="pc")
+    assert refused.value.status == 409 and "Test this model" in str(refused.value)
+    # Even a chat switched on behind the checks gets an ordinary reply, with no call to the screen.
+    chat = await app.create_chat("x", from_pc=True, by="pc")
+    app._arm(chat["id"])
+    await app.send_message(chat["id"], CLICKS, from_pc=True, via="pc")
+    reply = await reply_of(app, chat["id"])
+    assert not any(s.get("kind") == "screen" for s in reply.get("message", {}).get("steps") or [])
+    assert fake.inputs == [] and "capture" not in fake.names_called()
+
+
+async def test_test_this_model_needs_a_model_that_sees_and_uses_tools(make_app, tmp_path: Path, monkeypatch) -> None:
+    ns = await screen_app(make_app, tmp_path, monkeypatch, tested=False, switch_on=False)
+    app = ns.app
+    monkeypatch.setattr(app, "screen_testing", True)  # the pointer of the smoke test
+    result = await app.screen_test()
+    assert result["verdict"] == "pass" and "scores" not in result
+    assert app.screen.model_passed(app._screen_key("sees"))
+    app.config.update(lambda c: c.__setitem__("lastModelId", ""))
+    with pytest.raises(UserError) as none:
+        await app.screen_test()
+    assert none.value.status == 409
+
+
+async def test_native_confirmations_are_asked_only_while_screen_control_is_on(make_app, tmp_path: Path,
+                                                                              monkeypatch) -> None:
+    ns = await screen_app(make_app, tmp_path, monkeypatch, switch_on=False)
+    app = ns.app
+    assert await app.confirm_native("pair-code") is True and ns.asked == []
+    await app.update_settings({"screenControl": True})
+    ns.asked.clear()
+    ns.yes = False
+    assert await app.confirm_native("pair-code") is False
+    assert ns.asked[0][0] == "Oracle: please confirm" and "pairing code" in ns.asked[0][1]
+
+    async def busy(title: str, message: str) -> bool:
+        raise UserError("Another question is open.", 409)
+
+    monkeypatch.setattr(app, "_ask_native", busy)
+    assert await app.confirm_native("remote") is False
+
+
+async def test_during_a_run_the_api_is_locked_but_the_four_ways_out(make_app, tmp_path: Path, monkeypatch) -> None:
+    """The real app behind the gateway: while the run acts, every change gets 423 except stopping
+    a reply, pairing, signing out and stopping the run; a pairing code waits for the native
+    question; and Stop ends the run with its notice."""
+    import aiohttp
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from oracle.gateway import create_app
+    from oracle.schema import MSG_LOCKED_DEVICE, MSG_LOCKED_PC
+    from tests.test_gateway import bearer, local, pair, remote
+
+    loop = asyncio.get_running_loop()
+    seen: dict[str, Any] = {}
+    holder: dict[str, Any] = {}
+
+    def during(fake: Any, view: Any) -> str:
+        async def probe() -> None:
+            c, chat_id, token = holder["client"], holder["chat"], holder["token"]
+            seen["status"] = (await (await c.get("/api/status", headers=local(c))).json())["screen"]
+            seen["pc"] = await c.post("/api/chats", json={}, headers=local(c))
+            seen["pc_body"] = await seen["pc"].json()
+            seen["device"] = await c.post("/api/chats", json={}, headers=bearer(token))
+            seen["device_body"] = await seen["device"].json()
+            seen["send"] = (await c.post(f"/api/chats/{chat_id}/send", json={"content": "Hi"},
+                                         headers=bearer(token))).status
+            seen["settings"] = (await c.put("/api/settings", json={"userName": "Alex"}, headers=local(c))).status
+            seen["code"] = (await c.post("/api/devices/pair-code", json={}, headers=local(c))).status
+            seen["wrong_pair"] = (await c.post("/api/pair", json={"code": "WRONG-CODE"},
+                                               headers=remote("100.99.99.99"))).status
+            seen["chat_stop"] = (await c.post(f"/api/chats/{holder['other']}/stop", json={},
+                                              headers=bearer(token))).status
+            seen["logout"] = (await c.post("/api/logout", json={}, headers=bearer(holder["second"]))).status
+            seen["stop"] = await c.post("/api/screen/stop", json={}, headers=bearer(token))
+
+        asyncio.run_coroutine_threadsafe(probe(), loop).result(20)
+        return "allow"
+
+    ns = await screen_app(make_app, tmp_path, monkeypatch, answers=["allow", during] + ["allow"] * 30)
+    app, fake = ns.app, ns.fake
+    web_dir = tmp_path / "web"
+    web_dir.mkdir()
+    (web_dir / "index.html").write_text("<!doctype html><title>Oracle</title>", encoding="utf-8")
+    gw = create_app(app, port=8484, devices_path=tmp_path / "devices.json", web_dir=web_dir, version="2.0.0")
+    client = TestClient(TestServer(gw), cookie_jar=aiohttp.DummyCookieJar())
+    await client.start_server()
+    try:
+        holder["client"] = client
+        # Pairing while screen control is on waits for the native question.
+        ns.asked.clear()
+        r = await client.post("/api/devices/pair-code", json={}, headers=local(client))
+        assert r.status == 200 and ns.asked and ns.asked[0][0] == "Oracle: please confirm"
+        ns.yes = False
+        r = await client.post("/api/devices/pair-code", json={}, headers=local(client))
+        assert r.status == 403, await r.text()
+        ns.yes = True
+        r = await client.post("/api/devices/pair-code", json={}, headers=local(client))
+        code = (await r.json())["code"]
+        token = (await (await pair(client, code)).json())["token"]
+        holder["token"] = token
+        code = (await (await client.post("/api/devices/pair-code", json={}, headers=local(client))).json())["code"]
+        holder["second"] = (await (await pair(client, code, ip="100.77.77.77", name="Tablet")).json())["token"]
+        holder["other"] = (await app.create_chat("Other", by="pc"))["id"]
+
+        r = await client.post("/api/chats", json={"tools": {"screen": True}}, headers=local(client))
+        assert r.status == 200, await r.text()
+        chat = await r.json()
+        assert chat["tools"]["screen"] is True
+        holder["chat"] = chat["id"]
+        r = await client.post(f"/api/chats/{chat['id']}/send", json={"content": CLICKS}, headers=local(client))
+        assert r.status == 200, await r.text()
+        reply = await reply_of(app, chat["id"])
+    finally:
+        await client.close()
+    assert seen["status"]["active"] is True and seen["status"]["chatId"] == chat["id"]
+    assert seen["pc"].status == 423 and seen["pc_body"]["error"] == MSG_LOCKED_PC
+    assert seen["device"].status == 423 and seen["device_body"]["error"] == MSG_LOCKED_DEVICE
+    assert seen["settings"] == 423 and seen["code"] == 423 and seen["send"] == 423
+    assert seen["wrong_pair"] == 400  # an ordinary wrong code, not 423
+    assert seen["chat_stop"] == 200 and seen["logout"] == 200
+    assert seen["stop"].status == 200
+    # The run stopped after the second action, and the reply says so.
+    assert reply["type"] in ("done", "error"), reply
+    message = reply["message"]
+    assert any(n.startswith("Screen control stopped") for n in message.get("notices") or []), message
+    assert len([1 for name, _ in fake.inputs if name == "click"]) <= 2
+    assert not app.screen.locked()
+
+
+async def test_esc_on_the_pc_stops_the_reply_with_the_notice(make_app, tmp_path: Path, monkeypatch) -> None:
+    ns = await screen_app(make_app, tmp_path, monkeypatch, answers=["allow"] * 30)
+    app, fake = ns.app, ns.fake
+    fake.esc_after = 2
+    chat = await app.create_chat("Notepad", tools={"screen": True}, from_pc=True, by="pc")
+    await app.send_message(chat["id"], CLICKS, from_pc=True, via="pc")
+    reply = await reply_of(app, chat["id"])
+    message = reply["message"]
+    assert reply["type"] == "error" and reply["error"] == "Stopped", reply  # (what older apps show)
+    stopped = [n for n in message.get("notices") or [] if n.startswith("Screen control stopped")]
+    assert len(stopped) == 1 and "Esc" in stopped[0], message
+    assert len(fake.inputs) == 2 and not app.screen.locked() and app.screen.armed(chat["id"])

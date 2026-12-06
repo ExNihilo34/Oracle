@@ -319,7 +319,7 @@ def test_the_preview_uses_the_real_words_for_web_search():
 
 async def test_status_lists_tools_and_what_each_model_can_do(pc):
     st = await (await pc.get("/api/status")).json()
-    assert st["features"] == ["tools", "projects"]
+    assert [f for f in st["features"] if f != "screen"] == ["tools", "projects", "effort"]
     assert st["model"]["tools"] is True and st["model"]["contextSize"] > 0
     models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
     assert models["llama-3.3-8b-instruct-Q8_0"]["tools"] is False
@@ -632,3 +632,197 @@ def test_export_fixtures_writes_a_project(tmp_path):
     assert project["files"] and project["knowledge"]["mode"] == "full"
     chat = preview.json.loads((tmp_path / "fx" / "project_chat.json").read_text(encoding="utf-8"))
     assert chat["projectId"] == project["id"] and chat["messages"][-1]["sources"][0]["kind"] == "file"
+
+
+# -- Thinking (the effort picker) --------------------------------------------------------------
+
+
+async def test_each_model_says_whether_it_can_think_and_which_levels(pc):
+    st = await (await pc.get("/api/status")).json()
+    assert st["model"]["thinking"] is True and st["model"]["effort"] == ["off", "low", "medium", "high"]
+    models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
+    assert models["llama-3.3-8b-instruct-Q8_0"]["thinking"] is False
+    assert "thinking" not in models["deepseek-r2-distill-qwen-32b-instruct-preview-Q5_K_M"]
+    assert not any("_effort" in m for m in models.values())
+    assert (await pc.post("/api/models/select", json={"id": "qwen3.6-35b-a3b-UD-Q4_K_XL"})).status in (200, 202)
+    st = await (await pc.get("/api/status")).json()
+    assert st["model"]["effort"] == ["off", "low", "high"]  # known from the last load, even while loading
+    assert (await pc.post("/api/models/select", json={"id": "llama-3.3-8b-instruct-Q8_0"})).status in (200, 202)
+    model = (await (await pc.get("/api/status")).json())["model"]
+    assert model["thinking"] is False and model["effort"] == []
+
+
+async def test_a_chat_keeps_its_level_like_the_pc(pc):
+    from oracle.chats import MSG_EFFORT
+
+    cid = await _chat(pc)
+    r = await pc.patch(f"/api/chats/{cid}", json={"effort": "high"})
+    assert (await r.json())["effort"] == "high"
+    for bad in ("max", 3):
+        r = await pc.patch(f"/api/chats/{cid}", json={"effort": bad})
+        assert r.status == 400 and (await r.json())["error"] == MSG_EFFORT
+        r = await pc.post(f"/api/chats/{cid}/send", json={"content": "hi", "effort": bad})
+        assert r.status == 400
+    assert (await pc.post(f"/api/chats/{cid}/send", json={"content": "hello there"})).status == 200
+    reply = await _reply(pc, cid)
+    assert reply["effort"] == "high" and reply.get("reasoning")  # High thinks first
+    assert (await pc.post(f"/api/chats/{cid}/regenerate", json={"effort": "off"})).status == 200
+    reply = await _reply(pc, cid)
+    assert "effort" in (await (await pc.get(f"/api/chats/{cid}")).json()) and reply["effort"] == "off"
+    assert not reply.get("reasoning")
+    r = await pc.patch(f"/api/chats/{cid}", json={"effort": "auto"})
+    assert "effort" not in await r.json()
+
+
+async def test_think_forever_ends_with_the_pcs_words_and_a_lower_level(pc):
+    from oracle.chats import THOUGHT_TOO_LONG_AUTO, THOUGHT_TOO_LONG_LEVEL
+
+    cid = await _chat(pc)
+    assert (await pc.post(f"/api/chats/{cid}/send", json={"content": "think forever"})).status == 200
+    reply = await _reply(pc, cid)
+    assert reply["error"] == THOUGHT_TOO_LONG_AUTO and reply["retryEffort"] == "low" and reply["reasoning"]
+    assert (await pc.post(f"/api/chats/{cid}/regenerate", json={"effort": "high"})).status == 200
+    reply = await _reply(pc, cid)
+    assert reply["error"] == THOUGHT_TOO_LONG_LEVEL and reply["retryEffort"] == "medium"
+
+
+# ---------------------------------------------------------------------------
+# Screen control (scenarios 9 and 10)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def quick_screen(monkeypatch):
+    for name in ("SCREEN_CHECK_SECONDS", "SCREEN_TEST_SECONDS", "SCREEN_ANSWER_SECONDS"):
+        monkeypatch.setattr(preview, name, 0.01)
+
+
+def test_the_preview_uses_the_real_words_for_screen_control():
+    from oracle import app as app_mod
+
+    for name in ("MSG_CHECK_PC_FIRST", "MSG_TEST_NEEDS_MODEL", "MSG_TEST_NEEDS_VISION", "MSG_TEST_NEEDS_TOOLS",
+                 "MSG_SHOT_GONE"):
+        assert getattr(preview, name) == getattr(app_mod, name), name
+    for path in ("/api/pair", "/api/logout", "/api/screen/stop", "/api/chats/abc/stop"):
+        assert preview.SCREEN_NEVER_LOCKED.match(path)
+    assert not preview.SCREEN_NEVER_LOCKED.match("/api/chats/abc/send")
+
+
+async def test_screen_control_is_set_up_on_the_pc_in_order(pc, quick_screen):
+    assert "screen" not in (await (await pc.get("/api/status")).json())["features"]
+    await pc.post("/__preview/screen", json={})
+    st = (await (await pc.get("/api/status")).json())["screen"]
+    assert st["enabled"] is False and st["checked"] is False and st["model"] == "" and st["armed"] == []
+    # The switch waits for "Check this PC"; a chat's switch waits for the setting.
+    r = await pc.put("/api/settings", json={"screenControl": True})
+    assert r.status == 409 and (await r.json())["error"] == "Check this PC first."
+    r = await pc.post("/api/chats", json={"tools": {"screen": True}})
+    assert r.status == 409 and (await r.json())["error"] == "Turn on screen control first: Settings → Tools."
+    check = await (await pc.post("/api/screen/check", json={})).json()
+    assert check["ok"] is True and check["message"] == "This PC is ready for screen control."
+    assert (await pc.put("/api/settings", json={"screenControl": True})).status == 200
+    r = await pc.post("/api/chats", json={"tools": {"screen": True}})
+    assert (await r.json())["error"] == "Test this model first: Settings → Tools."
+    test = await (await pc.post("/api/screen/test", json={})).json()
+    assert test["verdict"] == "pass" and test["message"].startswith("8 of 9 buttons hit.")
+    st = (await (await pc.get("/api/status")).json())["screen"]
+    assert st["model"] == "pass" and st["test"]["secondsPerStep"] == 14 and st["checkMessage"]
+    chat = await (await pc.post("/api/chats", json={"tools": {"screen": True}})).json()
+    assert chat["tools"]["screen"] is True
+    assert (await (await pc.get("/api/status")).json())["screen"]["armed"] == [chat["id"]]
+    # A failed test and a failed check say so, in the real words.
+    await pc.post("/__preview/screen", json={"test": "fail", "check": "typing didn't arrive"})
+    assert (await (await pc.post("/api/screen/test", json={})).json())["verdict"] == "fail"
+    check = await (await pc.post("/api/screen/check", json={})).json()
+    assert check["message"] == "Screen control can't work on this PC yet: typing didn't arrive."
+    # Switching it off in Settings switches every chat off.
+    await pc.post("/__preview/screen", json={"checked": True})
+    assert (await pc.put("/api/settings", json={"screenControl": False})).status == 200
+    assert (await (await pc.get("/api/status")).json())["screen"]["armed"] == []
+
+
+async def _armed(client: TestClient) -> str:
+    await client.post("/__preview/screen", json={"enabled": True, "checked": True, "model": "pass"})
+    return await _chat(client, tools={"screen": True})
+
+
+async def test_a_screen_run_from_the_pc_asks_acts_and_locks_the_api(pc, quick_screen):
+    cid = await _armed(pc)
+    await pc.post("/__preview/screen", json={"hold": True})
+    assert (await pc.post(f"/api/chats/{cid}/send", json={"content": "Write my shopping list in Notepad"})).status == 200
+
+    async def waiting():
+        st = (await (await pc.get("/api/status")).json())["screen"]
+        return st if st["state"] == "waiting" else None
+
+    st = await _wait_for(waiting, "the first question", 5)
+    assert st["active"] is True and st["chatId"] == cid and st["ask"] == "Open Notepad"
+    # Every change waits (423), except the four ways out.
+    r = await pc.post("/api/chats", json={})
+    assert r.status == 423 and (await r.json())["error"].startswith("Oracle is controlling the screen right now.")
+    assert (await pc.post("/api/chats/nothere/stop", json={})).status == 200
+    await pc.post("/__preview/screen", json={"release": True})
+    st = await _wait_for(waiting, "the typing question", 5)
+    await _wait_for(lambda: _status_ask(pc, "Type: Shopping list"), "the typed text on the PC's bar", 5)
+    await pc.post("/__preview/screen", json={"hold": False})
+    done = await _reply(pc, cid)
+    assert done["stepsSummary"] == "3 screen actions" and len(done["steps"]) == 4
+    shot = done["steps"][-1]["shot"]
+    run, _, n = shot.partition("/")
+    img = await pc.get(f"/api/chats/{cid}/shots/{run}/{n}.jpg")
+    assert img.status == 200 and img.headers["Content-Type"] == "image/jpeg"
+    assert (await pc.get(f"/api/chats/{cid}/shots/{run}/9.jpg")).status == 404
+    assert (await (await pc.get("/api/status")).json())["screen"]["active"] is False
+    assert (await pc.post("/api/chats", json={})).status == 200
+    assert (await pc.delete("/api/screen/shots")).status == 200
+    assert (await pc.get(f"/api/chats/{cid}/shots/{run}/{n}.jpg")).status == 404
+
+
+async def _status_ask(client: TestClient, start: str):
+    st = (await (await client.get("/api/status")).json())["screen"]
+    return st if st["ask"].startswith(start) else None
+
+
+async def test_stopping_a_run_ends_the_reply_with_its_notice(pc, quick_screen):
+    cid = await _armed(pc)
+    await pc.post("/__preview/screen", json={"hold": True})
+    await pc.post(f"/api/chats/{cid}/send", json={"content": "Write my shopping list"})
+    await _wait_for(lambda: _status_ask(pc, "Open Notepad"), "the first question", 5)
+    assert (await pc.post("/api/screen/stop", json={})).status == 200
+    done = await _reply(pc, cid)
+    assert done["error"] == "Stopped" and done["notices"] == ["Screen control stopped: you pressed Stop."]
+
+
+async def test_another_device_never_starts_a_run_and_sees_no_typed_text(device, quick_screen):
+    # (the device fixture's browser is another device; ?as=pc pages count as the PC)
+    fake_pc = {"Cookie": f"{preview.VIEW_COOKIE}=pc"}
+    await device.post("/__preview/screen", json={"enabled": True, "checked": True, "model": "pass"})
+    r = await device.post("/api/chats", json={"tools": {"screen": True}})
+    assert r.status == 403 and (await r.json())["error"] == "Screen control can only be switched on at the PC itself."
+    cid = (await (await device.post("/api/chats", json={"tools": {"screen": True}}, headers=fake_pc)).json())["id"]
+    assert "screen" not in (await (await device.get(f"/api/chats/{cid}")).json())["tools"]
+    assert (await device.post(f"/api/chats/{cid}/send", json={"content": "Write my shopping list"})).status == 200
+    done = await _reply(device, cid)
+    assert done["notices"][0] == "Screen control was skipped: it only works for messages sent from the PC itself."
+    assert "steps" not in done
+    chat = await (await device.get(f"/api/chats/{cid}", headers=fake_pc)).json()
+    assert "screen" not in chat["tools"] and chat["tools"]["screenWhy"] == "Switched off: this chat was changed from iPhone."
+    # A run started on the PC: the device's status has the question without the typed text.
+    await device.patch(f"/api/chats/{cid}", json={"tools": {"screen": True}}, headers=fake_pc)
+    await device.post("/__preview/screen", json={"hold": True})
+    await device.post(f"/api/chats/{cid}/send", json={"content": "Again"}, headers=fake_pc)
+
+    async def typing():
+        st = (await (await device.get("/api/status")).json())["screen"]
+        if st["ask"] == "Open Notepad":
+            await device.post("/__preview/screen", json={"release": True})
+        return st if st["ask"].startswith("Type") else None
+
+    st = await _wait_for(typing, "the typing question", 5)
+    assert st["ask"] == f"Type ({len(preview.SCREEN_TASK)} characters)" and "public" not in st
+    r = await device.post("/api/chats", json={})
+    assert r.status == 423 and (await r.json())["error"].startswith("Oracle is controlling the PC right now.")
+    assert (await device.get(f"/api/chats/{cid}/shots/abcdefabcdef/1.jpg")).status == 403
+    await device.post("/__preview/screen", json={"hold": False})
+    done = await _reply(device, cid)
+    assert all("shot" not in s for s in done["steps"])

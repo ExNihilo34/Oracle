@@ -665,11 +665,13 @@ action at a time (design section 6). The Windows calls are behind `ScreenBackend
   end line, `purge`. `step(args, ctx)` is one call of the tool: the rules, the question
   (`ctx.update_step(status="waiting", ask=...)` pauses the reply's clock), rule 18, the action,
   0.7 s, the screenshot (`_result`: the picture in a user message after the result by default,
-  `IMAGE_ROLE`, or in the tool message; the captions of design 6.6), the trail line
+  `IMAGE_ROLE`, or in the tool message; the captions of design 6.6; a step that did not act is
+  titled "Looked at the screen", or "Waited"), the trail line
   (`screens/<chat>/<run>/run.jsonl` and `NNN.jpg`).
 * **"Test this model"**: `pointing_picture()` (nine numbered buttons on 1280 x 720, placed so that
   the grid habit, the pixel habit and swapped x/y land on different buttons), `pointing_spec()`,
-  `score_pointing`, `pointing_verdict` (7 of 9), `run_pointing_test(complete, model_id)`
+  `score_pointing`, `pointing_verdict` (7 of 9; `speed_line` adds "About 14 seconds per step.",
+  left out under half a second), `run_pointing_test(complete, model_id)`
   (`max_tokens` 2048, one extra 1-token request to measure the tokens of a picture).
 * `TestScreen` and `make_backend(environ)`: `WinScreen` on Windows; with
   `ORACLE_TEST_SCREEN=fake` (refused in an installed build) a backend without a desktop that
@@ -1028,6 +1030,15 @@ MSG_CONTEXT_FULL                      # the sentence for llama.cpp's "exceeds th
     tool_images: bool = False         # the template shows a picture that is inside a tool result
     def as_dict(self) -> dict;  @classmethod def from_dict(cls, raw) -> ModelCaps     # for config.ToolState
 def parse_caps(props) -> ModelCaps    # from GET /props; no chat_template_caps (older llama.cpp, or {}) = no tools
+    # ModelCaps.thinking: True when the template has a thinking switch, trained effort levels or
+    # thinking tags; False when there is a template without; None with no template text.
+def effort_choices(caps) -> list[str]             # the levels besides "auto": ["off","low","medium","high"],
+    # fewer for a template trained on two or one levels; [] when it can't think or that isn't known
+def effort_budget(level, n_ctx) -> int            # low min(512, n_ctx//16), medium min(2048, n_ctx//8),
+    # high min(8192, n_ctx//4); n_ctx 0 = 8192; never below 64
+def effort_fields(level, caps) -> dict | None     # the request fields of a reply at this level
+    # (docs/API.md, "Thinking"); None = no thinking control, {} = auto. EFFORT_FIELDS: the keys
+    # besides chat_template_kwargs, dropped by the tool loop when it switches thinking off.
 CONTROL_TAG_RE                        # what counts as a tag in a template text
 class RouterClient:
     async def props(self, model_id) -> dict          # GET /props?model=&autoload=false; {} when not loaded
@@ -1078,6 +1089,16 @@ parse-error>`, `mock:toolempty`, `mock:toolthinkforever`, `mock:toolraw`; a name
 fails in the tests as it would on a real server. Test hooks: `GET /mock/stats` (counters and
 `last_request`), `POST /mock/sleep`, `POST /mock/no-count`, `MOCKLLAMA_ENFORCE_CONTEXT=1`,
 `MockModel.template` and `.special_tokens`.
+
+Thinking levels: an id with "nothink" has a template without thinking (`/props` says so), "qwen3.8"
+a template trained on the levels `EFFORT_LEVELS` (`reasoning_effort_levels`,
+`supports_reasoning_effort`), any other a thinking switch. A request is decided as llama.cpp does
+(`thinking_decision`: `chat_template_kwargs.enable_thinking`, then `reasoning_effort`, then the
+preset's `reasoning`, then the word "think" in the prompt; 400 for an `enable_thinking` that is not
+a boolean or a level the template rejects);
+`thinking_budget_tokens` / `reasoning_budget_tokens` cut the thinking there and add
+`reasoning_budget_message` (counted in `/mock/stats` as `budget_cuts`). `mock:ponder` thinks
+`PONDER_TOKENS` words first, long enough for every Low budget.
 
 ## oracle/chats.py
 ```python
@@ -1188,6 +1209,17 @@ text because of a call ends with `CALL_UNREADABLE` or `CONTEXT_FULL_IN_STEP`. `_
 drops `steps`, `sources`, `notices`, `stepsSummary` or `via` of the wrong shape (the message
 stays); `_clean_chat` keeps `projectId`, `tools` (never a key that starts with "screen") and
 `systemPromptBy`; chat summaries carry `projectId`.
+
+Thinking levels (docs/API.md, "Thinking"): `send`, `regenerate` and `update` take
+`effort=None | "auto" | "off" | "low" | "medium" | "high"` (`check_effort` raises UserError
+`MSG_EFFORT` for anything else). A level given with a send or regenerate becomes the chat's
+`effort` (put back when the save fails); the reply gets `effort` too ("auto" is never stored).
+`ChatManager(..., effort=)` is an async `(model_id, level) -> (fields, choices) | None` (the App's
+`_effort`, from `llamasrv.effort_fields` / `effort_choices`); `_run` merges the fields into
+`plan.step_extra` (`chat_template_kwargs` key by key), so a plain reply and every call of a tool
+run get them. A reply that only thought until it ran out of room ends with
+`_thought_too_long(gen) -> (error, retry level)`: `THOUGHT_TOO_LONG_AUTO / _LEVEL / _LOW / _OFF`
+(or the old `THOUGHT_TOO_LONG` when the model has no levels), and `retryEffort` on the message.
 
 ## oracle/remote.py
 ```python
@@ -1332,14 +1364,10 @@ What the gateway does for the toolkit of Oracle 2.0 (the backend decides, the ga
 ## oracle/app.py  (the toolkit's seams)
 `App.toolstate` (`config.ToolState`), and three attributes for the parts of the toolkit:
 `App.toolkit` (`oracle.toolkit.Toolkit`, wired in), `App.project_store`
-(`oracle.projects.ProjectStore`) and `App.screen` (`oracle.screen.ScreenController`), the last two
-`None` until their part is wired in (the project store is). `Status.features` is derived from them (`_features()`:
-`"tools"`, `"projects"`, `"screen"` for each that is not `None`), so wiring a part in is what
-announces it to the clients. Until then the `Backend` methods of that part raise `schema.NotYet`
-(501), a chat can't be given screen control (`_check_chat_extras`), and turning
-`screenControl` on is refused with `NotYet`. `stop_screen()` does nothing, `locked_reason()`
-answers `""` and `confirm_native()` answers True. `_check_settings` validates the eight new
-settings (plain sentences, 400).
+(`oracle.projects.ProjectStore`) and `App.screen` (`oracle.screen.ScreenController`), all three
+wired in. `Status.features` is derived from them (`_features()`: `"tools"`, `"projects"`,
+`"screen"` for each that is not `None`), so wiring a part in is what announces it to the clients.
+`_check_settings` validates the eight new settings (plain sentences, 400).
 
 Tools in chats (wired in):
 * `App.caps` (`toolkit.CapsCache`): `_emit()` calls `_track_models()`, which compares every
@@ -1376,6 +1404,36 @@ the reader down, deleting a downloaded model drops its token counts (`forget_mod
   the system prompt, `projectId` or web switch of a chat; the name, description, instructions or
   files of its project) calls `screen.disarm(chat_id, "Switched off: this chat was changed from
   {device}.")` for every armed chat concerned. Does nothing while `App.screen` is `None`.
+
+Screen control (wired in; design 1.4 and section 6):
+* `App.screen = ScreenController(screen.make_backend(), ...)`: `WinScreen` on Windows,
+  `TestScreen` with `ORACLE_TEST_SCREEN=fake` (`App.screen_testing`: "Test this model" then uses
+  `_test_pointer`, a stand-in model that points at the middle of each button, and native questions
+  are answered Yes), otherwise no backend: screen control stays unavailable, but `Status.screen`,
+  the banner and Stop exist.
+* `Status.screen` = `screen.state(for_pc=True, model_key=_screen_key(loaded model))` plus `armed`
+  (the chats switched on now, as `screen.armed` sees them), `checkMessage` (the last "Check this
+  PC") and `test` (`message`, `secondsPerStep`) for the PC's Settings page. The gateway takes the
+  typed text out for other readers (`public_status`).
+* Switching a chat on (`create_chat` / `update_chat` with `tools.screen`) asks `screen.arm`, which
+  checks `arm_problem` in the order of design 6.1 (PC only, setting, check, app window, sees
+  pictures, tools, tested and passed, context of 16,000, no web pages); its sentence is the 409.
+  Switching off, a device's write and a deleted chat disarm. `get_chat` / `chats()` show
+  `tools.screen` and `tools.screenWhy` from the controller (never stored).
+* `update_settings` with `screenControl: true` needs a passed check (409) and a Yes to the native
+  question `Oracle: screen control` (`_ask_native`, one open at a time, 60 s = No); otherwise the
+  setting stays off (403 `Screen control stays off.`). Turning it off stops a run and disarms
+  every chat. While it is on, `confirm_native(what)` asks the person at the PC before a pairing
+  code, an API key, a remote access change, "Require pairing on this PC" and the SearXNG address.
+* A message from the PC in an armed chat gets the toolkit's screen plan (only the `computer` tool,
+  `screenMaxActions`, `screenMaxMinutes`); `locked_reason(from_pc)` gives the 423 sentences while
+  a run is active. A message from another device in an armed chat disarms it and its reply carries
+  `SKIPPED_NOTICE` (`_owed`). `stop_screen()` (tray, Stop, `POST /api/screen/stop`), Esc and the
+  limits end a run with `NOTICE_ENDED`.
+* `screen_check()`, `screen_test()` (the loaded model must see pictures and use tools; the result
+  is kept per model and quant in `ToolState`), `screenshot_path()` and `delete_screenshots()`;
+  a timer disarms chats after 30 idle minutes, and screenshots older than `screenKeepDays` are
+  purged at start and once a day.
 
 ## oracle/winsys.py
 ```python
@@ -1421,7 +1479,9 @@ has closed. `--extract <source> <kind> <result.json>` comes first and only reads
 `/api/ping`), another program on the port, a port Windows refuses, or anything else with the log's
 path. `wants_awake(app, on_battery)` decides every 5 s whether `winsys.KeepAwake` is held: while a
 reply is being written (`ChatManager.busy()`), and while remote access is on unless the PC runs on
-battery or the `keepAwake` setting is off. `packaging/launcher.py` (the exe's entry point) also
+battery or the `keepAwake` setting is off. `wants_display(app)` and `keep_display_on(on)`: while a
+screen run is active the display stays on too (`ES_DISPLAY_REQUIRED`; nothing outside Windows).
+The tray's **Stop screen control** calls `App.stop_screen()` on the app's loop. `packaging/launcher.py` (the exe's entry point) also
 handles `--cleanup-remote` for the uninstaller: it removes Oracle's Tailscale share and clears
 `installedVersion` in `config.json`, so that installing the same version again registers "start
 with Windows" as a first install does. It catches any unexpected error and shows one message box
@@ -1439,14 +1499,18 @@ class Tray:
     def set_models(self, models: list[tuple[str, str, bool]]) -> None   # (id, name, current)
     def set_start_at_login(self, enabled: bool) -> None
     def update_theme(self) -> bool     # show the image for the taskbar colour now; run() re-checks every 60 s
+    def set_screen_active(self, active: bool) -> None   # a screen run: "Stop screen control" first, the warning dot, the tooltip
 @dataclass class TrayCallbacks:
     on_open, on_pair, on_classic, on_settings, on_unload, on_quit: Callable[[], None]
+    on_stop_screen: Callable[[], None]   # (default: nothing)
     on_select_model: Callable[[str], None]; on_toggle_start_at_login: Callable[[bool], None]
 ```
 pystray menu (rebuilt on change via `icon.update_menu()`): **Open Oracle** (default, left click),
 **Model ▸** (radio items, current checked; "No models yet" when empty), **Unload model (free GPU)**,
 separator, **Connect iPhone…**, **Open classic Llama Chat**, **Settings…**, separator,
-**Start with Windows** (checkbox), **Quit Oracle**. Callbacks may be called from pystray's thread;
+**Start with Windows** (checkbox), **Quit Oracle**. While Oracle controls the PC, **Stop screen
+control** comes first (with a separator), the icon gets a warning dot in its centre and the
+tooltip says so. Callbacks may be called from pystray's thread;
 the app marshals them onto its event loop. **Connect iPhone…** opens `#/settings/iphone`, except
 when "Require pairing on this PC too" is on (the page itself would need a code): then a pairing code
 is made with `Gateway.new_pair_code()` on the app's loop (`asyncio.run_coroutine_threadsafe`,
@@ -1462,6 +1526,15 @@ caret (no DOM; `tests/web/paircode.test.mjs`). `assets/ui/folderpicker.js` is th
 (`openFolderPicker({start}) -> Promise<{path, models} | null>`): it only shows folders
 (`POST /api/folders/list`) and resolves the one chosen; the caller adds it with `addModelFolder(path)`
 from `ui/settings.js`, the one place that changes `modelFolders` and asks for a rescan.
+`assets/ui/screenstate.js` holds what the page knows about screen control (the reasons of the "+"
+menu row in the PC's order, whether the open chat is switched on, the cover and the banner, the
+screenshot address, the Settings lines; no DOM, `tests/web/screenstate.test.mjs`) and
+`assets/ui/screenbar.js` draws it: the row and its pill, the cover on the PC's own page during a
+run, the banner with Stop on other devices, the screenshot viewer and Settings → Tools → Screen
+control. The page is the app window when its address had `?w=app` (kept in `sessionStorage`).
+`assets/ui/effort.js` holds the thinking level of the open chat (words, the levels a model offers,
+`chatLevel`, `effortBody` for send and regenerate, `setLevel`; no DOM, `tests/web/effort.test.mjs`)
+and `assets/ui/effortpicker.js` the Thinking button of the message box and its menu.
 
 ## tests/fakes.py
 `FakeBackend`: a complete in-memory `schema.Backend` for gateway tests (a test checks its
@@ -1517,7 +1590,10 @@ second later),
 `remote-conflict?kind=leftover|running|other|window|full|refuse|changed` (Tailscale mode with
 something else already shared on the PC's address, in the real `oracle.remote` words; also
 `--remote-conflict KIND` at start. `POST /api/remote` with `resolve` then behaves like the gateway:
-takes a moment, 403 for a paired device, a refusal for `refuse`, the conflict again for `changed`).
+takes a moment, 403 for a paired device, a refusal for `refuse`, the conflict again for `changed`),
+`screen` (a JSON body: `features`, `enabled`, `checked`, `model`, `available`, `check`, `test`,
+`hold`, `release`, `stop`; screen control with the real sentences of `oracle.screen`, a run that
+looks, opens Notepad, types and saves, and the gateway's 423 and redaction for other devices).
 `tests/web/smoke.mjs`
 drives it with Playwright, and runs one part against the real `oracle.app.App` with
 `tools/mockllama.py`.

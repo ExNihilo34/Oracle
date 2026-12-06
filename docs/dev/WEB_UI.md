@@ -19,8 +19,10 @@ oracle/web/assets/ui/*.js        (components: sidebar, chat, composer, model pic
                                   Sources, notices and citation links of replies that used tools;
                                   projects.js: the Projects pages, their dialogs and the file-on-chat
                                   dialog; projectops.js: their words, helpers, API calls and the
-                                  upload queue;
-                                  access.js, paircode.js, projectops.js and the top half of steps.js
+                                  upload queue; screenbar.js: screen control (the "+" menu row and
+                                  its pill, the cover, the banner, screenshots, its Settings section)
+                                  over screenstate.js (what the page knows about it);
+                                  access.js, paircode.js, projectops.js, screenstate.js and the top half of steps.js
                                   have no DOM and are unit-tested in tests/web/)
 oracle/web/icons/*               (icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png (180),
                                   favicon-32.png, favicon.svg, tray.png)
@@ -492,6 +494,81 @@ them as constants).
   names, notices are put into text nodes only (`steps.js` builds its elements with
   `createElement`/`textContent`); only the reply text goes through the Markdown renderer. The
   smoke test sends `<img src=x onerror=…>` through all of them and checks nothing was made.
+
+## Thinking: the level button next to the model button
+
+Shown only when `Status.features` lists `"effort"` (an older PC keeps its own setting and the
+message box has no button). Contract: docs/API.md, "Thinking". Words and pure helpers in
+`ui/effort.js` (no DOM, `tests/web/effort.test.mjs`); the button and the menu in
+`ui/effortpicker.js`.
+
+* **Button**: right before the model button, ghost, 32 px high, the 16 px thinking icon and the
+  level's word (13 px, 500): `Auto`, `Off`, `Low`, `Medium`, `High`. A level other than Auto is
+  drawn in `--text` with an accent icon. Spoken `Thinking: Medium. Change`; tooltip `Thinking:
+  Medium`. The tap area grows to 44 px on a phone.
+* **Menu**: a popover above the button on the PC (288 px, `top-end`, heading `Thinking`) and the
+  bottom sheet on a phone (title `Thinking`). One `menuitemradio` row per level the model offers
+  (`modelLevels`: `Status.model.effort`; every level when not known): the word and a help line
+  (`The model's own setting`, `Answer straight away`, `Think briefly`, `Think a normal amount`,
+  `Think hard`), a check at the chosen one; 44 px rows, 52 px in the sheet. A footnote: `For this
+  chat. More thinking can help with harder questions, but takes longer.` The menu opens at the
+  chosen level; arrows move, Enter picks, Esc closes and gives the keyboard back to the button.
+* **A model that can't think** (`Status.model.thinking: false`): the button is a greyed 32 px
+  icon with `aria-disabled` (still focusable) and the tooltip `This model can't think before it
+  answers.`; its menu has no levels, only that sentence and `Choose a model` (opens the model
+  picker). The chat keeps its level for the next model.
+* **Whose level**: the open chat's (`Chat.effort`; `PATCH /api/chats/{id}` `{"effort":…}`, changed
+  at once and put back with a toast when the PC refuses). On the new-chat screen it waits in
+  `state.draftEffort` and goes with the first send; opening a new chat starts at Auto. Every send
+  and regenerate carries the level the button shows (`effortBody`). A level the model doesn't
+  offer is shown as the next one up (`shownLevel`), as the PC uses it.
+* **Used all its room for thinking**: the PC's sentence in the reply's notice, then the buttons
+  `Retry with Medium thinking` (or `Retry without thinking`; from `Message.retryEffort`, which
+  regenerates at that level and makes it the chat's) and a ghost `Retry`, on their own line under
+  the sentence.
+
+## Screen control: the switch, the cover, the banner, the screenshots
+
+Shown only when `Status.features` lists `"screen"` (an older PC shows none of it). Contract:
+docs/API.md, "Screen control"; words: design 1.4 and 1.5. What the page knows is in
+`ui/screenstate.js` (no DOM, `tests/web/screenstate.test.mjs`); `ui/screenbar.js` draws it.
+
+* **The app window**: Oracle opens its window with `?w=app` in the address; the page keeps that
+  mark in `sessionStorage` for the window's life. In an ordinary browser tab on the PC the switch
+  says `Screen control works from the Oracle app window. Open it from the tray icon.`
+* **"+" menu row** (the PC only; other devices never see it): `Screen control` · `Let the model use
+  the mouse and keyboard`, a `menuitemcheckbox` with a switch like web search's. Greyed with the
+  reason under it, in the PC's own order (`screenReason`): `Off. Turn it on in Settings → Tools.`,
+  `Check this PC first: Settings → Tools.`, the app window, `Screen control needs a model that can
+  see pictures.` / `This model can't use tools.` / `This model points too poorly for screen
+  control.` (each with `Choose a model`), `Test this model first: Settings → Tools.`, the context
+  size, `This chat has web pages in it. Start a new chat for screen control.`, or the PC's own
+  `available` sentence. A chat switched off from another device shows `Switched off: this chat was
+  changed from …` (`Chat.tools.screenWhy`). Switched on, web search is greyed (`Off while screen
+  control is on`) and the pill `Screen control` (a round monitor icon on a phone) turns it off.
+  Whether a chat is on comes from `Status.screen.armed`, so the 30 minutes and a restart show at
+  once. On the new-chat screen it waits in `state.draftTools.screen`.
+* **During a run, on the PC's own page**: a cover over the whole page (`--bg`, the mark,
+  `Oracle is controlling the PC.`, a secondary `Stop`), the page behind it inert and the window
+  title `Oracle`. Nothing on the page can be used, so a model that clicks into it can't change
+  anything; the bar at the bottom of the screen is where the person answers.
+* **During a run, on another device**: a 44 px banner under the top bar (warning-coloured monitor
+  icon, `Oracle is controlling the PC.`, `Stop`), Send waits with the line `Oracle is controlling
+  the PC. You can send again when it has finished.` A waiting screen step says `Waiting for your
+  answer on the bar at the bottom of the screen.`; typed text arrives only as a count.
+* **Screenshots** (the PC only): a 96 x 54 thumbnail at the end of each screen step's line, opening
+  the picture viewer; a picture that is gone (its days are up) removes its thumbnail. Other devices
+  get no screenshots at all.
+* **A stopped run** ends with its notice (`Screen control stopped: you pressed Stop.`) in place of
+  the plain `Stopped`.
+* **Settings → Tools → Screen control (experimental)** (the PC; elsewhere `You can change this on
+  the PC running Oracle.`): `Check this PC` with its result line, the `Screen control` switch
+  (greyed with `Check this PC first.` until the check passed; the PC then asks its own Windows
+  question), `Test this model` with its result, `Stop after` (actions and minutes), `Keep
+  screenshots` with `Delete screenshots now`, and the note (what screen control is good for, said
+  honestly, which already says that Oracle asks before every action, so the design's separate line
+  for it is left out; `About 14 seconds per step with <model>.` once the
+  loaded model was tested).
 
 ## Projects: the list, a project, files and the upload queue
 

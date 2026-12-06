@@ -2223,3 +2223,100 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
   .move-row { min-height: 48px; font-size: var(--fs-16); }
   .move-search, .move-search input { height: 44px; font-size: var(--fs-16); }
 }
+
+/* ---- Thinking ("effort"): the button left of the model button and its menu (ui/effortpicker.js) ---- */
+.effort-btn {
+  display: inline-flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 var(--s2);
+  border-radius: var(--r-md); font-size: var(--fs-13); font-weight: 500; color: var(--text-secondary); white-space: nowrap;
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+.effort-btn[hidden] { display: none; }
+.effort-btn .icon { width: 16px; height: 16px; color: var(--text-tertiary); flex: none; }
+.effort-btn.is-set { color: var(--text); }
+.effort-btn.is-set .icon { color: var(--accent); }
+.effort-btn.is-off { width: 32px; padding: 0; justify-content: center; }
+.effort-btn.is-off .icon { opacity: 0.55; }
+.effort-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+@media (hover: hover) {
+  .effort-btn:hover { background: var(--hover); color: var(--text); }
+}
+.effort-btn:active { background: var(--active); }
+.effort-menu { display: flex; flex-direction: column; }
+.effort-row { min-height: 44px; padding-top: var(--s1); padding-bottom: var(--s1); }
+.effort-row .menu-check { flex: none; }
+.effort-check-space { flex: none; width: 16px; }
+.effort-note { padding: var(--s2) var(--s3) var(--s1); margin-top: var(--s1); border-top: 1px solid var(--border); font-size: var(--fs-12); line-height: 1.45; color: var(--text-tertiary); }
+.effort-why { padding: var(--s2) var(--s3) var(--s3); font-size: var(--fs-13); line-height: 1.45; color: var(--text-secondary); }
+.effort-why p { margin: 0 0 var(--s2); }
+.effort-why .link-btn { font-size: var(--fs-13); }
+.sheet .effort-row .tool-label { font-size: var(--fs-16); }
+.sheet .effort-row { min-height: 52px; }
+.sheet .effort-note { font-size: var(--fs-13); }
+.sheet .effort-why, .sheet .effort-why .link-btn { font-size: var(--fs-14); }
+/* "Used all its room for thinking": the sentence on its own line, the two Retry buttons under it. */
+.msg-notice:has(.msg-notice-actions) { flex-wrap: wrap; row-gap: var(--s2); align-items: flex-start; padding-top: var(--s3); padding-bottom: var(--s3); }
+.msg-notice:has(.msg-notice-actions) > .icon { margin-top: 2px; }
+.msg-notice:has(.msg-notice-actions) > span { flex: 1 1 calc(100% - 16px - var(--s3)); line-height: 1.45; }
+.msg-notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-left: calc(16px + var(--s3)); }
+@media (max-width: 899px), (pointer: coarse) {
+  .effort-btn { position: relative; }
+  .effort-btn::before { content: ""; position: absolute; inset: -6px -2px; }
+}
+
+/* ------------------------------------------------------------------------------------------- */
+/* Screen control (design 1.4, 1.5): the cover on the PC's page, the banner on other devices,  */
+/* the screenshots of screen steps, and the section in Settings → Tools                        */
+/* ------------------------------------------------------------------------------------------- */
+.screen-cover {
+  position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: var(--bg);
+  padding: calc(var(--safe-top) + var(--s6)) calc(var(--safe-right) + var(--s6)) calc(var(--safe-bottom) + var(--s6)) calc(var(--safe-left) + var(--s6));
+  animation: fade-in var(--t-menu) var(--ease);
+}
+.screen-cover-inner { display: flex; flex-direction: column; align-items: center; gap: var(--s5); text-align: center; }
+.screen-cover-mark { color: var(--accent); }
+.screen-cover-text { margin: 0; font-size: var(--fs-20); line-height: 1.35; color: var(--text); }
+.screen-cover .btn { min-width: 112px; }
+
+.screen-banner {
+  flex: none; display: flex; align-items: center; gap: var(--s3); min-height: 44px; padding: 0 var(--s4);
+  background: var(--surface-raised); border-bottom: 1px solid var(--border); font-size: var(--fs-14); color: var(--text);
+}
+.screen-banner[hidden] { display: none; }
+.screen-banner-icon { flex: none; color: var(--warning); }
+.screen-banner-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.screen-banner .btn { flex: none; }
+/* "You can send again when it has finished." under the message box: two lines on a phone. */
+.composer-status:has(.status-screen) { height: auto; min-height: 28px; padding-top: 2px; padding-bottom: 2px; line-height: 1.35; }
+/* The screen row's help is longer than web search's: it wraps rather than being cut off. */
+.tool-row[data-focus-key="tool-screen"] .tool-help { white-space: normal; }
+
+.step-shot {
+  flex: none; display: block; width: 96px; height: 54px; margin-left: auto; padding: 0; overflow: hidden;
+  border-radius: var(--r-sm); box-shadow: inset 0 0 0 1px var(--border); background: var(--surface); cursor: zoom-in;
+}
+.step-shot img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: var(--r-sm); }
+.step-shot:hover { box-shadow: inset 0 0 0 1px var(--border-strong); }
+.step-shot:focus-visible { box-shadow: var(--focus-ring); }
+.step-head:has(.step-shot) { padding: var(--s1) 0; }
+.step-wait { color: var(--text-tertiary); }
+
+.dialog.shot-view { width: min(1100px, calc(100vw - 32px)); padding: var(--s3); }
+.shot-view-img { display: block; width: 100%; height: auto; max-height: calc(100vh - 120px); object-fit: contain; border-radius: var(--r-md); background: var(--bg); }
+.shot-view-foot { display: flex; justify-content: flex-end; margin-top: var(--s3); }
+.shot-view-gone { margin: var(--s4); color: var(--text-secondary); font-size: var(--fs-14); }
+
+.screen-result { margin-top: var(--s1); }
+.screen-result.is-ok { color: var(--accent); }
+.screen-result.is-warn { color: var(--warning); }
+.screen-result.is-muted { color: var(--text-tertiary); }
+.screen-limits { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.screen-note p { margin: 0 0 var(--s2); }
+.screen-note p:last-child { margin-bottom: 0; }
+.screen-seconds { color: var(--text-secondary); }
+.switch[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+@media (pointer: coarse) {
+  .screen-banner { min-height: 48px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .screen-cover { animation: none; }
+}

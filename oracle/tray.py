@@ -12,6 +12,10 @@ importing it fails, and Oracle then runs without a tray icon.
 The icon has a second image for light taskbars (``light_icon_path``). Which one
 shows is decided at start and re-checked every ``THEME_CHECK_SECONDS`` through
 the ``light_taskbar`` probe (``winsys.taskbar_is_light`` in the app).
+
+While screen control runs (``set_screen_active``), the icon gets a filled centre
+dot in the warning colour, the tooltip says so, and "Stop screen control" is the
+first menu item.
 """
 
 from __future__ import annotations
@@ -47,9 +51,12 @@ TEXT_CLASSIC = "Open classic Llama Chat"
 TEXT_SETTINGS = "Settings…"
 TEXT_START_AT_LOGIN = "Start with Windows"
 TEXT_QUIT = "Quit Oracle"
+TEXT_STOP_SCREEN = "Stop screen control"
+TOOLTIP_SCREEN = "Oracle is controlling this PC. Esc stops."
 
 GREEN = (0, 255, 65, 255)  # phosphor green
 BLACK = (0, 0, 0, 255)
+WARNING = (229, 180, 84, 255)  # #e5b454, the warning colour (the dot while screen control runs)
 
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
@@ -66,6 +73,7 @@ class TrayCallbacks:
     on_quit: Callable[[], None]
     on_select_model: Callable[[str], None]
     on_toggle_start_at_login: Callable[[bool], None]
+    on_stop_screen: Callable[[], None] = lambda: None  # "Stop screen control" (any thread may stop it)
 
 
 @dataclass(frozen=True)
@@ -119,12 +127,13 @@ def normalize_models(models: Any) -> tuple[tuple[str, str, bool], ...]:
 
 
 def build_menu(models: Sequence[tuple[str, str, bool]], start_at_login: bool,
-               callbacks: TrayCallbacks) -> list[MenuEntry]:
+               callbacks: TrayCallbacks, *, screen_active: bool = False) -> list[MenuEntry]:
     """The tray menu as plain data, top to bottom:
 
-    Open Oracle (default: left click) · Model ▸ (radio items, current checked;
-    "No models yet" when empty) · Unload model (free GPU) · — · Connect iPhone… ·
-    Open classic Llama Chat · Settings… · — · Start with Windows (checkbox) · Quit Oracle
+    (Stop screen control · — , while screen control runs) · Open Oracle (default: left
+    click) · Model ▸ (radio items, current checked; "No models yet" when empty) · Unload
+    model (free GPU) · — · Connect iPhone… · Open classic Llama Chat · Settings… · — ·
+    Start with Windows (checkbox) · Quit Oracle
     """
     cb = callbacks
     clean = normalize_models(list(models))
@@ -137,7 +146,9 @@ def build_menu(models: Sequence[tuple[str, str, bool]], start_at_login: bool,
     if not sub:
         sub.append(MenuEntry(TEXT_NO_MODELS, None, enabled=False))
     enabled = bool(start_at_login)
+    stop = [MenuEntry(TEXT_STOP_SCREEN, cb.on_stop_screen), SEPARATOR] if screen_active else []
     return [
+        *stop,
         MenuEntry(TEXT_OPEN, cb.on_open, default=True),
         MenuEntry(TEXT_MODEL, submenu=tuple(sub)),
         MenuEntry(TEXT_UNLOAD, cb.on_unload),
@@ -213,6 +224,19 @@ def default_icon_image(size: int = 64) -> Image.Image:
     inset = round(size * 0.14)
     width = max(2, round(size * 0.14))
     draw.ellipse((inset, inset, size - 1 - inset, size - 1 - inset), outline=GREEN, width=width)
+    return img
+
+
+def active_icon_image(base: Image.Image) -> Image.Image:
+    """The icon while screen control runs: the same image with a filled centre dot in the
+    warning colour (design 1.5)."""
+    img = base.convert("RGBA").copy()
+    w, h = img.size
+    r = max(2, round(min(w, h) * 0.2))
+    cx, cy = w / 2, h / 2
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((cx - r - 1, cy - r - 1, cx + r + 1, cy + r + 1), fill=BLACK)
+    draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=WARNING)
     return img
 
 
@@ -292,17 +316,20 @@ class Tray:
         self._models: tuple[tuple[str, str, bool], ...] = ()
         self._tooltip = APP_NAME
         self._start_at_login = False
+        self._screen_active = False
         self._version = 0
         self._items_cache: Optional[tuple[int, tuple[Any, ...]]] = None
         self._icon: Any = None
         self._pystray: Any = None
         self._images: dict[bool, Image.Image] = {}  # light taskbar? -> image
+        self._active_images: dict[bool, Image.Image] = {}  # the same while screen control runs
         self._light = False  # the image showing is the light-taskbar one
         self._stop = threading.Event()
         self._menu_cb = TrayCallbacks(
             on_open=callbacks.on_open, on_pair=callbacks.on_pair, on_classic=callbacks.on_classic,
             on_settings=callbacks.on_settings, on_unload=callbacks.on_unload, on_quit=callbacks.on_quit,
-            on_select_model=self._select_model, on_toggle_start_at_login=self._toggle_start_at_login)
+            on_select_model=self._select_model, on_toggle_start_at_login=self._toggle_start_at_login,
+            on_stop_screen=callbacks.on_stop_screen)
 
     # -- public API ----------------------------------------------------------
 
@@ -320,8 +347,8 @@ class Tray:
                 with self._state_lock:
                     self._pystray = pystray
                     self._light = light
-                    image = self._images[light]
-                    title = self._tooltip
+                    image = self._image_for(light)
+                    title = self._title()
                 icon = pystray.Icon("oracle", image, title, menu=pystray.Menu(self._menu_items))
                 self._serialize_menu_updates(icon)
             except Exception:  # noqa: BLE001
@@ -361,12 +388,35 @@ class Tray:
                 return
             self._tooltip = text
             icon = self._icon
+            title = self._title()
         if icon is not None:
             with self._update_lock:
                 try:
-                    icon.title = text
+                    icon.title = title
                 except Exception:  # noqa: BLE001
                     log.debug("tray tooltip update failed", exc_info=True)
+
+    def set_screen_active(self, active: bool) -> None:
+        """Screen control started or ended: the icon with its dot, the tooltip, and "Stop screen
+        control" at the top of the menu."""
+        active = bool(active)
+        with self._state_lock:
+            if active == self._screen_active:
+                return
+            self._screen_active = active
+            self._version += 1
+            icon = self._icon
+            image = self._image_for(self._light) if self._images else None
+            title = self._title()
+        if icon is not None:
+            with self._update_lock:
+                try:
+                    if image is not None:
+                        icon.icon = image
+                    icon.title = title
+                except Exception:  # noqa: BLE001
+                    log.debug("tray icon update failed", exc_info=True)
+        self._refresh_menu()
 
     def set_models(self, models: list[tuple[str, str, bool]]) -> None:
         """Replace the Model submenu: ``[(id, name, current), ...]``."""
@@ -400,7 +450,7 @@ class Tray:
             light = self._taskbar_light()
             with self._state_lock:
                 icon = self._icon
-                image = self._images.get(light)
+                image = self._image_for(light) if light in self._images else None
                 if icon is None or image is None or light == self._light:
                     return False
             try:
@@ -414,6 +464,15 @@ class Tray:
         return True
 
     # -- internals -------------------------------------------------------------
+
+    def _image_for(self, light: bool) -> Image.Image:
+        """The image to show (under _state_lock): for the taskbar colour, with the dot while
+        screen control runs."""
+        return (self._active_images if self._screen_active else self._images)[light]
+
+    def _title(self) -> str:
+        """The tooltip to show (under _state_lock)."""
+        return TOOLTIP_SCREEN if self._screen_active else self._tooltip
 
     def _themed(self) -> bool:
         return self._light_icon_path is not None and self._light_taskbar is not None
@@ -431,8 +490,11 @@ class Tray:
         """Read both images once; a missing light image falls back to the normal one."""
         dark = load_icon_image(self._icon_path)
         light = _open_icon(self._light_icon_path) if self._themed() else None
+        images = {False: dark, True: light if light is not None else dark}
+        active = {key: active_icon_image(img) for key, img in images.items()}
         with self._state_lock:
-            self._images = {False: dark, True: light if light is not None else dark}
+            self._images = images
+            self._active_images = active
 
     def _watch_theme(self) -> None:
         while not self._stop.wait(THEME_CHECK_SECONDS):
@@ -444,8 +506,8 @@ class Tray:
     def menu_entries(self) -> list[MenuEntry]:
         """The current menu as plain data (for tests and debugging)."""
         with self._state_lock:
-            models, sal = self._models, self._start_at_login
-        return build_menu(models, sal, self._menu_cb)
+            models, sal, active = self._models, self._start_at_login, self._screen_active
+        return build_menu(models, sal, self._menu_cb, screen_active=active)
 
     def _menu_items(self) -> tuple[Any, ...]:
         """pystray's dynamic menu source: rebuilt only after a change."""
@@ -454,7 +516,8 @@ class Tray:
             if cache is not None and cache[0] == self._version:
                 return cache[1]
             version = self._version
-            entries = build_menu(self._models, self._start_at_login, self._menu_cb)
+            entries = build_menu(self._models, self._start_at_login, self._menu_cb,
+                                 screen_active=self._screen_active)
             items = tuple(to_pystray(entries, self._pystray))
             self._items_cache = (version, items)
             return items

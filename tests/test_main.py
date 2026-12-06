@@ -1268,3 +1268,75 @@ async def test_wait_exit_returns_when_the_process_ends_not_when_its_pipe_closes(
     proc.send_signal(signal.SIGKILL)
     assert await asyncio.wait_for(procutil.wait_exit(proc), 3) == -signal.SIGKILL
     assert time.monotonic() - started < 2
+
+
+# ---------------------------------------------------------------------------
+# Screen control: the display stays on during a run, and the tray can stop it
+# ---------------------------------------------------------------------------
+
+
+class _Screen:
+    def __init__(self, locked: bool = False, broken: bool = False) -> None:
+        self.is_locked, self.broken, self.stopped = locked, broken, []
+
+    def locked(self) -> bool:
+        if self.broken:
+            raise RuntimeError("boom")
+        return self.is_locked
+
+    def stop(self, reason: str) -> None:
+        if self.broken:
+            raise RuntimeError("boom")
+        self.stopped.append(reason)
+
+
+def test_the_display_stays_on_only_while_screen_control_runs():
+    assert m.wants_display(types.SimpleNamespace(screen=_Screen(locked=True))) is True
+    assert m.wants_display(types.SimpleNamespace(screen=_Screen(locked=False))) is False
+    assert m.wants_display(types.SimpleNamespace(screen=_Screen(broken=True))) is False
+    assert m.wants_display(types.SimpleNamespace()) is False  # (an app from before screen control)
+
+
+def test_keep_display_on_asks_windows_and_does_nothing_elsewhere(monkeypatch):
+    calls: list[int] = []
+    kernel32 = types.SimpleNamespace(SetThreadExecutionState=lambda flags: calls.append(flags) or 1)
+    monkeypatch.setattr(m.sys, "platform", "linux")
+    assert m.keep_display_on(True) is False and calls == []
+    monkeypatch.setattr(m.sys, "platform", "win32")
+    import ctypes
+
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=kernel32), raising=False)
+    assert m.keep_display_on(True) is True and m.keep_display_on(False) is True
+    assert calls == [m.ES_CONTINUOUS | m.ES_DISPLAY_REQUIRED | m.ES_SYSTEM_REQUIRED, m.ES_CONTINUOUS]
+
+
+def test_stop_screen_control_from_the_tray(caplog):
+    screen = _Screen(locked=True)
+    m.stop_screen(types.SimpleNamespace(screen=screen))
+    assert screen.stopped == ["tray"]
+    m.stop_screen(types.SimpleNamespace(screen=_Screen(broken=True)))  # logged, never raised
+    assert "stopping screen control from the tray failed" in caplog.text
+    m.stop_screen(None)
+
+
+def test_make_tray_wires_stop_screen_control(monkeypatch):
+    from oracle import tray as tray_mod
+
+    made: dict = {}
+
+    class FakeTray:
+        def __init__(self, icon_path, callbacks, **kwargs):
+            made.update(callbacks=callbacks)
+
+    monkeypatch.setattr(tray_mod, "Tray", FakeTray)
+    screen = _Screen(locked=True)
+    runner = types.SimpleNamespace(app=types.SimpleNamespace(screen=screen))
+    m._make_tray([runner])
+    made["callbacks"].on_stop_screen()
+    assert screen.stopped == ["tray"]
+
+
+def test_the_built_app_bundles_screen_control():
+    spec = (ROOT / "packaging" / "oracle.spec").read_text(encoding="utf-8")
+    hidden = spec.split("hiddenimports=[", 1)[1].split("]", 1)[0]
+    assert '"oracle.screen"' in hidden and '"oracle.winscreen"' in hidden

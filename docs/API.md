@@ -110,8 +110,9 @@ screenshots of a screen run, and text that was typed during one. See
 New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
 
 ```json
-"features": ["tools", "projects", "screen"],
-"model":  { "...": "...", "tools": true, "contextSize": 16384 },
+"features": ["tools", "projects", "screen", "effort"],
+"model":  { "...": "...", "tools": true, "contextSize": 16384, "thinking": true,
+            "effort": ["off", "low", "medium", "high"] },
 "screen": { "enabled": false, "available": "", "checked": false, "model": "", "active": false,
             "chatId": "", "action": 0, "maxActions": 15, "state": "", "phase": "", "seconds": 0, "ask": "" }
 ```
@@ -119,10 +120,13 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
 * `features`: what this PC's Oracle can do. Show the tools menu and sources only with `"tools"`,
   Projects only with `"projects"`, the screen-control banner and its Stop only with `"screen"`. No
   `features` means none. `"screen"` says that the banner and Stop exist, not that screen control is
-  switched on.
+  switched on. The Thinking button of the message box only with `"effort"` (see
+  [Thinking](#thinking)).
 * `model.tools`: present once the loaded model was asked whether it can use tools; absent = not
   known yet (leave the switches usable; the PC decides when a message is sent).
   `model.contextSize`: the real context size of the loaded model.
+  `model.thinking` / `model.effort`: whether the current model can think before it answers, and the
+  levels it offers; see [Thinking](#thinking).
 * `screen` (absent when this PC has no screen control): `enabled` = the setting `screenControl`;
   `available` = `""` or the reason it can't run on this PC right now; `checked` = "Check this PC"
   has passed; `model` = `""` (not tested), `"pass"` or `"fail"` for the loaded model; `active` = a
@@ -130,12 +134,17 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
   = `""`, `"running"`, `"waiting"` or `"paused"`; `phase` = `""`, `"looking"`, `"deciding"`,
   `"asking"` or `"acting"`; `seconds` = how long the current phase has lasted; `ask` = the question
   on the PC's bar (without typed text for a reader that is not the PC).
+  Also, for the PC's own page only (other readers never get them): `armed` = the ids of the chats that have
+  screen control switched on right now (it follows the 30 idle minutes, a restart and a switch from
+  another device); `checkMessage` = the result line of the last "Check this PC" (`""` before one);
+  `test` = `{"message":"...","secondsPerStep":14}` once the loaded model has been tested (absent
+  before), for the line `About 14 seconds per step with <model>.` in Settings.
 
 ## Models
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/models` | `{"current":"<id>","models":[]Model}` sorted: current first, then by name. Each model has `tools` (true or false) once Oracle has seen it loaded; absent = never loaded, not known. |
+| GET | `/api/models` | `{"current":"<id>","models":[]Model}` sorted: current first, then by name. Each model has `tools` (true or false) once Oracle has seen it loaded; absent = never loaded, not known. `thinking` (true or false) likewise: whether it can think before it answers. |
 | POST | `/api/models/select` | `{"id":"..."}` → 202. Unloads the old model, loads this one, remembers it. |
 | POST | `/api/models/unload` | → 202. Frees GPU memory (e.g. before gaming). |
 | POST | `/api/models/settings` | `{"id":"...","settings":ModelSettings}` → `Model`. Reloads the model if it is loaded. |
@@ -205,10 +214,10 @@ same answer.
 | GET | `/api/chats` | `[]ChatSummary`, newest first. A chat in a project has `projectId`. |
 | POST | `/api/chats` | `{"title":"","systemPrompt":""}` → `Chat`. May carry `"projectId":"<id>"` and `"tools":{"web":bool,"screen":bool}`. Without `tools.web` the chat gets the setting `webSearchDefault`. 404 `That project doesn't exist any more.` |
 | GET | `/api/chats/{id}` | `Chat` (an in-progress reply is included with `pending:true`; a reply that was cut off because the model's context filled up while it was written has `truncated:true` and no `error`: its text is a normal reply, and clients show a note under it) |
-| PATCH | `/api/chats/{id}` | any of `{"title":"...","systemPrompt":"...","starred":true,"projectId":"<id>","tools":{...}}` → `Chat`. Absent keys are left as they are; `"projectId":""` takes the chat out of its project; in `tools` only the keys given change. `tools.screen: true` is for the PC only (403) and gets 409 with a plain reason when screen control can't be switched on in this chat. |
+| PATCH | `/api/chats/{id}` | any of `{"title":"...","systemPrompt":"...","starred":true,"projectId":"<id>","tools":{...},"effort":"low"}` → `Chat`. Absent keys are left as they are; `"projectId":""` takes the chat out of its project; in `tools` only the keys given change. `tools.screen: true` is for the PC only (403) and gets 409 with a plain reason when screen control can't be switched on in this chat. |
 | DELETE | `/api/chats/{id}` | |
-| POST | `/api/chats/{id}/send` | `{"content":"...","images":["data:image/jpeg;base64,..."]}` → `{"message":Message,"assistantId":"..."}`; 409 if already generating. Pictures are PNG, JPEG or GIF data URLs; anything else, WebP included, gets 400 with a message that names the picture (the web app converts WebP to PNG before sending). The reply is generated on the PC even if the phone disconnects. May carry `"force":"web_search"`: the reply's first step is a web search (400 for any other value; 409 `Web search is off in this chat.` or another plain reason when it can't be). |
-| POST | `/api/chats/{id}/regenerate` | → `{"assistantId":"..."}` replaces the last reply. The body is optional: none, `{}` or `{"force":"web_search"}` as for send. |
+| POST | `/api/chats/{id}/send` | `{"content":"...","images":["data:image/jpeg;base64,..."]}` → `{"message":Message,"assistantId":"..."}`; 409 if already generating. Pictures are PNG, JPEG or GIF data URLs; anything else, WebP included, gets 400 with a message that names the picture (the web app converts WebP to PNG before sending). The reply is generated on the PC even if the phone disconnects. May carry `"force":"web_search"`: the reply's first step is a web search (400 for any other value; 409 `Web search is off in this chat.` or another plain reason when it can't be). May carry `"effort"`, the chat's [thinking level](#thinking) from now on. |
+| POST | `/api/chats/{id}/regenerate` | → `{"assistantId":"..."}` replaces the last reply. The body is optional: none, `{}`, `{"force":"web_search"}` and/or `{"effort":"low"}` as for send. |
 | POST | `/api/chats/{id}/stop` | stops the reply in progress (keeps what was written). A stop that arrives while a send or regenerate is still being saved waits for it and stops that reply. Also stops the tools the reply is using. Never answered 423. |
 | GET | `/api/chats/{id}/stream` | SSE, each `data:` is a `StreamEvent`: first `snapshot` (or `idle` when no reply is being written; it carries the chat's last reply as `message`, if there is one), then `delta`s and `step`s, then `done` or `error`. `done` and `error` carry the finished `message` (with `truncated:true` when the reply was cut off by a full context). Each event is one line: line-break characters inside the JSON (U+0085, U+2028, U+2029) are sent as `\u` escapes. Reconnect at any time to resume. |
 
@@ -224,7 +233,7 @@ New keys of a `Chat`:
 | Key | Type | Meaning | Absent means |
 |---|---|---|---|
 | `projectId` | string | The project this chat belongs to. | No project. |
-| `tools` | `{"web": bool, "webBy": string}` | The chat's switches. `webBy`: who last changed web search, `"pc"` or a device id. The PC also gets `"screen": bool` (screen control is switched on for this chat; kept in memory only, so a restart switches it off). | Web search off. |
+| `tools` | `{"web": bool, "webBy": string}` | The chat's switches. `webBy`: who last changed web search, `"pc"` or a device id. The PC also gets `"screen": bool` (screen control is switched on for this chat; kept in memory only, so a restart switches it off) and, once it was switched off by a write from another device, `"screenWhy"`: the line saying so (`Switched off: this chat was changed from Alex's iPhone.`). | Web search off. |
 | `systemPromptBy` | string | Who last changed `systemPrompt`: `"pc"` or a device id. | Not known (a chat from 1.0.x). |
 
 New keys of a `Message`:
@@ -459,6 +468,53 @@ switch is the setting `webSearch`.
 |---|---|---|
 | GET | `/api/web/status` | `{"enabled":bool,"providers":[{"id","name","state","message","until"}]}`: `enabled` = the setting `webSearch`; one entry per search service in the order they are tried; `state` = `"ok"`, `"resting"` (it turned Oracle away; tried again at `until`), `"unknown"` or `"error"`; `message` is a plain sentence. |
 | POST | `/api/web/test` | PC only. `{}` → the same shape after one live query per service, plus `"offline":bool` (nothing answered at all). |
+
+## Thinking
+
+How much the model thinks before it answers. Listed in `Status.features` as `"effort"`; a PC
+without it ignores the key and keeps its own setting (the 1.0.x behaviour). The level belongs to a
+chat and never reloads the model: it only changes the request the PC makes to llama.cpp.
+
+The levels: `"auto"` (the model's own setting; the default), `"off"`, `"low"`, `"medium"`,
+`"high"`. Any other value gets 400 `“effort” must be “auto”, “off”, “low”, “medium” or “high”.`
+
+| Where | Key | Meaning | Absent means |
+|---|---|---|---|
+| `Chat` | `effort` | The chat's level. `"auto"` is never stored. | Auto. |
+| `PATCH /api/chats/{id}` | `effort` | Sets the chat's level (`"auto"` clears it). | Unchanged. |
+| `send` / `regenerate` body | `effort` | The level for this reply, and the chat's level from now on. | The chat's level. |
+| `Message` (assistant) | `effort` | The level the reply was written with. | Auto, or a 1.0.x reply. |
+| `Message` (assistant) | `retryEffort` | Set on a reply that thought until it ran out of room and never answered: the level its Retry offers (`regenerate` with `{"effort": retryEffort}`). | Plain Retry only. |
+| `Status.model` | `thinking` | `true`: the loaded model can think; `false`: it can't (show why, offer another model). | Not known yet: offer every level. |
+| `Status.model` | `effort` | The levels to offer besides `"auto"` (always offered): `["off","low","medium","high"]` for a model that can think; a model trained on fewer levels may lack `"medium"` or `"low"`; `[]` with `thinking:false`. | Every level. |
+| `Model` (`GET /api/models`) | `thinking` | As above, for each model Oracle has seen loaded. | Not known. |
+
+`Status.model.thinking` and `effort` come from the last time the model was loaded, so they are
+there before it is loaded again. A chat keeps its level when the model changes; a level the new
+model doesn't offer is used as the next one up (`medium` on a model with only `low` and `high` is
+`high`), and every level is ignored by a model that can't think.
+
+What the PC sends to llama.cpp (`/v1/chat/completions`) for each level, read from the model's chat
+template (`/props`). `low`, `medium` and `high` also send `chat_template_kwargs.enable_thinking:
+true`, so a model set to Off in its own settings still thinks:
+
+| Level | Model with a thinking switch | Model trained on effort levels |
+|---|---|---|
+| `auto` | nothing | nothing |
+| `off` | `chat_template_kwargs.enable_thinking: false` | the same |
+| `low` | `thinking_budget_tokens: min(512, n_ctx/16)` | `reasoning_effort`: the lowest level the template knows |
+| `medium` | `thinking_budget_tokens: min(2048, n_ctx/8)` | `reasoning_effort: "medium"`, or the middle level |
+| `high` | `thinking_budget_tokens: min(8192, n_ctx/4)` | `reasoning_effort`: the highest level |
+
+A budget comes with `reasoning_budget_message` (a short sentence that ends the thinking when the
+budget is used up, so the model goes on to the answer). `n_ctx` is the loaded context size (8192
+when not known); no budget is below 64 tokens. Every model call of a reply that uses tools gets the
+same fields; when the tools part has to switch thinking off to finish the reply, the level's fields
+are dropped for that call.
+
+A reply that thought until it ran out of room ends with an `error` that says so, worded for the
+level (`… Try again with less thinking, or start a new chat.`), and `retryEffort` when a lower
+level can help.
 
 ## Screen control and the test report
 

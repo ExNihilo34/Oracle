@@ -15,6 +15,8 @@ import { openSettings, closeSettings, settingsOpen, settingsMayClose, settingsGu
 import { initDownloadWatch } from './ui/downloads.js';
 import { mountPairing } from './ui/pairing.js';
 import { mountOnboarding } from './ui/onboarding.js';
+import { initScreenUI } from './ui/screenbar.js';
+import { coverShown, rememberAppWindow } from './ui/screenstate.js';
 
 const appEl = document.getElementById('app');
 const skeleton = [...appEl.childNodes].map((n) => n.cloneNode(true));
@@ -542,6 +544,7 @@ function buildShell() {
     shell = { sidebar, main, projects, scrim, view: null };
     initModelWatch();
     initDownloadWatch();
+    initScreenUI({ openModelPicker });
     initDrawerGestures(sidebar.el, scrim);
     on('sidebarCollapsed drawerOpen', syncSidebar);
     on('drawerOpen', () => {
@@ -549,7 +552,7 @@ function buildShell() {
         requestAnimationFrame(() => sidebar.el.querySelector('.nav-row')?.focus({ preventScroll: true }));
       }
     });
-    on('chat route project projects', updateTitle);
+    on('chat route project projects status', updateTitle);
     // Status says whether the PC has projects at all; the first time it does, load them.
     on('status', () => { if (projectsSupported() && !state.projectsLoaded) loadProjects(); });
     window.addEventListener('hashchange', applyRoute);
@@ -571,6 +574,7 @@ function updateTitle() {
     const p = state.project?.id === r.id ? state.project : state.projects.find((x) => x.id === r.id);
     title = p ? projectName(p) : 'Projects';
   }
+  if (coverShown()) title = ''; // while Oracle controls the PC, nothing of the chat shows (design 1.5)
   document.title = title ? `${title} – Oracle` : 'Oracle';
 }
 
@@ -579,6 +583,7 @@ function updateTitle() {
 // ---------------------------------------------------------------------------------------------
 
 set({ sidebarCollapsed: storage('sidebarCollapsed') === '1' });
+rememberAppWindow(); // the PC opens its app window with ?w=app (screen control works only there)
 initTooltips();
 
 onUnauthorized(() => {

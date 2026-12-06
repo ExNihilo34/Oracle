@@ -6,6 +6,9 @@
 // A switch belongs to the chat that is open (PATCH /api/chats/{id} {"tools": {"web": bool}}). On
 // the new-chat screen it is kept here until the chat is made (state.draftTools); until then the
 // setting "On in new chats" (webSearchDefault) decides, as it does on the PC for any client.
+//
+// Screen control adds its own row and pill (ui/screenbar.js, through addToolRow and addToolPill);
+// while it is on in a chat, web search is off there and its pill is hidden (design 1.1).
 import { api } from '../api.js';
 import { h, icon, storage, keepFocus } from './dom.js';
 import { state, set, notify, navigate, on } from './store.js';
@@ -13,6 +16,7 @@ import { openPopover, closePopover, menuKeys } from './overlay.js';
 import { toast } from './toasts.js';
 import { onPC } from './access.js';
 import { saveSettings } from './settings.js';
+import { screenArmed, T as SCREEN_T } from './screenstate.js';
 
 export const TOOLS_TIP = 'Add pictures and tools';
 const NO_PICTURES = "This model can't see pictures.";
@@ -29,7 +33,11 @@ export function hasTools() {
 
 /** The switches chosen on the new-chat screen, to send with POST /api/chats, or null. */
 export function draftTools() {
-  return state.draftTools && typeof state.draftTools.web === 'boolean' ? { web: state.draftTools.web } : null;
+  const d = state.draftTools || {};
+  const out = {};
+  if (typeof d.web === 'boolean') out.web = d.web;
+  if (d.screen === true && screenArmed(null)) out.screen = true;
+  return Object.keys(out).length ? out : null;
 }
 
 export function resetDraftTools() {
@@ -49,11 +57,12 @@ export function webState() {
   const switchOn = isDraft(chat)
     ? (state.draftTools?.web ?? state.settings?.webSearchDefault === true)
     : chat.tools?.web === true;
-  return { on: switchOn && master, switchOn, master };
+  return { on: switchOn && master && !screenArmed(chat), switchOn, master };
 }
 
 /** Why the web search row can't be used now: null, or {text, link} ("model": Choose a model). */
 export function webBlocked() {
+  if (screenArmed()) return { text: SCREEN_T.webRow };
   if (state.settings?.webSearch === false) return { text: WEB_MASTER_OFF };
   if (state.status?.model?.tools === false) return { text: NO_TOOLS, link: 'model' };
   return null;
@@ -63,7 +72,7 @@ export function webBlocked() {
 export async function setWeb(on) {
   const chat = state.chat;
   if (isDraft(chat)) {
-    set({ draftTools: { web: on } });
+    set({ draftTools: { ...(state.draftTools || {}), web: on } });
     return true;
   }
   const prev = chat.tools;
@@ -90,6 +99,12 @@ export async function setWeb(on) {
 const extraRows = [];
 export function addToolRow(fn) {
   extraRows.push(fn);
+}
+
+// ... and their pill: fn() returns {key, nodes} while the tool is on, else null.
+const extraPills = [];
+export function addToolPill(fn) {
+  extraPills.push(fn);
 }
 
 /** A row of the menu for a tool: icon, label and help, the switch on the right, and why not. */
@@ -144,7 +159,7 @@ export function openToolsMenu(anchor, { onPictures, openModelPicker }) {
       h('div', { class: 'menu-sep', role: 'separator' }), h('div', { class: 'menu-heading', role: 'presentation' }, 'Tools'),
       ...toolRow({
         id: 'web', iconName: 'globe', label: 'Web search', help: 'Look things up on the internet',
-        checked: web.switchOn && web.master, blocked,
+        checked: web.switchOn && web.master && !screenArmed(), blocked,
         onToggle: async (next) => {
           if (next && storage('webNoteSeen') !== '1') showNote = true;
           await setWeb(next);
@@ -207,10 +222,11 @@ export function toolPills() {
   let key = '';
   function update() {
     const web = webState();
-    const k = web.on ? 'web' : '';
+    const extras = extraPills.map((fn) => fn()).filter(Boolean);
+    const k = [web.on ? 'web' : '', ...extras.map((x) => x.key)].join('|');
     if (k === key) return;
     key = k;
-    const kids = [];
+    const kids = extras.flatMap((x) => x.nodes);
     if (web.on) {
       const x = h('button', { type: 'button', class: 'tool-pill-x', 'aria-label': 'Turn off web search', 'data-tip': 'Turn off' }, icon('x', 16));
       x.addEventListener('click', () => setWeb(false));

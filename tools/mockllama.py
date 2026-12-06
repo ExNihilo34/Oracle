@@ -44,9 +44,10 @@ parses. The behaviour mirrors llama-server b12939 started without a model (route
   ``stream_options.include_usage`` is true). Client disconnects stop the generation.
   ``POST /v1/completions`` is minimal.
 * ``GET /props?model=<id>``: ``chat_template_caps``, ``default_generation_settings.n_ctx`` and a
-  ``chat_template`` text. Three template texts exist: a Gemma-like one (model ids that contain
+  ``chat_template`` text. Five template texts exist: a Gemma-like one (model ids that contain
   "gemma"), a newer Qwen-like one that writes the tool list before the system text (ids that
-  contain "qwen3.5", "qwen3.6" or "qwen3.8") and an older Qwen-like one (every other id). With
+  contain "qwen3.5" or "qwen3.6"; with the trained thinking levels for "qwen3.8"), an older
+  Qwen-like one (every other id) and that one without its thinking block ("nothink" ids). With
   ``autoload=false`` a model that is not loaded answers 400 "model is not loaded", as llama.cpp
   does. A sleeping model answers without waking up. A model id that contains "notools" reports no
   tool support and ignores ``tools``.
@@ -59,8 +60,18 @@ parses. The behaviour mirrors llama-server b12939 started without a model (route
   llama-server does: the role delta, a delta with ``index``, ``id``, ``type``, ``function.name``
   and the first piece of the arguments, more pieces, a last chunk with
   ``finish_reason: "tool_calls"``, usage, ``[DONE]``. ``max_tokens`` is honoured (a call that
-  doesn't fit ends in ``length`` with cut-off arguments). ``chat_template_kwargs.enable_thinking``
-  false switches the thinking text off.
+  doesn't fit ends in ``length`` with cut-off arguments).
+* Thinking, decided per request in llama.cpp's order: ``chat_template_kwargs.enable_thinking``
+  (a value that is not a boolean gets llama.cpp's 400), then ``reasoning_effort`` ("none" or "off"
+  switch it off; a level the template rejects gets llama.cpp's 400 text), then the preset option
+  ``reasoning`` (on/off), then the word "think" in the prompt as before. Each model has a thinking
+  profile (``MockModel.thinking``, else from the id): "none" for ids that contain "nothink" (a
+  template without a thinking block; the model never thinks, whatever is asked), "levels" for
+  Qwen 3.8 ids (``reasoning_effort_levels`` ``["low", "medium", "xhigh"]`` in ``/props``, rejected
+  ``["minimal", "high", "max"]``), "budget" for every other id. A budget
+  (``reasoning_budget_tokens``, else ``thinking_budget_tokens``, N >= 0) cuts the thinking after N
+  words and adds ``reasoning_budget_message`` to it, as llama.cpp's sampler does
+  (``budget_cuts`` in ``/mock/stats``). ``mock:ponder`` in the prompt thinks for PONDER_TOKENS words.
 * The request checks of llama-server: 400 for a message that is not from the assistant and has no
   ``content``, for an assistant message without ``content`` and ``tool_calls``, for ``tools``
   together with ``response_format``, ``json_schema`` or ``grammar`` (unless ``tool_choice`` is
@@ -117,7 +128,8 @@ Test hooks (mock only):
   404, like an llama.cpp that is too old to have it.
 * ``MOCKLLAMA_ENFORCE_CONTEXT=1``: a chat request whose prompt is larger than the model's context
   size is refused with llama.cpp's ``exceed_context_size_error``.
-* ``MockModel.template`` ("gemma", "qwen", "qwen-new" or a whole template text) and
+* ``MockModel.template`` ("gemma", "qwen", "qwen-new", "plain", "qwen-levels" or a whole template
+  text), ``MockModel.thinking`` ("none", "budget", "levels") and
   ``MockModel.special_tokens`` (more control strings for ``/tokenize``) can be set by a test.
 
 Importable: ``create_app(preset_path, api_key, models_max) -> aiohttp.web.Application``.
@@ -233,7 +245,22 @@ TEMPLATE_QWEN_NEW = """{%- macro render_content(content) %}
 {%- endfor %}
 {%- if add_generation_prompt %}{{- '<|im_start|>assistant\n<think>\n' }}{%- endif %}
 """
-TEMPLATES = {"gemma": TEMPLATE_GEMMA, "qwen": TEMPLATE_QWEN, "qwen-new": TEMPLATE_QWEN_NEW}
+# A model that can't think: the older Qwen-like template without its thinking block.
+TEMPLATE_PLAIN = TEMPLATE_QWEN.replace(
+    "        {%- if message.reasoning_content %}{{- '<think>\n' + message.reasoning_content + '\n</think>\n\n' }}"
+    "{%- endif %}\n", "")
+# Qwen 3.8: trained thinking levels, which the template writes into the system block.
+TEMPLATE_QWEN_LEVELS = TEMPLATE_QWEN_NEW.replace(
+    "{%- for message in messages %}",
+    "{%- if reasoning_effort is defined and reasoning_effort not in ['low', 'medium', 'xhigh'] %}"
+    "{{- raise_exception('Unsupported reasoning effort') }}{%- endif %}\n{%- for message in messages %}", 1)
+TEMPLATES = {"gemma": TEMPLATE_GEMMA, "qwen": TEMPLATE_QWEN, "qwen-new": TEMPLATE_QWEN_NEW, "plain": TEMPLATE_PLAIN,
+             "qwen-levels": TEMPLATE_QWEN_LEVELS}
+# How a model thinks (MockModel.thinking): "none" (can't), "budget" (on/off and a token budget,
+# like Gemma 4 and Qwen 3.5/3.6) or "levels" (trained levels too, like Qwen 3.8).
+EFFORT_LEVELS = ["low", "medium", "xhigh"]  # what llama.cpp reports for Qwen 3.8's template
+EFFORT_REJECTED = ["minimal", "high", "max"]
+PONDER_TOKENS = 700  # "mock:ponder": that many words of thinking (more than the Low budget)
 _CONTROL_TAG_RE = re.compile(r"<[|/]?[A-Za-z_][A-Za-z0-9_:=-]{0,40}[|]?>")
 
 # MOCKLLAMA_STRICT=1: the command-line flags and preset keys this mock accepts.
@@ -406,8 +433,20 @@ class MockModel:
     stopping: bool = False  # asked to unload; still "running" until its process has exited
     gone: asyncio.Event | None = None  # set when the process of a stopping model has exited
     busy: int = 0  # requests it is answering right now (a busy model is never unloaded to make room)
-    template: str = ""  # "gemma" | "qwen" | "qwen-new" | a template text; "": chosen by the model id
+    template: str = ""  # "gemma" | "qwen" | "qwen-new" | "plain" | "qwen-levels" | a template text; "": by the id
     special_tokens: list[str] = field(default_factory=list)  # control strings besides the template's
+    thinking: str = ""  # "none" | "budget" | "levels"; "": chosen by the model id (see thinking_profile)
+
+    @property
+    def thinking_profile(self) -> str:
+        """How the model thinks: "none" for an id that contains "nothink" (or a template that is
+        "plain"), "levels" for Qwen 3.8, else "budget"."""
+        if self.thinking in ("none", "budget", "levels"):
+            return self.thinking
+        low = self.id.lower()
+        if "nothink" in low or self.template == "plain":
+            return "none"
+        return "levels" if re.search(r"qwen-?3\.8", low) else "budget"
 
     @property
     def tools(self) -> bool:
@@ -420,8 +459,12 @@ class MockModel:
         if self.template:
             return "custom"
         low = self.id.lower()
+        if self.thinking_profile == "none":
+            return "plain"
         if "gemma" in low:
             return "gemma"
+        if self.thinking_profile == "levels":
+            return "qwen-levels"
         return "qwen-new" if re.search(r"qwen-?3\.[568]", low) else "qwen"
 
     def template_text(self) -> str:
@@ -472,7 +515,7 @@ class MockRouter:
         self.stats: dict[str, int] = {k: 0 for k in (
             "chat_started", "chat_completed", "chat_cancelled", "chat_errors", "loads", "unloads",
             "downloads", "tool_calls_emitted", "tool_results_seen", "requests_with_tools", "tokenize_calls",
-            "count_calls", "wakes", "prefills")}
+            "count_calls", "wakes", "prefills", "budget_cuts")}
         self.last_request: dict[str, Any] | None = None  # the body of the newest chat request
         self.no_count = False  # POST /mock/no-count: the input_tokens route answers 404
         self.enforce_context = os.environ.get("MOCKLLAMA_ENFORCE_CONTEXT", "").strip().lower() in ("1", "true", "yes")
@@ -1023,6 +1066,7 @@ class MockRouter:
         if m.status != "sleeping":  # (a sleeping model answers from what it knows, without waking up)
             await self._need_model(request, m)
         tools = m.tools
+        levels = m.thinking_profile == "levels"
         return web.json_response({
             "default_generation_settings": {"n_ctx": m.context_length, "params": {"temperature": 0.8}},
             "total_slots": 1, "model_alias": m.id, "model_path": m.path or m.id,
@@ -1032,7 +1076,10 @@ class MockRouter:
                 "supports_tools": tools, "supports_tool_calls": tools, "supports_tool_responses": tools,
                 "supports_parallel_tool_calls": tools, "supports_system_role": True,
                 "supports_preserve_reasoning": True, "supports_string_content": True,
-                "supports_typed_content": m.template_name() != "qwen", "supports_object_arguments": tools},
+                "supports_typed_content": m.template_name() not in ("qwen", "plain"),
+                "supports_object_arguments": tools, "supports_reasoning_effort": levels,
+                "reasoning_effort_levels": EFFORT_LEVELS if levels else [],
+                "reasoning_effort_rejected": EFFORT_REJECTED if levels else []},
             "build_info": BUILD_INFO, "is_sleeping": m.status == "sleeping"}, dumps=_dumps)
 
     async def _need_model(self, request: web.Request, m: MockModel) -> None:
@@ -1116,8 +1163,8 @@ class MockRouter:
         """What the model "writes" for this request."""
         messages = body["messages"]
         tools = body.get("tools") if isinstance(body.get("tools"), list) else []
-        kwargs = body.get("chat_template_kwargs")
-        thinking = not (isinstance(kwargs, dict) and kwargs.get("enable_thinking") is False)
+        decided = thinking_decision(m, body)  # True / False, or None: the prompt decides
+        thinking = decided is not False
         if tools:
             self.stats["requests_with_tools"] += 1
         if messages[-1].get("role") == "assistant":
@@ -1136,10 +1183,20 @@ class MockRouter:
             if results:  # after a tool result: say what it said
                 reply = Reply(content="The tool said: " + " ".join(results[-1].split())[:200])
             else:
-                reasoning, content = compose_reply(last_user, m.id, think="think" in all_text.lower())
+                think = decided if decided is not None else "think" in all_text.lower()
+                reasoning, content = compose_reply(last_user, m.id, think=think)
                 reply = Reply(reasoning=reasoning, content=content)
+            if thinking and "mock:ponder" in script.lower():
+                reply.reasoning = PONDER_TEXT
         if not thinking:
             reply.reasoning = ""
+        budget = thinking_budget(body)
+        if reply.reasoning and budget is not None and m.thinking_profile != "none":
+            words = _tokens(reply.reasoning)
+            if len(words) > budget:  # llama.cpp's sampler ends the thinking here
+                message = body.get("reasoning_budget_message")
+                reply.reasoning = "".join(words[:budget]) + (message if isinstance(message, str) else "")
+                self.stats["budget_cuts"] += 1
         return reply
 
     async def _chat(self, request: web.Request, m: MockModel, body: dict[str, Any], all_text: str,
@@ -1661,6 +1718,58 @@ def _is_json(text: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+PONDER_TEXT = " ".join(f"Step {n}: let me look at this from another side." for n in range(1, PONDER_TOKENS // 9 + 1))
+
+
+def thinking_decision(m: MockModel, body: dict[str, Any]) -> bool | None:
+    """Whether the model thinks for this request, in llama.cpp's order: the request's
+    ``chat_template_kwargs.enable_thinking`` (anything but a boolean is a 400), then
+    ``reasoning_effort`` ("none"/"off": no; a level the template rejects: 400 with llama.cpp's
+    text), then the preset option ``reasoning``; None when nothing decides (then the word
+    "think" in the prompt does). A model that can't think never does."""
+    kwargs = body.get("chat_template_kwargs")
+    flag = kwargs.get("enable_thinking") if isinstance(kwargs, dict) else None
+    if flag is not None and not isinstance(flag, bool):
+        raise ApiError(400, f'invalid type for "enable_thinking" (expected boolean, got {_json_type(flag)})')
+    effort = body.get("reasoning_effort")
+    if m.thinking_profile == "levels" and isinstance(effort, str) and effort not in ("none", "off") \
+            and effort not in EFFORT_LEVELS:
+        raise ApiError(400, f'reasoning_effort "{effort}" is not supported by the chat template, '
+                            f'supported levels: {", ".join(EFFORT_LEVELS)}')
+    if m.thinking_profile == "none":
+        return False
+    if isinstance(flag, bool):
+        return flag
+    if effort in ("none", "off"):
+        return False
+    preset = str(m.options.get("reasoning", "")).strip().lower()
+    if preset in ("on", "off"):
+        return preset == "on"
+    return None
+
+
+def thinking_budget(body: dict[str, Any]) -> int | None:
+    """The request's thinking budget in tokens (``reasoning_budget_tokens``, else the older name
+    ``thinking_budget_tokens``); None for none or -1 (unrestricted)."""
+    for key in ("reasoning_budget_tokens", "thinking_budget_tokens"):
+        value = body.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+    return None
+
+
+def _json_type(value: Any) -> str:
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "null"
 
 
 def compose_reply(prompt: str, model_id: str, *, think: bool) -> tuple[str, str]:

@@ -58,8 +58,8 @@ from oracle.gateway.auth import (
     is_json_request, json_response, read_json_object, single_header, utc_iso,
 )
 from oracle.schema import (
-    BACKENDS, MAX_PROJECT_DESCRIPTION, MAX_PROJECT_FILE_BYTES, MAX_PROJECT_INSTRUCTIONS,
-    MAX_PROJECT_NAME, MSG_FILE_GONE, MSG_NOT_CONFIRMED, MSG_PROJECT_GONE, MSG_SCREEN_PC_ONLY, MSG_SETTINGS_STALE,
+    BACKENDS, EFFORTS, MAX_PROJECT_DESCRIPTION, MAX_PROJECT_FILE_BYTES, MAX_PROJECT_INSTRUCTIONS,
+    MAX_PROJECT_NAME, MSG_EFFORT, MSG_FILE_GONE, MSG_NOT_CONFIRMED, MSG_PROJECT_GONE, MSG_SCREEN_PC_ONLY, MSG_SETTINGS_STALE,
     Backend, PairCode, UserError,
 )
 
@@ -581,6 +581,16 @@ def _force(body: dict[str, Any]) -> str:
     return value
 
 
+def _effort(body: dict[str, Any]) -> Optional[str]:
+    """The thinking level of send, regenerate or a chat change: None when not given."""
+    value = body.get("effort")
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in EFFORTS:
+        raise UserError(MSG_EFFORT, 400)
+    return value
+
+
 def _strict_int_query(request: web.Request, key: str, default: int, lo: int, hi: Optional[int] = None) -> int:
     """A whole number from the query, from ``lo`` to ``hi`` (400 otherwise; nothing is clamped)."""
     raw = request.query.get(key)
@@ -723,12 +733,17 @@ def public_event(event: Any) -> Any:
     return out
 
 
+# Status.screen keys for the PC's own page only (its per-chat switch and its Settings lines).
+_PC_ONLY_SCREEN_KEYS = ("public", "armed", "checkMessage", "test")
+
+
 def public_status(status: Any) -> Any:
-    """The Status as a paired device gets it: the question on the bar without typed text."""
+    """The Status as a paired device gets it: the question on the bar without typed text, and
+    without the PC's own keys (the chats switched on, the Settings lines)."""
     if not isinstance(status, dict) or not isinstance(status.get("screen"), dict):
         return status
     screen = status["screen"]
-    out = {k: v for k, v in screen.items() if k != "public"}
+    out = {k: v for k, v in screen.items() if k not in _PC_ONLY_SCREEN_KEYS}
     if "ask" in out:
         out["ask"] = _public_text(screen, "ask")
     return {**status, "screen": out}
@@ -1101,9 +1116,10 @@ class _Api:
         starred = _opt_bool(body, "starred")
         project_id = _chat_project(body)
         tools = _chat_tools(body, r)
+        effort = _effort(body)
         return self._chat(request, await self.backend.update_chat(
             chat_id, title=title, system_prompt=prompt, starred=starred, project_id=project_id, tools=tools,
-            from_pc=r.from_pc, by=_caller(r)))
+            from_pc=r.from_pc, by=_caller(r), effort=effort))
 
     async def delete_chat(self, request: web.Request) -> web.Response:
         await self.backend.delete_chat(_chat_id(request))
@@ -1122,16 +1138,19 @@ class _Api:
         if not content.strip() and not images:
             raise UserError("Type a message or attach an image first.", 400)
         force = _force(body)
+        effort = _effort(body)
         r: AuthResult = request[AUTH_RESULT]
         message, assistant_id = await self.backend.send_message(
-            chat_id, content, images or None, from_pc=r.from_pc, via=_caller(r), force=force)
+            chat_id, content, images or None, from_pc=r.from_pc, via=_caller(r), force=force, effort=effort)
         return json_response({"message": message, "assistantId": assistant_id})
 
     async def regenerate(self, request: web.Request) -> web.Response:
         chat_id = _chat_id(request)
         body = await read_json_object(request, MAX_JSON_BODY)  # optional: older apps send none, or {}
         force = _force(body)
-        assistant_id = await self.backend.regenerate(chat_id, from_pc=request[AUTH_RESULT].from_pc, force=force)
+        effort = _effort(body)
+        assistant_id = await self.backend.regenerate(chat_id, from_pc=request[AUTH_RESULT].from_pc, force=force,
+                                                     effort=effort)
         return json_response({"assistantId": assistant_id})
 
     async def stop(self, request: web.Request) -> web.Response:

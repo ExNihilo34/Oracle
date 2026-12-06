@@ -11,6 +11,7 @@ import { createComposer, modelInfo } from './composer.js';
 import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workLabel, summaryParts, stepLine, sourceList,
   sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon } from './steps.js';
 import { webState, draftTools, resetDraftTools } from './toolsmenu.js';
+import { effortBody, effortSupported, chatLevel, adoptLevel, resetDraftEffort, retryLabel, isLevel } from './effort.js';
 import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './chatops.js';
 import { projectsSupported, projectName } from './projectops.js';
 import { openMoveDialog, filesOnChat } from './projects.js';
@@ -25,6 +26,9 @@ const SUGGESTIONS = [
 const FRIENDLY_ERRORS = {
   Interrupted: 'This reply was interrupted before it finished.',
 };
+
+// The notice of a stopped screen run (design 1.4); with it, "Stopped" is not shown as well.
+const SCREEN_STOPPED = 'Screen control stopped:';
 
 // Shown under a reply the PC marks "truncated": the model ran out of room in the middle of it.
 const CUT_OFF_NOTE = 'This reply was cut off because the chat reached the model’s context size. Start a new chat or raise the context size in the model’s settings.';
@@ -864,7 +868,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     // Error / stopped / cut off
     const err = live ? '' : m.error || '';
     const cutOff = !!m.truncated && !err && !live;
-    const noticeKey = `${err}|${opts.isLast && !opts.generating ? 1 : 0}|${cutOff ? 1 : 0}`;
+    // A reply that thought until it ran out of room offers Retry at the level the PC suggests.
+    const retryLevel = err && isLevel(m.retryEffort) && effortSupported() ? m.retryEffort : '';
+    // A stopped screen run says why in its notice ("Screen control stopped: ..."): that line only.
+    const screenStopped = err === 'Stopped' && notes.some((n) => n.startsWith(SCREEN_STOPPED));
+    const noticeKey = `${err}|${opts.isLast && !opts.generating ? 1 : 0}|${cutOff ? 1 : 0}|${retryLevel}|${screenStopped ? 1 : 0}`;
     if (L.notice !== noticeKey) {
       L.notice = noticeKey;
       node.notice.removeAttribute('role');
@@ -872,7 +880,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         node.notice.hidden = false;
         node.notice.className = 'msg-cutoff';
         node.notice.textContent = CUT_OFF_NOTE;
-      } else if (!err) {
+      } else if (!err || screenStopped) {
         node.notice.hidden = true;
         node.notice.replaceChildren();
       } else if (err === 'Stopped') {
@@ -885,9 +893,15 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         node.notice.setAttribute('role', 'alert');
         const kids = [icon('alert', 16), h('span', {}, FRIENDLY_ERRORS[err] || err)];
         if (opts.isLast && !opts.generating) {
-          const retry = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, icon('retry', 14), 'Retry');
+          const retry = h('button', { type: 'button', class: `btn ${retryLevel ? 'btn-ghost' : 'btn-secondary'} btn-sm` }, icon('retry', 14), 'Retry');
           retry.addEventListener('click', () => regenerate());
-          kids.push(retry);
+          if (retryLevel) {
+            const lower = h('button', { type: 'button', class: 'btn btn-secondary btn-sm msg-retry-effort' }, icon('thinking', 14), retryLabel(retryLevel));
+            lower.addEventListener('click', () => regenerate({ effort: retryLevel }));
+            kids.push(h('div', { class: 'msg-notice-actions' }, lower, retry));
+          } else {
+            kids.push(retry);
+          }
         }
         node.notice.replaceChildren(...kids);
       }
@@ -1211,6 +1225,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     nodes.clear();
     gates.clear();
     resetDraftTools();
+    resetDraftEffort(); // (a new chat starts at Auto)
     clear(thread);
     set({ chat: null, chatStatus: 'idle', chatError: '' });
     renderMode();
@@ -1253,9 +1268,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     navigate(`#/chat/${encodeURIComponent(chat.id)}`);
     refreshChats();
     send(payload);
+    resetDraftEffort(); // (the level chosen on the project's page went with the first message)
   }
 
-  async function send({ content, images }) {
+  async function send({ content, images, effort = chatLevel() }) {
     if (sending) { composer.restore(content, images); return; }
     sending = true;
     pendingStop = false;
@@ -1317,12 +1333,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         Object.assign(chat, created, { messages: chat.messages, generating: true });
         delete chat._draft;
         resetDraftTools();
+        resetDraftEffort();
         notify('chat');
         navigate(`#/chat/${chat.id}`);
       }
       let res;
       try {
-        res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/send`, { content, images });
+        res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/send`, { content, images, ...effortBody(effort) });
       } catch (err) {
         if (state.chat !== chat) return;
         const busy = err.status === 409; // the PC is already writing a reply in this chat
@@ -1335,6 +1352,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         return;
       }
       if (state.chat !== chat) return;
+      adoptLevel(chat, effort); // (the PC keeps the level as the chat's own)
       // Adopt the server ids.
       const ui = chat.messages.indexOf(userMsg);
       if (ui >= 0 && res.message) {
@@ -1387,8 +1405,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }, 2000);
   }
 
-  /** Write the last reply again. force: 'web_search' makes its first step a web search. */
-  async function regenerate({ force = '' } = {}) {
+  /** Write the last reply again. force: 'web_search' makes its first step a web search; effort: its thinking level (else the chat's). */
+  async function regenerate({ force = '', effort = '' } = {}) {
     const chat = state.chat;
     if (!chat || chat.generating || sending) return;
     if (!modelInfo().usable) {
@@ -1410,8 +1428,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     renderThread();
     if (hadFocus) composer.focus();
     try {
-      const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/regenerate`, force ? { force } : {});
+      const level = effort || chatLevel(chat);
+      const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/regenerate`, { ...(force ? { force } : {}), ...effortBody(level) });
       if (state.chat !== chat) return;
+      adoptLevel(chat, level);
       if (res.assistantId) {
         const node = nodes.get(placeholder.id);
         if (node) { nodes.delete(placeholder.id); nodes.set(res.assistantId, node); }
