@@ -103,7 +103,7 @@ class RemoteStatus(TypedDict, total=False):
 # What a PC's Oracle can do, as listed in Status.features. Clients show Projects, the tools menu
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
-FEATURES = ("tools", "projects", "screen", "effort", "queue")
+FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -146,6 +146,8 @@ class _StatusBase(TypedDict):
 class Status(_StatusBase, total=False):
     features: list[str]  # some of FEATURES; absent (Oracle 1.0.x) = none
     screen: ScreenStatus  # absent = this PC has no screen control
+    threads: ThreadsStatus  # what the project threads are doing (Oracle 2.1)
+    memory: dict  # {"version": int, "learning": bool}: version changes when Oracle's memory changes
 
 
 # ---------------------------------------------------------------------------
@@ -351,6 +353,148 @@ class Message(TypedDict, total=False):
     stepsSummary: str  # assistant: "Thought for 9 s · Searched the web · Read a page"
     effort: str  # assistant: the thinking level it was written with ("off" ... "high"); absent = "auto"
     retryEffort: str  # assistant: the level its "used all its room for thinking" error suggests trying
+    artifacts: list[ArtifactRef]  # assistant: the artifacts in this reply's text, in order (Oracle 2.1)
+
+
+# ---------------------------------------------------------------------------
+# Artifacts (Oracle 2.1): what a reply made that stands on its own, kept with its versions.
+# A model writes one as a line "Artifact: <title>" and one fenced code block (oracle.artifacts);
+# a client that doesn't know them shows that as the titled code block it is.
+# ---------------------------------------------------------------------------
+
+ARTIFACT_KINDS = ("html", "svg", "markdown", "text", "code")
+
+
+class ArtifactRef(TypedDict, total=False):
+    """One entry of Message.artifacts: which version of which artifact a block of the reply is."""
+
+    at: int  # the block's place among the artifact blocks of the reply's text (0 = the first)
+    id: str
+    version: int
+    title: str
+    kind: str  # one of ARTIFACT_KINDS
+    language: str  # the fence's language, lower case ("" = none)
+
+
+class ArtifactVersion(TypedDict, total=False):
+    n: int  # 1, 2, 3 ... (numbers of dropped old versions are not used again)
+    content: str
+    createdAt: str
+    messageId: str  # the reply that wrote it (absent: the person's own edit)
+    modelName: str
+    by: str  # "pc" or a device id, when a person saved this version
+
+
+class ArtifactSummary(TypedDict, total=False):
+    id: str
+    chatId: str
+    title: str
+    kind: str
+    language: str
+    createdAt: str
+    updatedAt: str
+    version: int  # the newest version's number
+    versions: int  # how many versions are kept
+    chars: int  # of the newest version
+    lines: int
+    chatTitle: str  # in lists: the chat it was made in
+    projectId: str  # in lists: that chat's project (absent = none)
+
+
+class Artifact(ArtifactSummary, total=False):
+    """GET /api/artifacts/{id}: the summary and, in ``history``, every kept version with its text."""
+
+    history: list[ArtifactVersion]
+
+
+# ---------------------------------------------------------------------------
+# Memory (Oracle 2.1): notes Oracle keeps by itself and reads before it answers. One memory for
+# the whole app and one per project (oracle.memory). Notes belong to no model.
+# ---------------------------------------------------------------------------
+
+
+class MemoryNote(TypedDict, total=False):
+    id: str  # its file name without ".md": [a-z0-9][a-z0-9-]{0,47}
+    name: str
+    description: str
+    updatedAt: str
+    chars: int
+    facts: int  # lines
+    text: str  # only when one note is read
+
+
+class MemoryChange(TypedDict, total=False):
+    """Something Oracle learned or dropped by itself (Memory.recent, newest first)."""
+
+    at: str
+    action: str  # "remember" | "forget" | "tidy"
+    scope: str  # "app" or a project id
+    subject: str
+    fact: str
+    chatId: str
+
+
+class Memory(TypedDict, total=False):
+    """GET /api/memory and GET /api/projects/{id}/memory."""
+
+    scope: str  # "app" or the project's id
+    enabled: bool  # Settings.memory
+    auto: bool  # Settings.memoryAuto
+    notes: list[MemoryNote]  # without text
+    recent: list[MemoryChange]
+    folder: str  # only in answers to the PC itself: where the notes are on disk
+
+
+# ---------------------------------------------------------------------------
+# Threads (Oracle 2.1): a piece of work a project runs by itself. A thread is a chat of the
+# project with Chat.kind "thread"; the project's own chat (kind "project-chat") starts threads
+# and gets their reports. One thread works at a time (oracle.threads).
+# ---------------------------------------------------------------------------
+
+CHAT_KINDS = ("project-chat", "thread")  # Chat.kind; absent = an ordinary chat
+THREAD_STATES = ("queued", "working", "waiting", "review", "done", "failed", "stopped")
+THREAD_OPEN_STATES = ("queued", "working", "waiting")  # not finished yet
+MAX_THREAD_TITLE = 80
+MAX_THREAD_TASK = 8_000  # characters of the task a thread is given
+MAX_THREAD_RESULT = 4_000
+MAX_THREAD_QUESTION = 600
+MAX_THREAD_OPTIONS = 4
+MAX_THREAD_OPTION = 80
+MAX_CHECKLIST = 12  # steps on a thread's checklist
+MAX_CHECK_TEXT = 140
+MAX_THREADS_OPEN = 8  # per project: queued, working or waiting at the same time
+
+
+class ThreadStep(TypedDict, total=False):
+    text: str
+    state: str  # "todo" | "doing" | "done"
+
+
+class ThreadInfo(TypedDict, total=False):
+    """Chat.thread of a chat with kind "thread"."""
+
+    state: str  # one of THREAD_STATES
+    task: str  # what it was asked to do
+    checklist: list[ThreadStep]
+    result: str  # its own summary when it finished
+    question: str  # state "waiting": what it asks the person
+    options: list[str]  # ... and the answers it offers (the person may also type one)
+    note: str  # why it stopped or failed, in Oracle's words
+    turns: int  # replies written so far
+    startedBy: str  # "project-chat", "pc" or a device id
+    parentId: str  # the project chat that gets the report
+    createdAt: str
+    startedAt: str  # when it first began to work
+    finishedAt: str
+    reported: bool  # its report is in the project chat
+
+
+class ThreadsStatus(TypedDict, total=False):
+    """Status.threads: what the runner is doing."""
+
+    working: str  # the chat id of the thread that is working now ("" = none)
+    queued: int  # threads waiting for their turn
+    waiting: int  # threads waiting for the person's answer
 
 
 class ChatTools(TypedDict, total=False):
@@ -376,6 +520,8 @@ class Chat(TypedDict, total=False):
     systemPromptBy: str  # who last changed systemPrompt: "pc" or a device id; absent = not known
     effort: str  # the chat's thinking level ("off", "low", "medium", "high"); absent = "auto"
     queue: list[QueuedMessage]  # messages waiting to be sent after the reply (oldest first); absent = none
+    kind: str  # one of CHAT_KINDS; absent = an ordinary chat (Oracle 2.1)
+    thread: ThreadInfo  # kind "thread" only
 
 
 class QueuedMessage(TypedDict, total=False):
@@ -402,10 +548,12 @@ class ChatSummary(TypedDict, total=False):
     messages: int
     starred: bool
     projectId: str  # absent = no project
+    kind: str  # one of CHAT_KINDS; absent = an ordinary chat
+    thread: ThreadInfo  # kind "thread": state, checklist, question and options (without the task)
 
 
 class StreamEvent(TypedDict, total=False):
-    """One event of GET /api/chats/{id}/stream. type: snapshot|delta|step|done|error|idle|queue"""
+    """One event of GET /api/chats/{id}/stream. type: snapshot|delta|step|done|error|idle|queue|thread"""
 
     type: str
     messageId: str
@@ -417,6 +565,7 @@ class StreamEvent(TypedDict, total=False):
     sources: list[Source]  # step: the sources this step added (optional)
     queue: list[QueuedMessage]  # queue (and snapshot/idle/done/error): the chat's waiting messages
     next: dict  # done: {"messageId", "assistantId"} of the queued message that was sent next
+    thread: ThreadInfo  # thread: the chat's thread changed (its state, checklist or question)
 
 
 # ---------------------------------------------------------------------------
@@ -467,6 +616,8 @@ class ProjectSummary(TypedDict, total=False):
     updatedAt: str  # the newer of the project's last change and its newest chat
     files: int
     chats: int
+    threads: int  # threads that are not finished (queued, working or waiting); Oracle 2.1
+    review: int  # threads that finished and wait to be looked at
 
 
 class Project(TypedDict, total=False):
@@ -483,6 +634,10 @@ class Project(TypedDict, total=False):
     instructionsBy: str  # who last changed the instructions: "pc" or a device id
     files: list[ProjectFile]  # newest first
     knowledge: Knowledge
+    chatId: str  # the project's own chat ("" until it is first opened); Oracle 2.1
+    threads: list[ChatSummary]  # the project's threads, newest activity first
+    artifacts: int  # artifacts made in the project's chats and threads
+    memoryNotes: int  # notes in the project's memory
 
 
 # ---------------------------------------------------------------------------
@@ -571,6 +726,9 @@ class Settings(TypedDict, total=False):
     digitalRain: bool  # the falling-glyph background animation is on (main pane, sign-in, setup)
     rainStrength: str  # "quiet" | "full": how strong the animation is
     sendWithEnter: bool  # Enter sends, Shift+Enter = new line (default True)
+    artifacts: bool  # models are told how to make artifacts, and replies' artifacts are kept (default True)
+    memory: bool  # Oracle's memory is read before every reply (default True)
+    memoryAuto: bool  # Oracle updates its memory by itself after replies (default True)
     # Tools (all of them can only be changed on the PC itself)
     webSearch: bool  # web search can be switched on in chats (default True); off: no chat searches
     webSearchDefault: bool  # new chats start with web search switched on (default False)
@@ -730,6 +888,35 @@ class Backend(Protocol):
         """{"text": str, "offset": int, "total": int}: the text the model reads, in pieces."""
     def project_file_path(self, project_id: str, file_id: str) -> tuple[Path, str]:
         """(path of the original file, its name for a download)."""
+
+    # Artifacts (Oracle 2.1). An artifact or version that is gone raises NotFound.
+    async def artifacts(self, *, chat_id: str = "", project_id: str = "") -> list[ArtifactSummary]:
+        """Newest change first: of one chat, of one project's chats, or all of them."""
+    async def get_artifact(self, artifact_id: str) -> Artifact: ...
+    async def artifact_version(self, artifact_id: str, n: Optional[int] = None) -> tuple[ArtifactSummary, ArtifactVersion]:
+        """(summary, one version with its text); ``n`` None: the newest."""
+    async def save_artifact(self, artifact_id: str, content: str, *, by: str = "pc") -> Artifact:
+        """The person's own edit becomes the newest version."""
+    async def rename_artifact(self, artifact_id: str, title: str) -> Artifact: ...
+    async def delete_artifact(self, artifact_id: str) -> None: ...
+
+    # Memory (Oracle 2.1). ``scope`` is "app" or a project id; a note that is gone raises NotFound.
+    async def memory(self, scope: str = "app", *, from_pc: bool = False) -> Memory: ...
+    async def memory_note(self, scope: str, note: str) -> MemoryNote: ...
+    async def save_memory_note(self, scope: str, note: Optional[str], *, name: Optional[str] = None,
+                               text: Optional[str] = None) -> MemoryNote:
+        """Create a note (``note`` None) or change one."""
+    async def delete_memory_note(self, scope: str, note: str) -> None: ...
+    async def clear_memory(self, scope: str) -> None: ...
+    async def export_memory(self, scope: str) -> str:
+        """The whole memory as one Markdown text."""
+
+    # Threads (Oracle 2.1): chats of a project that work by themselves.
+    async def project_chat(self, project_id: str, *, by: str = "pc") -> Chat:
+        """The project's own chat, made when there is none yet."""
+    async def start_thread(self, project_id: str, title: str, task: str, *, by: str = "pc") -> Chat: ...
+    async def thread_action(self, chat_id: str, action: str, *, answer: str = "", by: str = "pc") -> Chat:
+        """``action``: "stop", "resume", "done" (looked at: file it) or "answer" (with ``answer``)."""
 
     # Web search
     async def web_status(self) -> WebStatus: ...

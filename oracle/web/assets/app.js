@@ -17,6 +17,7 @@ import { mountPairing } from './ui/pairing.js';
 import { mountOnboarding } from './ui/onboarding.js';
 import { initScreenUI } from './ui/screenbar.js';
 import { coverShown, rememberAppWindow } from './ui/screenstate.js';
+import { mountArtifactPanel } from './ui/artifacts.js';
 
 const appEl = document.getElementById('app');
 const skeleton = [...appEl.childNodes].map((n) => n.cloneNode(true));
@@ -104,7 +105,7 @@ function applyRoute() {
 function showView(view) {
   if (shell.view === view) return;
   shell.view = view;
-  appEl.replaceChildren(shell.sidebar.el, shell.scrim, view.el);
+  appEl.replaceChildren(shell.sidebar.el, shell.scrim, view.el, shell.artifacts.el);
   syncSidebar();
 }
 
@@ -543,7 +544,7 @@ function buildShell() {
     });
     const scrim = h('div', { class: 'drawer-scrim', 'aria-hidden': 'true' });
     scrim.addEventListener('click', closeDrawer);
-    shell = { sidebar, main, projects, scrim, view: null };
+    shell = { sidebar, main, projects, scrim, artifacts: mountArtifactPanel(appEl), view: null };
     initModelWatch();
     initDownloadWatch();
     initScreenUI({ openModelPicker });

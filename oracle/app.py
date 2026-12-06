@@ -26,11 +26,13 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from oracle import APP_NAME, __version__
+from oracle import artifacts as artifacts_mod
 from oracle import chats as chats_mod
 from oracle import diagnose as diagnose_mod
 from oracle import engine as engine_mod
 from oracle import hardware as hardware_mod
 from oracle import llamasrv
+from oracle import memory as memory_mod
 from oracle import models as models_mod
 from oracle import projects as projects_mod
 from oracle import remote as remote_mod
@@ -106,7 +108,8 @@ _SETTING_LABELS = {
     "startAtLogin": "Start with Windows", "openChatOnStartup": "Open chat at startup",
     "autoLoadLastModel": "Load the last model at startup", "requireLoginOnPC": "Require pairing on this PC too",
     "checkUpdates": "Check for updates", "digitalRain": "Background animation", "rainStrength": "Background animation", "sendWithEnter": "Send with Enter",
-    "keepAwake": "Keep this PC awake",
+    "keepAwake": "Keep this PC awake", "artifacts": "Artifacts", "memory": "Memory",
+    "memoryAuto": "Updating the memory",
     "webSearch": "Web search", "webSearchDefault": "Web search in new chats",
     "searxngUrl": "The address of your own search service", "screenControl": "Screen control",
     "screenMaxActions": "Actions per screen run", "screenMaxMinutes": "Minutes per screen run",
@@ -282,6 +285,11 @@ class App:
         # (see _features), and until then the Backend methods of a part answer NotYet.
         # Projects: folders under projects/, files read one at a time in a child process.
         self.project_store: Any = projects_mod.ProjectStore(self.paths.projects_dir, tokenize=self._count_tokens)
+        # Oracle 2.1: what replies made (artifacts) and what Oracle remembers (memory). Both are
+        # plain files on the PC and belong to no model.
+        self.artifact_store = artifacts_mod.ArtifactStore(self.paths.artifacts_dir)
+        self.memory_store = memory_mod.MemoryStore(self.paths.memory_dir)
+        self._memory_rev = 0  # Status.memory.version: changes when Oracle's own memory changes
         # Screen control: one controller for the whole PC. Its backend is Windows' own (WinScreen),
         # a drawn stand-in when ORACLE_TEST_SCREEN=fake (never in the installed program), or None
         # elsewhere: then screen control simply isn't available, but its banner and Stop are.
@@ -301,12 +309,13 @@ class App:
             test_tools=toolkit_mod.make_test_tools() if self.testing else (), caps_reported=self.caps.reported,
             model_name=self._model_name, device_name=self._device_name, screen=self.screen,
             screen_key=self._screen_key, screen_stop=self._screen_stop, sampling_changed=self._sampling_changed,
-            screen_owed=self._screen_owed)
+            screen_owed=self._screen_owed, memory=self.memory_store)
         self.chat_manager = chats_mod.ChatManager(
             self.chat_store, self._complete, self._current_model, self._ensure_loaded,
             sees_pictures=self._model_vision, tools=self.toolkit, control_tags=self._control_tags,
             load_epoch=lambda: self.caps.epoch, effort=self._effort, sender=self._send_queued,
-            blocked=lambda: bool(self.screen.active_chat()))
+            blocked=lambda: bool(self.screen.active_chat()),
+            sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done)
         cfg = self.config.get()
         # remote.json remembers the port last shared through Tailscale, so that share is still
         # recognised as Oracle's own after the port changes (--port).
@@ -480,13 +489,14 @@ class App:
             "firstRun": not (engine_ready and has_models),
             "features": self._features(),
             "screen": self._screen_status(cfg),
+            "memory": {"version": self._memory_rev, "learning": False},
         }
 
     def _features(self) -> list[str]:
         """Status.features: the parts of the toolkit this Oracle really has. Clients show
         Projects, the tools menu and the screen-control banner only for a name listed here."""
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
-        return [name for name, part in parts if part is not None] + ["effort", "queue"]
+        return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -2087,6 +2097,7 @@ class App:
         self.chat_store.delete(chat_id)
         self._screen_switch(chat_id, False)
         await asyncio.to_thread(self.screen.delete_chat, chat_id)  # its screenshots go with it
+        await asyncio.to_thread(self.artifact_store.delete_for_chat, chat_id)  # ... and what it made
 
     async def _check_force(self, chat_id: str, force: str) -> None:
         """A reply that must start with a web search ("Search the web for this") is refused with
@@ -2266,6 +2277,8 @@ class App:
         else:
             await self.chat_store.set_project_async(chat_ids, "")
         await asyncio.to_thread(self.project_store.delete, project_id)
+        with contextlib.suppress(UserError):
+            await asyncio.to_thread(self.memory_store.clear, project_id)  # its memory goes with it
 
     def check_project_upload(self, project_id: str, size: int) -> None:
         self.project_store.check_upload(project_id, size)
@@ -2285,6 +2298,134 @@ class App:
 
     def project_file_path(self, project_id: str, file_id: str) -> tuple[Path, str]:
         return self.project_store.file_path(project_id, file_id)
+
+    # ------------------------------------------------------------------
+    # replies: what hangs on one (Oracle 2.1)
+    # ------------------------------------------------------------------
+
+    async def _seal_reply(self, chat: Chat, msg: Message) -> None:
+        """Called when a reply has ended, before it is saved: the artifacts in its text are
+        kept (``oracle.artifacts``) and the reply notes which version each one is."""
+        msg.pop("artifacts", None)  # type: ignore[misc]
+        text = msg.get("content")
+        if self.config.get()["settings"].get("artifacts") is not True or not isinstance(text, str):
+            return
+        if "artifact" not in text.lower():
+            return  # (nearly every reply: no need to leave the event loop)
+        refs = await asyncio.to_thread(
+            self.artifact_store.seal, chat["id"], msg.get("id") or "", text,
+            model_name=msg.get("modelName") or "", ended_well=not msg.get("error"))
+        if refs:
+            msg["artifacts"] = refs  # type: ignore[typeddict-unknown-key]
+
+    def _reply_started(self, chat_id: str) -> None:
+        """A reply starts in some chat (the person's, or a thread's)."""
+
+    def _reply_done(self, chat_id: str, msg: Message, error: str) -> None:
+        """A reply has ended and its last event went out."""
+
+    # ------------------------------------------------------------------
+    # artifacts
+    # ------------------------------------------------------------------
+
+    async def artifacts(self, *, chat_id: str = "", project_id: str = "") -> list[dict]:
+        chats = {c["id"]: c for c in self.chat_store.list()}
+        if chat_id:
+            ids: Optional[list[str]] = [chat_id]
+        elif project_id:
+            if not self.project_store.exists(project_id):
+                raise NotFound(MSG_PROJECT_GONE)
+            ids = self.chat_store.ids_in_project(project_id)
+        else:
+            ids = None
+        found = await asyncio.to_thread(self.artifact_store.list, ids)
+        return [self._artifact_out(item, chats) for item in found]
+
+    def _artifact_out(self, item: dict, chats: Optional[dict] = None) -> dict:
+        """A summary with the title and project of the chat it was made in."""
+        if chats is None:
+            chats = {c["id"]: c for c in self.chat_store.list()}
+        chat = chats.get(item["chatId"])
+        if chat is not None:
+            item["chatTitle"] = chat.get("title") or ""
+            if chat.get("projectId") and not self._project_gone(chat["projectId"]):
+                item["projectId"] = chat["projectId"]
+        return item
+
+    async def get_artifact(self, artifact_id: str) -> dict:
+        full = await asyncio.to_thread(self.artifact_store.get, artifact_id)
+        out = self._artifact_out(self.artifact_store.summary(artifact_id))
+        out["history"] = full["versions"]
+        return out
+
+    async def artifact_version(self, artifact_id: str, n: Optional[int] = None) -> tuple[dict, dict]:
+        return await asyncio.to_thread(self.artifact_store.version, artifact_id, n)
+
+    async def save_artifact(self, artifact_id: str, content: str, *, by: str = "pc") -> dict:
+        await asyncio.to_thread(self.artifact_store.add_version, artifact_id, content, by=by or "pc")
+        return await self.get_artifact(artifact_id)
+
+    async def rename_artifact(self, artifact_id: str, title: str) -> dict:
+        await asyncio.to_thread(self.artifact_store.rename, artifact_id, title)
+        return await self.get_artifact(artifact_id)
+
+    async def delete_artifact(self, artifact_id: str) -> None:
+        await asyncio.to_thread(self.artifact_store.delete, artifact_id)
+
+    # ------------------------------------------------------------------
+    # memory
+    # ------------------------------------------------------------------
+
+    def _memory_scope(self, scope: str) -> str:
+        """"app", or the id of a project that exists (NotFound otherwise)."""
+        if scope == memory_mod.APP:
+            return scope
+        if not isinstance(scope, str) or not self.project_store.exists(scope):
+            raise NotFound(MSG_PROJECT_GONE)
+        return scope
+
+    def _memory_changed(self, scope: str) -> None:
+        """Open pages hear that a memory changed (Status.memory.version)."""
+        self._memory_rev += 1
+        self._emit()
+
+    async def memory(self, scope: str = "app", *, from_pc: bool = False) -> dict:
+        scope = self._memory_scope(scope)
+        settings = self.config.get()["settings"]
+        out: dict[str, Any] = {
+            "scope": scope, "enabled": settings.get("memory") is True, "auto": settings.get("memoryAuto") is True,
+            "notes": await asyncio.to_thread(self.memory_store.notes, scope),
+            "recent": self._memory_recent(scope),
+        }
+        if from_pc:
+            out["folder"] = str(self.memory_store.folder(scope))
+        return out
+
+    def _memory_recent(self, scope: str) -> list[dict]:
+        return []
+
+    async def memory_note(self, scope: str, note: str) -> dict:
+        return await asyncio.to_thread(self.memory_store.read, self._memory_scope(scope), note)
+
+    async def save_memory_note(self, scope: str, note: Optional[str], *, name: Optional[str] = None,
+                               text: Optional[str] = None) -> dict:
+        scope = self._memory_scope(scope)
+        saved = await asyncio.to_thread(lambda: self.memory_store.save(scope, note, name=name, text=text))
+        self._memory_changed(scope)
+        return saved
+
+    async def delete_memory_note(self, scope: str, note: str) -> None:
+        scope = self._memory_scope(scope)
+        await asyncio.to_thread(self.memory_store.delete, scope, note)
+        self._memory_changed(scope)
+
+    async def clear_memory(self, scope: str) -> None:
+        scope = self._memory_scope(scope)
+        await asyncio.to_thread(self.memory_store.clear, scope)
+        self._memory_changed(scope)
+
+    async def export_memory(self, scope: str) -> str:
+        return await asyncio.to_thread(self.memory_store.export, self._memory_scope(scope))
 
     async def web_status(self) -> WebStatus:
         return {"enabled": self.config.get()["settings"].get("webSearch") is True,

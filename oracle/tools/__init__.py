@@ -67,6 +67,7 @@ class ToolResult:
     short_note: str = ""  # what the caption becomes once a newer screenshot exists
     step: dict = field(default_factory=dict)  # extra Step fields ("shot", "typed", "public")
     end_run: str = ""  # non-empty: no more tool calls; becomes a notice
+    last: bool = False  # True: no more tool calls after this one (the model then writes its answer)
 
 
 @dataclass
@@ -109,6 +110,10 @@ class RunPlan:
 
     tools: list[Tool] = field(default_factory=list)  # empty: a plain reply, no loop
     system_text: str = ""  # appended to the single system message
+    # Oracle's own words for the system message that are not outside text (how to make an
+    # artifact, what Oracle remembers about the person): appended after system_text, counted in
+    # the budgets, but a reply that got nothing else is still a plain reply (its links stay).
+    house_text: str = ""
     user_prefix: str = ""  # put before the newest user message, in the request only
     notices: list[str] = field(default_factory=list)
     sources: list[Source] = field(default_factory=list)  # known before the reply (project passages)

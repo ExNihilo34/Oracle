@@ -12,6 +12,11 @@
 // www.), and math ($...$, $$...$$, \(...\), \[...\]) shown as monospace code. Unclosed fences
 // (while a reply is still streaming) run to the end of the text.
 //
+// Artifacts (option artifacts: true, top level only): a line "Artifact: <title>" followed by a
+// fenced block (ui/artifactparse.js) is drawn as one card, <div class="md-artifact">, instead of a
+// paragraph and a code block. The card holds the title and a line about the content, never the
+// content itself: the page opens that in the panel beside the chat (ui/artifacts.js).
+//
 // A reply that is still being written is drawn with renderMarkdownBlocks(src, { open: true }):
 // * "open" means the text may go on. What was opened at its very end and not closed yet is drawn as
 //   it will most likely end up, so its raw syntax never shows: "**bol" is bold, "`co" is code,
@@ -20,6 +25,7 @@
 //   change. The page keeps those and draws only the growing end again (ui/chat.js).
 
 import { icon } from './icons.js';
+import { titleAt, blockEnd, fenceLanguage, kindOf, describeArtifact, artifactIcon } from './ui/artifactparse.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export function escapeHtml(s) {
@@ -580,6 +586,24 @@ function startsBlock(line, next) {
     isTableStart(line, next));
 }
 
+const ARTIFACT_ICONS = { page: 'globe', image: 'image', doc: 'fileText', code: 'code' };
+let artifactsOn = false; // set for the length of one render call (renderMarkdown is synchronous)
+
+/** The card of one artifact. writing: its block is not closed yet (the reply is being written). */
+function artifactCardHtml(title, lang, body, writing) {
+  const content = body.join('\n');
+  const kind = kindOf(lang, content);
+  const about = describeArtifact({ kind, language: lang, content });
+  const meta = writing ? `Writing… ${about}` : about;
+  return `<div class="md-artifact" data-art-title="${escapeHtml(title)}" data-art-lang="${escapeHtml(lang)}" data-art-kind="${kind}"` +
+    `${writing ? ' data-art-writing="1"' : ''}>` +
+    `<button type="button" class="art-card" aria-label="Open the artifact ${escapeHtml(title)}">` +
+    `<span class="art-card-icon">${icon(ARTIFACT_ICONS[artifactIcon(kind)], 18)}</span>` +
+    `<span class="art-card-text"><span class="art-card-title">${escapeHtml(title)}</span>` +
+    `<span class="art-card-meta">${escapeHtml(meta)}</span></span>` +
+    `<span class="art-card-open">Open</span></button></div>`;
+}
+
 function codeBlockHtml(code, lang) {
   const label = lang ? escapeHtml(lang.toLowerCase()) : 'text';
   return `<div class="md-code"><div class="md-code-head"><span class="md-code-lang">${label}</span>` +
@@ -610,6 +634,17 @@ function renderBlocks(lines, tight = false, depth = 0, open = false, starts = nu
     const line = lines[i];
     if (isBlank(line)) { i++; continue; }
     if (starts) starts.push(i);
+
+    if (artifactsOn && depth === 0 && !tight) {
+      const head = titleAt(lines, i);
+      if (head) {
+        const { last: end, closed } = blockEnd(lines, head.at);
+        const body = closed ? lines.slice(head.at + 1, end) : lines.slice(head.at + 1, end + 1);
+        out.push(artifactCardHtml(head.title, fenceLanguage(lines[head.at]), body, !closed));
+        i = end + 1;
+        continue;
+      }
+    }
 
     const f = fenceOpen(line);
     if (f) {
@@ -705,6 +740,7 @@ function renderBlocks(lines, tight = false, depth = 0, open = false, starts = nu
       if (isBlank(l)) break;
       if (SETEXT_H1_RE.test(l)) { heading = true; i++; break; }
       if (startsBlock(l, lines[i + 1])) break;
+      if (artifactsOn && depth === 0 && !tight && titleAt(lines, i)) break;
       para.push(l.trim());
       i++;
     }
@@ -804,8 +840,13 @@ export function normalizeMarkdown(text) {
 }
 
 /** Render markdown text to an HTML string that is safe to assign to innerHTML. */
-export function renderMarkdown(text) {
-  return renderBlocks(normalizeMarkdown(text).split('\n'));
+export function renderMarkdown(text, { artifacts = false } = {}) {
+  artifactsOn = !!artifacts;
+  try {
+    return renderBlocks(normalizeMarkdown(text).split('\n'));
+  } finally {
+    artifactsOn = false;
+  }
 }
 
 /**
@@ -822,10 +863,16 @@ export function renderMarkdown(text) {
  * soon as the next block has started and both that block's first line and the line after it are
  * final.
  */
-export function renderMarkdownBlocks(src, { open = false } = {}) {
+export function renderMarkdownBlocks(src, { open = false, artifacts = false } = {}) {
   const lines = src.split('\n');
   const starts = [];
-  const htmls = renderBlocks(lines, false, 0, open, starts);
+  let htmls;
+  artifactsOn = !!artifacts;
+  try {
+    htmls = renderBlocks(lines, false, 0, open, starts);
+  } finally {
+    artifactsOn = false;
+  }
   const offsets = [0];
   for (let k = 0; k < lines.length; k++) offsets.push(offsets[k] + lines[k].length + 1);
   let settled = 0;

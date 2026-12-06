@@ -18,6 +18,8 @@ import { projectsSupported, projectName } from './projectops.js';
 import { openMoveDialog, filesOnChat } from './projects.js';
 import { createQueue } from './queue.js';
 import { queueOf, T as QUEUE_T } from './queuestate.js';
+import { mountArtifactPanel } from './artifacts.js';
+import { parseArtifacts, titleKey, kindOf } from './artifactparse.js';
 
 const SUGGESTIONS = [
   { icon: 'book', label: 'Explain a concept', text: 'Explain this concept in simple terms: ' },
@@ -43,6 +45,8 @@ const STREAM_IDLE_MS = 50000;
 let localSeq = 0;
 const localId = (p) => `local-${p}-${++localSeq}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const ARTIFACT_MD = Object.freeze({ artifacts: true }); // a reply's text: artifacts are drawn as cards
 
 const blockTpl = document.createElement('template');
 /** The element for one block of rendered Markdown (markup from markdown.js only). */
@@ -572,9 +576,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   }
 
   /** Render markdown into el. Text the renderer can't handle is shown as plain text, so one odd reply never hides the chat. */
-  function setMarkdown(el, text, onBlock = null) {
+  function setMarkdown(el, text, onBlock = null, mdOpts = undefined) {
     try {
-      el.innerHTML = renderMarkdown(text);
+      el.innerHTML = renderMarkdown(text, mdOpts);
       el.classList.remove('is-plain');
       onBlock?.(el);
     } catch (err) {
@@ -592,10 +596,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
    * this el returned; returns the same for the next call (null once the text is final).
    * onBlock(blockEl) is called for every block that was drawn or changed (and with el itself after
    * a whole redraw): the pass of ui/steps.js (citations, the live link rule) runs there.
+   * mdOpts: options for markdown.js ({ artifacts: true } draws artifacts as cards).
    */
-  function drawMarkdown(el, st, text, live, caret = null, onBlock = null) {
+  function drawMarkdown(el, st, text, live, caret = null, onBlock = null, mdOpts = undefined) {
     if (!st && !live) {
-      setMarkdown(el, text, onBlock);
+      setMarkdown(el, text, onBlock, mdOpts);
       return null;
     }
     try {
@@ -609,7 +614,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       st.src = src;
       // st.at: where in src the first block that can still change starts. kept: the HTML of the
       // settled blocks before it; anchor: the last of their elements; tail: the others ({ html, el }).
-      const { blocks, settled } = renderMarkdownBlocks(src.slice(st.at), { open: live });
+      const { blocks, settled } = renderMarkdownBlocks(src.slice(st.at), { ...mdOpts, open: live });
       let ref = st.anchor;
       blocks.forEach((b, k) => {
         const old = st.tail[k];
@@ -642,7 +647,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         return st;
       }
       // Final: what is on screen must be exactly the ordinary rendering of the whole text.
-      const whole = renderMarkdown(src);
+      const whole = renderMarkdown(src, mdOpts);
       if (st.kept.join('') + blocks.map((b) => b.html).join('') !== whole) el.innerHTML = whole;
       onBlock?.(el);
       return null;
@@ -866,9 +871,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.body.hidden = !content && !live;
       const allowed = live ? linkRule(node, m) : null;
       const onBlock = srcs.length || allowed ? (blk) => { if (decorate(blk, { sources: srcs, allowed })) node.unlinked = true; } : null;
-      node.md = drawMarkdown(node.body, node.md, content, live, node.dot, onBlock);
+      node.md = drawMarkdown(node.body, node.md, content, live, node.dot, onBlock, ARTIFACT_MD);
       if (live) placeCaret(node.body, node.dot);
       else node.dot.remove();
+      syncArtifacts(node, m, live);
+    }
+    if (L.artRefs !== (m.artifacts || null)) { // (what the PC kept arrives with the reply's end)
+      L.artRefs = m.artifacts || null;
+      syncArtifacts(node, m, live);
     }
     // Sources and notices: with Copy and Retry, once the reply is on screen in full.
     const srcShowKey = live ? '' : JSON.stringify(srcs);
@@ -981,6 +991,97 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (target !== container && !target.matches(TEXT_BLOCKS)) target = container;
     if (dot.parentNode !== target || dot.nextSibling) target.appendChild(dot);
   }
+
+  // ---- artifacts: the cards in a reply and the panel beside the chat (ui/artifacts.js) ------
+  const artPanel = mountArtifactPanel(document.getElementById('app'));
+  const artSeen = new Set(); // replies whose artifact has opened the panel by itself once
+
+  /** The artifacts in the text of this reply that is on screen (parsed once per text). */
+  function artifactsOf(node) {
+    const text = node.last.body || '';
+    if (node.artSrc !== text) {
+      node.artSrc = text;
+      node.artFound = parseArtifacts(text);
+    }
+    return node.artFound;
+  }
+
+  /** What the panel needs to open the artifact at place `at` of this reply. */
+  function artifactSpec(node, at) {
+    const f = artifactsOf(node)[at];
+    if (!f || !state.chat) return null;
+    const ref = (node.msg.artifacts || []).find((r) => r && r.at === at) || null;
+    return {
+      title: f.title, language: f.language, kind: kindOf(f.language, f.content), content: f.content, writing: !f.closed,
+      ref: ref ? { id: ref.id, version: ref.version } : null,
+      source: { chatId: state.chat.id, messageId: node.msg.id, at },
+    };
+  }
+
+  /** The place among the reply's artifacts of the card that was pressed. */
+  function cardPlace(node, card) {
+    const key = titleKey(card.dataset.artTitle);
+    const same = [...node.body.querySelectorAll('.md-artifact')].filter((c) => titleKey(c.dataset.artTitle) === key);
+    const places = artifactsOf(node).map((f, at) => (titleKey(f.title) === key ? at : -1)).filter((at) => at >= 0);
+    const nth = Math.max(0, same.indexOf(card));
+    return places.length ? places[Math.min(nth, places.length - 1)] : -1;
+  }
+
+  /**
+   * After a reply's text was drawn: the open panel follows it, and on a wide window the first
+   * artifact of a reply that is being written opens the panel by itself, once.
+   */
+  function syncArtifacts(node, m, live) {
+    const found = artifactsOf(node);
+    if (!found.length || !state.chat) return;
+    const src = artPanel.source();
+    if (src && src.chatId === state.chat.id && src.messageId === m.id) {
+      const ref = (m.artifacts || []).find((r) => r && r.at === src.at) || null;
+      artPanel.sync(src, found[src.at] || null, ref);
+    }
+    for (const card of node.body.querySelectorAll('.md-artifact')) {
+      const at = cardPlace(node, card);
+      card.classList.toggle('is-open', !!src && src.messageId === m.id && src.at === at && src.chatId === state.chat.id);
+    }
+    if (live && !artSeen.has(m.id) && window.innerWidth >= artPanel.WIDE && !isPhone()) {
+      artSeen.add(m.id);
+      const mine = artPanel.source();
+      // Never take the panel away from something the person opened themselves in another reply
+      // of this chat while it is still being read: only when it is closed or shows this chat's
+      // previous version of the same thing.
+      if (!artPanel.isOpen() || (mine && mine.chatId === state.chat.id)) {
+        const spec = artifactSpec(node, found.length - 1);
+        if (spec) {
+          clearOpenCards();
+          artPanel.open(spec, { focus: false });
+        }
+        syncArtifacts(node, m, live);
+      }
+    }
+  }
+
+  thread.addEventListener('click', (e) => {
+    const card = e.target.closest('.art-card')?.closest('.md-artifact');
+    if (!card) return;
+    const node = nodes.get(card.closest('.msg-assistant')?.dataset.id);
+    if (!node) return;
+    const at = cardPlace(node, card);
+    const src = artPanel.source();
+    if (src && state.chat && src.chatId === state.chat.id && src.messageId === node.msg.id && src.at === at) {
+      artPanel.close();
+      return;
+    }
+    const spec = at >= 0 ? artifactSpec(node, at) : null;
+    if (!spec) return;
+    artSeen.add(node.msg.id);
+    clearOpenCards();
+    artPanel.open(spec);
+    syncArtifacts(node, node.msg, !!node.msg.pending);
+  });
+  function clearOpenCards() {
+    for (const card of thread.querySelectorAll('.md-artifact.is-open')) card.classList.remove('is-open');
+  }
+  document.addEventListener('oracle:artifact-closed', clearOpenCards);
 
   // Code block copy buttons (delegated: the markup comes from markdown.js).
   thread.addEventListener('click', async (e) => {
@@ -1227,6 +1328,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     gates.clear();
     clear(thread);
     stick = true;
+    if (artPanel.source() && artPanel.source().chatId !== id) artPanel.close({ restore: false });
     set({ chat: null, chatStatus: 'loading', chatError: '' });
     renderMode();
     renderThread();
@@ -1261,6 +1363,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     resetDraftTools();
     resetDraftEffort(); // (a new chat starts at Auto)
     clear(thread);
+    if (artPanel.source()) artPanel.close({ restore: false });
     set({ chat: null, chatStatus: 'idle', chatError: '' });
     renderMode();
     renderTopbar();
@@ -1281,6 +1384,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     nodes.clear();
     gates.clear();
     clear(thread);
+    if (artPanel.source()) artPanel.close({ restore: false });
     set({ chat: null, chatStatus: 'idle', chatError: '' });
   }
 

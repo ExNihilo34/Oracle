@@ -2419,3 +2419,121 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 @media (prefers-reduced-motion: reduce) {
   .screen-cover { animation: none; }
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* Artifacts: the card in a reply and the panel beside the chat (ui/artifacts.js)              */
+/* ------------------------------------------------------------------------------------------ */
+
+.md-artifact { margin: 0 0 var(--s4); }
+.art-card {
+  display: flex; align-items: center; gap: var(--s3); width: 100%; min-height: 64px; padding: var(--s3) var(--s4) var(--s3) var(--s3);
+  text-align: left; background: var(--surface); border-radius: var(--r-lg); box-shadow: inset 0 0 0 1px var(--border);
+  transition: background-color var(--t-hover) var(--ease), box-shadow var(--t-hover) var(--ease);
+}
+@media (hover: hover) {
+  .art-card:hover { background: var(--surface-raised); box-shadow: inset 0 0 0 1px var(--border-strong); }
+}
+.art-card:active { background: var(--surface-raised); }
+.art-card:focus-visible { box-shadow: inset 0 0 0 1px var(--border-strong), var(--focus-ring); }
+.md-artifact.is-open .art-card { box-shadow: inset 0 0 0 1px rgba(61, 214, 140, 0.45); }
+.art-card-icon {
+  flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--r-md);
+  background: var(--bg); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-secondary);
+}
+.md-artifact.is-open .art-card-icon { color: var(--accent); }
+.art-card-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.art-card-title { font-size: var(--fs-15); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-card-meta { font-size: var(--fs-13); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-card-open { flex: none; font-size: var(--fs-13); font-weight: 500; color: var(--text-secondary); }
+.md-artifact.is-open .art-card-open { color: var(--accent); }
+/* While the reply is still writing it: a small moving mark instead of a spinner. */
+.md-artifact[data-art-writing] .art-card-meta::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin-right: var(--s2); border-radius: 50%;
+  background: var(--accent); vertical-align: 1px; animation: art-pulse 1.2s var(--ease) infinite alternate;
+}
+@keyframes art-pulse { from { opacity: 0.25; } to { opacity: 1; } }
+
+.art-panel {
+  --ring-gap: var(--sidebar);
+  flex: none; width: clamp(440px, 46vw, 820px); min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  background: var(--sidebar); box-shadow: inset 1px 0 0 var(--border); position: relative; z-index: 3;
+  animation: art-in var(--t-panel) var(--ease);
+}
+@keyframes art-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
+.art-head {
+  flex: none; display: flex; align-items: center; gap: var(--s3); min-height: calc(var(--topbar-h) + var(--safe-top));
+  padding: var(--safe-top) var(--s2) 0 var(--s4); box-shadow: inset 0 -1px 0 var(--border);
+}
+.art-icon { flex: none; display: grid; place-items: center; color: var(--text-secondary); }
+.art-head-text { flex: 1; min-width: 0; }
+.art-title { font-size: var(--fs-14); font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-meta { font-size: var(--fs-12); color: var(--text-tertiary); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-actions { flex: none; display: flex; align-items: center; gap: 2px; }
+.art-tabs { margin-right: var(--s2); height: 30px; background: var(--bg); }
+.art-actions .icon-btn.is-copied { color: var(--accent); }
+
+.art-body { flex: 1; min-height: 0; overflow: auto; background: var(--bg); position: relative; overscroll-behavior: contain; }
+.art-body.is-frame { overflow: hidden; background: #fff; }
+.art-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+.art-body.is-doc { padding: var(--s6) var(--s6) var(--s8); }
+.art-doc { max-width: 720px; margin: 0 auto; font-size: var(--fs-15); line-height: 1.65; }
+.art-doc > :first-child { margin-top: 0; }
+.art-doc > :last-child { margin-bottom: 0; }
+.art-code {
+  margin: 0; padding: var(--s4) var(--s5) var(--s6); min-height: 100%; background: var(--code-bg);
+  font-family: var(--font-mono); font-size: 13px; line-height: 1.6; tab-size: 4; white-space: pre; overflow-x: auto;
+}
+.art-code:focus-visible { box-shadow: inset 0 0 0 2px rgba(61, 214, 140, 0.6); outline: none; }
+.art-code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.art-code code { font: inherit; background: none; box-shadow: none; padding: 0; }
+.art-body.is-note { display: grid; place-items: center; padding: var(--s6); }
+.art-note { max-width: 320px; text-align: center; color: var(--text-secondary); font-size: var(--fs-14); }
+.art-body.is-edit { display: flex; flex-direction: column; overflow: hidden; background: var(--code-bg); }
+.art-editor {
+  flex: 1; min-height: 0; width: 100%; padding: var(--s4) var(--s5); border: 0; outline: none; resize: none;
+  background: var(--code-bg); color: var(--text); font-family: var(--font-mono); font-size: 13px; line-height: 1.6; tab-size: 4;
+  white-space: pre; overflow: auto;
+}
+.art-editor:focus-visible { box-shadow: inset 0 0 0 2px rgba(61, 214, 140, 0.6); }
+.art-edit-bar {
+  flex: none; display: flex; justify-content: flex-end; gap: var(--s2); padding: var(--s2) var(--s3) calc(var(--s2) + var(--safe-bottom));
+  background: var(--sidebar); box-shadow: inset 0 1px 0 var(--border);
+}
+
+.art-foot {
+  flex: none; display: flex; align-items: center; gap: var(--s3); min-height: 44px;
+  padding: var(--s1) var(--s3) calc(var(--s1) + var(--safe-bottom)) var(--s3); box-shadow: inset 0 1px 0 var(--border);
+}
+.art-versions { flex: none; display: flex; align-items: center; gap: 2px; }
+.art-version { font-size: var(--fs-13); color: var(--text-secondary); font-feature-settings: "tnum"; padding: 0 var(--s1); white-space: nowrap; }
+.art-about { flex: 1; min-width: 0; font-size: var(--fs-12); color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-foot .btn { flex: none; gap: var(--s1); }
+
+/* "Use the whole window", and every window too narrow for two columns: the panel covers the app. */
+.app.art-wide .art-panel {
+  position: absolute; inset: 0; width: auto; z-index: 6; box-shadow: none;
+  padding-left: var(--safe-left); padding-right: var(--safe-right);
+}
+@media (max-width: 1099px) {
+  .art-panel {
+    position: absolute; inset: 0; width: auto; z-index: 6; box-shadow: none;
+    padding-left: var(--safe-left); padding-right: var(--safe-right);
+  }
+  .art-panel .only-wide { display: none; }
+}
+@media (max-width: 599px) {
+  .art-head { gap: var(--s2); padding-left: var(--s3); }
+  .art-icon { display: none; }
+  .art-tabs { margin-right: 0; }
+  .art-tabs button { padding: 0 var(--s2); }
+  .art-body.is-doc { padding: var(--s4) var(--s4) var(--s6); }
+  .art-code, .art-editor { padding-left: var(--s4); padding-right: var(--s4); }
+}
+@media (pointer: coarse) {
+  .art-actions .icon-btn { width: 40px; height: 40px; }
+  .art-card { min-height: 68px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .art-panel { animation: none; }
+  .md-artifact[data-art-writing] .art-card-meta::before { animation: none; opacity: 1; }
+}

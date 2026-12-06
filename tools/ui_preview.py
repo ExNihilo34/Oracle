@@ -146,6 +146,7 @@ import random
 import re
 import secrets
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -302,6 +303,103 @@ print(greet("Alex"))
 > Everything stays on your PC. Nothing you type is sent to the internet.
 
 Want me to go deeper on any of these?"""
+
+ARTIFACT_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tip calculator</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 32px; background: #f6f7f5; color: #17201b; }
+  main { max-width: 360px; margin: 0 auto; background: #fff; border-radius: 16px; padding: 24px; box-shadow: 0 8px 30px rgba(0,0,0,.08); }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  label { display: block; font-size: 13px; color: #55615a; margin: 12px 0 4px; }
+  input { width: 100%; box-sizing: border-box; font: inherit; padding: 10px 12px; border: 1px solid #cfd6d1; border-radius: 10px; }
+  output { display: block; margin-top: 20px; font-size: 28px; font-weight: 600; }
+  small { color: #55615a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tip calculator</h1>
+  <label for="bill">Bill</label>
+  <input id="bill" type="number" value="48" min="0" step="0.5">
+  <label for="tip">Tip (%)</label>
+  <input id="tip" type="number" value="TIP_PERCENT" min="0" max="100">
+  <output id="total"></output>
+  <small id="split"></small>
+</main>
+<script>
+  const bill = document.getElementById('bill'), tip = document.getElementById('tip');
+  function draw() {
+    const total = Number(bill.value || 0) * (1 + Number(tip.value || 0) / 100);
+    document.getElementById('total').textContent = total.toFixed(2);
+    document.getElementById('split').textContent = 'Split between two: ' + (total / 2).toFixed(2) + ' each';
+  }
+  bill.addEventListener('input', draw); tip.addEventListener('input', draw); draw();
+</script>
+</body>
+</html>"""
+
+ARTIFACT_PAGE_REPLY = ("Here's a small tip calculator. Type the bill and the tip, and it works out the total "
+                       "and an even split.\n\nArtifact: Tip calculator\n```html\n" + ARTIFACT_PAGE.replace("TIP_PERCENT", "15")
+                       + "\n```\n\nIt's one self-contained page, so you can download it and open it anywhere.")
+ARTIFACT_AGAIN_REPLY = ("Done: the tip now starts at 20%.\n\nArtifact: Tip calculator\n```html\n"
+                        + ARTIFACT_PAGE.replace("TIP_PERCENT", "20") + "\n```")
+ARTIFACT_DOC = """# Moving checklist
+
+A plan for the four weeks before the move.
+
+## Four weeks before
+
+- Book the van and two helpers
+- Tell the landlord and the electricity company
+- Start with the books: **one box a day**
+
+## One week before
+
+1. Pack the kitchen except two plates and two cups
+2. Label every box with its room
+3. Photograph the meter readings
+
+```text
+Boxes so far: 14 of about 40
+```
+
+| Room | Boxes | Done |
+| --- | --- | --- |
+| Kitchen | 8 | no |
+| Study | 6 | yes |
+
+> Keep documents, chargers and the kettle in the car, not in the van."""
+ARTIFACT_DOC_REPLY = ("I've written the plan as a document you can keep and change.\n\nArtifact: Moving checklist\n"
+                      "````markdown\n" + ARTIFACT_DOC + "\n````\n\nTell me the moving date and I'll put real dates in.")
+ARTIFACT_CODE = """\"\"\"Rename holiday photos to the date they were taken.\"\"\"
+from pathlib import Path
+import datetime as dt
+
+
+def rename(folder: str) -> int:
+    count = 0
+    for photo in sorted(Path(folder).glob("*.jpg")):
+        taken = dt.datetime.fromtimestamp(photo.stat().st_mtime)
+        photo.rename(photo.with_name(f"{taken:%Y-%m-%d %H.%M.%S}.jpg"))
+        count += 1
+    return count
+
+
+if __name__ == "__main__":
+    print(rename("."), "photos renamed")"""
+ARTIFACT_CODE_REPLY = ("This script renames every photo in a folder to the date it was taken.\n\n"
+                       "Artifact: rename_photos.py\n```python\n" + ARTIFACT_CODE + "\n```\n\nRun it inside the folder with "
+                       "`python rename_photos.py`.")
+ARTIFACT_SVG_REPLY = ("A simple mark for the garden club.\n\nArtifact: Garden club logo\n```svg\n"
+                      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="240" height="240">\n'
+                      '  <circle cx="60" cy="60" r="54" fill="#1f3d2b"/>\n'
+                      '  <path d="M60 92 V52" stroke="#9be3b8" stroke-width="5" stroke-linecap="round"/>\n'
+                      '  <path d="M60 60 C40 58 34 42 36 30 C52 32 60 44 60 60 Z" fill="#3dd68c"/>\n'
+                      '  <path d="M60 70 C80 68 86 52 84 40 C68 42 60 54 60 70 Z" fill="#7fe7b3"/>\n'
+                      "</svg>\n```")
 
 SHORT_REPLY = "Hello! I'm running privately on your PC. What would you like to work on today?"
 
@@ -1109,6 +1207,9 @@ class Fake(ScreenFake):
             "screenMaxActions": 15,
             "screenMaxMinutes": 10,
             "screenKeepDays": 1,
+            "artifacts": True,
+            "memory": True,
+            "memoryAuto": True,
         }
         # Settings revisions, as in oracle.app: GET /api/settings carries "revision", and a PUT from an
         # older one applies only the fields that page changed.
@@ -1136,7 +1237,17 @@ class Fake(ScreenFake):
         self.file_texts: dict[tuple[str, str], str] = {}
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
-        self.features = ["tools", "projects", "effort", "queue"]  # Status.features; see /__preview/features
+        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory"]  # see /__preview/features
+        # Artifacts and memory are the PC's own stores (oracle.artifacts, oracle.memory) in a
+        # folder that lasts as long as this preview.
+        from oracle.artifacts import ArtifactStore
+        from oracle.memory import MemoryStore
+
+        self.scratch = Path(tempfile.mkdtemp(prefix="oracle-preview-"))
+        self.artifact_store = ArtifactStore(self.scratch / "artifacts")
+        self.memory_store = MemoryStore(self.scratch / "memory")
+        self.memory_rev = 1
+        self.memory_recent: dict[str, list[dict[str, Any]]] = {}
         self.screen_init()  # (screen control: see ScreenFake and /__preview/screen)
         if first_run:
             self.engine: dict[str, Any] = {"state": "missing", "message": "llama.cpp isn't installed yet."}
@@ -1147,6 +1258,8 @@ class Fake(ScreenFake):
             self._seed_models()
             self._seed_chats()
             self._seed_projects()
+            self._seed_artifacts()
+            self._seed_memory()
             self.current = "gemma-4-12b-it-Q4_K_M"
             self.models[self.current]["state"] = "loaded"
 
@@ -1254,6 +1367,85 @@ class Fake(ScreenFake):
             ("assistant", "The group agreed the book is about **love and replacement**, told through Klara's hopeful, "
                           "limited view of the world.", {**gemma, **stats(52, 45.5)}),
         ], starred=True)
+
+    def seal(self, cid: str, msg: dict[str, Any]) -> None:
+        """A reply ended: keep its artifacts and note them on the message, as oracle.app does."""
+        msg.pop("artifacts", None)
+        if self.settings.get("artifacts") is not True or "artifacts" not in self.features:
+            return
+        refs = self.artifact_store.seal(cid, msg["id"], msg.get("content") or "", model_name=msg.get("modelName") or "",
+                                        ended_well=not msg.get("error"))
+        if refs:
+            msg["artifacts"] = refs
+
+    def _seed_artifacts(self) -> None:
+        """One chat that made a page (two versions), a document and a drawing."""
+        gemma = {"modelId": "gemma-4-12b-it-Q4_K_M", "modelName": "Gemma 4 12B"}
+        cid = uuid.uuid4().hex[:16]
+        turns = [("Make me a small tip calculator page.", ARTIFACT_PAGE_REPLY),
+                 ("Start the tip at 20% instead.", ARTIFACT_AGAIN_REPLY),
+                 ("Now a checklist for my move, as a document.", ARTIFACT_DOC_REPLY),
+                 ("And a logo for the garden club.", ARTIFACT_SVG_REPLY)]
+        t0 = -dt.timedelta(minutes=50)
+        messages: list[dict[str, Any]] = []
+        for k, (ask, answer) in enumerate(turns):
+            messages.append({"id": mid(), "role": "user", "content": ask, "createdAt": now_iso(t0 + dt.timedelta(minutes=4 * k))})
+            reply = {"id": mid(), "role": "assistant", "content": answer, **gemma,
+                     "createdAt": now_iso(t0 + dt.timedelta(minutes=4 * k + 1)),
+                     "stats": {"promptTokens": 520, "completionTokens": len(answer) // 4, "tokensPerSecond": 44.0,
+                               "durationMs": int(len(answer) / 4 / 44 * 1000)}}
+            self.seal(cid, reply)
+            messages.append(reply)
+        self.chats[cid] = {"id": cid, "title": "Tip calculator and a moving plan", "systemPrompt": "",
+                           "createdAt": now_iso(t0), "updatedAt": now_iso(-dt.timedelta(minutes=34)),
+                           "messages": messages, "generating": False, "starred": False}
+
+    def _seed_memory(self) -> None:
+        store = self.memory_store
+        store.remember("app", "About you", "Is called Alex and lives in Lisbon.")
+        store.remember("app", "About you", "Works as a nurse, mostly night shifts.")
+        store.remember("app", "How to answer", "Prefers short answers in plain words, metric units.")
+        store.remember("app", "Home office", "Uses a Windows PC with an RTX 4070 and a standing desk.")
+        for p in self.projects.values():
+            if p["name"] == "House renovation":
+                store.remember(p["id"], "Decisions", "The kitchen gets oak worktops; the budget limit is 18,000.")
+                store.remember(p["id"], "People", "The builder is Sam; he works Tuesdays to Fridays.")
+        self.memory_recent["app"] = [
+            {"at": now_iso(-dt.timedelta(hours=2)), "what": "remember", "note": "About you",
+             "text": "Works as a nurse, mostly night shifts.", "chatTitle": "Plan a weekend in Lisbon"},
+            {"at": now_iso(-dt.timedelta(days=1)), "what": "remember", "note": "How to answer",
+             "text": "Prefers short answers in plain words, metric units.", "chatTitle": "Recipe ideas for dinner"},
+        ]
+
+    def memory_scope(self, scope: str) -> bool:
+        return scope == "app" or scope in self.projects
+
+    def memory_out(self, scope: str, pc: bool) -> dict[str, Any]:
+        out: dict[str, Any] = {"scope": scope, "enabled": self.settings.get("memory") is True,
+                               "auto": self.settings.get("memoryAuto") is True,
+                               "notes": self.memory_store.notes(scope),
+                               "recent": copy.deepcopy(self.memory_recent.get(scope, []))}
+        if pc:
+            out["folder"] = ("C:\\Users\\Alex\\AppData\\Local\\Oracle\\memory\\"
+                             + ("app" if scope == "app" else f"projects\\{scope}"))
+        return out
+
+    def memory_changed(self) -> None:
+        self.memory_rev += 1
+        self.emit()
+
+    def artifact_out(self, item: dict[str, Any]) -> dict[str, Any]:
+        c = self.chats.get(item["chatId"])
+        if c is not None:
+            item["chatTitle"] = c.get("title") or ""
+            if c.get("projectId") in self.projects:
+                item["projectId"] = c["projectId"]
+        return item
+
+    def artifact_full(self, aid: str) -> dict[str, Any]:
+        out = self.artifact_out(self.artifact_store.summary(aid))
+        out["history"] = self.artifact_store.get(aid)["versions"]
+        return out
 
     def _seed_projects(self) -> None:
         """Four projects: one read in full, one too large to read at once, one empty, one small."""
@@ -1578,6 +1770,7 @@ class Fake(ScreenFake):
             "hardware": {"text": HW_TEXT},
             "firstRun": self.first_run(),
             "features": list(self.features),
+            **({"memory": {"version": self.memory_rev, "learning": False}} if "memory" in self.features else {}),
             **({"screen": self.screen_status()} if "screen" in self.features else {}),
         }
 
@@ -1888,6 +2081,16 @@ class Fake(ScreenFake):
                 thinking_ms = int((time.monotonic() - t0) * 1000)
             if "fail" in prompt:
                 text = "Let me look into that. The first step is to"
+            elif "artifact again" in prompt or "20%" in prompt:
+                text = ARTIFACT_AGAIN_REPLY
+            elif "artifact doc" in prompt:
+                text = ARTIFACT_DOC_REPLY
+            elif "artifact script" in prompt:
+                text = ARTIFACT_CODE_REPLY
+            elif "artifact logo" in prompt:
+                text = ARTIFACT_SVG_REPLY
+            elif "artifact" in prompt:
+                text = ARTIFACT_PAGE_REPLY
             elif "nested quote" in prompt:
                 text = DEEP_QUOTE_REPLY
             elif "cut off" in prompt:
@@ -1903,6 +2106,9 @@ class Fake(ScreenFake):
                 text = RICH_REPLY
             delay = 0.06 if "long" in prompt else 0.018
             words = re.findall(r"\S+\s*|\n+", text)
+            if "artifact" in text.lower():  # (indentation is part of an artifact)
+                words = re.findall(r"\s*\S+", text)
+                delay = 0.03 if "slow artifact" in prompt else 0.006
             for k in range(0, len(words), 2):
                 chunk = "".join(words[k:k + 2])
                 await asyncio.sleep(delay)
@@ -1922,11 +2128,13 @@ class Fake(ScreenFake):
             if not msg["reasoning"]:
                 msg.pop("reasoning")
             self.owe_screen_notice(cid, msg)
+            self.seal(cid, msg)
             c["updatedAt"] = now_iso()
             self.finish_done(cid, msg)
         except asyncio.CancelledError:
             msg["pending"] = False
             msg["error"] = "Stopped"
+            self.seal(cid, msg)
             self.screen_stop_notice(cid, msg)
             c["updatedAt"] = now_iso()
             self.publish(cid, with_queue(c, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)}))
@@ -2018,8 +2226,12 @@ def err(message: str, status: int = 400) -> web.Response:
 
 
 def create_app(fake: Fake) -> web.Application:
+    from oracle import artifacts as real_artifacts
     from oracle import projects as real_projects
-    from oracle.schema import MSG_FILE_GONE, MSG_PROJECT_GONE
+    from oracle.gateway.server import ARTIFACT_CSP
+    from oracle.artifacts import MSG_VERSION_GONE
+    from oracle.gateway.server import download_headers
+    from oracle.schema import MSG_FILE_GONE, MSG_PROJECT_GONE, UserError
 
     routes = web.RouteTableDef()
 
@@ -2066,6 +2278,11 @@ def create_app(fake: Fake) -> web.Application:
         # The gateway's own headers, on every answer (streams too): a page that works here is not
         # stopped by the real Content-Security-Policy later.
         add_security_headers(resp)
+        if _request.get("sandboxed"):
+            resp.headers["Content-Security-Policy"] = "sandbox"
+        if _request.get("artifact_view"):  # as the real gateway: a frame that can reach nothing
+            resp.headers["Content-Security-Policy"] = ARTIFACT_CSP
+            resp.headers["X-Frame-Options"] = "SAMEORIGIN"
 
     async def late(what: str) -> None:
         if fake.delays.get(what):
@@ -2544,6 +2761,7 @@ def create_app(fake: Fake) -> web.Application:
             if t:
                 t.cancel()
             del fake.chats[c["id"]]
+            fake.artifact_store.delete_for_chat(c["id"])
         return web.json_response({})
 
     @routes.post("/api/chats/{id}/send")
@@ -2850,8 +3068,10 @@ def create_app(fake: Fake) -> web.Application:
                 if t:
                     t.cancel()
                 del fake.chats[cid]
+                fake.artifact_store.delete_for_chat(cid)
             else:
                 c.pop("projectId", None)
+        fake.memory_store.clear(p["id"])
         for key in [k for k in fake.file_texts if k[0] == p["id"]]:
             fake.file_texts.pop(key, None)
         for key in [k for k in fake.file_bytes if k[0] == p["id"]]:
@@ -2958,10 +3178,197 @@ def create_app(fake: Fake) -> web.Application:
             return err(MSG_FILE_GONE, 404)
         return web.Response(body=fake.file_bytes.get((p["id"], f["id"]), b""), headers=download_headers(f["name"]))
 
+    # ---- artifacts (the PC's own store and checks; docs/API.md "Artifacts") -------------------
+
+    ART_ID = re.compile(r"^[a-f0-9]{8,32}$")
+
+    def user_error(e: Exception) -> web.Response:
+        return err(getattr(e, "message", str(e)), getattr(e, "status", 400))
+
+    def artifact_id(request) -> str | None:
+        aid = request.match_info.get("id", "")
+        return aid if ART_ID.match(aid) else None
+
+    @routes.get("/api/artifacts")
+    async def artifacts_list(request):
+        chat_id, project_id = request.query.get("chat", ""), request.query.get("project", "")
+        if chat_id:
+            ids: list[str] | None = [chat_id]
+        elif project_id:
+            if project_id not in fake.projects:
+                return err(MSG_PROJECT_GONE, 404)
+            ids = [cid for cid, c in fake.chats.items() if c.get("projectId") == project_id]
+        else:
+            ids = None
+        return web.json_response({"artifacts": [fake.artifact_out(a) for a in fake.artifact_store.list(ids)]})
+
+    @routes.get("/api/artifacts/{id}")
+    async def artifact_get(request):
+        try:
+            return web.json_response(fake.artifact_full(artifact_id(request) or "-"))
+        except UserError as e:
+            return user_error(e)
+
+    @routes.post("/api/artifacts/{id}/versions")
+    async def artifact_save(request):
+        data = await body(request)
+        if not isinstance(data.get("content"), str):
+            return err("“content” must be text.")
+        try:
+            fake.artifact_store.add_version(artifact_id(request) or "-", data["content"],
+                                            by="pc" if from_pc(request) else caller(request))
+            return web.json_response(fake.artifact_full(artifact_id(request) or "-"), status=201)
+        except UserError as e:
+            return user_error(e)
+
+    @routes.patch("/api/artifacts/{id}")
+    async def artifact_rename(request):
+        data = await body(request)
+        if not isinstance(data.get("title"), str) or not data["title"].strip():
+            return err("Give the artifact a title.")
+        try:
+            fake.artifact_store.rename(artifact_id(request) or "-", data["title"])
+            return web.json_response(fake.artifact_full(artifact_id(request) or "-"))
+        except UserError as e:
+            return user_error(e)
+
+    @routes.delete("/api/artifacts/{id}")
+    async def artifact_delete(request):
+        try:
+            fake.artifact_store.delete(artifact_id(request) or "-")
+        except UserError as e:
+            return user_error(e)
+        return web.json_response({"ok": True})
+
+    def artifact_version(request) -> tuple[dict, dict] | web.Response:
+        raw = request.match_info.get("n", "")
+        if not (raw.isascii() and raw.isdigit() and len(raw) <= 6 and int(raw) >= 1):
+            return err(MSG_VERSION_GONE, 404)
+        try:
+            return fake.artifact_store.version(artifact_id(request) or "-", int(raw))
+        except UserError as e:
+            return user_error(e)
+
+    @routes.get("/api/artifacts/{id}/versions/{n}/view")
+    async def artifact_view(request):
+        found = artifact_version(request)
+        if isinstance(found, web.Response):
+            return found
+        summary, version = found
+        document = real_artifacts.view_document(summary.get("kind", ""), version.get("content", ""))
+        if document is None:
+            return err("This kind of artifact has no live preview.", 404)
+        request["artifact_view"] = True  # (security_headers puts the frame's own policy on it)
+        return web.Response(text=document, content_type="text/html", charset="utf-8",
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    @routes.get("/api/artifacts/{id}/versions/{n}/download")
+    async def artifact_download(request):
+        found = artifact_version(request)
+        if isinstance(found, web.Response):
+            return found
+        summary, version = found
+        name = real_artifacts.file_name(summary.get("title", ""), summary.get("language", ""), summary.get("kind", ""))
+        request["sandboxed"] = True
+        return web.Response(body=version.get("content", "").encode("utf-8"), headers=download_headers(name))
+
+    # ---- memory: Oracle's own (/api/memory) and a project's (/api/projects/{id}/memory) -------
+
+    NOTE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
+
+    def add_memory_routes(prefix: str) -> None:
+        def scope_of(request) -> str | None:
+            scope = request.match_info.get("id", "app")
+            return scope if fake.memory_scope(scope) else None
+
+        def note_of(request) -> str:
+            note = request.match_info.get("note", "")
+            return note if NOTE_ID.match(note) else "-"
+
+        async def memory_get(request):
+            scope = scope_of(request)
+            if scope is None:
+                return err(MSG_PROJECT_GONE, 404)
+            return web.json_response(fake.memory_out(scope, from_pc(request)))
+
+        async def note_get(request):
+            scope = scope_of(request)
+            if scope is None:
+                return err(MSG_PROJECT_GONE, 404)
+            try:
+                return web.json_response(fake.memory_store.read(scope, note_of(request)))
+            except UserError as e:
+                return user_error(e)
+
+        async def note_create(request):
+            scope = scope_of(request)
+            if scope is None:
+                return err(MSG_PROJECT_GONE, 404)
+            data = await body(request)
+            if not isinstance(data.get("name"), str) or not data["name"].strip():
+                return err("Give the note a name.")
+            try:
+                saved = fake.memory_store.save(scope, None, name=data["name"], text=str(data.get("text") or ""))
+            except UserError as e:
+                return user_error(e)
+            fake.memory_changed()
+            return web.json_response(saved, status=201)
+
+        async def note_update(request):
+            scope = scope_of(request)
+            if scope is None:
+                return err(MSG_PROJECT_GONE, 404)
+            data = await body(request)
+            try:
+                saved = fake.memory_store.save(scope, note_of(request), name=data.get("name"), text=data.get("text"))
+            except UserError as e:
+                return user_error(e)
+            fake.memory_changed()
+            return web.json_response(saved)
+
+        async def note_delete(request):
+            scope = scope_of(request)
+            if scope is None:
+                return err(MSG_PROJECT_GONE, 404)
+            try:
+                fake.memory_store.delete(scope, note_of(request))
+            except UserError as e:
+                return user_error(e)
+            fake.memory_changed()
+            return web.json_response({"ok": True})
+
+        async def memory_clear(request):
+            scope = scope_of(request)
+            if scope is None:
+                return err(MSG_PROJECT_GONE, 404)
+            fake.memory_store.clear(scope)
+            fake.memory_recent.pop(scope, None)
+            fake.memory_changed()
+            return web.json_response({"ok": True})
+
+        async def memory_export(request):
+            scope = scope_of(request)
+            if scope is None:
+                return err(MSG_PROJECT_GONE, 404)
+            request["sandboxed"] = True
+            name = "Oracle memory.md" if scope == "app" else "Project memory.md"
+            return web.Response(body=fake.memory_store.export(scope).encode("utf-8"), headers=download_headers(name))
+
+        routes.get(prefix)(memory_get)
+        routes.delete(prefix)(memory_clear)
+        routes.get(prefix + "/export")(memory_export)
+        routes.post(prefix + "/notes")(note_create)
+        routes.get(prefix + "/notes/{note}")(note_get)
+        routes.patch(prefix + "/notes/{note}")(note_update)
+        routes.delete(prefix + "/notes/{note}")(note_delete)
+
+    add_memory_routes("/api/memory")
+    add_memory_routes("/api/projects/{id}/memory")
+
     @routes.post("/__preview/features")
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
-        fake.features = [f for f in request.query.get("list", "").split(",") if f in ("tools", "projects", "effort", "screen", "queue")]
+        fake.features = [f for f in request.query.get("list", "").split(",") if f in ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads")]
         fake.emit()
         return web.json_response({"features": fake.features})
 

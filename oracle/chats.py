@@ -45,9 +45,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from oracle import artifacts as artifacts_mod
 from oracle.config import write_bytes_atomic
 from oracle.schema import (
+    ARTIFACT_KINDS,
+    CHAT_KINDS,
     EFFORTS,
+    MAX_CHECK_TEXT,
+    MAX_CHECKLIST,
     MAX_NOTICE_CHARS,
     MAX_NOTICES,
     MAX_QUEUE,
@@ -57,6 +62,11 @@ from oracle.schema import (
     MAX_STEP_DETAIL,
     MAX_STEPS,
     MAX_STEPS_SUMMARY,
+    MAX_THREAD_OPTION,
+    MAX_THREAD_OPTIONS,
+    MAX_THREAD_QUESTION,
+    MAX_THREAD_RESULT,
+    MAX_THREAD_TASK,
     MSG_EFFORT,
     MSG_PROJECT_GONE,
     Busy,
@@ -66,6 +76,8 @@ from oracle.schema import (
     NotFound,
     QueuedMessage,
     StreamEvent,
+    THREAD_STATES,
+    ThreadInfo,
     UserError,
 )
 from oracle.tools import RunPlan, Source, Step, ToolContext, ToolProvider, defang
@@ -142,10 +154,10 @@ three arguments serves every reply without tools."""
 _ID_RE = re.compile(r"[a-f0-9]{8,32}")
 _ROLES = ("user", "assistant", "system")
 _CHAT_KEYS = ("id", "title", "systemPrompt", "createdAt", "updatedAt", "starred", "messages", "generating",
-              "projectId", "tools", "systemPromptBy", "effort", "queue")
+              "projectId", "tools", "systemPromptBy", "effort", "queue", "kind", "thread")
 _MESSAGE_KEYS = ("id", "role", "content", "images", "reasoning", "modelId", "modelName", "createdAt",
                  "stats", "pending", "error", "truncated", "via", "steps", "sources", "notices", "stepsSummary",
-                 "effort", "retryEffort")
+                 "effort", "retryEffort", "artifacts")
 _EDIT_KEYS = ("title", "systemPrompt", "starred", "projectId", "tools", "systemPromptBy", "effort")
 _STORED_EFFORTS = tuple(e for e in EFFORTS if e != "auto")  # "auto" is never stored: absent means it
 _DATA_URL_RE = re.compile(r"data:image/(png|jpeg|jpg|webp|gif);base64,", re.IGNORECASE)
@@ -389,6 +401,81 @@ def _clean_notices(raw: Any) -> Optional[list[str]]:
     return out[:MAX_NOTICES]
 
 
+def _clean_artifact_refs(raw: Any) -> Optional[list[dict]]:
+    """Message.artifacts as it is stored; entries of the wrong shape are dropped."""
+    if not isinstance(raw, list):
+        return None
+    out: list[dict] = []
+    for item in raw[:artifacts_mod.MAX_PER_MESSAGE]:
+        if not isinstance(item, dict) or not valid_id(item.get("id")):
+            continue
+        version = item.get("version")
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            continue
+        kind = item.get("kind") if item.get("kind") in ARTIFACT_KINDS else "code"
+        at = item.get("at")
+        out.append({"at": at if isinstance(at, int) and not isinstance(at, bool) and 0 <= at < 1000 else len(out),
+                    "id": item["id"], "version": version,
+                    "title": _cut(item.get("title"), artifacts_mod.MAX_TITLE) or "",
+                    "kind": kind, "language": _cut(item.get("language"), artifacts_mod.MAX_LANGUAGE) or ""})
+    return out
+
+
+_STEP_STATES = ("todo", "doing", "done")
+
+
+def clean_checklist(raw: Any) -> list[dict]:
+    """A thread's checklist as it is stored: at most MAX_CHECKLIST steps with a text; at most
+    one step is "doing" (the first that says so)."""
+    out: list[dict] = []
+    doing = False
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if len(out) >= MAX_CHECKLIST:
+            break
+        if isinstance(item, str):
+            item = {"text": item}
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            continue
+        text = _one_line(item["text"])[:MAX_CHECK_TEXT].strip()
+        if not text:
+            continue
+        state = item.get("state") if item.get("state") in _STEP_STATES else "todo"
+        if state == "doing":
+            state = "todo" if doing else "doing"
+            doing = True
+        out.append({"text": text, "state": state})
+    return out
+
+
+def clean_thread(raw: Any) -> Optional[ThreadInfo]:
+    """Chat.thread as it is stored, or None when it is unusable."""
+    if not isinstance(raw, dict) or raw.get("state") not in THREAD_STATES:
+        return None
+    info: dict[str, Any] = {"state": raw["state"]}
+    for key, limit in (("task", MAX_THREAD_TASK), ("result", MAX_THREAD_RESULT), ("question", MAX_THREAD_QUESTION),
+                       ("note", MAX_NOTICE_CHARS), ("startedBy", MAX_VIA), ("createdAt", 40), ("startedAt", 40),
+                       ("finishedAt", 40)):
+        if isinstance(raw.get(key), str) and raw[key]:
+            info[key] = raw[key][:limit]
+    if valid_id(raw.get("parentId")):
+        info["parentId"] = raw["parentId"]
+    checklist = clean_checklist(raw.get("checklist"))
+    if checklist:
+        info["checklist"] = checklist
+    options = [_one_line(o)[:MAX_THREAD_OPTION] for o in raw.get("options") or () if isinstance(o, str) and o.strip()] \
+        if isinstance(raw.get("options"), list) else []
+    if options and info.get("question"):
+        info["options"] = options[:MAX_THREAD_OPTIONS]
+    turns = raw.get("turns")
+    if isinstance(turns, int) and not isinstance(turns, bool) and turns > 0:
+        info["turns"] = min(turns, 10_000)
+    if raw.get("reported") is True:
+        info["reported"] = True
+    return info  # type: ignore[return-value]
+
+
 def _clean_tools(raw: Any) -> Optional[dict]:
     """A tidy copy of Chat.tools (None: not an object). ``screen`` is never kept: screen
     control lives in memory only, so nothing on disk can switch it on."""
@@ -472,6 +559,9 @@ def _clean_message(raw: Any) -> Optional[Message]:
     for key in ("effort", "retryEffort"):
         if raw.get(key) in _STORED_EFFORTS:
             msg[key] = raw[key]
+    refs = _clean_artifact_refs(raw.get("artifacts"))
+    if refs:
+        msg["artifacts"] = refs
     for key, value in raw.items():  # keep fields from newer versions
         if key not in _MESSAGE_KEYS:
             msg[key] = copy.deepcopy(value)
@@ -539,6 +629,13 @@ def _clean_chat(raw: Any, chat_id: str) -> Chat:
     queue = _clean_queue(raw.get("queue"))
     if queue:
         chat["queue"] = queue
+    if raw.get("kind") in CHAT_KINDS and chat.get("projectId"):
+        chat["kind"] = raw["kind"]
+        thread = clean_thread(raw.get("thread")) if raw["kind"] == "thread" else None
+        if thread is not None:
+            chat["thread"] = thread
+        elif raw["kind"] == "thread":
+            del chat["kind"]  # a thread without its record is an ordinary chat of the project
     for key, value in raw.items():
         if key not in _CHAT_KEYS:
             chat[key] = copy.deepcopy(value)
@@ -638,6 +735,12 @@ def _summary(chat: Chat) -> ChatSummary:
                             "starred": bool(chat.get("starred"))}
     if chat.get("projectId"):
         summary["projectId"] = chat["projectId"]
+    if chat.get("kind") in CHAT_KINDS:
+        summary["kind"] = chat["kind"]
+        thread = chat.get("thread")
+        if chat["kind"] == "thread" and isinstance(thread, dict):
+            # (the list needs what a thread's row shows, not the whole task)
+            summary["thread"] = {k: copy.deepcopy(v) for k, v in thread.items() if k != "task"}  # type: ignore[typeddict-item]
     return summary
 
 
@@ -676,6 +779,29 @@ def _system_text(chat: Chat, system_extra: str = "") -> str:
     return f"{system}\n\n{extra}" if system and extra else system or extra
 
 
+def _old_artifacts_shortened(messages: Sequence[Any]) -> dict[int, str]:
+    """``{id(message): text}`` for the earlier replies that hold an artifact a later reply wrote
+    again: in the request, the old version is one line that says so (``oracle.artifacts``), so a
+    document that is improved five times is not read five times."""
+    out: dict[int, str] = {}
+    newer: set[str] = set()
+    for msg in reversed(messages):
+        if not isinstance(msg, dict) or msg.get("pending") or msg.get("role") != "assistant":
+            continue
+        text = msg.get("content")
+        if not isinstance(text, str) or "rtifact" not in text and "RTIFACT" not in text:
+            continue
+        found = [f for f in artifacts_mod.parse(text) if f.closed]
+        if not found:
+            continue
+        if newer:
+            short = artifacts_mod.shorten_old(text, newer)
+            if short != text:
+                out[id(msg)] = short
+        newer.update(artifacts_mod.title_key(f.title) for f in found)
+    return out
+
+
 def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[int] = None, *,
                   old_pictures: bool = True, system_extra: str = "", user_prefix: str = "",
                   tags: Collection[str] = (), can_read_pages: bool = False) -> list[dict]:
@@ -692,6 +818,8 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
       the page text is gone (``oracle.tools.prompt.sources_line``; ``can_read_pages``: the
       reply being written has the ``read_page`` tool). What the tools returned is never sent
       again.
+    * An artifact in an earlier reply that a later reply wrote again (the same title) is
+      replaced by one line that says so; the newest version of every artifact stays whole.
     * Pending replies and assistant messages without text (e.g. failed or
       stopped before writing anything) are left out; a reply stopped part-way
       keeps its partial text.
@@ -712,12 +840,14 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         messages = messages[:upto]
     newest_user = next((m for m in reversed(messages) if isinstance(m, dict) and not m.get("pending")
                         and m.get("role") == "user"), None)
+    shorter = _old_artifacts_shortened(messages)
     turns: list[tuple[str, list[str], list[str]]] = []
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("pending"):
             continue
         role = msg.get("role")
         text = msg.get("content") if isinstance(msg.get("content"), str) else ""
+        text = shorter.get(id(msg), text)
         has_text = bool(text.strip())
         images: list[str] = []
         if role == "user":
@@ -819,7 +949,7 @@ def _without_oldest_turns(history: list[dict], tokens: float) -> Optional[list[d
 async def fit_history(chat: Chat, upto: Optional[int], plan: RunPlan, *, old_pictures: bool = True,
                       tags: Collection[str] = ()) -> list[dict]:
     """The request for one reply, sized for the model's context (see ``build_history`` for what
-    is in it; ``plan.system_text`` and ``plan.user_prefix`` are put in).
+    is in it; ``plan.system_text``, ``plan.house_text`` and ``plan.user_prefix`` are put in).
 
     ``plan.history_tokens`` None (the context size is not known): the oldest turns are left out
     beyond ``MAX_HISTORY_CHARS``, nothing else. Otherwise:
@@ -837,7 +967,8 @@ async def fit_history(chat: Chat, upto: Optional[int], plan: RunPlan, *, old_pic
     The newest user message is never dropped: when it alone is too long, llama.cpp's own
     "context full" answer is what the user gets."""
     specs = [tool.spec for tool in plan.tools]
-    build = {"old_pictures": old_pictures, "system_extra": plan.system_text, "user_prefix": plan.user_prefix,
+    extra = "\n\n".join(part for part in (plan.system_text, plan.house_text) if isinstance(part, str) and part.strip())
+    build = {"old_pictures": old_pictures, "system_extra": extra, "user_prefix": plan.user_prefix,
              "tags": tags, "can_read_pages": any(spec.name == "read_page" for spec in specs)}
     if plan.history_tokens is None:
         return build_history(chat, upto, **build)  # type: ignore[arg-type]
@@ -969,7 +1100,8 @@ class ChatStore:
         return chat
 
     def create(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
-               tools: Optional[dict] = None, by: str = "") -> Chat:
+               tools: Optional[dict] = None, by: str = "", kind: str = "",
+               thread: Optional[dict] = None) -> Chat:
         """Create and save a new empty chat. ``project_id``: the project it belongs to ("" for
         none). ``tools``: its switches (``{"web": bool}``; only web search is stored). ``by``
         says who creates it ("pc" or a device id) and is recorded as ``systemPromptBy`` when
@@ -990,6 +1122,12 @@ class ChatStore:
             chat["tools"] = {"web": web, "webBy": by} if by else {"web": web}
         if system_prompt and by:
             chat["systemPromptBy"] = by
+        if kind in CHAT_KINDS and project_id:  # (Oracle's own chats of a project: oracle.threads)
+            info = clean_thread(thread) if kind == "thread" else None
+            if kind != "thread" or info is not None:
+                chat["kind"] = kind
+            if info is not None:
+                chat["thread"] = info
         try:
             self.save(chat)
         except OSError as exc:
@@ -1045,6 +1183,33 @@ class ChatStore:
                     await self._save_checked_async(chat)
                 except OSError as exc:
                     self._restore(chat, before)
+                    self._refresh_summary(chat)
+                    raise _disk_error("save this chat", exc) from exc
+            result = copy.deepcopy(chat)
+            result["generating"] = chat_id in self._generating
+            return result
+        finally:
+            self._detach(chat_id)
+
+    async def patch_async(self, chat_id: str, change: Callable[[Chat], bool]) -> Chat:
+        """Change a chat in place and save it: ``change(chat)`` edits the chat (the one a reply
+        being written sees too) and returns False when it changed nothing. It must not touch a
+        reply that is being written. Returns a copy of the chat. This is how Oracle's own parts
+        (threads, reports) write to a chat; what a person may change goes through update().
+        Raises NotFound, or UserError when the disk is full (the change is then undone)."""
+        _require_id(chat_id)
+        chat = await self._attach_async(chat_id)
+        try:
+            before = copy.deepcopy({k: v for k, v in chat.items() if k != "messages"})
+            count = len(chat["messages"])
+            if change(chat):
+                try:
+                    await self._save_checked_async(chat)
+                except OSError as exc:
+                    del chat["messages"][count:]
+                    for key in [k for k in chat if k != "messages"]:
+                        del chat[key]  # type: ignore[misc]
+                    chat.update(before)  # type: ignore[typeddict-item]
                     self._refresh_summary(chat)
                     raise _disk_error("save this chat", exc) from exc
             result = copy.deepcopy(chat)
@@ -1621,7 +1786,10 @@ class ChatManager:
                  load_epoch: Optional[Callable[[], int]] = None,
                  effort: Optional[Callable[[str, str], Awaitable[Optional[tuple[dict, list[str]]]]]] = None,
                  sender: Optional[Callable[[str, QueuedMessage], Awaitable[tuple[Message, str]]]] = None,
-                 blocked: Optional[Callable[[], bool]] = None):
+                 blocked: Optional[Callable[[], bool]] = None,
+                 sealer: Optional[Callable[[Chat, Message], Awaitable[None]]] = None,
+                 on_start: Optional[Callable[[str], None]] = None,
+                 on_done: Optional[Callable[[str, Message, str], None]] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
         hears that it can't read them); pictures from earlier in the chat are left out.
@@ -1644,7 +1812,13 @@ class ChatManager:
         ``sender(chat_id, item)`` sends a waiting message the way the app sends one (its checks
         included) and returns what send() returns; None: send(). ``blocked()``: True while
         waiting messages must not go out by themselves (screen control is running, so every
-        send would be refused); they then go out as soon as it is False again."""
+        send would be refused); they then go out as soon as it is False again.
+
+        What other parts hang on a reply (Oracle 2.1): ``sealer(chat, message)`` is awaited when
+        a reply has ended, before it is saved, and may add to the message (the artifacts in its
+        text are kept there); ``on_start(chat_id)`` is called when a reply starts and
+        ``on_done(chat_id, message, error)`` after its last event went out (``message`` is a
+        copy; ``error`` is "" for a reply that ended well). Neither may raise or take long."""
         self._store = store
         self._complete = complete
         self._current_model = current_model
@@ -1656,6 +1830,9 @@ class ChatManager:
         self._effort = effort
         self._sender = sender
         self._blocked = blocked
+        self._sealer = sealer
+        self._on_start = on_start
+        self._on_done = on_done
         self._gens: dict[str, _Generation] = {}
         self._sending_now: set[str] = set()  # chats whose "Send now" is under way (no automatic send)
         self._handing: set[str] = set()  # chats whose waiting message is being sent (see _HANDING)
@@ -2163,6 +2340,11 @@ class ChatManager:
                           effort=effort if effort in EFFORTS else "auto")
         self._gens[gen.chat_id] = gen
         self._store._set_generating(gen.chat_id, True)
+        if self._on_start is not None:
+            try:
+                self._on_start(gen.chat_id)
+            except Exception:  # noqa: BLE001 - a listener never keeps a reply from starting
+                log.exception("on_start failed for chat %s", gen.chat_id)
         loop = asyncio.get_running_loop()
         gen.task = loop.create_task(self._run(gen), name=f"oracle-reply-{gen.chat_id}")
         gen.saver = loop.create_task(self._autosave(gen), name=f"oracle-autosave-{gen.chat_id}")
@@ -2382,6 +2564,12 @@ class ChatManager:
         except Exception:  # noqa: BLE001 - the reply must end whatever its text holds
             log.exception("Finishing the text of a reply in chat %s failed", gen.chat_id)
         gen.chat["updatedAt"] = now_iso()
+        if self._sealer is not None and not self._store._is_deleted(gen.chat_id):
+            sealing = asyncio.get_running_loop().create_task(self._seal_quietly(gen.chat, msg))
+            try:
+                await asyncio.shield(sealing)  # (a late Stop must not leave half of it done)
+            except asyncio.CancelledError:
+                log.debug("Stopped waiting for the sealer of chat %s", gen.chat_id)
         try:
             if not self._store._is_deleted(gen.chat_id):
                 save = asyncio.get_running_loop().create_task(self._save_quietly(gen.chat))
@@ -2420,6 +2608,11 @@ class ChatManager:
             for sub in list(gen.subscribers):
                 sub.push_final(event)
             self._store._detach(gen.chat_id)
+            if self._on_done is not None:
+                try:
+                    self._on_done(gen.chat_id, copy.deepcopy(msg), error)
+                except Exception:  # noqa: BLE001 - a listener never breaks the end of a reply
+                    log.exception("on_done failed for chat %s", gen.chat_id)
 
     @staticmethod
     def _stats(gen: _Generation, result: dict) -> dict:
@@ -2431,6 +2624,12 @@ class ChatManager:
         if gen.t_reasoning is not None and "thinkingMs" not in stats:
             stats["thinkingMs"] = max(0, int(round(((gen.t_content or end) - gen.t_reasoning) * 1000)))
         return stats
+
+    async def _seal_quietly(self, chat: Chat, msg: Message) -> None:
+        try:
+            await self._sealer(chat, msg)  # type: ignore[misc]
+        except Exception:  # noqa: BLE001 - the reply ends whatever the sealer does
+            log.exception("Sealing a reply in chat %s failed", chat.get("id"))
 
     async def _save_quietly(self, chat: Chat) -> bool:
         try:

@@ -57,6 +57,9 @@ from oracle.gateway.auth import (
     MSG_PAIRING_REQUIRED, SAFE_METHODS, Auth, AuthResult, add_security_headers, error_middleware, for_log,
     is_json_request, json_response, read_json_object, single_header, utc_iso,
 )
+from oracle import artifacts as artifacts_mod
+from oracle.artifacts import MSG_ARTIFACT_GONE, MSG_VERSION_GONE
+from oracle.memory import MSG_NOTE_GONE
 from oracle.schema import (
     BACKENDS, EFFORTS, MAX_PROJECT_DESCRIPTION, MAX_PROJECT_FILE_BYTES, MAX_PROJECT_INSTRUCTIONS,
     MAX_PROJECT_NAME, MSG_EFFORT, MSG_FILE_GONE, MSG_NOT_CONFIRMED, MSG_PROJECT_GONE, MSG_SCREEN_PC_ONLY, MSG_SETTINGS_STALE,
@@ -93,6 +96,9 @@ NEVER_LOCKED = frozenset({ROUTE_PAIR, ROUTE_LOGOUT, ROUTE_CHAT_STOP, ROUTE_SCREE
 # Chats, projects and project files share one id pattern; it is checked before the id goes
 # anywhere near a path.
 _CHAT_ID_RE = re.compile(r"^[a-f0-9]{8,32}$")
+_NOTE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
+MAX_ARTIFACT_BODY = 5 * 1024 * 1024  # one version of an artifact as JSON (1,000,000 characters at most)
+MAX_NOTE_BODY = 20_000  # characters of a memory note in a request (the store allows 6,000)
 _SHOT_RUN_RE = re.compile(r"^[a-f0-9]{12}$")
 _SHOT_NAME_RE = re.compile(r"^([0-9]{1,3})\.jpg$")
 _ASCII_NAME_RE = re.compile(r"[^A-Za-z0-9 ._()+,=@~-]")
@@ -388,6 +394,16 @@ async def _auth_middleware(request: web.Request, handler: Callable) -> web.Strea
 
 # Set on the request of a project-file download: its answer gets the strictest policy there is.
 SANDBOXED: Any = web.RequestKey("oracle_sandboxed", bool) if hasattr(web, "RequestKey") else "oracle_sandboxed"
+# Set on the request for an artifact's preview: a document that may run its own scripts inside
+# a frame of Oracle's page, and nothing else. "sandbox" without allow-same-origin gives it an
+# origin of its own (no cookies, no storage, no way to read Oracle's pages or call its API);
+# default-src 'none' means it can load nothing and reach nothing: no network at all, only what
+# is written in it. It cannot navigate the page around it, open windows or send forms.
+ARTIFACT_VIEW: Any = web.RequestKey("oracle_artifact_view", bool) if hasattr(web, "RequestKey") \
+    else "oracle_artifact_view"
+ARTIFACT_CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                "img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; "
+                "frame-ancestors 'self'")
 
 
 async def _on_prepare(request: web.Request, response: web.StreamResponse) -> None:
@@ -395,6 +411,9 @@ async def _on_prepare(request: web.Request, response: web.StreamResponse) -> Non
     if request.get(SANDBOXED):
         # A file somebody added to a project: never a page of Oracle, whatever it contains.
         response.headers["Content-Security-Policy"] = "sandbox"
+    if request.get(ARTIFACT_VIEW):
+        response.headers["Content-Security-Policy"] = ARTIFACT_CSP
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"  # (Oracle's own page frames it)
     path = request.path
     if path.startswith(("/api/", "/v1/")) or path in ("/api", "/v1"):
         response.headers.setdefault("Cache-Control", "no-store")
@@ -546,6 +565,34 @@ def _file_id(request: web.Request) -> str:
     if not _CHAT_ID_RE.match(file_id):
         raise UserError(MSG_FILE_GONE, 404)
     return file_id
+
+
+def _artifact_id(request: web.Request) -> str:
+    artifact_id = request.match_info.get("id", "")
+    if not _CHAT_ID_RE.match(artifact_id):
+        raise UserError(MSG_ARTIFACT_GONE, 404)
+    return artifact_id
+
+
+def _version_number(request: web.Request) -> int:
+    raw = request.match_info.get("n", "")
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 6 or int(raw) < 1:
+        raise UserError(MSG_VERSION_GONE, 404)
+    return int(raw)
+
+
+def _memory_scope(request: web.Request) -> str:
+    """"app" for /api/memory..., the project's id for /api/projects/{id}/memory..."""
+    if "id" not in request.match_info:
+        return "app"
+    return _project_id(request)
+
+
+def _note_id(request: web.Request) -> str:
+    note = request.match_info.get("note", "")
+    if not _NOTE_ID_RE.match(note):
+        raise UserError(MSG_NOTE_GONE, 404)
+    return note
 
 
 def _caller(r: AuthResult) -> str:
@@ -1475,6 +1522,98 @@ class _Api:
         request[SANDBOXED] = True
         return web.FileResponse(found, headers=download_headers(name))
 
+    # -- artifacts ---------------------------------------------------------
+
+    async def artifacts(self, request: web.Request) -> web.Response:
+        chat_id, project_id = request.query.get("chat", ""), request.query.get("project", "")
+        for value in (chat_id, project_id):
+            if value and not _CHAT_ID_RE.match(value):
+                raise UserError(MSG_ARTIFACT_GONE, 404)
+        found = await self.backend.artifacts(chat_id=chat_id, project_id="" if chat_id else project_id)
+        return json_response({"artifacts": found})
+
+    async def get_artifact(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.get_artifact(_artifact_id(request)))
+
+    async def save_artifact(self, request: web.Request) -> web.Response:
+        artifact_id = _artifact_id(request)
+        body = await read_json_object(request, MAX_ARTIFACT_BODY)
+        content = body.get("content")
+        if not isinstance(content, str):
+            raise UserError("“content” must be text.", 400)
+        return json_response(await self.backend.save_artifact(artifact_id, content,
+                                                              by=_caller(request[AUTH_RESULT])), status=201)
+
+    async def rename_artifact(self, request: web.Request) -> web.Response:
+        artifact_id = _artifact_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        title = _opt_str(body, "title", 500)
+        if title is None or not title.strip():
+            raise UserError("Give the artifact a title.", 400)
+        return json_response(await self.backend.rename_artifact(artifact_id, title))
+
+    async def delete_artifact(self, request: web.Request) -> web.Response:
+        await self.backend.delete_artifact(_artifact_id(request))
+        return _ok()
+
+    async def view_artifact(self, request: web.Request) -> web.Response:
+        """The live preview of one version: a document for a frame of Oracle's own page."""
+        summary, version = await self.backend.artifact_version(_artifact_id(request), _version_number(request))
+        document = artifacts_mod.view_document(summary.get("kind", ""), version.get("content", ""))
+        if document is None:
+            raise UserError("This kind of artifact has no live preview.", 404)
+        request[ARTIFACT_VIEW] = True
+        return web.Response(text=document, content_type="text/html", charset="utf-8",
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    async def download_artifact(self, request: web.Request) -> web.Response:
+        summary, version = await self.backend.artifact_version(_artifact_id(request), _version_number(request))
+        name = artifacts_mod.file_name(summary.get("title", ""), summary.get("language", ""), summary.get("kind", ""))
+        request[SANDBOXED] = True
+        return web.Response(body=version.get("content", "").encode("utf-8"), headers=download_headers(name))
+
+    # -- memory ------------------------------------------------------------
+    #
+    # /api/memory is Oracle's own memory; /api/projects/{id}/memory is a project's.
+
+    async def memory(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.memory(_memory_scope(request),
+                                                       from_pc=request[AUTH_RESULT].from_pc))
+
+    async def memory_note(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.memory_note(_memory_scope(request), _note_id(request)))
+
+    async def create_memory_note(self, request: web.Request) -> web.Response:
+        scope = _memory_scope(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        name = _opt_str(body, "name", 500)
+        if name is None or not name.strip():
+            raise UserError("Give the note a name.", 400)
+        text = _opt_str(body, "text", MAX_NOTE_BODY) or ""
+        return json_response(await self.backend.save_memory_note(scope, None, name=name, text=text), status=201)
+
+    async def update_memory_note(self, request: web.Request) -> web.Response:
+        scope, note = _memory_scope(request), _note_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        name = _opt_str(body, "name", 500)
+        text = _opt_str(body, "text", MAX_NOTE_BODY)
+        return json_response(await self.backend.save_memory_note(scope, note, name=name, text=text))
+
+    async def delete_memory_note(self, request: web.Request) -> web.Response:
+        await self.backend.delete_memory_note(_memory_scope(request), _note_id(request))
+        return _ok()
+
+    async def clear_memory(self, request: web.Request) -> web.Response:
+        await self.backend.clear_memory(_memory_scope(request))
+        return _ok()
+
+    async def export_memory(self, request: web.Request) -> web.Response:
+        scope = _memory_scope(request)
+        text = await self.backend.export_memory(scope)
+        request[SANDBOXED] = True
+        name = "Oracle memory.md" if scope == "app" else "Project memory.md"
+        return web.Response(body=text.encode("utf-8"), headers=download_headers(name))
+
     # -- web search --------------------------------------------------------
 
     async def web_status(self, request: web.Request) -> web.Response:
@@ -1609,6 +1748,29 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_delete("/api/projects/{id}/files/{file}", api.delete_project_file)
     r.add_get("/api/projects/{id}/files/{file}/text", api.project_file_text)
     r.add_get("/api/projects/{id}/files/{file}/download", api.download_project_file, allow_head=False)
+
+    r.add_get("/api/artifacts", api.artifacts)
+    r.add_get("/api/artifacts/{id}", api.get_artifact)
+    r.add_patch("/api/artifacts/{id}", api.rename_artifact)
+    r.add_delete("/api/artifacts/{id}", api.delete_artifact)
+    r.add_post("/api/artifacts/{id}/versions", api.save_artifact)
+    r.add_get("/api/artifacts/{id}/versions/{n}/view", api.view_artifact, allow_head=False)
+    r.add_get("/api/artifacts/{id}/versions/{n}/download", api.download_artifact, allow_head=False)
+
+    r.add_get("/api/memory", api.memory)
+    r.add_delete("/api/memory", api.clear_memory)
+    r.add_get("/api/memory/export", api.export_memory, allow_head=False)
+    r.add_post("/api/memory/notes", api.create_memory_note)
+    r.add_get("/api/memory/notes/{note}", api.memory_note)
+    r.add_patch("/api/memory/notes/{note}", api.update_memory_note)
+    r.add_delete("/api/memory/notes/{note}", api.delete_memory_note)
+    r.add_get("/api/projects/{id}/memory", api.memory)
+    r.add_delete("/api/projects/{id}/memory", api.clear_memory)
+    r.add_get("/api/projects/{id}/memory/export", api.export_memory, allow_head=False)
+    r.add_post("/api/projects/{id}/memory/notes", api.create_memory_note)
+    r.add_get("/api/projects/{id}/memory/notes/{note}", api.memory_note)
+    r.add_patch("/api/projects/{id}/memory/notes/{note}", api.update_memory_note)
+    r.add_delete("/api/projects/{id}/memory/notes/{note}", api.delete_memory_note)
 
     r.add_get("/api/web/status", api.web_status)
     r.add_post("/api/web/test", api.web_test)

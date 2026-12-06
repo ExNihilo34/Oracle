@@ -51,6 +51,8 @@ class Paths:
     projects_dir: Path  # projects/<projectId>/: project.json, files/, text/
     screens_dir: Path  # screens/<chatId>/<runId>/: what screen control saw and did
     toolstate_file: Path  # toolstate.json: what Oracle's own checks found out (see ToolState)
+    artifacts_dir: Path  # artifacts/<artifactId>.json: what replies made, with every version
+    memory_dir: Path  # memory/app/ and memory/projects/<projectId>/: notes, one .md file per subject
 
     @classmethod
     def at(cls, root: os.PathLike | str) -> Paths:
@@ -71,6 +73,8 @@ class Paths:
             projects_dir=r / "projects",
             screens_dir=r / "screens",
             toolstate_file=r / "toolstate.json",
+            artifacts_dir=r / "artifacts",
+            memory_dir=r / "memory",
         )
 
     @classmethod
@@ -99,7 +103,7 @@ class Paths:
 
     def ensure(self) -> None:
         for d in (self.data_dir, self.chats_dir, self.logs_dir, self.engine_dir, self.temp_dir,
-                  self.projects_dir, self.screens_dir):
+                  self.projects_dir, self.screens_dir, self.artifacts_dir, self.memory_dir):
             d.mkdir(parents=True, exist_ok=True)
 
 
@@ -161,6 +165,9 @@ def default_settings() -> dict[str, Any]:
         "digitalRain": True,  # the background animation (falling glyphs) is shown at all
         "rainStrength": "quiet",  # how strong: "quiet" (barely there) or "full"
         "sendWithEnter": True,
+        "artifacts": True,  # models are told how to make artifacts, and replies' artifacts are kept
+        "memory": True,  # Oracle's memory is read before every reply
+        "memoryAuto": True,  # ... and Oracle updates it by itself after replies
         # Tools. Only the PC itself may change these (oracle.gateway.server.PC_ONLY_SETTINGS).
         "webSearch": True,  # the master switch: off = no chat can search the web
         "webSearchDefault": False,  # new chats start with web search switched on

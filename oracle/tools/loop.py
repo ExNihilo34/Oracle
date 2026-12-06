@@ -596,6 +596,8 @@ class _Run:
         if result.end_run:
             self._notice(result.end_run)
             self.choice = "none"
+        elif result.last:
+            self.choice = "none"
         elif self.choice != "none" and not time_up:
             told = self._limit_reached()
 
