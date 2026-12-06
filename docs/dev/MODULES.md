@@ -727,6 +727,29 @@ runs it as a step with `continue-on-error`. It moves the pointer and types into 
 "Test this model" against any OpenAI-compatible server (`--picture FILE` only writes the picture);
 exit 0 pass, 1 fail, 2 server not reachable.
 
+## oracle/diagnose.py  ("Save a test report")
+The pieces of the report; `App.diagnose` / `App._report_parts` supply the checks with the app's
+own parts (the loaded model, llama.cpp's `/tokenize`, the search services, screen control).
+```python
+async def run_checks(checks, *, timeout=CHECK_SECONDS) -> list[tuple[str, list[str]]]
+    # each (title, async fn -> lines) in turn; UserError -> "Not run: ...", a timeout -> "Did not
+    # finish within N minutes.", anything else -> "Failed: <Type>. Details are in Oracle's log."
+def render(facts, sections, when=None) -> str      # header "Key: value" lines, then one block per
+                                                   # check: title, a line of "-", its lines
+def desktop_folder(env=None, platform=sys.platform) -> Path  # Windows' own Desktop (OneDrive too), else home
+def report_path(folder, today) -> Path             # "Oracle test report YYYY-MM-DD.txt", " (2)" ...
+def save(text, path) -> Path                       # atomic; CRLF on Windows
+async def tool_call_check(complete, model_id, extra=None) -> list[str]
+    # a forced call of pick_colour (enum red/green/blue; temperature 0, seed 42, one retry)
+async def control_token_check(tokenize, tags) -> list[str]
+    # the model's own control tags in plain text, tokenized with and without parse_special,
+    # before and after defang: after it both must be the same
+def search_lines(entries) -> list[str]             # one line per search service probed
+```
+The report holds no chat text, file names or addresses other than fixed test ones (the facts:
+versions, Windows, llama.cpp build, hardware, display scaling, the model's facts and the two
+master switches). `tools/e2e_real.py` runs it with a real model on CI and reads it back.
+
 ## oracle/procutil.py
 `hidden_kwargs(*, low_priority=False)` (below-normal priority on Windows), `run(args, timeout)`,
 `await run_async(args, timeout, env, cwd) -> (code, output)`, `Job(kill_on_close=True, memory_limit=None)`
@@ -1220,6 +1243,28 @@ Thinking levels (docs/API.md, "Thinking"): `send`, `regenerate` and `update` tak
 run get them. A reply that only thought until it ran out of room ends with
 `_thought_too_long(gen) -> (error, retry level)`: `THOUGHT_TOO_LONG_AUTO / _LEVEL / _LOW / _OFF`
 (or the old `THOUGHT_TOO_LONG` when the model has no levels), and `retryEffort` on the message.
+
+The queue (docs/API.md, "Waiting messages"): `Chat.queue` = `[]QueuedMessage` (`schema.MAX_QUEUE`
+= 10), cleaned by `_clean_queue` when a chat is read.
+```python
+class ChatManager:
+    def __init__(..., sender=None,     # async (chat_id, item) -> (Message, assistant_id): the App's
+                                       # _send_queued (send_message with every check); None: send()
+                 blocked=None)         # () -> bool: screen control runs, nothing goes out by itself
+    async def queue_add(self, chat_id, content, images=None, *, via="", effort=None)
+        -> tuple[list[QueuedMessage], (Message, assistant_id) | None]   # sent at once when idle and empty
+    async def queue_edit(self, chat_id, item_id, content) -> list[QueuedMessage]
+    async def queue_remove(self, chat_id, item_id) -> list[QueuedMessage]
+    async def queue_send_now(self, chat_id, item_id, *, stop=None, via=None) -> tuple[Message, str]
+```
+Every change is saved (the chat is attached meanwhile) and told to the stream's readers as a `queue`
+event; `_snapshot`, the idle event, `done` and `error` carry `queue` when it isn't empty. `_finish`
+sends the oldest message (`_send_next`, shielded) after a reply without error, before `done`, which
+then carries `next`. Not after Stop, an error or a restart. `gen.no_model` (a UserError from
+`ensure_loaded` or no model) removes the queue with `QUEUE_DROPPED(_ONE)` as a notice. While
+`blocked()` is true `_wait_then_send` polls every `QUEUE_RETRY_SECONDS`. `queue_send_now` takes the
+message out, stops the reply (`_sending_now` keeps that reply's end from sending the next one),
+sends, and puts the message back where it was when sending fails.
 
 ## oracle/remote.py
 ```python

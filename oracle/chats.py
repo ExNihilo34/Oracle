@@ -49,6 +49,7 @@ from oracle.schema import (
     EFFORTS,
     MAX_NOTICE_CHARS,
     MAX_NOTICES,
+    MAX_QUEUE,
     MAX_SOURCE_QUOTE,
     MAX_SOURCE_TITLE,
     MAX_SOURCES,
@@ -62,6 +63,7 @@ from oracle.schema import (
     ChatSummary,
     Message,
     NotFound,
+    QueuedMessage,
     StreamEvent,
     UserError,
 )
@@ -85,6 +87,7 @@ MAX_TITLE = 500
 MAX_SYSTEM_PROMPT = 200_000
 TITLE_CHARS = 60
 PREVIEW_CHARS = 120
+QUEUE_RETRY_SECONDS = 1.0  # how often waiting messages check whether screen control has ended
 STALE_TEMP_SECONDS = 600  # leftover temp files from interrupted saves older than this are removed
 
 # Plain-English texts shown to the user
@@ -106,6 +109,12 @@ THOUGHT_TOO_LONG_OFF = f"{_ROOM} Try again, or pick another model."
 NO_ANSWER_AFTER_THINKING = "The model finished thinking but didn't write an answer. Try again, or pick another model."
 NO_MODEL = "No model is selected yet. Pick one with the model button next to Send."
 NOTHING_TO_ANSWER = "There's no message to answer yet. Send a message first."
+QUEUE_FULL = f"You can line up to {MAX_QUEUE} messages. Wait for one to go out, or remove one."
+QUEUED_GONE = "That message isn't waiting any more. It may have been sent or removed already."
+QUEUE_DROPPED = ("The {n} waiting messages were removed because they couldn't be answered either. "
+                 "Fix the problem above, then send them again.")
+QUEUE_DROPPED_ONE = ("The waiting message was removed because it couldn't be answered either. "
+                     "Fix the problem above, then send it again.")
 TIMEOUT_ERROR = "The model took too long to answer. Try again in a moment."
 CONNECTION_ERROR = "Oracle lost the connection to llama.cpp while writing this reply. Try again in a moment."
 GENERIC_ERROR = "Something went wrong while writing this reply. Details are in Oracle's log."
@@ -132,7 +141,7 @@ three arguments serves every reply without tools."""
 _ID_RE = re.compile(r"[a-f0-9]{8,32}")
 _ROLES = ("user", "assistant", "system")
 _CHAT_KEYS = ("id", "title", "systemPrompt", "createdAt", "updatedAt", "starred", "messages", "generating",
-              "projectId", "tools", "systemPromptBy", "effort")
+              "projectId", "tools", "systemPromptBy", "effort", "queue")
 _MESSAGE_KEYS = ("id", "role", "content", "images", "reasoning", "modelId", "modelName", "createdAt",
                  "stats", "pending", "error", "truncated", "via", "steps", "sources", "notices", "stepsSummary",
                  "effort", "retryEffort")
@@ -468,6 +477,40 @@ def _clean_message(raw: Any) -> Optional[Message]:
     return msg  # type: ignore[return-value]
 
 
+def _clean_queue(raw: Any) -> list[QueuedMessage]:
+    """The stored waiting messages of a chat; entries of the wrong shape are dropped."""
+    out: list[QueuedMessage] = []
+    if not isinstance(raw, list):
+        return out
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict) or len(out) >= MAX_QUEUE:
+            continue
+        qid, content = item.get("id"), item.get("content")
+        if not valid_id(qid) or qid in seen or not isinstance(content, str):
+            continue
+        raw_images = item.get("images")
+        images = [i for i in raw_images if isinstance(i, str)] if isinstance(raw_images, list) else []
+        if not content.strip() and not images:
+            continue
+        clean: QueuedMessage = {"id": qid, "content": content}
+        if images:
+            clean["images"] = images
+        if isinstance(item.get("via"), str) and item["via"]:
+            clean["via"] = item["via"][:MAX_VIA]
+        clean["createdAt"] = item["createdAt"] if isinstance(item.get("createdAt"), str) else now_iso()
+        if item.get("effort") in EFFORTS:
+            clean["effort"] = item["effort"]
+        seen.add(qid)
+        out.append(clean)
+    return out
+
+
+def chat_queue(chat: Chat) -> list[QueuedMessage]:
+    """A copy of the chat's waiting messages (oldest first)."""
+    return copy.deepcopy(list(chat.get("queue") or []))
+
+
 def _clean_chat(raw: Any, chat_id: str) -> Chat:
     """A tidy deep copy of a stored chat (without the transient "generating")."""
     if not isinstance(raw, dict):
@@ -492,6 +535,9 @@ def _clean_chat(raw: Any, chat_id: str) -> Chat:
         chat["systemPromptBy"] = raw["systemPromptBy"][:MAX_VIA]
     if raw.get("effort") in _STORED_EFFORTS:
         chat["effort"] = raw["effort"]
+    queue = _clean_queue(raw.get("queue"))
+    if queue:
+        chat["queue"] = queue
     for key, value in raw.items():
         if key not in _CHAT_KEYS:
             chat[key] = copy.deepcopy(value)
@@ -1424,6 +1470,7 @@ class _Generation:
         self.force = force  # "" or the tool the first step must call
         self.effort = effort  # the thinking level of this reply (EFFORTS)
         self.choices: Optional[list[str]] = None  # the levels the model offers; None: no thinking control
+        self.no_model = False  # the reply failed because no model could be loaded (waiting messages go)
         self.run_id = uuid.uuid4().hex[:12]  # new for every reply (names its screenshots)
         self.outside = False  # the reply has tools, or outside text in its context (see _seal_reply)
         self._last_n = 0  # the highest source number handed out in this reply
@@ -1542,8 +1589,11 @@ class _Generation:
             self.dirty = True
 
 
-def _snapshot(message: Message) -> StreamEvent:
-    return {"type": "snapshot", "messageId": message["id"], "message": copy.deepcopy(message)}
+def _snapshot(message: Message, chat: Optional[Chat] = None) -> StreamEvent:
+    event: StreamEvent = {"type": "snapshot", "messageId": message["id"], "message": copy.deepcopy(message)}
+    if chat is not None and chat.get("queue"):
+        event["queue"] = chat_queue(chat)  # (absent: nothing waits)
+    return event
 
 
 class ChatManager:
@@ -1561,7 +1611,9 @@ class ChatManager:
                  tools: Optional[ToolProvider] = None,
                  control_tags: Optional[Callable[[str], Collection[str]]] = None,
                  load_epoch: Optional[Callable[[], int]] = None,
-                 effort: Optional[Callable[[str, str], Awaitable[Optional[tuple[dict, list[str]]]]]] = None):
+                 effort: Optional[Callable[[str, str], Awaitable[Optional[tuple[dict, list[str]]]]]] = None,
+                 sender: Optional[Callable[[str, QueuedMessage], Awaitable[tuple[Message, str]]]] = None,
+                 blocked: Optional[Callable[[], bool]] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
         hears that it can't read them); pictures from earlier in the chat are left out.
@@ -1578,7 +1630,13 @@ class ChatManager:
         ``effort(model_id, level)``: how a reply at that thinking level is asked for: ``(request
         fields, the levels the model offers)``, or None when the model has no thinking control
         (it can't think, or that isn't known). The fields go with every request of the reply,
-        the steps of a tool run included. None: nothing is sent for any level."""
+        the steps of a tool run included. None: nothing is sent for any level.
+
+        The queue (messages typed while a reply is being written, see queue_add()):
+        ``sender(chat_id, item)`` sends a waiting message the way the app sends one (its checks
+        included) and returns what send() returns; None: send(). ``blocked()``: True while
+        waiting messages must not go out by themselves (screen control is running, so every
+        send would be refused); they then go out as soon as it is False again."""
         self._store = store
         self._complete = complete
         self._current_model = current_model
@@ -1588,7 +1646,11 @@ class ChatManager:
         self._control_tags = control_tags
         self._load_epoch = load_epoch
         self._effort = effort
+        self._sender = sender
+        self._blocked = blocked
         self._gens: dict[str, _Generation] = {}
+        self._sending_now: set[str] = set()  # chats whose "Send now" is under way (no automatic send)
+        self._waiters: dict[str, asyncio.Task] = {}  # chats whose next waiting message waits for blocked()
         self._starting: set[str] = set()  # chats whose send/regenerate is saving before its reply starts
         self._start_done: dict[str, asyncio.Event] = {}  # set when that send/regenerate has returned or failed
         self._saves: set[asyncio.Task] = set()
@@ -1613,17 +1675,9 @@ class ChatManager:
         self._check_open()
         _require_id(chat_id)
         self._check_free(chat_id)
-        if not isinstance(content, str):
-            raise UserError("The message must be text.")
-        if len(content) > MAX_CONTENT:
-            raise UserError(f"This message is too long (the limit is {MAX_CONTENT:,} characters). "
-                            "Try sending it in parts.")
-        content = _clean_text(content)
         if effort is not None:
             effort = check_effort(effort)
-        clean_images = await asyncio.to_thread(validate_images, images) if images else []
-        if not content.strip() and not clean_images:
-            raise UserError("Type a message or attach an image first.")
+        content, clean_images = await self._check_message(content, images)
 
         self._check_open()
         self._check_free(chat_id)
@@ -1772,6 +1826,8 @@ class ChatManager:
         """Stop every reply in progress, keeping and saving the partial text
         (``error: "Interrupted"``), and wait for all saves. New sends fail."""
         self._closing = True
+        for waiter in list(self._waiters.values()):
+            waiter.cancel()
         gens = list(self._gens.values())
         for gen in gens:
             gen.end("shutdown")
@@ -1781,6 +1837,242 @@ class ChatManager:
         saves = set(self._saves)
         if saves:
             await asyncio.wait(saves)
+
+    # -- the queue: messages typed while a reply is being written -----------------
+    #
+    # A chat's waiting messages are stored in the chat (``queue``), so they survive a reload and
+    # every device sees them. The oldest one is sent by itself when a reply finishes well; after
+    # Stop, an error, or a restart they wait for "Send now" (or the next reply that finishes
+    # well). An error that would also stop the next message (no model, the model can't load)
+    # removes them, with a notice under the reply. Every change is told to the readers of the
+    # chat's stream as a ``queue`` event; snapshot, idle, done and error carry the queue too.
+
+    async def queue_add(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
+                        via: str = "", effort: Optional[str] = None
+                        ) -> tuple[list[QueuedMessage], Optional[tuple[Message, str]]]:
+        """Line up a message. Returns ``(queue, None)``; or, when no reply is being written and
+        nothing else waits (the reply ended just before the message arrived), the message is
+        sent at once instead: ``(queue, (user_message, assistant_message_id))``.
+        Raises NotFound or UserError (empty, too long, bad pictures, the queue is full, disk)."""
+        self._check_open()
+        _require_id(chat_id)
+        content, clean_images = await self._check_message(content, images)
+        if effort is not None:
+            effort = check_effort(effort)
+        item: QueuedMessage = {"id": new_message_id(), "content": content, "createdAt": now_iso()}
+        if clean_images:
+            item["images"] = clean_images
+        if isinstance(via, str) and via:
+            item["via"] = via[:MAX_VIA]
+        if effort is not None:
+            item["effort"] = effort
+        chat = await self._store._attach_async(chat_id)
+        try:
+            queue = list(chat.get("queue") or [])
+            idle = chat_id not in self._gens and chat_id not in self._starting and chat_id not in self._sending_now
+            if not (idle and not queue):
+                if len(queue) >= MAX_QUEUE:
+                    raise UserError(QUEUE_FULL, 409)
+                await self._save_queue(chat, [*queue, item])
+                return chat_queue(chat), None
+        finally:
+            self._store._detach(chat_id)
+        try:
+            sent = await self._send_item(chat_id, item)
+        except Busy:  # a reply started meanwhile: then the message waits after all
+            return await self.queue_add(chat_id, content, clean_images, via=via, effort=effort)
+        return chat_queue(await self._store.get_async(chat_id)), sent
+
+    async def queue_edit(self, chat_id: str, item_id: str, content: str) -> list[QueuedMessage]:
+        """Change the text of a waiting message. Raises NotFound (chat or message gone: the
+        message may have been sent meanwhile) or UserError."""
+        _require_id(chat_id)
+        chat = await self._store._attach_async(chat_id)
+        try:
+            queue = copy.deepcopy(list(chat.get("queue") or []))
+            item = next((q for q in queue if q.get("id") == item_id), None)
+            if item is None:
+                raise NotFound(QUEUED_GONE)
+            text, _ = await self._check_message(content, item.get("images"), check_images=False)
+            item["content"] = text
+            await self._save_queue(chat, queue)
+            return chat_queue(chat)
+        finally:
+            self._store._detach(chat_id)
+
+    async def queue_remove(self, chat_id: str, item_id: str) -> list[QueuedMessage]:
+        """Remove a waiting message (removing one that is gone already is not an error)."""
+        _require_id(chat_id)
+        chat = await self._store._attach_async(chat_id)
+        try:
+            queue = [q for q in chat.get("queue") or [] if q.get("id") != item_id]
+            if len(queue) != len(chat.get("queue") or []):
+                await self._save_queue(chat, queue)
+            return chat_queue(chat)
+        finally:
+            self._store._detach(chat_id)
+
+    async def queue_send_now(self, chat_id: str, item_id: str, *,
+                             stop: Optional[Callable[[str], Awaitable[None]]] = None,
+                             via: Optional[str] = None) -> tuple[Message, str]:
+        """"Send now": stop the reply being written (keeping what was written, like Stop; ``stop``
+        is the app's own Stop, which also ends a screen run), then send this waiting message at
+        once. The rest of the queue goes on as usual after its reply. If the message can't be
+        sent it goes back to its place and the error is raised. ``via``: who pressed it, when
+        the message is to go out as sent from there (None: as sent by whoever typed it)."""
+        _require_id(chat_id)
+        if chat_id in self._sending_now:
+            raise Busy()
+        self._sending_now.add(chat_id)  # (the reply that is stopped must not send the next one)
+        try:
+            item, at = await self._queue_take(chat_id, item_id)
+            try:
+                if chat_id in self._gens or chat_id in self._starting:
+                    await (stop or self.stop)(chat_id)
+                out = copy.deepcopy(item)
+                if via is not None:
+                    out["via"] = via[:MAX_VIA] if isinstance(via, str) else ""
+                return await self._send_item(chat_id, out)
+            except BaseException:
+                await self._queue_put_back(chat_id, item, at)
+                raise
+        finally:
+            self._sending_now.discard(chat_id)
+
+    async def _check_message(self, content: Any, images: Any, *, check_images: bool = True
+                             ) -> tuple[str, list[str]]:
+        """send()'s checks of a message: its cleaned text and pictures, or UserError."""
+        if not isinstance(content, str):
+            raise UserError("The message must be text.")
+        if len(content) > MAX_CONTENT:
+            raise UserError(f"This message is too long (the limit is {MAX_CONTENT:,} characters). "
+                            "Try sending it in parts.")
+        content = _clean_text(content)
+        if check_images:
+            clean_images = await asyncio.to_thread(validate_images, images) if images else []
+        else:
+            clean_images = list(images or [])
+        if not content.strip() and not clean_images:
+            raise UserError("Type a message or attach an image first.")
+        return content, clean_images
+
+    async def _save_queue(self, chat: Chat, queue: list[QueuedMessage]) -> None:
+        """Store a chat's new queue (the chat is attached) and tell its readers; on a disk error
+        the old queue stays and UserError is raised."""
+        old = chat.get("queue")
+        if queue:
+            chat["queue"] = queue
+        else:
+            chat.pop("queue", None)
+        try:
+            await self._store._save_checked_async(chat)
+        except OSError as exc:
+            if old is None:
+                chat.pop("queue", None)
+            else:
+                chat["queue"] = old
+            raise _disk_error("save this chat", exc) from exc
+        self._tell_queue(chat)
+
+    def _tell_queue(self, chat: Chat) -> None:
+        gen = self._gens.get(chat["id"])
+        if gen is None:
+            return
+        event: StreamEvent = {"type": "queue", "queue": chat_queue(chat)}
+        for sub in list(gen.subscribers):
+            sub.push(event)
+
+    async def _queue_take(self, chat_id: str, item_id: Optional[str] = None
+                          ) -> tuple[QueuedMessage, int]:
+        """Take a waiting message out of the queue (None: the oldest). Returns it and its place.
+        Raises NotFound when it isn't there."""
+        chat = await self._store._attach_async(chat_id)
+        try:
+            queue = list(chat.get("queue") or [])
+            at = 0 if item_id is None and queue else next(
+                (i for i, q in enumerate(queue) if q.get("id") == item_id), -1)
+            if at < 0 or not queue:
+                raise NotFound(QUEUED_GONE)
+            item = queue.pop(at)
+            await self._save_queue(chat, queue)
+            return item, at
+        finally:
+            self._store._detach(chat_id)
+
+    async def _queue_put_back(self, chat_id: str, item: QueuedMessage, at: int) -> None:
+        """Put a message that couldn't be sent back where it was (quietly: the chat may be gone)."""
+        try:
+            chat = await self._store._attach_async(chat_id)
+        except Exception:  # noqa: BLE001 - the chat was deleted: its queue went with it
+            return
+        try:
+            queue = [q for q in chat.get("queue") or [] if q.get("id") != item.get("id")]
+            queue.insert(max(0, min(at, len(queue))), item)
+            await self._save_queue(chat, queue[:MAX_QUEUE + 1])
+        except Exception:  # noqa: BLE001
+            log.warning("Couldn't put a waiting message back in chat %s", chat_id, exc_info=True)
+        finally:
+            self._store._detach(chat_id)
+
+    async def _send_item(self, chat_id: str, item: QueuedMessage) -> tuple[Message, str]:
+        if self._sender is not None:
+            return await self._sender(chat_id, copy.deepcopy(item))
+        via = item.get("via") or ""
+        return await self.send(chat_id, item.get("content", ""), list(item.get("images") or []),
+                               from_pc=via == "pc", via=via, effort=item.get("effort"))
+
+    def _is_blocked(self) -> bool:
+        if self._blocked is None:
+            return False
+        try:
+            return bool(self._blocked())
+        except Exception:  # noqa: BLE001 - when in doubt, wait
+            log.debug("blocked() failed", exc_info=True)
+            return True
+
+    async def _send_next(self, chat_id: str) -> Optional[dict]:
+        """Send the oldest waiting message of a chat whose reply just finished well. Returns
+        ``{"messageId", "assistantId"}`` when it went out, else None (it stays waiting)."""
+        if self._closing or chat_id in self._sending_now or self._store._is_deleted(chat_id):
+            return None
+        if self._is_blocked():
+            self._wait_then_send(chat_id)
+            return None
+        try:
+            item, at = await self._queue_take(chat_id)
+        except NotFound:
+            return None
+        try:
+            user, assistant_id = await self._send_item(chat_id, item)
+        except Exception as exc:  # noqa: BLE001 - it waits for "Send now"
+            log.info("A waiting message in chat %s was not sent: %s", chat_id, exc)
+            await self._queue_put_back(chat_id, item, at)
+            return None
+        return {"messageId": user.get("id", ""), "assistantId": assistant_id}
+
+    def _wait_then_send(self, chat_id: str) -> None:
+        if chat_id in self._waiters or self._closing:
+            return
+
+        async def wait() -> None:
+            try:
+                while not self._closing and not self._store._is_deleted(chat_id):
+                    await asyncio.sleep(QUEUE_RETRY_SECONDS)
+                    if chat_id in self._gens or chat_id in self._starting or chat_id in self._sending_now:
+                        return  # a reply runs again: its end sends the next one
+                    if not self._is_blocked():
+                        break
+                else:
+                    return
+            except asyncio.CancelledError:
+                return
+            finally:
+                self._waiters.pop(chat_id, None)
+            if (await self._store.get_async(chat_id)).get("queue"):
+                await self._send_next(chat_id)
+
+        task = asyncio.get_running_loop().create_task(wait(), name=f"oracle-queue-{chat_id}")
+        self._waiters[chat_id] = task
 
     # -- internals -------------------------------------------------------------
 
@@ -1870,13 +2162,16 @@ class ChatManager:
         msg = gen.message
         result: dict = {}
         error = ""
+        loading = False
         try:
             if gen.stop_reason:  # Stop, Delete or Quit arrived before the reply began
                 raise asyncio.CancelledError
+            loading = True
             await self._ensure_loaded()
             model_id, model_name = self._model()
             if not model_id:
                 raise UserError(NO_MODEL)
+            loading = False
             msg["modelId"], msg["modelName"] = model_id, model_name  # the model that actually answers
             upto = next((i for i, m in enumerate(gen.chat["messages"]) if m is msg), len(gen.chat["messages"]))
             plan = RunPlan()
@@ -1913,6 +2208,7 @@ class ChatManager:
             error = {"stopped": STOPPED, "deleted": CHAT_DELETED}.get(gen.stop_reason, INTERRUPTED)
         except UserError as exc:
             error = exc.message or GENERIC_ERROR
+            gen.no_model = loading
         except (asyncio.TimeoutError, TimeoutError):
             error = TIMEOUT_ERROR
         except ConnectionError:
@@ -2059,6 +2355,13 @@ class ChatManager:
             msg.pop("reasoning", None)
         if error:
             msg["error"] = error
+        waiting = len(gen.chat.get("queue") or [])
+        if error and gen.no_model and waiting and gen.chat_id not in self._sending_now:
+            # The waiting messages would fail the same way: they go, with a line saying so.
+            gen.chat.pop("queue", None)
+            notices = msg.setdefault("notices", [])
+            if len(notices) < MAX_NOTICES:
+                notices.append(QUEUE_DROPPED_ONE if waiting == 1 else QUEUE_DROPPED.format(n=waiting))
         try:
             _seal_reply(gen.chat, msg, outside)
         except Exception:  # noqa: BLE001 - the reply must end whatever its text holds
@@ -2080,10 +2383,25 @@ class ChatManager:
             if self._gens.get(gen.chat_id) is gen:
                 del self._gens[gen.chat_id]
                 self._store._set_generating(gen.chat_id, False)
+            nxt = None
+            if not error and gen.chat.get("queue"):
+                # The oldest waiting message goes out now, before "done", so "done" can say so.
+                # Shielded: a late Stop must not leave it half sent.
+                sending = asyncio.get_running_loop().create_task(self._send_next(gen.chat_id))
+                try:
+                    nxt = await asyncio.shield(sending)
+                except asyncio.CancelledError:
+                    log.debug("Stopped waiting for the next message of chat %s", gen.chat_id)
+                except Exception:  # noqa: BLE001
+                    log.exception("Sending the next waiting message of chat %s failed", gen.chat_id)
             event: StreamEvent = {"type": "error" if error else "done", "messageId": msg["id"],
                                   "message": copy.deepcopy(msg)}
+            if gen.chat.get("queue"):
+                event["queue"] = chat_queue(gen.chat)
             if error:
                 event["error"] = error
+            if nxt:
+                event["next"] = nxt
             for sub in list(gen.subscribers):
                 sub.push_final(event)
             self._store._detach(gen.chat_id)
@@ -2125,6 +2443,8 @@ class ChatManager:
     async def _idle_event(self, chat_id: str) -> StreamEvent:
         chat = await self._store.get_async(chat_id)
         event: StreamEvent = {"type": "idle"}
+        if chat.get("queue"):
+            event["queue"] = chat_queue(chat)
         if chat["messages"] and chat["messages"][-1].get("role") == "assistant":
             last = chat["messages"][-1]
             event["messageId"] = last["id"]
@@ -2143,7 +2463,7 @@ class ChatManager:
         sub = _Subscriber(SUBSCRIBER_QUEUE_SIZE)
         gen.subscribers.add(sub)  # registered and snapshotted in the same step: nothing missed or doubled
         try:
-            yield _snapshot(gen.message)
+            yield _snapshot(gen.message, gen.chat)
             carry: Any = None
             while True:
                 if carry is not None:
@@ -2152,7 +2472,7 @@ class ChatManager:
                     item = await sub.queue.get()
                 if item is _RESYNC:
                     sub.resync = False
-                    yield _snapshot(gen.message)
+                    yield _snapshot(gen.message, gen.chat)
                     continue
                 kind = item.get("type")
                 if kind == "delta":

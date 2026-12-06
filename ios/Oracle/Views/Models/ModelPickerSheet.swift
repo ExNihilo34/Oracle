@@ -71,7 +71,7 @@ struct ModelPickerSheet: View {
                             dismiss()
                             Task { @MainActor in await target.selectModel(model) }
                         } label: {
-                            ModelRowView(model: model, isCurrent: model.id == app.currentModelId)
+                            ModelRowView(model: model, isCurrent: model.id == app.currentModelId, showsTools: app.hasTools)
                         }
                         .disabled(!model.usable)
                     }
@@ -106,6 +106,8 @@ struct ModelPickerSheet: View {
 struct ModelRowView: View {
     let model: AIModel
     let isCurrent: Bool
+    /// A PC with tools: "Tools" / "No tools" for a model Oracle has seen loaded.
+    var showsTools = false
 
     var body: some View {
         HStack(alignment: .center, spacing: Theme.Space.sm) {
@@ -140,7 +142,8 @@ struct ModelRowView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// "Q4_K_M · 7.3 GB" in mono, then the fit (coloured) and "Sees images", joined by " · ".
+    /// "Q4_K_M · 7.3 GB" in mono, then the fit (coloured), "Sees images" and "Tools" / "No tools",
+    /// joined by " · ".
     /// Built with Text interpolation (`Text + Text` is deprecated in the iOS 26 SDK).
     private var detailLine: Text {
         var parts: [Text] = []
@@ -153,6 +156,9 @@ struct ModelRowView: View {
         }
         if model.vision {
             parts.append(Text("Sees images").font(.caption).foregroundColor(Theme.textTertiary))
+        }
+        if showsTools, let tools = model.tools {
+            parts.append(Text(verbatim: tools ? "Tools" : "No tools").font(.caption).foregroundColor(Theme.textTertiary))
         }
         let separator = Text(verbatim: " · ").font(.caption).foregroundColor(Theme.textTertiary)
         guard var line = parts.first else { return Text(verbatim: "") }

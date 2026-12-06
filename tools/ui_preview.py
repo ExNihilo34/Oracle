@@ -1132,7 +1132,7 @@ class Fake(ScreenFake):
         self.file_texts: dict[tuple[str, str], str] = {}
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
-        self.features = ["tools", "projects", "effort"]  # Status.features; see /__preview/features
+        self.features = ["tools", "projects", "effort", "queue"]  # Status.features; see /__preview/features
         self.screen_init()  # (screen control: see ScreenFake and /__preview/screen)
         if first_run:
             self.engine: dict[str, Any] = {"state": "missing", "message": "llama.cpp isn't installed yet."}
@@ -1796,6 +1796,26 @@ class Fake(ScreenFake):
         task.add_done_callback(lambda _t: self.tasks.pop(cid, None) if self.tasks.get(cid) is _t else None)
         return msg["id"]
 
+    def finish_done(self, cid: str, msg: dict[str, Any]) -> None:
+        """A reply finished well: "done", and the oldest waiting message goes out (as oracle.chats)."""
+        c = self.chats[cid]
+        event: dict[str, Any] = {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)}
+        queue = c.get("queue") or []
+        if queue:
+            item = queue.pop(0)
+            if not queue:
+                c.pop("queue", None)
+            user = {"id": mid(), "role": "user", "content": item.get("content", ""), "createdAt": now_iso()}
+            if item.get("images"):
+                user["images"] = list(item["images"])
+            c["messages"].append(user)
+            # (the new reply's task starts at the next await, so "done" reaches the readers first)
+            event["next"] = {"messageId": user["id"], "assistantId": self.start_reply(cid, "", item.get("effort"))}
+        self.publish(cid, with_queue(c, event))
+
+    def publish_queue(self, cid: str) -> None:
+        self.publish(cid, {"type": "queue", "queue": copy.deepcopy(self.chats[cid].get("queue") or [])})
+
     async def play(self, cid: str, msg: dict[str, Any], script: dict[str, Any]) -> dict[str, Any]:
         """Replay a tool scenario (tool_script) as the PC streams it; the finished tool fields."""
         from oracle.tools import prompt as tp
@@ -1845,7 +1865,7 @@ class Fake(ScreenFake):
                     msg.pop("reasoning")
                 self.owe_screen_notice(cid, msg)
                 c["updatedAt"] = now_iso()
-                self.publish(cid, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)})
+                self.finish_done(cid, msg)
                 return
             level = c.get("effort", "auto")
             can_think = cur.get("thinking") is not False
@@ -1899,13 +1919,13 @@ class Fake(ScreenFake):
                 msg.pop("reasoning")
             self.owe_screen_notice(cid, msg)
             c["updatedAt"] = now_iso()
-            self.publish(cid, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)})
+            self.finish_done(cid, msg)
         except asyncio.CancelledError:
             msg["pending"] = False
             msg["error"] = "Stopped"
             self.screen_stop_notice(cid, msg)
             c["updatedAt"] = now_iso()
-            self.publish(cid, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)})
+            self.publish(cid, with_queue(c, {"type": "done", "messageId": msg["id"], "message": copy.deepcopy(msg)}))
             raise
         except ThoughtTooLong as e:
             from oracle.chats import ChatManager
@@ -1917,12 +1937,21 @@ class Fake(ScreenFake):
             if retry:
                 msg["retryEffort"] = retry
             c["updatedAt"] = now_iso()
-            self.publish(cid, {"type": "error", "messageId": msg["id"], "error": error, "message": copy.deepcopy(msg)})
+            self.publish(cid, with_queue(c, {"type": "error", "messageId": msg["id"], "error": error,
+                                             "message": copy.deepcopy(msg)}))
         except RuntimeError as e:
             msg["pending"] = False
             msg["error"] = str(e)
             c["updatedAt"] = now_iso()
-            self.publish(cid, {"type": "error", "messageId": msg["id"], "error": str(e), "message": copy.deepcopy(msg)})
+            self.publish(cid, with_queue(c, {"type": "error", "messageId": msg["id"], "error": str(e),
+                                             "message": copy.deepcopy(msg)}))
+
+
+def with_queue(c: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+    """A stream event with the chat's waiting messages, when there are any (as oracle.chats)."""
+    if c.get("queue"):
+        event["queue"] = copy.deepcopy(c["queue"])
+    return event
 
 
 class ThoughtTooLong(Exception):
@@ -2574,6 +2603,86 @@ def create_app(fake: Fake) -> web.Application:
             fake.tasks[c["id"]].cancel()
         return web.json_response({})
 
+    # The queue: messages typed while a reply is being written (docs/API.md, "Waiting messages").
+    def queued(c: dict[str, Any], request) -> dict[str, Any] | None:
+        return next((q for q in c.get("queue") or [] if q["id"] == request.match_info.get("item")), None)
+
+    def queue_out(c: dict[str, Any]) -> dict[str, Any]:
+        return {"queue": copy.deepcopy(c.get("queue") or [])}
+
+    @routes.post("/api/chats/{id}/queue")
+    async def queue_add(request):
+        c = get_chat(request)
+        if not c:
+            return err("This chat was deleted.", 404)
+        data = await body(request)
+        content = str(data.get("content", ""))
+        images = [i for i in (data.get("images") or []) if isinstance(i, str) and i.startswith("data:image/")]
+        if not content.strip() and not images:
+            return err("Type a message or attach an image first.")
+        problem = effort_problem(data)
+        if problem:
+            return problem
+        queue = c.get("queue") or []
+        if c["id"] not in fake.tasks and not queue:  # nothing runs and nothing waits: sent at once
+            sent = await chat_send(request)
+            return web.json_response({"queue": [], "sent": json.loads(sent.body)}, status=sent.status)
+        if len(queue) >= 10:
+            return err("You can line up to 10 messages. Wait for one to go out, or remove one.", 409)
+        item = {"id": mid(), "content": content, "createdAt": now_iso(), "via": "pc" if from_pc(request) else "dev"}
+        if images:
+            item["images"] = images[:8]
+        if isinstance(data.get("effort"), str):
+            item["effort"] = data["effort"]
+        c["queue"] = [*queue, item]
+        fake.publish_queue(c["id"])
+        return web.json_response(queue_out(c))
+
+    @routes.patch("/api/chats/{id}/queue/{item}")
+    async def queue_edit(request):
+        c = get_chat(request)
+        item = queued(c, request) if c else None
+        if not item:
+            return err("That message isn't waiting any more. It may have been sent or removed already.", 404)
+        data = await body(request)
+        content = data.get("content")
+        if not isinstance(content, str) or (not content.strip() and not item.get("images")):
+            return err("Type a message or attach an image first.")
+        item["content"] = content
+        fake.publish_queue(c["id"])
+        return web.json_response(queue_out(c))
+
+    @routes.delete("/api/chats/{id}/queue/{item}")
+    async def queue_remove(request):
+        c = get_chat(request)
+        if not c:
+            return err("This chat was deleted.", 404)
+        c["queue"] = [q for q in c.get("queue") or [] if q["id"] != request.match_info.get("item")]
+        if not c["queue"]:
+            c.pop("queue")
+        fake.publish_queue(c["id"])
+        return web.json_response(queue_out(c))
+
+    @routes.post("/api/chats/{id}/queue/{item}/send")
+    async def queue_send_now(request):
+        c = get_chat(request)
+        item = queued(c, request) if c else None
+        if not item:
+            return err("That message isn't waiting any more. It may have been sent or removed already.", 404)
+        c["queue"].remove(item)
+        if not c["queue"]:
+            c.pop("queue")
+        task = fake.tasks.get(c["id"])
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        msg = {"id": mid(), "role": "user", "content": item["content"], "createdAt": now_iso()}
+        if item.get("images"):
+            msg["images"] = item["images"]
+        c["messages"].append(msg)
+        aid = fake.start_reply(c["id"], "", item.get("effort"))
+        return web.json_response({"message": msg, "assistantId": aid})
+
     @routes.get("/api/chats/{id}/stream")
     async def chat_stream(request):
         c = get_chat(request)
@@ -2592,7 +2701,7 @@ def create_app(fake: Fake) -> web.Application:
 
         cid = c["id"]
         if cid not in fake.tasks:
-            await send({"type": "idle"})
+            await send(with_queue(c, {"type": "idle"}))
             return resp
         q: asyncio.Queue = asyncio.Queue(maxsize=1000)
         fake.chat_subs.setdefault(cid, set()).add(q)
@@ -2600,7 +2709,7 @@ def create_app(fake: Fake) -> web.Application:
         try:
             pending = next((m for m in reversed(c["messages"]) if m.get("pending")), None)
             if pending:
-                await send({"type": "snapshot", "messageId": pending["id"], "message": copy.deepcopy(pending)})
+                await send(with_queue(c, {"type": "snapshot", "messageId": pending["id"], "message": copy.deepcopy(pending)}))
             while True:
                 try:
                     ev = await asyncio.wait_for(q.get(), 20)
@@ -2842,7 +2951,7 @@ def create_app(fake: Fake) -> web.Application:
     @routes.post("/__preview/features")
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
-        fake.features = [f for f in request.query.get("list", "").split(",") if f in ("tools", "projects", "effort", "screen")]
+        fake.features = [f for f in request.query.get("list", "").split(",") if f in ("tools", "projects", "effort", "screen", "queue")]
         fake.emit()
         return web.json_response({"features": fake.features})
 
@@ -2875,6 +2984,17 @@ def create_app(fake: Fake) -> web.Application:
         return web.json_response({"enabled": fake.settings["webSearch"] is True,
                                   **web_providers(fake.web_state, fake.settings["searxngUrl"]),
                                   "offline": fake.web_state == "offline"})
+
+    @routes.post("/api/diagnose")
+    async def diagnose(request):
+        """"Save a test report": the real one runs for minutes; here a moment."""
+        refused = pc_only(request, "Only the PC itself can do that.")
+        if refused:
+            return refused
+        await asyncio.sleep(1.2)
+        name = f"Oracle test report {dt.date.today().isoformat()}.txt"
+        return web.json_response({"path": f"C:\\Users\\Alex\\Desktop\\{name}",
+                                  "message": f"Saved to your Desktop: {name}"})
 
     @routes.post("/__preview/web")
     async def web_preview(request):

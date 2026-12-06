@@ -1252,7 +1252,30 @@ function aboutPage() {
       row({ label: 'Source code', desc: 'Oracle on GitHub', control: externalButton('Open', REPO_URL) }),
       row({ label: 'Documentation', desc: 'How Oracle works and how to set it up', control: externalButton('Open', DOCS_URL) }),
       row({ label: 'Engine', desc: es.version ? `llama.cpp ${es.version}` : 'llama.cpp', control: externalButton('Open', 'https://github.com/ggml-org/llama.cpp') }),
-    ]));
+      onPC(state.auth) ? row({ label: 'Test report', desc: 'Checks what only this PC can tell (the model, tools, web search, screen control) and saves the results to your Desktop. Takes a few minutes. No chats are included.', control: reportButton() }) : null,
+    ].filter(Boolean)));
+}
+
+/** "Save a test report" (POST /api/diagnose): the request stays open while the checks run. */
+function reportButton() {
+  const btn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-report': '' }, 'Save a test report');
+  btn.addEventListener('click', async () => {
+    if (btn.getAttribute('aria-busy') === 'true') return;
+    btn.setAttribute('aria-busy', 'true');
+    btn.disabled = true;
+    btn.textContent = 'Running the checks…';
+    try {
+      const res = await api.post('/api/diagnose', {});
+      toast(res?.message || 'The test report was saved.', { kind: 'success' });
+    } catch (err) {
+      toast(err.message, { kind: 'error' });
+    } finally {
+      btn.removeAttribute('aria-busy');
+      btn.disabled = false;
+      btn.textContent = 'Save a test report';
+    }
+  });
+  return btn;
 }
 
 const PAGES = { general: generalPage, models: modelsPage, tools: toolsPage, iphone: iphonePage, remote: remotePage, engine: enginePage, logs: logsPage, about: aboutPage };

@@ -1,6 +1,6 @@
 // Oracle service worker: keeps a copy of the app shell so the app opens instantly and still shows
 // its "Reconnecting…" state when the PC can't be reached. Never caches /api or /v1.
-const CACHE = 'oracle-shell-v8';
+const CACHE = 'oracle-shell-v9';
 // Every file under /assets must be listed (tests/web/sw.test.mjs checks): a module missing here
 // isn't there offline, and then the app can't start at all.
 const SHELL = [
@@ -23,6 +23,8 @@ const SHELL = [
   '/assets/ui/screenstate.js',
   '/assets/ui/screenbar.js',
   '/assets/ui/effort.js',
+  '/assets/ui/queue.js',
+  '/assets/ui/queuestate.js',
   '/assets/ui/effortpicker.js',
   '/assets/ui/chatops.js',
   '/assets/ui/composer.js',

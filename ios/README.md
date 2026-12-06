@@ -5,9 +5,17 @@ stay on your own computer. It looks and works like the Oracle web app: a chat li
 a new chat with a greeting, the model picker in the message box, and replies that appear as they
 are written.
 
+With Oracle 2.0 on the PC the app also shows what Oracle did for a reply (web searches, pages
+and files it read, with numbered sources), lets you turn web search on or off per chat, choose how
+much the model thinks, line up messages while a reply is being written, and work with
+**Projects** (instructions and files that every chat in the project uses). When Oracle is
+controlling the PC's screen the app says so and offers **Stop**; starting or approving that
+happens only on the PC. Connected to an older Oracle, the app simply works as before.
+
 You don't need this app to use Oracle on your iPhone. The **Home Screen web app** is free, works
 today and does more: it can also download models and change settings (see "The free alternative"
-at the end). This app is for chatting and switching models in a real App Store-style app.
+at the end). This app is for chatting, switching models and projects in a real App Store-style
+app.
 
 ---
 
@@ -95,10 +103,10 @@ Oracle now has its own icon on the Home Screen and opens full-screen like an app
 
 ## For developers
 
-* Project: `Oracle.xcodeproj` (hand-written, Xcode 16+ format with a synchronized `Oracle/`
-  folder, so new Swift files are picked up automatically). One app target, bundle id
-  `com.exnihilo34.oracle`, iOS 17.0+, iPhone and iPad, Swift 5 language mode, no third-party
-  packages.
+* Project: `Oracle.xcodeproj` (hand-written, Xcode 16+ format with synchronized `Oracle/` and
+  `OracleTests/` folders, so new Swift files are picked up automatically). App target `Oracle`,
+  bundle id `com.exnihilo34.oracle`, iOS 17.0+, iPhone and iPad, Swift 5 language mode, no
+  third-party packages. Unit-test target `OracleTests`, hosted in the app.
 * `Oracle-Info.plist` (next to the project, outside the synchronized folder) only holds the App
   Transport Security exceptions for plain-HTTP fallback addresses (Tailscale `100.64.0.0/10`
   and home-network ranges); all other Info.plist keys come from `INFOPLIST_KEY_*` build settings.
@@ -109,17 +117,31 @@ Oracle now has its own icon on the Home Screen and opens full-screen like an app
     -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
   ```
 
+* Tests (Product → Test in Xcode, or on the command line with any simulated iPhone):
+
+  ```
+  xcodebuild -project ios/Oracle.xcodeproj -scheme Oracle \
+    -destination 'platform=iOS Simulator,name=iPhone 17' CODE_SIGNING_ALLOWED=NO test
+  ```
+
+  They decode the JSON in `OracleTests/Fixtures/` (most of it exported from the PC side with
+  `python tools/ui_preview.py --export-fixtures ios/OracleTests/Fixtures`) and check the
+  merging of tool steps and the text rules. Details: `docs/dev/IOS.md`, "Tests".
 * If Xcode ever refuses to open the project, regenerate it with XcodeGen from `project.yml`:
   `brew install xcodegen && cd ios && xcodegen generate`.
-* CI: `.github/workflows/ios.yml` builds for the simulator on a `macos-26` runner. It runs for
-  pushes and pull requests that change `ios/`, for every version tag (the release waits for it)
-  and by hand (Actions → iOS app → Run workflow); it fails unless the committed
-  `Oracle.xcodeproj` builds.
-* Code map: `App/` (app entry, `AppModel`, `ChatController`), `Networking/` (`APIClient` actor,
-  the event-stream line parser, tolerant `Codable` models, Keychain, address parsing), `Design/`
-  (tokens in `Theme`, logo, falling-glyph background, shared components), `Views/` (Connect,
-  sidebar/drawer, chat, composer, markdown, model picker, settings), `Support/` (image encoding,
-  formatting).
+* CI: `.github/workflows/ios.yml` builds for the simulator on a `macos-26` runner, then runs the
+  tests on a simulated iPhone. It runs for pushes and pull requests that change `ios/`, for every
+  version tag (the release waits for it) and by hand (Actions → iOS app → Run workflow); it fails
+  unless the committed `Oracle.xcodeproj` builds and its tests pass.
+* Oracle 2.0 features (tools, projects, screen control, thinking, queue) appear only when the
+  PC lists them in `features` of `GET /api/status`, so the app keeps working with Oracle 1.0.x.
+* Code map: `App/` (app entry, `AppModel`, `ChatController`, `ProjectsModel`, the pure rules in
+  `StepMerge`, `Effort`, `ProjectText`, `LinkRule`, `Features`), `Networking/` (`APIClient`
+  actor, the event-stream line parser, tolerant `Codable` models, Keychain, address parsing),
+  `Design/` (tokens in `Theme`, logo, falling-glyph background, shared components), `Views/`
+  (Connect, sidebar/drawer, chat with work row, sources, tools sheet, thinking picker and queue,
+  composer, markdown, model picker, projects, settings), `Support/` (image encoding, formatting,
+  typewriter reveal).
 * The device token is sent as `Authorization: Bearer` and kept in the Keychain only; both
   `URLSession`s refuse cookies (the server's `oracle_token` cookie is for the web app).
 * Event streams are split into lines at LF by `SSELineParser`, not by `bytes.lines`, which also

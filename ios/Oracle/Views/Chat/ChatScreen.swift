@@ -16,7 +16,14 @@ struct ChatScreen: View {
                 ComposerBar(controller: controller, focus: $composerFocused)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                ConnectionBanner()
+                VStack(spacing: 0) {
+                    ConnectionBanner()
+                    if app.screenActive {
+                        ScreenBanner()
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
+                .animation(Theme.Motion.menu, value: app.screenActive)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -83,13 +90,33 @@ private struct ChatTitleView: View {
     @Environment(AppModel.self) private var app
     let controller: ChatController
 
+    /// The project of the chat on screen, when the PC knows it ("Project / Chat" in the title).
+    private var projectName: String? {
+        app.projectName(controller.projectId)
+    }
+
+    private var spokenTitle: String {
+        guard let projectName else { return controller.displayTitle }
+        return "\(projectName) / \(controller.displayTitle)"
+    }
+
     var body: some View {
         Group {
             if controller.chatId == nil {
-                if app.statusSummary.isQuiet {
-                    Color.clear.frame(width: 1, height: 1)
-                } else {
+                if !app.statusSummary.isQuiet {
                     statusPill
+                } else if let projectName {
+                    // A new chat in a project: the project's name leads back to it.
+                    Button {
+                        app.openProjects(at: controller.projectId)
+                    } label: {
+                        projectLabel(projectName)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: "Project: \(projectName)"))
+                    .accessibilityHint("Opens the project")
+                } else {
+                    Color.clear.frame(width: 1, height: 1)
                 }
             } else {
                 Menu {
@@ -97,7 +124,7 @@ private struct ChatTitleView: View {
                 } label: {
                     titleLabel
                 }
-                .accessibilityLabel(controller.displayTitle)
+                .accessibilityLabel(spokenTitle)
                 .accessibilityHint("Chat options")
             }
         }
@@ -129,14 +156,37 @@ private struct ChatTitleView: View {
         .accessibilityHint("Choose a model")
     }
 
+    private func projectLabel(_ name: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder")
+                .font(.caption.weight(Theme.iconWeight))
+                .foregroundStyle(Theme.textTertiary)
+            Text(verbatim: name)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: 240, minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
     private var titleLabel: some View {
         let summary = app.statusSummary
         return VStack(spacing: 1) {
             HStack(spacing: 4) {
+                if let projectName {
+                    // "Project / Chat": the project's name is quiet and gives way first.
+                    Text(verbatim: "\(projectName) /")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                        .layoutPriority(0)
+                }
                 Text(controller.displayTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
+                    .layoutPriority(1)
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(Theme.iconWeight))
                     .foregroundStyle(Theme.textTertiary)
@@ -172,6 +222,20 @@ private struct ChatTitleView: View {
             app.showModelPicker = true
         } label: {
             Label("Choose model", systemImage: "cpu")
+        }
+        if app.hasProjects {
+            Button {
+                app.beginMove(ref)
+            } label: {
+                Label("Move to project…", systemImage: "folder")
+            }
+            if projectName != nil {
+                Button {
+                    app.openProjects(at: controller.projectId)
+                } label: {
+                    Label("Open project", systemImage: "folder.badge.gearshape")
+                }
+            }
         }
         Divider()
         Button(role: .destructive) {

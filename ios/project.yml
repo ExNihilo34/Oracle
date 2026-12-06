@@ -59,13 +59,46 @@ targets:
           - "@executable_path/Frameworks"
         SUPPORTS_MACCATALYST: "NO"
 
+  # Unit tests (decoding against fixtures exported by tools/ui_preview.py, merging of tool steps,
+  # text rules). They run inside the app on a simulator: Product → Test, or xcodebuild test.
+  OracleTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      # Every file in OracleTests/ is included: the .swift files are compiled, the fixtures in
+      # OracleTests/Fixtures/ are copied into the test bundle.
+      - path: OracleTests
+        type: syncedFolder
+    dependencies:
+      - target: Oracle
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.exnihilo34.oracle.tests
+        PRODUCT_NAME: OracleTests
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SWIFT_EMIT_LOC_STRINGS: "NO"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Oracle.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Oracle"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
 schemes:
   Oracle:
     build:
       targets:
         Oracle: all
+        OracleTests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - name: OracleTests
+          parallelizable: false
     profile:
       config: Release
     analyze:

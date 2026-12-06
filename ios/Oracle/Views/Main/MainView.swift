@@ -23,6 +23,23 @@ struct MainView: View {
             ModelPickerSheet()
                 .environment(app)
         }
+        .sheet(isPresented: $app.showProjects) {
+            ProjectsSheet()
+                .environment(app)
+        }
+        .sheet(item: $app.moving) { ref in
+            MoveChatSheet(ref: ref)
+                .environment(app)
+        }
+        .sheet(item: $app.viewingFile) { file in
+            NavigationStack {
+                FileTextView(file: file, showsDone: true)
+            }
+            .modifier(ToastHost())
+            .presentationBackground(Theme.bg)
+            .presentationCornerRadius(Theme.Radius.dialog)
+            .environment(app)
+        }
         .alert("Rename chat", isPresented: renameBinding, presenting: app.renaming) { ref in
             TextField("Chat name", text: $app.renameText)
             Button("Cancel", role: .cancel) {}
@@ -41,7 +58,7 @@ struct MainView: View {
             Text("“\(ref.title)” will be deleted from your PC and all your devices.")
         }
         // Sheets show the toast themselves (they cover this screen), so it is hidden here meanwhile.
-        .modifier(ToastHost(topPadding: 52, isActive: !app.showSettings && !app.showModelPicker))
+        .modifier(ToastHost(topPadding: 52, isActive: !app.sheetShown))
         .task {
             app.start()
         }

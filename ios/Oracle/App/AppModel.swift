@@ -15,6 +15,22 @@ struct ChatRef: Identifiable, Equatable {
     let title: String
 }
 
+/// A project file whose text is shown (the "View text" screen).
+struct FileRef: Identifiable, Hashable {
+    let projectId: String
+    let fileId: String
+    let name: String
+
+    var id: String { "\(projectId)/\(fileId)" }
+}
+
+/// Where the Projects sheet is: a project, its instructions, or one file's text.
+enum ProjectRoute: Hashable {
+    case project(String)
+    case instructions(String)
+    case file(FileRef)
+}
+
 /// One line describing the server and model state (toolbar, sidebar, composer).
 struct StatusSummary: Equatable {
     enum Tone: Equatable {
@@ -89,6 +105,13 @@ final class AppModel {
     private(set) var modelsError: String? = nil
     private(set) var currentModelId = ""
     private(set) var userName = ""
+    /// The PC's web search master switch (nil: not known, or a PC without web search).
+    private(set) var webSearchMaster: Bool? = nil
+    /// The PC's "on in new chats" setting for web search.
+    private(set) var webSearchDefault = false
+
+    /// Projects: the list, the open project and the uploads (PCs that list "projects").
+    let projects: ProjectsModel
 
     /// The chat on screen (a new, empty chat until the first message is sent).
     private(set) var chat: ChatController
@@ -100,6 +123,13 @@ final class AppModel {
     var renaming: ChatRef? = nil
     var renameText = ""
     var deleting: ChatRef? = nil
+    /// The Projects sheet and where in it the person is.
+    var showProjects = false
+    var projectsPath: [ProjectRoute] = []
+    /// The chat whose "Move to project" sheet is open.
+    var moving: ChatRef? = nil
+    /// The project file whose text is shown over the chat (a file source was tapped).
+    var viewingFile: FileRef? = nil
     private(set) var toast: ToastMessage? = nil
 
     @ObservationIgnored private(set) var api: APIClient? = nil
@@ -110,6 +140,7 @@ final class AppModel {
 
     init() {
         chat = ChatController()
+        projects = ProjectsModel()
         let defaults = UserDefaults.standard
         serverAddress = defaults.string(forKey: Keys.server) ?? ""
         deviceName = defaults.string(forKey: Keys.deviceName) ?? ""
@@ -120,6 +151,7 @@ final class AppModel {
             phase = .main
         }
         chat.app = self
+        projects.app = self
     }
 
     // MARK: Lifecycle
@@ -194,6 +226,13 @@ final class AppModel {
               let decoded = try? JSON.decode(OracleStatus.self, from: data) else { return false }
         let previous = status
         status = decoded
+        // The first status (or an updated PC) says what the PC can do: fetch what that needs.
+        if decoded.features.contains("projects") && !(previous?.features.contains("projects") ?? false) {
+            Task { await projects.refreshList() }
+        }
+        if decoded.features.contains("tools") && !(previous?.features.contains("tools") ?? false) {
+            Task { await loadSettings() }
+        }
         connection = .online
         // The PC decides which model is current. An empty id means none is chosen any more
         // (the current one was deleted on the PC), so it must clear the choice here too.
@@ -290,10 +329,17 @@ final class AppModel {
         modelsLoaded = false
         modelsError = nil
         currentModelId = ""
+        webSearchMaster = nil
+        webSearchDefault = false
         showSettings = false
         showModelPicker = false
         renaming = nil
         deleting = nil
+        showProjects = false
+        projectsPath = []
+        moving = nil
+        viewingFile = nil
+        projects.reset()
         let fresh = ChatController()
         fresh.app = self
         chat = fresh
@@ -316,15 +362,29 @@ final class AppModel {
         return message
     }
 
-    func showToast(_ text: String, icon: String = "checkmark.circle", isError: Bool = false) {
-        toast = ToastMessage(text: text, icon: icon, isError: isError)
+    /// Shows a toast for 4 seconds; one with an action (Undo) stays `seconds` long.
+    func showToast(_ text: String, icon: String = "checkmark.circle", isError: Bool = false,
+                   action: ToastAction? = nil, seconds: Double = 4) {
+        toast = ToastMessage(text: text, icon: icon, isError: isError, action: action)
         UIAccessibility.post(notification: .announcement, argument: text)
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(max(1, seconds) * 1_000_000_000))
             if Task.isCancelled { return }
             self?.toast = nil
         }
+    }
+
+    /// The toast's action was pressed (Undo): it runs once and the toast goes.
+    func runToastAction() {
+        guard let action = toast?.action else { return }
+        dismissToast()
+        action.run()
+    }
+
+    /// A sheet covers the main screen (it shows the toast itself meanwhile).
+    var sheetShown: Bool {
+        showSettings || showModelPicker || showProjects || moving != nil || viewingFile != nil
     }
 
     func dismissToast() {
@@ -338,7 +398,7 @@ final class AppModel {
         guard let api else { return }
         do {
             let list = try await api.get([ChatSummary].self, "/api/chats")
-            chats = list
+            chats = list.filter { !projects.hidesChat($0.id) }
             chatsLoaded = true
             chatsError = nil
             chat.syncSummary(from: list)
@@ -348,6 +408,9 @@ final class AppModel {
                 chatsError = message
             }
         }
+        if hasProjects {
+            await projects.refreshList()
+        }
     }
 
     /// "Try again" after the chat list failed to load: back to the loading placeholder first.
@@ -356,10 +419,11 @@ final class AppModel {
         await refreshChats()
     }
 
-    func newChat() {
-        if chat.isEmpty { return }
+    /// A new, empty chat; with a project id, one that will be made in that project.
+    func newChat(inProject projectId: String = "") {
+        if chat.isEmpty && chat.projectId == projectId { return }
         chat.detach()
-        let fresh = ChatController()
+        let fresh = ChatController(projectId: projectId)
         fresh.app = self
         chat = fresh
     }
@@ -449,6 +513,78 @@ final class AppModel {
             } catch {
                 report(error)
             }
+        }
+    }
+
+    // MARK: Projects
+
+    /// Opens the Projects sheet, at a project when one is given.
+    func openProjects(at projectId: String? = nil) {
+        projectsPath = projectId.map { [ProjectRoute.project($0)] } ?? []
+        showProjects = true
+    }
+
+    /// Opens a chat from the Projects sheet (the sheet closes).
+    func openChatFromProjects(_ id: String) {
+        showProjects = false
+        openChat(id)
+    }
+
+    /// Starts a new chat in a project from the Projects sheet (the sheet closes).
+    func newChatFromProjects(inProject projectId: String) {
+        showProjects = false
+        newChat(inProject: projectId)
+    }
+
+    /// The name of a project the list knows, or nil.
+    func projectName(_ id: String) -> String? {
+        guard !id.isEmpty, hasProjects else { return nil }
+        return projects.list.first(where: { $0.id == id })?.displayName
+    }
+
+    func beginMove(_ ref: ChatRef) {
+        moving = ref
+    }
+
+    /// Moves a chat into a project ("" takes it out of its project).
+    func moveChat(_ id: String, to projectId: String) async {
+        guard let api else { return }
+        do {
+            let updated = try await api.send(Chat.self, "PATCH", "/api/chats/\(id)", body: ChatPatch(projectId: projectId))
+            if chat.chatId == id {
+                chat.didMove(to: updated.projectId)
+            }
+            if let index = chats.firstIndex(where: { $0.id == id }) {
+                chats[index].projectId = updated.projectId
+            }
+            if let name = projectName(updated.projectId) {
+                showToast("Moved to \(name)", icon: "folder")
+            } else {
+                showToast("Moved out of the project", icon: "folder")
+            }
+            await refreshChats()
+        } catch {
+            report(error)
+        }
+    }
+
+    /// Shows a project file's text over the chat (a file source was tapped).
+    func viewFile(projectId: String, fileId: String, name: String) {
+        guard hasProjects, !projectId.isEmpty, !fileId.isEmpty else { return }
+        viewingFile = FileRef(projectId: projectId, fileId: fileId, name: name)
+    }
+
+    // MARK: Screen control
+
+    /// Stops the screen run on the PC (any paired device may). The phone can never start, switch
+    /// on or approve screen control.
+    func stopScreen() async {
+        guard let api else { return }
+        do {
+            try await api.call("POST", "/api/screen/stop")
+            Haptics.selection()
+        } catch {
+            report(error)
         }
     }
 
@@ -555,16 +691,37 @@ final class AppModel {
         }
     }
 
-    private func loadSettings() async {
+    /// Reads the settings the app shows (it changes none): the name for the greeting, and the
+    /// web search switches for the tools sheet.
+    func loadSettings() async {
         guard let api else { return }
         if let settings = try? await api.get(OracleSettings.self, "/api/settings") {
             let name = settings.userName.trimmingCharacters(in: .whitespacesAndNewlines)
             userName = name
             UserDefaults.standard.set(name, forKey: Keys.userName)
+            webSearchMaster = settings.webSearch
+            webSearchDefault = settings.webSearchDefault
         }
     }
 
     // MARK: Derived state
+
+    /// What this PC's Oracle can do (Status.features). Empty for an Oracle 1.0.x PC, which then
+    /// gets the app as it was. Never compare version numbers.
+    var features: [String] { status?.features ?? [] }
+    var hasTools: Bool { Features.has(Features.tools, in: status) }
+    var hasProjects: Bool { Features.has(Features.projects, in: status) && !projects.unavailable }
+    var hasScreen: Bool { Features.has(Features.screen, in: status) }
+    var hasEffort: Bool { Features.has(Features.effort, in: status) }
+    var hasQueue: Bool { Features.has(Features.queue, in: status) }
+
+    /// Oracle is controlling the PC right now: the banner with Stop shows, and sending waits.
+    var screenActive: Bool { Features.screenRunning(status) }
+
+    /// The thinking levels the current model offers.
+    var effortOffer: Effort.Offer {
+        Effort.offer(thinking: status?.model.thinking, effort: status?.model.effort)
+    }
 
     var statusSummary: StatusSummary {
         if connection == .reconnecting {

@@ -67,11 +67,15 @@ private struct MessageImages: View {
     }
 }
 
-/// Oracle's reply: model label, thinking, markdown, streaming dot, notices (error, stopped, cut off),
+/// Oracle's reply: model label, the work row (a reply that used tools) or the thinking, markdown,
+/// streaming dot, then (once it is on screen in full) sources, notices (error, stopped, cut off),
 /// actions and stats.
 struct AssistantMessage: View {
+    @Environment(AppModel.self) private var app
     let row: MessageRowModel
     let controller: ChatController
+    /// The work row is open (also opened by "+n results" in the Sources row).
+    @State private var workOpen = false
 
     private var message: ChatMessage { row.message }
 
@@ -82,14 +86,16 @@ struct AssistantMessage: View {
                     .font(.caption)
                     .foregroundStyle(Theme.textTertiary)
             }
-            if !message.reasoning.isEmpty {
+            if !message.steps.isEmpty {
+                WorkRowView(message: message, writing: row.writing, expanded: $workOpen)
+            } else if !message.reasoning.isEmpty {
                 ThinkingView(message: message)
             }
             if !message.content.isEmpty {
-                MarkdownView(text: message.content)
+                MarkdownView(text: message.content, allowed: row.allowedLinks)
             }
             if message.pending {
-                WaitingIndicator(showLoading: message.content.isEmpty && message.reasoning.isEmpty)
+                WaitingIndicator(showLoading: message.content.isEmpty && message.reasoning.isEmpty && message.steps.isEmpty)
             } else {
                 footer
             }
@@ -113,15 +119,42 @@ struct AssistantMessage: View {
         }
     }
 
+    /// A stopped screen run says why in its notice ("Screen control stopped: ..."): that line only.
+    private var screenStopped: Bool {
+        message.wasStopped && message.notices.contains { $0.hasPrefix("Screen control stopped:") }
+    }
+
+    /// The level the PC suggests for a reply that thought until it ran out of room ("" = none).
+    private var retryLevel: String {
+        guard app.hasEffort, !message.error.isEmpty, !message.wasStopped, Effort.isLevel(message.retryEffort) else { return "" }
+        return message.retryEffort
+    }
+
     @ViewBuilder
     private var footer: some View {
+        if !message.sources.isEmpty {
+            SourcesRow(sources: message.sources, projectId: controller.projectId) {
+                withAnimation(Theme.Motion.menu) {
+                    workOpen = true
+                }
+            }
+        }
+        if !message.notices.isEmpty {
+            NoticeLines(notices: message.notices)
+        }
         if message.wasStopped {
-            Text("Stopped")
-                .font(.footnote)
-                .foregroundStyle(Theme.textTertiary)
+            if !screenStopped {
+                Text("Stopped")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textTertiary)
+            }
         } else if !message.error.isEmpty {
-            ReplyErrorNotice(text: message.error, canRetry: row.isLast) {
-                Task { @MainActor in await controller.retry() }
+            ReplyErrorNotice(
+                text: message.error,
+                canRetry: row.isLast && !controller.isGenerating,
+                retryLevel: retryLevel
+            ) { level in
+                Task { @MainActor in await controller.retry(effort: level) }
             }
         } else if message.truncated {
             // The model ran out of room in the middle of the answer. The text is a normal reply.
@@ -134,6 +167,7 @@ struct AssistantMessage: View {
         MessageActions(
             message: message,
             isLast: row.isLast && (message.error.isEmpty || message.wasStopped),
+            offersSearch: row.isLast && message.error.isEmpty && !message.content.isEmpty && message.steps.isEmpty,
             controller: controller
         )
     }
@@ -160,82 +194,131 @@ private struct WaitingIndicator: View {
     }
 }
 
-/// Copy, Retry and the stats line under a finished reply.
+/// Copy, Retry, "Search the web for this" and the stats line under a finished reply.
 private struct MessageActions: View {
     let message: ChatMessage
     let isLast: Bool
+    /// The newest reply, finished well without a tool: it may be written again with a search.
+    let offersSearch: Bool
     let controller: ChatController
 
     var body: some View {
-        HStack(spacing: 0) {
-            if !message.content.isEmpty {
-                Button {
-                    controller.copy(message)
-                } label: {
-                    Image(systemName: "doc.on.doc")
+        // Small models often answer "I can't browse" with the tool in front of them: one tap
+        // writes the reply again with a web search as its first step.
+        let showsSearch = offersSearch && controller.webOn && !controller.isGenerating
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                if !message.content.isEmpty {
+                    Button {
+                        controller.copy(message)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .buttonStyle(IconButtonStyle())
+                    .accessibilityLabel("Copy")
                 }
-                .buttonStyle(IconButtonStyle())
-                .accessibilityLabel("Copy")
-            }
-            if isLast {
-                Button {
-                    Task { @MainActor in await controller.retry() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
+                if isLast {
+                    Button {
+                        Task { @MainActor in await controller.retry() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(IconButtonStyle())
+                    .disabled(controller.isGenerating || controller.isSending)
+                    .accessibilityLabel("Retry")
                 }
-                .buttonStyle(IconButtonStyle())
-                .disabled(controller.isGenerating || controller.isSending)
-                .accessibilityLabel("Retry")
+                if showsSearch {
+                    SearchWebButton(controller: controller)
+                }
+                let stats = Format.stats(for: message)
+                if !stats.isEmpty && !showsSearch {
+                    statsText(stats)
+                }
+                Spacer(minLength: 0)
             }
+            // With the search button the row is full on a phone: the stats go on their own line.
             let stats = Format.stats(for: message)
-            if !stats.isEmpty {
-                Text(stats)
-                    .font(Theme.Typeface.meta)
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.leading, Theme.Space.xs)
+            if showsSearch && !stats.isEmpty {
+                statsText(stats)
+                    .padding(.leading, 12)
             }
-            Spacer(minLength: 0)
         }
         // Lines the first icon up with the text above (its 44 pt touch area is wider).
         .padding(.leading, -12)
     }
+
+    private func statsText(_ stats: String) -> some View {
+        Text(stats)
+            .font(Theme.Typeface.meta)
+            .monospacedDigit()
+            .foregroundStyle(Theme.textTertiary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.leading, Theme.Space.xs)
+    }
 }
 
-/// An inline error under a reply, with Retry.
+/// "Search the web for this": a quiet button in the actions row.
+private struct SearchWebButton: View {
+    let controller: ChatController
+
+    var body: some View {
+        Button {
+            Task { @MainActor in await controller.searchWeb() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "globe")
+                    .font(.footnote.weight(Theme.iconWeight))
+                    .foregroundStyle(Theme.textTertiary)
+                Text("Search the web for this")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, Theme.Space.xs)
+            .frame(minHeight: 28)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(controller.isSending)
+        .accessibilityHint("Writes the reply again, starting with a web search")
+    }
+}
+
+/// An inline error under a reply, with Retry. A reply that thought until it ran out of room also
+/// offers "Retry with Low thinking" (the level the PC suggests).
 private struct ReplyErrorNotice: View {
     let text: String
     let canRetry: Bool
-    var retry: () -> Void
+    /// The suggested thinking level ("" = none).
+    var retryLevel: String = ""
+    /// Retry; with a level, at that thinking level.
+    var retry: (String?) -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: Theme.Space.sm) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.subheadline.weight(Theme.iconWeight))
-                .foregroundStyle(Theme.danger)
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Theme.Space.xs)
-            if canRetry {
-                Button(action: retry) {
-                    Text("Retry")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, Theme.Space.sm)
-                        .frame(minHeight: 32)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
-                                .fill(Theme.surfaceRaised)
-                        )
-                        // 32 pt chip, 44 pt touch area.
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            HStack(alignment: .center, spacing: Theme.Space.sm) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.subheadline.weight(Theme.iconWeight))
+                    .foregroundStyle(Theme.danger)
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Theme.Space.xs)
+                if canRetry && retryLevel.isEmpty {
+                    chip("Retry", prominent: true) { retry(nil) }
                 }
-                .buttonStyle(.plain)
+            }
+            if canRetry && !retryLevel.isEmpty {
+                // Two buttons don't fit beside the text on a phone: they get their own row.
+                HStack(spacing: Theme.Space.xs) {
+                    chip(Effort.retryLabel(retryLevel), prominent: true) { retry(retryLevel) }
+                    chip("Retry", prominent: false) { retry(nil) }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 28)
             }
         }
         .padding(.horizontal, Theme.Space.sm)
@@ -249,6 +332,25 @@ private struct ReplyErrorNotice: View {
             RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
                 .strokeBorder(Theme.border, lineWidth: 1)
         )
+    }
+
+    private func chip(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(prominent ? Theme.text : Theme.textSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, Theme.Space.sm)
+                .frame(minHeight: 32)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
+                        .fill(prominent ? Theme.surfaceRaised : Color.clear)
+                )
+                // 32 pt chip, 44 pt touch area.
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

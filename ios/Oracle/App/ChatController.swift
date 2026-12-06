@@ -18,6 +18,17 @@ final class ChatController {
     private(set) var isGenerating = false
     private(set) var isSending = false
 
+    /// The project this chat belongs to ("" = none); for a chat not made yet, where it will be.
+    private(set) var projectId = ""
+    /// The chat's switches (web search). A chat that isn't made yet uses `draftWeb`.
+    private(set) var tools = ChatTools()
+    /// The chat's thinking level as the PC stores it ("" = Auto); for a new chat, the one chosen.
+    private(set) var effort = ""
+    /// Messages waiting to be sent when the reply finishes, oldest first (kept on the PC).
+    private(set) var queue: [QueuedMessage] = []
+    /// The web switch of a chat that isn't made yet (nil: the PC's "on in new chats" setting).
+    private(set) var draftWeb: Bool? = nil
+
     var draft = ""
     var attachments: [ImageAttachment] = []
 
@@ -43,9 +54,19 @@ final class ChatController {
     @ObservationIgnored private var showAtOnce = false
     /// "Reply finished" is said when the reply is on screen in full.
     @ObservationIgnored private var announceWhenShown = false
+    /// Where each tool step came in (message id -> step id -> gate): a step is shown once what
+    /// arrived before it is on screen.
+    @ObservationIgnored private var stepGates: [String: [String: StepGate]] = [:]
+    /// What VoiceOver was last told about each step ("message/step" -> "status|words").
+    @ObservationIgnored private var saidSteps: [String: String] = [:]
+    /// A waiting message went out as the reply finished: load the chat again to follow its reply.
+    @ObservationIgnored private var followNext = false
+    @ObservationIgnored private var loadWhenShown = false
+    @ObservationIgnored private var linkCache: (key: String, allowed: Set<String>)? = nil
 
-    init(chatId: String? = nil) {
+    init(chatId: String? = nil, projectId: String = "") {
         self.chatId = chatId
+        self.projectId = projectId
         self.isLoading = chatId != nil
     }
 
@@ -59,30 +80,97 @@ final class ChatController {
         return trimmed.isEmpty ? "New chat" : trimmed
     }
 
+    /// Something is typed or picked in the message box.
+    var hasDraft: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+    }
+
+    /// While a reply is being written, a message can wait in the chat's queue (PCs with "queue").
+    var canQueue: Bool {
+        isGenerating && chatId != nil && (app?.hasQueue ?? false)
+    }
+
     var canSend: Bool {
-        if isSending || isGenerating { return false }
-        let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return hasText || !attachments.isEmpty
+        if isSending { return false }
+        // While Oracle controls the PC every change is refused (423): nothing is sent or queued.
+        if app?.screenActive == true { return false }
+        if isGenerating && !canQueue { return false }
+        return hasDraft
+    }
+
+    /// The chat's web switch (or, for a chat not made yet, what it will start with).
+    var webSwitch: Bool {
+        guard let app, app.hasTools else { return false }
+        if chatId == nil {
+            return draftWeb ?? app.webSearchDefault
+        }
+        return tools.web
+    }
+
+    /// Web search really runs in this chat: its switch and the PC's master switch are on.
+    var webOn: Bool {
+        webSwitch && app?.webSearchMaster != false
+    }
+
+    /// The thinking level the picker shows (a level the model lacks is shown as the next one up).
+    var shownEffort: String {
+        Effort.shown(effort, offer: app?.effortOffer ?? Effort.offer(thinking: nil, effort: nil))
+    }
+
+    /// The `effort` field for send, queue and regenerate: only to a PC that lists "effort".
+    private var effortField: String? {
+        app?.hasEffort == true ? Effort.level(effort) : nil
     }
 
     /// The messages as they are on screen: of a reply that is being written out letter by letter,
-    /// the part shown so far. It counts as still being written until all of it is there.
+    /// the part shown so far, and only the steps whose earlier text is on screen. It counts as
+    /// still being written until all of it is there (so its sources, notices and actions wait).
     var visibleMessages: [ChatMessage] {
         guard let typed, let index = messages.lastIndex(where: { $0.id == typed.id }) else { return messages }
         var list = messages
         list[index].content = typed.content
         list[index].reasoning = typed.reasoning
         list[index].pending = true
+        if let gates = stepGates[typed.id], !list[index].steps.isEmpty {
+            list[index].steps = StepMerge.visibleSteps(
+                list[index].steps, gates: gates,
+                contentShown: typed.content.utf8.count, reasoningShown: typed.reasoning.utf8.count
+            )
+        }
         return list
+    }
+
+    /// Answer text has come after the last step on screen (the work row then stops saying
+    /// "Thinking…"). `message` is the message as it is on screen.
+    func answerFollowsSteps(_ message: ChatMessage) -> Bool {
+        guard let last = message.steps.last, let gate = stepGates[message.id]?[last.id] else {
+            return !message.content.isEmpty
+        }
+        return message.content.utf8.count > gate.content
+    }
+
+    /// The addresses a reply being written may link to (the live link rule), or nil when the rule
+    /// doesn't apply to it.
+    func allowedLinks(for message: ChatMessage) -> Set<String>? {
+        guard message.pending, !message.isUser, LinkRule.applies(projectId: projectId, messages: messages) else { return nil }
+        let sourceCount = messages.reduce(0) { $0 + $1.sources.count }
+        let key = "\(messages.count)|\(sourceCount)|\(messages.last(where: { $0.isUser })?.id ?? "")"
+        if let linkCache, linkCache.key == key {
+            return linkCache.allowed
+        }
+        let allowed = LinkRule.allowed(messages: messages)
+        linkCache = (key, allowed)
+        return allowed
     }
 
     /// Changes whenever the visible end of the conversation grows (used for auto-scroll).
     var tailLength: Int {
         guard let last = messages.last else { return 0 }
+        // (Steps count too: a step line that appears also grows the end.)
         if let typed, typed.id == last.id {
-            return typed.content.utf8.count + typed.reasoning.utf8.count + messages.count
+            return typed.content.utf8.count + typed.reasoning.utf8.count + messages.count + last.steps.count
         }
-        return last.content.utf8.count + last.reasoning.utf8.count + messages.count
+        return last.content.utf8.count + last.reasoning.utf8.count + messages.count + last.steps.count
     }
 
     var lastAssistantId: String? {
@@ -135,11 +223,16 @@ final class ChatController {
         showAll()
         title = chat.title
         starred = chat.starred
+        projectId = chat.projectId
+        tools = chat.tools
+        effort = chat.effort
+        queue = chat.queue
+        stepGates = [:]
         messages = chat.messages.filter { $0.role != "system" }
         isGenerating = chat.generating || messages.contains(where: { $0.pending })
     }
 
-    /// Keeps the title and star in sync with the chat list.
+    /// Keeps the title, star and project in sync with the chat list.
     func syncSummary(from list: [ChatSummary]) {
         guard let chatId, let summary = list.first(where: { $0.id == chatId }) else { return }
         if title != summary.title && !summary.title.isEmpty {
@@ -148,6 +241,14 @@ final class ChatController {
         if starred != summary.starred {
             starred = summary.starred
         }
+        if projectId != summary.projectId {
+            projectId = summary.projectId
+        }
+    }
+
+    /// The chat was moved into another project ("" = out of its project).
+    func didMove(to projectId: String) {
+        self.projectId = projectId
     }
 
     /// Called when the app returns to the foreground.
@@ -166,6 +267,8 @@ final class ChatController {
     /// Stops listening (the reply keeps being written on the PC).
     func detach() {
         isDetached = true
+        loadWhenShown = false
+        followNext = false
         showAll()
         streamTask?.cancel()
         streamTask = nil
@@ -175,6 +278,11 @@ final class ChatController {
 
     func send() async {
         guard canSend, let app, let api = app.api else { return }
+        if isGenerating {
+            // A reply is being written: the message waits in the chat's queue on the PC.
+            await queueDraft()
+            return
+        }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let pickedImages = attachments
         let images = pickedImages.map { $0.dataURL }
@@ -191,16 +299,25 @@ final class ChatController {
         var createdHere = false
         do {
             if chatId == nil {
-                let created = try await api.send(Chat.self, "POST", "/api/chats", body: NewChatRequest(title: "", systemPrompt: ""))
+                var request = NewChatRequest(title: "", systemPrompt: "")
+                if app.hasProjects && !projectId.isEmpty {
+                    request.projectId = projectId
+                }
+                if app.hasTools, let draftWeb {
+                    request.tools = ChatToolsPatch(web: draftWeb)
+                }
+                let created = try await api.send(Chat.self, "POST", "/api/chats", body: request)
                 chatId = created.id
                 title = created.title
+                projectId = created.projectId
+                tools = created.tools
                 createdHere = true
                 app.didCreateChat(created)
             }
             guard let chatId else { throw APIError.invalidResponse }
             let response = try await api.send(
                 SendResponse.self, "POST", "/api/chats/\(chatId)/send",
-                body: SendRequest(content: text, images: images)
+                body: SendRequest(content: text, images: images, effort: effortField)
             )
             if let saved = response.message, let index = messages.firstIndex(where: { $0.id == local.id }) {
                 messages[index] = saved
@@ -247,11 +364,24 @@ final class ChatController {
         }
     }
 
-    /// Writes the last reply again.
-    func retry() async {
+    /// Writes the last reply again. `force: "web_search"` makes its first step a web search
+    /// ("Search the web for this"); `effort` is the thinking level for it ("Retry with Low
+    /// thinking"), else the chat's own.
+    func retry(force: String? = nil, effort level: String? = nil) async {
         guard let chatId, let app, let api = app.api, !isGenerating, !isSending else { return }
+        var body = RegenerateRequest()
+        if let force, app.hasTools {
+            body.force = force
+        }
+        if app.hasEffort {
+            body.effort = level.map { Effort.level($0) } ?? Effort.level(effort)
+        }
         do {
-            let response = try await api.send(RegenerateResponse.self, "POST", "/api/chats/\(chatId)/regenerate", body: EmptyBody())
+            let response = try await api.send(RegenerateResponse.self, "POST", "/api/chats/\(chatId)/regenerate", body: body)
+            if app.hasEffort, let level, Effort.isLevel(level) {
+                // The PC keeps the level as the chat's own from now on.
+                effort = level == "auto" ? "" : level
+            }
             showAll()
             if let last = messages.last, !last.isUser {
                 messages.removeLast()
@@ -262,6 +392,158 @@ final class ChatController {
             replyCount += 1
             Haptics.send()
             startStream()
+        } catch {
+            app.report(error)
+        }
+    }
+
+    /// "Search the web for this": the last reply again, with a web search as its first step.
+    func searchWeb() async {
+        await retry(force: "web_search")
+    }
+
+    // MARK: Tools, thinking and the project
+
+    /// Turns web search on or off for this chat (or the chat about to be made).
+    func setWeb(_ on: Bool) async {
+        guard let app else { return }
+        guard let chatId else {
+            draftWeb = on
+            return
+        }
+        guard let api = app.api else { return }
+        let previous = tools
+        tools.web = on
+        do {
+            let updated = try await api.send(Chat.self, "PATCH", "/api/chats/\(chatId)", body: ChatPatch(tools: ChatToolsPatch(web: on)))
+            if self.chatId == chatId {
+                tools = updated.tools
+            }
+        } catch {
+            if self.chatId == chatId {
+                tools = previous
+            }
+            app.report(error)
+        }
+    }
+
+    /// Chooses the thinking level of this chat (or of the chat about to be made).
+    func setEffort(_ level: String) async {
+        guard Effort.isLevel(level), let app else { return }
+        let stored = level == "auto" ? "" : level
+        guard let chatId else {
+            effort = stored
+            return
+        }
+        guard let api = app.api else { return }
+        let previous = effort
+        effort = stored
+        Haptics.selection()
+        do {
+            let updated = try await api.send(Chat.self, "PATCH", "/api/chats/\(chatId)", body: ChatPatch(effort: level))
+            if self.chatId == chatId {
+                effort = updated.effort
+            }
+        } catch {
+            if self.chatId == chatId {
+                effort = previous
+            }
+            app.report(error)
+        }
+    }
+
+    // MARK: Waiting messages (the queue)
+
+    /// Puts the draft in the chat's queue on the PC while a reply is being written.
+    private func queueDraft() async {
+        guard let chatId, let app, let api = app.api else { return }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pickedImages = attachments
+        let images = pickedImages.map { $0.dataURL }
+        let savedDraft = draft
+        isSending = true
+        draft = ""
+        attachments = []
+        Haptics.send()
+        do {
+            let response = try await api.send(
+                QueueResponse.self, "POST", "/api/chats/\(chatId)/queue",
+                body: SendRequest(content: text, images: images, effort: effortField)
+            )
+            isSending = false
+            queue = response.queue
+            if response.sent != nil {
+                // The reply had just finished: the message went out at once.
+                replyCount += 1
+                reloadAfterSend = false
+                await load()
+                return
+            }
+            UIAccessibility.post(notification: .announcement, argument: QueueText.queued)
+        } catch {
+            isSending = false
+            if draft.isEmpty {
+                draft = savedDraft
+                attachments = pickedImages
+            }
+            app.report(error)
+        }
+        if reloadAfterSend {
+            reloadAfterSend = false
+            Task { await load() }
+        }
+    }
+
+    /// "Send now": the PC stops the reply (keeping what was written) and sends this message.
+    func sendQueuedNow(_ item: QueuedMessage) async {
+        guard let chatId, let app, let api = app.api else { return }
+        if isGenerating {
+            // What is still on its way of the stopped reply is shown at once.
+            showAtOnce = true
+            showAll()
+        }
+        do {
+            _ = try await api.send(SendResponse.self, "POST", "/api/chats/\(chatId)/queue/\(item.id)/send", body: EmptyBody())
+        } catch {
+            showAtOnce = false
+            app.report(error)
+            if (error as? APIError)?.statusCode == 404 {
+                await load()
+            }
+            return
+        }
+        queue.removeAll { $0.id == item.id }
+        replyCount += 1
+        Haptics.send()
+        await load()
+    }
+
+    /// Changes the text of a waiting message. Returns true when the edit is over (saved, or the
+    /// message isn't waiting any more).
+    func editQueued(_ item: QueuedMessage, content: String) async -> Bool {
+        guard let chatId, let app, let api = app.api else { return false }
+        do {
+            let response = try await api.send(
+                QueueResponse.self, "PATCH", "/api/chats/\(chatId)/queue/\(item.id)",
+                body: QueueEditRequest(content: content)
+            )
+            queue = response.queue
+            return true
+        } catch {
+            app.report(error)
+            if (error as? APIError)?.statusCode == 404 {
+                await load()
+                return true
+            }
+            return false
+        }
+    }
+
+    func removeQueued(_ item: QueuedMessage) async {
+        guard let chatId, let app, let api = app.api else { return }
+        do {
+            let response = try await api.send(QueueResponse.self, "DELETE", "/api/chats/\(chatId)/queue/\(item.id)", body: EmptyBody())
+            queue = response.queue
         } catch {
             app.report(error)
         }
@@ -327,9 +609,12 @@ final class ChatController {
     private func handle(_ event: StreamEvent) -> Bool {
         switch event.type {
         case "snapshot":
+            queue = event.queue
             guard let message = event.message else { return false }
-            // What the PC has so far is shown at once; only what comes after it is typed out.
+            // What the PC has so far is shown at once (its steps too); only what comes after it
+            // is typed out.
             showAll()
+            stepGates[message.id] = nil
             upsert(message)
             isGenerating = message.pending
             return !message.pending
@@ -345,7 +630,31 @@ final class ChatController {
             }
             isGenerating = true
             return false
+        case "step":
+            guard let step = event.step else { return false }
+            let index = streamingIndex(for: event.messageId)
+            let messageId = messages[index].id
+            // A new step waits behind the text and thinking that arrived before it; a change to a
+            // step that is there already shows at once.
+            var gates = stepGates[messageId] ?? [:]
+            if gates[step.id] == nil {
+                gates[step.id] = StepGate(content: messages[index].content.utf8.count, reasoning: messages[index].reasoning.utf8.count)
+                stepGates[messageId] = gates
+            }
+            messages[index].steps = StepMerge.merge(step, into: messages[index].steps)
+            messages[index].sources = StepMerge.merge(sources: event.sources, into: messages[index].sources)
+            messages[index].pending = true
+            isGenerating = true
+            announce(step, in: messageId)
+            return false
+        case "queue":
+            queue = event.queue
+            return false
         case "done":
+            queue = event.queue
+            if event.next != nil {
+                followNext = true
+            }
             if let message = event.message {
                 settleTyping(for: message)
                 upsert(message)
@@ -354,6 +663,7 @@ final class ChatController {
             }
             return true
         case "error":
+            queue = event.queue
             if let message = event.message {
                 settleTyping(for: message)
                 upsert(message)
@@ -367,6 +677,7 @@ final class ChatController {
             // right after it was asked for (no model chosen, llama.cpp stopped) or while the
             // phone was reconnecting. The event carries the PC's copy of the last reply, which
             // has the whole text, or the reason it failed.
+            queue = event.queue
             showAll()
             if let message = event.message, !message.isUser {
                 upsert(message)
@@ -389,8 +700,30 @@ final class ChatController {
         } else {
             announceWhenShown = true
         }
+        if followNext {
+            // A waiting message went out as this reply finished: follow its reply once this one
+            // is on screen in full.
+            followNext = false
+            if typed == nil {
+                Task { await load() }
+            } else {
+                loadWhenShown = true
+            }
+        }
         guard let app else { return }
         Task { await app.refreshChats() }
+    }
+
+    /// Says a step once when it starts and when it changes (never letter by letter).
+    private func announce(_ step: ToolStep, in messageId: String) {
+        let words = StepMerge.announcement(step)
+        let key = "\(step.status)|\(words)"
+        let slot = "\(messageId)/\(step.id)"
+        if saidSteps[slot] == key { return }
+        saidSteps[slot] = key
+        if !words.isEmpty {
+            UIAccessibility.post(notification: .announcement, argument: words)
+        }
     }
 
     /// The stream was refused with a 4xx answer: end the reply with a plain explanation.
@@ -489,6 +822,10 @@ final class ChatController {
         if announceWhenShown {
             announceWhenShown = false
             announceFinishedReply()
+        }
+        if loadWhenShown {
+            loadWhenShown = false
+            Task { [weak self] in await self?.load() }
         }
     }
 

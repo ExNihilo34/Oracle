@@ -1,19 +1,26 @@
 import PhotosUI
 import SwiftUI
 
-/// The composer pinned to the bottom of the chat, plus the one-line note under it.
+/// The composer pinned to the bottom of the chat, plus the one-line note under it. Messages that
+/// wait to be sent (the queue) sit above it.
 struct ComposerBar: View {
+    @Environment(AppModel.self) private var app
     let controller: ChatController
     var focus: FocusState<Bool>.Binding
 
     var body: some View {
         VStack(spacing: Theme.Space.xs) {
+            if app.hasQueue && !controller.queue.isEmpty {
+                QueueRows(controller: controller)
+                    .transition(.opacity)
+            }
             ComposerBox(controller: controller, focus: focus)
             ComposerNote(controller: controller)
         }
         .padding(.horizontal, Theme.Space.sm)
         .padding(.top, Theme.Space.xs)
         .padding(.bottom, Theme.Space.xs)
+        .animation(Theme.Motion.menu, value: controller.queue.count)
         .frame(maxWidth: 768)
         .frame(maxWidth: .infinity)
         .background(
@@ -35,6 +42,17 @@ private struct ComposerBox: View {
     @Bindable var controller: ChatController
     var focus: FocusState<Bool>.Binding
     @State private var pickerItems: [PhotosPickerItem] = []
+    /// The "+" sheet (PCs with tools), and what opens once it has closed.
+    @State private var showTools = false
+    @State private var toolsFollowUp: ToolsFollowUp? = nil
+    @State private var showPhotos = false
+
+    private var placeholder: String {
+        if controller.isEmpty && !controller.projectId.isEmpty && app.hasProjects {
+            return ProjectText.placeholder
+        }
+        return "How can I help you today?"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -44,7 +62,7 @@ private struct ComposerBox: View {
             TextField(
                 "Message",
                 text: $controller.draft,
-                prompt: Text("How can I help you today?").foregroundColor(Theme.textTertiary),
+                prompt: Text(placeholder).foregroundColor(Theme.textTertiary),
                 axis: .vertical
             )
             .font(.body)
@@ -58,8 +76,22 @@ private struct ComposerBox: View {
             HStack(spacing: Theme.Space.xxs) {
                 attachButton
                 Spacer(minLength: Theme.Space.xs)
+                // When the row is narrow, the model name is shortened first, never these.
+                if controller.webOn {
+                    WebSearchPill(controller: controller)
+                        .layoutPriority(1)
+                }
+                if app.hasEffort {
+                    EffortButton(controller: controller)
+                        .layoutPriority(1)
+                }
                 ModelButton()
+                if controller.canQueue && controller.hasDraft {
+                    QueueButton(controller: controller)
+                        .layoutPriority(1)
+                }
                 SendButton(controller: controller)
+                    .layoutPriority(1)
             }
         }
         // The bottom row's buttons have 44 pt touch areas around 32 pt circles: these insets
@@ -82,11 +114,36 @@ private struct ComposerBox: View {
         .onChange(of: pickerItems) { _, items in
             loadImages(items)
         }
+        .photosPicker(isPresented: $showPhotos, selection: $pickerItems, maxSelectionCount: 4, matching: .images)
+        .sheet(isPresented: $showTools, onDismiss: afterTools) {
+            ToolsSheet(controller: controller, followUp: $toolsFollowUp)
+                .environment(app)
+        }
+    }
+
+    /// The tools sheet has closed: open what was chosen in it.
+    private func afterTools() {
+        let next = toolsFollowUp
+        toolsFollowUp = nil
+        if next == .pictures {
+            showPhotos = true
+        } else if next == .models {
+            app.showModelPicker = true
+        }
     }
 
     @ViewBuilder
     private var attachButton: some View {
-        if app.visionAvailable {
+        if app.hasTools {
+            // Pictures and the web search switch (design 1.1, "The tools menu").
+            Button {
+                showTools = true
+            } label: {
+                Image(systemName: "plus")
+            }
+            .buttonStyle(IconButtonStyle())
+            .accessibilityLabel("Add pictures and tools")
+        } else if app.visionAvailable {
             PhotosPicker(selection: $pickerItems, maxSelectionCount: 4, matching: .images) {
                 Image(systemName: "plus")
             }
@@ -266,7 +323,14 @@ private struct ComposerNote: View {
 
     var body: some View {
         Group {
-            if app.isModelLoading, let status = app.status {
+            if app.screenActive {
+                // Every change is refused while Oracle controls the PC (423).
+                Text(ScreenBanner.composerLine)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if app.isModelLoading, let status = app.status {
                 VStack(spacing: 6) {
                     Text("Loading \(status.model.displayName) · \(Format.percent(status.model.progress))")
                         .font(.caption)
@@ -287,9 +351,20 @@ private struct ComposerNote: View {
                 }
                 .buttonStyle(.plain)
             } else if controller.isEmpty {
-                Text("Runs privately on your PC.")
+                if controller.webOn {
+                    Label {
+                        Text("Runs on your PC. Web search is on: search words go to the internet.")
+                    } icon: {
+                        Image(systemName: "globe")
+                    }
                     .font(.caption)
                     .foregroundStyle(Theme.textTertiary)
+                    .multilineTextAlignment(.center)
+                } else {
+                    Text("Runs privately on your PC.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textTertiary)
+                }
             }
         }
         .frame(maxWidth: .infinity)

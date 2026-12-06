@@ -29,6 +29,14 @@ Everything runs on your own computer: nothing you type is sent to an AI company.
   and every new device has to be paired with a short-lived code shown on the PC.
 * **Works with other apps.** Oracle offers the standard OpenAI-style API, so other chat apps, code
   editors and scripts can use your local models too, each with its own API key.
+* **Tools, like the Claude app.** The model can search the web and read pages (with numbered
+  sources you can open), answer from your own files in **Projects**, and, on the PC only and when
+  you switch it on, use the mouse and keyboard for short jobs, asking you before every single
+  action. Everything stays free: no accounts, no keys, nothing to pay.
+* **You decide how hard it thinks.** The **Thinking** button in the message box offers Auto, Off,
+  Low, Medium and High for models that can think before they answer.
+* **Type while it answers.** Messages you send while a reply is being written line up and go out
+  one after another. **Send now** stops the reply and sends that message at once.
 
 ## Install (Windows 10 or 11)
 
@@ -74,8 +82,8 @@ The step-by-step guide is in **[docs/SETUP.md](docs/SETUP.md)**. In short:
 3. Open **Settings → Connect iPhone** and scan the code with the iPhone's camera.
 4. In Safari, tap **Share → Add to Home Screen**. Oracle now opens like an app.
 
-There is also a native iPhone app in [`ios/`](ios/README.md) for chatting and switching models,
-built with Xcode on a Mac. It is free to install on your own phone (it needs re-installing every
+There is also a native iPhone app in [`ios/`](ios/README.md) for chatting, switching models, web
+search, Projects and the Thinking level, built with Xcode on a Mac. It is free to install on your own phone (it needs re-installing every
 7 days with a free Apple account).
 
 ## Use Oracle from other apps
@@ -108,18 +116,43 @@ are listed under **Paired devices**, where you can remove one at any time.
 | Free your graphics card (e.g. for a game) | Model picker → **Unload model**, or right-click the tray icon |
 | Get more models | Model picker → **Get more models…** |
 | Stop a reply | The square button, or `Esc` |
+| Send another message while it answers | Type it and press `Enter`: it waits above the message box. **Send now** sends it at once, the pencil changes it, the **×** removes it |
+| Let the model search the web | **+** in the message box → **Web search** (for this chat). **Settings → Tools** switches it on for new chats |
+| Make it think more, or less | The **Thinking** button next to the model name: Auto, Off, Low, Medium or High |
+| Give the model your files and instructions | **Projects** in the sidebar → **New project**, then add files (PDF, Word, text and more) and start a chat in it |
+| Let the model use the mouse and keyboard (PC only) | First **Settings → Tools → Screen control**: **Check this PC**, **Test this model**, then switch it on. Then **+** → **Screen control** in a chat |
 | Quit Oracle | Right-click the tray icon (bottom-right of the screen) → **Quit Oracle** |
+
+### Tools, said honestly
+
+* **Web search** asks DuckDuckGo, Mojeek and Wikipedia (or your own SearXNG, if you have one),
+  with no account and no key. Only the search words the model writes and the pages it opens
+  leave your PC, never your chat itself. Small models search less well than big ones: Oracle
+  tells you when a search didn't work.
+* **Projects** keep files and instructions together. When everything fits in the model's memory
+  it reads all of it; otherwise it looks up the parts it needs. The files stay on your PC.
+* **Screen control** is off until you switch it on in Settings, works only on the PC itself (a
+  phone or another device can never start it or say yes to an action) and asks before every
+  action: a bar at the top of the screen shows what the model wants to do, `F8` allows it, `F9`
+  skips it, `Esc` stops everything. It is slow (often 10 to 30 seconds per step), it works best
+  with large models, and it is not for banking, shopping, passwords or anything you could not
+  easily undo.
 
 ## Privacy and security
 
-* The AI runs entirely on your PC. Oracle never sends your chats anywhere.
+* The AI runs entirely on your PC. Oracle never sends your chats anywhere. With web search on in
+  a chat, only the search words and the addresses of the pages the model opens go out (see
+  [Tools, said honestly](#tools-said-honestly)). Text from the web, a file or the screen is
+  marked as outside text, so a page can't pose as you or as Oracle.
 * llama.cpp only listens on your own PC, protected by a secret key that Oracle keeps to itself.
 * Other devices must be paired with a code shown on the PC. A code is valid for 10 minutes and
   works up to three times, so the same code also connects the Home Screen app on that iPhone.
   Afterwards, look at **Paired devices** in **Settings → Connect iPhone** and remove anything
   you don't recognise. Paired devices and API keys can be removed there at any time.
 * Some things can only be done on the PC itself: connecting new devices, creating API keys,
-  changing remote access, installing llama.cpp and adding model folders.
+  changing remote access, installing llama.cpp, adding model folders and anything to do with
+  screen control. While the model controls the screen, Oracle accepts no changes from anywhere
+  (only **Stop**).
 * Remote access uses Tailscale's private network (never "Funnel", which would make it public).
 
 ## Troubleshooting
@@ -143,6 +176,10 @@ are listed under **Paired devices**, where you can remove one at any time.
 * **A reply ends with "This reply was cut off…"**: the chat has grown past what the model can
   keep in view at once. Start a new chat, or raise **Context size** for that model in
   **Settings → Models**.
+* **Web search, Projects or screen control don't work well**: on the PC, open **Settings → About**
+  and click **Save a test report**. After a few minutes a text file appears on your Desktop that
+  says what works on this PC with this model (tool calls, web search, screen control). It holds
+  no chats and no file names, so you can share it.
 * **Something else**: **Settings → Logs** shows what Oracle and llama.cpp are doing. You can copy
   the log into an issue on this repository. Issues are public, and the log can contain your
   Windows user name, folder names, network addresses and the names of your devices: read it
@@ -169,7 +206,7 @@ python tools/ui_preview.py --remote                # ...as a paired device (or o
 python tools/ui_preview.py --unauth                # ...as this PC with "Require pairing on this PC too" on
 node --test tests/web/*.test.mjs                   # web app unit tests (Node 22)
 node tests/web/smoke.mjs                           # web app smoke test (needs Playwright)
-python tools/e2e_real.py                           # end-to-end with a real llama.cpp build
+python tools/e2e_real.py                           # end-to-end with a real llama.cpp build and tiny model
 python tools/e2e_real.py --check-builds            # llama.cpp has a download for every graphics card
 ```
 

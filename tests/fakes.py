@@ -501,6 +501,60 @@ class FakeBackend:
         self._chat(chat_id)
         await self._cancel(chat_id)
 
+    # the queue (a simple model of ChatManager's: no automatic send in the fake)
+
+    async def queue_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
+                            from_pc: bool = False, via: str = "", effort: Optional[str] = None
+                            ) -> tuple[list[dict[str, Any]], Optional[tuple[dict[str, Any], str]]]:
+        self._call("queue_message", chat_id, content, images, from_pc=from_pc, via=via, **_given(effort=effort))
+        chat = self._chat(chat_id)
+        queue = chat.setdefault("queue", [])
+        if chat_id not in self._tasks and not queue:
+            sent = await self.send_message(chat_id, content, images, from_pc=from_pc, via=via, effort=effort)
+            return copy.deepcopy(queue), sent
+        if len(queue) >= 10:
+            raise UserError("You can line up to 10 messages.", 409)
+        item: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "content": content, "createdAt": _now()}
+        if images:
+            item["images"] = list(images)
+        if via:
+            item["via"] = via
+        if effort is not None:
+            item["effort"] = effort
+        queue.append(item)
+        return copy.deepcopy(queue), None
+
+    def _queued(self, chat_id: str, item_id: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        queue = self._chat(chat_id).setdefault("queue", [])
+        item = next((q for q in queue if q["id"] == item_id), None)
+        if item is None:
+            raise NotFound("That message isn't waiting any more.")
+        return queue, item
+
+    async def edit_queued(self, chat_id: str, item_id: str, content: str, *, from_pc: bool = False,
+                          by: str = "") -> list[dict[str, Any]]:
+        self._call("edit_queued", chat_id, item_id, content, from_pc=from_pc, by=by)
+        queue, item = self._queued(chat_id, item_id)
+        if not content.strip() and not item.get("images"):
+            raise UserError("Type a message or attach an image first.", 400)
+        item["content"] = content
+        return copy.deepcopy(queue)
+
+    async def remove_queued(self, chat_id: str, item_id: str) -> list[dict[str, Any]]:
+        self._call("remove_queued", chat_id, item_id)
+        chat = self._chat(chat_id)
+        chat["queue"] = [q for q in chat.get("queue", []) if q["id"] != item_id]
+        return copy.deepcopy(chat["queue"])
+
+    async def send_queued_now(self, chat_id: str, item_id: str, *, from_pc: bool = False,
+                              by: str = "") -> tuple[dict[str, Any], str]:
+        self._call("send_queued_now", chat_id, item_id, from_pc=from_pc, by=by)
+        queue, item = self._queued(chat_id, item_id)
+        queue.remove(item)
+        await self._cancel(chat_id)
+        return await self.send_message(chat_id, item["content"], item.get("images"), from_pc=from_pc,
+                                       via=item.get("via", "") if from_pc else by)
+
     async def stream_chat(self, chat_id: str) -> AsyncIterator[dict[str, Any]]:
         """snapshot (or idle), then deltas, then done/error. Ends afterwards."""
         self._call("stream_chat", chat_id)

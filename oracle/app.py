@@ -9,10 +9,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import datetime
 import json
 import logging
 import math
 import os
+import platform
 import re
 import sys
 import threading
@@ -25,6 +27,7 @@ from urllib.parse import urlsplit
 
 from oracle import APP_NAME, __version__
 from oracle import chats as chats_mod
+from oracle import diagnose as diagnose_mod
 from oracle import engine as engine_mod
 from oracle import hardware as hardware_mod
 from oracle import llamasrv
@@ -52,7 +55,6 @@ from oracle.schema import (
     Model,
     ModelSettings,
     NotFound,
-    NotYet,
     Project,
     ProjectFile,
     ProjectSummary,
@@ -285,6 +287,7 @@ class App:
         # elsewhere: then screen control simply isn't available, but its banner and Stop are.
         backend = screen_mod.make_backend()
         self.screen_testing = isinstance(backend, screen_mod.TestScreen)
+        self._diagnosing = False  # "Save a test report" is running
         self.screen: Any = screen_mod.ScreenController(
             backend, settings=lambda: self.config.get()["settings"], state=self.toolstate,
             shots_dir=self.paths.screens_dir, on_change=self._emit, names=self._screen_names,
@@ -302,7 +305,8 @@ class App:
         self.chat_manager = chats_mod.ChatManager(
             self.chat_store, self._complete, self._current_model, self._ensure_loaded,
             sees_pictures=self._model_vision, tools=self.toolkit, control_tags=self._control_tags,
-            load_epoch=lambda: self.caps.epoch, effort=self._effort)
+            load_epoch=lambda: self.caps.epoch, effort=self._effort, sender=self._send_queued,
+            blocked=lambda: bool(self.screen.active_chat()))
         cfg = self.config.get()
         # remote.json remembers the port last shared through Tailscale, so that share is still
         # recognised as Oracle's own after the port changes (--port).
@@ -482,7 +486,7 @@ class App:
         """Status.features: the parts of the toolkit this Oracle really has. Clients show
         Projects, the tools menu and the screen-control banner only for a name listed here."""
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
-        return [name for name, part in parts if part is not None] + ["effort"]
+        return [name for name, part in parts if part is not None] + ["effort", "queue"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -2116,6 +2120,43 @@ class App:
             self._device_wrote([chat_id], "")
         return started
 
+    # the queue: messages typed while a reply is being written (oracle.chats, queue_add)
+
+    async def queue_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
+                            from_pc: bool = False, via: str = "", effort: Optional[str] = None
+                            ) -> tuple[list, Optional[tuple[Message, str]]]:
+        if images and not self._model_vision(self.config.get()["lastModelId"]):
+            raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
+        result = await self.chat_manager.queue_add(chat_id, content, images or [], via=via, effort=effort)
+        if not from_pc:
+            self._device_wrote([chat_id], via)
+        return result
+
+    async def edit_queued(self, chat_id: str, item_id: str, content: str, *, from_pc: bool = False,
+                          by: str = "") -> list:
+        queue = await self.chat_manager.queue_edit(chat_id, item_id, content)
+        if not from_pc:
+            self._device_wrote([chat_id], by)
+        return queue
+
+    async def remove_queued(self, chat_id: str, item_id: str) -> list:
+        return await self.chat_manager.queue_remove(chat_id, item_id)
+
+    async def send_queued_now(self, chat_id: str, item_id: str, *, from_pc: bool = False,
+                              by: str = "") -> tuple[Message, str]:
+        # Pressed at the PC: the message goes out as the one who typed it (its "via"). Pressed on
+        # another device: as sent from that device (so a message typed at the PC can't start
+        # screen control from a phone).
+        return await self.chat_manager.queue_send_now(chat_id, item_id, stop=self.stop_generation,
+                                                      via=None if from_pc else by)
+
+    async def _send_queued(self, chat_id: str, item: dict) -> tuple[Message, str]:
+        """How a waiting message is sent (automatically, or with "Send now"): as if it had just
+        been sent by whoever typed it, with every check of a send."""
+        via = item.get("via") if isinstance(item.get("via"), str) else ""
+        return await self.send_message(chat_id, item.get("content") or "", item.get("images") or None,
+                                       from_pc=via == "pc", via=via, effort=item.get("effort"))
+
     async def stop_generation(self, chat_id: str) -> None:
         if self.screen.active_chat() == chat_id:
             self.screen.stop("chat")  # (the run's notice goes on the reply, then it stops)
@@ -2288,7 +2329,105 @@ class App:
         await asyncio.to_thread(self.screen.purge, everything=True)
 
     async def diagnose(self) -> dict:
-        raise NotYet()
+        """"Save a test report" (oracle.diagnose): the checks only this PC can answer, written to
+        the Desktop. Takes minutes; 409 while a reply is being written, a screen run is active
+        or a report is already being made."""
+        if self._diagnosing:
+            raise UserError("A test report is already being made. Wait for it to finish.", 409)
+        if self.chat_manager.busy():
+            raise UserError("Oracle is writing a reply right now. Wait for it to finish, then try again.", 409)
+        if self.screen.active_chat():
+            raise UserError(MSG_LOCKED_PC, 409)
+        self._diagnosing = True
+        try:
+            folder = await asyncio.to_thread(diagnose_mod.desktop_folder)
+            today = datetime.date.today()
+            path = await asyncio.to_thread(diagnose_mod.report_path, folder, today)
+            facts, checks = await self._report_parts(path.with_suffix(""))
+            sections = await diagnose_mod.run_checks(checks)
+            text = diagnose_mod.render(facts(), sections)
+            await asyncio.to_thread(diagnose_mod.save, text, path)
+        finally:
+            self._diagnosing = False
+        log.info("Test report saved: %s", path.name)
+        return {"path": str(path), "message": f"Saved to your Desktop: {path.name}"}
+
+    async def _report_parts(self, pages_dir: Path) -> tuple[Any, list]:
+        """The header facts (a function: read after the checks, so the display scaling of "Check
+        this PC" is in it) and the checks of the test report."""
+        found: dict[str, Any] = {}
+        mid = self.config.get()["lastModelId"]
+        st = self.status()
+        model = st.get("model") or {}
+        loaded = bool(mid) and model.get("state") in ("loaded", "sleeping")
+        caps = await self.caps.current(mid) if loaded else None
+
+        def facts() -> list[tuple[str, str]]:
+            eng = st.get("engine") or {}
+            settings = self.config.get()["settings"]
+            out = [("Oracle", __version__), ("Windows" if sys.platform == "win32" else "System", platform.platform()),
+                   ("llama.cpp", " · ".join(x for x in (eng.get("version"), eng.get("backend")) if x) or "not installed"),
+                   ("This PC", (st.get("hardware") or {}).get("text") or "not known")]
+            if found.get("scaling"):
+                out.append(("Display scaling", f"{found['scaling']} %"))
+            if loaded:
+                out += [("Model", model.get("name") or mid),
+                        ("Context size", f"{caps.n_ctx:,} tokens" if caps and caps.n_ctx else "not known"),
+                        ("Uses tools", "yes" if caps and caps.tools else "no"),
+                        ("Thinks", "yes" if caps and caps.thinking else "no" if caps and caps.thinking is False else "not known"),
+                        ("Sees pictures", "yes" if self._model_vision(mid) else "no")]
+            else:
+                out.append(("Model", "none loaded (the model checks were skipped)"))
+            out += [("Web search", "on" if settings.get("webSearch") is True else "off"),
+                    ("Screen control", "on" if settings.get("screenControl") is True else "off")]
+            return out
+
+        def need_model() -> None:
+            if not loaded:
+                raise UserError("no model is loaded. Load one, then save the report again.")
+
+        async def pc_check() -> list[str]:
+            if sys.platform != "win32" and not self.screen_testing:
+                raise UserError("screen control works on Windows only.")
+            result = await self.screen.check_pc()
+            found["scaling"] = result.get("scaling") or 0
+            return [result.get("message") or ("Pass" if result.get("ok") else "Fail"),
+                    *[f"- {p}" for p in result.get("problems") or []][1:]]
+
+        async def model_test() -> list[str]:
+            need_model()
+            if sys.platform != "win32" and not self.screen_testing:
+                raise UserError("screen control works on Windows only.")
+            result = await self.screen_test()
+            return [str(result.get("message") or ""),
+                    f"Hits: {result.get('hits', 0)} of {result.get('total', 0)} · "
+                    f"about {round(float(result.get('secondsPerAnswer') or 0))} seconds per answer"]
+
+        async def tool_call() -> list[str]:
+            need_model()
+            if caps is None or not caps.tools:
+                raise UserError("this model can't use tools.")
+            off = llamasrv.effort_fields("off", caps)  # (a quick, deterministic answer)
+            return await diagnose_mod.tool_call_check(self._complete, mid, off if isinstance(off, dict) else None)
+
+        async def control_tokens() -> list[str]:
+            need_model()
+            client = self._router_client()
+            if client is None:
+                raise UserError("llama.cpp isn't running.")
+
+            async def tokenize(text: str, special: bool) -> Optional[list[int]]:
+                return await client.tokenize(mid, text, parse_special=special)
+
+            return await diagnose_mod.control_token_check(tokenize, caps.control_tags if caps else ())
+
+        async def search() -> list[str]:
+            entries = await self.toolkit.search.probe(pages_dir)
+            return diagnose_mod.search_lines(entries)
+
+        checks = [("Check this PC (screen control)", pc_check), ("Test this model (screen control)", model_test),
+                  ("Tool call", tool_call), ("Control tokens", control_tokens), ("Web search", search)]
+        return facts, checks
 
     def locked_reason(self, *, from_pc: bool) -> str:
         """Empty normally; while Oracle controls the screen, the sentence a caller gets with 423

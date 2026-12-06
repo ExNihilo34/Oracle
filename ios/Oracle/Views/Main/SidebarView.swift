@@ -13,6 +13,9 @@ struct SidebarView: View {
     var body: some View {
         List {
             newChatRow
+            if app.hasProjects {
+                projectsRow
+            }
             listContent
         }
         .listStyle(.plain)
@@ -60,6 +63,31 @@ struct SidebarView: View {
         .listRowInsets(EdgeInsets(top: 4, leading: Theme.Space.xs, bottom: 4, trailing: Theme.Space.xs))
         .listRowSeparator(.hidden)
         .listRowBackground(rowBackground(selected: app.chat.isEmpty))
+    }
+
+    /// Projects (PCs that list "projects"): opens the Projects sheet.
+    private var projectsRow: some View {
+        Button {
+            app.openProjects()
+            didNavigate()
+        } label: {
+            HStack(spacing: Theme.Space.sm) {
+                Image(systemName: "folder")
+                    .font(.body.weight(Theme.iconWeight))
+                    .foregroundStyle(Theme.textSecondary)
+                Text("Projects")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Theme.Space.sm)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 0, leading: Theme.Space.xs, bottom: 4, trailing: Theme.Space.xs))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
     }
 
     @ViewBuilder
@@ -124,7 +152,7 @@ struct SidebarView: View {
             app.openChat(chat.id)
             didNavigate()
         } label: {
-            ChatRow(chat: chat, isCurrent: isCurrent)
+            ChatRow(chat: chat, isCurrent: isCurrent, projectName: app.projectName(chat.projectId))
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 1, leading: Theme.Space.xs, bottom: 1, trailing: Theme.Space.xs))
@@ -164,6 +192,13 @@ struct SidebarView: View {
             } label: {
                 Label("Rename", systemImage: "pencil")
             }
+            if app.hasProjects {
+                Button {
+                    app.beginMove(ref)
+                } label: {
+                    Label("Move to project…", systemImage: "folder")
+                }
+            }
             Button(role: .destructive) {
                 app.deleting = ref
             } label: {
@@ -192,10 +227,11 @@ struct SidebarView: View {
     }
 }
 
-/// One chat in the list.
+/// One chat in the list (with its project's name as a quiet suffix).
 private struct ChatRow: View {
     let chat: ChatSummary
     let isCurrent: Bool
+    var projectName: String? = nil
 
     var body: some View {
         HStack(spacing: Theme.Space.xs) {
@@ -209,6 +245,14 @@ private struct ChatRow: View {
                 .foregroundStyle(isCurrent ? Theme.text : Theme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .layoutPriority(1)
+            if let projectName {
+                Text(verbatim: projectName)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
             Spacer(minLength: Theme.Space.xs)
             if chat.generating {
                 PulsingDot(color: Theme.accent, size: 6)

@@ -5,6 +5,10 @@ struct MessageRowModel: Identifiable, Equatable {
     let message: ChatMessage
     let showModelLabel: Bool
     let isLast: Bool
+    /// A reply with steps that is being written: answer text has come after its last step.
+    var writing = false
+    /// The live link rule: the addresses this reply may link to while it is written (nil: all).
+    var allowedLinks: Set<String>? = nil
 
     var id: String { message.id }
 }
@@ -65,6 +69,10 @@ struct ConversationView: View {
             }
             .animation(Theme.Motion.menu, value: isAtBottom)
         }
+        // Only http, https and mailto addresses are ever opened from a reply.
+        .environment(\.openURL, OpenURLAction { url in
+            SafeLink.mayOpen(url) ? .systemAction : .discarded
+        })
     }
 
     private var rows: [MessageRowModel] {
@@ -81,7 +89,14 @@ struct ConversationView: View {
                     lastModel = name
                 }
             }
-            result.append(MessageRowModel(message: message, showModelLabel: showLabel, isLast: index == messages.count - 1))
+            var row = MessageRowModel(message: message, showModelLabel: showLabel, isLast: index == messages.count - 1)
+            if message.pending && !message.isUser {
+                if !message.steps.isEmpty {
+                    row.writing = controller.answerFollowsSteps(message)
+                }
+                row.allowedLinks = controller.allowedLinks(for: message)
+            }
+            result.append(row)
         }
         return result
     }

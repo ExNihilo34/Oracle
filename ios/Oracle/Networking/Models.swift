@@ -68,10 +68,18 @@ struct CurrentModel: Decodable, Equatable {
     var progress: Double = 0
     var message = ""
     var vision = false
+    /// Can use tools; nil = not known yet (the PC decides when a message is sent).
+    var tools: Bool?
+    /// The real context size of the loaded model (Oracle 2.0).
+    var contextSize: Int?
+    /// Can think before it answers; nil = not known (every thinking level is offered).
+    var thinking: Bool?
+    /// The thinking levels offered besides "auto"; nil = not known (every level).
+    var effort: [String]?
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case id, name, state, progress, message, vision }
+    enum CodingKeys: String, CodingKey { case id, name, state, progress, message, vision, tools, contextSize, thinking, effort }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -81,6 +89,10 @@ struct CurrentModel: Decodable, Equatable {
         progress = c.value(.progress, default: 0)
         message = c.value(.message, default: "")
         vision = c.value(.vision, default: false)
+        tools = c.maybe(.tools)
+        contextSize = c.maybe(.contextSize)
+        thinking = c.maybe(.thinking)
+        effort = c.optionalList(.effort)
     }
 
     var displayName: String { name.isEmpty ? id : name }
@@ -150,10 +162,15 @@ struct OracleStatus: Decodable, Equatable {
     var remote = RemoteStatus()
     var hardware = HardwareSummary()
     var firstRun = false
+    /// What this PC's Oracle can do ("tools", "projects", "screen", "effort", "queue"). Empty on an
+    /// Oracle 1.0.x PC: the app then looks and works as before. Never compare version numbers.
+    var features: [String] = []
+    /// Screen control (absent on a PC without it).
+    var screen: ScreenStatus?
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun }
+    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -165,6 +182,8 @@ struct OracleStatus: Decodable, Equatable {
         remote = c.value(.remote, default: RemoteStatus())
         hardware = c.value(.hardware, default: HardwareSummary())
         firstRun = c.value(.firstRun, default: false)
+        features = c.list(.features)
+        screen = c.maybe(.screen)
     }
 }
 
@@ -187,10 +206,14 @@ struct AIModel: Decodable, Equatable, Identifiable {
     var fitText = ""
     var usable = true
     var problem = ""
+    /// Can use tools, as seen the last time it was loaded; nil = never loaded.
+    var tools: Bool?
+    /// Can think before it answers, as seen the last time it was loaded; nil = not known.
+    var thinking: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, name, quant, params, arch, sizeBytes, contextMax, vision, source, state, progress
-        case current, fit, fitText, usable, problem
+        case current, fit, fitText, usable, problem, tools, thinking
     }
 
     init(from decoder: Decoder) throws {
@@ -211,6 +234,8 @@ struct AIModel: Decodable, Equatable, Identifiable {
         fitText = c.value(.fitText, default: "")
         usable = c.value(.usable, default: true)
         problem = c.value(.problem, default: "")
+        tools = c.maybe(.tools)
+        thinking = c.maybe(.thinking)
     }
 
     var displayName: String { name.isEmpty ? id : name }
@@ -237,8 +262,10 @@ struct MessageStats: Decodable, Equatable {
     var tokensPerSecond: Double?
     var durationMs: Int?
     var thinkingMs: Int?
+    /// Model calls in this reply (absent or 1 = a plain reply).
+    var steps: Int?
 
-    enum CodingKeys: String, CodingKey { case promptTokens, completionTokens, tokensPerSecond, durationMs, thinkingMs }
+    enum CodingKeys: String, CodingKey { case promptTokens, completionTokens, tokensPerSecond, durationMs, thinkingMs, steps }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -247,6 +274,7 @@ struct MessageStats: Decodable, Equatable {
         tokensPerSecond = c.maybe(.tokensPerSecond)
         durationMs = c.maybe(.durationMs)
         thinkingMs = c.maybe(.thinkingMs)
+        steps = c.maybe(.steps)
     }
 }
 
@@ -264,11 +292,24 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
     var error = ""
     /// The reply was cut off because the model's context filled up while it was written.
     var truncated = false
+    /// What the tools did in this reply, in order (Oracle 2.0).
+    var steps: [ToolStep] = []
+    /// What the reply could cite, numbered from 1.
+    var sources: [Source] = []
+    /// Quiet lines under the reply.
+    var notices: [String] = []
+    /// The PC's one-line summary of the work ("Thought for 9 s · Searched the web").
+    var stepsSummary = ""
+    /// The thinking level the reply was written with ("" = Auto).
+    var effort = ""
+    /// Set on a reply that thought until it ran out of room: the level its Retry offers.
+    var retryEffort = ""
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, images, reasoning, modelId, modelName, createdAt, stats, pending, error, truncated
+        case steps, sources, notices, stepsSummary, effort, retryEffort
     }
 
     init(from decoder: Decoder) throws {
@@ -285,6 +326,12 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
         pending = c.value(.pending, default: false)
         error = c.value(.error, default: "")
         truncated = c.value(.truncated, default: false)
+        steps = c.list(.steps)
+        sources = c.list(.sources)
+        notices = Array((c.list(.notices) as [String]).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.prefix(5))
+        stepsSummary = c.value(.stepsSummary, default: "")
+        effort = c.value(.effort, default: "")
+        retryEffort = c.value(.retryEffort, default: "")
     }
 
     var isUser: Bool { role == "user" }
@@ -322,8 +369,19 @@ struct Chat: Decodable, Equatable, Identifiable {
     var messages: [ChatMessage] = []
     var generating = false
     var starred = false
+    /// The project this chat belongs to ("" = none).
+    var projectId = ""
+    /// The chat's switches (absent = web search off).
+    var tools = ChatTools()
+    /// The chat's thinking level ("" = Auto).
+    var effort = ""
+    /// Messages waiting to be sent after the reply, oldest first.
+    var queue: [QueuedMessage] = []
 
-    enum CodingKeys: String, CodingKey { case id, title, systemPrompt, createdAt, updatedAt, messages, generating, starred }
+    enum CodingKeys: String, CodingKey {
+        case id, title, systemPrompt, createdAt, updatedAt, messages, generating, starred
+        case projectId, tools, effort, queue
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -335,6 +393,10 @@ struct Chat: Decodable, Equatable, Identifiable {
         messages = c.value(.messages, default: [ChatMessage]())
         generating = c.value(.generating, default: false)
         starred = c.value(.starred, default: false)
+        projectId = c.value(.projectId, default: "")
+        tools = c.value(.tools, default: ChatTools())
+        effort = c.value(.effort, default: "")
+        queue = c.list(.queue)
     }
 }
 
@@ -346,8 +408,10 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
     var generating = false
     var messages = 0
     var starred = false
+    /// The project this chat belongs to ("" = none).
+    var projectId = ""
 
-    init(id: String, title: String, updatedAt: Date?, preview: String, generating: Bool, messages: Int, starred: Bool) {
+    init(id: String, title: String, updatedAt: Date?, preview: String, generating: Bool, messages: Int, starred: Bool, projectId: String = "") {
         self.id = id
         self.title = title
         self.updatedAt = updatedAt
@@ -355,6 +419,7 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
         self.generating = generating
         self.messages = messages
         self.starred = starred
+        self.projectId = projectId
     }
 
     init(chat: Chat) {
@@ -365,11 +430,12 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
             preview: "",
             generating: chat.generating,
             messages: chat.messages.count,
-            starred: chat.starred
+            starred: chat.starred,
+            projectId: chat.projectId
         )
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, updatedAt, preview, generating, messages, starred }
+    enum CodingKeys: String, CodingKey { case id, title, updatedAt, preview, generating, messages, starred, projectId }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -380,6 +446,7 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
         generating = c.value(.generating, default: false)
         messages = c.value(.messages, default: 0)
         starred = c.value(.starred, default: false)
+        projectId = c.value(.projectId, default: "")
     }
 
     var displayTitle: String {
@@ -388,7 +455,7 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
     }
 }
 
-/// One event of GET /api/chats/{id}/stream. type: snapshot | delta | done | error | idle.
+/// One event of GET /api/chats/{id}/stream. type: snapshot | delta | step | queue | done | error | idle.
 struct StreamEvent: Decodable {
     var type = ""
     var messageId = ""
@@ -396,8 +463,17 @@ struct StreamEvent: Decodable {
     var reasoning = ""
     var message: ChatMessage?
     var error = ""
+    /// "step": the whole step (insert it, or replace the one with the same id). nil when it
+    /// couldn't be read (no id): the event is then ignored.
+    var step: ToolStep?
+    /// "step": new or changed sources of the reply.
+    var sources: [Source] = []
+    /// "queue", and snapshot / idle / done / error: the chat's waiting messages (absent = none).
+    var queue: [QueuedMessage] = []
+    /// "done": the waiting message that went out next (follow its reply).
+    var next: NextReply?
 
-    enum CodingKeys: String, CodingKey { case type, messageId, content, reasoning, message, error }
+    enum CodingKeys: String, CodingKey { case type, messageId, content, reasoning, message, error, step, sources, queue, next }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -407,6 +483,10 @@ struct StreamEvent: Decodable {
         reasoning = c.value(.reasoning, default: "")
         message = c.maybe(.message)
         error = c.value(.error, default: "")
+        step = c.maybe(.step)
+        sources = c.list(.sources)
+        queue = c.list(.queue)
+        next = c.maybe(.next)
     }
 }
 
@@ -472,12 +552,19 @@ struct RegenerateResponse: Decodable {
 
 struct OracleSettings: Decodable {
     var userName = ""
+    /// The PC's master switch for web search (nil on a PC without it). Read only: the phone
+    /// changes no settings.
+    var webSearch: Bool?
+    /// New chats start with web search switched on.
+    var webSearchDefault = false
 
-    enum CodingKeys: String, CodingKey { case userName }
+    enum CodingKeys: String, CodingKey { case userName, webSearch, webSearchDefault }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         userName = c.value(.userName, default: "")
+        webSearch = c.maybe(.webSearch)
+        webSearchDefault = c.value(.webSearchDefault, default: false)
     }
 }
 
@@ -500,19 +587,30 @@ struct PairRequest: Encodable {
     let kind: String
 }
 
+/// POST /api/chats. `projectId` and `tools` are only sent to a PC that lists "projects" and
+/// "tools" (nil keys are left out of the JSON).
 struct NewChatRequest: Encodable {
     let title: String
     let systemPrompt: String
+    var projectId: String? = nil
+    var tools: ChatToolsPatch? = nil
 }
 
+/// POST /api/chats/{id}/send and /queue. `effort` only to a PC that lists "effort".
 struct SendRequest: Encodable {
     let content: String
     let images: [String]
+    var effort: String? = nil
 }
 
+/// PATCH /api/chats/{id}: absent keys are left as they are; `projectId: ""` takes the chat out of
+/// its project.
 struct ChatPatch: Encodable {
     var title: String?
     var starred: Bool?
+    var projectId: String? = nil
+    var tools: ChatToolsPatch? = nil
+    var effort: String? = nil
 }
 
 struct ModelIDRequest: Encodable {

@@ -15,6 +15,8 @@ import { effortBody, effortSupported, chatLevel, adoptLevel, resetDraftEffort, r
 import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './chatops.js';
 import { projectsSupported, projectName } from './projectops.js';
 import { openMoveDialog, filesOnChat } from './projects.js';
+import { createQueue } from './queue.js';
+import { queueOf, T as QUEUE_T } from './queuestate.js';
 
 const SUGGESTIONS = [
   { icon: 'book', label: 'Explain a concept', text: 'Explain this concept in simple terms: ' },
@@ -126,9 +128,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const foot = h('div', { class: 'empty-foot' });
 
   // ---- composer dock ---------------------------------------------------------------------
-  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending, onFiles: (files) => filesOnChat(files) });
+  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending, onFiles: (files) => filesOnChat(files), onQueue: queueMessage });
+  // Messages waiting to be sent after the reply (docs/API.md, "Waiting messages"), above the box.
+  const queueRows = createQueue({ onSendNow: sendQueuedNow, onEdit: editQueued, onRemove: removeQueued });
   const jumpBtn = h('button', { type: 'button', class: 'jump-btn', 'aria-label': 'Scroll to the latest message', 'data-tip': 'Jump to latest', hidden: true }, icon('arrowDown', 16));
-  const dock = h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, jumpBtn, composer.el, composer.statusEl));
+  const dock = h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, jumpBtn, queueRows.el, composer.el, composer.statusEl));
 
   const main = h('main', { class: 'main is-empty', id: 'main' },
     topbar, banner, scroller,
@@ -1022,6 +1026,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!chat || chat.id !== chatId || !ev || typeof ev.type !== 'string') return false;
     switch (ev.type) {
       case 'snapshot':
+        chat.queue = queueOf(ev);
+        renderQueue();
         if (ev.message) {
           upsertMessage(ev.message);
           // Steps the PC already had are shown at once (a reload, a reconnect), each where it was.
@@ -1056,6 +1062,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         scheduleRender();
         return false;
       }
+      case 'queue':
+        chat.queue = queueOf(ev);
+        renderQueue();
+        return false;
       case 'step': {
         if (!ev.step || typeof ev.step !== 'object' || typeof ev.messageId !== 'string') return false;
         let m = findMsg(ev.messageId);
@@ -1090,16 +1100,21 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         if (!fin || !onScreen || fin.error === 'Stopped' || !(fin.content || '').startsWith(onScreen[0]) || !(fin.reasoning || '').startsWith(onScreen[1])) endTyping();
         instant = false;
         chat.generating = false;
+        chat.queue = queueOf(ev);
         scheduleRender();
         notify('chat');
         refreshOwn();
         const note = ev.type === 'done' ? 'Reply finished.' : 'The reply stopped with an error.';
         whenShown(() => announce(note));
+        // A waiting message went out as this reply finished: follow its reply.
+        if (ev.type === 'done' && ev.next && typeof ev.next === 'object') whenShown(() => reloadChat(chatId));
         return true;
       }
       case 'idle':
         endTyping();
         instant = false;
+        chat.queue = queueOf(ev);
+        renderQueue();
         if (chat.generating || chat.messages.some((m) => m.pending)) {
           chat.generating = false;
           reloadChat(chatId);
@@ -1377,6 +1392,81 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }
   }
 
+  // ---- the queue ---------------------------------------------------------------------------
+
+  function renderQueue() {
+    const chat = state.chat;
+    queueRows.render(chat && chat.id ? queueOf(chat) : [], !!chat?.generating);
+  }
+
+  const queuePath = (chat, item = null) => `/api/chats/${encodeURIComponent(chat.id)}/queue${item ? `/${encodeURIComponent(item.id)}` : ''}`;
+
+  /** A message sent while a reply is being written waits in the chat's queue on the PC. */
+  async function queueMessage({ content, images, effort = chatLevel() }) {
+    const chat = state.chat;
+    if (!chat || !chat.id) { composer.restore(content, images); return; }
+    try {
+      const res = await api.post(queuePath(chat), { content, images, ...effortBody(effort) });
+      if (state.chat !== chat) return;
+      chat.queue = queueOf(res);
+      renderQueue();
+      if (res.sent) reloadChat(chat.id); // (the reply had just finished: it went out at once)
+      else announce(QUEUE_T.queued);
+    } catch (err) {
+      if (state.chat === chat) composer.restore(content, images);
+      toast(err.message, { kind: 'error' });
+    }
+  }
+
+  /** "Send now": the PC stops the reply (keeping what was written) and sends this message. */
+  async function sendQueuedNow(item) {
+    const chat = state.chat;
+    if (!chat || !chat.id) return;
+    if (chat.generating) {
+      instant = true; // what is still on its way of the stopped reply is shown at once
+      endTyping();
+      scheduleRender();
+    }
+    try {
+      await api.post(`${queuePath(chat, item)}/send`, {});
+    } catch (err) {
+      instant = false;
+      toast(err.message, { kind: 'error' });
+      if (err.status === 404 && state.chat === chat) reloadChat(chat.id);
+      return;
+    }
+    if (state.chat !== chat) return;
+    instant = false;
+    chat.queue = queueOf(chat).filter((q) => q.id !== item.id);
+    stick = true;
+    reloadChat(chat.id);
+  }
+
+  async function editQueued(item, content) {
+    const chat = state.chat;
+    if (!chat || !chat.id) return false;
+    try {
+      const res = await api.patch(queuePath(chat, item), { content });
+      if (state.chat === chat) { chat.queue = queueOf(res); renderQueue(); }
+      return true;
+    } catch (err) {
+      toast(err.message, { kind: 'error' });
+      if (err.status === 404 && state.chat === chat) reloadChat(chat.id);
+      return err.status === 404;
+    }
+  }
+
+  async function removeQueued(item) {
+    const chat = state.chat;
+    if (!chat || !chat.id) return;
+    try {
+      const res = await api.del(queuePath(chat, item));
+      if (state.chat === chat) { chat.queue = queueOf(res); renderQueue(); }
+    } catch (err) {
+      toast(err.message, { kind: 'error' });
+    }
+  }
+
   async function stop() {
     const chat = state.chat;
     if (!chat || !chat.generating) return;
@@ -1506,6 +1596,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   });
   on('connection', renderBanner);
   on('chat chatStatus', () => scheduleRender());
+  on('chat chatStatus status', renderQueue);
   on('chats', noticeList);
   on('status', () => { if (state.chat?.generating) scheduleRender(); });
   on('settings', () => {

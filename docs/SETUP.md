@@ -127,9 +127,10 @@ wake it up.
 
 ## 3. Optional: the native iPhone app
 
-The folder [`ios/`](../ios/README.md) contains a native iPhone app for chatting and switching
-models. Downloading models and the other settings stay in the Home Screen app or on the PC, so
-keep the Home Screen app too. Building the native app needs a Mac with Xcode (free from the Mac
+The folder [`ios/`](../ios/README.md) contains a native iPhone app for chatting, switching
+models, web search, Projects (with files from the iPhone) and the Thinking level. Downloading
+models and the other settings stay in the Home Screen app or on the PC, so keep the Home Screen
+app too. Screen control is never offered on a phone. Building the native app needs a Mac with Xcode (free from the Mac
 App Store). The full steps are in [ios/README.md](../ios/README.md); in short:
 
 * **Free**: sign in to Xcode with your Apple ID, plug in the iPhone, turn on *Developer Mode* on
@@ -179,8 +180,9 @@ there and it stops working at once.
 * **Paired devices**: listed in **Settings → Connect iPhone**, together with your API keys. Remove
   any device or key you no longer use; a device will need a new code to connect again.
 * **Changes only the PC can make**: connecting new devices, creating API keys, changing remote
-  access, installing llama.cpp and adding model folders. Your iPhone can still chat, switch
-  models and change everyday settings.
+  access, installing llama.cpp, adding model folders, the web search switches in Settings and
+  everything about screen control. Your iPhone can still chat, switch models, search the web in
+  a chat, use Projects and change everyday settings.
 * **Where things are kept**: chats and settings in `%LOCALAPPDATA%\Oracle`, downloaded models in
   `%USERPROFILE%\.cache\huggingface`. To open one of these folders, paste its name into the
   address bar of File Explorer.
@@ -188,6 +190,58 @@ there and it stops working at once.
   wrong you can copy it into an issue on GitHub. Issues are public, and the log can contain your
   Windows user name, folder names, network addresses and the names of your devices: read it
   through and remove what you'd rather not share before you post it.
+
+### 5a. Web search, Projects and Thinking
+
+* **Web search**: click **+** in the message box and switch on **Web search** for this chat. The
+  model then decides when to search, reads a few pages and answers with numbered sources; click
+  a number to open the page. **Search the web for this** under a reply makes it search right
+  away. **Settings → Tools** (on the PC) has the main switch, **On in new chats** and, if you
+  run one, the address of your own SearXNG. No account or key is needed; only the search words
+  and the pages the model opens go out, never your chat.
+* **Projects**: **Projects** in the sidebar → **New project**. Give it a name, add files (PDF,
+  Word, PowerPoint, Excel, e-books, web pages and text, up to 20 MB each) and, if you like,
+  instructions such as "Answer in Dutch" or "Be brief". Every chat you start in the project
+  sees them. The project page shows how much of the files the loaded model can read at once:
+  all of it, or the parts it looks up for each question.
+* **Thinking**: the **Thinking** button next to the model name sets how long the model thinks
+  before it answers: **Auto** (the model's own setting), **Off**, **Low**, **Medium** or
+  **High**. Higher is slower but better for hard questions. The choice stays with the chat.
+* **Typing while it answers**: press `Enter` as usual; the message waits above the message box
+  and goes out as soon as the reply is done (up to 10 can wait). **Send now** stops the reply
+  and sends it at once; the pencil changes a waiting message and **×** removes it. After you
+  press **Stop**, or when a reply fails, waiting messages stay until you send them.
+
+### 5b. Screen control (on the PC only)
+
+The model can use the mouse and keyboard for short, simple jobs: open a program, change a setting
+in a dialog, fill in a short form. It is off until you switch it on, and it asks before every
+single action.
+
+1. Load a large model that can see pictures (Oracle says which ones can).
+2. Open **Settings → Tools → Screen control** on the PC. Click **Check this PC** (it checks the
+   screen and moves the pointer once), then **Test this model** (it asks the model nine
+   questions about a picture and clicks nothing). Then switch **Screen control** on.
+3. In a chat, click **+** → **Screen control** and say what you want done.
+4. A bar at the top of the screen shows each action before it happens: `F8` allows it (for a
+   risky one, hold `F8` for one second), `F9` skips it, `Esc` stops everything and gives you the
+   mouse back. Only a key pressed on the PC's own keyboard counts; a phone, a web page or another
+   program can't say yes.
+
+It is slow (often 10 to 30 seconds per step), stops after 15 actions unless you change that, and
+sometimes clicks the wrong thing. Don't use it for banking, shopping, passwords or anything you
+could not easily undo. Oracle never lets it touch Oracle's own windows, password managers or
+programs running as administrator, blacks out the windows it may not touch in the screenshots
+the model sees, and hands over to you when Windows itself asks something (such as "Do you want
+to allow this app to make changes?").
+
+### 5c. A test report
+
+If web search, Projects or screen control don't work well, open **Settings → About** on the PC
+and click **Save a test report**. Oracle checks what only your PC can tell (whether the loaded
+model calls tools correctly, whether the search services answer, whether screen control works on
+this PC and with this model) and after a few minutes saves a text file on your Desktop. It holds
+no chats and no file names, so you can attach it to a question or an issue on GitHub.
 
 ## 6. Updating Oracle
 

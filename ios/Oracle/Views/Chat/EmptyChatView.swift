@@ -19,6 +19,10 @@ struct EmptyChatView: View {
         Suggestion(id: "Brainstorm ideas", icon: "lightbulb", prompt: "Brainstorm ideas for "),
     ]
 
+    private var projectName: String? {
+        app.projectName(controller.projectId)
+    }
+
     var body: some View {
         GeometryReader { proxy in
             ScrollView {
@@ -26,7 +30,22 @@ struct EmptyChatView: View {
                     LogoMark(size: 28)
                         .padding(.bottom, Theme.Space.lg)
                     DecodeText(text: app.greeting)
+                        .padding(.bottom, projectName == nil ? Theme.Space.xxl : Theme.Space.sm)
+                    if let projectName {
+                        // A new chat in a project: its instructions and files come with it.
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder")
+                                .font(.footnote.weight(Theme.iconWeight))
+                                .foregroundStyle(Theme.textTertiary)
+                            Text(verbatim: projectName)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                        }
                         .padding(.bottom, Theme.Space.xxl)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(Text(verbatim: "In the project \(projectName)"))
+                    }
                     chips
                 }
                 .frame(maxWidth: 560)

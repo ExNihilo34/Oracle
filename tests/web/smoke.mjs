@@ -554,6 +554,19 @@ async function desktopApp(browser, base) {
     assert(!/settings/.test(page.url()), 'closing settings should leave the settings URL');
   });
 
+  await step(page, P, 'save a test report (About, on the PC)', async () => {
+    await openSettingsTab(page, 'about');
+    const btn = page.locator('button[data-report]');
+    await btn.waitFor();
+    await btn.click();
+    await page.locator('button[data-report][aria-busy="true"]').waitFor();
+    assert((await btn.innerText()).includes('Running the checks'), 'the button does not say the checks run');
+    await page.locator('.toast', { hasText: 'Saved to your Desktop: Oracle test report' }).waitFor({ timeout: 8000 });
+    await shot(page, P, 'settings-about-report');
+    assert(await btn.getAttribute('aria-busy') === null, 'the button stayed busy');
+    await page.keyboard.press('Escape');
+  });
+
   await step(page, P, 'PC-only controls on the PC', async () => {
     await openSettingsTab(page, 'general');
     await page.getByRole('switch', { name: 'Start with Windows' }).waitFor();
@@ -713,6 +726,9 @@ async function desktopPaired(browser, base) {
     assert(await page.locator('.settings-page').getByText('Install or update', { exact: true }).count() === 0, 'install/update is shown on a paired device');
     assert(await page.getByRole('switch', { name: 'Check for updates' }).count() === 1, '"Check for updates" should still be there');
     await shot(page, P, 'settings-engine');
+
+    await openSettingsTab(page, 'about');
+    assert(await page.locator('button[data-report]').count() === 0, '"Save a test report" is shown on a paired device');
   });
 
   await step(page, P, 'rename this device', async () => {
@@ -4283,6 +4299,145 @@ async function effortPart(browser, base, P) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------------------------------------
+// The queue: messages typed while a reply is being written (docs/API.md, "Waiting messages")
+// ---------------------------------------------------------------------------------------------
+
+const queueTray = (page) => page.locator('.dock .queue');
+const queueRows = (page) => page.locator('.dock .queue .queue-item');
+
+async function queuePart(browser, base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = effortSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const S = `${P}-queue`;
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const chatIdNow = () => page.evaluate(() => (/#\/chat\/([^/]+)/.exec(location.hash) || [])[1] || '');
+  const pcQueue = async () => ((await (await fetch(`${base}/api/chats/${await chatIdNow()}`)).json()).queue || []).map((q) => q.content);
+  const userTexts = () => page.locator('.msg-user').allInnerTexts();
+  async function queueText(text) {
+    await composer(page).click();
+    await composer(page).fill(text);
+    const btn = page.locator('.composer .queue-btn');
+    await btn.waitFor();
+    if (phone) await tap(btn);
+    else await page.keyboard.press('Enter');
+    await until(async () => (await composer(page).inputValue()) === '', 'the message box to empty');
+  }
+
+  await selectModel(base, GEMMA);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+
+  await step(page, P, 'queue: a message typed while a reply is written waits above the message box', async () => {
+    await sendMessage(page, 'Give me a long answer about gardening');
+    await page.locator('.send-btn.is-stop').waitFor();
+    await page.waitForTimeout(400);
+    assert(await page.locator('.composer .queue-btn').isHidden(), 'the queue button shows with an empty box');
+    await composer(page).fill('Also, what about roses?');
+    await page.locator('.composer .queue-btn').waitFor();
+    assert(await page.locator('.send-btn.is-stop').isVisible(), 'Stop went away while typing');
+    if (phone) {
+      const hit = await hitSize(page, '.composer .queue-btn');
+      assert(hit.w >= 44 && hit.h >= 44, `the queue button is ${hit.w}x${hit.h} to a finger`);
+    }
+    await composer(page).fill('');
+    await queueText('Also, what about roses?');
+    await queueTray(page).waitFor();
+    assert((await queueRows(page).count()) === 1, 'the waiting message is not shown');
+    const label = await page.locator('.queue-label').innerText();
+    assert(/1 message waiting · goes out when this reply finishes/.test(label), `the line says: ${label}`);
+    assert((await pcQueue()).join('|') === 'Also, what about roses?', 'the PC does not keep the message');
+    await queueText('And tulips?');
+    await until(async () => (await queueRows(page).count()) === 2, 'the second message to show');
+    await shot(page, S, 'two-waiting');
+  });
+
+  await step(page, P, 'queue: a waiting message can be changed and removed', async () => {
+    const second = queueRows(page).nth(1);
+    await tap(second.getByRole('button', { name: 'Edit' }));
+    const area = page.locator('.queue-edit');
+    await area.waitFor();
+    await area.fill('And tulips in spring?');
+    await shot(page, S, 'editing');
+    if (phone) await tap(page.locator('.queue-item.is-editing').getByRole('button', { name: 'Save' }));
+    else await area.press('Enter');
+    await until(async () => (await pcQueue()).join('|') === 'Also, what about roses?|And tulips in spring?', 'the PC to keep the change');
+    await until(async () => (await queueRows(page).nth(1).innerText()).includes('And tulips in spring?'), 'the row to show the change');
+    await tap(queueRows(page).nth(1).getByRole('button', { name: 'Remove' }));
+    await until(async () => (await queueRows(page).count()) === 1, 'the row to go');
+    assert((await pcQueue()).join('|') === 'Also, what about roses?', 'the PC still has the removed message');
+  });
+
+  await step(page, P, 'queue: the waiting message goes out by itself when the reply finishes', async () => {
+    await until(async () => (await userTexts()).some((t) => t.includes('Also, what about roses?')), 'the waiting message to be sent', 40000);
+    await queueTray(page).waitFor({ state: 'hidden' });
+    await page.locator('.send-btn.is-stop').waitFor({ timeout: 10000 });
+    await waitReplyDone(page, 30000);
+    assert(!(await lastAssistant(page).locator('.msg-stopped').count()), 'the first reply was stopped');
+    await shot(page, S, 'sent-by-itself');
+  });
+
+  await step(page, P, 'queue: "Send now" stops the reply and sends that message at once', async () => {
+    await sendMessage(page, 'Give me a long answer about soil');
+    await page.locator('.send-btn.is-stop').waitFor();
+    await page.waitForTimeout(600);
+    await queueText('hello there');
+    await queueRows(page).first().waitFor();
+    await tap(queueRows(page).first().getByRole('button', { name: 'Send now' }));
+    await until(async () => (await userTexts()).some((t) => t.includes('hello there')), 'the message to be sent', 10000);
+    await queueTray(page).waitFor({ state: 'hidden' });
+    await waitReplyDone(page, 20000);
+    const stopped = page.locator('.msg-assistant').nth(-2).locator('.msg-stopped');
+    assert(await stopped.count(), 'the reply before it was not shown as stopped');
+    await shot(page, S, 'sent-now');
+  });
+
+  await step(page, P, 'queue: after Stop the message waits until "Send now"', async () => {
+    await sendMessage(page, 'Give me a long answer about compost');
+    await page.locator('.send-btn.is-stop').waitFor();
+    await page.waitForTimeout(600);
+    await queueText('hi again');
+    await tap(page.locator('.send-btn.is-stop'));
+    await lastAssistant(page).locator('.msg-stopped').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(800);
+    assert((await queueRows(page).count()) === 1, 'the waiting message went away after Stop');
+    const label = await page.locator('.queue-label').innerText();
+    assert(/not sent yet/.test(label), `the line says: ${label}`);
+    assert(!(await userTexts()).some((t) => t.includes('hi again')), 'it was sent after Stop');
+    await shot(page, S, 'held-after-stop');
+    // Reloading keeps it: it lives on the PC.
+    await page.reload();
+    await queueRows(page).first().waitFor();
+    await tap(queueRows(page).first().getByRole('button', { name: 'Send now' }));
+    await until(async () => (await userTexts()).some((t) => t.includes('hi again')), 'the message to be sent', 10000);
+    await waitReplyDone(page, 20000);
+    assert(await queueTray(page).isHidden(), 'the tray stayed');
+  });
+
+  await step(page, P, 'queue: an older PC has no queue: typing during a reply only offers Stop', async () => {
+    await postJSON(base, '/__preview/features?list=tools,projects,effort');
+    await page.waitForTimeout(600);
+    await sendMessage(page, 'Give me a long answer about weeds');
+    await page.locator('.send-btn.is-stop').waitFor();
+    await composer(page).fill('one more thing');
+    await page.waitForTimeout(300);
+    assert(await page.locator('.composer .queue-btn').isHidden(), 'the queue button shows for an older PC');
+    await tap(page.locator('.send-btn.is-stop'));
+    await waitReplyDone(page, 10000);
+    await postJSON(base, '/__preview/features?list=tools,projects,effort,queue');
+  });
+
+  if (con.errors.length) failures.push(`${P} queue: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
   for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real|screen)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
@@ -4363,6 +4518,11 @@ async function main() {
       log('Thinking (desktop and paired phone): the level button, its menu, a level per chat');
       await effortPart(browser, await preview([]), 'desktop');
       await effortPart(browser, await preview([]), 'phone');
+    }
+    if (wanted('queue')) {
+      log('Queue (desktop and paired phone): messages typed while a reply is written, Send now');
+      await queuePart(browser, await preview([]), 'desktop');
+      await queuePart(browser, await preview([]), 'phone');
     }
     if (wanted('screen')) {
       log('Screen control (the PC\'s app window and a paired device, desktop and phone): Settings, the switch, a run');

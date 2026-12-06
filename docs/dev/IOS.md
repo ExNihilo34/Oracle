@@ -8,16 +8,21 @@ Claude-app-style flow.
 
 ```
 ios/Oracle.xcodeproj/project.pbxproj    hand-written, Xcode 16+ format (objectVersion 77) using
-                                        PBXFileSystemSynchronizedRootGroup for the Oracle/ folder,
-                                        one iOS app target "Oracle", bundle id com.exnihilo34.oracle,
-                                        iOS 17.0+, iPhone + iPad, Swift 5 language mode (Swift 6 OK),
-                                        automatic signing, DEVELOPMENT_TEAM empty (user picks it).
+                                        PBXFileSystemSynchronizedRootGroup for the Oracle/ and
+                                        OracleTests/ folders. iOS app target "Oracle", bundle id
+                                        com.exnihilo34.oracle, iOS 17.0+, iPhone + iPad, Swift 5
+                                        language mode (Swift 6 OK), automatic signing,
+                                        DEVELOPMENT_TEAM empty (user picks it). Unit-test target
+                                        "OracleTests" (bundle com.exnihilo34.oracle.tests, hosted
+                                        in the app: TEST_HOST/BUNDLE_LOADER, no MARKETING_VERSION
+                                        of its own).
 ios/Oracle/App/OracleApp.swift          @main App (with AppModel and ChatController)
 ios/Oracle-Info.plist                   next to the project, outside the synchronized folder: only
                                         the App Transport Security exceptions (see "ATS" below);
                                         every other key comes from INFOPLIST_KEY_* build settings
 ios/Oracle/Assets.xcassets              AppIcon (1024 single-size), AccentColor (#3DD68C)
-ios/Oracle/...                          sources: Networking/, Design/, Views/, Support/
+ios/Oracle/...                          sources: App/, Networking/, Design/, Views/, Support/
+ios/OracleTests/                        XCTest: *Tests.swift, Fixture.swift, Fixtures/*.json
 ios/project.yml                         XcodeGen spec mirroring the project (to regenerate it)
 ios/README.md                           plain-English install steps (see "Getting it onto the iPhone")
 ```
@@ -26,9 +31,11 @@ No third-party packages. Must build with
 `xcodebuild -project ios/Oracle.xcodeproj -scheme Oracle -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`
 (CI runs this on a `macos-26` GitHub runner: for pushes and pull requests that change `ios/`,
 for every version tag, where the release waits for it, and by hand. The job fails unless this
-committed project builds). The app has no automated tests yet: there is no XCTest target. A
-shared scheme lives at
-`ios/Oracle.xcodeproj/xcshareddata/xcschemes/Oracle.xcscheme`.
+committed project builds and its tests pass, see "Tests"). A shared scheme lives at
+`ios/Oracle.xcodeproj/xcshareddata/xcschemes/Oracle.xcscheme`; its Test action runs
+OracleTests (not parallelized). A new file in `Oracle/` or `OracleTests/` needs no project
+change (synchronized folders); a new target or folder outside them needs the same change in
+`project.pbxproj`, the scheme and `project.yml`.
 
 ## Features
 
@@ -97,6 +104,108 @@ shared scheme lives at
 * SSE parsing: split the byte stream at LF only (`SSELineParser`). `AsyncLineSequence` also splits
   at U+0085/U+2028/U+2029, which JSON may carry unescaped (the gateway escapes them since 1.0.1,
   for apps built from 1.0.0). Every `data:` line is one complete event.
+
+## Oracle 2.0 on the phone
+
+Everything below is switched on by `features` in `GET /api/status` ("tools", "projects",
+"screen", "effort", "queue"; `App/Features.swift`, `AppModel.hasTools` and friends). A 1.0.x PC
+sends no `features`: the app then looks and behaves exactly like 1.0 (no new rows, buttons or
+requests, and no new fields in request bodies). The phone never switches on, starts or approves
+anything on the PC's screen.
+
+* **Decoding stays tolerant** (`Networking/Decoding.swift`, `ToolModels.swift`): server strings
+  (step kind and status, source kind, file status, effort levels) stay `String`, never Swift
+  enums; unknown values fall back to a neutral look. A `steps`, `sources` or `notices` field that
+  is not a list becomes empty and entries that don't decode are dropped (`Lossy<T>`), so a damaged
+  reply never fails its chat. A step without an `id` is dropped.
+* **Tools** (design 1.1, section 7): a work row on a reply with steps (`Views/Chat/WorkRowView.swift`:
+  a live line while it runs, a summary after, expands to a timeline of thinking passages, steps
+  and sources); a Sources row under the answer (`SourcesRow.swift`; a web chip opens only an
+  http/https address, a file chip opens the file's text); plain notice lines; "Search the web for
+  this" under the last reply when it used no tool and web search is on (regenerate with
+  `force: "web_search"`);
+  the `+` button opens a sheet with Add pictures and the chat's Web search switch
+  (`ToolsSheet.swift`; `PATCH /api/chats/{id}` with `tools.web`; "Web search is on. Turn off" pill
+  in the box); "Tools" / "No tools" in the model picker. `step` events are merged by id
+  (`App/StepMerge.swift`, pure and tested); a step line appears only once the text and thinking
+  that arrived before it are on screen (`StepGate` in `Support/Typewriter.swift`), so the
+  typewriter reveal keeps its order. While a reply is written in a chat that may hold outside
+  text (a project chat, or one that used tools), a link stays a link only when its address is one
+  of the chat's sources or was typed by the user; any other shows as "label (address)"
+  (`App/LinkRule.swift`, the same rule the PC applies to the stored reply). Only http, https and
+  mailto addresses are ever opened. Step details, source titles, project and file names are
+  always plain `Text`, never Markdown.
+* **Projects** (design 1.3; `Views/Projects/`, `App/ProjectsModel.swift`): "Projects" in the
+  sidebar opens a sheet with the list (search, star, rename, delete with "keep its chats" or
+  "delete them too", Undo toast), a project (chats, instructions, files, "Start a chat in this
+  project"), the instructions editor and a plain-text file viewer. Add file uses `fileImporter`
+  and sends the file as JSON (`name`, `data` base64) with upload progress; swipe or long-press
+  removes a file after a confirmation. "Move to project…" in a chat's menu and the sidebar's
+  long-press menu; a project chat's title reads "Project / Chat".
+* **Screen control** (view only): while `status.screen.active`, a banner "Oracle is controlling
+  the PC." with Stop (`POST /api/screen/stop`) sits under the toolbar, and the message box says
+  "Oracle is controlling the PC. You can send again when it has finished." instead of sending.
+* **Thinking** (effort): a button next to the model button (Auto plus the levels in
+  `status.model.effort`, every level when the PC doesn't say), sticky per chat
+  (`PATCH /api/chats/{id}` `effort`), sent with send and regenerate; greyed out, with "This model
+  can't think before it answers." in its sheet, when `status.model.thinking` is false. A reply
+  that ran out of room for thinking offers "Retry with X thinking" (`message.retryEffort`).
+* **Queue**: while a reply is written the box stays usable; the arrow button queues the message
+  (`POST /api/chats/{id}/queue`). Waiting messages are listed above the box with Send now, Edit
+  and Remove; `queue` events keep the list current and `done.next` names the message that starts
+  next, which the app follows. POST and DELETE requests without fields send `{}` (the gateway
+  wants a JSON body).
+
+Files: `App/Features.swift`, `App/StepMerge.swift` (+ `SafeLink`), `App/Effort.swift` (+
+`QueueText`), `App/ProjectText.swift`, `App/LinkRule.swift`, `App/ProjectsModel.swift`,
+`Networking/ToolModels.swift`, `Views/Chat/{WorkRowView, SourcesRow, ToolsSheet, ScreenBanner,
+EffortPicker, QueueRows}.swift`, `Views/Projects/*.swift`.
+
+## Tests
+
+`ios/OracleTests` is an XCTest bundle hosted in the app (`@testable import Oracle`). Run it with
+Product → Test in Xcode, or:
+
+```
+xcodebuild -project ios/Oracle.xcodeproj -scheme Oracle \
+  -destination 'platform=iOS Simulator,name=iPhone 17' CODE_SIGNING_ALLOWED=NO test
+```
+
+(any simulated iPhone; CI picks the newest one the runner has). What it covers:
+
+* `ToolModelsTests`: decoding the 2.0 fixtures (a search reply and its event stream, a damaged
+  reply, `steps` sent as a string, a project, the project list, a project chat, statuses with and
+  without `features`, a queue) and that a 1.0 status switches nothing on.
+* `StepMergeTests`: merging `step` events by id, ordering, the timeline split, labels, the work
+  row summary, source chips and which addresses may open.
+* `TextRulesTests`: effort and queue words, project texts (sizes, capacity line), the link rule
+  and how a refused link is shown.
+
+Fixtures (`OracleTests/Fixtures/`, copied into the test bundle; `Fixture.swift` also finds them
+next to the source file):
+
+* exported by the PC's preview tool:
+  `python tools/ui_preview.py --export-fixtures ios/OracleTests/Fixtures` writes
+  `search_chat.json`, `search_events.json`, `search_reply_damaged.json`,
+  `search_reply_steps_string.json`, `project.json`, `project_no_model.json`, `projects.json` and
+  `project_chat.json`. Re-export after changing the API shape and run the tests.
+* written by hand until the export covers them: `status_screen.json` (a 2.0 status during a
+  screen run, all features, a thinking model), `status_1_0.json` (a 1.0 status without
+  `features`), `chat_queue.json`, `queue_events.json`, `queue_response.json`.
+
+Manual check on a phone before a release (the tests can't see layout or the stream):
+
+1. Ask for a web search: the work row runs live, then shows its summary; Sources chips appear and
+   open the page in Safari; reopen the chat: the same row and chips.
+2. `+` → Web search off and on again; "Search the web for this" under the last reply.
+3. Projects: create one, add instructions and a file (watch the progress), open the file's text,
+   start a chat in it ("Project / Chat" title), move another chat into it, delete the project
+   and press Undo.
+4. Start screen control on the PC: the banner shows, Send is replaced by the plain line, Stop
+   ends the run.
+5. Thinking: change the level, send; with a model that can't think the button is greyed out.
+6. Queue two messages while a reply is written, edit one, Send now the other.
+7. Against a 1.0.x PC (or `features` removed): none of the above shows.
 
 ## Getting it onto the iPhone (README content)
 

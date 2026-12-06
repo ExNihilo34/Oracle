@@ -10,6 +10,9 @@ Oracle is a Python app for Windows that makes llama.cpp feel like a polished cha
   paired once with a code.
 * **iPhone**: a Home Screen web app (free, works today) and a native SwiftUI app (Xcode project
   in `ios/`, needs a Mac to install).
+* **Tools (2.0)**: web search with sources, Projects (files + instructions), screen control on
+  the PC (off by default, asks before every action), a Thinking level per chat, and messages that
+  wait their turn while a reply is written. All local and free: no accounts, no keys.
 * **Look and feel**: professional, modern and understated: a calm dark theme with a quiet
   phosphor-green accent as the Matrix nod (design tokens in docs/dev/WEB_UI.md), and a chat layout
   modeled on the Claude app (sidebar of chats, centered composer, model picker in the composer,
@@ -25,6 +28,10 @@ Oracle is a Python app for Windows that makes llama.cpp feel like a polished cha
                     ┌──────────────────── Oracle (Python, asyncio + aiohttp) ─────────────────┐
                     │ gateway: auth, pairing, /api/*, /v1/* proxy, web app (oracle/web)       │
                     │ chats: history on the PC + background generation, resumable streams    │
+                    │ toolkit + tools/: the tool loop (web search, project files, screen)    │
+                    │ projects + extract: project files, read in a child process              │
+                    │ websearch + netguard: search services, public-internet-only fetching    │
+                    │ screen + winscreen: screen control (PC only, asks before each action)   │
                     │ models: folder scan, GGUF metadata, catalog, presets                    │
                     │ engine: downloads the right llama.cpp build (CUDA / Vulkan / CPU ...)   │
                     │ llamasrv: runs llama-server in router mode, talks to it                 │
@@ -162,6 +169,41 @@ chat changed from another device catches up), reconnects a reply stream that has
 * Headers: strict CSP (`default-src 'self'`), `X-Frame-Options: DENY`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
 
+## Tools (2.0)
+
+A reply that may use tools is a short loop (`oracle/tools/loop.py`): Oracle sends the chat with
+the tools the reply may use, llama.cpp's own tool-call parser turns the model's call into JSON,
+Oracle runs the tool, adds its result and asks again, until the model answers in text or a limit
+is reached (rounds, actions, time, context). `oracle/toolkit.py` decides per reply which tools are
+offered (`RunPlan`), sized for local models of 27B to 35B: few tools, short descriptions, results
+capped to the room left in the context.
+
+* **Web search** (`websearch.py`, `tools/web.py`): the owner's own SearXNG if set, then
+  DuckDuckGo's and Mojeek's plain pages, then Wikipedia. Pages are fetched by Oracle itself,
+  turned into text (`pagetext.py`) and cut to fit. `netguard.py` lets the tools reach the public
+  internet only: never this PC, the home network or Tailscale (every resolved address and every
+  redirect is checked, and the gateway refuses any request that carries the tools' User-Agent).
+* **Projects** (`projects.py`, `extract.py`, `textindex.py`, `tools/files.py`): files are read
+  into text in a child process with memory and time limits. A chat in a project gets the
+  instructions and, when they fit (`Project.knowledge`), all files; otherwise a search over them.
+* **Prompt injection**: everything from outside (pages, files, the screen) reaches the model only
+  inside a wrapper with a fresh random mark, after `defang` has broken anything that could be
+  read as one of the model's control tokens (checked against the real tokenizer by the test
+  report). Tool results never go into the next reply's context again; only the answer does.
+* **Screen control** (`screen.py`, `winscreen.py`; design 6): PC only, off until switched on in
+  Settings after "Check this PC" and "Test this model". One action at a time, each checked
+  against fixed rules (Oracle's own windows, administrator programs, password managers and the
+  like are refused and blacked out in screenshots) and shown on a bar on the PC, where only a
+  physical key press (`F8`) allows it. No API route approves an action. While a run is active
+  the API refuses every change with 423 except Stop.
+* **Thinking level**: per chat (`effort`), sent to llama.cpp as `enable_thinking` and a thinking
+  budget, or the template's own trained levels (docs/API.md, "Thinking").
+* **The queue**: messages sent while a reply is being written are stored in the chat
+  (`Chat.queue`) and sent one by one when a reply ends well (not after Stop, an error or a
+  restart). "Send now" stops the reply and sends at once.
+* **Test report** (`diagnose.py`): Settings → About → "Save a test report" runs the checks only
+  the owner's PC can answer and saves a text file without chat text to the Desktop.
+
 ## Modules
 
 | Module | Job |
@@ -173,7 +215,12 @@ chat changed from another device catches up), reconnects a reply stream that has
 | `oracle/engine.py` | Find / download / install / update llama.cpp builds. |
 | `oracle/gguf.py`, `oracle/models.py` | GGUF metadata, folder scan, names, catalog, fit verdicts. |
 | `oracle/llamasrv.py` | Router supervisor, preset writer, router + chat streaming client. |
-| `oracle/chats.py` | Chat files + background generation manager. |
+| `oracle/chats.py` | Chat files + background generation manager, the queue. |
+| `oracle/toolkit.py`, `oracle/tools/` | Which tools a reply gets; the tool loop; web, file and screen tools; `defang`. |
+| `oracle/websearch.py`, `oracle/pagetext.py`, `oracle/netguard.py` | Search services, page text, public-internet-only connections. |
+| `oracle/projects.py`, `oracle/extract.py`, `oracle/textindex.py` | Projects, reading files into text, searching them. |
+| `oracle/screen.py`, `oracle/winscreen.py` | Screen control: rules, the bar, pictures; the Windows side. |
+| `oracle/diagnose.py` | "Save a test report". |
 | `oracle/remote.py` | Tailscale status / `serve`, LAN addresses. |
 | `oracle/gateway/` | aiohttp server: auth, pairing, API, proxies, static web app. |
 | `oracle/winsys.py`, `oracle/tray.py` | Start at login, window opening, single instance, tray icon. |
@@ -181,6 +228,6 @@ chat changed from another device catches up), reconnects a reply stream that has
 | `oracle/main.py` | Command line + startup. |
 | `oracle/web/` | The web app (plain HTML/CSS/JS, no build step). |
 | `tools/mockllama.py` | Fake llama-server router for tests and UI work. |
-| `tools/e2e_real.py` | What CI runs against the real thing: a real llama.cpp build and model, llama.cpp's live release list (a download for every graphics card), the built Oracle.exe and the installer (install, upgrade, uninstall). |
+| `tools/e2e_real.py` | What CI runs against the real thing: a real llama.cpp build and model (chat, the test report, the tool loop, a Thinking level, a project, the queue), llama.cpp's live release list (a download for every graphics card), the built Oracle.exe and the installer (install, upgrade, uninstall). |
 | `packaging/` | PyInstaller spec, Inno Setup installer, icons. |
 | `ios/` | Native SwiftUI iPhone app (Xcode project). |

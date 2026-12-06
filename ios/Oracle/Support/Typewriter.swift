@@ -53,6 +53,22 @@ enum Typewriter {
     }
 }
 
+/// Where a tool step came in while a reply was being written: how long the reply's text and
+/// thinking were then, in UTF-8 bytes (as `Reveal` counts). Things appear in the order they
+/// happened: the step line is not typed, it appears at once, but only when everything that arrived
+/// before it is on screen. Sources, notices and the actions under a reply wait for the end of the
+/// reveal (the reply counts as pending until then). The web app has the same (`gateAt`, `gateOpen`
+/// in typewriter.js).
+struct StepGate: Equatable {
+    let content: Int
+    let reasoning: Int
+
+    /// Is everything that arrived before the step on screen?
+    func isOpen(content shownContent: Int, reasoning shownReasoning: Int) -> Bool {
+        shownContent >= content && shownReasoning >= reasoning
+    }
+}
+
 /// How much of one text is on screen, and what the pacing needs to remember. The text may only
 /// grow by having text added at its end; for any other change make a new `Reveal`.
 ///

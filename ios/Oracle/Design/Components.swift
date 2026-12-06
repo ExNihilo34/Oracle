@@ -169,16 +169,28 @@ struct IconButtonStyle: ButtonStyle {
     }
 }
 
+/// A button in a toast ("Undo").
+struct ToastAction {
+    let label: String
+    let run: @MainActor () -> Void
+}
+
 /// A transient message shown at the top of the screen.
 struct ToastMessage: Identifiable, Equatable {
     let id = UUID()
     let text: String
     let icon: String
     let isError: Bool
+    var action: ToastAction? = nil
+
+    static func == (lhs: ToastMessage, rhs: ToastMessage) -> Bool {
+        lhs.id == rhs.id
+    }
 }
 
 struct ToastView: View {
     let toast: ToastMessage
+    var onAction: () -> Void = {}
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
@@ -190,6 +202,18 @@ struct ToastView: View {
                 .foregroundStyle(Theme.text)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
+            if let action = toast.action {
+                Spacer(minLength: Theme.Space.xs)
+                Button(action: onAction) {
+                    Text(action.label)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, Theme.Space.xs)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -204,7 +228,7 @@ struct ToastView: View {
         .shadow(color: Color.black.opacity(0.45), radius: 16, x: 0, y: 12)
         .shadow(color: Color.black.opacity(0.3), radius: 3, x: 0, y: 2)
         .padding(.horizontal, Theme.Space.xl)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: toast.action == nil ? .combine : .contain)
     }
 }
 
@@ -223,7 +247,7 @@ struct ToastHost: ViewModifier {
         content.overlay(alignment: .top) {
             ZStack {
                 if isActive, let toast = app.toast {
-                    ToastView(toast: toast)
+                    ToastView(toast: toast) { app.runToastAction() }
                         .padding(.top, topPadding)
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .onTapGesture { app.dismissToast() }

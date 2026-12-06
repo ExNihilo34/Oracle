@@ -22,6 +22,29 @@ extension KeyedDecodingContainer {
         let raw: String? = maybe(key)
         return ISODate.parse(raw)
     }
+
+    /// A list where every element is read on its own: an element that can't be read is left out,
+    /// and a value that isn't a list at all (a string, an object, null) is an empty list. One bad
+    /// step or source never costs the message.
+    func list<T: Decodable>(_ key: Key) -> [T] {
+        guard let items = try? decodeIfPresent([Lossy<T>].self, forKey: key) else { return [] }
+        return items.compactMap { $0.value }
+    }
+
+    /// As `list`, but nil when the key is missing or isn't a list (for "absent means not known").
+    func optionalList<T: Decodable>(_ key: Key) -> [T]? {
+        guard let items = try? decodeIfPresent([Lossy<T>].self, forKey: key) else { return nil }
+        return items.compactMap { $0.value }
+    }
+}
+
+/// One element of a list, read without failing the list: nil when it can't be read.
+struct Lossy<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
+    }
 }
 
 /// ISO 8601 parsing that accepts what Python's `datetime.isoformat()` produces: with or without

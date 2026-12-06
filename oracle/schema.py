@@ -103,7 +103,7 @@ class RemoteStatus(TypedDict, total=False):
 # What a PC's Oracle can do, as listed in Status.features. Clients show Projects, the tools menu
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
-FEATURES = ("tools", "projects", "screen", "effort")
+FEATURES = ("tools", "projects", "screen", "effort", "queue")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -375,6 +375,22 @@ class Chat(TypedDict, total=False):
     tools: ChatTools  # absent = web search off
     systemPromptBy: str  # who last changed systemPrompt: "pc" or a device id; absent = not known
     effort: str  # the chat's thinking level ("off", "low", "medium", "high"); absent = "auto"
+    queue: list[QueuedMessage]  # messages waiting to be sent after the reply (oldest first); absent = none
+
+
+class QueuedMessage(TypedDict, total=False):
+    """A message typed while a reply was being written: it is sent by itself when the reply
+    finishes well, or at once with "Send now"."""
+
+    id: str
+    content: str
+    images: list[str]  # data: URLs
+    via: str  # where it was typed: "pc" or a device id
+    createdAt: str  # ISO 8601
+    effort: str  # the thinking level it goes out with ("auto" ... "high"); absent = the chat's
+
+
+MAX_QUEUE = 10  # messages waiting in one chat
 
 
 class ChatSummary(TypedDict, total=False):
@@ -389,7 +405,7 @@ class ChatSummary(TypedDict, total=False):
 
 
 class StreamEvent(TypedDict, total=False):
-    """One event of GET /api/chats/{id}/stream. type: snapshot|delta|step|done|error|idle"""
+    """One event of GET /api/chats/{id}/stream. type: snapshot|delta|step|done|error|idle|queue"""
 
     type: str
     messageId: str
@@ -399,6 +415,8 @@ class StreamEvent(TypedDict, total=False):
     error: str
     step: Step  # step: the whole step (insert it, or replace the one with the same id)
     sources: list[Source]  # step: the sources this step added (optional)
+    queue: list[QueuedMessage]  # queue (and snapshot/idle/done/error): the chat's waiting messages
+    next: dict  # done: {"messageId", "assistantId"} of the queued message that was sent next
 
 
 # ---------------------------------------------------------------------------
@@ -676,6 +694,19 @@ class Backend(Protocol):
                          effort: Optional[str] = None) -> str: ...
     async def stop_generation(self, chat_id: str) -> None: ...
     def stream_chat(self, chat_id: str) -> AsyncIterator[StreamEvent]: ...
+
+    # The queue: messages typed while a reply is being written (see ChatManager.queue_add).
+    async def queue_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
+                            from_pc: bool = False, via: str = "", effort: Optional[str] = None
+                            ) -> tuple[list[QueuedMessage], Optional[tuple[Message, str]]]:
+        """Line up a message: ``(queue, None)``, or ``(queue, (message, assistantId))`` when it
+        was sent at once because no reply was being written and nothing else waited."""
+    async def edit_queued(self, chat_id: str, item_id: str, content: str, *, from_pc: bool = False,
+                          by: str = "") -> list[QueuedMessage]: ...
+    async def remove_queued(self, chat_id: str, item_id: str) -> list[QueuedMessage]: ...
+    async def send_queued_now(self, chat_id: str, item_id: str, *, from_pc: bool = False,
+                              by: str = "") -> tuple[Message, str]:
+        """Stop the reply being written (keeping its text) and send this waiting message now."""
 
     # Projects. Ids were checked by the gateway ([a-f0-9]{8,32}); a project or file that is gone
     # raises NotFound(MSG_PROJECT_GONE) / NotFound(MSG_FILE_GONE).

@@ -447,9 +447,8 @@ async def test_the_app_accepts_the_new_settings(tmp_path: Path) -> None:
 
 async def test_the_toolkit_is_wired_in(tmp_path: Path) -> None:
     """What the App answers now that the parts are there: only the parts that are there are
-    listed in Status.features, the test report says plainly that it isn't there yet, and what
-    always works already works."""
-    from oracle.schema import MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Backend, NotFound, NotYet, UserError
+    listed in Status.features, one test report at a time, and what always works already works."""
+    from oracle.schema import MSG_WEB_OFF_IN_CHAT, Backend, NotFound, UserError
 
     app = _app(tmp_path)
     assert app.status()["features"][:3] == ["tools", "projects", "screen"]
@@ -466,9 +465,11 @@ async def test_the_toolkit_is_wired_in(tmp_path: Path) -> None:
     app.toolkit, app.project_store = toolkit, store
 
     pid, fid = "abcdef1234567890", "abcdef123456"
-    with pytest.raises(NotYet) as refused:
+    app._diagnosing = True  # (the report itself: tests/test_diagnose.py)
+    with pytest.raises(UserError) as refused:
         await app.diagnose()
-    assert (refused.value.message, refused.value.status) == (MSG_NOT_YET, 501)
+    assert refused.value.status == 409 and "already being made" in refused.value.message
+    app._diagnosing = False
     with pytest.raises(NotFound, match="That screenshot isn't there any more."):
         app.screenshot_path(pid, "abcdefabcdef", 1)
     # Projects are wired in: a project that isn't there is simply not found.

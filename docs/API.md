@@ -110,7 +110,7 @@ screenshots of a screen run, and text that was typed during one. See
 New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
 
 ```json
-"features": ["tools", "projects", "screen", "effort"],
+"features": ["tools", "projects", "screen", "effort", "queue"],
 "model":  { "...": "...", "tools": true, "contextSize": 16384, "thinking": true,
             "effort": ["off", "low", "medium", "high"] },
 "screen": { "enabled": false, "available": "", "checked": false, "model": "", "active": false,
@@ -121,7 +121,8 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
   Projects only with `"projects"`, the screen-control banner and its Stop only with `"screen"`. No
   `features` means none. `"screen"` says that the banner and Stop exist, not that screen control is
   switched on. The Thinking button of the message box only with `"effort"` (see
-  [Thinking](#thinking)).
+  [Thinking](#thinking)), and lining up messages while a reply is written only with `"queue"`
+  (see [Waiting messages](#waiting-messages-the-queue)).
 * `model.tools`: present once the loaded model was asked whether it can use tools; absent = not
   known yet (leave the switches usable; the PC decides when a message is sent).
   `model.contextSize`: the real context size of the loaded model.
@@ -300,6 +301,43 @@ that are neither a source nor typed by the user are taken out): show the `done` 
 A write by a caller that is not the PC to a chat that has screen control switched on (a message,
 the system prompt, `projectId`, the web switch), or to that chat's project, works as usual and
 switches screen control off for the chat.
+
+### Waiting messages (the queue)
+
+Listed in `Status.features` as `"queue"`. While a reply is being written, the message box stays
+usable: a message sent then waits in the chat's queue and goes out by itself when the reply
+finishes well. Each waiting message can be changed, removed, or sent at once ("Send now", which
+stops the reply in progress, keeping what was written, like Stop).
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/chats/{id}/queue` | Body as for `send` (`content`, `images`, `effort`; no `force`) → `{"queue":[]QueuedMessage}`. When no reply is being written and nothing waits (the reply ended just before the message arrived) the message is sent at once instead: `{"queue":[],"sent":{"message":Message,"assistantId":"..."}}`. 409 `You can line up to 10 messages. ...` |
+| PATCH | `/api/chats/{id}/queue/{item}` | `{"content":"..."}` → `{"queue":[...]}`. 404 when the message isn't waiting any more (it may have been sent). |
+| DELETE | `/api/chats/{id}/queue/{item}` | → `{"queue":[...]}` (also when it was gone already). |
+| POST | `/api/chats/{id}/queue/{item}/send` | "Send now" → `{"message":Message,"assistantId":"..."}`, as `send`. Stops the reply in progress first. The rest of the queue goes on as usual after the new reply. 404 when gone; on any other error the message stays where it was. Pressed on a device that is not the PC, the message goes out as sent from that device. |
+
+`QueuedMessage`: `{"id":"...","content":"...","images":["data:..."],"via":"pc","createdAt":"...","effort":"low"}`
+(`images` and `effort` only when given). `Chat.queue` holds the waiting messages, oldest first
+(absent: none). They are stored on the PC, so they survive a reload and a restart.
+
+The rules:
+
+* The oldest waiting message is sent when a reply finishes **without an error**. After Stop, an
+  error or a restart of Oracle, the messages wait (each with its Send now) until a reply finishes
+  well again or someone presses Send now. A message sent while nothing runs and something waits
+  joins the end of the queue.
+* When a reply fails because no model could be loaded, the waiting messages would fail the same
+  way: they are removed, and the reply gets the notice `The 2 waiting messages were removed
+  because they couldn't be answered either. Fix the problem above, then send them again.`
+* While screen control runs (every send would get 423) nothing is sent by itself; the oldest
+  message goes out as soon as the run has ended.
+
+Stream events: a `queue` event `{"type":"queue","queue":[...]}` whenever the queue changes while a
+reply is being written; `snapshot`, `idle`, `done` and `error` carry `queue` when something waits
+(absent: nothing). A `done` after which the next message was sent carries
+`"next":{"messageId":"<the user message>","assistantId":"<its reply>"}`: open the chat's stream
+again to follow that reply. Older apps ignore all of this and see the sent message the next time
+they load the chat.
 
 ### What a paired device is not sent
 

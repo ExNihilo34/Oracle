@@ -99,9 +99,28 @@ actor APIClient {
 
     /// Sends a request without a meaningful body and ignores the answer. `timeout` (seconds)
     /// shortens the wait for a request that isn't worth 30 seconds, such as signing out.
+    /// Every method but GET carries the JSON body `{}`: the gateway wants a JSON content type on
+    /// POST, PUT, PATCH and DELETE, even when there is nothing to send (docs/API.md).
     func call(_ method: String, _ path: String, timeout: TimeInterval? = nil) async throws {
-        let body: Data? = method == "GET" || method == "DELETE" ? nil : Data("{}".utf8)
+        let body: Data? = method == "GET" ? nil : Data("{}".utf8)
         _ = try await perform(method, path, body: body, timeout: timeout)
+    }
+
+    /// Sends a large JSON body (a project file as base64) and reports how much of it went out
+    /// (0...1, on a background queue). Waits up to 5 minutes; cancelling the task cancels it.
+    func upload<T: Decodable>(_ type: T.Type, _ path: String, body: Data, progress: @escaping @Sendable (Double) -> Void) async throws -> T {
+        var request = try makeRequest("POST", path, body: nil, accept: "application/json")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 300
+        let delegate = UploadProgress(report: progress)
+        let result: (Data, URLResponse)
+        do {
+            result = try await session.upload(for: request, from: body, delegate: delegate)
+        } catch {
+            throw APIClient.map(error)
+        }
+        try APIClient.check(result.1, data: result.0)
+        return try APIClient.decode(type, result.0)
     }
 
     private func perform(_ method: String, _ path: String, body: Data?, timeout: TimeInterval? = nil) async throws -> Data {
@@ -214,7 +233,8 @@ actor APIClient {
         throw APIError.server(status: status, message: message)
     }
 
-    /// Turns URLSession errors into friendly ones; keeps cancellation recognisable.
+    /// Turns URLSession errors into friendly ones; keeps cancellation recognisable. 423 (Oracle is
+    /// controlling the PC) is an ordinary error: the PC's sentence says what to do.
     static func map(_ error: Error) -> Error {
         if error is CancellationError { return error }
         if let apiError = error as? APIError { return apiError }
@@ -229,5 +249,20 @@ actor APIClient {
             }
         }
         return APIError.unreachable
+    }
+}
+
+/// Reports the progress of one upload task (URLSession calls it on its own queue).
+private final class UploadProgress: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let report: @Sendable (Double) -> Void
+
+    init(report: @escaping @Sendable (Double) -> Void) {
+        self.report = report
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        report(min(1, max(0, Double(totalBytesSent) / Double(totalBytesExpectedToSend))))
     }
 }

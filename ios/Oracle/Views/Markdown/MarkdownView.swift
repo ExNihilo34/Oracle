@@ -2,9 +2,14 @@ import SwiftUI
 import UIKit
 
 /// Renders a reply's markdown with native text: blocks from `MarkdownParser`, inline styles from
-/// `AttributedString(markdown:)`. Never interprets HTML.
+/// `AttributedString(markdown:)`. Never interprets HTML, and never loads a picture (SwiftUI's
+/// `Text` draws no images from markdown, so `![x](https://…)` can't make the phone fetch anything).
 struct MarkdownView: View {
     let text: String
+    /// The live link rule while a reply is written (design 1.1, "Links in a reply"): only these
+    /// addresses stay links; any other is shown as "label (address)". nil: every http, https and
+    /// mailto link stays a link (the PC has already checked a finished reply).
+    var allowed: Set<String>? = nil
 
     var body: some View {
         let blocks = MarkdownParser.parse(text)
@@ -12,7 +17,7 @@ struct MarkdownView: View {
             ForEach(blocks) { block in
                 // Equatable: while a reply is written out (a change on every frame), only the
                 // block that grew is drawn again; the ones above it are left alone.
-                MarkdownBlockView(block: block)
+                MarkdownBlockView(block: block, allowed: allowed)
                     .equatable()
             }
         }
@@ -22,15 +27,24 @@ struct MarkdownView: View {
 
 /// Inline markdown (bold, italic, strikethrough, code, links) as an AttributedString.
 enum InlineMarkdown {
-    static func render(_ source: String) -> AttributedString {
+    /// `allowed`: the live link rule (see `MarkdownView.allowed`). A link to any other address
+    /// loses its link and is followed by " (address)" with the address as code, once per link.
+    static func render(_ source: String, allowed: Set<String>? = nil) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             failurePolicy: .returnPartiallyParsedIfPossible
         )
         let parsed = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
         var result = AttributedString()
+        // A refused link whose address is still to be written after its label (a label in
+        // several styles comes as several runs with the same link).
+        var refused: URL? = nil
         for run in parsed.runs {
             var piece = AttributedString(parsed[run.range])
+            if let pending = refused, run.link != pending {
+                result.append(addressNote(pending))
+                refused = nil
+            }
             if let intent = run.inlinePresentationIntent, intent.contains(.code) {
                 let codeFont: Font = Theme.Typeface.inlineCode
                 let codeBackground: Color = Theme.surface
@@ -39,36 +53,56 @@ enum InlineMarkdown {
             }
             if let url = run.link {
                 let scheme = url.scheme?.lowercased() ?? ""
-                if scheme == "http" || scheme == "https" || scheme == "mailto" {
+                if scheme != "http" && scheme != "https" && scheme != "mailto" {
+                    piece.link = nil
+                } else if let allowed, !LinkRule.isAllowed(url, in: allowed) {
+                    piece.link = nil
+                    refused = url
+                } else {
                     let linkColor: Color = Theme.accent
                     piece.foregroundColor = linkColor
-                } else {
-                    piece.link = nil
                 }
             }
             result.append(piece)
         }
+        if let pending = refused {
+            result.append(addressNote(pending))
+        }
         return result
+    }
+
+    /// " (address)" after the label of a link that may not be followed, the address as code.
+    private static func addressNote(_ url: URL) -> AttributedString {
+        var address = AttributedString(url.absoluteString)
+        let codeFont: Font = Theme.Typeface.inlineCode
+        let codeBackground: Color = Theme.surface
+        address.font = codeFont
+        address.backgroundColor = codeBackground
+        var note = AttributedString(" (")
+        note.append(address)
+        note.append(AttributedString(")"))
+        return note
     }
 }
 
 private struct MarkdownBlockView: View, Equatable {
     let block: MarkdownBlock
+    let allowed: Set<String>?
 
     nonisolated static func == (lhs: MarkdownBlockView, rhs: MarkdownBlockView) -> Bool {
-        lhs.block == rhs.block
+        lhs.block == rhs.block && lhs.allowed == rhs.allowed
     }
 
     var body: some View {
         switch block.kind {
         case .heading(let level, let text):
-            Text(InlineMarkdown.render(text))
+            Text(InlineMarkdown.render(text, allowed: allowed))
                 .font(MarkdownBlockView.headingFont(level))
                 .foregroundStyle(Theme.text)
                 .padding(.top, level <= 2 ? 6 : 2)
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let text):
-            Text(InlineMarkdown.render(text))
+            Text(InlineMarkdown.render(text, allowed: allowed))
                 .font(.body)
                 .foregroundStyle(Theme.text)
                 .lineSpacing(5)
@@ -76,13 +110,13 @@ private struct MarkdownBlockView: View, Equatable {
         case .code(let language, let code):
             CodeBlockView(language: language, code: code)
         case .list(let items):
-            ListBlockView(items: items)
+            ListBlockView(items: items, allowed: allowed)
         case .quote(let text):
             HStack(alignment: .top, spacing: Theme.Space.sm) {
                 Rectangle()
                     .fill(Theme.borderStrong)
                     .frame(width: 2)
-                Text(InlineMarkdown.render(text))
+                Text(InlineMarkdown.render(text, allowed: allowed))
                     .font(.body)
                     .foregroundStyle(Theme.textSecondary)
                     .lineSpacing(4)
@@ -90,7 +124,7 @@ private struct MarkdownBlockView: View, Equatable {
             }
             .fixedSize(horizontal: false, vertical: true)
         case .table(let header, let rows):
-            TableBlockView(header: header, rows: rows)
+            TableBlockView(header: header, rows: rows, allowed: allowed)
         case .rule:
             Hairline(color: Theme.borderStrong)
                 .padding(.vertical, 4)
@@ -112,6 +146,7 @@ private struct MarkdownBlockView: View, Equatable {
 /// Bullet, numbered and task lists (nested by indentation).
 private struct ListBlockView: View {
     let items: [MarkdownListItem]
+    let allowed: Set<String>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -119,7 +154,7 @@ private struct ListBlockView: View {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
                     marker(for: item)
                         .frame(minWidth: 18, alignment: .trailing)
-                    Text(InlineMarkdown.render(item.text))
+                    Text(InlineMarkdown.render(item.text, allowed: allowed))
                         .font(.body)
                         .foregroundStyle(Theme.text)
                         .lineSpacing(4)
@@ -227,6 +262,7 @@ struct CodeBlockView: View {
 private struct TableBlockView: View {
     let header: [String]
     let rows: [[String]]
+    let allowed: Set<String>?
 
     var body: some View {
         let widths = columnWidths()
@@ -251,7 +287,7 @@ private struct TableBlockView: View {
     private func row(_ cells: [String], widths: [CGFloat], isHeader: Bool) -> some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(widths.indices, id: \.self) { column in
-                Text(InlineMarkdown.render(column < cells.count ? cells[column] : ""))
+                Text(InlineMarkdown.render(column < cells.count ? cells[column] : "", allowed: allowed))
                     .font(isHeader ? .subheadline.weight(.semibold) : .subheadline)
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)

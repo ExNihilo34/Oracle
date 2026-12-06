@@ -513,6 +513,27 @@ def _chat_id(request: web.Request) -> str:
     return chat_id
 
 
+def _queued_id(request: web.Request) -> str:
+    item_id = request.match_info.get("item", "")
+    if not _CHAT_ID_RE.match(item_id):
+        raise UserError("That message isn't waiting any more. It may have been sent or removed already.", 404)
+    return item_id
+
+
+def _message_body(body: dict[str, Any]) -> tuple[str, Optional[list[str]]]:
+    """The text and pictures of a message (send, and a message for the queue)."""
+    content = _opt_str(body, "content", MAX_CONTENT) or ""
+    images = body.get("images")
+    if images is not None:
+        if not isinstance(images, list) or not all(isinstance(i, str) for i in images):
+            raise UserError("“images” must be a list of pictures.", 400)
+        if len(images) > MAX_IMAGES:
+            raise UserError(f"You can attach up to {MAX_IMAGES} images to one message.", 400)
+    if not content.strip() and not images:
+        raise UserError("Type a message or attach an image first.", 400)
+    return content, images or None
+
+
 def _project_id(request: web.Request) -> str:
     project_id = request.match_info.get("id", "")
     if not _CHAT_ID_RE.match(project_id):
@@ -1128,15 +1149,7 @@ class _Api:
     async def send(self, request: web.Request) -> web.Response:
         chat_id = _chat_id(request)
         body = await read_json_object(request, MAX_SEND_BODY)
-        content = _opt_str(body, "content", MAX_CONTENT) or ""
-        images = body.get("images")
-        if images is not None:
-            if not isinstance(images, list) or not all(isinstance(i, str) for i in images):
-                raise UserError("“images” must be a list of pictures.", 400)
-            if len(images) > MAX_IMAGES:
-                raise UserError(f"You can attach up to {MAX_IMAGES} images to one message.", 400)
-        if not content.strip() and not images:
-            raise UserError("Type a message or attach an image first.", 400)
+        content, images = _message_body(body)
         force = _force(body)
         effort = _effort(body)
         r: AuthResult = request[AUTH_RESULT]
@@ -1156,6 +1169,44 @@ class _Api:
     async def stop(self, request: web.Request) -> web.Response:
         await self.backend.stop_generation(_chat_id(request))
         return _ok()
+
+    # -- the queue: messages typed while a reply is being written ---------------
+
+    async def queue_message(self, request: web.Request) -> web.Response:
+        chat_id = _chat_id(request)
+        body = await read_json_object(request, MAX_SEND_BODY)
+        content, images = _message_body(body)
+        effort = _effort(body)
+        r: AuthResult = request[AUTH_RESULT]
+        queue, sent = await self.backend.queue_message(chat_id, content, images, from_pc=r.from_pc,
+                                                       via=_caller(r), effort=effort)
+        out: dict[str, Any] = {"queue": queue}
+        if sent is not None:
+            out["sent"] = {"message": sent[0], "assistantId": sent[1]}
+        return json_response(out)
+
+    async def edit_queued(self, request: web.Request) -> web.Response:
+        chat_id, item_id = _chat_id(request), _queued_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        content = body.get("content")
+        if not isinstance(content, str):
+            raise UserError("“content” must be text.", 400)
+        if len(content) > MAX_CONTENT:
+            raise UserError("This message is too long.", 400)
+        r: AuthResult = request[AUTH_RESULT]
+        queue = await self.backend.edit_queued(chat_id, item_id, content, from_pc=r.from_pc, by=_caller(r))
+        return json_response({"queue": queue})
+
+    async def remove_queued(self, request: web.Request) -> web.Response:
+        queue = await self.backend.remove_queued(_chat_id(request), _queued_id(request))
+        return json_response({"queue": queue})
+
+    async def send_queued_now(self, request: web.Request) -> web.Response:
+        chat_id, item_id = _chat_id(request), _queued_id(request)
+        r: AuthResult = request[AUTH_RESULT]
+        message, assistant_id = await self.backend.send_queued_now(chat_id, item_id, from_pc=r.from_pc,
+                                                                   by=_caller(r))
+        return json_response({"message": message, "assistantId": assistant_id})
 
     async def chat_stream(self, request: web.Request) -> web.StreamResponse:
         chat_id = _chat_id(request)
@@ -1516,6 +1567,10 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_post("/api/chats/{id}/send", api.send)
     r.add_post("/api/chats/{id}/regenerate", api.regenerate)
     r.add_post("/api/chats/{id}/stop", api.stop, name=ROUTE_CHAT_STOP)
+    r.add_post("/api/chats/{id}/queue", api.queue_message)
+    r.add_patch("/api/chats/{id}/queue/{item}", api.edit_queued)
+    r.add_delete("/api/chats/{id}/queue/{item}", api.remove_queued)
+    r.add_post("/api/chats/{id}/queue/{item}/send", api.send_queued_now)
     r.add_get("/api/chats/{id}/stream", api.chat_stream, allow_head=False)
     r.add_get("/api/chats/{id}/shots/{run}/{name}", api.screenshot, allow_head=False)
 

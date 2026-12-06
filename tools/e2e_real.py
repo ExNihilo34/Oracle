@@ -17,13 +17,23 @@ Steps:
     then check that Oracle found out how much memory the PC has and what its processor is
  3. download a tiny model through the API (first candidate that exists)
  4. select it, chat with it over the streaming API, check the reply
- 5. check the OpenAI-compatible passthrough (/v1/models, /v1/chat/completions) the way another
+ 5. the 2.0 features with the real model (check_features): Status lists them and knows the
+    model's context size and whether it uses tools and thinks; "Save a test report" writes its
+    report and the model passes its forced tool call and control-token checks (the file is
+    deleted again); the tool loop (source tree only: Oracle is started with ORACLE_TEST_TOOLS=1,
+    which the built app ignores, so a message that names the test tool get_code makes the model
+    call it and answer with its code); a reply at the thinking level Low thinks first; a text
+    file added to a project is read and a chat in the project answers from it; a message lined
+    up while a reply is written goes out by itself afterwards, and "Send now" stops the reply
+    and sends at once. What the model can't do (no tools, no thinking) is skipped, except for
+    the first of TINY_MODELS, which must do all of it.
+ 6. check the OpenAI-compatible passthrough (/v1/models, /v1/chat/completions) the way another
     program on this PC uses it: no Origin header, no key
- 6. check that a request that looks remote is refused without pairing (401) and that a foreign
+ 7. check that a request that looks remote is refused without pairing (401) and that a foreign
     Host header is refused (403, DNS-rebinding protection)
- 7. create an API key the way Settings → Connect iPhone → "Create an API key" does, check that
+ 8. create an API key the way Settings → Connect iPhone → "Create an API key" does, check that
     it works for /v1 (and GET /api/models) but not for the rest of /api, then sign it out
- 8. restart Oracle and time "launch → first word of a reply" (the 60-second promise); each
+ 9. restart Oracle and time "launch → first word of a reply" (the 60-second promise); each
     time Oracle is stopped, nothing it started from its data folder (llama-server) may stay running
 
 Prints a JSON summary and exits non-zero on failure.
@@ -49,6 +59,7 @@ the start-up entry are gone while the data folder is kept.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import posixpath
@@ -75,6 +86,13 @@ TINY_MODELS = [
 STARTUP_BUDGET_S = 60.0
 GITHUB_API = "https://api.github.com"
 TOKEN_ENV = "ORACLE_GITHUB_TOKEN"  # CI: Oracle's release lookup authenticates with it
+TEST_TOOLS_ENV = "ORACLE_TEST_TOOLS"  # source tree only: the test tool get_code (oracle/toolkit.py)
+TEST_CODE = "ZX-417"  # what get_code returns
+FEATURES = ("tools", "projects", "screen", "effort", "queue")
+PROJECT_NOTES = "The roof offer is 12,400 euros. The roof tiles are red."
+PROJECT_QUESTION = "What colour are the roof tiles?"  # (the answer, "red", is only in the file)
+LONG_PROMPT = "Count from 1 to 60, with each number on a line of its own."
+REPORT_SECONDS = 45 * 60  # "Save a test report": up to 10 minutes per check (oracle/diagnose.py)
 RATE_LIMIT_MAX_WAIT_S = 20 * 60  # longest wait for GitHub's API limit to reset (then fail)
 RATE_LIMIT_FALLBACK_WAIT_S = 60.0  # when GitHub doesn't say when (secondary limits)
 # Any of the proxy headers makes a request "not from this PC" (tailscale serve adds this one).
@@ -195,13 +213,17 @@ def oracle_env(base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
 
 
 def start_oracle(exe: Optional[str], home: Path, port: int) -> subprocess.Popen:
+    """Oracle, headless, on this data folder and port. From the source tree it runs in toolkit
+    test mode (ORACLE_TEST_TOOLS=1: the test tool get_code; a built Oracle.exe ignores it)."""
+    env = oracle_env()
     if exe:
         cmd = [exe]
     else:
         cmd = [sys.executable, "-m", "oracle"]
+        env[TEST_TOOLS_ENV] = "1"
     cmd += ["--headless", "--no-window", "--home", str(home), "--port", str(port), "--verbose"]
     log = open(home / "e2e-oracle-stdout.log", "ab")  # noqa: SIM115
-    kw: dict[str, Any] = {"cwd": str(ROOT), "stdout": log, "stderr": subprocess.STDOUT, "env": oracle_env()}
+    kw: dict[str, Any] = {"cwd": str(ROOT), "stdout": log, "stderr": subprocess.STDOUT, "env": env}
     if sys.platform == "win32":
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     return subprocess.Popen(cmd, **kw)
@@ -392,6 +414,255 @@ def chat_once(c: Client, prompt: str, t0: Optional[float] = None) -> dict:
         raise Fail(f"the model replied with nothing: {json.dumps(detail)[:3000]}")
     return {"reply": text[:200], "firstTokenS": None if t0 is None or first_token_at is None
             else round(first_token_at - t0, 2), "chatId": chat["id"]}
+
+
+def _short(value: Any, limit: int = 600) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)[:limit]
+
+
+def follow(c: Client, chat_id: str, timeout: float = 900) -> dict:
+    """Follow a chat's stream to the end of the reply being written: its ``done`` or ``error``
+    event, or ``idle`` when no reply is being written (any more)."""
+    for ev in c.stream(f"/api/chats/{chat_id}/stream", timeout=timeout):
+        if ev.get("type") in ("done", "error", "idle"):
+            return ev
+    raise Fail(f"the stream of chat {chat_id} ended before the reply did")
+
+
+def new_chat(c: Client, **extra: Any) -> str:
+    return c.ok("POST", "/api/chats", {"title": "", "systemPrompt": "", **extra})["id"]
+
+
+def _answer(c: Client, chat_id: str, body: dict, check, what: str, tries: int = 2) -> dict:
+    """Send ``body``, follow the reply; ``check(message)`` says what is wrong with it ("" when
+    nothing). A reply that is wrong only in what a tiny model chose to say is regenerated once."""
+    c.ok("POST", f"/api/chats/{chat_id}/send", body, timeout=60)
+    problems = []
+    for attempt in range(tries):
+        if attempt:
+            c.ok("POST", f"/api/chats/{chat_id}/regenerate", {k: v for k, v in body.items() if k == "effort"},
+                 timeout=60)
+        end = follow(c, chat_id)
+        if end.get("type") != "done":
+            raise Fail(f"{what}: the reply ended with {_short(end)}")
+        message = end.get("message") or {}
+        problem = check(message)
+        if not problem:
+            return message
+        problems.append(problem)
+    raise Fail(f"{what}: {' / '.join(problems)}")
+
+
+def check_model_facts(c: Client) -> dict:
+    """Status lists the 2.0 features and knows the loaded model's context size, and whether it
+    uses tools and thinks (the web app and the iPhone app show the tools, Projects' room and the
+    Thinking button from these)."""
+    st = c.ok("GET", "/api/status")
+    missing = [f for f in FEATURES if f not in (st.get("features") or [])]
+    if missing:
+        raise Fail(f"Status.features lacks {missing}: {st.get('features')}")
+
+    def known():
+        model = c.ok("GET", "/api/status").get("model") or {}
+        return model if isinstance(model.get("contextSize"), int) and model["contextSize"] > 0 else None
+
+    model = wait_until(known, 120, "the loaded model's context size in Status")
+    return {"contextSize": model["contextSize"], "tools": bool(model.get("tools")),
+            "thinking": bool(model.get("thinking")), "effort": model.get("effort")}
+
+
+def parse_report(text: str) -> dict[str, list[str]]:
+    """The blocks of a test report (oracle/diagnose.py render): title -> its lines."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    out: dict[str, list[str]] = {}
+    title = ""
+    for i, line in enumerate(lines):
+        if i + 1 < len(lines) and line and lines[i + 1] == "-" * len(line):
+            title = line
+            out[title] = []
+        elif title and line and line != "-" * len(title):
+            out[title].append(line)
+    return out
+
+
+def check_report(c: Client, *, tools: bool) -> dict:
+    """"Save a test report" (Settings → About, on the PC) with the real engine: the report is
+    saved (on the Desktop) and its model checks pass (a forced tool call when the model uses
+    tools; control tags read as plain text after Oracle's protection). The file, and the folder of
+    search pages saved beside it, are deleted again."""
+    def made():
+        code, out = c.req("POST", "/api/diagnose", {}, timeout=REPORT_SECONDS)
+        if code == 409 and "writing a reply" in str(out):
+            return None  # the last reply is still being saved
+        if code >= 300:
+            raise Fail(f"POST /api/diagnose -> {code}: {out}")
+        return out
+
+    t = time.monotonic()
+    out = wait_until(made, REPORT_SECONDS, "the test report", 1.0)
+    path = Path(str(out.get("path") or ""))
+    if not path.is_file() or path.suffix != ".txt" or path.name not in str(out.get("message")):
+        raise Fail(f"the test report was not saved where it says: {out}")
+    try:
+        text = path.read_text(encoding="utf-8")
+    finally:
+        path.unlink(missing_ok=True)
+        shutil.rmtree(path.with_suffix(""), ignore_errors=True)  # the search pages it saved beside it
+    blocks = parse_report(text)
+    wanted = ["Tool call", "Control tokens"] if tools else ["Control tokens"]
+    for name in wanted:
+        if not any(line.startswith("Pass") for line in blocks.get(name, [])):
+            raise Fail(f"test report, {name}: {blocks.get(name)!r}\n{text[:3000]}")
+    if not text.startswith("Oracle test report"):
+        raise Fail(f"the test report doesn't start as it should: {text[:300]!r}")
+    return {"seconds": round(time.monotonic() - t, 1),
+            "results": {k: (v[0] if v else "")[:120] for k, v in blocks.items()}}
+
+
+def check_tool_loop(c: Client) -> dict:
+    """(Oracle started with ORACLE_TEST_TOOLS=1.) The tool loop with the real engine: a message
+    that names the test tool get_code makes the model call it (forced, one round), Oracle runs
+    it, and the model answers with the code it returned."""
+    def check(message: dict) -> str:
+        steps = [(s.get("tool"), s.get("status"), s.get("result")) for s in message.get("steps") or []]
+        if steps != [("get_code", "done", TEST_CODE)]:
+            raise Fail(f"the tool step is not as it should be: {_short(message.get('steps'))}")
+        if TEST_CODE not in (message.get("content") or ""):
+            return f"the answer doesn't give the code: {(message.get('content') or '')[:200]!r}"
+        return ""
+
+    chat_id = new_chat(c)
+    message = _answer(c, chat_id, {"content": "Use get_code and tell me the code."}, check, "tool call")
+    return {"reply": message["content"][:120], "rounds": (message.get("stats") or {}).get("steps")}
+
+
+def check_effort(c: Client) -> dict:
+    """The Thinking level of the message box: a reply at Low thinks first (although the model's
+    own setting is Off, as run() sets it), then answers; the reply and the chat keep the level."""
+    def check(message: dict) -> str:
+        if message.get("effort") != "low":
+            raise Fail(f"the reply doesn't say it was written at Low: {_short(message)}")
+        if not (message.get("reasoning") or "").strip():
+            raise Fail(f"the model didn't think at Low: {_short(message)}")
+        if not (message.get("content") or "").strip():
+            return f"no answer after thinking ({len(message.get('reasoning') or '')} characters of thinking)"
+        return ""
+
+    chat_id = new_chat(c)
+    message = _answer(c, chat_id, {"content": "What is 3 + 4? Reply with the number only.", "effort": "low"},
+                      check, "thinking at Low")
+    chat = c.ok("GET", f"/api/chats/{chat_id}")
+    if chat.get("effort") != "low":
+        raise Fail(f"the chat didn't keep the level Low: {chat.get('effort')!r}")
+    return {"reasoningChars": len(message.get("reasoning") or ""), "reply": message["content"][:80]}
+
+
+def check_project(c: Client) -> dict:
+    """Projects with the real engine and the real file reader (a child process; in the built app
+    too): a text file added to a project is read, the model reads it in full, and a chat in the
+    project answers from it and lists the file as its source."""
+    project = c.ok("POST", "/api/projects", {"name": "E2E house", "description": "",
+                                             "instructions": "Answer in one short sentence."})
+    pid = project["id"]
+    added = c.ok("POST", f"/api/projects/{pid}/files",
+                 {"name": "roof notes.txt", "data": base64.b64encode(PROJECT_NOTES.encode()).decode()})
+
+    def read():
+        got = c.ok("GET", f"/api/projects/{pid}")
+        f = next((x for x in got.get("files") or [] if x.get("id") == added["id"]), None)
+        if f is None or f.get("status") in ("failed", "empty"):
+            raise Fail(f"the project file was not read: {_short(f)}")
+        return got if f.get("status") == "ready" else None
+
+    t = time.monotonic()
+    got = wait_until(read, 180, "the project file to be read")
+    read_s = round(time.monotonic() - t, 1)
+    knowledge = got.get("knowledge") or {}
+    if knowledge.get("mode") != "full":
+        raise Fail(f"the model should read this small project in full: {_short(knowledge)}")
+
+    def check(message: dict) -> str:
+        files = [s for s in message.get("sources") or [] if s.get("kind") == "file"]
+        if not files:
+            raise Fail(f"the reply lists no file as its source: {_short(message)}")
+        if "red" not in (message.get("content") or "").lower():
+            return f"the answer doesn't come from the file: {(message.get('content') or '')[:200]!r}"
+        return ""
+
+    chat_id = new_chat(c, projectId=pid)
+    message = _answer(c, chat_id, {"content": PROJECT_QUESTION}, check, "project chat")
+    return {"readSeconds": read_s, "tokens": knowledge.get("tokens"), "reply": message["content"][:120]}
+
+
+def check_queue(c: Client) -> dict:
+    """Waiting messages, as the message box lines them up while a reply is being written: one
+    goes out by itself when the reply ends; "Send now" stops the reply and sends at once."""
+    chat_id = new_chat(c)
+    c.ok("POST", f"/api/chats/{chat_id}/send", {"content": LONG_PROMPT}, timeout=60)
+    out = c.ok("POST", f"/api/chats/{chat_id}/queue", {"content": "Say OK."})
+    if out.get("sent") or [q.get("content") for q in out.get("queue") or []] != ["Say OK."]:
+        raise Fail(f"the message was not lined up: {_short(out)}")
+    end = follow(c, chat_id)
+    nxt = end.get("next") or {}
+    if end.get("type") != "done" or not nxt.get("assistantId"):
+        raise Fail(f"the reply ended without sending the waiting message: {_short(end)}")
+    follow(c, chat_id)  # the waiting message's own reply ("idle" when it has ended already)
+    chat = c.ok("GET", f"/api/chats/{chat_id}")
+    msgs = chat.get("messages") or []
+    if chat.get("queue") or [m.get("role") for m in msgs] != ["user", "assistant", "user", "assistant"]:
+        raise Fail(f"the chat after the waiting message: {_short(chat, 2000)}")
+    if (msgs[2].get("content"), msgs[2].get("id"), msgs[3].get("id")) != (
+            "Say OK.", nxt.get("messageId"), nxt.get("assistantId")):
+        raise Fail(f"the waiting message went out wrong: {_short(msgs[2:], 1500)}")
+    if msgs[3].get("pending") or msgs[3].get("error") or not (msgs[3].get("content") or "").strip():
+        raise Fail(f"the waiting message's reply: {_short(msgs[3])}")
+
+    # "Send now": the reply in progress is stopped and the waiting message is sent at once.
+    c.ok("POST", f"/api/chats/{chat_id}/send", {"content": LONG_PROMPT}, timeout=60)
+    queued = c.ok("POST", f"/api/chats/{chat_id}/queue", {"content": "Say yes."})
+    if queued.get("sent") or len(queued.get("queue") or []) != 1:
+        raise Fail(f"the second message was not lined up: {_short(queued)}")
+    sent = c.ok("POST", f"/api/chats/{chat_id}/queue/{queued['queue'][0]['id']}/send", {}, timeout=120)
+    end = follow(c, chat_id)
+    if end.get("type") not in ("done", "idle"):
+        raise Fail(f"the reply to the message sent now ended with {_short(end)}")
+    chat = c.ok("GET", f"/api/chats/{chat_id}")
+    msgs = chat.get("messages") or []
+    if chat.get("queue") or len(msgs) != 8:
+        raise Fail(f"the chat after Send now: {_short(chat, 2000)}")
+    stopped, user, reply = msgs[5], msgs[6], msgs[7]
+    if stopped.get("error") != "Stopped" or stopped.get("pending"):
+        raise Fail(f"Send now didn't stop the reply in progress: {_short(stopped)}")
+    if (user.get("content"), reply.get("id")) != ("Say yes.", sent.get("assistantId")):
+        raise Fail(f"Send now sent the wrong message: {_short(msgs[6:], 1500)}")
+    if reply.get("pending") or reply.get("error") or not (reply.get("content") or "").strip():
+        raise Fail(f"the reply to the message sent now: {_short(reply)}")
+    return {"lined up": msgs[3]["content"][:60], "sent now": reply["content"][:60]}
+
+
+def check_features(c: Client, step, *, model_id: str, source: bool) -> None:
+    """Step 5 of run(): the 2.0 features with the real model. ``source``: Oracle runs from the
+    source tree (in toolkit test mode). The first of TINY_MODELS must use tools and think."""
+    facts = check_model_facts(c)
+    step("2.0 features listed", **facts)
+    must = model_id == TINY_MODELS[0]
+    for need in ("tools", "thinking"):
+        if must and not facts[need]:
+            raise Fail(f"{model_id} should {'use tools' if need == 'tools' else 'think'}, "
+                       f"but Status says {need}: false")
+    step("test report", **check_report(c, tools=facts["tools"]))
+    if not facts["tools"]:
+        step("tool loop skipped", reason="the model can't use tools")
+    elif not source:
+        step("tool loop skipped", reason="the built app has no test tool")
+    else:
+        step("tool loop", **check_tool_loop(c))
+    if facts["thinking"]:
+        step("thinking level", **check_effort(c))
+    else:
+        step("thinking level skipped", reason="the model can't think")
+    step("project", **check_project(c))
+    step("queue", **check_queue(c))
 
 
 def _expect(code: int, allowed: tuple[int, ...], what: str) -> None:
@@ -806,19 +1077,22 @@ def run(args: argparse.Namespace) -> dict:
         if len(chat["messages"]) < 2 or chat["messages"][-1].get("pending"):
             raise Fail("the chat was not saved with the finished reply")
 
-        # 5. OpenAI passthrough, as another program on this PC uses it (no Origin header, no key)
+        # 5. the 2.0 features: test report, tool loop, thinking level, projects, queue
+        check_features(c, step, model_id=model_id, source=not args.exe)
+
+        # 6. OpenAI passthrough, as another program on this PC uses it (no Origin header, no key)
         check_openai(Client(port, origin=False))
         step("openai passthrough")
 
-        # 6. remote-looking requests must need pairing; a foreign Host is refused
+        # 7. remote-looking requests must need pairing; a foreign Host is refused
         check_remote_refused(c, port)
         step("remote requests need pairing")
 
-        # 7. an API key works for /v1 only, and stops working once signed out
+        # 8. an API key works for /v1 only, and stops working once signed out
         check_api_key(c, port)
         step("api key")
 
-        # 8. restart and time launch -> first token. Stopping Oracle must stop llama-server too.
+        # 9. restart and time launch -> first token. Stopping Oracle must stop llama-server too.
         stop_oracle(proc)
         check_engine_stopped(home)
         step("llama-server stopped with Oracle")

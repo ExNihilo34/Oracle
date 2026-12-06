@@ -9,6 +9,7 @@ import { hasTools, openToolsMenu, toolPills, TOOLS_TIP } from './toolsmenu.js';
 import { effortButton } from './effortpicker.js';
 import { chatLevel } from './effort.js';
 import { screenRunning, T as SCREEN_T } from './screenstate.js';
+import { canQueue } from './queuestate.js';
 
 const MAX_IMAGES = 8;
 const MAX_SIDE = 1600;
@@ -60,7 +61,7 @@ const isImage = (f) => !!f && typeof f.type === 'string' && f.type.startsWith('i
  * busy(): true while a message is on its way and another can't be sent yet (see chat.js).
  * onFiles(files): files that are not pictures were dropped or pasted (left out: they are ignored).
  */
-export function createComposer({ onSend, onStop, openModelPicker, busy = () => false, placeholder = 'How can I help you today?', onFiles = null }) {
+export function createComposer({ onSend, onStop, openModelPicker, busy = () => false, placeholder = 'How can I help you today?', onFiles = null, onQueue = null }) {
   let attachments = []; // {id, data, el}
   let dragDepth = 0;
 
@@ -77,16 +78,20 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   const pills = toolPills();
   // Thinking: Auto / Off / Low / Medium / High for this chat (ui/effortpicker.js), left of the model button.
   const effort = effortButton({ openModelPicker: () => openModelPicker(modelBtn, { placement: 'top-end' }) });
+  // While a reply is being written, a typed message can wait in the queue (ui/queue.js): this
+  // button appears beside Stop, and Enter does the same.
+  const queueBtn = h('button', { type: 'button', class: 'queue-btn', hidden: true, 'aria-label': 'Send when the reply finishes', 'data-tip': 'Send when the reply finishes', 'data-kbd': kbd('enter') }, icon('arrowUp', 18));
   const sendBtn = h('button', { type: 'submit', class: 'send-btn', 'aria-label': 'Send message', 'data-tip': 'Send message', 'data-kbd': kbd('enter') }, icon('arrowUp', 18));
   const thumbs = h('div', { class: 'attachments', hidden: true });
   const form = h('form', { class: 'composer', novalidate: true, 'aria-label': 'Message' },
     thumbs, textarea,
-    h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, effort.el, modelBtn, sendBtn));
+    h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, effort.el, modelBtn, queueBtn, sendBtn));
   const statusEl = h('div', { class: 'composer-status', 'aria-live': 'polite' });
 
   // ---- behaviour -------------------------------------------------------------------------
 
   const generating = () => !!state.chat?.generating;
+  const queueing = () => generating() && !!onQueue && canQueue(state.status) && !!state.chat?.id;
 
   function autosize() {
     textarea.style.height = 'auto';
@@ -109,7 +114,11 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
       sendBtn.setAttribute('aria-label', 'Stop writing');
       sendBtn.dataset.tip = 'Stop';
       sendBtn.dataset.kbd = 'Esc';
+      queueBtn.hidden = !queueing() || !(textarea.value.trim().length > 0 || attachments.length > 0);
+      queueBtn.disabled = !canSend() || busy();
+      queueBtn.dataset.kbd = state.settings?.sendWithEnter === false ? kbd('mod', 'enter') : kbd('enter');
     } else {
+      queueBtn.hidden = true;
       sendBtn.type = 'submit';
       sendBtn.classList.remove('is-stop');
       sendBtn.disabled = !canSend() || busy();
@@ -187,7 +196,14 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   }
 
   function submit() {
-    if (generating() || busy()) return;
+    if (busy()) return;
+    if (generating()) {
+      if (!queueing() || !canSend()) return;
+      const content = textarea.value.replace(/\s+$/, '');
+      onQueue({ content, images: attachments.map((a) => a.data), effort: chatLevel() });
+      clearDraft();
+      return;
+    }
     if (!modelInfo().usable) {
       openModelPicker(modelBtn, { placement: 'top-end' });
       return;
@@ -196,6 +212,10 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     const content = textarea.value.replace(/\s+$/, '');
     const images = attachments.map((a) => a.data);
     onSend({ content, images, effort: chatLevel() });
+    clearDraft();
+  }
+
+  function clearDraft() {
     textarea.value = '';
     attachments = [];
     renderThumbs();
@@ -316,6 +336,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     fileInput.value = '';
   });
   modelBtn.addEventListener('click', () => openModelPicker(modelBtn, { placement: 'top-end' }));
+  queueBtn.addEventListener('click', () => submit());
 
   /** Drag & drop images anywhere on the main column. */
   function attachDropTarget(target) {
