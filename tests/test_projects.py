@@ -345,8 +345,10 @@ async def test_at_most_twenty_files_wait_to_be_read(tmp_path):
     fake.gate = asyncio.Event()
     store = _store(tmp_path, fake)
     one, two = store.create("A"), store.create("B")
+    added = []  # in the order they were added (two may share one millisecond of "addedAt")
     for n in range(20):
-        await store.add_file((one if n % 2 else two)["id"], f"f{n}.txt", f"text {n}".encode(), added_by="pc")
+        made = await store.add_file((one if n % 2 else two)["id"], f"f{n}.txt", f"text {n}".encode(), added_by="pc")
+        added.append(made["id"])
     with pytest.raises(UserError) as caught:
         store.check_upload(one["id"], 10)
     assert (caught.value.status, caught.value.message) == (
@@ -355,8 +357,7 @@ async def test_at_most_twenty_files_wait_to_be_read(tmp_path):
     await store.wait_idle()
     store.check_upload(one["id"], 10)
     assert fake.most == 1  # one file at a time
-    assert [name for name, _ in fake.calls] == [f"{f['id']}.bin" for f in sorted(
-        (f for p in (one, two) for f in store.get(p["id"])["files"]), key=lambda f: f["addedAt"])]
+    assert [name for name, _ in fake.calls] == [f"{file_id}.bin" for file_id in added]  # first come, first read
     await store.shutdown()
 
 
