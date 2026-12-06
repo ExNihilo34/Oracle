@@ -294,18 +294,23 @@ export function initTooltips() {
   let tipEl = null;
   let timer = null;
   let target = null;
+  // A redraw can take the element away under the pointer (a page that reloads itself while files
+  // are read): no pointerout comes then, so a tip whose element has left the page goes with it.
+  const gone = new MutationObserver(() => { if (target && !target.isConnected) hide(); });
   const hide = () => {
     clearTimeout(timer);
     timer = null;
     tipEl?.remove();
     tipEl = null;
     target = null;
+    gone.disconnect();
   };
   const show = (el) => {
     hide();
     const text = el.getAttribute('data-tip');
     if (!text || !document.contains(el)) return;
     target = el;
+    gone.observe(document.body, { childList: true, subtree: true });
     tipEl = h('div', { class: 'tooltip', role: 'tooltip' }, text, el.dataset.kbd ? h('span', { class: 'kbd' }, el.dataset.kbd) : null);
     if (text.length > 48) tipEl.classList.add('wrap');
     root().appendChild(tipEl);

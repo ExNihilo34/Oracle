@@ -10,7 +10,7 @@ import { toast } from './toasts.js';
 import { createComposer, modelInfo } from './composer.js';
 import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workLabel, summaryParts, stepLine, sourceList,
   sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon } from './steps.js';
-import { webState, draftTools, resetDraftTools } from './toolsmenu.js';
+import { webState, newChatTools, resetDraftTools } from './toolsmenu.js';
 import { effortBody, effortSupported, chatLevel, adoptLevel, resetDraftEffort, retryLabel, isLevel } from './effort.js';
 import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './chatops.js';
 import { projectsSupported, projectName } from './projectops.js';
@@ -130,7 +130,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   // ---- composer dock ---------------------------------------------------------------------
   const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending, onFiles: (files) => filesOnChat(files), onQueue: queueMessage });
   // Messages waiting to be sent after the reply (docs/API.md, "Waiting messages"), above the box.
-  const queueRows = createQueue({ onSendNow: sendQueuedNow, onEdit: editQueued, onRemove: removeQueued });
+  const queueRows = createQueue({ onSendNow: sendQueuedNow, onEdit: editQueued, onRemove: removeQueued, onLeave: () => composer.focus() });
   const jumpBtn = h('button', { type: 'button', class: 'jump-btn', 'aria-label': 'Scroll to the latest message', 'data-tip': 'Jump to latest', hidden: true }, icon('arrowDown', 16));
   const dock = h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, jumpBtn, queueRows.el, composer.el, composer.statusEl));
 
@@ -690,9 +690,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   function drawRowLabel(node, label, tools, steps) {
     node.thinkLabel.classList.toggle('is-live', label.live);
     if (tools && !label.live) {
+      // (Each phrase stays whole and " ·" stays with the phrase before it, so a summary too long
+      // for the line wraps after a dot, never in the middle of a phrase: the only place it can
+      // wrap is the plain space after the dot.)
       node.thinkLabel.replaceChildren(...summaryParts(label.text).flatMap((p, i) => [
-        i ? h('span', { class: 'sep', 'aria-hidden': 'true' }, ' · ') : null,
-        h('span', { class: p.failed ? 'is-failed' : '' }, p.text)]).filter(Boolean));
+        i ? h('span', { class: 'sep', 'aria-hidden': 'true' }, ' ·') : null,
+        i ? ' ' : null,
+        h('span', { class: p.failed ? 'phrase is-failed' : 'phrase' }, p.text)]).filter(Boolean));
     } else node.thinkLabel.textContent = label.text;
     // A reply without tools keeps the Thinking row as it was (no icon in front).
     node.thinkIcon.hidden = !tools;
@@ -1337,8 +1341,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         let created;
         try {
           // A switch changed in the menu before the chat existed goes with it; otherwise the PC
-          // applies "On in new chats".
-          const tools = draftTools();
+          // applies "On in new chats" (it does so only for an app that sends "tools").
+          const tools = newChatTools();
           created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(tools ? { tools } : {}) });
         } catch (err) {
           giveBack(err.message);
@@ -1438,6 +1442,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (state.chat !== chat) return;
     instant = false;
     chat.queue = queueOf(chat).filter((q) => q.id !== item.id);
+    renderQueue(); // (the row goes at once, and the keyboard with it to the message box)
     stick = true;
     reloadChat(chat.id);
   }

@@ -490,3 +490,90 @@ async def test_a_paired_device_may_queue(gw):
     assert r.status == 200
     assert (await r.json())["message"]["via"] == device_id
     backend.release_generation()
+
+
+# ---------------------------------------------------------------------------
+# Handing a waiting message over (review findings)
+# ---------------------------------------------------------------------------
+
+async def test_a_waiting_message_survives_a_failed_save_while_it_is_sent(store, make_manager, monkeypatch):
+    """The message leaves the queue in the same save that adds it to the chat: when that save
+    fails (disk full, a file held open on Windows) it is still waiting, in memory and on disk."""
+    comp = GatedCompleter()
+    comp.hold = True
+    mgr = make_manager(store, comp)
+    cid = store.create()["id"]
+    await mgr.send(cid, "first")
+    await comp.started.get()
+    await mgr.queue_add(cid, "a")
+    real = store._save_checked_async
+
+    async def full_disk(chat: dict) -> Any:
+        if any(m.get("content") == "a" for m in chat["messages"]):
+            raise OSError(28, "No space left on device")
+        return await real(chat)
+
+    monkeypatch.setattr(store, "_save_checked_async", full_disk)
+    comp.release()
+    await until_idle(mgr, cid)
+    await asyncio.sleep(0.05)
+    for chat in (store.get(cid), ChatStore(store.dir).get(cid)):
+        assert [q["content"] for q in chat["queue"]] == ["a"]
+        assert texts_of(chat) == [("user", "first"), ("assistant", "Reply to first")]
+
+
+async def test_a_message_lined_up_during_the_hand_over_waits_behind_it(store, make_manager):
+    comp = GatedCompleter()
+    comp.hold = True
+    handing = asyncio.Event()
+    go_on = asyncio.Event()
+    mgr: ChatManager
+
+    async def slow(chat_id: str, item: dict) -> Any:
+        handing.set()
+        await go_on.wait()
+        return await mgr.send(chat_id, item["content"], via=item.get("via", ""))
+
+    mgr = make_manager(store, comp, sender=slow)
+    cid = store.create()["id"]
+    await mgr.send(cid, "first")
+    await comp.started.get()
+    await mgr.queue_add(cid, "A")
+    comp.release()
+    await asyncio.wait_for(handing.wait(), 5)
+    # "A" is being handed over: nothing runs, but a new message waits behind it, and a plain send
+    # from another device is told to wait.
+    queue, sent = await mgr.queue_add(cid, "B", via="dev1")
+    assert sent is None and [q["content"] for q in queue] == ["A", "B"]
+    with pytest.raises(Busy):
+        await mgr.send(cid, "C")
+    go_on.set()
+    assert await comp.started.get() == "A"
+    comp.release()
+    assert await comp.started.get() == "B"
+    comp.release()
+    await until_idle(mgr, cid)
+    assert [t for r, t in texts_of(store.get(cid)) if r == "user"] == ["first", "A", "B"]
+
+
+async def test_an_edit_makes_the_message_the_editors(store, make_manager):
+    """Text changed on a phone never goes out with the PC's rights (and the other way round)."""
+    comp = GatedCompleter()
+    comp.hold = True
+    mgr = make_manager(store, comp)
+    cid = store.create()["id"]
+    await mgr.send(cid, "first")
+    await comp.started.get()
+    q, _ = await mgr.queue_add(cid, "typed at the PC", via="pc")
+    item = q[0]["id"]
+    q = await mgr.queue_edit(cid, item, "changed on the phone", via="dev1")
+    assert q[0]["via"] == "dev1"
+    q = await mgr.queue_edit(cid, item, "changed at the PC again", via="pc")
+    assert q[0]["via"] == "pc"
+    q = await mgr.queue_edit(cid, item, "no change of author")
+    assert q[0]["via"] == "pc"
+    comp.hold = False
+    comp.release()
+    assert await asyncio.wait_for(comp.started.get(), 5) == "no change of author"
+    await until_idle(mgr, cid)
+    assert store.get(cid)["messages"][2]["via"] == "pc"

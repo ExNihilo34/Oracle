@@ -52,6 +52,8 @@ async def test_the_feature_checks_pass_against_oracle(make_app, tmp_path: Path, 
     # The mock echoes the start of a question in its heading: asking about "red" stands in for a
     # model that read the file.
     monkeypatch.setattr(e2e, "PROJECT_QUESTION", "Are the roof tiles red?")
+    # A reply long enough to still be running when "Send now" is pressed, also on a slow runner.
+    monkeypatch.setattr(e2e, "LONG_PROMPT", e2e.LONG_PROMPT + " mock:long")
     try:
         async with watching(app):
             await app.select_model(MID)

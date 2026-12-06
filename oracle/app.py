@@ -2033,8 +2033,10 @@ class App:
 
     async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> Chat:
-        """A new chat. Without a web switch it gets the setting webSearchDefault, as switched on
-        at the PC (that setting can only be changed there)."""
+        """A new chat. With a ``tools`` object that has no web switch it gets the setting
+        webSearchDefault, as switched on at the PC (that setting can only be changed there).
+        Without ``tools`` at all (an app from before 2.0, which can't show or switch web search)
+        web search stays off."""
         switches = self._check_chat_extras(project_id, tools)
         screen = tools.get("screen") if isinstance(tools, dict) else None
         if screen is True:
@@ -2044,7 +2046,7 @@ class App:
             system_prompt = self.config.get()["models"].get(mid, {}).get("systemPrompt", "") if mid else ""
         chat = self.chat_store.create(title or "", system_prompt or "", project_id=project_id or "",
                                       tools=switches, by=by)
-        if switches is None and self.config.get()["settings"].get("webSearchDefault") is True:
+        if switches is None and isinstance(tools, dict) and self.config.get()["settings"].get("webSearchDefault") is True:
             chat = await self.chat_store.update_async(chat["id"], tools={"web": True}, by="pc")
         if screen is True:
             self._screen_switch(chat["id"], True)
@@ -2134,7 +2136,7 @@ class App:
 
     async def edit_queued(self, chat_id: str, item_id: str, content: str, *, from_pc: bool = False,
                           by: str = "") -> list:
-        queue = await self.chat_manager.queue_edit(chat_id, item_id, content)
+        queue = await self.chat_manager.queue_edit(chat_id, item_id, content, via="pc" if from_pc else by)
         if not from_pc:
             self._device_wrote([chat_id], by)
         return queue
@@ -2340,17 +2342,31 @@ class App:
             raise UserError(MSG_LOCKED_PC, 409)
         self._diagnosing = True
         try:
+            # The Desktop, unless it can't be written to: then Oracle's own folder, so minutes of
+            # checks are never lost to a refused save at the end.
+            spare = self.paths.data_dir / "reports"
             folder = await asyncio.to_thread(diagnose_mod.desktop_folder)
+            on_desktop = await asyncio.to_thread(diagnose_mod.can_write, folder)
             today = datetime.date.today()
-            path = await asyncio.to_thread(diagnose_mod.report_path, folder, today)
+            path = await asyncio.to_thread(diagnose_mod.report_path, folder if on_desktop else spare, today)
             facts, checks = await self._report_parts(path.with_suffix(""))
             sections = await diagnose_mod.run_checks(checks)
             text = diagnose_mod.render(facts(), sections)
-            await asyncio.to_thread(diagnose_mod.save, text, path)
+            try:
+                await asyncio.to_thread(diagnose_mod.save, text, path)
+            except OSError:
+                if not on_desktop:
+                    raise
+                on_desktop = False
+                path = await asyncio.to_thread(diagnose_mod.report_path, spare, today)
+                await asyncio.to_thread(diagnose_mod.save, text, path)
         finally:
             self._diagnosing = False
         log.info("Test report saved: %s", path.name)
-        return {"path": str(path), "message": f"Saved to your Desktop: {path.name}"}
+        if on_desktop:
+            return {"path": str(path), "message": f"Saved to your Desktop: {path.name}"}
+        return {"path": str(path),
+                "message": f"Your Desktop couldn't be written to, so the report is in {path.parent}: {path.name}"}
 
     async def _report_parts(self, pages_dir: Path) -> tuple[Any, list]:
         """The header facts (a function: read after the checks, so the display scaling of "Check

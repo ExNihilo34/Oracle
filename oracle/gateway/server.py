@@ -572,9 +572,11 @@ def _chat_project(body: dict[str, Any]) -> Optional[str]:
     return value
 
 
-def _chat_tools(body: dict[str, Any], r: AuthResult) -> Optional[dict[str, bool]]:
+def _chat_tools(body: dict[str, Any], r: AuthResult, *, keep_empty: bool = False) -> Optional[dict[str, bool]]:
     """``tools`` of a chat request: the switches that were sent (``web``, ``screen``), or None
-    when there are none. Only the PC itself may switch screen control on for a chat."""
+    when there are none (``keep_empty``: ``{}`` when an empty object was sent, which a new chat
+    reads as "an app that knows about tools"). Only the PC itself may switch screen control on
+    for a chat."""
     value = body.get("tools")
     if value is None:
         return None
@@ -590,7 +592,7 @@ def _chat_tools(body: dict[str, Any], r: AuthResult) -> Optional[dict[str, bool]
         out[key] = switch
     if out.get("screen") and not r.from_pc:
         raise UserError(MSG_SCREEN_PC_ONLY, 403)
-    return out or None
+    return out if out or keep_empty else None
 
 
 def _force(body: dict[str, Any]) -> str:
@@ -670,9 +672,9 @@ def _find_download(path: object) -> Optional[Path]:
 # ---------------------------------------------------------------------------
 #
 # Screenshots show whatever was on the PC's screen, and typed text can be something the model
-# read there. Both stay on the PC: every chat, stream event and status that goes to a paired
-# device passes through the functions below. They copy what they change and return everything
-# else as it is.
+# read there. Both stay on the PC, and so does a screen run's thinking (the model thinks about
+# what it sees): every chat, stream event and status that goes to a paired device passes through
+# the functions below. They copy what they change and return everything else as it is.
 
 
 def typed_line(count: object) -> str:
@@ -711,12 +713,22 @@ def _public_text(holder: dict[str, Any], key: str, *, screen: bool = True) -> An
     return "\n".join(lines)
 
 
+def _is_screen_step(step: Any) -> bool:
+    return isinstance(step, dict) and (step.get("kind") == "screen" or step.get("tool") == "computer")
+
+
+def _screen_reply(message: Any) -> bool:
+    """A reply in which screen control acted (it has a screen step)."""
+    steps = message.get("steps") if isinstance(message, dict) else None
+    return isinstance(steps, list) and any(_is_screen_step(s) for s in steps)
+
+
 def public_step(step: Any) -> Any:
     """A Step without its screenshot and without typed text."""
     if not isinstance(step, dict):
         return step
     out = {k: v for k, v in step.items() if k not in ("shot", "public")}
-    screen = step.get("kind") == "screen" or step.get("tool") == "computer"
+    screen = _is_screen_step(step)
     for key in ("detail", "ask"):
         if key in out:
             out[key] = _public_text(step, key, screen=screen)
@@ -724,9 +736,14 @@ def public_step(step: Any) -> Any:
 
 
 def public_message(message: Any) -> Any:
+    """A Message without screenshots and typed text; a screen run's reply also without its
+    thinking."""
     if not isinstance(message, dict) or not isinstance(message.get("steps"), list):
         return message
-    return {**message, "steps": [public_step(s) for s in message["steps"]]}
+    out = {**message, "steps": [public_step(s) for s in message["steps"]]}
+    if _screen_reply(message) and out.get("reasoning"):
+        out["reasoning"] = ""
+    return out
 
 
 def public_chat(chat: Any) -> Any:
@@ -742,15 +759,23 @@ def public_chat(chat: Any) -> Any:
     return out
 
 
-def public_event(event: Any) -> Any:
-    """A stream event as a paired device gets it."""
+def public_event(event: Any, screened: Optional[set[str]] = None) -> Any:
+    """A stream event as a paired device gets it. ``screened``: the stream's own record of the
+    replies in which screen control acted, so their thinking stops at the first screen step
+    (what was thought before it had seen nothing of the screen)."""
     if not isinstance(event, dict):
         return event
     out = event
+    mid = event.get("messageId")
+    if screened is not None and isinstance(mid, str) and (
+            _is_screen_step(event.get("step")) or _screen_reply(event.get("message"))):
+        screened.add(mid)
     if "step" in event:
         out = {**out, "step": public_step(event["step"])}
     if "message" in event:
         out = {**out, "message": public_message(event["message"])}
+    if event.get("type") == "delta" and screened and mid in screened and event.get("reasoning"):
+        out = {**out, "reasoning": ""}
     return out
 
 
@@ -1121,7 +1146,7 @@ class _Api:
         title = _opt_str(body, "title", MAX_TITLE) or ""
         prompt = _opt_str(body, "systemPrompt", MAX_PROMPT) or ""
         project_id = _chat_project(body) or ""
-        tools = _chat_tools(body, r)
+        tools = _chat_tools(body, r, keep_empty=True)
         return self._chat(request, await self.backend.create_chat(
             title, prompt, project_id=project_id, tools=tools, from_pc=r.from_pc, by=_caller(r)))
 
@@ -1213,9 +1238,10 @@ class _Api:
         await self.backend.get_chat(chat_id)  # a proper 404 before the stream starts
 
         from_pc = request[AUTH_RESULT].from_pc
+        screened: set[str] = set()
 
         def encode(event: Any) -> bytes:
-            return b"data: " + _json_bytes(event if from_pc else public_event(event)) + b"\n\n"
+            return b"data: " + _json_bytes(event if from_pc else public_event(event, screened)) + b"\n\n"
 
         def on_error(message: str) -> bytes:
             return encode({"type": "error", "error": message})

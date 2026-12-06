@@ -414,6 +414,28 @@ async def test_the_session_keeps_nothing_and_uses_no_proxy() -> None:
         await session.close()
 
 
+def test_windows_checks_certificates_the_way_windows_does() -> None:
+    """On Windows the tools ask Windows itself about a site's certificate (truststore), which
+    also knows the root certificates Windows fetches only when first needed."""
+    import ssl
+
+    import truststore
+
+    ctx = netguard.tls_context(windows=True)
+    assert isinstance(ctx, truststore.SSLContext)
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True  # still checked
+    assert netguard.tls_context(windows=False) is True  # Python's own default checks elsewhere
+    assert netguard.tls_context() is netguard.tls_context()  # made once
+
+
+async def test_the_session_uses_the_certificate_checks() -> None:
+    session = make_session(user_agent=HONEST)
+    try:
+        assert session.connector._ssl is netguard.tls_context()
+    finally:
+        await session.close()
+
+
 async def test_the_plain_session_is_only_plain(site: Site) -> None:
     session = make_plain_session(user_agent=HONEST)
     try:

@@ -106,16 +106,18 @@ actor APIClient {
         _ = try await perform(method, path, body: body, timeout: timeout)
     }
 
-    /// Sends a large JSON body (a project file as base64) and reports how much of it went out
-    /// (0...1, on a background queue). Waits up to 5 minutes; cancelling the task cancels it.
-    func upload<T: Decodable>(_ type: T.Type, _ path: String, body: Data, progress: @escaping @Sendable (Double) -> Void) async throws -> T {
+    /// Sends a large JSON body kept in a file (a project file as base64, see `UploadBody`) and
+    /// reports how much of it went out (0...1, on a background queue). URLSession reads the file
+    /// as it sends it and sets Content-Length from its size. Waits up to 5 minutes; cancelling the
+    /// task cancels it.
+    func upload<T: Decodable>(_ type: T.Type, _ path: String, file: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> T {
         var request = try makeRequest("POST", path, body: nil, accept: "application/json")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 300
         let delegate = UploadProgress(report: progress)
         let result: (Data, URLResponse)
         do {
-            result = try await session.upload(for: request, from: body, delegate: delegate)
+            result = try await session.upload(for: request, fromFile: file, delegate: delegate)
         } catch {
             throw APIClient.map(error)
         }

@@ -126,22 +126,30 @@ anything on the PC's screen.
   `force: "web_search"`);
   the `+` button opens a sheet with Add pictures and the chat's Web search switch
   (`ToolsSheet.swift`; `PATCH /api/chats/{id}` with `tools.web`; "Web search is on. Turn off" pill
-  in the box); "Tools" / "No tools" in the model picker. `step` events are merged by id
-  (`App/StepMerge.swift`, pure and tested); a step line appears only once the text and thinking
-  that arrived before it are on screen (`StepGate` in `Support/Typewriter.swift`), so the
-  typewriter reveal keeps its order. While a reply is written in a chat that may hold outside
-  text (a project chat, or one that used tools), a link stays a link only when its address is one
-  of the chat's sources or was typed by the user; any other shows as "label (address)"
-  (`App/LinkRule.swift`, the same rule the PC applies to the stored reply). Only http, https and
-  mailto addresses are ever opened. Step details, source titles, project and file names are
-  always plain `Text`, never Markdown.
+  in the box); "Tools" / "No tools" in the model picker. `POST /api/chats` always carries `tools`
+  to a PC that lists "tools" (`{}` when the switch wasn't touched): the PC applies its "on in new
+  chats" setting only then, so apps from before 2.0 never get web search without knowing. `step`
+  events are merged by id (`App/StepMerge.swift`, pure and tested); a step line appears only once
+  the text and thinking that arrived before it are on screen (`StepGate` in
+  `Support/Typewriter.swift`), so the typewriter reveal keeps its order. While a reply is written
+  in a chat that may hold outside text (a project chat, or one that used tools), a link stays a
+  link only when its address is one of the chat's sources or was typed by the user; any other
+  shows as "label (address)" (`App/LinkRule.swift`, the same rule the PC applies to the stored
+  reply). Only http, https and mailto addresses are ever opened. Step details, source titles,
+  project and file names are always plain `Text`, never Markdown.
 * **Projects** (design 1.3; `Views/Projects/`, `App/ProjectsModel.swift`): "Projects" in the
   sidebar opens a sheet with the list (search, star, rename, delete with "keep its chats" or
   "delete them too", Undo toast), a project (chats, instructions, files, "Start a chat in this
   project"), the instructions editor and a plain-text file viewer. Add file uses `fileImporter`
-  and sends the file as JSON (`name`, `data` base64) with upload progress; swipe or long-press
-  removes a file after a confirmation. "Move to project…" in a chat's menu and the sidebar's
-  long-press menu; a project chat's title reads "Project / Chat".
+  and sends the file as JSON (`name`, `data` base64) with upload progress; the body is written to
+  a temporary file in pieces (`UploadBody` in `ToolModels.swift`) and sent with
+  `URLSession.upload(for:fromFile:)`, so a 20 MB file is never in memory whole. A busy PC (409)
+  is asked again by itself; a lost connection is retried once by itself (the PC closes the
+  connection when it refuses an upload before reading it); 423 (screen control running) shows the
+  PC's sentence with Try again. Swipe or long-press removes a file after a confirmation. Deleting
+  a project (or finding it gone) takes the new, empty chat on screen out of it, as does a 404
+  `That project doesn't exist any more.` when the chat is made. "Move to project…" in a chat's
+  menu and the sidebar's long-press menu; a project chat's title reads "Project / Chat".
 * **Screen control** (view only): while `status.screen.active`, a banner "Oracle is controlling
   the PC." with Stop (`POST /api/screen/stop`) sits under the toolbar, and the message box says
   "Oracle is controlling the PC. You can send again when it has finished." instead of sending.
@@ -153,8 +161,13 @@ anything on the PC's screen.
 * **Queue**: while a reply is written the box stays usable; the arrow button queues the message
   (`POST /api/chats/{id}/queue`). Waiting messages are listed above the box with Send now, Edit
   and Remove; `queue` events keep the list current and `done.next` names the message that starts
-  next, which the app follows. POST and DELETE requests without fields send `{}` (the gateway
-  wants a JSON body).
+  next, which the app follows. A message can also go out without a `done` that names it (the
+  stream reconnected after the reply ended, a screen run held the queue, Send now on another
+  device): the app then loads the chat again, when a new connection's snapshot or idle event
+  carries a reply it doesn't have while its own still waits (`StreamRules.missedReply`), when the
+  chat list says the chat is generating and the screen isn't following, when a send gets 409, and
+  shortly after the screen banner clears while messages wait. POST and DELETE requests without
+  fields send `{}` (the gateway wants a JSON body).
 
 Files: `App/Features.swift`, `App/StepMerge.swift` (+ `SafeLink`), `App/Effort.swift` (+
 `QueueText`), `App/ProjectText.swift`, `App/LinkRule.swift`, `App/ProjectsModel.swift`,
@@ -175,11 +188,13 @@ xcodebuild -project ios/Oracle.xcodeproj -scheme Oracle \
 
 * `ToolModelsTests`: decoding the 2.0 fixtures (a search reply and its event stream, a damaged
   reply, `steps` sent as a string, a project, the project list, a project chat, statuses with and
-  without `features`, a queue) and that a 1.0 status switches nothing on.
+  without `features`, a queue) and that a 1.0 status switches nothing on; request bodies (a new
+  chat's `tools`, the upload body written in pieces).
 * `StepMergeTests`: merging `step` events by id, ordering, the timeline split, labels, the work
   row summary, source chips and which addresses may open.
-* `TextRulesTests`: effort and queue words, project texts (sizes, capacity line), the link rule
-  and how a refused link is shown.
+* `TextRulesTests`: effort and queue words, when a reconnected stream has missed a reply,
+  project texts (sizes, capacity line, upload rows), the link rule and how a refused link is
+  shown.
 
 Fixtures (`OracleTests/Fixtures/`, copied into the test bundle; `Fixture.swift` also finds them
 next to the source file):

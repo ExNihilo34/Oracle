@@ -551,10 +551,12 @@ async def test_a_chat_with_web_search_answers_with_a_search(oracle_app, monkeypa
         assert "steps" not in got["message"] and "tools" not in (await _mock_stats(app))["last_request"]
         assert len(search.calls) == 2
 
-        # webSearchDefault on: a new chat starts with web search on, as switched at the PC.
+        # webSearchDefault on: a new chat from a 2.0 page or app (it sends "tools") starts with web
+        # search on, as switched at the PC; one from the 1.0 iPhone app (no "tools") stays plain.
         await c.json("PUT", "/api/settings", {"webSearch": True, "webSearchDefault": True})
-        made = await c.json("POST", "/api/chats", {})
+        made = await c.json("POST", "/api/chats", {"tools": {}})
         assert made["tools"] == {"web": True, "webBy": "pc"}
+        assert (await c.json("POST", "/api/chats", {})).get("tools", {}).get("web") is not True
         assert (await c.json("POST", "/api/chats", {"tools": {"web": False}})).get("tools", {}).get("web") is False
 
         # At 8,192 tokens a long system prompt leaves too little room: the tools are dropped with

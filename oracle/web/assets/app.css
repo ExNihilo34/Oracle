@@ -682,8 +682,10 @@ ul, ol { margin: 0; padding: 0; }
   .attach-btn[aria-disabled="true"]:hover { background: transparent; }
 }
 
+/* The model button is the one thing in the bar that gives way: a long name ends in an ellipsis,
+   so Send / Stop always stays inside the box (min-width: 0 lets it shrink below its text). */
 .model-btn {
-  display: inline-flex; align-items: center; gap: var(--s1); height: 32px; max-width: 260px; padding: 0 var(--s2) 0 var(--s3);
+  display: inline-flex; align-items: center; gap: var(--s1); flex: 0 1 auto; min-width: 0; height: 32px; max-width: 260px; padding: 0 var(--s2) 0 var(--s3);
   border-radius: var(--r-md); font-size: var(--fs-13); font-weight: 500; color: var(--text-secondary);
   transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
 }
@@ -692,7 +694,7 @@ ul, ol { margin: 0; padding: 0; }
   .model-btn:hover { background: var(--hover); color: var(--text); }
 }
 .model-btn:active { background: var(--active); }
-.model-btn .model-btn-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-btn .model-btn-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-btn .icon { color: var(--text-tertiary); }
 .model-btn.is-empty .model-btn-name { color: var(--warning); }
 .ring-progress { flex: none; transform: rotate(-90deg); }
@@ -773,6 +775,16 @@ ul, ol { margin: 0; padding: 0; }
 @media (max-width: 899px) {
   .queue { margin: 0 var(--s2); }
   .queue-send { padding: 0 var(--s2); }
+  /* 44 px to a finger: the buttons are drawn a little larger and an invisible ::before adds the
+     rest; the gaps keep two neighbouring areas from overlapping. */
+  .queue-item { min-height: 44px; }
+  .queue-actions { gap: var(--s2); }
+  .queue-actions .btn-sm { height: 36px; position: relative; }
+  .queue-actions .btn-sm::before { content: ""; position: absolute; inset: -4px 0; }
+  .queue-actions .icon-btn.sm { width: 36px; height: 36px; position: relative; }
+  .queue-actions .icon-btn.sm::before { content: ""; position: absolute; inset: -4px; }
+  .queue-send { margin-right: 0; }
+  .queue-edit { font-size: var(--fs-16); }
 }
 
 .composer-status {
@@ -1531,6 +1543,8 @@ ul, ol { margin: 0; padding: 0; }
      extends the area a finger can hit (as .attachment-remove::after does). */
   .chat-row .chat-more { opacity: 1; width: 36px; height: 36px; }
   .chat-row .chat-more::before { content: ""; position: absolute; inset: -4px; }
+  /* (A phone has room for a model name of about 20 letters; a longer one ends in an ellipsis.) */
+  .model-btn { max-width: min(200px, 46vw); }
   .send-btn, .queue-btn, .attach-btn, .model-btn, .switch, .msg-actions .icon-btn, .md-code-copy, .settings-page .row .icon-btn.sm, .dl-slot .icon-btn.sm { position: relative; }
   .send-btn::before, .queue-btn::before, .attach-btn::before { content: ""; position: absolute; inset: -6px; }
   .msg-actions .icon-btn::before { content: ""; position: absolute; inset: -4px; }
@@ -1811,6 +1825,8 @@ ul, ol { margin: 0; padding: 0; }
 .thinking-icon .icon { width: 16px; height: 16px; }
 .thinking-label .is-failed { color: var(--warning); }
 .thinking-label .sep { color: var(--text-tertiary); }
+/* A phrase of the summary ("Read a page") is never split; a long summary wraps after a " · ". */
+.thinking-label .phrase, .thinking-label .sep { white-space: nowrap; }
 /* (Its own class, not .thinking-body: the same left rule, but a list of parts instead of one text.) */
 .work-body {
   display: flex; flex-direction: column; gap: var(--s1); margin: var(--s2) 0 var(--s1); padding: 0 0 0 var(--s4);
@@ -1919,6 +1935,9 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
   .cite::before { content: ""; position: absolute; inset: -12px -6px; }
   .step-head { min-height: 44px; }
   .src-item { min-height: 44px; align-items: center; }
+  /* On a phone the row stays one line, its chevron beside it; what doesn't fit ends in an
+     ellipsis (the whole summary is still the button's name, and opening it shows every step). */
+  .thinking-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* A step line on a narrow screen: the result goes under the title, so the detail keeps its room. */
   .step-head { flex-wrap: wrap; column-gap: var(--s2); row-gap: 0; padding: var(--s1) 0; }
   .step-result { flex-basis: 100%; margin-left: calc(16px + var(--s2)); padding-left: 0; }
@@ -2223,7 +2242,12 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
   .proj-card-desc:empty { display: none; }
   .proj-name, .proj-name-input { font-size: var(--fs-20); height: 44px; }
   .proj-title-row .icon-btn { width: 44px; height: 44px; }
-  .proj-back { height: 36px; }
+  /* 44 px to a finger without moving the page: an invisible ::before adds what the link lacks. */
+  .proj-back { height: 36px; position: relative; }
+  .proj-back::before { content: ""; position: absolute; inset: -4px 0; }
+  .files-add { height: 36px; position: relative; }
+  .files-add::before { content: ""; position: absolute; inset: -4px 0; }
+  .project-dialog .textarea { font-size: var(--fs-16); }
   .proj-side { display: none; }
   .proj-rows {
     display: flex; flex-direction: column; margin-top: var(--s4); border-radius: var(--r-lg); overflow: hidden;
@@ -2256,7 +2280,10 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
   .sheet-done { height: 44px; padding: 0 var(--s1); color: var(--accent); font-size: var(--fs-16); font-weight: 500; }
   .full-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--s4) var(--s4); }
   .full-sheet .proj-box { background: transparent; box-shadow: none; padding: 0; }
-  .full-sheet .box-head { margin-top: 0; }
+  /* (The padding leaves room inside the scroller for the tap area of "Add files"; the heading
+     drops the dialog's h2 margin so it sits level with the button.) */
+  .full-sheet .box-head { margin-top: 0; padding-top: var(--s1); }
+  .full-sheet .box-head h2 { margin: 0; }
   .full-sheet .files-add { margin-right: 0; }
   .move-row { min-height: 48px; font-size: var(--fs-16); }
   .move-search, .move-search input { height: 44px; font-size: var(--fs-16); }
@@ -2299,6 +2326,12 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 @media (max-width: 899px), (pointer: coarse) {
   .effort-btn { position: relative; }
   .effort-btn::before { content: ""; position: absolute; inset: -6px -2px; }
+}
+/* The narrowest phones (320 px): the icon alone (accent when a level is set; the level is in its
+   name), so the model button keeps room for a few letters next to the queue button and Stop. */
+@media (max-width: 359px) {
+  .effort-btn { width: 32px; padding: 0; justify-content: center; }
+  .effort-btn .effort-btn-label { display: none; }
 }
 
 /* ------------------------------------------------------------------------------------------- */
@@ -2344,7 +2377,11 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 .shot-view-gone { margin: var(--s4); color: var(--text-secondary); font-size: var(--fs-14); }
 
 .screen-result { margin-top: var(--s1); }
-.screen-result.is-ok { color: var(--accent); }
+/* A passed check reads as ordinary text; only a small accent dot in front of it says "ready". */
+.screen-result.is-ok { display: flex; align-items: flex-start; gap: var(--s2); color: var(--text-secondary); }
+.screen-result.is-ok::before {
+  content: ""; flex: none; width: 6px; height: 6px; margin-top: calc(0.725em - 3px); border-radius: 50%; background: var(--accent);
+}
 .screen-result.is-warn { color: var(--warning); }
 .screen-result.is-muted { color: var(--text-tertiary); }
 .screen-limits { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }

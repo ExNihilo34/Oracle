@@ -62,6 +62,8 @@ final class ChatController {
     /// A waiting message went out as the reply finished: load the chat again to follow its reply.
     @ObservationIgnored private var followNext = false
     @ObservationIgnored private var loadWhenShown = false
+    /// Loads of the chat on their way.
+    @ObservationIgnored private var fetching = 0
     @ObservationIgnored private var linkCache: (key: String, allowed: Set<String>)? = nil
 
     init(chatId: String? = nil, projectId: String = "") {
@@ -183,6 +185,8 @@ final class ChatController {
     /// Loads the chat from the PC; resumes the live stream if a reply is still being written.
     func load() async {
         guard let chatId, let api = app?.api else { return }
+        fetching += 1
+        defer { fetching -= 1 }
         if messages.isEmpty {
             isLoading = true
         }
@@ -244,6 +248,26 @@ final class ChatController {
         if projectId != summary.projectId {
             projectId = summary.projectId
         }
+        if summary.generating && !isGenerating && !isSending && !isLoading && !loadPlanned {
+            // A reply is being written that this screen doesn't follow: a waiting message went
+            // out without a "done" naming it (after a screen run, or "Send now" on another
+            // device). Load the chat to follow it, with its queue as it is now.
+            resume()
+        }
+    }
+
+    /// The chat is being loaded, or will be once the reply on screen is shown in full.
+    private var loadPlanned: Bool { fetching > 0 || loadWhenShown }
+
+    /// Screen control ended on the PC. Waiting messages it held back go out by themselves about a
+    /// second later, and no "done" names them: load the chat then, to follow the reply.
+    func screenRunEnded() {
+        guard chatId != nil, !queue.isEmpty else { return }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self, !self.queue.isEmpty, !self.isGenerating, !self.isSending, !self.loadPlanned else { return }
+            self.resume()
+        }
     }
 
     /// The chat was moved into another project ("" = out of its project).
@@ -303,7 +327,10 @@ final class ChatController {
                 if app.hasProjects && !projectId.isEmpty {
                     request.projectId = projectId
                 }
-                if app.hasTools, let draftWeb {
+                if app.hasTools {
+                    // Always to a PC with tools: it applies its "on in new chats" setting only
+                    // when `tools` is there (`{}` when the switch wasn't touched), so apps from
+                    // before 2.0 never get web search without knowing.
                     request.tools = ChatToolsPatch(web: draftWeb)
                 }
                 let created = try await api.send(Chat.self, "POST", "/api/chats", body: request)
@@ -337,6 +364,14 @@ final class ChatController {
                 chatId = nil
                 title = ""
                 app.discardChat(orphan)
+            }
+            if chatId == nil, (error as? APIError) == APIError.server(status: 404, message: ProjectText.gone) {
+                // The project was deleted (elsewhere): the next try makes the chat outside it.
+                projectId = ""
+            } else if chatId != nil, (error as? APIError)?.statusCode == 409 {
+                // A reply is being written already (a waiting message went out by itself, or
+                // another device sent one): follow it, so the box offers to queue this message.
+                reloadAfterSend = true
             }
             if draft.isEmpty {
                 draft = savedDraft
@@ -615,7 +650,7 @@ final class ChatController {
             // is typed out.
             showAll()
             stepGates[message.id] = nil
-            upsert(message)
+            placeFromNewConnection(message)
             isGenerating = message.pending
             return !message.pending
         case "delta":
@@ -680,7 +715,7 @@ final class ChatController {
             queue = event.queue
             showAll()
             if let message = event.message, !message.isUser {
-                upsert(message)
+                placeFromNewConnection(message)
             }
             finishPending(id: "", error: "")
             return true
@@ -841,6 +876,20 @@ final class ChatController {
         }
     }
 
+    /// The reply a new connection starts with (snapshot, idle). When it is one this screen doesn't
+    /// have while the reply it was following still waits here, that reply ended and a waiting
+    /// message went out while the stream was reconnecting (the "done" was missed). Putting the new
+    /// reply in the old one's place would lose the finished answer and the message that was sent,
+    /// so it is added and the whole chat (messages and queue) is loaded again.
+    private func placeFromNewConnection(_ message: ChatMessage) {
+        guard StreamRules.missedReply(message, in: messages) else {
+            upsert(message)
+            return
+        }
+        messages.append(message)
+        Task { [weak self] in await self?.load() }
+    }
+
     private func upsert(_ message: ChatMessage) {
         if let index = messages.firstIndex(where: { $0.id == message.id }) {
             messages[index] = message
@@ -882,4 +931,17 @@ struct TypedReply: Equatable {
     let id: String
     let content: String
     let reasoning: String
+}
+
+/// Pure rules of the reply stream (no UI, so OracleTests can check them).
+enum StreamRules {
+    /// The reply a new connection starts with (snapshot, idle) is not on screen, while another
+    /// reply there still waits to be finished: the stream missed that reply's end (and the
+    /// waiting message that went out with it), so the chat must be loaded again instead of the
+    /// new reply taking the old one's place.
+    static func missedReply(_ message: ChatMessage, in messages: [ChatMessage]) -> Bool {
+        guard message.role == "assistant", !message.id.isEmpty,
+              !messages.contains(where: { $0.id == message.id }) else { return false }
+        return messages.contains { $0.pending && !$0.isUser }
+    }
 }

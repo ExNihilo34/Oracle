@@ -503,8 +503,18 @@ async def test_forced_first_call() -> None:
     await run(script, make_plan(tool, Tool("read_page", required=("url",)), force_tool="web_search"))
     first, second = script.extras()
     assert first["tool_choice"] == {"type": "function", "function": {"name": "web_search"}}
-    assert first["max_tokens"] == loop_mod.FORCED_MAX_TOKENS
+    # llama.cpp counts thinking in max_tokens: a model that may think gets a short budget for
+    # the forced call and the room for it beside the call.
+    assert first["max_tokens"] == loop_mod.FORCED_MAX_TOKENS + loop_mod.FORCED_THINK_BUDGET
+    assert first["thinking_budget_tokens"] == loop_mod.FORCED_THINK_BUDGET and first["reasoning_budget_message"]
     assert second["tool_choice"] == "auto" and second["max_tokens"] == loop_mod.STEP_MAX_TOKENS
+    assert "thinking_budget_tokens" not in second
+    # With thinking switched off nothing is added.
+    script = Script(said(calls=[call("web_search", {"query": "a"})]), said("Answer."))
+    await run(script, make_plan(tool, force_tool="web_search",
+                                step_extra={"presence_penalty": 0, "chat_template_kwargs": {"enable_thinking": False}}))
+    first = script.extras()[0]
+    assert first["max_tokens"] == loop_mod.FORCED_MAX_TOKENS and "thinking_budget_tokens" not in first
     # A tool the reply doesn't have can't be forced.
     script = Script(said("Answer."))
     await run(script, make_plan(tool, force_tool="read_page"))
@@ -741,7 +751,7 @@ def stumble(kind: str) -> Any:
 KINDS = ["parse-error", "empty", "thinking-only", "cut-call"]
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", [k for k in KINDS if k != "thinking-only"])
 async def test_first_stumble_sends_the_same_request_again(kind: str) -> None:
     tool = Tool()
     script = Script(said(calls=[call("web_search", {"query": "a"})]), stumble(kind), said("Answer."))
@@ -798,7 +808,7 @@ async def test_a_tool_that_fails_after_changing_a_source_changes_nothing() -> No
     assert sink.sources == [] and sink.statuses() == ["error"]
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", [k for k in KINDS if k != "thinking-only"])
 async def test_second_stumble_asks_for_a_short_answer_without_thinking(kind: str) -> None:
     source = {"n": 1, "kind": "web", "url": "https://example.org/a"}
     tool = Tool("web_search", ToolResult(text="found", sources=[source]))
@@ -819,10 +829,35 @@ async def test_third_stumble_ends_the_reply(kind: str, problem: str) -> None:
     tool = Tool()
     script = Script(said(calls=[call("web_search", {"query": "a"})]), stumble(kind))
     result, sink = await run(script, make_plan(tool))
-    assert len(script.requests) == 4 and result["content"] == "" and result.get("problem", "") == problem
+    # (Thinking until max_tokens is not tried again as it was: see the next test.)
+    assert len(script.requests) == (3 if kind == "thinking-only" else 4)
+    assert result["content"] == "" and result.get("problem", "") == problem
     assert sink.notices == [texts.NOTICE_TROUBLE] and sink.statuses() == ["done"]
     if kind == "thinking-only":
         assert result["finishReason"] == "length" and result["reasoning"]
+
+
+async def test_thinking_until_max_tokens_goes_straight_to_the_short_answer() -> None:
+    """The same request would only think until max_tokens again: the next one is the short
+    answer without thinking, not a copy."""
+    tool = Tool()
+    script = Script(said(calls=[call("web_search", {"query": "a"})]), stumble("thinking-only"),
+                    said("A short answer."))
+    result, sink = await run(script, make_plan(tool))
+    assert result["content"] == "A short answer." and len(script.requests) == 3
+    last = script.extras()[-1]
+    assert last["tool_choice"] == "none" and last["chat_template_kwargs"] == {"enable_thinking": False}
+    assert sink.notices == [texts.NOTICE_TROUBLE]
+
+
+async def test_a_thinking_budget_gets_room_for_the_answer_beside_it() -> None:
+    """A step's max_tokens never equals its thinking budget (High at 32K is 8,192, as much as a
+    step): the call or answer after the thinking needs room too."""
+    script = Script(said(calls=[call("web_search", {"query": "a"})]), said("Answer."))
+    budget = {"presence_penalty": 0, "chat_template_kwargs": {"enable_thinking": True}, "thinking_budget_tokens": 8192}
+    await run(script, make_plan(Tool(), step_extra=budget, n_ctx=65536))
+    for extra in script.extras():
+        assert extra["max_tokens"] == 8192 + loop_mod.ANSWER_ROOM and extra["thinking_budget_tokens"] == 8192
 
 
 async def test_third_stumble_with_some_text_ends_as_a_normal_reply() -> None:
@@ -1118,3 +1153,14 @@ async def test_session_free_loop_never_touches_the_history_it_was_given() -> Non
     script = Script(said(calls=[call("web_search", {"query": "a"})]), said("Answer."))
     await run(script, make_plan(), history=history)
     assert history == HISTORY
+
+
+async def test_an_answer_forced_with_little_room_thinks_little() -> None:
+    """When the loop has to answer now (here: the rounds are used up) and little room is left, a
+    model that thinks by default would think until max_tokens and never answer: its thinking is
+    capped at a third of the room."""
+    script = Script(said(calls=[call("web_search", {"query": "a"})]), said("Answer."))
+    await run(script, make_plan(Tool(), max_rounds=1, n_ctx=4_000, budget_ctx=4_000, reserve=800, tool_tokens=1_000))
+    last = script.extras()[-1]
+    assert last["tool_choice"] == "none"
+    assert 0 < last["thinking_budget_tokens"] <= last["max_tokens"] // 3 + 1

@@ -25,6 +25,7 @@ six==1.17.0
 Pillow==13.0.0
 segno==1.6.6
 pypdf==7.2.0  # reads the PDFs added to projects (pure Python, no dependencies here)
+truststore==0.10.5  # web tools check certificates the way Windows does (pure Python)
 
 # Building Oracle.exe
 pyinstaller==6.22.3

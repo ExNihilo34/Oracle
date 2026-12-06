@@ -376,7 +376,8 @@ class FakeBackend:
         now = _now()
         chat = {"id": chat_id, "title": title, "systemPrompt": system_prompt, "createdAt": now,
                 "updatedAt": now, "messages": [], "generating": False, "starred": False,
-                "tools": {"web": bool(self._settings.get("webSearchDefault")), "webBy": by}}
+                "tools": {"web": isinstance(tools, dict) and bool(self._settings.get("webSearchDefault")),
+                          "webBy": by}}
         if system_prompt:
             chat["systemPromptBy"] = by
         self._set_chat_extras(chat, project_id or None, tools, by)

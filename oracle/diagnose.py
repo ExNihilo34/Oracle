@@ -143,6 +143,19 @@ def report_path(folder: Path, today: dt.date) -> Path:
     return path
 
 
+def can_write(folder: Path) -> bool:
+    """Whether a file can be made in ``folder``. A Desktop guarded by Windows Security
+    ("Controlled folder access") or held by a paused OneDrive may refuse."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        probe = folder / f".oracle-write-test-{os.getpid()}"
+        probe.write_bytes(b"")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def save(text: str, path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     write_bytes_atomic(path, text.replace("\n", "\r\n" if sys.platform == "win32" else "\n").encode("utf-8"))

@@ -220,6 +220,27 @@ async def test_the_app_writes_a_report_to_the_desktop(tmp_path, monkeypatch):
     assert "DuckDuckGo (as a browser): answered (5 results)" in text
     assert probed == [path.with_suffix("")]
     assert app._diagnosing is False
+    # A Desktop that refuses the file (Controlled folder access, a paused OneDrive): the report
+    # goes to Oracle's own folder, and the message says where.
+    def refuse_desktop(text: str, p: Path) -> Path:
+        if p.parent == desk:
+            raise PermissionError(13, "Access is denied")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    monkeypatch.setattr(d, "save", refuse_desktop)
+    out = await app.diagnose()
+    spare = Path(out["path"])
+    assert spare.parent == app.paths.data_dir / "reports" and spare.is_file()  # noqa: ASYNC240 - a test
+    assert out["message"] == f"Your Desktop couldn't be written to, so the report is in {spare.parent}: {spare.name}"
+    blocker = tmp_path / "a-file"
+    blocker.write_text("")
+    assert d.can_write(tmp_path / "new" / "folder") and not d.can_write(blocker / "x")
+    monkeypatch.setattr(d, "can_write", lambda folder: folder != desk)  # known before the checks run
+    out = await app.diagnose()
+    assert Path(out["path"]).parent == app.paths.data_dir / "reports"
+    assert probed[-1] == Path(out["path"]).with_suffix("")  # the pages saved during the checks: there too
     # One at a time, and never while a reply is being written.
     monkeypatch.setattr(app.chat_manager, "busy", lambda: True)
     with pytest.raises(UserError) as refused:

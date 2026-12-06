@@ -233,6 +233,10 @@ final class AppModel {
         if decoded.features.contains("tools") && !(previous?.features.contains("tools") ?? false) {
             Task { await loadSettings() }
         }
+        if Features.screenRunning(previous) && !Features.screenRunning(decoded) {
+            // The screen run ended: a message waiting in the open chat may go out now.
+            chat.screenRunEnded()
+        }
         connection = .online
         // The PC decides which model is current. An empty id means none is chosen any more
         // (the current one was deleted on the PC), so it must clear the choice here too.

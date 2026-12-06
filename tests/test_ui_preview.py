@@ -327,11 +327,13 @@ async def test_status_lists_tools_and_what_each_model_can_do(pc):
 
 
 async def test_a_new_chat_takes_the_switch_or_the_setting_and_patch_changes_it(pc):
-    cid = await _chat(pc)
+    cid = await _chat(pc, tools={})
     assert (await (await pc.get(f"/api/chats/{cid}")).json())["tools"]["web"] is False
     settings = await (await pc.get("/api/settings")).json()
     assert (await pc.put("/api/settings", json={**settings, "webSearchDefault": True})).status == 200
-    assert (await (await pc.get(f"/api/chats/{await _chat(pc)}")).json())["tools"]["web"] is True
+    assert (await (await pc.get(f"/api/chats/{await _chat(pc, tools={})}")).json())["tools"]["web"] is True
+    # An app from before 2.0 sends no "tools" and doesn't show the setting: no web search unasked.
+    assert (await (await pc.get(f"/api/chats/{await _chat(pc)}")).json())["tools"]["web"] is False
     cid = await _chat(pc, tools={"web": False})
     assert (await (await pc.get(f"/api/chats/{cid}")).json())["tools"]["web"] is False
     r = await pc.patch(f"/api/chats/{cid}", json={"tools": {"web": True}})

@@ -360,12 +360,14 @@ async def test_every_step_of_a_tool_run_gets_the_level_and_the_rescue_drops_it()
     fields = effort_fields("high", BUDGET)
     assert fields is not None
     plan = make_plan(Tool(), step_extra={"presence_penalty": 0, **fields})
-    script = Script(said(calls=[call("web_search", {"query": "a"})]), stumble("thinking-only"),
-                    stumble("thinking-only"), said("Short answer."))
+    # A step that only thought until it ran out of room goes straight to the rescue (the same
+    # request again would think just as long).
+    script = Script(said(calls=[call("web_search", {"query": "a"})]), stumble("thinking-only"), said("Short answer."))
     result, _ = await run_loop(script, plan)
     assert result["content"] == "Short answer."
     extras = script.extras()
-    for extra in extras[:3]:
+    assert len(extras) == 3
+    for extra in extras[:2]:
         assert extra["thinking_budget_tokens"] == 8192 and extra["chat_template_kwargs"] == {"enable_thinking": True}
         assert extra["presence_penalty"] == 0
     last = extras[-1]  # the rescue: thinking off, and nothing a template could refuse with it

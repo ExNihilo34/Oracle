@@ -8,6 +8,7 @@ import ctypes
 import math
 import struct
 import sys
+import threading
 
 import pytest
 from PIL import Image
@@ -278,6 +279,28 @@ def test_winscreen_elsewhere():
     ws.finish()  # nothing started: nothing to undo
     with pytest.raises(screen.ScreenError):
         winscreen._api()
+
+
+def test_a_new_run_never_starts_a_second_bar_thread(monkeypatch):
+    """The last run's bar thread didn't end in time: the next run waits for it, and is refused
+    (rather than run two hooks and two bars on one set of state) if it still hasn't ended."""
+    monkeypatch.setattr(winscreen, "_STOP_EXIT_SECONDS", 0.01)
+    monkeypatch.setattr(winscreen, "UI_START_SECONDS", 0.05)
+    ws = winscreen.WinScreen()
+    release = threading.Event()
+    stuck = threading.Thread(target=release.wait, daemon=True)
+    stuck.start()
+    ws._lingering = [stuck]
+    started: list[str] = []
+    monkeypatch.setattr(ws, "_ui_main", lambda: started.append("ui"))
+    with pytest.raises(screen.ScreenError) as refused:
+        ws.start(lambda why: None, lambda: None, lambda *a: None)
+    assert str(refused.value) == winscreen.MSG_BAR_STILL_CLOSING and started == [] and ws._ui_thread is None
+    release.set()
+    stuck.join(1)
+    with pytest.raises(screen.ScreenError):  # (the fake ui thread ends at once: "couldn't show")
+        ws.start(lambda why: None, lambda: None, lambda *a: None)
+    assert started == ["ui"] and ws._lingering == []
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")

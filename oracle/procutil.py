@@ -31,6 +31,9 @@ CREATE_DEFAULT_ERROR_MODE = 0x04000000
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x0100
+# No "working in the background" pointer while a hidden helper starts (Windows shows one for up
+# to a few seconds otherwise, which looks like the PC is busy, and shows in screen control's shots).
+STARTF_FORCEOFFFEEDBACK = 0x00000080
 
 
 def hidden_kwargs(*, low_priority: bool = False) -> dict[str, Any]:
@@ -41,7 +44,7 @@ def hidden_kwargs(*, low_priority: bool = False) -> dict[str, Any]:
     this lowers its own priority, with ``os.nice``.)"""
     if IS_WINDOWS:
         si = subprocess.STARTUPINFO()
-        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW | STARTF_FORCEOFFFEEDBACK
         si.wShowWindow = 0  # SW_HIDE
         flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         if low_priority:

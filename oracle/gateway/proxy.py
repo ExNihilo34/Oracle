@@ -29,6 +29,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 from typing import Any, Optional
 from collections.abc import Callable
 from urllib.parse import unquote
@@ -57,6 +58,8 @@ MSG_UPSTREAM_UNREACHABLE = "Oracle couldn't reach llama.cpp. It may be restartin
 MSG_BAD_PATH = "That address isn't allowed."
 MSG_MEDIA_ADDRESS = ("Oracle doesn't fetch media from this PC or your home network. "
                      "Send the file itself (a data: address).")
+MSG_MEDIA_LINK = ("From other devices Oracle takes pictures and other media only as the file itself "
+                  "(a data: address), not as a link.")
 # The "type" of a content part (or of its source) that carries its address as "url".
 _MEDIA_TYPES = frozenset({"image_url", "audio_url", "video_url", "file_url", "input_image", "input_audio",
                           "input_video", "input_file", "image", "audio", "video", "file", "url"})
@@ -206,21 +209,36 @@ def media_addresses(obj: Any) -> list[str]:
     return found
 
 
-def check_media(obj: Any) -> None:
+def check_media(obj: Any, *, links: bool = True) -> None:
     """Refuse (400) a request whose media addresses llama-server would fetch from this PC,
-    the home network or Tailscale. ``data:`` addresses carry the file itself and pass."""
-    _check_addresses(media_addresses(obj))
+    the home network or Tailscale. ``data:`` addresses carry the file itself and pass.
+    ``links`` False (a request from another device or an API key): only ``data:`` passes, because
+    llama-server looks a name up again itself and follows redirects, so a public-looking link can
+    still lead it into the home network."""
+    _check_addresses(media_addresses(obj), links=links)
 
 
-def _check_addresses(urls: list[str]) -> None:
+def _check_addresses(urls: list[str], *, links: bool = True) -> None:
     for url in urls:
         url = url.strip()
         if url[:5].lower() == "data:":
             continue
+        if not links:
+            raise UserError(MSG_MEDIA_LINK, 400)
         try:
             netguard.check_url(url)
         except netguard.BlockedAddress:
             raise UserError(MSG_MEDIA_ADDRESS, 400) from None
+
+
+_JSON_START = re.compile(rb"(?:\xef\xbb\xbf)?[ \t\r\n]*")
+
+
+def looks_like_json(body: bytes) -> bool:
+    """The body starts like a JSON object or array (after a byte-order mark and white space), as
+    llama-server's parser would read it."""
+    start = _JSON_START.match(body).end()  # type: ignore[union-attr]  (it always matches)
+    return body[start:start + 1] in (b"{", b"[")
 
 
 class _Object(dict):
@@ -230,7 +248,7 @@ class _Object(dict):
     urls: list[str]
 
 
-def _loads_checked(body: bytes) -> Any:
+def _loads_checked(body: bytes, links: bool = True) -> Any:
     """Parse a request body and apply the media rule to it (``check_media``), to every address
     that is written in it: also one that a second entry of the same name hides."""
     found: list[str] = []
@@ -252,17 +270,21 @@ def _loads_checked(body: bytes) -> Any:
         obj = json.loads(body, object_pairs_hook=hook)
     except (ValueError, RecursionError) as exc:
         raise UserError(MSG_BAD_JSON, 400) from exc
-    _check_addresses(found)
+    _check_addresses(found, links=links)
     return obj
 
 
-async def rewrite_model(backend: Backend, body: bytes, *, media_rule: bool = False) -> bytes:
+async def rewrite_model(backend: Backend, body: bytes, *, media_rule: bool = False, links: bool = True) -> bytes:
     """Replace the JSON body's "model" with the router model id the backend
     picks (unknown or missing names -> the current model). Large bodies are
     parsed in a worker thread; the backend is only called on the event loop.
-    ``media_rule``: also refuse media addresses that are not public (``check_media``)."""
+    ``media_rule``: also refuse media addresses that are not public (``check_media``; ``links``
+    as there)."""
     big = len(body) > LARGE_BODY
-    loads = _loads_checked if media_rule else _loads
+
+    def loads(raw: bytes) -> Any:
+        return _loads_checked(raw, links) if media_rule else _loads(raw)
+
     obj = await asyncio.to_thread(loads, body) if big else loads(body)
     if not isinstance(obj, dict):
         return body
@@ -325,17 +347,21 @@ async def forward(request: web.Request, backend: Backend, *, rewrite: bool) -> w
     base_url, api_key = target
     url = upstream_url(base_url, request)
     body = await read_body(request, MAX_PROXY_BODY)
+    result: Optional[AuthResult] = request.get(AUTH_RESULT)
+    links = result is None or result.from_pc  # (another device: media only as data: addresses)
     if rewrite and body.strip():
         if request.method == "POST" and is_json_request(request):
-            body = await rewrite_model(backend, body, media_rule=True)
-        else:
+            body = await rewrite_model(backend, body, media_rule=True, links=links)
+        elif looks_like_json(body):
             # Not sent as JSON (or not a POST), but llama-server reads what it gets: the media
-            # rule holds all the same. A body that isn't JSON after all is passed on as it is.
-            try:
-                await asyncio.to_thread(_loads_checked, body) if len(body) > LARGE_BODY else _loads_checked(body)
-            except UserError as exc:
-                if exc.message == MSG_MEDIA_ADDRESS:
-                    raise
+            # rule holds all the same, and a body that starts like JSON but can't be checked
+            # (too deeply nested for Python, broken) is refused rather than passed on unchecked.
+            if len(body) > LARGE_BODY:
+                await asyncio.to_thread(_loads_checked, body, links)
+            else:
+                _loads_checked(body, links)
+        # Anything else (a sound file, a form) is passed on as it is: llama-server reads no
+        # addresses from it.
     still_allowed = _auth_check(request)
     session = request.app[UPSTREAM_KEY].session()
     untrack = track_stream(request)
@@ -443,7 +469,7 @@ def create_classic_app(backend: Backend, *, auth: Auth) -> web.Application:
 
 
 __all__ = [
-    "MAX_PROXY_BODY", "MSG_MEDIA_ADDRESS", "UpstreamClient", "check_media", "create_classic_app", "forward",
+    "MAX_PROXY_BODY", "MSG_MEDIA_ADDRESS", "MSG_MEDIA_LINK", "UpstreamClient", "check_media", "create_classic_app", "forward",
     "json_error", "media_addresses", "rewrite_model", "setup_upstream", "track_stream", "upstream_url",
     "v1_handler",
 ]

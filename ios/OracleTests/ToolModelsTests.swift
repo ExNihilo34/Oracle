@@ -317,4 +317,46 @@ final class ToolModelsTests: XCTestCase {
         XCTAssertEqual(sent.assistantId, "a4")
         XCTAssertEqual(sent.message?.content, "Sent at once")
     }
+
+    // MARK: Request bodies
+
+    func testNewChatCarriesToolsEvenWhenTheSwitchWasNotTouched() throws {
+        // The PC applies its "on in new chats" setting only when `tools` is there.
+        let untouched = try JSON.encode(ChatToolsPatch(web: nil))
+        XCTAssertEqual(String(decoding: untouched, as: UTF8.self), "{}")
+        let on = try JSON.encode(ChatToolsPatch(web: true))
+        XCTAssertEqual(String(decoding: on, as: UTF8.self), #"{"web":true}"#)
+
+        var request = NewChatRequest(title: "", systemPrompt: "")
+        let plain = try JSONSerialization.jsonObject(with: JSON.encode(request)) as? [String: Any]
+        XCTAssertNil(plain?["tools"], "a PC without tools gets no new keys")
+        XCTAssertNil(plain?["projectId"])
+        request.tools = ChatToolsPatch(web: nil)
+        let withTools = try JSONSerialization.jsonObject(with: JSON.encode(request)) as? [String: Any]
+        let tools = try XCTUnwrap(withTools?["tools"] as? [String: Any])
+        XCTAssertTrue(tools.isEmpty)
+    }
+
+    func testUploadBodyIsTheFileAsJSON() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("source.bin")
+        let destination = folder.appendingPathComponent("body.json")
+        let name = "Notes \"draft\" / é.pdf"
+        for count in [1, 2, 3, 4, 5, 6, 7, 100, 1000] {
+            let bytes = Data((0..<count).map { UInt8(truncatingIfNeeded: $0 &* 37 &+ 11) })
+            try bytes.write(to: source)
+            // Pieces of any size join up (4 and 7 leave bytes over for the next piece).
+            for chunk in [3, 4, 6, 7, 300, UploadBody.chunkBytes] {
+                try UploadBody.write(name: name, from: source, to: destination, chunkBytes: chunk)
+                let written = try Data(contentsOf: destination)
+                let parsed = try JSONSerialization.jsonObject(with: written)
+                let object = try XCTUnwrap(parsed as? [String: Any])
+                XCTAssertEqual(object.count, 2)
+                XCTAssertEqual(object["name"] as? String, name)
+                XCTAssertEqual(object["data"] as? String, bytes.base64EncodedString(), "\(count) bytes in pieces of \(chunk)")
+            }
+        }
+    }
 }

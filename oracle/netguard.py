@@ -26,9 +26,12 @@ redirect. Its address is a setting only the PC itself may change.
 from __future__ import annotations
 
 import asyncio
+import functools
 import ipaddress
 import re
 import socket
+import ssl
+import sys
 from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 from urllib.parse import urljoin
@@ -216,13 +219,30 @@ def _timeouts(total: float) -> aiohttp.ClientTimeout:
     return aiohttp.ClientTimeout(total=total, connect=min(8.0, total), sock_read=min(10.0, total))
 
 
+@functools.cache
+def tls_context(windows: bool = sys.platform == "win32") -> ssl.SSLContext | bool:
+    """How tools check a site's security certificate. On Windows, the way Windows itself does
+    (``truststore``): Windows fetches some root certificates only when a program first needs
+    them, so Python's own copy of the list can call a site untrusted that every browser opens.
+    Elsewhere (and if truststore is missing): Python's default checks (``True``)."""
+    if not windows:
+        return True
+    try:
+        import truststore
+
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:  # noqa: BLE001 - never worse than the default
+        return True
+
+
 def make_session(*, user_agent: str, resolver: AbstractResolver | None = None) -> aiohttp.ClientSession:
     """The session Oracle's tools use for the public internet. Needs a running event loop.
 
     Names go through ``PublicOnlyResolver``. No cookie is kept, no system proxy is used, and
     nothing but the User-Agent says who is asking. ``resolver`` exists for tests, which map a
     made-up name to a local test server; production code passes none."""
-    connector = aiohttp.TCPConnector(resolver=resolver or PublicOnlyResolver(), limit=8, limit_per_host=2)
+    connector = aiohttp.TCPConnector(resolver=resolver or PublicOnlyResolver(), limit=8, limit_per_host=2,
+                                     ssl=tls_context())
     return aiohttp.ClientSession(
         connector=connector,
         trust_env=False,  # never through a system proxy

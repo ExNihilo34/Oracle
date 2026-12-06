@@ -515,6 +515,7 @@ def test_low_priority_and_memory_limit_settings():
     if sys.platform == "win32":
         assert kwargs["creationflags"] & procutil.BELOW_NORMAL_PRIORITY_CLASS
         assert not procutil.hidden_kwargs()["creationflags"] & procutil.BELOW_NORMAL_PRIORITY_CLASS
+        assert kwargs["startupinfo"].dwFlags & procutil.STARTF_FORCEOFFFEEDBACK  # no busy pointer
     else:
         assert kwargs == {"start_new_session": True} == procutil.hidden_kwargs()
 

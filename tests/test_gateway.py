@@ -2931,6 +2931,22 @@ def test_public_views_copy_and_leave_the_rest_alone():
         "step": {**{k: v for k, v in TYPE_STEP.items() if k != "shot"}, "detail": f"Type ({len(SECRET)} characters)"}}
     delta = {"type": "delta", "messageId": "m1", "content": "x"}
     assert server_mod.public_event(delta) is delta
+    # A screen run's thinking stays on the PC (the model thinks about what it sees).
+    thought = {**message, "reasoning": f"I can see {SECRET}"}
+    assert server_mod.public_message(thought)["reasoning"] == "" and thought["reasoning"]
+    plain_reply = {"id": "m2", "role": "assistant", "content": "x", "reasoning": "fine", "steps": [SEARCH_STEP]}
+    assert server_mod.public_message(plain_reply)["reasoning"] == "fine"
+    screened: set[str] = set()
+    early = {"type": "delta", "messageId": "m1", "content": "", "reasoning": "Let me look first."}
+    assert server_mod.public_event(early, screened) is early  # nothing seen yet
+    server_mod.public_event({"type": "step", "messageId": "m1", "step": CLICK_STEP}, screened)
+    late = {"type": "delta", "messageId": "m1", "content": "", "reasoning": f"I can see {SECRET}"}
+    assert server_mod.public_event(late, screened) == {**late, "reasoning": ""} and late["reasoning"]
+    other = {"type": "delta", "messageId": "m9", "content": "", "reasoning": "another reply"}
+    assert server_mod.public_event(other, screened) is other
+    fresh: set[str] = set()  # a stream opened in the middle of a run: the snapshot says so
+    server_mod.public_event({"type": "snapshot", "messageId": "m1", "message": thought}, fresh)
+    assert server_mod.public_event(late, fresh)["reasoning"] == ""
     # Odd shapes pass through; they are the backend's to clean.
     for odd in (None, "x", [], {"messages": "x"}, {"messages": [None, {"steps": "x"}, {"steps": [None, 3]}]}):
         assert server_mod.public_chat(odd) == odd
@@ -3646,15 +3662,23 @@ def chat_with(part: dict) -> dict:
 
 async def test_v1_refuses_media_addresses_on_this_pc_or_the_home_network(client, backend, echo):
     token, _ = await paired(client, kind="api")
-    allowed = ("data:image/png;base64," + b64(PNG_1PX), "DATA:image/png;base64,AAAA",
-               "https://example.com/cat.png", "http://example.org/a/b.jpg?x=1", "https://93.184.216.34/cat.png",
-               "https://sub.example.co.uk:443/x.webp")
-    for url in allowed:
+    files = ("data:image/png;base64," + b64(PNG_1PX), "DATA:image/png;base64,AAAA")
+    links = ("https://example.com/cat.png", "http://example.org/a/b.jpg?x=1", "https://93.184.216.34/cat.png",
+             "https://sub.example.co.uk:443/x.webp")
+    for url in files + links:
         for part in ({"type": "image_url", "image_url": {"url": url}}, {"type": "image_url", "image_url": url}):
-            r = await client.post("/v1/chat/completions", json=chat_with(part), headers=bearer(token))
+            # A program on the PC may send public links; another device or an API key only files:
+            # llama-server looks a name up again and follows redirects, so a public-looking link
+            # (192.168.1.20.nip.io, or a redirect) could still lead it into the home network.
+            r = await client.post("/v1/chat/completions", json=chat_with(part), headers=JSON_TYPE)
             assert r.status == 200, url
+            r = await client.post("/v1/chat/completions", json=chat_with(part), headers=bearer(token))
+            if url in files:
+                assert r.status == 200, url
+            else:
+                assert r.status == 400 and (await r.json())["error"] == proxy_mod.MSG_MEDIA_LINK, url
     forwarded = len(echo.app[ECHO_REQUESTS])
-    assert forwarded == 2 * len(allowed)
+    assert forwarded == 2 * len(files + links) + 2 * len(files)
     refused = ("http://127.0.0.1:8484/api/chats", "http://localhost:8484/api/settings", "http://127.1/x.png",
                "http://[::1]:8484/x.png", "http://0.0.0.0/x.png", "http://2130706433/x.png", "http://0x7f.1/x.png",
                "http://192.168.1.1/cam.jpg", "http://10.0.0.5/x.png", "http://172.16.3.4/x.png",
@@ -3668,10 +3692,12 @@ async def test_v1_refuses_media_addresses_on_this_pc_or_the_home_network(client,
         for part in ({"type": "image_url", "image_url": {"url": url}}, {"type": "image_url", "image_url": url},
                      {"type": "audio_url", "audio_url": {"url": url}}, {"type": "video_url", "video_url": {"url": url}},
                      {"type": "input_image", "image_url": url}, {"type": "image", "url": url}):
-            r = await client.post("/v1/chat/completions", json=chat_with(part), headers=bearer(token))
+            r = await client.post("/v1/chat/completions", json=chat_with(part), headers=JSON_TYPE)
             assert r.status == 400, (url, part)
             assert (await r.json())["error"] == ("Oracle doesn't fetch media from this PC or your home network. "
                                                  "Send the file itself (a data: address).")
+            r = await client.post("/v1/chat/completions", json=chat_with(part), headers=bearer(token))
+            assert r.status == 400, (url, part)
     # The same from the PC itself (another program using the API), on other /v1 routes, and when the
     # body is not announced as JSON: llama-server would read it all the same.
     part = {"type": "image_url", "image_url": {"url": "http://127.0.0.1:8484/api/chats"}}
@@ -3693,7 +3719,18 @@ async def test_v1_refuses_media_addresses_on_this_pc_or_the_home_network(client,
             r = await client.post("/v1/chat/completions", data=body.encode("utf-8"),
                                   headers=bearer(token, **{"Content-Type": content_type}))
             assert r.status == 400, (body, content_type)
-            assert "home network" in (await r.json())["error"]
+            assert (await r.json())["error"] == proxy_mod.MSG_MEDIA_LINK
+        r = await client.post("/v1/chat/completions", data=body.encode("utf-8"), headers=JSON_TYPE)  # (the PC)
+        assert r.status == 400 and "home network" in (await r.json())["error"], body
+    # A body that starts like JSON but can't be checked (nested deeper than Python's parser goes, or
+    # broken) is refused, whatever its type says: llama-server's own parser might read it.
+    deep = ('{"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": '
+            '"http://127.0.0.1:8484/x"}}]}], "x": ' + "[" * 100_000 + "]" * 100_000 + "}")
+    for body in (deep, '  {"messages": [', "\ufeff[1, 2"):
+        for content_type in ("text/plain", "application/octet-stream"):
+            r = await client.post("/v1/chat/completions", data=body.encode("utf-8"),
+                                  headers=bearer(token, **{"Content-Type": content_type}))
+            assert r.status == 400, (body[:40], content_type)
     assert len(echo.app[ECHO_REQUESTS]) == forwarded, "nothing refused was passed on to llama-server"
     # A body that is not JSON at all goes through as before.
     r = await client.post("/v1/audio/transcriptions", data=b"\x00\xffRIFF binary http://127.0.0.1/",

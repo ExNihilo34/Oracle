@@ -570,6 +570,14 @@ def test_rule_18_recheck():
     assert recheck((NP, NP), (NP, NP)) == ""
     assert recheck((NP, NP), (other, NP)) == screen.SCREEN_CHANGED
     assert recheck((NP, NP), (NP, other)) == screen.SCREEN_CHANGED
+    # The same window, but showing something else (a browser tab, another program in it): changed.
+    for changed in (NP._replace(title="Online banking - Edge"), NP._replace(exe="other"),
+                    NP._replace(cls="Other"), NP._replace(elevated=True)):
+        assert recheck((NP, NP), (changed, NP)) == screen.SCREEN_CHANGED
+        assert recheck((NP, NP), (NP, changed)) == screen.SCREEN_CHANGED
+    # An unread counter or an unsaved-changes mark in the title is not a change.
+    for same_title in (f"(3) {NP.title}", f"*{NP.title}", f"{NP.title} ●", f"● {NP.title}"):
+        assert recheck((NP, NP), (NP._replace(title=same_title), NP)) == ""
     img = Image.new("RGB", (400, 300), (200, 200, 200))
     same = screen.patch(img, 200, 150)
     changed_img = img.copy()
@@ -600,6 +608,12 @@ NAMES = ("my-pc", "my-pc.tail1234.ts.net", "100.101.102.103")
     "127.1", "http://[::1]:8484", "0.0.0.0:8484", "http://2130706433/", "0x7f.1", "http://my-pc:8484",
     "MY-PC", "my-pc.tail1234.ts.net", "100.101.102.103", "http://100.101.102.103:8484/", "local host",
     "go to https://example.com then localhost",
+    # The spellings a browser also reads as this PC (octal, one number, %-escapes, full-width
+    # digits, other dots, IPv6 forms):
+    "0177.0.0.1:8484", "http://0177.1/", "017700000001:8484", "http://0x7F000001/", "127%2e0.0.1:8484",
+    "127%252e0.0.1", "１２７.０.０.１:8484", "127。0。0。1:8484", "http://[::ffff:7f00:1]:8484",
+    "http://[::ffff:127.0.0.1]/", "[0:0:0:0:0:0:0:1]:8484", "http://[::]:8484", "http://0x7f.0x0.0x0.0x1/",
+    "http://%6c%6f%63%61%6c%68%6f%73%74:8484", "ｌｏｃａｌｈｏｓｔ", "user@0177.1",
 ])
 def test_typed_problem_refuses_every_spelling_of_this_pc(text):
     assert typed_problem(text, NAMES) == screen.RULE_TYPED
@@ -608,6 +622,8 @@ def test_typed_problem_refuses_every_spelling_of_this_pc(text):
 @pytest.mark.parametrize("text", [
     "", "hello world", "metadata: none", "Dear Alex, see you at 12:30.", "https://example.com/metadata",
     "the 127 apples", "version 1.27.3", "about the café", "mypc",
+    "call 2130706500 now", "order 017700000001 shipped", "1.2.3.4", "10.0.0.5", "see [::2] and [x]",
+    "50% off, 100%", "https://example.com/a%20b", "１２３ ｓｔｒｅｅｔ",
 ])
 def test_typed_problem_lets_ordinary_text_through(text):
     assert typed_problem(text, NAMES) == ""

@@ -7,7 +7,8 @@ fonts. Files:
 ```
 oracle/web/index.html
 oracle/web/manifest.webmanifest
-oracle/web/sw.js                 (tiny: caches the app shell for instant start; never caches /api or /v1)
+oracle/web/sw.js                 (small: caches the app shell for instant start, one version at a time, see
+                                  "Service worker" below; never caches /api or /v1)
 oracle/web/assets/app.css        (design tokens at the top as CSS custom properties, see below)
 oracle/web/assets/app.js         (entry; imports the modules below)
 oracle/web/assets/api.js         (fetch + SSE helpers, auth, reconnect)
@@ -172,7 +173,10 @@ Desktop (≥ 900 px):
     current model has vision, otherwise a tooltip explains why; also drag & drop with a dashed
     accent drop overlay, and paste; previews as 56 px rounded thumbnails with a ✕; images are
     downscaled in the browser to max 1600 px JPEG/PNG before upload); on the right the **model
-    picker** button (13 px model name + chevron, ghost style) and the **Send** button (32 px
+    picker** button (13 px model name + chevron, ghost style; the one thing in the bar that gives
+    way: a long name ends in an ellipsis, at most 200 px on a phone, so Send / Stop is always
+    inside the box, down to 320 px with the web search pill and the Thinking button) and the
+    **Send** button (32 px
     `--accent` circle, `--on-accent` up-arrow icon; disabled: `--active` fill, tertiary arrow;
     while generating it becomes a **Stop** button: `--text` circle with a dark square). Enter
     sends, Shift+Enter new line (configurable), `Esc` stops. With no model, Send is disabled and a
@@ -327,6 +331,16 @@ Desktop (≥ 900 px):
   clicks; it is never given the `disabled` attribute, which would make the browser drop focus to
   the page. When a redraw replaces it, focus goes to the control in the same place (`keepFocus`
   in `ui/dom.js`, `data-focus-key` when the label changes; `downloadSlot` in `ui/downloads.js`).
+  "Save a test report" (Settings → About; it runs for minutes) keeps its run in the module, so
+  the page drawn again (another tab and back) still shows the small spinner and "Running the
+  checks…" (`aria-busy`), and pressing it again asks for nothing.
+* **Messages waiting to be sent** (`ui/queue.js`, rows above the message box while a reply is
+  written: `Send now`, Edit, Remove; Edit turns the row into a box with Cancel and Save): a row
+  whose call is on its way is `aria-disabled`, and every redraw puts the keyboard back on the same
+  control of the same row; after Save or Cancel on the row's Edit; when the row went away (Remove,
+  or it went out by itself) on the same control of the next row, else the one before; after
+  `Send now`, and when no row is left, in the message box. On a phone the edit box is 16 px and
+  every button 44 px to a finger.
 * **Unsaved model settings** ask "Save your changes?" (Save / Discard / Cancel) on every way out
   of the page: Done, the X, Esc, a click outside, another tab, Ctrl+Shift+O, and the browser's
   Back (the address is put back first, see `holdSettingsRoute` in `app.js`).
@@ -339,9 +353,11 @@ Desktop (≥ 900 px):
 Phone (< 900 px): sidebar becomes a slide-over drawer (hamburger at top-left, swipe from the left
 edge to open, dimmed scrim, tap outside to close); top bar shows menu button, title, new-chat
 button; composer pinned to the bottom above the keyboard (use `visualViewport` to keep it visible;
-`env(safe-area-inset-*)` padding; `viewport-fit=cover`); 16 px inputs to avoid iOS zoom; tap
-targets ≥ 44 px (small icon buttons keep their drawn size and get the area from a `::before`
-expander; the code-block Copy button is 40 px high, clipped by its block); message actions always
+`env(safe-area-inset-*)` padding; `viewport-fit=cover`); 16 px inputs and text boxes to avoid iOS
+zoom (every one, the queue's edit box and the project dialogs' "What is it about?" too); tap
+targets ≥ 44 px (small icon buttons keep their drawn size, or grow a little, and get the area from a
+`::before` expander that must not overlap a neighbour's or be cut off by a scroller; the code-block
+Copy button is 40 px high, clipped by its block); message actions always
 visible; settings as a full-screen sheet; menus as bottom
 sheets.
 
@@ -410,6 +426,14 @@ sheets.
   `aria-busy` while a reply is written, so the letters are not read out one by one), labelled
   icon buttons (aria-label + tooltip), keyboard navigable
   menus (arrow keys, Esc, focus return), contrast ≥ 4.5:1.
+* Service worker (`sw.js`): the file names carry no version, so it keeps one version at a time
+  and never mixes two in a page. A new version is copied whole into a new cache (`CACHE`, bumped
+  with every change to a file it keeps) straight from the PC (`cache: 'reload'`) before it takes
+  over; if a file can't be fetched the install fails and the version before stays, with its whole
+  copy. The copy is written only then. Opening the app goes to the PC first (3 s), else to the
+  copy; every file of that page then comes from the same place: from the PC (`no-cache`, no time
+  limit, the copy only when the PC can't be reached) or from the copy. `tests/web/sw.test.mjs`
+  plays this through.
 * PWA: manifest (`name` "Oracle", `short_name` "Oracle", `display` "standalone", `background_color`
   and `theme_color` `#0d0f0e`, icons 192/512 + maskable) WITHOUT `start_url` (so a Home Screen
   install keeps the current URL incl. `#pair=`), `apple-touch-icon`, `apple-mobile-web-app-title`,
@@ -437,7 +461,10 @@ them as constants).
   picker). The switch belongs to the open chat (`PATCH /api/chats/{id}` `{"tools":{"web":…}}`,
   changed at once and put back with a toast when the PC refuses); on the new-chat screen it is
   kept in `state.draftTools` and sent with `POST /api/chats`; until it is touched the setting
-  `webSearchDefault` decides. The first time web search is switched on in a browser (localStorage
+  `webSearchDefault` decides. `POST /api/chats` always carries `tools` when the PC has the feature
+  (`{}` when no switch was touched, `newChatTools`): the PC applies `webSearchDefault` only to
+  apps that send it (an app from before 2.0, which doesn't show the setting, gets web search off).
+  The first time web search is switched on in a browser (localStorage
   `oracle.webNoteSeen`, set when the menu closes) a note in the menu says what leaves the PC; on
   the PC it has the checkbox `Keep it on in new chats` (the setting `webSearchDefault`), on another
   device it adds `The PC does the searching.` Other tools add their rows with `addToolRow(fn)`.
@@ -450,7 +477,9 @@ them as constants).
   Thinking, with the icon of the current (else the first) step's kind. While the reply is written
   it shows one live label with the shimmer: `Thinking…`, `Searching the web…`, `Reading
   example.org…`; once answer text follows the last step it is quiet. Finished, it is the PC's
-  `stepsSummary` (phrases joined with ` · `; `Web search didn't work` in `--warning`). Opened, it
+  `stepsSummary` (phrases joined with ` · `; `Web search didn't work` in `--warning`); a phrase is
+  never split: a long summary wraps after a ` ·` on the PC, and on a phone the row stays one line
+  ending in an ellipsis, the chevron beside it. Opened, it
   is one timeline: thinking passages and step lines in the order they happened (`Step.at` cuts the
   thinking), then, once the reply is finished, every source with its number. A step line: 16 px
   icon, title 14 px `--text`, detail 13 px `--text-secondary` with an ellipsis, result 12 px mono
@@ -505,7 +534,9 @@ message box has no button). Contract: docs/API.md, "Thinking". Words and pure he
 * **Button**: right before the model button, ghost, 32 px high, the 16 px thinking icon and the
   level's word (13 px, 500): `Auto`, `Off`, `Low`, `Medium`, `High`. A level other than Auto is
   drawn in `--text` with an accent icon. Spoken `Thinking: Medium. Change`; tooltip `Thinking:
-  Medium`. The tap area grows to 44 px on a phone.
+  Medium`. The tap area grows to 44 px on a phone. On the narrowest phones (< 360 px) it is the
+  icon alone (accent when a level is set; the word stays in its name), so the model name keeps
+  some room.
 * **Menu**: a popover above the button on the PC (288 px, `top-end`, heading `Thinking`) and the
   bottom sheet on a phone (title `Thinking`). One `menuitemradio` row per level the model offers
   (`modelLevels`: `Status.model.effort`; every level when not known): the word and a help line
@@ -562,8 +593,9 @@ docs/API.md, "Screen control"; words: design 1.4 and 1.5. What the page knows is
 * **A stopped run** ends with its notice (`Screen control stopped: you pressed Stop.`) in place of
   the plain `Stopped`.
 * **Settings → Tools → Screen control (experimental)** (the PC; elsewhere `You can change this on
-  the PC running Oracle.`): `Check this PC` with its result line, the `Screen control` switch
-  (greyed with `Check this PC first.` until the check passed; the PC then asks its own Windows
+  the PC running Oracle.`): `Check this PC` with its result line (13 px `--text-secondary`, with a
+  6 px accent dot in front when it passed, `--warning` when not; never green text), the `Screen
+  control` switch (greyed with `Check this PC first.` until the check passed; the PC then asks its own Windows
   question), `Test this model` with its result, `Stop after` (actions and minutes), `Keep
   screenshots` with `Delete screenshots now`, and the note (what screen control is good for, said
   honestly, which already says that Oracle asks before every action, so the design's separate line

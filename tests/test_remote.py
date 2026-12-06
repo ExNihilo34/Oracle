@@ -1668,6 +1668,23 @@ async def test_keep_both_is_not_offered_when_every_port_is_taken(fake, clock, tm
     assert not state.exists() and m._https_port == 443
 
 
+async def test_another_programs_funnel_on_443_is_left_alone(fake, clock, tmp_path):
+    """Only another path (``/hook``) is shared on 443, but through Funnel (public): sharing "/"
+    there would switch that Funnel off, so Oracle asks, and "Keep both" goes to 8443."""
+    public = {"TCP": {"443": {"HTTPS": True}}, "Web": {f"{DNS}:443": {"Handlers": {"/hook": GRAFANA}}},
+              "AllowFunnel": {f"{DNS}:443": True}}
+    fake.set_serve(public)
+    m = RemoteManager(fake.ts, PORT, state_path=tmp_path / "remote.json")
+    st = await m.apply("tailscale")
+    assert st["state"] == "error" and st["conflict"]["keepBothUrl"] == TS_URL_8443
+    assert "Funnel" in st["message"] or "Funnel" in st["conflict"].get("message", "")
+    assert serve_cmds(fake.calls()) == [] and fake.serve_cfg() == public
+    st = await m.resolve("keep-both")
+    assert (st["state"], st["url"]) == ("on", TS_URL_8443)
+    assert fake.serve_cfg() == merged(public, ours_config(port=8443))
+    assert fake.serve_cfg()["AllowFunnel"] == {f"{DNS}:443": True}  # still public, as its owner set it
+
+
 async def test_keep_both_reuses_a_port_that_already_shares_oracle(fake, clock):
     """E.g. remote.json was lost: the share on 8443 that points at Oracle is Oracle's."""
     fake.set_serve(merged(ours_config(OTHER), ours_config(port=8443)))

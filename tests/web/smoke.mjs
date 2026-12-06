@@ -558,12 +558,28 @@ async function desktopApp(browser, base) {
     await openSettingsTab(page, 'about');
     const btn = page.locator('button[data-report]');
     await btn.waitFor();
-    await btn.click();
+    await postJSON(base, '/__preview/delay?what=diagnose&seconds=4'); // (the real one runs for minutes)
+    await btn.focus();
+    await page.keyboard.press('Enter');
     await page.locator('button[data-report][aria-busy="true"]').waitFor();
     assert((await btn.innerText()).includes('Running the checks'), 'the button does not say the checks run');
+    assert(await btn.locator('.spinner').count() === 1, 'no spinner while the checks run');
+    assert(await btn.getAttribute('aria-disabled') === 'true' && !(await btn.evaluate((e) => e.disabled)), 'the running button is not aria-disabled, or is disabled (which drops the keyboard)');
+    assert(await focusIs(page, 'button[data-report]'), 'the keyboard left the button while the checks run');
+    await shot(page, P, 'settings-about-report-running');
+    // Another tab and back while it runs: still running, and pressing again asks for nothing
+    // (the PC would answer 409).
+    await openSettingsTab(page, 'general');
+    await openSettingsTab(page, 'about');
+    await page.locator('button[data-report][aria-busy="true"] .spinner').waitFor({ timeout: 1000 });
+    assert((await btn.innerText()).includes('Running the checks'), 'the button forgot the checks are running');
+    await btn.click({ force: true });
     await page.locator('.toast', { hasText: 'Saved to your Desktop: Oracle test report' }).waitFor({ timeout: 8000 });
+    assert(await page.locator('.toast', { hasText: 'already being made' }).count() === 0, 'a second test report was asked for');
     await shot(page, P, 'settings-about-report');
-    assert(await btn.getAttribute('aria-busy') === null, 'the button stayed busy');
+    assert(await btn.getAttribute('aria-busy') === null && await btn.getAttribute('aria-disabled') === null, 'the button stayed busy');
+    assert((await btn.innerText()).trim() === 'Save a test report', `the button says ${await btn.innerText()}`);
+    await postJSON(base, '/__preview/delay?what=diagnose&seconds=0');
     await page.keyboard.press('Escape');
   });
 
@@ -2920,6 +2936,35 @@ async function tools(browser, base, P) {
     await closeToolsMenu(page);
   });
 
+  if (phone) {
+    await step(page, P, 'tools: Send stays inside the message box with the pill, Thinking and a long model name', async () => {
+      // The model name is what gives way (an ellipsis), on every phone width down to 320 px.
+      const size = page.viewportSize();
+      const out = [];
+      for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: size.height });
+        await page.waitForTimeout(150);
+        const r = await page.evaluate(() => {
+          const name = document.querySelector('.composer .model-btn-name');
+          window.__modelName = name.textContent;
+          name.textContent = 'DeepSeek R2 Distill Qwen 32B Instruct Preview';
+          const rect = (sel) => document.querySelector(sel).getBoundingClientRect();
+          const visible = (sel) => { const e = document.querySelector(sel); return !!e && !e.hidden && e.getBoundingClientRect().width > 0; };
+          const box = rect('.composer');
+          const send = rect('.composer .send-btn');
+          const chev = rect('.composer .model-btn .icon');
+          return { box: box.right, send: send.right, chev: chev.right, sendLeft: send.left, pill: visible('.tool-pill.is-icon'), effort: visible('.composer .effort-btn'), cut: name.scrollWidth > name.clientWidth };
+        });
+        assert(r.pill && r.effort, `at ${width} px the pill or the Thinking button is missing`);
+        if (r.send > r.box - 4 || r.chev > r.sendLeft || !r.cut) out.push(`${width} px: Send ends at ${Math.round(r.send)}, the box at ${Math.round(r.box)}, the chevron at ${Math.round(r.chev)}${r.cut ? '' : ', the name is not shortened'}`);
+        await shot(page, P, `tools-long-model-${width}`);
+        await page.evaluate(() => { document.querySelector('.composer .model-btn-name').textContent = window.__modelName; });
+      }
+      await page.setViewportSize(size);
+      assert(!out.length, out.join('; '));
+    });
+  }
+
   await step(page, P, 'tools: rows greyed with the reason for a model without tools, and with web search off', async () => {
     await selectModel(base, LLAMA);
     await page.waitForTimeout(400);
@@ -3739,11 +3784,15 @@ async function projectsPart(browser, base, P) {
     assert(subs[0] === 'PDF · 471 KB' && subs[2] === "No text found. This PDF is probably a scan, which Oracle can't read yet.", `file lines: ${subs.join(' | ')}`);
     if (phone) {
       assert((await hitSize(page, '.files-box .file-more')).w >= 40, 'the file menu button is too small to tap');
+      const add = await hitSize(page, '.full-sheet .files-add');
+      assert(add && add.h >= 43.5, `"Add files" is ${add && `${add.w}x${add.h}`} to a finger`);
       await shot(page, S, 'files-sheet');
       await tap(page.getByRole('button', { name: 'Done' }));
       await page.locator('.full-sheet').waitFor({ state: 'detached' });
       const row = await hitSize(page, '.proj-row');
       assert(row.h >= 44, `a phone row is ${row.h} px high`);
+      const back = await hitSize(page, '.proj-back');
+      assert(back && back.h >= 43.5, `the "Projects" link is ${back && `${back.w}x${back.h}`} to a finger`);
     } else {
       await shot(page, S, 'page');
       await page.setViewportSize({ width: 1000, height: 800 });
@@ -3788,6 +3837,11 @@ async function projectsPart(browser, base, P) {
       assert(text.includes(want), `the dialog has no "${want}"`);
     }
     assert(await page.locator('.project-dialog .btn-primary').isDisabled(), 'Create works without a name');
+    if (phone) {
+      // 16 px fields, or Safari on the iPhone zooms the page in when one is tapped.
+      const sizes = await page.locator('.project-dialog input, .project-dialog textarea').evaluateAll((els) => els.map((e) => getComputedStyle(e).fontSize));
+      assert(sizes.length === 2 && sizes.every((f) => f === '16px'), `the dialog's fields are ${sizes.join(', ')} on a phone`);
+    }
     await page.locator('.project-dialog input').fill('Trip to Rome');
     await page.locator('.project-dialog textarea').fill('Flights, hotels and the plan for each day.');
     await shot(page, S, 'new-dialog');
@@ -4336,7 +4390,12 @@ async function queuePart(browser, base, P) {
   if (await tip.count()) await tip.click();
 
   await step(page, P, 'queue: a message typed while a reply is written waits above the message box', async () => {
+    // (The new chat says which tools it wants, {} when no switch was touched: only then does the
+    // PC apply "On in new chats", which an app from before 2.0 doesn't know about.)
+    const created = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/chats');
     await sendMessage(page, 'Give me a long answer about gardening');
+    const made = (await created).postDataJSON();
+    assert(made.tools && typeof made.tools === 'object' && !Array.isArray(made.tools), `a new chat was made without "tools": ${JSON.stringify(made)}`);
     await page.locator('.send-btn.is-stop').waitFor();
     await page.waitForTimeout(400);
     assert(await page.locator('.composer .queue-btn').isHidden(), 'the queue button shows with an empty box');
@@ -4361,18 +4420,45 @@ async function queuePart(browser, base, P) {
 
   await step(page, P, 'queue: a waiting message can be changed and removed', async () => {
     const second = queueRows(page).nth(1);
+    if (phone) {
+      // What a finger taps on is at least 44 px.
+      const small = [];
+      for (const [name, sel] of [['Send now', '.queue-send'], ['Edit', '.queue-actions .icon-btn[aria-label="Edit"]'], ['Remove', '.queue-actions .icon-btn[aria-label="Remove"]']]) {
+        const hit = await hitSize(page, `.dock .queue ${sel}`);
+        if (!hit || hit.w < 43.5 || hit.h < 43.5) small.push(`${name} ${hit ? `${hit.w}x${hit.h}` : 'not found'}`);
+      }
+      assert(!small.length, `too small to tap in the queue: ${small.join(', ')}`);
+    }
     await tap(second.getByRole('button', { name: 'Edit' }));
     const area = page.locator('.queue-edit');
     await area.waitFor();
     await area.fill('And tulips in spring?');
     await shot(page, S, 'editing');
-    if (phone) await tap(page.locator('.queue-item.is-editing').getByRole('button', { name: 'Save' }));
-    else await area.press('Enter');
+    if (phone) {
+      // 16 px, or Safari on the iPhone zooms the page in when the box is tapped.
+      const fs = await area.evaluate((e) => getComputedStyle(e).fontSize);
+      assert(fs === '16px', `the edit box is ${fs} on a phone`);
+      for (const name of ['Cancel', 'Save']) {
+        const hit = await hitSize(page, `.queue-item.is-editing .btn:nth-of-type(${name === 'Cancel' ? 1 : 2})`);
+        assert(hit && hit.h >= 43.5, `${name} is ${hit && `${hit.w}x${hit.h}`} to a finger`);
+      }
+      await tap(page.locator('.queue-item.is-editing').getByRole('button', { name: 'Save' }));
+    } else await area.press('Enter');
     await until(async () => (await pcQueue()).join('|') === 'Also, what about roses?|And tulips in spring?', 'the PC to keep the change');
     await until(async () => (await queueRows(page).nth(1).innerText()).includes('And tulips in spring?'), 'the row to show the change');
-    await tap(queueRows(page).nth(1).getByRole('button', { name: 'Remove' }));
+    if (!phone) {
+      // The keyboard stays in the tray: on the row's Edit after Save; after Remove on the row
+      // that is left.
+      await until(() => focusIs(page, '.queue-item:nth-child(2) [data-act="edit"]'), 'the keyboard to come back to Edit after Save');
+      await page.keyboard.press('Tab');
+      assert(await focusIs(page, '.queue-item:nth-child(2) [data-act="remove"]'), 'Tab from Edit does not reach Remove');
+      await page.keyboard.press('Enter');
+    } else {
+      await tap(queueRows(page).nth(1).getByRole('button', { name: 'Remove' }));
+    }
     await until(async () => (await queueRows(page).count()) === 1, 'the row to go');
     assert((await pcQueue()).join('|') === 'Also, what about roses?', 'the PC still has the removed message');
+    if (!phone) assert(await focusIs(page, '.queue-item:first-child [data-act="remove"]'), 'after Remove the keyboard did not move to the row that is left');
   });
 
   await step(page, P, 'queue: the waiting message goes out by itself when the reply finishes', async () => {
@@ -4390,9 +4476,15 @@ async function queuePart(browser, base, P) {
     await page.waitForTimeout(600);
     await queueText('hello there');
     await queueRows(page).first().waitFor();
-    await tap(queueRows(page).first().getByRole('button', { name: 'Send now' }));
+    if (phone) await tap(queueRows(page).first().getByRole('button', { name: 'Send now' }));
+    else {
+      await queueRows(page).first().getByRole('button', { name: 'Send now' }).focus();
+      await page.keyboard.press('Enter');
+    }
     await until(async () => (await userTexts()).some((t) => t.includes('hello there')), 'the message to be sent', 10000);
     await queueTray(page).waitFor({ state: 'hidden' });
+    // The row went out: the keyboard goes on in the message box, not to the page.
+    if (!phone) await until(() => focusIs(page, '.composer-input'), 'the keyboard to move to the message box after "Send now"');
     await waitReplyDone(page, 20000);
     const stopped = page.locator('.msg-assistant').nth(-2).locator('.msg-stopped');
     assert(await stopped.count(), 'the reply before it was not shown as stopped');

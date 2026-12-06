@@ -1,6 +1,15 @@
 // Oracle service worker: keeps a copy of the app shell so the app opens instantly and still shows
 // its "Reconnecting…" state when the PC can't be reached. Never caches /api or /v1.
-const CACHE = 'oracle-shell-v9';
+//
+// One version at a time: the file names carry no version, and a page that mixed files of two
+// versions (a new app.js with an old module) would never start. So
+//  * a new version is copied whole, straight from the PC, before it takes over (install); if a
+//    file can't be fetched the install fails and the version before stays, with its whole copy;
+//  * the copy is only ever written there, never file by file while pages load;
+//  * each page takes all its files from one place: the page that opened from the PC gets every
+//    file from the PC (waiting for a slow one rather than mixing in the older copy), the page
+//    that opened from the copy (the PC was away or slow) gets every file from the copy.
+const CACHE = 'oracle-shell-v10';
 // Every file under /assets must be listed (tests/web/sw.test.mjs checks): a module missing here
 // isn't there offline, and then the app can't start at all.
 const SHELL = [
@@ -47,12 +56,18 @@ const SHELL = [
 const NETWORK_TIMEOUT_MS = 3000;
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then((cache) => cache.addAll(SHELL))
-      .catch(() => undefined)
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    try {
+      // ('reload': from the PC itself, not from the browser's HTTP cache, which may still hold
+      // files of the version before for an hour.)
+      await cache.addAll(SHELL.map((path) => new Request(path, { cache: 'reload' })));
+    } catch (err) {
+      await caches.delete(CACHE);
+      throw err; // the version before stays; the browser tries again on a later start
+    }
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -70,19 +85,52 @@ function isShellRequest(url, request) {
     url.pathname.startsWith('/icons/') || url.pathname === '/manifest.webmanifest';
 }
 
-// Network first (so updates arrive at once), falling back to the cached copy when the PC is
-// unreachable or slow.
-async function networkFirst(request, cacheKey) {
-  const cache = await caches.open(CACHE);
+// Where each open page came from: client id -> 'network' or 'cache' (the last few pages).
+const opened = new Map();
+function remember(clientId, from) {
+  if (!clientId) return;
+  opened.set(clientId, from);
+  while (opened.size > 32) opened.delete(opened.keys().next().value);
+}
+
+const fromCopy = (key) => caches.match(key, { cacheName: CACHE });
+
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// Opening the app: from the PC (so an update arrives at once), or from the copy when the PC
+// doesn't answer within 3 s. The page's files then come from the same place.
+async function openPage(event) {
   try {
-    const response = await Promise.race([
-      fetch(request),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), NETWORK_TIMEOUT_MS)),
-    ]);
-    if (response && response.ok && response.type === 'basic') cache.put(cacheKey, response.clone());
+    const response = await withTimeout(fetch(event.request), NETWORK_TIMEOUT_MS);
+    remember(event.resultingClientId, 'network');
     return response;
   } catch (err) {
-    const cached = await cache.match(cacheKey);
+    const cached = await fromCopy('/');
+    if (!cached) throw err;
+    remember(event.resultingClientId, 'cache');
+    return cached;
+  }
+}
+
+// A file of a page. From the copy for a page that opened from the copy (the PC only for a file
+// the copy lacks). Otherwise from the PC ('no-cache': the browser checks with the PC instead of
+// using an old file it kept), and the copy only when the PC can't be reached at all.
+async function pageFile(request, key, from) {
+  if (from === 'cache') {
+    const cached = await fromCopy(key);
+    if (cached) return cached;
+    return fetch(request);
+  }
+  try {
+    return await fetch(request, { cache: 'no-cache' });
+  } catch (err) {
+    const cached = await fromCopy(key);
     if (cached) return cached;
     throw err;
   }
@@ -93,6 +141,6 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (!isShellRequest(url, request)) return;
-  const key = request.mode === 'navigate' ? '/' : url.pathname;
-  event.respondWith(networkFirst(request, key));
+  if (request.mode === 'navigate') event.respondWith(openPage(event));
+  else event.respondWith(pageFile(request, url.pathname, opened.get(event.clientId)));
 });

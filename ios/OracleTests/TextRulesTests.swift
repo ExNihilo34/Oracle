@@ -57,6 +57,26 @@ final class TextRulesTests: XCTestCase {
         XCTAssertTrue(long.hasSuffix("…"))
     }
 
+    func testMissedReplyAfterAReconnect() {
+        var question = ChatMessage.localUser(text: "Hi", images: [])
+        question.id = "u1"
+        let waiting = ChatMessage.pendingAssistant(id: "a1", modelName: "Model")
+        var next = ChatMessage()
+        next.id = "a2"
+        next.pending = true
+        // The reply on screen comes back: it takes its own place.
+        XCTAssertFalse(StreamRules.missedReply(waiting, in: [question, waiting]))
+        // Another reply while that one still waits here: its end was missed, so load again.
+        XCTAssertTrue(StreamRules.missedReply(next, in: [question, waiting]))
+        // Nothing waits here: the new reply is simply added.
+        var finished = waiting
+        finished.pending = false
+        XCTAssertFalse(StreamRules.missedReply(next, in: [question, finished]))
+        // A user message, or a reply without an id, never counts.
+        XCTAssertFalse(StreamRules.missedReply(question, in: [waiting]))
+        XCTAssertFalse(StreamRules.missedReply(ChatMessage(), in: [question, waiting]))
+    }
+
     // MARK: Projects
 
     func testSizesAndCounts() {
@@ -127,6 +147,9 @@ final class TextRulesTests: XCTestCase {
         XCTAssertEqual(upload.statusText, "Uploading… 40 %")
         upload.phase = .interrupted
         XCTAssertEqual(upload.statusText, ProjectText.interrupted)
+        // Refused for now only (423, screen control running): the PC's sentence, with Try again.
+        upload.error = "Oracle is controlling the PC right now."
+        XCTAssertEqual(upload.statusText, "Oracle is controlling the PC right now.")
         upload.phase = .refused
         upload.error = ProjectText.tooLarge
         XCTAssertEqual(upload.statusText, ProjectText.tooLarge)

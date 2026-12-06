@@ -1243,10 +1243,10 @@ export function openLogsDialog({ source = 'app' } = {}) {
 // ---- About ----------------------------------------------------------------------------------
 
 function aboutPage() {
-  const v = state.status?.app?.version || '1.0.1';
+  const v = state.status?.app?.version || '';
   const es = state.status?.engine || {};
   return h('div', {}, pageHead('About'),
-    h('div', { class: 'about' }, h('div', { class: 'about-brand' }, mark(36), h('span', { class: 'wordmark' }, 'Oracle')), h('div', { class: 'about-version' }, `Version ${v}`)),
+    h('div', { class: 'about' }, h('div', { class: 'about-brand' }, mark(36), h('span', { class: 'wordmark' }, 'Oracle')), v ? h('div', { class: 'about-version' }, `Version ${v}`) : null),
     h('p', { class: 'page-intro' }, 'Private AI that runs on your own PC. Your chats stay on this computer.'),
     group('', [
       row({ label: 'Source code', desc: 'Oracle on GitHub', control: externalButton('Open', REPO_URL) }),
@@ -1256,25 +1256,45 @@ function aboutPage() {
     ].filter(Boolean)));
 }
 
-/** "Save a test report" (POST /api/diagnose): the request stays open while the checks run. */
-function reportButton() {
-  const btn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-report': '' }, 'Save a test report');
-  btn.addEventListener('click', async () => {
-    if (btn.getAttribute('aria-busy') === 'true') return;
+/**
+ * "Save a test report" (POST /api/diagnose): the request stays open while the checks run, for
+ * minutes. The run belongs to the page, not to the button, so a redraw (another tab and back)
+ * still shows it running; the button is aria-disabled meanwhile, so it keeps the keyboard.
+ */
+let reportRun = null;
+
+function paintReport(btn) {
+  if (reportRun) {
+    btn.setAttribute('aria-disabled', 'true');
     btn.setAttribute('aria-busy', 'true');
-    btn.disabled = true;
-    btn.textContent = 'Running the checks…';
-    try {
-      const res = await api.post('/api/diagnose', {});
-      toast(res?.message || 'The test report was saved.', { kind: 'success' });
-    } catch (err) {
-      toast(err.message, { kind: 'error' });
-    } finally {
-      btn.removeAttribute('aria-busy');
-      btn.disabled = false;
-      btn.textContent = 'Save a test report';
-    }
-  });
+    btn.replaceChildren(h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Running the checks…');
+  } else {
+    btn.removeAttribute('aria-disabled');
+    btn.removeAttribute('aria-busy');
+    btn.replaceChildren('Save a test report');
+  }
+}
+
+async function runReport() {
+  if (reportRun) return;
+  reportRun = api.post('/api/diagnose', {});
+  const repaint = () => document.querySelectorAll('button[data-report]').forEach(paintReport);
+  repaint();
+  try {
+    const res = await reportRun;
+    toast(res?.message || 'The test report was saved.', { kind: 'success' });
+  } catch (err) {
+    toast(err.message, { kind: 'error' });
+  } finally {
+    reportRun = null;
+    repaint();
+  }
+}
+
+function reportButton() {
+  const btn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-report': '', 'data-focus-key': 'report' });
+  paintReport(btn);
+  btn.addEventListener('click', () => { if (btn.getAttribute('aria-disabled') !== 'true') runReport(); });
   return btn;
 }
 

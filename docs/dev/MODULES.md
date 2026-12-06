@@ -339,6 +339,10 @@ class PublicOnlyResolver(AbstractResolver)   # refuses a name when ANY of its ad
 def make_session(*, user_agent, resolver=None) -> aiohttp.ClientSession   # needs a running loop
     # PublicOnlyResolver, trust_env=False (no system proxy), no cookies kept, at most 8 connections
     # (2 per host), 20 s in all / 8 s to connect / 10 s between two pieces. `resolver` is for tests.
+    # Certificates: tls_context().
+def tls_context(windows=sys.platform == "win32") -> ssl.SSLContext | True   # made once
+    # Windows: truststore.SSLContext (Windows checks the certificate, so a root certificate Windows
+    # fetches only on first use still works); elsewhere, or without truststore: True (Python's own).
 Fetched(final_url, status, content_type, charset, body, cut)   # content_type "" = the server named none
 async def fetch(session, url, *, max_bytes=2_000_000, max_redirects=5, same_host_only=False,
                 method="GET", data=None, headers=None, timeout=20.0, want_body=None) -> Fetched
@@ -660,7 +664,8 @@ action at a time (design section 6). The Windows calls are behind `ScreenBackend
 * **`ScreenSession`**: entering takes the lock, starts a one-thread executor ("screen-worker",
   `init_worker` makes it DPI aware) and `backend.start`; every backend call runs on that thread,
   and every input batch is preceded there by a look at the stop flag and the ui thread's heartbeat
-  (`_guard`). Leaving always runs, in this order: stop flag, wait for the worker (2 s), `halt`,
+  (`_guard`). On Windows the keyboard hook runs on a thread of its own ("screen-keys"), so drawing
+  the bar never delays the stop key; a run whose last bar threads haven't ended yet is refused. Leaving always runs, in this order: stop flag, wait for the worker (2 s), `halt`,
   `finish` (keys and buttons released, hook removed, bar hidden), the lock released, the trail's
   end line, `purge`. `step(args, ctx)` is one call of the tool: the rules, the question
   (`ctx.update_step(status="waiting", ask=...)` pauses the reply's clock), rule 18, the action,
@@ -1386,7 +1391,8 @@ What the gateway does for the toolkit of Oracle 2.0 (the backend decides, the ga
 * **Redaction.** `public_chat`, `public_event` and `public_status` are applied to everything a
   reader that is not the PC gets (chat answers, stream events, status and its event stream): no
   `shot`, no `public`, `Type (n characters)` for typed text (`Step.typed` / `Step.public`, see
-  `schema`), no `screen…` keys in `Chat.tools`. They copy what they change.
+  `schema`), no `screen…` keys in `Chat.tools`, no thinking in a reply with a screen step (in a
+  stream from that step on: `public_event(event, screened)`). They copy what they change.
 * **Uploads** (`add_project_file`): `Content-Length` (411, 413 over `MAX_UPLOAD_BODY` = 28 MiB),
   then `upload_lock` (one upload for the whole PC, 409), then `backend.check_project_upload`,
   and only then the body (at most `UPLOAD_SECONDS` to arrive), base64 decoding in a thread, and

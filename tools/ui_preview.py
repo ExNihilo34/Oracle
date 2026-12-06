@@ -36,9 +36,10 @@ second later.
 
 Tools (web search; design 1.1, 1.2): Status lists the feature "tools", the loaded model says whether
 it can use tools (Llama 3.3 8B can't; DeepSeek was never loaded, so nothing is known), chats have
-the web switch (PATCH {"tools": {"web": bool}}, POST /api/chats takes it or uses the setting
-webSearchDefault), send and regenerate take {"force": "web_search"} (409 when web search is off in
-the chat), GET /api/web/status and POST /api/web/test (PC only) list the search services. Replies
+the web switch (PATCH {"tools": {"web": bool}}, POST /api/chats takes it, or uses the setting
+webSearchDefault when the body has a "tools" object at all, as the PC does), send and regenerate
+take {"force": "web_search"} (409 when web search is off in the chat), GET /api/web/status and
+POST /api/web/test (PC only) list the search services. Replies
 with tool steps are scripted by prompt keywords (tool_script), checked in this order: "hostile"
 (page titles, a step detail and a notice that contain an <img onerror> tag), "search fail" (offline,
 then the hourly limit; the reply's notice), "search text" (a sentence, the search, the answer),
@@ -93,8 +94,9 @@ Dev-only helpers for tests (all POST):
                                         ?models=0 only llama.cpp is installed (step 3 is next)
     /__preview/delay?what=W&seconds=N   answer W late from now on: send (POST …/send), chat (GET
                                         /api/chats/{id}), create (POST /api/chats), projects (GET
-                                        /api/projects and /api/projects/{id}) or upload (the body of
-                                        a file upload arrives over N seconds); 0 turns it off
+                                        /api/projects and /api/projects/{id}), upload (the body of
+                                        a file upload arrives over N seconds) or diagnose ("Save a
+                                        test report" runs N seconds instead of 1.2); 0 turns it off
     /__preview/features?list=L          Status.features from now on: a comma list of tools,
                                         projects and effort (?list=tools is an Oracle without
                                         projects or the Thinking button)
@@ -161,7 +163,7 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "1.0.1"
+VERSION = "2.0.0"
 PAIR_FIXED = "ABCDEFGH"
 VIEW_COOKIE = "oracle_preview_as"  # "device" or "pc": see the module docstring
 
@@ -205,7 +207,7 @@ MSG_INSTALL_FAILED = ("Installing llama.cpp failed. Check your internet connecti
 MSG_VC_MISSING = ("llama.cpp needs the Microsoft Visual C++ Redistributable, which isn't installed on this "
                   "PC. Download it from https://aka.ms/vc14/vc_redist.x64.exe, install it, then try again.")
 CLASSIC_URL = "http://127.0.0.1:8485/"  # llama.cpp's own chat page, as the real gateway serves it
-DELAYS = ("send", "chat", "create", "projects", "upload")
+DELAYS = ("send", "chat", "create", "projects", "upload", "diagnose")
 MSG_PC_ONLY_FILES = ("For your security, the folders of the PC can only be looked through on the PC itself. "
                      "Open Oracle there to choose a folder with your models.")
 MSG_FOLDER_PATH = "Type the full path of a folder, for example D:\\AI\\Models."
@@ -1071,6 +1073,7 @@ class Fake(ScreenFake):
         self.events_blocked_until = 0.0
         self.remote_tries = 0
         self.delays: dict[str, float] = {}  # see /__preview/delay
+        self.diagnosing = False  # "Save a test report" is running (a second one gets 409)
         self.stall_epoch = 0  # reply streams opened before the last /__preview/stall-streams are silent
         self.broke_once: set[str] = set()  # "broken" downloads that already stopped once
         self.engine_problem = ""  # "install" or "vc": how the next install goes wrong
@@ -2461,10 +2464,16 @@ def create_app(fake: Fake) -> web.Application:
         if project_id and (not isinstance(project_id, str) or project_id not in fake.projects):
             return err(MSG_PROJECT_GONE, 404)
         cid = uuid.uuid4().hex[:16]
-        tools = data.get("tools") if isinstance(data.get("tools"), dict) else {}
+        sent_tools = isinstance(data.get("tools"), dict)
+        tools = data["tools"] if sent_tools else {}
         if tools.get("screen") is True and (why := fake.screen_reason(None, pc=from_pc(request))):
             return err(why, 409 if from_pc(request) else 403)
-        web_on = tools["web"] if isinstance(tools.get("web"), bool) else fake.settings["webSearchDefault"] is True
+        # As the PC: "On in new chats" only for an app that sends "tools" (2.0 and later; an older
+        # app doesn't show the setting, so its new chats don't search the web unasked).
+        if isinstance(tools.get("web"), bool):
+            web_on = tools["web"]
+        else:
+            web_on = sent_tools and fake.settings["webSearchDefault"] is True
         fake.chats[cid] = {"id": cid, "title": str(data.get("title", "")), "systemPrompt": str(data.get("systemPrompt", "")),
                            "createdAt": now_iso(), "updatedAt": now_iso(), "messages": [], "generating": False,
                            "starred": False, "tools": {"web": web_on, "webBy": "pc" if from_pc(request) else "device"}}
@@ -2991,7 +3000,13 @@ def create_app(fake: Fake) -> web.Application:
         refused = pc_only(request, "Only the PC itself can do that.")
         if refused:
             return refused
-        await asyncio.sleep(1.2)
+        if fake.diagnosing:
+            return err("A test report is already being made. Wait for it to finish.", 409)
+        fake.diagnosing = True
+        try:
+            await asyncio.sleep(fake.delays.get("diagnose") or 1.2)
+        finally:
+            fake.diagnosing = False
         name = f"Oracle test report {dt.date.today().isoformat()}.txt"
         return web.json_response({"path": f"C:\\Users\\Alex\\Desktop\\{name}",
                                   "message": f"Saved to your Desktop: {name}"})

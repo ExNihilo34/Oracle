@@ -1613,8 +1613,11 @@ async def test_new_chats_follow_the_web_search_default(make_app) -> None:
     await app.update_settings({"webSearchDefault": True})
     # Switched on as the setting says, which only the PC can change: so the PC switched it on.
     for by in ("pc", "d3v1ce00"):
-        chat = await app.create_chat("B", "", tools=None, from_pc=by == "pc", by=by)
+        chat = await app.create_chat("B", "", tools={}, from_pc=by == "pc", by=by)
         assert chat["tools"] == {"web": True, "webBy": "pc"}
+        # An app from before 2.0 sends no "tools" (and can't show or switch web search): off.
+        chat = await app.create_chat("B", "", tools=None, from_pc=by == "pc", by=by)
+        assert "tools" not in chat
     # A switch that was sent wins, and records who sent it.
     chat = await app.create_chat("C", "", tools={"web": False, "screen": False}, by="d3v1ce00")
     assert chat["tools"] == {"web": False, "webBy": "d3v1ce00"}

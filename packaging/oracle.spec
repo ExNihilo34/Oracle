@@ -44,10 +44,11 @@ a = Analysis(  # noqa: F821
     datas=[(str(ROOT / "oracle" / "web"), "oracle/web")],
     # launcher.py imports oracle.main (and, for --cleanup-remote, oracle.remote) inside functions;
     # oracle.main imports oracle.extract only for "Oracle.exe --extract", which imports pypdf
-    # only when a PDF is read (and pypdf picks some of its own modules at run time).
+    # only when a PDF is read (and pypdf picks some of its own modules at run time). truststore
+    # (certificate checks for the web tools) is imported when the first web tool runs.
     hiddenimports=["pystray._win32", "oracle.main", "oracle.app", "oracle.gateway", "oracle.remote",
                    "oracle.extract", "oracle.projects", "oracle.tools.files", "oracle.screen", "oracle.winscreen",
-                   *collect_submodules("pypdf")],
+                   *collect_submodules("pypdf"), *collect_submodules("truststore")],
     excludes=["tkinter", "unittest", "pydoc", "test", "lib2to3", "IPython", "numpy"],
     noarchive=False,
 )

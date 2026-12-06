@@ -84,7 +84,7 @@ screenshots of a screen run, and text that was typed during one. See
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/`, `/index.html`, `/assets/*`, `/manifest.webmanifest`, `/icons/*`, `/sw.js` | the web app |
-| GET | `/api/ping` | `{"app":"oracle","version":"1.0.1"}` |
+| GET | `/api/ping` | `{"app":"oracle","version":"2.0.0"}` |
 | GET | `/api/auth` | `{"authenticated":bool,"local":bool,"device":Device?,"pairingRequired":bool}` |
 | POST | `/api/pair` | body `{"code":"ABCD-EFGH","name":"Alex's iPhone","kind":"browser"\|"app"\|"api"}` → `{"token":"...","device":Device}` and, for a `browser`, sets the cookie (the native app and API keys send the token themselves and get no cookie). A `browser` device paired from the PC itself (also the default when `kind` is left out) gets a token that only works from this PC; from anywhere else it gets 401. Programs that need a token for use elsewhere pair as `app` or use an API key. Codes are case-insensitive; dash and spaces optional. A code made for API keys always makes an API key. 400 bad code, 409 too many devices (100), 429 rate-limited, 503 while the device list can't be read. |
 
@@ -213,7 +213,7 @@ same answer.
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/chats` | `[]ChatSummary`, newest first. A chat in a project has `projectId`. |
-| POST | `/api/chats` | `{"title":"","systemPrompt":""}` → `Chat`. May carry `"projectId":"<id>"` and `"tools":{"web":bool,"screen":bool}`. Without `tools.web` the chat gets the setting `webSearchDefault`. 404 `That project doesn't exist any more.` |
+| POST | `/api/chats` | `{"title":"","systemPrompt":""}` → `Chat`. May carry `"projectId":"<id>"` and `"tools":{"web":bool,"screen":bool}`. With a `tools` object that has no `web` the chat gets the setting `webSearchDefault`; without `tools` (apps from before 2.0, which can't show web search) web search stays off, so a 2.0 app always sends `tools`, `{}` at least. 404 `That project doesn't exist any more.` |
 | GET | `/api/chats/{id}` | `Chat` (an in-progress reply is included with `pending:true`; a reply that was cut off because the model's context filled up while it was written has `truncated:true` and no `error`: its text is a normal reply, and clients show a note under it) |
 | PATCH | `/api/chats/{id}` | any of `{"title":"...","systemPrompt":"...","starred":true,"projectId":"<id>","tools":{...},"effort":"low"}` → `Chat`. Absent keys are left as they are; `"projectId":""` takes the chat out of its project; in `tools` only the keys given change. `tools.screen: true` is for the PC only (403) and gets 409 with a plain reason when screen control can't be switched on in this chat. |
 | DELETE | `/api/chats/{id}` | |
@@ -341,13 +341,16 @@ they load the chat.
 
 ### What a paired device is not sent
 
-In chats (`GET`, and the answers to `POST` and `PATCH`), in the `snapshot`, `step`, `done` and
-`error` events and in `Status.screen`, a reader that is not the PC gets:
+In chats (`GET`, and the answers to `POST` and `PATCH`), in the `snapshot`, `step`, `delta`,
+`done` and `error` events and in `Status.screen`, a reader that is not the PC gets:
 
 * no `shot` in a step;
 * `Type (12 characters)` in place of typed text in a step's `detail` and `ask` and in
   `screen.ask`: typed text can be something the model read on the screen;
-* no `screen` key in `Chat.tools`.
+* no `screen` key in `Chat.tools`;
+* an empty `reasoning` in a reply in which screen control acted (it has a step of kind
+  `screen`), and in its `delta` events from the first screen step on: the model thinks about
+  what it sees on the screen.
 
 (For implementers of the backend: a step, or `Status.screen`, says that it shows typed text with
 `"typed": <number of characters>`, and may give the wording for other readers in
@@ -618,7 +621,13 @@ itself, as a program on the PC. So an address in a `…_url` field (`image_url`,
 address or a public `http(s)` address on port 80 or 443. Anything on this PC, the home network or
 Tailscale, a host name without a dot, another port or scheme, or an address with a user name gets
 `400 Oracle doesn't fetch media from this PC or your home network. Send the file itself (a data:
-address).` Public picture addresses keep working.
+address).` That holds for programs on this PC, where public picture addresses keep working. From
+another device or with an API key only `data:` addresses are taken (`400 From other devices Oracle
+takes pictures and other media only as the file itself (a data: address), not as a link.`):
+llama-server looks a name up again by itself and follows redirects, so a public-looking address
+could still lead it into the home network. A body that starts like JSON is checked whatever its
+`Content-Type` says, and refused (400) when it can't be read; anything else (a sound file) is
+passed on as it is.
 
 ## API keys
 

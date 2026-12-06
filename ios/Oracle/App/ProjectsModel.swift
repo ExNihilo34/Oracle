@@ -29,6 +29,9 @@ final class ProjectsModel {
         var error = ""
         var tries = 0
         var holdUntil: Date? = nil
+        /// Sent again once by itself after the connection broke (the PC closes it when it refuses
+        /// an upload before reading it, and the phone may then see only a lost connection).
+        var resent = false
 
         /// The words of the row.
         var statusText: String {
@@ -36,7 +39,8 @@ final class ProjectsModel {
             case .uploading:
                 return "Uploading… \(Int((max(0, min(1, progress)) * 100).rounded())) %"
             case .interrupted:
-                return ProjectText.interrupted
+                // (A temporary refusal, such as screen control running, says why.)
+                return error.isEmpty ? ProjectText.interrupted : error
             case .refused:
                 return error
             case .waiting:
@@ -112,6 +116,9 @@ final class ProjectsModel {
             let items = fetched.compactMap { $0.value }.filter { pendingDeletes[$0.id] == nil }
             if items != list {
                 list = items
+            }
+            if let open = app?.chat, open.isEmpty, !open.projectId.isEmpty, !items.contains(where: { $0.id == open.projectId }) {
+                leaveGoneProject(open.projectId)
             }
             listLoaded = true
             listError = nil
@@ -200,6 +207,7 @@ final class ProjectsModel {
         if withChats, let open = app.chat.chatId, chatIds.contains(open) {
             app.newChat()
         }
+        leaveGoneProject(id)
         Task { await app.refreshChats() }
 
         deleteTasks[id] = Task { [weak self] in
@@ -256,6 +264,13 @@ final class ProjectsModel {
         await app.refreshChats()
     }
 
+    /// The new, empty chat on screen was to be made in a project that is gone: it is made outside
+    /// it instead (what is typed in it stays), so its first message isn't refused with 404.
+    private func leaveGoneProject(_ id: String) {
+        guard let app, app.chat.isEmpty, !id.isEmpty, app.chat.projectId == id else { return }
+        app.chat.didMove(to: "")
+    }
+
     // MARK: The open project
 
     /// The project screen appeared: load the project, and keep it fresh while files are read.
@@ -304,6 +319,7 @@ final class ProjectsModel {
             if (error as? APIError)?.statusCode == 404 {
                 isGone = true
                 list.removeAll { $0.id == id }
+                leaveGoneProject(id)
             } else {
                 loadError = app.report(error, toast: project != nil)
             }
@@ -413,6 +429,7 @@ final class ProjectsModel {
         uploads[index].progress = 0
         uploads[index].error = ""
         uploads[index].tries = 0
+        uploads[index].resent = false
         pump()
     }
 
@@ -446,17 +463,25 @@ final class ProjectsModel {
         }
         update(id) { $0.phase = .uploading; $0.progress = 0 }
         let name = upload.name
-        let body: Data? = await Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: fileURL) else { return nil }
-            return try? JSON.encode(FileUpload(name: name, data: data.base64EncodedString()))
+        // The JSON body is written to a file piece by piece and sent from there, so neither the
+        // file nor its base64 (about 27 MB for 20 MB) is ever held in memory whole.
+        let bodyURL = FileManager.default.temporaryDirectory.appendingPathComponent("upload-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: bodyURL) }
+        let written = await Task.detached(priority: .userInitiated) { () -> Bool in
+            do {
+                try UploadBody.write(name: name, from: fileURL, to: bodyURL)
+                return true
+            } catch {
+                return false
+            }
         }.value
         if Task.isCancelled { return }
-        guard let body else {
+        guard written else {
             update(id) { $0.phase = .refused; $0.error = ProjectText.unreadable }
             return
         }
         do {
-            let file = try await api.upload(ProjectFile.self, "/api/projects/\(upload.projectId)/files", body: body) { [weak self] fraction in
+            let file = try await api.upload(ProjectFile.self, "/api/projects/\(upload.projectId)/files", file: bodyURL) { [weak self] fraction in
                 Task { @MainActor in
                     self?.update(id) { $0.progress = fraction }
                 }
@@ -485,21 +510,16 @@ final class ProjectsModel {
                 // Another device is uploading: wait a moment and try again by itself.
                 let tries = upload.tries + 1
                 if tries <= 30 {
-                    update(id) {
-                        $0.phase = .waiting
-                        $0.progress = 0
-                        $0.tries = tries
-                        $0.holdUntil = Date().addingTimeInterval(1.5)
-                    }
-                    Task { [weak self] in
-                        try? await Task.sleep(nanoseconds: 1_600_000_000)
-                        self?.pump()
-                    }
+                    update(id) { $0.tries = tries }
+                    sendAgainSoon(id)
                 } else {
                     update(id) { $0.phase = .refused; $0.error = message }
                 }
             case .server(let status, _) where status == 408:
                 update(id) { $0.phase = .interrupted; $0.error = "" }
+            case .server(let status, let message) where status == 423:
+                // Oracle is controlling the PC: refused for now only, so it offers Try again.
+                update(id) { $0.phase = .interrupted; $0.error = message }
             case .server(let status, let message):
                 update(id) {
                     $0.phase = .refused
@@ -511,12 +531,31 @@ final class ProjectsModel {
                         update(other.id) { $0.phase = .refused; $0.error = ProjectText.gone }
                     }
                 }
+            case .unreachable where !upload.resent:
+                // The connection broke. The PC also closes it when it refuses an upload before
+                // reading it (busy, too large), and the phone may then see only that: send it
+                // once more by itself, after a moment, to get the PC's answer.
+                update(id) { $0.resent = true }
+                sendAgainSoon(id)
             default:
                 // The connection broke (the app went to the background, the network changed).
                 update(id) { $0.phase = .interrupted; $0.error = "" }
             }
         } catch {
             update(id) { $0.phase = .interrupted; $0.error = "" }
+        }
+    }
+
+    /// The upload waits a moment, then goes again by itself.
+    private func sendAgainSoon(_ id: UUID) {
+        update(id) {
+            $0.phase = .waiting
+            $0.progress = 0
+            $0.holdUntil = Date().addingTimeInterval(1.5)
+        }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            self?.pump()
         }
     }
 

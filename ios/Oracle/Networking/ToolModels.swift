@@ -474,8 +474,53 @@ struct ProjectPatch: Encodable {
     var starred: Bool?
 }
 
-/// POST /api/projects/{id}/files: the file as base64 in JSON.
+/// POST /api/projects/{id}/files: the file as base64 in JSON. The app sends it as `UploadBody`
+/// writes it, which is the same JSON.
 struct FileUpload: Encodable {
     let name: String
     let data: String
+}
+
+/// The body of POST /api/projects/{id}/files, `{"name":"…","data":"<base64>"}`, written to a file
+/// piece by piece: a 20 MB file is never in memory whole, nor its base64 (about 27 MB).
+enum UploadBody {
+    /// Bytes read at a time: a multiple of 3, so the pieces' base64 joins up without padding.
+    static let chunkBytes = 3 * 256 * 1024
+
+    /// Writes the body for the file at `source` (sent as `name`) to `destination`, replacing
+    /// what is there.
+    static func write(name: String, from source: URL, to destination: URL, chunkBytes: Int = UploadBody.chunkBytes) throws {
+        guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+
+        // The name as a JSON string (quotes and escapes included).
+        let quotedName = try JSONEncoder().encode(name)
+        var head = Data("{\"name\":".utf8)
+        head.append(quotedName)
+        head.append(Data(",\"data\":\"".utf8))
+        try output.write(contentsOf: head)
+        // Only whole groups of 3 bytes are encoded before the end; the rest waits for the next piece.
+        var carry = Data()
+        while true {
+            let more = try autoreleasepool { () throws -> Bool in
+                guard let piece = try input.read(upToCount: max(3, chunkBytes)), !piece.isEmpty else { return false }
+                var bytes = carry
+                bytes.append(piece)
+                let whole = bytes.count - bytes.count % 3
+                try output.write(contentsOf: Data(bytes.prefix(whole)).base64EncodedData())
+                carry = Data(bytes.dropFirst(whole))
+                return true
+            }
+            if !more { break }
+        }
+        if !carry.isEmpty {
+            try output.write(contentsOf: carry.base64EncodedData())
+        }
+        try output.write(contentsOf: Data("\"}".utf8))
+    }
 }

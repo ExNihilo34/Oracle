@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import copy
 import itertools
 import json
@@ -1596,6 +1597,13 @@ def _snapshot(message: Message, chat: Optional[Chat] = None) -> StreamEvent:
     return event
 
 
+# The waiting message that is being sent right now (chat id, message id), set by the code that
+# hands it over (_send_next, queue_send_now) for the send() it awaits, which may go through the
+# app: send() then takes it out of the queue in the same save that adds it to the chat, so a
+# message is never lost between the two, and only that send() may start while it is handed over.
+_HANDING: contextvars.ContextVar[Optional[tuple[str, str]]] = contextvars.ContextVar("oracle_handing", default=None)
+
+
 class ChatManager:
     """Sends messages and writes replies in the background.
 
@@ -1650,6 +1658,7 @@ class ChatManager:
         self._blocked = blocked
         self._gens: dict[str, _Generation] = {}
         self._sending_now: set[str] = set()  # chats whose "Send now" is under way (no automatic send)
+        self._handing: set[str] = set()  # chats whose waiting message is being sent (see _HANDING)
         self._waiters: dict[str, asyncio.Task] = {}  # chats whose next waiting message waits for blocked()
         self._starting: set[str] = set()  # chats whose send/regenerate is saving before its reply starts
         self._start_done: dict[str, asyncio.Event] = {}  # set when that send/regenerate has returned or failed
@@ -1705,10 +1714,20 @@ class ChatManager:
                                   if m.get("role") == "user" and (m.get("content") or "").strip()), "")
                     chat["title"] = make_title(first) or ("Image" if clean_images else "")
                 chat["updatedAt"] = now
+                handing = _HANDING.get()
+                old_queue = chat.get("queue")
+                if handing is not None and handing[0] == chat_id and old_queue:
+                    rest = [q for q in old_queue if q.get("id") != handing[1]]
+                    if rest:
+                        chat["queue"] = rest
+                    else:
+                        chat.pop("queue", None)
                 try:
                     await self._save_or_rollback_async(chat, before)
                 except BaseException:
                     _set_effort(chat, old_effort or "auto")  # type: ignore[arg-type]
+                    if old_queue is not None:
+                        chat["queue"] = old_queue
                     raise
                 await self._start_after_save(chat, pending, from_pc=from_pc, force=force, effort=level)
             except BaseException:
@@ -1869,7 +1888,7 @@ class ChatManager:
         chat = await self._store._attach_async(chat_id)
         try:
             queue = list(chat.get("queue") or [])
-            idle = chat_id not in self._gens and chat_id not in self._starting and chat_id not in self._sending_now
+            idle = not ({chat_id} & (self._gens.keys() | self._starting | self._sending_now | self._handing))
             if not (idle and not queue):
                 if len(queue) >= MAX_QUEUE:
                     raise UserError(QUEUE_FULL, 409)
@@ -1883,8 +1902,11 @@ class ChatManager:
             return await self.queue_add(chat_id, content, clean_images, via=via, effort=effort)
         return chat_queue(await self._store.get_async(chat_id)), sent
 
-    async def queue_edit(self, chat_id: str, item_id: str, content: str) -> list[QueuedMessage]:
-        """Change the text of a waiting message. Raises NotFound (chat or message gone: the
+    async def queue_edit(self, chat_id: str, item_id: str, content: str, *,
+                         via: Optional[str] = None) -> list[QueuedMessage]:
+        """Change the text of a waiting message. ``via``: who changed it ("pc" or a device id);
+        the message then goes out as theirs (so text written on a phone never gets the PC's
+        rights, whoever typed the first version). Raises NotFound (chat or message gone: the
         message may have been sent meanwhile) or UserError."""
         _require_id(chat_id)
         chat = await self._store._attach_async(chat_id)
@@ -1895,6 +1917,11 @@ class ChatManager:
                 raise NotFound(QUEUED_GONE)
             text, _ = await self._check_message(content, item.get("images"), check_images=False)
             item["content"] = text
+            if via is not None:
+                if isinstance(via, str) and via:
+                    item["via"] = via[:MAX_VIA]
+                else:
+                    item.pop("via", None)
             await self._save_queue(chat, queue)
             return chat_queue(chat)
         finally:
@@ -1921,21 +1948,17 @@ class ChatManager:
         sent it goes back to its place and the error is raised. ``via``: who pressed it, when
         the message is to go out as sent from there (None: as sent by whoever typed it)."""
         _require_id(chat_id)
-        if chat_id in self._sending_now:
+        if chat_id in self._sending_now or chat_id in self._handing:
             raise Busy()
         self._sending_now.add(chat_id)  # (the reply that is stopped must not send the next one)
         try:
-            item, at = await self._queue_take(chat_id, item_id)
-            try:
-                if chat_id in self._gens or chat_id in self._starting:
-                    await (stop or self.stop)(chat_id)
-                out = copy.deepcopy(item)
-                if via is not None:
-                    out["via"] = via[:MAX_VIA] if isinstance(via, str) else ""
-                return await self._send_item(chat_id, out)
-            except BaseException:
-                await self._queue_put_back(chat_id, item, at)
-                raise
+            item = await self._queue_peek(chat_id, item_id)
+            if chat_id in self._gens or chat_id in self._starting:
+                await (stop or self.stop)(chat_id)
+            out = copy.deepcopy(item)
+            if via is not None:
+                out["via"] = via[:MAX_VIA] if isinstance(via, str) else ""
+            return await self._hand_over(chat_id, out)
         finally:
             self._sending_now.discard(chat_id)
 
@@ -1982,37 +2005,26 @@ class ChatManager:
         for sub in list(gen.subscribers):
             sub.push(event)
 
-    async def _queue_take(self, chat_id: str, item_id: Optional[str] = None
-                          ) -> tuple[QueuedMessage, int]:
-        """Take a waiting message out of the queue (None: the oldest). Returns it and its place.
-        Raises NotFound when it isn't there."""
-        chat = await self._store._attach_async(chat_id)
-        try:
-            queue = list(chat.get("queue") or [])
-            at = 0 if item_id is None and queue else next(
-                (i for i, q in enumerate(queue) if q.get("id") == item_id), -1)
-            if at < 0 or not queue:
-                raise NotFound(QUEUED_GONE)
-            item = queue.pop(at)
-            await self._save_queue(chat, queue)
-            return item, at
-        finally:
-            self._store._detach(chat_id)
+    async def _queue_peek(self, chat_id: str, item_id: Optional[str] = None) -> QueuedMessage:
+        """A waiting message of a chat (None: the oldest), left where it is. Raises NotFound
+        when it isn't there."""
+        queue = (await self._store.get_async(chat_id)).get("queue") or []
+        item = queue[0] if item_id is None and queue else next((q for q in queue if q.get("id") == item_id), None)
+        if item is None:
+            raise NotFound(QUEUED_GONE)
+        return copy.deepcopy(item)
 
-    async def _queue_put_back(self, chat_id: str, item: QueuedMessage, at: int) -> None:
-        """Put a message that couldn't be sent back where it was (quietly: the chat may be gone)."""
+    async def _hand_over(self, chat_id: str, item: QueuedMessage) -> tuple[Message, str]:
+        """Send a waiting message: send() takes it out of the queue in the same save that adds
+        it to the chat (_HANDING). Meanwhile no other send may start in this chat, and a message
+        lined up meanwhile waits behind it. On any error it stays where it was."""
+        self._handing.add(chat_id)
+        token = _HANDING.set((chat_id, str(item.get("id") or "")))
         try:
-            chat = await self._store._attach_async(chat_id)
-        except Exception:  # noqa: BLE001 - the chat was deleted: its queue went with it
-            return
-        try:
-            queue = [q for q in chat.get("queue") or [] if q.get("id") != item.get("id")]
-            queue.insert(max(0, min(at, len(queue))), item)
-            await self._save_queue(chat, queue[:MAX_QUEUE + 1])
-        except Exception:  # noqa: BLE001
-            log.warning("Couldn't put a waiting message back in chat %s", chat_id, exc_info=True)
+            return await self._send_item(chat_id, item)
         finally:
-            self._store._detach(chat_id)
+            _HANDING.reset(token)
+            self._handing.discard(chat_id)
 
     async def _send_item(self, chat_id: str, item: QueuedMessage) -> tuple[Message, str]:
         if self._sender is not None:
@@ -2038,15 +2050,16 @@ class ChatManager:
         if self._is_blocked():
             self._wait_then_send(chat_id)
             return None
+        if chat_id in self._handing:
+            return None
         try:
-            item, at = await self._queue_take(chat_id)
+            item = await self._queue_peek(chat_id)
         except NotFound:
             return None
         try:
-            user, assistant_id = await self._send_item(chat_id, item)
+            user, assistant_id = await self._hand_over(chat_id, item)
         except Exception as exc:  # noqa: BLE001 - it waits for "Send now"
             log.info("A waiting message in chat %s was not sent: %s", chat_id, exc)
-            await self._queue_put_back(chat_id, item, at)
             return None
         return {"messageId": user.get("id", ""), "assistantId": assistant_id}
 
@@ -2083,6 +2096,8 @@ class ChatManager:
     def _check_free(self, chat_id: str) -> None:
         if chat_id in self._gens or chat_id in self._starting:
             raise Busy()
+        if chat_id in self._handing and (_HANDING.get() or ("",))[0] != chat_id:
+            raise Busy()  # a waiting message is being sent: only that send may start
 
     def _model(self) -> tuple[str, str]:
         try:

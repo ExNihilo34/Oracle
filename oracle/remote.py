@@ -152,7 +152,12 @@ class ServeInfo:
         ``own_ports``: other gateway ports Oracle itself shared earlier (before a port change)."""
         if self.other:
             return True
-        return bool(self.proxy) and not any(is_local_target(self.proxy, p) for p in (port, *own_ports))
+        own = bool(self.proxy) and any(is_local_target(self.proxy, p) for p in (port, *own_ports))
+        if self.funnel and not own:
+            # Another program publishes something on this port through Funnel (on a path other
+            # than "/"): sharing "/" here would switch its Funnel off. Never Oracle's to change.
+            return True
+        return bool(self.proxy) and not own
 
     @property
     def target(self) -> str:
@@ -452,6 +457,9 @@ def conflict_summary(info: ServeInfo, listening: Optional[bool] = None, program:
         return f"{address[0].upper()}{address[1:]} is already set up for another program at {target}."
     if info.proxy and not info.other:
         return f"{address[0].upper()}{address[1:]} is already set up to show another address ({target})."
+    if info.funnel and not info.used:
+        return (f"Another program shares part of {address} on the public internet (Tailscale Funnel). "
+                "Oracle leaves that alone.")
     return f"{address[0].upper()}{address[1:]} is already used for something else ({info.other})."
 
 

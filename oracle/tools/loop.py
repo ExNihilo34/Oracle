@@ -33,7 +33,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from oracle.llamasrv import EFFORT_FIELDS, ModelOutputError
+from oracle.llamasrv import EFFORT_BUDGET_MESSAGE, EFFORT_FIELDS, ModelOutputError
 from oracle.schema import MAX_STEP_DETAIL
 from oracle.tools import RunPlan, StepSink, Tool, ToolContext, ToolResult, clean_name
 from oracle.tools import prompt as texts
@@ -52,7 +52,10 @@ MAX_SECONDS = 900.0  # one reply, not counting model loading (RunPlan.max_second
 STEP_MAX_TOKENS = 8192  # max_tokens of one step, when that much is free
 SCREEN_STEP_MAX_TOKENS = 2048  # the same for a screen run (RunPlan.step_max_tokens)
 STEP_HEADROOM = 256  # tokens left free beside max_tokens
-FORCED_MAX_TOKENS = 512  # a forced first call: Qwen's grammar allows text before it
+FORCED_MAX_TOKENS = 512  # a forced first call: Qwen's grammar allows text before it ...
+FORCED_THINK_BUDGET = 256  # ... and thinking: a model that thinks gets this budget, and the room
+ANSWER_ROOM = 1024  # beside a thinking budget: room for the call or the answer after it
+LOW_ROOM = 4096  # an answer forced with less room than this may think a third of it at most
 MAX_BAD_CALLS = 3  # malformed calls in a row, then the answer is forced
 MAX_REPEATS = 2  # the same call again: not run; this many times in a row forces the answer
 MAX_REFUSALS = 3  # screen runs: refused actions, then the run ends
@@ -316,7 +319,7 @@ class _Run:
                 # after a tool result), only thinking, only call markup that was held back, or
                 # a call the context cut off.
                 self.problem = "cut-in-call" if cut else "call-unreadable" if self.gate.held() else self.problem
-                if self._stumbled():
+                if self._stumbled(futile=finish == "length" and not calls and bool(self.turn_reasoning.strip())):
                     return self._result(finish)
                 continue
             if not calls or cut:
@@ -349,17 +352,34 @@ class _Run:
             self._end_screen(texts.SCREEN_NO_CONTEXT)
 
     def _extra(self) -> dict:
+        """The request fields of the next step. llama.cpp counts thinking in max_tokens, and the
+        models Oracle is made for think by default: so a step that may think gets room for its
+        thinking budget and for the call or answer after it, a forced call thinks briefly, and
+        an answer forced with little room left thinks little."""
         plan = self.plan
         free = plan.n_ctx - self._prompt() - STEP_HEADROOM
+        extra = dict(plan.step_extra)
+        kwargs = extra.get("chat_template_kwargs")
+        thinks = not self.no_think and not (isinstance(kwargs, dict) and kwargs.get("enable_thinking") is False)
+        budget = _budget_of(extra) if thinks else None
         if self.guard:
             max_tokens = min(GUARD_SUMMARY_TOKENS, plan.n_ctx - self._prompt() - GUARD_SUMMARY_HEADROOM)
         elif self.rescue:
             max_tokens = min(RESCUE_MAX_TOKENS, free)
         elif isinstance(self.choice, dict):
-            max_tokens = min(FORCED_MAX_TOKENS, free)
+            if thinks:
+                budget = FORCED_THINK_BUDGET if budget is None else min(budget, FORCED_THINK_BUDGET)
+                _set_budget(extra, budget)
+            max_tokens = min(FORCED_MAX_TOKENS + (budget or 0), free)
         else:
-            max_tokens = min(plan.step_max_tokens or STEP_MAX_TOKENS, free)
-        extra = dict(plan.step_extra)
+            cap = plan.step_max_tokens or STEP_MAX_TOKENS
+            if thinks and self.choice == "none" and free < LOW_ROOM:
+                small = max(MIN_MAX_TOKENS, free // 3)
+                budget = small if budget is None else min(budget, small)
+                _set_budget(extra, budget)
+            if budget is not None:
+                cap = max(cap, budget + ANSWER_ROOM)
+            max_tokens = min(cap, free)
         extra.update(tools=self.tools_array, tool_choice=self.choice, parallel_tool_calls=False,
                      max_tokens=max(MIN_MAX_TOKENS, max_tokens))
         if self.no_think:
@@ -372,9 +392,12 @@ class _Run:
             extra["reasoning_budget_tokens"] = TOOL_REASONING_BUDGET
         return extra
 
-    def _stumbled(self) -> bool:
-        """The rescue ladder. True: the reply ends here."""
+    def _stumbled(self, futile: bool = False) -> bool:
+        """The rescue ladder. True: the reply ends here. ``futile``: the same request would fail
+        the same way (it only thought until max_tokens): straight to the short answer."""
         self.failures += 1
+        if futile:
+            self.failures = max(self.failures, 2)
         if self.failures == 1:
             return False  # the same request once more
         self._notice(texts.NOTICE_TROUBLE)
@@ -789,3 +812,19 @@ class _Run:
             message = self.run[index]
             if message.get("role") == "assistant" and "reasoning_content" in message:
                 self._replace(index, {k: v for k, v in message.items() if k != "reasoning_content"})
+
+
+def _budget_of(extra: dict) -> int | None:
+    """The thinking budget a request carries (llama.cpp reads reasoning_budget_tokens first), or
+    None when its thinking is not capped."""
+    for key in ("reasoning_budget_tokens", "thinking_budget_tokens"):
+        value = extra.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+    return None
+
+
+def _set_budget(extra: dict, tokens: int) -> None:
+    extra.pop("reasoning_budget_tokens", None)
+    extra["thinking_budget_tokens"] = tokens
+    extra.setdefault("reasoning_budget_message", EFFORT_BUDGET_MESSAGE)

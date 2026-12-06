@@ -52,6 +52,8 @@ import struct
 import sys
 import threading
 import time
+import unicodedata
+import urllib.parse
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -742,6 +744,13 @@ _SCHEMES = ("javascript:", "data:", "file:", "view-source:", "chrome:", "edge:",
 _SCHEME_RE = re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(s) for s in _SCHEMES) + ")")
 _LOOPBACK = ("localhost", "[::1]", "0.0.0.0", "2130706433", "0x7f")
 _LOOPBACK_RE = re.compile(r"127\.\d")
+# A browser reads a host made of numbers as an IPv4 address the WHATWG way: 1 to 4 parts, each
+# decimal, octal (leading 0) or hex (0x). ``0177.1``, ``0x7f.0.0.1`` and ``017700000001`` are all
+# 127.0.0.1. Dotted forms are checked wherever they are; one number alone only right before a
+# port or a path, or right after ``//`` or ``@`` (else every long number would be refused).
+_NUMERIC_HOST_RE = re.compile(r"(?<![0-9a-z.])((?:0x[0-9a-f]*|\d+)(?:\.(?:0x[0-9a-f]*|\d+)){0,3}\.?)(?![0-9a-z])")
+_BRACKETED_RE = re.compile(r"\[([0-9a-f:.]{2,45})\]")
+_DOTS = str.maketrans({"\u3002": ".", "\uff61": ".", "\uff0e": "."})  # dots that hosts accept
 _COMMAND_PARTS = ("\\", " /c", ".exe", ".bat", ".cmd", ".ps1", "cmd", "powershell", "pwsh", "wscript", "mshta",
                   "rundll32", "shell:", "ms-settings:")
 
@@ -752,17 +761,83 @@ def typed_problem(typed_since_focus: str, own_names: Collection[str]) -> str:
     is caught. Lower case, spaces removed: a script address (``javascript:``, ``data:``,
     ``file:``, ``view-source:``, ``chrome:``, ``edge:``, ``about:``, not inside a longer word) or
     any spelling of this PC (``localhost``, ``127.`` and a digit, ``[::1]``, ``0.0.0.0``,
-    ``2130706433``, ``0x7f``, its name, its Tailscale name or address)."""
-    text = "".join(str(typed_since_focus or "").lower().split())
+    ``2130706433``, ``0x7f``, its name, its Tailscale name or address), also as a browser reads
+    it: octal or hex numbers, %-escapes, full-width characters, other dots, IPv6 forms."""
+    text = _as_a_browser_reads("".join(str(typed_since_focus or "").lower().split()))
     if not text:
         return ""
     if _SCHEME_RE.search(text) or _LOOPBACK_RE.search(text) or any(p in text for p in _LOOPBACK):
+        return RULE_TYPED
+    if _numeric_loopback(text) or _bracketed_loopback(text):
         return RULE_TYPED
     for name in own_names:
         name = "".join(str(name or "").lower().split())
         if len(name) >= 3 and name in text:
             return RULE_TYPED
     return ""
+
+
+def _as_a_browser_reads(text: str) -> str:
+    """The typed text with what a browser undoes in an address undone: full-width letters and
+    digits (NFKC), other scripts' dots, and %-escapes (twice: ``%252e`` is ``%2e`` is ``.``)."""
+    text = unicodedata.normalize("NFKC", text).translate(_DOTS).lower()
+    for _ in range(2):
+        text = urllib.parse.unquote(text)
+    return text
+
+
+def _ipv4_value(host: str) -> int | None:
+    """The address a browser makes of a host written as numbers, or None (not an address)."""
+    parts = host[:-1].split(".") if host.endswith(".") else host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    numbers: list[int] = []
+    for part in parts:
+        try:
+            if part.startswith("0x"):
+                numbers.append(int(part[2:] or "0", 16))
+            elif len(part) > 1 and part.startswith("0"):
+                numbers.append(int(part, 8))
+            else:
+                numbers.append(int(part, 10))
+        except ValueError:
+            return None
+    *head, last = numbers
+    if any(n > 255 for n in head) or last >= 256 ** (5 - len(numbers)):
+        return None
+    value = last
+    for i, n in enumerate(head):
+        value += n << (8 * (3 - i))
+    return value
+
+
+def _numeric_loopback(text: str) -> bool:
+    for m in _NUMERIC_HOST_RE.finditer(text):
+        host = m.group(1)
+        if "." not in host.rstrip("."):
+            before, after = text[:m.start()], text[m.end():]
+            if not (before.endswith(("//", "@")) or after[:1] in (":", "/")):
+                continue
+        value = _ipv4_value(host)
+        if value is not None and (value >> 24 == 127 or value == 0):
+            return True
+    return False
+
+
+def _bracketed_loopback(text: str) -> bool:
+    """``[::1]`` and its other spellings (``[0:0:0:0:0:0:0:1]``, ``[::ffff:127.0.0.1]``, ...)."""
+    import ipaddress
+
+    for m in _BRACKETED_RE.finditer(text):
+        try:
+            address = ipaddress.IPv6Address(m.group(1))
+        except ValueError:
+            continue
+        mapped = address.ipv4_mapped
+        if address.is_loopback or address.is_unspecified or (
+                mapped is not None and (mapped.is_loopback or mapped.is_unspecified)):
+            return True
+    return False
 
 
 def looks_like_command(text: str) -> bool:
@@ -903,13 +978,24 @@ def is_risky(action: Action, win: WindowInfo, kind: str = "") -> bool:
     return False
 
 
+_TITLE_NOISE_RE = re.compile(r"^\(\d+\)\s*|^[*\u25cf\u2022]\s*|\s*[*\u25cf\u2022]$")
+
+
+def _identity(win: WindowInfo) -> tuple:
+    """What must stay the same for an Allow to still mean the same thing: the window itself, its
+    program and class, whether it runs as administrator, and its title (a browser that keeps its
+    window but shows another site changes only the title). A title's unread counter "(3) " and
+    an unsaved-changes mark "*" or "●" don't count."""
+    return (win.hwnd, win.exe, win.cls, win.elevated, win.own, _TITLE_NOISE_RE.sub("", win.title or "").strip())
+
+
 def recheck(before: tuple[WindowInfo, WindowInfo], after: tuple[WindowInfo, WindowInfo],
             patch_before: bytes | None = None, patch_after: bytes | None = None) -> str:
     """Rule 18, after Allow and before acting: "" when nothing changed, else the sentence for the
     model. ``before`` / ``after``: (active window, window under the click) when the question
     appeared and now; the patches: the spot around a click or scroll in the screenshot the model
     saw and on the screen now."""
-    if before[0].hwnd != after[0].hwnd or before[1].hwnd != after[1].hwnd:
+    if any(_identity(b) != _identity(a) for b, a in zip(before, after, strict=True)):
         return SCREEN_CHANGED
     if patch_before is not None and patch_after is not None and patch_changed(patch_before, patch_after):
         return SCREEN_CHANGED
@@ -1029,6 +1115,9 @@ _HAS_IDLIST, _HAS_LINKINFO, _HAS_NAME, _HAS_RELPATH, _HAS_WORKDIR, _HAS_ARGS, _H
 _HAS_EXP_STRING = 0x200
 _ENV_BLOCK = 0xA0000001
 _ENV_VAR_RE = re.compile(r"%([^%]{1,64})%")
+# Shortcuts written without Unicode hold their text in the PC's own ANSI code page ("mbcs" on
+# Windows: cp1252 in the US and western Europe, cp932 in Japan, ...).
+_ANSI = "mbcs" if sys.platform == "win32" else "cp1252"
 
 
 def _cstring(data: bytes, start: int, *, wide: bool) -> str:
@@ -1040,7 +1129,7 @@ def _cstring(data: bytes, start: int, *, wide: bool) -> str:
             end += 2
         return data[start:end].decode("utf-16-le", "replace")
     end = data.find(b"\0", start)
-    return data[start:end if end >= 0 else len(data)].decode("cp1252", "replace")
+    return data[start:end if end >= 0 else len(data)].decode(_ANSI, "replace")
 
 
 def read_shortcut(data: bytes, environ: Mapping[str, str] | None = None) -> Shortcut | None:
@@ -1084,7 +1173,7 @@ def _read_shortcut(data: bytes, environ: Mapping[str, str]) -> Shortcut | None:
             if pos + length > len(data):
                 return None
             raw = data[pos:pos + length]
-            strings[flag] = raw.decode("utf-16-le" if wide else "cp1252", "replace")
+            strings[flag] = raw.decode("utf-16-le" if wide else _ANSI, "replace")
             pos += length
     if not target and flags & _HAS_EXP_STRING:
         while pos + 8 <= len(data):
@@ -1095,7 +1184,7 @@ def _read_shortcut(data: bytes, environ: Mapping[str, str]) -> Shortcut | None:
                 unicode = data[pos + 8 + 260:pos + 8 + 260 + 520]
                 ansi = data[pos + 8:pos + 8 + 260]
                 text = unicode.decode("utf-16-le", "replace").split("\0", 1)[0] or \
-                    ansi.decode("cp1252", "replace").split("\0", 1)[0]
+                    ansi.decode(_ANSI, "replace").split("\0", 1)[0]
                 target = _ENV_VAR_RE.sub(lambda m: str(environ.get(m.group(1), environ.get(m.group(1).upper(),
                                                                                            m.group(0)))), text)
                 break

@@ -193,9 +193,12 @@ capped to the room left in the context.
 * **Screen control** (`screen.py`, `winscreen.py`; design 6): PC only, off until switched on in
   Settings after "Check this PC" and "Test this model". One action at a time, each checked
   against fixed rules (Oracle's own windows, administrator programs, password managers and the
-  like are refused and blacked out in screenshots) and shown on a bar on the PC, where only a
-  physical key press (`F8`) allows it. No API route approves an action. While a run is active
-  the API refuses every change with 423 except Stop.
+  like are refused and blacked out in screenshots) and shown on a bar on the PC, where only the
+  person at the PC allows it: a key press (`F8`) or a click on the bar's Allow. Neither the model's
+  own input nor any API route can approve an action. (A program already running as the same
+  Windows user could fake a key press; Oracle doesn't claim to stop that, as such a program could
+  do anything that user can anyway.) While a run is active the API refuses every change with 423
+  except Stop.
 * **Thinking level**: per chat (`effort`), sent to llama.cpp as `enable_thinking` and a thinking
   budget, or the template's own trained levels (docs/API.md, "Thinking").
 * **The queue**: messages sent while a reply is being written are stored in the chat

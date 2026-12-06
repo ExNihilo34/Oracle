@@ -40,6 +40,17 @@ export function draftTools() {
   return Object.keys(out).length ? out : null;
 }
 
+/**
+ * The "tools" of POST /api/chats. With tools on the PC it is always sent, {} when no switch was
+ * touched: the PC then applies "On in new chats" (webSearchDefault), as this page shows it. (An
+ * app from before 2.0 sends no "tools", and the PC leaves web search off for it.) Without tools
+ * on the PC: null, nothing to send.
+ */
+export function newChatTools() {
+  const tools = draftTools();
+  return hasTools() ? tools || {} : tools;
+}
+
 export function resetDraftTools() {
   if (state.draftTools) set({ draftTools: null });
 }

@@ -10,15 +10,17 @@ that need no Windows run in the Linux tests: the structures (fixed-width types, 
 
 Threads (see ``oracle.screen``):
 
-* **"screen-ui"** (started by ``start``): a Windows message loop and nothing else. It owns the
-  low-level keyboard hook, the bar, the cross-hair and a 100 ms timer. The hook callback only
-  sets flags and calls the three callbacks of ``start``; it never sends input, captures or
-  sleeps (Windows removes a hook whose callback is slow, without telling anyone).
+* **"screen-ui"** (started by ``start``): a Windows message loop that owns the bar, the
+  cross-hair and a 100 ms timer. Drawing the bar can take a few hundred ms.
+* **"screen-keys"** (started by ``start`` once the bar is up): a Windows message loop with the
+  low-level keyboard hook and nothing else, so a key never waits for a drawing. The hook
+  callback only sets flags and calls the three callbacks of ``start``; it never sends input,
+  captures or sleeps (Windows removes a hook whose callback is slow, without telling anyone).
 * The **worker** (``screen.ScreenSession``'s thread; ``init_worker`` makes it per-monitor DPI
   aware, so every coordinate is a physical pixel, as in the screenshot): everything else.
 
 Every ``SendInput`` batch is preceded, on the calling thread, by a look at the stop flag and at
-the ui thread's heartbeat; every event Oracle sends carries ``ORACLE_TAG`` in ``dwExtraInfo``,
+the ui thread's heartbeat (and that both threads still run); every event Oracle sends carries ``ORACLE_TAG`` in ``dwExtraInfo``,
 so the hook lets Oracle's own keys pass and treats every other key as the person's.
 
 Each prototype below is written out from the Win32 documentation (argument types and return
@@ -241,6 +243,7 @@ DPI_PER_MONITOR_V2, DPI_PER_MONITOR = -4, -3  # DPI_AWARENESS_CONTEXT values
 TIMER_ID, TIMER_MS = 1, 100
 CORNER = 5  # pixels: the pointer this close to a corner of its screen stops the run
 UI_START_SECONDS = 3.0
+MSG_BAR_STILL_CLOSING = "Oracle's control bar from the last run is still closing. Try again in a moment."
 PROBE_SECONDS = 0.2
 BAR_GAP = 12  # logical pixels between the bar and the taskbar
 _STOP_EXIT_SECONDS = 2.0
@@ -691,7 +694,15 @@ class WinScreen:
 
     def __init__(self) -> None:
         self._ui_thread: threading.Thread | None = None
+        self._lingering: list[threading.Thread] = []  # a finished run's threads that hadn't ended yet
         self._ui_tid = 0
+        # The keyboard hook lives on a thread of its own ("keys"), never the ui thread: drawing the
+        # bar takes up to a few hundred ms, and Windows drops a low-level hook that answers slower
+        # than that (the stop key would then do nothing).
+        self._keys_thread: threading.Thread | None = None
+        self._keys_tid = 0
+        self._keys_ready = threading.Event()
+        self._keys_calls: queue.SimpleQueue = queue.SimpleQueue()
         self._ready = threading.Event()
         self._error = ""
         self._calls: queue.SimpleQueue = queue.SimpleQueue()
@@ -794,6 +805,12 @@ class WinScreen:
               on_answer: Callable[[str, bool, bool, bool, float], None], *, minimise: bool = True) -> None:
         if self._ui_thread is not None:
             self.finish()
+        for old in self._lingering:
+            # Two bar threads would share one hook, one bar and one call queue: never.
+            old.join(_STOP_EXIT_SECONDS)
+            if old.is_alive():
+                raise ScreenError(MSG_BAR_STILL_CLOSING)
+        self._lingering = []
         self._on_stop, self._on_user, self._on_answer = on_stop, on_user, on_answer
         self._halted = False
         self._stop_sent = False
@@ -802,10 +819,15 @@ class WinScreen:
         with self._view_lock:
             self._view = BarView()
         self._ready.clear()
+        self._keys_ready.clear()
         self._error = ""
         self._ui_thread = threading.Thread(target=self._ui_main, name="screen-ui", daemon=True)
         self._ui_thread.start()
-        if not self._ready.wait(UI_START_SECONDS) or self._error:
+        if self._ready.wait(UI_START_SECONDS) and not self._error:
+            self._keys_thread = threading.Thread(target=self._keys_main, name="screen-keys", daemon=True)
+            self._keys_thread.start()
+            self._keys_ready.wait(UI_START_SECONDS)
+        if not self._ready.is_set() or not self._keys_ready.is_set() or self._error:
             error = self._error or PROBLEM_HOOK
             self.finish()
             raise ScreenError(error[:1].upper() + error[1:] + ".")
@@ -826,21 +848,25 @@ class WinScreen:
                         for f in (MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP)]
             with contextlib.suppress(Exception):
                 self._send(release, guard=False)
-        thread = self._ui_thread
-        if thread is not None:
-            if self._ui_tid:
-                with contextlib.suppress(Exception):
-                    self._ui(self._ui_quit, wait=False)
+        for thread, quit_it in ((self._keys_thread, lambda: self._on_keys(self._ui_quit, wait=False)),
+                                (self._ui_thread, lambda: self._ui(self._ui_quit, wait=False))):
+            if thread is None:
+                continue
+            with contextlib.suppress(Exception):
+                quit_it()
             thread.join(_STOP_EXIT_SECONDS)
             if thread.is_alive():
-                log.warning("The screen bar's thread did not end in time")
+                log.warning("The screen bar's %s thread did not end in time", thread.name)
+                self._lingering.append(thread)
+        self._keys_thread = None
+        self._keys_tid = 0
         self._ui_thread = None
         self._ui_tid = 0
         self._bar_rect = (0, 0, 0, 0)
         self._flash_own()
 
     def heartbeat_age(self) -> float:
-        if not self._running or self._ui_thread is None or not self._ui_thread.is_alive():
+        if not self._running or any(t is None or not t.is_alive() for t in (self._ui_thread, self._keys_thread)):
             return math.inf
         return max(0.0, time.monotonic() - self._beat)
 
@@ -852,16 +878,24 @@ class WinScreen:
         if self._probe_seen.wait(PROBE_SECONDS):
             return True
         with contextlib.suppress(Exception):
-            self._ui(self._install_hook, timeout=1.0)  # (Windows may have removed it: once more)
+            self._on_keys(self._install_hook, timeout=1.0)  # (Windows may have removed it: once more)
         return False
 
     # -- the ui thread --------------------------------------------------------------------
 
     def _ui(self, fn: Callable[[], Any], *, wait: bool = True, timeout: float = 2.0) -> Any:
-        """Run ``fn`` on the ui thread (it owns the windows and the hook)."""
+        """Run ``fn`` on the ui thread (it owns the windows)."""
+        return self._post(self._ui_tid, self._calls, fn, wait=wait, timeout=timeout)
+
+    def _on_keys(self, fn: Callable[[], Any], *, wait: bool = True, timeout: float = 2.0) -> Any:
+        """Run ``fn`` on the keys thread (it owns the keyboard hook)."""
+        return self._post(self._keys_tid, self._keys_calls, fn, wait=wait, timeout=timeout)
+
+    def _post(self, tid: int, calls: queue.SimpleQueue, fn: Callable[[], Any], *, wait: bool,
+              timeout: float) -> Any:
         item: list[Any] = [fn, threading.Event(), None, None]
-        self._calls.put(item)
-        if not _api().user32.PostThreadMessageW(self._ui_tid, WM_APP_CALL, 0, 0):
+        calls.put(item)
+        if not tid or not _api().user32.PostThreadMessageW(tid, WM_APP_CALL, 0, 0):
             raise ScreenError("Oracle's control bar isn't answering.")
         if not wait:
             return None
@@ -871,10 +905,11 @@ class WinScreen:
             raise item[3]
         return item[2]
 
-    def _drain(self) -> None:
+    def _drain(self, calls: queue.SimpleQueue | None = None) -> None:
+        calls = self._calls if calls is None else calls
         while True:
             try:
-                item = self._calls.get_nowait()
+                item = calls.get_nowait()
             except queue.Empty:
                 return
             try:
@@ -908,9 +943,6 @@ class WinScreen:
                 # Kept out of screenshots (Windows 10 2004 and later); else hidden for each capture.
                 if not u.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
                     self._excluded = False
-            if not self._install_hook():
-                self._error = PROBLEM_HOOK
-                return
             if not u.SetTimer(self._bar, TIMER_ID, TIMER_MS, None):
                 self._error = PROBLEM_BAR
                 return
@@ -932,6 +964,39 @@ class WinScreen:
             self._ui_cleanup(hinst)
             self._ready.set()
             self._drain()
+
+    def _keys_main(self) -> None:
+        """The keys thread: the keyboard hook (Esc, F8, F9 and the probe) and nothing else, so a
+        key is always answered at once."""
+        api = _api()
+        u, k = api.user32, api.kernel32
+        msg = MSG()
+        try:
+            u.PeekMessageW(ctypes.byref(msg), None, WM_USER, WM_USER, PM_NOREMOVE)  # (makes the message queue)
+            self._keys_tid = k.GetCurrentThreadId()
+            if not self._install_hook():
+                self._error = self._error or PROBLEM_HOOK
+                return
+            self._keys_ready.set()
+            while True:
+                got = u.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if got == 0 or got == -1:
+                    break
+                if not msg.hwnd and msg.message == WM_APP_CALL:
+                    self._drain(self._keys_calls)
+                    continue
+                u.TranslateMessage(ctypes.byref(msg))
+                u.DispatchMessageW(ctypes.byref(msg))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("The screen bar's keys thread failed: %s", type(exc).__name__)
+            self._error = self._error or PROBLEM_HOOK
+        finally:
+            with contextlib.suppress(Exception):
+                if self._hook:
+                    u.UnhookWindowsHookEx(self._hook)
+            self._hook = None
+            self._keys_ready.set()
+            self._drain(self._keys_calls)
 
     def _register(self, name: str, hinst: Any, brush: Any) -> None:
         u = _api().user32
@@ -961,9 +1026,6 @@ class WinScreen:
     def _ui_cleanup(self, hinst: Any) -> None:
         u = _api().user32
         with contextlib.suppress(Exception):
-            if self._hook:
-                u.UnhookWindowsHookEx(self._hook)
-            self._hook = None
             if self._bar:
                 u.KillTimer(self._bar, TIMER_ID)
             for hwnd in (*self._test_windows, self._mark, self._bar):
@@ -976,7 +1038,7 @@ class WinScreen:
             self._classes = []
 
     def _hook_cb(self, code: int, wparam: int, lparam: int) -> int:
-        """The keyboard hook (on the ui thread): flags only, no waiting."""
+        """The keyboard hook (on the keys thread): flags only, no waiting."""
         try:
             if code == HC_ACTION and lparam:
                 k = KBDLLHOOKSTRUCT.from_address(lparam)
