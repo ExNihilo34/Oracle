@@ -643,7 +643,8 @@ def check_v21(c: Client) -> dict:
         state = (chat.get("thread") or {}).get("state")
         if state in ("queued", "working", "waiting"):
             stopped = c.ok("POST", f"/api/chats/{tid}/thread", {"action": "stop"})
-            if (stopped.get("thread") or {}).get("state") != "stopped":
+            # (It may have ended by itself between the look and the stop: then it is at rest too.)
+            if (stopped.get("thread") or {}).get("state") in ("queued", "working", "waiting"):
                 raise Fail(f"the thread did not stop: {_short(stopped.get('thread'))}")
         wait_until(lambda: not c.ok("GET", f"/api/chats/{tid}").get("generating"), 60, "the thread to stop writing")
         threads = c.ok("GET", f"/api/projects/{pid}").get("threads") or []

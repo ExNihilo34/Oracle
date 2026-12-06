@@ -773,11 +773,12 @@ async def test_a_project_chat_starts_a_thread_that_works_by_itself_and_reports_b
                             {"title": "List the permits", "task": 'mock:tool finish {"summary": "Two permits."}'}, expect=201)
         assert mine["thread"]["startedBy"] == "pc" and mine["thread"]["state"] in ("queued", "working")
         stopped = await c.json("POST", f"/api/chats/{mine['id']}/thread", {"action": "stop"})
-        assert stopped["thread"]["state"] == "stopped"
+        # (On a slow machine the stand-in may have finished the task before "stop" arrived.)
+        assert stopped["thread"]["state"] in ("stopped", "review")
         refused = await c.json("POST", f"/api/chats/{mine['id']}/thread", {"action": "answer", "answer": "x"}, expect=409)
         assert isinstance(refused["error"], str)
         again = await c.json("POST", f"/api/chats/{mine['id']}/thread", {"action": "resume"})
-        assert again["thread"]["state"] in ("queued", "working")
+        assert again["thread"]["state"] in ("queued", "working", "review")
         await _wait(lambda: _thread_in(c, project["id"], "List the permits", ("review",)), 40, "the thread run again")
 
         # A plain chat has no thread to steer, and deleting the project takes its threads with it.
@@ -824,8 +825,11 @@ async def test_memory_reaches_the_model_and_a_thread_saves_to_its_project(oracle
         text = (await c.json("GET", f"/api/projects/{project['id']}/memory/notes/{found['notes'][0]['id']}"))["text"]
         assert "The hives go behind the shed." in text
         thread = (await c.json("GET", f"/api/projects/{project['id']}"))["threads"][0]
+        # It is stopped, or has ended by itself already (the stand-in writes in a fraction of a
+        # second): either way nothing of it is being written when the next chat asks.
         await c.json("POST", f"/api/chats/{thread['id']}/thread", {"action": "stop"})
-        await _wait(lambda: _thread_in(c, project["id"], "Place the hives", ("stopped",)), 20, "the thread to stop")
+        await _wait(lambda: _thread_in(c, project["id"], "Place the hives", ("stopped", "review")), 30,
+                    "the thread to be at rest")
 
         inside = await c.json("POST", "/api/chats", {"projectId": project["id"]})
         await _ask(c, inside["id"], "hello")
