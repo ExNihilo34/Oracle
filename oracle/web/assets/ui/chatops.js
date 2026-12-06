@@ -1,4 +1,5 @@
 // Chat list operations shared by the sidebar and the chat top bar: star, rename, delete (with Undo).
+// (Moving a chat into a project: ui/projectops.js moveChat, and the dialog in ui/projects.js.)
 import { api } from '../api.js';
 import { state, set, notify, navigate } from './store.js';
 import { usingKeyboard } from './dom.js';
@@ -21,6 +22,17 @@ window.addEventListener('pagehide', () => {
   pendingDeletes.clear();
 });
 
+// Chats of a project that is being deleted with its chats (ui/projects.js): out of the list
+// until the delete is done or undone.
+const hidden = new Set();
+export function hideChats(ids, hide = true) {
+  for (const id of ids) {
+    if (hide) hidden.add(id);
+    else hidden.delete(id);
+  }
+  if (hide) set({ chats: state.chats.filter((c) => !hidden.has(c.id)) });
+}
+
 export function chatTitle(c) {
   return (c && typeof c.title === 'string' && c.title.trim()) || 'New chat';
 }
@@ -29,14 +41,17 @@ export async function refreshChats() {
   try {
     let chats = await api.get('/api/chats');
     if (!Array.isArray(chats)) return;
-    if (pendingDeletes.size) chats = chats.filter((c) => !pendingDeletes.has(c.id));
+    if (pendingDeletes.size || hidden.size) chats = chats.filter((c) => !pendingDeletes.has(c.id) && !hidden.has(c.id));
     // Asked every few seconds: when nothing changed, nothing is redrawn (the sidebar keeps its
     // focus, an open menu stays open).
     if (!state.chatsLoaded || JSON.stringify(chats) !== JSON.stringify(state.chats)) set({ chats, chatsLoaded: true });
     // The PC names new chats after the first message: show the new title in the top bar too.
+    // (And a chat moved into or out of a project on another device.)
     const open = state.chat && chats.find((c) => c.id === state.chat.id);
-    if (open && (open.title !== state.chat.title || open.starred !== state.chat.starred)) {
+    if (open && (open.title !== state.chat.title || open.starred !== state.chat.starred || (open.projectId || '') !== (state.chat.projectId || ''))) {
       Object.assign(state.chat, { title: open.title, starred: open.starred });
+      if (open.projectId) state.chat.projectId = open.projectId;
+      else delete state.chat.projectId;
       notify('chat');
     }
   } catch {

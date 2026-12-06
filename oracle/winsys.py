@@ -1,6 +1,7 @@
 """Windows integration: start at login, opening the chat window, single instance,
 asking a running Oracle to quit, keeping the PC awake, Windows' own error boxes,
-message boxes, the taskbar colour.
+message boxes, native Yes/No questions, the taskbar colour, and the title patterns
+of Oracle's own windows (for screen control).
 
 Everything imports cleanly on Linux/macOS and has a fallback there (no start at
 login, the default browser, a lock file, stderr, a dark taskbar, nothing to keep
@@ -15,6 +16,7 @@ is closed): call those from a thread of their own, not from the event loop.
 from __future__ import annotations
 
 import ctypes
+import functools
 import logging
 import ntpath
 import os
@@ -24,10 +26,10 @@ import sys
 import threading
 import time
 import webbrowser
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from oracle import APP_NAME, procutil
 from oracle.schema import UserError
@@ -52,6 +54,11 @@ MB_ICONERROR = 0x00000010
 MB_ICONINFORMATION = 0x00000040
 MB_SETFOREGROUND = 0x00010000
 MB_TOPMOST = 0x00040000
+MB_YESNO = 0x00000004
+MB_ICONQUESTION = 0x00000020
+MB_DEFBUTTON2 = 0x00000100  # "No" is the default button
+IDYES = 6
+MB_TIMEDOUT = 32000  # what MessageBoxTimeoutW answers when the time ran out
 
 _INSTANCE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,200}$")
 
@@ -88,6 +95,16 @@ if IS_WINDOWS:  # pragma: no cover - exercised on the Windows CI runner
     _kernel32.CloseHandle.restype = wintypes.BOOL
     _user32.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
     _user32.MessageBoxW.restype = ctypes.c_int
+    try:
+        # int MessageBoxTimeoutW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType,
+        #                        WORD wLanguageId, DWORD dwMilliseconds)
+        # Exported by user32 since Windows XP, though not documented: MessageBoxW with a time
+        # limit, answering MB_TIMEDOUT (32000) when the time ran out.
+        _user32.MessageBoxTimeoutW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT,
+                                               wintypes.WORD, wintypes.DWORD]
+        _user32.MessageBoxTimeoutW.restype = ctypes.c_int
+    except AttributeError:
+        log.debug("user32.MessageBoxTimeoutW is not available")
 
     def _declare(name: str, restype: Any, argtypes: list[Any]) -> None:
         """Set a kernel32 function's prototype (handles are 64-bit: the default ``int`` would
@@ -377,20 +394,33 @@ def _launch_edge_app(edge: str, url: str) -> None:
     _CHILDREN.append(proc)
 
 
+APP_WINDOW_QUERY = ("w", "app")  # the page remembers it: it was opened as Oracle's app window
+
+
+def app_window_url(url: str) -> str:
+    """``url`` with ``w=app`` in its query (before the ``#`` route), the marker by which the page
+    knows it was opened as Oracle's own app window (screen control can be switched on only there)."""
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != APP_WINDOW_QUERY[0]]
+    query.append(APP_WINDOW_QUERY)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path or "/", urlencode(query), parts.fragment))
+
+
 def open_ui(url: str, as_app: bool = True) -> None:
     """Open Oracle's web app.
 
     ``as_app`` on Windows: a chromeless Microsoft Edge app window
-    (``msedge --app=<url> --new-window``, default profile). Otherwise, or if
-    Edge is missing or fails to start: the default browser. Raises ValueError
-    for anything but an http(s) URL. May block briefly; call from a thread.
+    (``msedge --app=<url> --new-window``, default profile), with ``w=app`` added to the
+    address's query (``app_window_url``). Otherwise, or if Edge is missing or fails to start:
+    the default browser, with the address as given. Raises ValueError for anything but an
+    http(s) URL. May block briefly; call from a thread.
     """
     url = _check_url(url)
     if as_app and IS_WINDOWS:
         edge = find_edge()
         if edge:
             try:
-                _launch_edge_app(edge, url)
+                _launch_edge_app(edge, app_window_url(url))
                 return
             except OSError as e:
                 log.warning("could not start Edge (%s); using the default browser", e)
@@ -750,3 +780,101 @@ def _message_box(title: str, message: str, icon: int) -> None:
             stream.flush()
         except (OSError, ValueError):
             pass
+
+
+# ---------------------------------------------------------------------------
+# Native questions (screen control)
+# ---------------------------------------------------------------------------
+
+QUESTION_SECONDS = 60.0  # no answer in this time counts as No
+MSG_QUESTION_OPEN = "Another question is already open on the PC."
+_QUESTION_LOCK = threading.Lock()
+
+
+class QuestionOpen(UserError):
+    """``ask_yes_no`` while another native question is still open (one at a time)."""
+
+    def __init__(self) -> None:
+        super().__init__(MSG_QUESTION_OPEN, 409)
+
+
+def question_open() -> bool:
+    """True while a native question from ``ask_yes_no`` is on the screen."""
+    return _QUESTION_LOCK.locked()
+
+
+def ask_yes_no(title: str, message: str, *, timeout: float = QUESTION_SECONDS) -> bool:
+    """Ask the person at the PC a Yes/No question in a native Windows box: top-most, with No
+    as the default button. True only for Yes. False for No, when ``timeout`` seconds pass
+    without an answer, and where there is no Windows desktop (Linux, macOS, a service).
+
+    One question at a time for the whole process: while one is open, a second call raises
+    ``QuestionOpen`` (409) at once. Blocks until answered: call it from a thread of its own,
+    never from the event loop. The question is a native box, not a web page, so neither a
+    page of Oracle nor a program that talks to Oracle's API can answer it."""
+    if not _QUESTION_LOCK.acquire(blocking=False):
+        raise QuestionOpen()
+    try:
+        return _ask(str(title).replace("\x00", ""), str(message).replace("\x00", ""), timeout)
+    finally:
+        _QUESTION_LOCK.release()
+
+
+def _ask(title: str, message: str, timeout: float) -> bool:
+    if not IS_WINDOWS or _user32 is None:
+        return False
+    ms = int(max(1.0, min(float(timeout), 24 * 3600.0)) * 1000)
+    flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND
+    try:
+        answer = _user32.MessageBoxTimeoutW(None, message, title, flags, 0, ms)
+    except Exception:  # noqa: BLE001 - no box could be shown: that is not a Yes
+        log.exception("could not show a question")
+        return False
+    if answer == MB_TIMEDOUT:
+        log.info("A question on the PC was not answered in time")
+    return answer == IDYES
+
+
+# ---------------------------------------------------------------------------
+# Oracle's own windows (screen control never acts on them and hides them from screenshots)
+# ---------------------------------------------------------------------------
+
+# The page's title, as oracle/web/assets/app.js sets it: "Oracle", or "{chat title} – Oracle"
+# (an en dash). tests/test_winsys.py reads app.js and checks that the two still agree.
+OWN_TITLE = "Oracle"
+OWN_TITLE_SEPARATOR = " \u2013 "
+DEFAULT_OWN_PORTS = (8484, 8485)  # the gateway and the classic page
+# What a browser may add after the page's title: " - Microsoft Edge", " - Personal - Google Chrome".
+_BROWSER_TAIL = r"(?:\s+[-\u2013\u2014|]\s+.*)?"
+
+
+def own_window_titles(ports: Collection[int] = ()) -> list[re.Pattern[str]]:
+    """Patterns for the titles of Oracle's own windows: a title that is ``Oracle``, that ends
+    with `` – Oracle`` (or the same with another dash), either of them followed by what a
+    browser adds (`` - Microsoft Edge``); a title that names one of Oracle's addresses
+    (``127.0.0.1:8484``, ``localhost:8485``, ``[::1]:{port}``, for ``ports`` and the two fixed
+    ones); and any title with ``DevTools`` (a browser's developer tools). Letter case is ignored.
+    Over-matching is the safe side: a window that only looks like Oracle's is also left alone."""
+    wanted = tuple(sorted({int(p) for p in (*DEFAULT_OWN_PORTS, *ports)
+                           if isinstance(p, int) and not isinstance(p, bool) and 0 < p < 65536}))
+    return list(_own_patterns(wanted))
+
+
+@functools.lru_cache(maxsize=16)
+def _own_patterns(wanted: tuple[int, ...]) -> tuple[re.Pattern[str], ...]:
+    port_alt = "|".join(str(p) for p in wanted)
+    flags = re.IGNORECASE
+    return (
+        re.compile(r"^\s*" + re.escape(OWN_TITLE) + _BROWSER_TAIL + r"\s*$", flags),
+        re.compile(r"\s[-\u2013\u2014]\s" + re.escape(OWN_TITLE) + _BROWSER_TAIL + r"\s*$", flags),
+        re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\]):(?:" + port_alt + r")(?!\d)", flags),
+        re.compile(r"devtools", flags),
+    )
+
+
+def is_own_title(title: str, ports: Collection[int] = ()) -> bool:
+    """True when a window with this title is (or may be) one of Oracle's own windows."""
+    if not isinstance(title, str) or not title:
+        return False
+    title = title.replace("\u200b", "")  # (Edge writes "Microsoft\u200bEdge")
+    return any(p.search(title) for p in own_window_titles(ports))

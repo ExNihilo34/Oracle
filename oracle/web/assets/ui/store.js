@@ -7,7 +7,7 @@ export const state = {
   models: null, // {current, models: Model[]}
   chats: [], // ChatSummary[]
   chatsLoaded: false,
-  route: { name: 'new' }, // {name: 'new' | 'chat' | 'settings', id?, tab?, sub?}
+  route: { name: 'new' }, // {name: 'new' | 'chat' | 'projects' | 'project' | 'settings', id?, tab?, sub?}
   chat: null, // the open Chat (with messages), null on a new chat
   chatStatus: 'idle', // idle | loading | ready | error
   chatError: '',
@@ -16,6 +16,10 @@ export const state = {
   drawerOpen: false,
   search: '',
   draftTools: null, // {web} chosen in the "+" menu before the new chat exists (ui/toolsmenu.js)
+  projects: [], // ProjectSummary[] (ui/projectops.js)
+  projectsLoaded: false,
+  projectsError: '', // the last load failed: the pages keep what they had, greyed
+  project: null, // the Project whose page is open
 };
 
 const subs = new Map();

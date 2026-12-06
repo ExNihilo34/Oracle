@@ -17,8 +17,11 @@ oracle/web/assets/icons.js       (one consistent inline-SVG icon set)
 oracle/web/assets/ui/*.js        (components: sidebar, chat, composer, model picker, settings, pairing, toasts;
                                   toolsmenu.js: the "+" menu and the tool pills; steps.js: the work row,
                                   Sources, notices and citation links of replies that used tools;
-                                  access.js, paircode.js and the top half of steps.js have no DOM and
-                                  are unit-tested in tests/web/)
+                                  projects.js: the Projects pages, their dialogs and the file-on-chat
+                                  dialog; projectops.js: their words, helpers, API calls and the
+                                  upload queue;
+                                  access.js, paircode.js, projectops.js and the top half of steps.js
+                                  have no DOM and are unit-tested in tests/web/)
 oracle/web/icons/*               (icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png (180),
                                   favicon-32.png, favicon.svg, tray.png)
 ```
@@ -489,6 +492,81 @@ them as constants).
   names, notices are put into text nodes only (`steps.js` builds its elements with
   `createElement`/`textContent`); only the reply text goes through the Markdown renderer. The
   smoke test sends `<img src=x onerror=…>` through all of them and checks nothing was made.
+
+## Projects: the list, a project, files and the upload queue
+
+Shown only when `Status.features` lists `"projects"`. On an older PC there is no Projects row and
+`#/projects` or `#/project/<id>` falls back to `#/new` (history replaced). Exact words: design 1.3
+and 1.5; `ui/projectops.js` holds them in `T` with the pure helpers (no DOM, unit-tested in
+`tests/web/projects.test.mjs`); `ui/projects.js` builds the pages and dialogs.
+
+* **Routes and views**: `#/projects` (the list) and `#/project/<id>`. Only one main view is in the
+  DOM: `app.js` swaps the chat column and the projects view (`showView`), so there is never a
+  second `.composer-input`. The window title is `Projects – Oracle` or `<name> – Oracle`.
+* **Sidebar**: a `Projects` row under `New chat` (current on the Projects pages); a `Projects`
+  section with the starred projects (at most five; menu Star/Unstar, Rename, Delete) and `All
+  projects`, hidden while searching; a chat in a project carries the project's name as a quiet
+  suffix (13 px tertiary, at most 40 % of the row, shrinks first). The chat row menu and the chat's
+  title menu gain `Move to project…`. The top bar of such a chat shows the crumb
+  `<project> / <chat title>`; the project is a link to its page.
+* **List page** (max 1040 px wide): title, `New project`, search (name or description, any case;
+  `No projects match "…".`), a grid of cards (name, description in two lines at most, a mono line
+  `3 files · 2 chats · 3 days ago`, a star). Loading: six skeleton cards. None: the sentence
+  `T.empty` and `New project`. A failed refresh keeps the list with `This may be out of date.`
+  and `Try again`.
+* **Project page**: `Projects` back link, the name (a button: renames in place, Enter saves, Esc
+  cancels), star, `Project options` (Star, Edit details, Delete). Then a message box with the
+  placeholder `Start a chat in this project` (the first message creates the chat with `projectId`
+  and moves to `#/chat/<id>`), and the project's chats (title, a plain preview of the last reply
+  without Markdown or `[n]`, the time). At the right (320 px column, 32 px gap; under 1100 px
+  below the message box in two columns) the `Instructions` card (four lines of preview, `Edit`;
+  `Add instructions` with the help line when empty) and the `Files` card.
+* **Files card**: `Add files` (a file picker, any type but pictures), the capacity line with a
+  4 px bar (`Read in full with every message · 6 % of <model>'s context size`; the two
+  `Too much to read at once…` lines in `--warning`; `Load a model to see how much of this it can
+  read.` without a bar), upload rows, then one 44 px row per file: kind icon, name, a line
+  (`PDF · 471 KB`, `Reading…`, or the PC's note in `--warning` when no text was found), `added
+  from <device>` when another device added it. The `…` menu (shown on hover or focus on the PC,
+  always on touch): `View text` (a dialog with one `<pre>`, `This is the text the model reads.`;
+  a file chip of a reply opens it at the quoted passage), `Download`, `Remove`. While a file is
+  being read or uploaded the page reloads the project every second.
+* **Phone** (< 900 px): the side cards become two rows (`Instructions` with its first line,
+  `Files · 3` with the capacity line); each opens a full-screen sheet. View text and the
+  instructions dialog are full screen too. Every button is at least 44 px to tap.
+* **Upload queue** (`queueUploads` in `projectops.js`): files go one at a time for the whole page,
+  in the order they were chosen or dropped. Each is read with `FileReader`, sent as JSON with
+  base64 by `XMLHttpRequest` (the only request not made with `fetch`, for
+  `upload.onprogress`), and shown as a row: `Waiting…`, `Uploading… 40 %` with a bar, then the
+  file row once the PC lists it. Refused before sending: empty files and files over 20 MB. A
+  refusal from the PC (a picture, the same file twice, a full project) keeps the row with the
+  PC's sentence and an x. Status 0 or 408 shows `Upload interrupted.` with `Try again`. A 409
+  `Another file is being uploaded…` (another device) is retried after 1.5 s, at most 30 times.
+* **Dropping**: anywhere on a project page shows a dashed overlay (`Drop files to add them`). A
+  file that is not a picture dropped or pasted on a chat opens `Files go into projects` /
+  `Create a project with this file?` (`Cancel`, `Create project`): a project named after the
+  file is made, the file is queued and its page opens. Pictures still go into the message.
+* **Dialogs**: `New project` (name, `What is it about? (optional)`, `Only for you. The model
+  doesn't read this.`), `Edit details`, `Instructions` (a warning in `--warning` once the text is
+  about 10 % or more of the loaded model's context size: `These instructions use 2,000 of this
+  model's context size of 16,384 tokens.`), `Move to project` (search, the projects with the
+  current one ticked, `New project…` which creates and moves at once, `No project`).
+* **Delete**: `Delete "<name>"?` with `Its instructions and n files will be deleted.` and a box
+  `Also delete the chat in this project` (`…the 3 chats…`). The project (and those chats) leave
+  the screen at once and a toast `Project deleted` offers `Undo` for 10 s; only then is `DELETE
+  /api/projects/<id>?chats=keep|delete` sent (on `pagehide` it is sent at once with
+  `keepalive`). A refusal puts everything back with a toast.
+* **States**: a project that is gone shows `That project doesn't exist any more.` and `Back to
+  Projects`; when the PC can't be reached the page keeps what it shows, greyed, with `This may
+  be out of date.` and `Try again` (and the reconnect banner while the connection is down).
+* **Outside strings are text**: project names, descriptions, instructions, file names, notes and
+  file text are put into text nodes only (no Markdown). The smoke test creates a project with
+  `<img src=x onerror=…>` in all of them (`/__preview/hostile-project`).
+* **Preview**: `tools/ui_preview.py` has four projects (House renovation: read in full; Tax
+  return 2026: too much to read; Garden plans; Book club) and answers the real messages of
+  `oracle.projects` in the PC's order. `/__preview/delay?what=upload&seconds=3` slows uploads,
+  `/__preview/features?list=tools` hides projects, `/__preview/hostile-project` adds the hostile
+  one. Smoke step 8 (`ORACLE_SMOKE_ONLY=projects`) runs every state on the PC and on a paired
+  phone; `ORACLE_PROJECTS_DESKTOP` / `ORACLE_PROJECTS_PHONE` (e.g. `1280x800`) set the sizes.
 
 ## Quality bar (check before calling it done)
 

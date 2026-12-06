@@ -319,7 +319,7 @@ def test_the_preview_uses_the_real_words_for_web_search():
 
 async def test_status_lists_tools_and_what_each_model_can_do(pc):
     st = await (await pc.get("/api/status")).json()
-    assert st["features"] == ["tools"]
+    assert st["features"] == ["tools", "projects"]
     assert st["model"]["tools"] is True and st["model"]["contextSize"] > 0
     models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
     assert models["llama-3.3-8b-instruct-Q8_0"]["tools"] is False
@@ -440,3 +440,195 @@ def test_export_fixtures_writes_the_search_reply_and_damaged_variants(tmp_path):
     assert {ev["type"] for ev in events} == {"delta", "step", "done"}
     damaged = preview.json.loads((tmp_path / "fx" / "search_reply_damaged.json").read_text(encoding="utf-8"))
     assert isinstance(damaged["notices"], str) and any(not isinstance(s, dict) or "id" not in s for s in damaged["steps"])
+
+
+# ---- projects (design 1.3, 5; the web UI's scenario 8) ------------------------------------------
+
+
+def test_the_preview_uses_the_real_words_for_projects():
+    from oracle import projects
+    from oracle.gateway import server
+
+    assert preview.MAX_UPLOAD_BODY == server.MAX_UPLOAD_BODY
+    assert preview.UPLOAD_RETRY_NOTE == server.MSG_UPLOAD_BUSY
+    assert projects.MSG_TOO_LARGE == server.MSG_UPLOAD_TOO_LARGE
+
+
+async def _upload(client: TestClient, pid: str, name: str, data: bytes) -> Any:
+    import base64
+
+    return await client.post(f"/api/projects/{pid}/files",
+                             json={"name": name, "data": base64.b64encode(data).decode()})
+
+
+async def test_projects_are_listed_starred_first_with_counts(pc):
+    listed = await (await pc.get("/api/projects")).json()
+    assert [p["name"] for p in listed][:2] == ["House renovation", "Book club"]
+    assert all(set(p) == {"id", "name", "description", "starred", "updatedAt", "files", "chats"} for p in listed)
+    house = listed[0]
+    assert (house["files"], house["chats"], house["starred"]) == (3, 2, True)
+    chats = await (await pc.get("/api/chats")).json()
+    assert sum(1 for c in chats if c.get("projectId") == house["id"]) == 2
+
+
+async def test_a_project_carries_its_files_and_what_the_model_can_read(pc):
+    listed = await (await pc.get("/api/projects")).json()
+    by_name = {p["name"]: p["id"] for p in listed}
+    house = await (await pc.get(f"/api/projects/{by_name['House renovation']}")).json()
+    assert {"createdAt", "instructions", "instructionsBy", "knowledge"} <= set(house)
+    assert [f["status"] for f in house["files"]] == ["ready", "ready", "empty"]
+    assert "sha256" not in house["files"][0]
+    k = house["knowledge"]
+    assert k["mode"] == "full" and k["contextSize"] > 0 and 0 < k["tokens"] <= k["budget"]
+    tax = await (await pc.get(f"/api/projects/{by_name['Tax return 2026']}")).json()
+    assert tax["knowledge"]["mode"] == "search" and tax["knowledge"]["tokens"] > tax["knowledge"]["budget"]
+    # A model that can't use tools: too much, and it can't search either.
+    await pc.post("/api/models/select", json={"id": "llama-3.3-8b-instruct-Q8_0"})
+
+    async def loaded():
+        st = await (await pc.get("/api/status")).json()
+        return st["model"].get("state") == "loaded" and st["model"]["id"].startswith("llama")
+    await _wait_for(loaded, "the other model to load")
+    tax = await (await pc.get(f"/api/projects/{by_name['Tax return 2026']}")).json()
+    assert tax["knowledge"]["mode"] == "auto" and tax["knowledge"]["canSearch"] is False
+    # No model loaded: only the count, and the page says to load one.
+    await pc.post("/api/models/unload")
+    house = await (await pc.get(f"/api/projects/{by_name['House renovation']}")).json()
+    assert "contextSize" not in house["knowledge"] and "mode" not in house["knowledge"]
+    assert (await pc.get("/api/projects/0123456789abcdef")).status == 404
+    assert (await pc.get("/api/projects/NOT-AN-ID")).status == 404
+
+
+async def test_a_project_is_created_changed_and_deleted_like_on_the_pc(pc):
+    from oracle import projects
+
+    r = await pc.post("/api/projects", json={"name": "   "})
+    assert r.status == 400 and (await r.json())["error"] == projects.MSG_NAME
+    r = await pc.post("/api/projects", json={"name": "  Trip   to Rome ", "description": "Flights"})
+    assert r.status == 201
+    p = await r.json()
+    assert (p["name"], p["files"], p["chats"], p["knowledge"]["tokens"]) == ("Trip to Rome", [], 0, 0)
+    r = await pc.patch(f"/api/projects/{p['id']}", json={"starred": True, "instructions": "Be brief."})
+    assert (await r.json())["starred"] is True and (await r.json())["instructions"] == "Be brief."
+    assert (await pc.patch(f"/api/projects/{p['id']}", json={"name": ""})).status == 400
+    assert (await pc.patch(f"/api/projects/{p['id']}", json={"starred": "yes"})).status == 400
+    # Chats: created in the project, moved out and in, kept or deleted with it.
+    a = await _chat(pc, projectId=p["id"])
+    b = await _chat(pc)
+    assert (await (await pc.get(f"/api/chats/{a}")).json())["projectId"] == p["id"]
+    r = await pc.patch(f"/api/chats/{b}", json={"projectId": p["id"]})
+    assert (await r.json())["projectId"] == p["id"]
+    r = await pc.patch(f"/api/chats/{b}", json={"projectId": ""})
+    assert "projectId" not in await r.json()
+    assert (await pc.patch(f"/api/chats/{b}", json={"projectId": "0123456789abcdef"})).status == 404
+    assert (await pc.post("/api/chats", json={"projectId": "0123456789abcdef"})).status == 404
+    await pc.patch(f"/api/chats/{b}", json={"projectId": p["id"]})
+    assert (await pc.delete(f"/api/projects/{p['id']}?chats=maybe")).status == 400
+    r = await pc.delete(f"/api/projects/{p['id']}?chats=keep")
+    assert await r.json() == {"ok": True}
+    assert "projectId" not in await (await pc.get(f"/api/chats/{a}")).json()
+    assert (await pc.get(f"/api/projects/{p['id']}")).status == 404
+    # Deleting with the chats takes them along.
+    p = await (await pc.post("/api/projects", json={"name": "Short-lived"})).json()
+    c = await _chat(pc, projectId=p["id"])
+    await pc.delete(f"/api/projects/{p['id']}?chats=delete")
+    assert (await pc.get(f"/api/chats/{c}")).status == 404
+
+
+async def test_files_are_uploaded_checked_and_read_like_on_the_pc(pc, monkeypatch):
+    from oracle import extract, projects
+
+    monkeypatch.setattr(preview, "READ_SECONDS", 0.05)
+    p = await (await pc.post("/api/projects", json={"name": "Files"})).json()
+    r = await _upload(pc, p["id"], "C:\\Users\\Alex\\notes <draft>.md", b"# Notes\n\nThe roof is old.\n")
+    assert r.status == 201
+    f = await r.json()
+    assert (f["status"], f["name"], f["kind"], f["addedBy"]) == ("processing", "notes _draft_.md", "text", "pc")
+
+    async def read():
+        got = await (await pc.get(f"/api/projects/{p['id']}")).json()
+        return got if got["files"][0]["status"] != "processing" else None
+    got = await _wait_for(read, "the file to be read")
+    assert got["files"][0]["status"] == "ready" and got["knowledge"]["tokens"] > 0
+    text = await (await pc.get(f"/api/projects/{p['id']}/files/{f['id']}/text?offset=2&limit=5")).json()
+    assert text == {"text": "Notes", "offset": 2, "total": len("# Notes\n\nThe roof is old.\n")}
+    for q in ("limit=0", "limit=200001", "offset=-1", "limit=x"):
+        assert (await pc.get(f"/api/projects/{p['id']}/files/{f['id']}/text?{q}")).status == 400, q
+    # Refused files, in the PC's own words.
+    for name, data, status, msg in (
+        ("notes again.md", b"# Notes\n\nThe roof is old.\n", 409, projects.MSG_DUPLICATE),
+        ("holiday.jpg", b"\xff\xd8\xff\xe0" + b"0" * 100, 400, extract.refusal("picture")),
+        ("empty.txt", b"", 400, projects.MSG_EMPTY_FILE),
+    ):
+        r = await _upload(pc, p["id"], name, data)
+        assert r.status == status and (await r.json())["error"] == msg, name
+    r = await pc.post(f"/api/projects/{p['id']}/files", json={"name": "x.txt", "data": "not base64!"})
+    assert r.status == 400
+    # A scan has no text; a protected PDF fails; both say why.
+    await _upload(pc, p["id"], "scan.pdf", b"%PDF-1.4\n" + b"0" * 50_000)
+    await _upload(pc, p["id"], "protected.pdf", b"%PDF-1.4\n" + b"1" * 50_000)
+
+    async def settled():
+        got = await (await pc.get(f"/api/projects/{p['id']}")).json()
+        return got if all(x["status"] != "processing" for x in got["files"]) else None
+    got = await _wait_for(settled, "both files to be read")
+    notes = {x["name"]: (x["status"], x["note"]) for x in got["files"]}
+    assert notes["scan.pdf"] == ("empty", extract.MSG_SCAN)
+    assert notes["protected.pdf"] == ("failed", extract.MSG_PROTECTED_PDF)
+    # Download: always an attachment; removing: gone, then 404.
+    r = await pc.get(f"/api/projects/{p['id']}/files/{f['id']}/download")
+    assert r.headers["Content-Disposition"].startswith("attachment;") and await r.read() == b"# Notes\n\nThe roof is old.\n"
+    assert await (await pc.delete(f"/api/projects/{p['id']}/files/{f['id']}")).json() == {"ok": True}
+    assert (await pc.delete(f"/api/projects/{p['id']}/files/{f['id']}")).status == 404
+
+
+async def test_only_one_upload_runs_at_a_time(pc):
+    import asyncio
+    import base64
+
+    p = await (await pc.post("/api/projects", json={"name": "Busy"})).json()
+    await pc.post("/__preview/delay?what=upload&seconds=1")
+    body = {"name": "slow.txt", "data": base64.b64encode(b"slow text " * 20_000).decode()}
+    first = asyncio.ensure_future(pc.post(f"/api/projects/{p['id']}/files", json=body))
+    await asyncio.sleep(0.3)
+    r = await _upload(pc, p["id"], "second.txt", b"second")
+    assert r.status == 409 and (await r.json())["error"] == preview.UPLOAD_RETRY_NOTE
+    assert (await first).status == 201
+    await pc.post("/__preview/delay?what=upload&seconds=0")
+    assert (await _upload(pc, p["id"], "second.txt", b"second")).status == 201
+
+
+async def test_a_paired_device_may_use_projects_and_is_recorded(device):
+    listed = await (await device.get("/api/projects")).json()
+    pid = listed[0]["id"]
+    r = await device.patch(f"/api/projects/{pid}", json={"instructions": "From the phone."})
+    assert (await r.json())["instructionsBy"].startswith("dev")
+    r = await _upload(device, pid, "phone.txt", b"from the phone")
+    assert r.status == 201 and (await r.json())["addedBy"].startswith("dev")
+
+
+async def test_a_reply_in_a_project_quotes_its_files(pc):
+    listed = await (await pc.get("/api/projects")).json()
+    house = listed[0]
+    cid = await _chat(pc, projectId=house["id"])
+    await pc.post(f"/api/chats/{cid}/send", json={"content": "What does the roof cost?"})
+    reply = await _reply(pc, cid)
+    assert [s["title"] for s in reply["sources"]] == ["Offer roof.pdf", "Insulation notes.md"]
+    assert all(s["kind"] == "file" and s["fileId"] and s["read"] is True for s in reply["sources"])
+
+
+async def test_the_hostile_project_and_unreachable_reads(pc):
+    pid = (await (await pc.post("/__preview/hostile-project")).json())["id"]
+    p = await (await pc.get(f"/api/projects/{pid}")).json()
+    assert preview.HOSTILE in p["name"] and preview.HOSTILE in p["files"][0]["name"]
+    await pc.post("/__preview/drop-events?seconds=2")
+    assert (await pc.get("/api/projects")).status == 503
+    assert (await pc.get(f"/api/projects/{pid}")).status == 503
+
+
+def test_export_fixtures_writes_a_project(tmp_path):
+    preview.export_fixtures(tmp_path / "fx")
+    project = preview.json.loads((tmp_path / "fx" / "project.json").read_text(encoding="utf-8"))
+    assert project["files"] and project["knowledge"]["mode"] == "full"
+    chat = preview.json.loads((tmp_path / "fx" / "project_chat.json").read_text(encoding="utf-8"))
+    assert chat["projectId"] == project["id"] and chat["messages"][-1]["sources"][0]["kind"] == "file"

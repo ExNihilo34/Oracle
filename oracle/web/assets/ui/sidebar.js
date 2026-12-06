@@ -1,8 +1,11 @@
-// Sidebar: brand, New chat, search, Starred + Recents grouped by date, model status, account.
+// Sidebar: brand, New chat, Projects, search, starred projects, Starred + Recents grouped by date,
+// model status, account.
 import { h, icon, mark, iconButton, clear, dateGroup, DATE_GROUPS, kbd, isPhone } from './dom.js';
 import { state, set, on, navigate } from './store.js';
 import { openMenu } from './overlay.js';
 import { chatTitle, setStarred, renameChat, deleteChat } from './chatops.js';
+import { projectsSupported, projectName, starredProjects } from './projectops.js';
+import { openMoveDialog, renameProject, deleteProject, setProjectStarred } from './projects.js';
 
 /** "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM" → "RTX 4070 (12 GB) · 32 GB RAM" (fits the row). */
 function shortHardware(text) {
@@ -27,6 +30,9 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     navigate('#/new');
     document.dispatchEvent(new CustomEvent('oracle:focus-composer'));
   });
+
+  const projectsNav = h('a', { class: 'nav-row projects-nav', href: '#/projects', hidden: true }, icon('folder', 18), h('span', {}, 'Projects'));
+  projectsNav.addEventListener('click', () => closeDrawer());
 
   const searchInput = h('input', { type: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search' });
   const clearBtn = iconButton('x', 'Clear search', { size: 14, cls: 'xs search-clear', onClick: () => { searchInput.value = ''; set({ search: '' }); searchInput.focus(); } });
@@ -67,7 +73,7 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
 
   const el = h('aside', { class: 'sidebar', id: 'sidebar', 'aria-label': 'Chats' },
     head,
-    h('div', { class: 'sidebar-nav' }, newChat, search),
+    h('div', { class: 'sidebar-nav' }, newChat, projectsNav, search),
     list,
     h('div', { class: 'sidebar-foot' }, statusRow, accountRow));
 
@@ -79,9 +85,10 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     openMenu(anchor, [
       { label: c.starred ? 'Unstar' : 'Star', icon: c.starred ? 'starFilled' : 'star', onSelect: () => setStarred(c.id, !c.starred) },
       { label: 'Rename', icon: 'pencil', keepFocus: true, onSelect: () => { renamingId = c.id; renderList(); } },
+      projectsSupported() ? { label: 'Move to project…', icon: 'folder', onSelect: () => openMoveDialog(c) } : null,
       { sep: true },
       { label: 'Delete', icon: 'trash', danger: true, onSelect: () => deleteChat(c.id) },
-    ], {
+    ].filter(Boolean), {
       placement: 'bottom-start',
       title: chatTitle(c),
       onClose: () => {
@@ -123,8 +130,11 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
       rowEl.appendChild(renameInput(c));
       return rowEl;
     }
+    // A chat in a project: the project's name as a quiet suffix.
+    const project = c.projectId ? state.projects.find((p) => p.id === c.projectId) : null;
     const link = h('a', { class: 'chat-link', href: `#/chat/${c.id}`, 'aria-current': current ? 'page' : undefined, draggable: 'false' },
-      h('span', { class: 'chat-title' }, title));
+      h('span', { class: `chat-title${project ? ' has-project' : ''}` }, title),
+      project ? h('span', { class: 'chat-project' }, projectName(project)) : null);
     link.addEventListener('click', () => closeDrawer());
     link.addEventListener('dblclick', (e) => {
       if (isPhone()) return;
@@ -185,11 +195,70 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
       for (const c of items) group.appendChild(row(c));
       list.appendChild(group);
     };
+    if (!q) projectSection();
     section('Starred', chats.filter((c) => c.starred));
     const now = Date.now();
     const groups = new Map(DATE_GROUPS.map((g) => [g, []]));
     for (const c of chats) if (!c.starred) groups.get(dateGroup(c.updatedAt, now)).push(c);
     for (const [label, items] of groups) section(label, items);
+  }
+
+  // ---- starred projects ------------------------------------------------------------------
+
+  function projectMenu(anchor, p, rowEl) {
+    rowEl.classList.add('menu-open');
+    menuRow = rowEl;
+    openMenu(anchor, [
+      { label: p.starred ? 'Unstar' : 'Star', icon: p.starred ? 'starFilled' : 'star', onSelect: () => setProjectStarred(p, !p.starred) },
+      { label: 'Rename', icon: 'pencil', onSelect: () => renameProject(p) },
+      { sep: true },
+      { label: 'Delete', icon: 'trash', danger: true, onSelect: () => deleteProject(p) },
+    ], {
+      placement: 'bottom-start',
+      title: projectName(p),
+      onClose: () => {
+        rowEl.classList.remove('menu-open');
+        if (menuRow === rowEl) menuRow = null;
+        if (listStale) renderList();
+      },
+    });
+  }
+
+  /** Before "Starred": the starred projects (at most five), then "All projects". */
+  function projectSection() {
+    if (!projectsSupported()) return;
+    const starred = starredProjects(state.projects);
+    if (!starred.length) return;
+    list.appendChild(h('div', { class: 'list-label' }, 'Projects'));
+    const group = h('div', { role: 'list', 'aria-label': 'Starred projects' });
+    for (const p of starred) {
+      const current = state.route.name === 'project' && state.route.id === p.id;
+      const name = projectName(p);
+      const rowEl = h('div', { class: `chat-row project-row${current ? ' is-current' : ''}`, role: 'listitem', 'data-project': p.id });
+      const link = h('a', { class: 'chat-link', href: `#/project/${encodeURIComponent(p.id)}`, 'aria-current': current ? 'page' : undefined, draggable: 'false' },
+        icon('folder', 16), h('span', { class: 'chat-title' }, name));
+      link.addEventListener('click', () => closeDrawer());
+      const more = iconButton('more', `More options for ${name}`, { size: 16, cls: 'sm chat-more', tip: 'More options', attrs: { 'aria-haspopup': 'menu' } });
+      more.addEventListener('click', (e) => {
+        e.preventDefault();
+        projectMenu(more, p, rowEl);
+      });
+      rowEl.append(link, more);
+      group.appendChild(rowEl);
+    }
+    const all = h('a', { class: 'chat-row project-row all-projects', role: 'listitem', href: '#/projects' },
+      h('span', { class: 'chat-link' }, icon('more', 16), h('span', { class: 'chat-title' }, 'All projects')));
+    all.addEventListener('click', () => closeDrawer());
+    group.appendChild(all);
+    list.appendChild(group);
+  }
+
+  function renderNav() {
+    projectsNav.hidden = !projectsSupported();
+    const here = state.route.name === 'projects';
+    projectsNav.classList.toggle('is-current', here);
+    if (here) projectsNav.setAttribute('aria-current', 'page');
+    else projectsNav.removeAttribute('aria-current');
   }
 
   // ---- status + account ------------------------------------------------------------------
@@ -222,10 +291,12 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     accountName.classList.toggle('is-placeholder', !n);
   }
 
-  on('chats chatsLoaded route search', renderList);
+  on('chats chatsLoaded route search projects', renderList);
+  on('route status', renderNav);
   on('status connection', renderStatus);
   on('settings', renderAccount);
   renderList();
+  renderNav();
   renderStatus();
   renderAccount();
 

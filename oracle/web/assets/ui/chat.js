@@ -12,6 +12,8 @@ import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workL
   sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon } from './steps.js';
 import { webState, draftTools, resetDraftTools } from './toolsmenu.js';
 import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './chatops.js';
+import { projectsSupported, projectName } from './projectops.js';
+import { openMoveDialog, filesOnChat } from './projects.js';
 
 const SUGGESTIONS = [
   { icon: 'book', label: 'Explain a concept', text: 'Explain this concept in simple terms: ' },
@@ -96,7 +98,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   // only says that the app is being used from another device.
   const remotePill = h('span', { class: 'conn-pill only-desktop', hidden: true, 'data-tip': 'Connected to your PC from this device' }, icon('globe', 14), 'Remote');
   const topLeft = h('div', { class: 'topbar-left' }, menuBtn, topMark, expandBtn, newBtnDesktop);
-  const topbar = h('header', { class: 'topbar' }, topLeft, titleBtn, titleMenuBtn, h('div', { class: 'topbar-right' }, remotePill, newBtnPhone));
+  // A chat in a project: "Project name / Chat title", the name links back to the project.
+  const crumbLink = h('a', { class: 'topbar-project', href: '#/' });
+  const crumb = h('span', { class: 'topbar-crumb', hidden: true }, crumbLink, h('span', { class: 'topbar-sep', 'aria-hidden': 'true' }, '/'));
+  const topbar = h('header', { class: 'topbar' }, topLeft, crumb, titleBtn, titleMenuBtn, h('div', { class: 'topbar-right' }, remotePill, newBtnPhone));
 
   const banner = h('div', { class: 'banner', role: 'status', hidden: true });
 
@@ -117,7 +122,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const foot = h('div', { class: 'empty-foot' });
 
   // ---- composer dock ---------------------------------------------------------------------
-  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending });
+  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending, onFiles: (files) => filesOnChat(files) });
   const jumpBtn = h('button', { type: 'button', class: 'jump-btn', 'aria-label': 'Scroll to the latest message', 'data-tip': 'Jump to latest', hidden: true }, icon('arrowDown', 16));
   const dock = h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, jumpBtn, composer.el, composer.statusEl));
 
@@ -171,6 +176,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       titleMenuBtn.hidden = !inChat;
       titleText.textContent = inChat ? chatTitle(chat) : '';
     }
+    const project = inChat && chat.projectId && projectsSupported() ? state.projects.find((p) => p.id === chat.projectId) : null;
+    crumb.hidden = !project || renaming;
+    topbar.classList.toggle('in-project', !!project);
+    if (project) {
+      crumbLink.textContent = projectName(project);
+      crumbLink.href = `#/project/${encodeURIComponent(project.id)}`;
+      crumbLink.setAttribute('aria-label', `Project: ${projectName(project)}`);
+    }
     const conn = state.connection;
     remotePill.hidden = !(state.auth && state.auth.local === false) || conn === 'reconnecting' || conn === 'offline';
   }
@@ -179,6 +192,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const chat = state.chat;
     if (!chat || renaming) return;
     renaming = true;
+    crumb.hidden = true;
     const input = h('input', { class: 'topbar-title-input', value: chatTitle(chat), 'aria-label': 'Chat name', maxlength: '200' });
     titleBtn.hidden = true;
     titleMenuBtn.hidden = true;
@@ -207,9 +221,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     openMenu(anchor, [
       { label: chat.starred ? 'Unstar' : 'Star', icon: chat.starred ? 'starFilled' : 'star', onSelect: () => setStarred(chat.id, !chat.starred) },
       { label: 'Rename', icon: 'pencil', keepFocus: true, onSelect: () => startRenameTitle() },
+      projectsSupported() ? { label: 'Move to project…', icon: 'folder', onSelect: () => openMoveDialog(chat) } : null,
       { sep: true },
       { label: 'Delete', icon: 'trash', danger: true, onSelect: () => deleteChat(chat.id) },
-    ], { placement: 'bottom-start', title: chatTitle(chat) });
+    ].filter(Boolean), { placement: 'bottom-start', title: chatTitle(chat) });
   }
   titleBtn.addEventListener('click', () => (isPhone() ? openTitleMenu(titleBtn) : startRenameTitle()));
   titleMenuBtn.addEventListener('click', () => openTitleMenu(titleMenuBtn));
@@ -1208,6 +1223,38 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     requestAnimationFrame(() => composer.forceFocus());
   }
 
+  /** A project's page is shown instead: let go of the open chat (its reply goes on on the PC). */
+  function park() {
+    if (!state.chat && state.chatStatus === 'idle') return;
+    stopStream();
+    endTyping();
+    instant = false;
+    nodes.clear();
+    gates.clear();
+    clear(thread);
+    set({ chat: null, chatStatus: 'idle', chatError: '' });
+  }
+
+  /**
+   * The first message of a chat started on a project's page: the page made the chat (created, in
+   * the project); it opens here and the message is sent as in any chat.
+   */
+  function adoptChat(created, payload) {
+    stopStream();
+    endTyping();
+    instant = false;
+    nodes.clear();
+    gates.clear();
+    clear(thread);
+    stick = true;
+    const chat = { ...created, messages: Array.isArray(created.messages) ? created.messages : [] };
+    set({ chat, chatStatus: 'ready', chatError: '', route: { name: 'chat', id: chat.id } });
+    renderMode();
+    navigate(`#/chat/${encodeURIComponent(chat.id)}`);
+    refreshChats();
+    send(payload);
+  }
+
   async function send({ content, images }) {
     if (sending) { composer.restore(content, images); return; }
     sending = true;
@@ -1429,7 +1476,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   }
 
   // ---- subscriptions ---------------------------------------------------------------------
-  on('chat route sidebarCollapsed connection auth', renderTopbar);
+  on('chat route sidebarCollapsed connection auth projects', renderTopbar);
   // The line under the message box says when a new chat would send search words to the internet.
   let footKey = '';
   on('chat settings status draftTools', () => {
@@ -1458,6 +1505,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     openChat,
     openNew,
     newChat,
+    park,
+    adoptChat,
     stop,
     resume,
     get generating() { return !!state.chat?.generating; },

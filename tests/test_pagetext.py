@@ -297,6 +297,14 @@ def test_empty_and_odd_input() -> None:
         extract(b"<p>bytes</p>")  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("tail", ["<!-- never closed", "<!bogus", "<![CDATA[open", "</p", "<?pi", "<img src='x"])
+def test_something_left_open_at_the_end_is_dropped(tail: str) -> None:
+    """The same on every Python: a tag, comment or declaration the page never finished is not
+    text (3.12.10, the last 3.12 with a Windows installer, would read it as text)."""
+    assert extract("<p>kept &amp; read</p>" + tail).text == "kept & read"
+    assert extract("<p>a lone sign at the end <").text == "a lone sign at the end <"
+
+
 # ---------------------------------------------------------------------------
 # "Needs JavaScript", the second pass, the size cut
 # ---------------------------------------------------------------------------

@@ -50,6 +50,18 @@ marks, notices and stepsSummary come from the real oracle.tools.prompt, as on th
 ``--export-fixtures DIR`` writes the JSON of the "search" reply (chat, stream events, damaged
 variants) for the iPhone app's tests and exits.
 
+Projects (design 1.3, 5; scenario 8): Status lists "projects" too. Four projects are seeded: "House
+renovation" (starred, instructions, two files read in full and a scanned PDF without text, two
+chats), "Tax return 2026" (seven bank statements: too much to read at once), "Garden plans" (empty)
+and "Book club" (starred, a long description). Every /api/projects route is faked with the real
+checks and sentences: uploads go one at a time (409 while another runs), the announced size is
+checked first (411, 413), the file kind, duplicates and the 50-file limit through the real
+oracle.extract and oracle.projects, and a file is "read" about a second later (a name with "scan"
+ends without text, one with "protected" fails). Chats take and change "projectId"; a reply in a
+project with ready files answers from them with file sources. ``knowledge`` follows the loaded
+model: read in full, or too much (the model can search the files, or not), or no model loaded.
+``--export-fixtures`` also writes the JSON of a project, its list and a reply with file sources.
+
 A download whose name contains "broken" stops a quarter of the way with a reason, once; "Continue
 download" then carries on from there. Pages get the same security headers as from the real gateway
 (oracle.gateway.auth), so what its Content-Security-Policy would block is blocked here too.
@@ -62,7 +74,13 @@ Dev-only helpers for tests (all POST):
                                         another tab (llama.cpp installed, models found); with
                                         ?models=0 only llama.cpp is installed (step 3 is next)
     /__preview/delay?what=W&seconds=N   answer W late from now on: send (POST …/send), chat (GET
-                                        /api/chats/{id}) or create (POST /api/chats); 0 turns it off
+                                        /api/chats/{id}), create (POST /api/chats), projects (GET
+                                        /api/projects and /api/projects/{id}) or upload (the body of
+                                        a file upload arrives over N seconds); 0 turns it off
+    /__preview/features?list=L          Status.features from now on: a comma list of tools and
+                                        projects (?list=tools is an Oracle without projects)
+    /__preview/hostile-project          adds a starred project whose name, description, instructions
+                                        and file name contain markup; answers {"id": ...}
     /__preview/stall-streams            every open reply stream goes silent without closing, like a
                                         connection that died on the way; new streams work
     /__preview/restart                  Oracle "restarted": it no longer knows the settings revisions
@@ -161,7 +179,7 @@ MSG_INSTALL_FAILED = ("Installing llama.cpp failed. Check your internet connecti
 MSG_VC_MISSING = ("llama.cpp needs the Microsoft Visual C++ Redistributable, which isn't installed on this "
                   "PC. Download it from https://aka.ms/vc14/vc_redist.x64.exe, install it, then try again.")
 CLASSIC_URL = "http://127.0.0.1:8485/"  # llama.cpp's own chat page, as the real gateway serves it
-DELAYS = ("send", "chat", "create")
+DELAYS = ("send", "chat", "create", "projects", "upload")
 MSG_PC_ONLY_FILES = ("For your security, the folders of the PC can only be looked through on the PC itself. "
                      "Open Oracle there to choose a folder with your models.")
 MSG_FOLDER_PATH = "Type the full path of a folder, for example D:\\AI\\Models."
@@ -348,6 +366,77 @@ FAIL_ANSWER = ("I couldn't search the web just now, so this comes from what I al
                "llama.cpp server switch between several models, loading each one the first time it is asked for.")
 MSG_OFFLINE = "This PC doesn't seem to be connected to the internet."
 MSG_SEARCH_BREAK = "That's a lot of searches. Web search is taking a short break until 14:30."
+
+
+# ---------------------------------------------------------------------------------------------
+# Projects (design 1.3, 5): seeded projects, their files and what "reading" a file gives
+# ---------------------------------------------------------------------------------------------
+
+READ_SECONDS = 1.2  # how long reading an added file takes here (the real reader: up to 2 minutes)
+MAX_UPLOAD_BODY = 28 * 1024 * 1024  # (oracle.gateway.server.MAX_UPLOAD_BODY)
+UPLOAD_RETRY_NOTE = "Another file is being uploaded. Try again in a moment."  # (MSG_UPLOAD_BUSY)
+
+
+def _pages(title: str, paragraphs: list[str], per_page: int = 2) -> str:
+    """A document's text as the PC keeps it: "[page N]" markers between the pages."""
+    out = []
+    for k in range(0, len(paragraphs), per_page):
+        out.append(f"[page {k // per_page + 1}]\n" + ("# " + title + "\n\n" if k == 0 else "")
+                   + "\n\n".join(paragraphs[k:k + per_page]))
+    return "\n\n".join(out)
+
+
+ROOF_OFFER = _pages("Offer: new roof for the house at Example Street 12", [
+    "Dear Alex, thank you for your enquiry. Below is our offer for replacing the roof covering, the battens and the "
+    "underlay, including the removal and disposal of the old tiles.",
+    "Scope of work: scaffolding on all four sides for up to four weeks; removal of the old concrete tiles; new "
+    "breathable underlay; new battens; clay tiles in anthracite; new gutters and downpipes in zinc.",
+    "Insulation between the rafters is not part of this offer. If you want it, we recommend 200 mm of wood fibre "
+    "boards, which also keeps the attic cooler in summer. Price on request.",
+    "Price: roof covering and battens EUR 11,400; gutters and downpipes EUR 1,650; scaffolding EUR 1,150. "
+    "Total EUR 14,200 plus VAT. The offer is valid for eight weeks.",
+    "Schedule: we can start in the second half of April. The work takes about three weeks in dry weather.",
+    "Payment: 30 % when the work starts, 60 % when the roof is closed and 10 % after the final inspection.",
+    "Warranty: five years on the work, and the manufacturer's thirty years on the tiles.",
+    "We look forward to hearing from you. Kind regards, the team of Example Roofing.",
+] * 2)
+INSULATION_NOTES = """# Attic insulation
+
+## What I measured
+- Rafters are 160 mm deep, 70 cm apart.
+- The attic is about 48 square metres.
+
+## Options
+1. Mineral wool between the rafters, 160 mm, plus 40 mm under them.
+2. Wood fibre boards, 200 mm: more expensive, better in summer.
+
+## Questions for the roofer
+- Can the insulation be done while the roof is open?
+- Who takes care of the vapour barrier?
+"""
+TAX_PARAGRAPH = ("Booking on {day}: card payment at Example Market, EUR {amount}. Reference {ref}. "
+                 "Category: household. Note: receipt kept in the blue folder.")
+
+
+def tax_text(month: str, pages: int) -> str:
+    lines = [TAX_PARAGRAPH.format(day=f"{d:02d} {month}", amount=f"{(d * 37) % 200 + 12}.{d * 7 % 100:02d}",
+                                  ref=f"INV-{1000 + d * 13}") for d in range(1, 29)]
+    return _pages(f"Bank statement, {month} 2026", [" ".join(lines)] * pages, per_page=1)
+
+
+BOOK_NOTES = """# Questions for the next meeting
+
+1. Why does Klara trust the Sun so completely?
+2. What does the book say about loneliness?
+3. Would the story work told by Josie instead?
+"""
+
+# What a chat in a project answers (when no tool scenario applies): it quotes the files.
+PROJECT_ANSWER = ("The offer from Example Roofing comes to **EUR 14,200 plus VAT** for the roof covering, the battens, "
+                  "the gutters and the scaffolding [1]. Insulation between the rafters is not included; your notes "
+                  "list wood fibre boards of 200 mm as the option that also keeps the attic cooler in summer [2].\n\n"
+                  "Before you decide, ask the roofer whether the insulation can be done while the roof is open, as "
+                  "your notes suggest [2].")
 
 
 def search_step(sid: str, query: str, *, result: str = "5 results · DuckDuckGo", error: str = "") -> list[tuple]:
@@ -565,7 +654,14 @@ def export_fixtures(folder: Path) -> list[Path]:
                           {"n": 3, "kind": "web", "url": "javascript:alert(1)", "title": "no http"}, 7, None]
     damaged["notices"] = "not a list"
     damaged["stepsSummary"] = {"not": "a string"}
+    fake = Fake(first_run=False, unauth=False)
+    house = fake.projects["9f2c4e1ab07d4c11"]
+    project_chat = next(c for c in fake.chats.values() if c.get("projectId") == house["id"])
     files = {
+        "project.json": fake.project_public(house["id"]),
+        "project_no_model.json": {**fake.project_public(house["id"]), "knowledge": {"tokens": 3120, "exact": False}},
+        "projects.json": fake.project_list(),
+        "project_chat.json": project_chat,
         "search_chat.json": chat,
         "search_events.json": stream,
         "search_reply_damaged.json": damaged,
@@ -647,6 +743,12 @@ class Fake:
         self.models: dict[str, dict[str, Any]] = {}
         self.current = ""
         self.chats: dict[str, dict[str, Any]] = {}
+        # Projects: id -> project (files inside, newest first); (project id, file id) -> text / bytes.
+        self.projects: dict[str, dict[str, Any]] = {}
+        self.file_texts: dict[tuple[str, str], str] = {}
+        self.file_bytes: dict[tuple[str, str], bytes] = {}
+        self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
+        self.features = ["tools", "projects"]  # Status.features; see /__preview/features
         if first_run:
             self.engine: dict[str, Any] = {"state": "missing", "message": "llama.cpp isn't installed yet."}
         else:
@@ -655,6 +757,7 @@ class Fake:
                            "updateAvailable": "b13020"}
             self._seed_models()
             self._seed_chats()
+            self._seed_projects()
             self.current = "gemma-4-12b-it-Q4_K_M"
             self.models[self.current]["state"] = "loaded"
 
@@ -754,6 +857,195 @@ class Fake:
             ("assistant", "The group agreed the book is about **love and replacement**, told through Klara's hopeful, "
                           "limited view of the world.", {**gemma, **stats(52, 45.5)}),
         ], starred=True)
+
+    def _seed_projects(self) -> None:
+        """Four projects: one read in full, one too large to read at once, one empty, one small."""
+        gemma = {"modelId": "gemma-4-12b-it-Q4_K_M", "modelName": "Gemma 4 12B"}
+
+        def project(pid: str, name: str, description: str, instructions: str, ago: dt.timedelta,
+                    starred: bool = False) -> dict[str, Any]:
+            p = {"id": pid, "name": name, "description": description, "instructions": instructions,
+                 "instructionsBy": "pc", "starred": starred, "createdAt": now_iso(-ago - dt.timedelta(days=20)),
+                 "updatedAt": now_iso(-ago), "files": []}
+            self.projects[pid] = p
+            return p
+
+        def file(p: dict[str, Any], name: str, kind: str, size: int, text: str, ago: dt.timedelta, *,
+                 pages: int = 0, status: str = "ready", note: str = "", by: str = "pc") -> None:
+            fid = uuid.uuid4().hex[:12]
+            p["files"].insert(0, {"id": fid, "name": name, "kind": kind, "sizeBytes": size, "addedAt": now_iso(-ago),
+                                  "addedBy": by, "status": status, "note": note, "textChars": len(text),
+                                  "pages": pages, "truncated": False, "sha256": uuid.uuid4().hex})
+            self.file_texts[(p["id"], fid)] = text
+            self.file_bytes[(p["id"], fid)] = text.encode("utf-8") or b"%PDF-1.4\n"
+
+        def chat(p: dict[str, Any], title: str, ago: dt.timedelta, msgs: list[tuple[str, str, dict[str, Any]]]) -> None:
+            cid = uuid.uuid4().hex[:16]
+            t0 = -ago - dt.timedelta(minutes=2 * len(msgs))
+            messages = [{"id": mid(), "role": role, "content": content,
+                         "createdAt": now_iso(t0 + dt.timedelta(minutes=2 * k)), **extra}
+                        for k, (role, content, extra) in enumerate(msgs)]
+            self.chats[cid] = {"id": cid, "title": title, "systemPrompt": "", "createdAt": now_iso(t0),
+                               "updatedAt": now_iso(-ago), "messages": messages, "generating": False,
+                               "starred": False, "projectId": p["id"]}
+
+        from oracle import extract
+
+        house = project("9f2c4e1ab07d4c11", "House renovation", "Offers and notes for the new roof and the attic "
+                        "insulation, so the decision is in one place.", "Answer briefly. Prices in euros, with VAT.",
+                        dt.timedelta(hours=2), starred=True)
+        file(house, "Site photos.pdf", "pdf", 3_912_448, "", dt.timedelta(days=3), pages=6, status="empty",
+             note=extract.MSG_SCAN)
+        file(house, "Insulation notes.md", "text", len(INSULATION_NOTES), INSULATION_NOTES, dt.timedelta(days=2),
+             by="dev1a2b3c")
+        file(house, "Offer roof.pdf", "pdf", 482_113, ROOF_OFFER, dt.timedelta(days=1), pages=8)
+        sources = [self.file_source(house, 1, "Offer roof.pdf", "page 2", "Price: roof covering and battens EUR 11,400"),
+                   self.file_source(house, 2, "Insulation notes.md", "Options", "Wood fibre boards, 200 mm")]
+        chat(house, "Compare the roof offers", dt.timedelta(hours=2), [
+            ("user", "What does the roof offer cost, and is insulation included?", {}),
+            ("assistant", PROJECT_ANSWER, {**gemma, "sources": sources, "stats": {
+                "promptTokens": 3120, "completionTokens": 96, "tokensPerSecond": 44.0, "durationMs": 2200}}),
+        ])
+        chat(house, "Attic insulation thickness", dt.timedelta(days=2), [
+            ("user", "How thick should the attic insulation be?", {}),
+            ("assistant", "With rafters 160 mm deep, 200 mm of wood fibre boards means adding 40 mm under the "
+                          "rafters [1].", {**gemma, "sources": [sources[1]]}),
+        ])
+        tax = project("4b1d0c9e7a2f3e55", "Tax return 2026", "Receipts, bank statements and the forms for this "
+                      "year's return.", "", dt.timedelta(days=5))
+        for k, month in enumerate(("January", "February", "March", "April", "May", "June", "July")):
+            text = tax_text(month, 6)
+            file(tax, f"Bank statement {month}.pdf", "pdf", 220_000 + k * 7_321, text, dt.timedelta(days=30 - k), pages=6)
+        chat(tax, "Which receipts are missing?", dt.timedelta(days=6), [
+            ("user", "Which months have bookings without a receipt?", {}),
+            ("assistant", "January and March have card payments with no receipt noted.", gemma),
+        ])
+        project("e1d2c3b4a5968778", "Garden plans", "", "", dt.timedelta(days=9))
+        club = project("77aa88bb99cc0011", "Book club", "Notes on what we read, and questions for the next meeting. "
+                       "We meet on the first Thursday of the month, and whoever hosts chooses the next book.",
+                       "Keep answers short and suggest one question for the group.", dt.timedelta(days=14), starred=True)
+        file(club, "Questions.md", "text", len(BOOK_NOTES), BOOK_NOTES, dt.timedelta(days=14))
+
+    @staticmethod
+    def file_source(p: dict[str, Any], n: int, name: str, where: str, quote: str) -> dict[str, Any]:
+        f = next(f for f in p["files"] if f["name"] == name)
+        return {"n": n, "kind": "file", "title": name, "fileId": f["id"], "where": where, "quote": quote, "read": True}
+
+    # ---- projects ------------------------------------------------------------------------------
+
+    def project_updated(self, p: dict[str, Any]) -> str:
+        """The newer of the project's own last change and its newest chat (ProjectSummary.updatedAt)."""
+        times = [p["updatedAt"], *(c["updatedAt"] for c in self.chats.values() if c.get("projectId") == p["id"])]
+        return max(times)
+
+    def project_summary(self, p: dict[str, Any]) -> dict[str, Any]:
+        return {"id": p["id"], "name": p["name"], "description": p["description"], "starred": p["starred"],
+                "updatedAt": self.project_updated(p), "files": len(p["files"]),
+                "chats": sum(1 for c in self.chats.values() if c.get("projectId") == p["id"])}
+
+    def project_list(self) -> list[dict[str, Any]]:
+        out = [self.project_summary(p) for p in self.projects.values()]
+        out.sort(key=lambda s: s["updatedAt"], reverse=True)
+        out.sort(key=lambda s: not s["starred"])
+        return out
+
+    def knowledge(self, p: dict[str, Any]) -> dict[str, Any]:
+        """Project.knowledge as oracle.app words it: the decision of design 5.4, roughly (every ready
+        file's text at about three characters per token, 40 % of the context as the "full" budget)."""
+        from oracle.tools import est_tokens
+
+        ready = [f for f in p["files"] if f["status"] == "ready"]
+        tokens = sum(est_tokens(self.file_texts.get((p["id"], f["id"]), "")) + 30 for f in ready)
+        m = self.models.get(self.current)
+        if not m:
+            return {"tokens": tokens, "exact": False}
+        out: dict[str, Any] = {"tokens": tokens, "exact": m["state"] == "loaded", "modelId": m["id"], "modelName": m["name"]}
+        if m["state"] == "loaded":
+            ctx = int(m.get("settings", {}).get("contextSize") or 16384)
+            budget = int(min(ctx, 32768) * 0.4)
+            can_search = m.get("tools") is True
+            mode = "full" if tokens <= budget else "search" if can_search else "auto"
+            out.update(mode=mode, budget=budget, contextSize=ctx, canSearch=can_search)
+        return out
+
+    def project_sources(self, c: dict[str, Any]) -> list[dict[str, Any]]:
+        """The file sources a reply in this chat's project is given (at most two ready files)."""
+        p = self.projects.get(c.get("projectId") or "")
+        ready = [f for f in (p["files"] if p else []) if f["status"] == "ready"][:2]
+        out = []
+        for n, f in enumerate(ready, 1):
+            text = re.sub(r"\[page \d+\]|#+ ", "", self.file_texts.get((p["id"], f["id"]), "")).strip()
+            out.append({"n": n, "kind": "file", "title": f["name"], "fileId": f["id"],
+                        "where": "page 1" if f["pages"] else "", "quote": " ".join(text.split())[:90], "read": True})
+        return out
+
+    def project_public(self, pid: str) -> dict[str, Any]:
+        p = self.projects[pid]
+        files = [{k: v for k, v in f.items() if k != "sha256"} for f in p["files"]]
+        return {**self.project_summary(p), "createdAt": p["createdAt"], "instructions": p["instructions"],
+                "instructionsBy": p["instructionsBy"], "files": files, "knowledge": self.knowledge(p)}
+
+    def add_file(self, pid: str, name: str, data: bytes, by: str) -> tuple[int, dict[str, Any]]:
+        """POST /api/projects/{id}/files after the body arrived: (status, ProjectFile or {"error"})."""
+        import hashlib
+
+        from oracle import extract, projects as real
+
+        p = self.projects.get(pid)
+        if p is None:
+            return 404, {"error": "That project doesn't exist any more."}
+        if not data:
+            return 400, {"error": real.MSG_EMPTY_FILE}
+        if len(data) > 20 * 1024 * 1024:
+            return 413, {"error": real.MSG_TOO_LARGE}
+        name = real.clean_file_name(name)
+        kind = extract.kind_of(name, data[:extract.SNIFF_BYTES])
+        if extract.refusal(kind):
+            return 400, {"error": extract.refusal(kind)}
+        sha = hashlib.sha256(data).hexdigest()
+        if any(f.get("sha256") == sha for f in p["files"]):
+            return 409, {"error": real.MSG_DUPLICATE}
+        if len(p["files"]) >= 50:
+            return 409, {"error": real.MSG_PROJECT_FULL}
+        fid = uuid.uuid4().hex[:12]
+        f = {"id": fid, "name": name, "kind": kind, "sizeBytes": len(data), "addedAt": now_iso(), "addedBy": by,
+             "status": "processing", "note": "", "textChars": 0, "pages": 0, "truncated": False, "sha256": sha}
+        p["files"].insert(0, f)
+        p["updatedAt"] = now_iso()
+        self.file_bytes[(pid, fid)] = data
+        task = asyncio.ensure_future(self.read_file(pid, fid))
+        self.jobs.add(task)
+        task.add_done_callback(self.jobs.discard)
+        return 201, {k: v for k, v in f.items() if k != "sha256"}
+
+    async def read_file(self, pid: str, fid: str) -> None:
+        """What the reader finds, a moment later: the text of a text file; for other kinds a page of
+        made-up text per 40 KB. A name with "scan" has no text, one with "protected" is refused."""
+        from oracle import extract
+
+        await asyncio.sleep(READ_SECONDS)
+        p = self.projects.get(pid)
+        f = next((x for x in p["files"] if x["id"] == fid), None) if p else None
+        if f is None:
+            return
+        data = self.file_bytes.get((pid, fid), b"")
+        low = f["name"].lower()
+        if "protected" in low:
+            f.update(status="failed", note=extract.MSG_PROTECTED_PDF)
+            return
+        if "scan" in low:
+            f.update(status="empty", note=extract.MSG_SCAN, pages=1)
+            return
+        if f["kind"] in ("text", "html"):
+            text = extract.decode_text(data) or ""
+        else:
+            pages = max(1, len(data) // 40_000)
+            text = _pages(f["name"], [f"This is the text Oracle read from page {k + 1} of {f['name']}." for k in range(pages)],
+                          per_page=1)
+            f["pages"] = pages
+        self.file_texts[(pid, fid)] = text
+        f.update(status="ready" if text.strip() else "empty", textChars=len(text),
+                 note="" if text.strip() else extract.MSG_NO_TEXT)
 
     # ---- the pretend PC's folders ---------------------------------------------------------------
 
@@ -885,7 +1177,7 @@ class Fake:
             "remote": dict(self.remote),
             "hardware": {"text": HW_TEXT},
             "firstRun": self.first_run(),
-            "features": ["tools"],
+            "features": list(self.features),
         }
 
     # ---- remote access: something else is already shared on the Tailscale address --------------
@@ -1071,12 +1363,16 @@ class Fake:
                     break
             out.append({"id": c["id"], "title": c["title"], "updatedAt": c["updatedAt"], "preview": preview,
                         "generating": c["id"] in self.tasks, "messages": len(c["messages"]), "starred": c["starred"]})
+            if c.get("projectId") in self.projects:
+                out[-1]["projectId"] = c["projectId"]
         out.sort(key=lambda s: s["updatedAt"], reverse=True)
         return out
 
     def chat_public(self, cid: str) -> dict[str, Any]:
         c = copy.deepcopy(self.chats[cid])
         c["generating"] = cid in self.tasks
+        if c.get("projectId") not in self.projects:  # a chat of a deleted project is an ordinary chat
+            c.pop("projectId", None)
         return c
 
     def publish(self, cid: str, event: dict[str, Any]) -> None:
@@ -1158,6 +1454,9 @@ class Fake:
                 text = LONG_REPLY
             elif re.search(r"\b(hi|hello|hey)\b", prompt):
                 text = SHORT_REPLY
+            elif self.project_sources(c):
+                text = PROJECT_ANSWER
+                msg["sources"] = self.project_sources(c)
             else:
                 text = RICH_REPLY
             delay = 0.06 if "long" in prompt else 0.018
@@ -1228,6 +1527,9 @@ def err(message: str, status: int = 400) -> web.Response:
 
 
 def create_app(fake: Fake) -> web.Application:
+    from oracle import projects as real_projects
+    from oracle.schema import MSG_FILE_GONE, MSG_PROJECT_GONE
+
     routes = web.RouteTableDef()
 
     def device_for(request: web.Request) -> dict[str, Any] | None:
@@ -1655,12 +1957,17 @@ def create_app(fake: Fake) -> web.Application:
     async def create_chat(request):
         data = await body(request)
         await late("create")
+        project_id = data.get("projectId") or ""
+        if project_id and (not isinstance(project_id, str) or project_id not in fake.projects):
+            return err(MSG_PROJECT_GONE, 404)
         cid = uuid.uuid4().hex[:16]
         tools = data.get("tools") if isinstance(data.get("tools"), dict) else {}
         web_on = tools["web"] if isinstance(tools.get("web"), bool) else fake.settings["webSearchDefault"] is True
         fake.chats[cid] = {"id": cid, "title": str(data.get("title", "")), "systemPrompt": str(data.get("systemPrompt", "")),
                            "createdAt": now_iso(), "updatedAt": now_iso(), "messages": [], "generating": False,
                            "starred": False, "tools": {"web": web_on, "webBy": "pc" if from_pc(request) else "device"}}
+        if project_id:
+            fake.chats[cid]["projectId"] = project_id
         return web.json_response(fake.chat_public(cid))
 
     @routes.get("/api/chats/{id}")
@@ -1681,6 +1988,16 @@ def create_app(fake: Fake) -> web.Application:
             c["systemPrompt"] = str(data["systemPrompt"])
         if "starred" in data:
             c["starred"] = bool(data["starred"])
+        if "projectId" in data and data["projectId"] is not None:
+            project_id = data["projectId"]
+            if not isinstance(project_id, str):
+                return err("“projectId” must be text.")
+            if project_id and project_id not in fake.projects:
+                return err(MSG_PROJECT_GONE, 404)
+            if project_id:
+                c["projectId"] = project_id
+            else:
+                c.pop("projectId", None)
         tools = data.get("tools")
         if isinstance(tools, dict) and isinstance(tools.get("web"), bool):
             c["tools"] = {"web": tools["web"], "webBy": "pc" if from_pc(request) else "device"}
@@ -1795,6 +2112,242 @@ def create_app(fake: Fake) -> web.Application:
         finally:
             fake.chat_subs.get(cid, set()).discard(q)
         return resp
+
+    # ---- projects --------------------------------------------------------------------------
+
+    id_re = re.compile(r"^[a-f0-9]{8,32}$")
+
+    def get_project(request) -> dict[str, Any] | None:
+        pid = request.match_info["id"]
+        return fake.projects.get(pid) if id_re.match(pid) else None
+
+    def get_file(p: dict[str, Any], request) -> dict[str, Any] | None:
+        fid = request.match_info["file"]
+        return next((f for f in p["files"] if f["id"] == fid), None) if id_re.match(fid) else None
+
+    def unreachable() -> web.Response | None:
+        """While /__preview/drop-events holds, reading a project fails as if the PC were away."""
+        return err("Oracle is restarting.", 503) if time.time() < fake.events_blocked_until else None
+
+    def caller(request) -> str:
+        dev = device_for(request)
+        return "pc" if from_pc(request) else (dev["id"] if dev else "device")
+
+    def project_text(data: dict[str, Any], key: str, limit: int) -> tuple[str | None, web.Response | None]:
+        if key not in data or data[key] is None:
+            return None, None
+        if not isinstance(data[key], str):
+            return None, err(f"“{key}” must be text.")
+        if len(data[key]) > limit:
+            return None, err(f"“{key}” can be at most {limit:,} characters.")
+        return data[key], None
+
+    @routes.get("/api/projects")
+    async def projects_list(_r):
+        await late("projects")
+        return unreachable() or web.json_response(fake.project_list())
+
+    @routes.post("/api/projects")
+    async def project_create(request):
+        data = await body(request)
+        name, problem = project_text(data, "name", 200)
+        if problem:
+            return problem
+        if not (name or "").strip():
+            return err(real_projects.MSG_NAME)
+        description, problem = project_text(data, "description", 2_000)
+        instructions, problem2 = project_text(data, "instructions", 200_000)
+        if problem or problem2:
+            return problem or problem2
+        if len(fake.projects) >= 200:
+            return err(real_projects.MSG_TOO_MANY_PROJECTS, 409)
+        pid = uuid.uuid4().hex[:16]
+        fake.projects[pid] = {"id": pid, "name": " ".join((name or "").split()), "description": (description or "").strip(),
+                              "instructions": instructions or "", "instructionsBy": caller(request), "starred": False,
+                              "createdAt": now_iso(), "updatedAt": now_iso(), "files": []}
+        return web.json_response(fake.project_public(pid), status=201)
+
+    @routes.get("/api/projects/{id}")
+    async def project_get(request):
+        await late("projects")
+        problem = unreachable()
+        if problem:
+            return problem
+        p = get_project(request)
+        return web.json_response(fake.project_public(p["id"])) if p else err(MSG_PROJECT_GONE, 404)
+
+    @routes.patch("/api/projects/{id}")
+    async def project_patch(request):
+        p = get_project(request)
+        if not p:
+            return err(MSG_PROJECT_GONE, 404)
+        data = await body(request)
+        values = {}
+        for key, limit in (("name", 200), ("description", 2_000), ("instructions", 200_000)):
+            value, problem = project_text(data, key, limit)
+            if problem:
+                return problem
+            values[key] = value
+        if values["name"] is not None and not values["name"].strip():
+            return err(real_projects.MSG_NAME)
+        if "starred" in data and data["starred"] is not None and not isinstance(data["starred"], bool):
+            return err("“starred” must be true or false.")
+        if values["name"] is not None:
+            p["name"] = " ".join(values["name"].split())
+        if values["description"] is not None:
+            p["description"] = values["description"].strip()
+        if values["instructions"] is not None:
+            p["instructions"] = values["instructions"]
+            p["instructionsBy"] = caller(request)
+        if isinstance(data.get("starred"), bool):
+            p["starred"] = data["starred"]
+        if any(v is not None for v in values.values()):
+            p["updatedAt"] = now_iso()
+        return web.json_response(fake.project_public(p["id"]))
+
+    @routes.delete("/api/projects/{id}")
+    async def project_delete(request):
+        chats_how = request.query.get("chats", "keep")
+        if chats_how not in ("keep", "delete"):
+            return err("“chats” must be keep or delete.")
+        p = get_project(request)
+        if not p:
+            return err(MSG_PROJECT_GONE, 404)
+        for cid, c in list(fake.chats.items()):
+            if c.get("projectId") != p["id"]:
+                continue
+            if chats_how == "delete":
+                t = fake.tasks.get(cid)
+                if t:
+                    t.cancel()
+                del fake.chats[cid]
+            else:
+                c.pop("projectId", None)
+        for key in [k for k in fake.file_texts if k[0] == p["id"]]:
+            fake.file_texts.pop(key, None)
+        for key in [k for k in fake.file_bytes if k[0] == p["id"]]:
+            fake.file_bytes.pop(key, None)
+        del fake.projects[p["id"]]
+        return web.json_response({"ok": True})
+
+    @routes.post("/api/projects/{id}/files")
+    async def project_add_file(request):
+        """The real gateway's order: announced size, the one upload lock, the project's own limits,
+        then the body (read in pieces; /__preview/delay?what=upload spreads it over N seconds)."""
+        import base64
+        import binascii
+
+        length = request.content_length
+        if length is None:
+            return err("Oracle couldn't tell how large the file is. Try again.", 411)
+        if length > MAX_UPLOAD_BODY:
+            return err(real_projects.MSG_TOO_LARGE, 413)
+        p = get_project(request)
+        if not p:
+            return err(MSG_PROJECT_GONE, 404)
+        if fake.upload_lock.locked():
+            return err(UPLOAD_RETRY_NOTE, 409)
+        async with fake.upload_lock:
+            if len(p["files"]) >= 50:
+                return err(real_projects.MSG_PROJECT_FULL, 409)
+            spread = fake.delays.get("upload", 0.0)
+            chunks, got = [], 0
+            while True:
+                chunk = await request.content.read(64 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                got += len(chunk)
+                if got > MAX_UPLOAD_BODY:
+                    return err(real_projects.MSG_TOO_LARGE, 413)
+                if spread:
+                    await asyncio.sleep(spread * len(chunk) / max(1, length))
+            try:
+                data = json.loads(b"".join(chunks))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return err("Send JSON.", 400)
+            name, encoded = (data.get("name"), data.get("data")) if isinstance(data, dict) else (None, None)
+            if not isinstance(name, str) or not name.strip() or len(name) > 1000:
+                return err("The file needs a name.")
+            if not isinstance(encoded, str):
+                return err("The file couldn't be read. Try adding it again.")
+            try:
+                raw = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError):
+                return err("The file couldn't be read. Try adding it again.")
+            if p["id"] not in fake.projects:
+                return err(MSG_PROJECT_GONE, 404)
+            status, out = fake.add_file(p["id"], name, raw, caller(request))
+            return web.json_response(out, status=status)
+
+    @routes.delete("/api/projects/{id}/files/{file}")
+    async def project_delete_file(request):
+        p = get_project(request)
+        if not p:
+            return err(MSG_PROJECT_GONE, 404)
+        f = get_file(p, request)
+        if not f:
+            return err(MSG_FILE_GONE, 404)
+        p["files"].remove(f)
+        fake.file_texts.pop((p["id"], f["id"]), None)
+        fake.file_bytes.pop((p["id"], f["id"]), None)
+        p["updatedAt"] = now_iso()
+        return web.json_response({"ok": True})
+
+    def strict_int(request, key: str, default: int, lo: int, hi: int | None) -> int | None:
+        raw = request.query.get(key)
+        if raw is None:
+            return default
+        if not re.fullmatch(r"\d{1,9}", raw) or int(raw) < lo or (hi is not None and int(raw) > hi):
+            return None
+        return int(raw)
+
+    @routes.get("/api/projects/{id}/files/{file}/text")
+    async def project_file_text(request):
+        p = get_project(request)
+        if not p:
+            return err(MSG_PROJECT_GONE, 404)
+        f = get_file(p, request)
+        if not f:
+            return err(MSG_FILE_GONE, 404)
+        offset = strict_int(request, "offset", 0, 0, None)
+        limit = strict_int(request, "limit", 20_000, 1, 200_000)
+        if offset is None:
+            return err("“offset” must be 0 or more.")
+        if limit is None:
+            return err("“limit” must be a whole number from 1 to 200000.")
+        text = fake.file_texts.get((p["id"], f["id"]), "")
+        return web.json_response({"text": text[offset:offset + limit], "offset": offset, "total": len(text)})
+
+    @routes.get("/api/projects/{id}/files/{file}/download")
+    async def project_file_download(request):
+        from oracle.gateway.server import download_headers
+
+        p = get_project(request)
+        f = get_file(p, request) if p else None
+        if not f:
+            return err(MSG_FILE_GONE, 404)
+        return web.Response(body=fake.file_bytes.get((p["id"], f["id"]), b""), headers=download_headers(f["name"]))
+
+    @routes.post("/__preview/features")
+    async def features(request):
+        """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
+        fake.features = [f for f in request.query.get("list", "").split(",") if f in ("tools", "projects")]
+        fake.emit()
+        return web.json_response({"features": fake.features})
+
+    @routes.post("/__preview/hostile-project")
+    async def hostile_project(_r):
+        """A project whose name, description, instructions and file name carry markup."""
+        pid = uuid.uuid4().hex[:16]
+        fake.projects[pid] = {"id": pid, "name": f"Project {HOSTILE}", "description": f"About {HOSTILE} <b>bold</b>",
+                              "instructions": f"Answer with {HOSTILE}", "instructionsBy": "pc", "starred": True,
+                              "createdAt": now_iso(), "updatedAt": now_iso(), "files": []}
+        status, f = fake.add_file(pid, "Notes.txt", f"Text with {HOSTILE} in it.\n".encode(), "pc")
+        assert status == 201
+        # The PC cleans file names; this one is left raw, to show the page doesn't rely on that.
+        fake.projects[pid]["files"][0]["name"] = f"Notes {HOSTILE}.txt"
+        return web.json_response({"id": pid})
 
     # ---- web search ------------------------------------------------------------------------
 

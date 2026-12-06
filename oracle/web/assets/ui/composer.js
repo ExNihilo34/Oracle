@@ -1,6 +1,7 @@
 // Composer: auto-growing message box, image attachments (button, drag & drop, paste), the "+" menu
 // with the tools (ui/toolsmenu.js) and the pills of the tools that are on, model picker button,
-// Send / Stop, and the status line under it (model loading, no model, load failure).
+// Send / Stop, and the status line under it (model loading, no model, load failure). Files that
+// are not pictures go to onFiles (a project's files; on a chat, the "Files go into projects" dialog).
 import { h, icon, iconButton, progressBar, setProgress, coarsePointer, kbd, pct } from './dom.js';
 import { state, on } from './store.js';
 import { toast } from './toasts.js';
@@ -50,13 +51,18 @@ async function prepareImage(file) {
   }
 }
 
-/** busy(): true while a message is on its way and another can't be sent yet (see chat.js). */
-export function createComposer({ onSend, onStop, openModelPicker, busy = () => false }) {
+const isImage = (f) => !!f && typeof f.type === 'string' && f.type.startsWith('image/');
+
+/**
+ * busy(): true while a message is on its way and another can't be sent yet (see chat.js).
+ * onFiles(files): files that are not pictures were dropped or pasted (left out: they are ignored).
+ */
+export function createComposer({ onSend, onStop, openModelPicker, busy = () => false, placeholder = 'How can I help you today?', onFiles = null }) {
   let attachments = []; // {id, data, el}
   let dragDepth = 0;
 
   const textarea = h('textarea', {
-    class: 'composer-input', rows: '1', placeholder: 'How can I help you today?', 'aria-label': 'Message Oracle',
+    class: 'composer-input', rows: '1', placeholder, 'aria-label': 'Message Oracle',
     autocomplete: 'off', spellcheck: 'true', enterkeyhint: coarsePointer() ? 'enter' : 'send',
   });
   const fileInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true });
@@ -206,7 +212,9 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   }
 
   async function addFiles(files) {
-    const images = [...files].filter((f) => f.type.startsWith('image/'));
+    const others = [...files].filter((f) => !isImage(f));
+    if (others.length && onFiles) onFiles(others);
+    const images = [...files].filter(isImage);
     if (!images.length) return;
     if (!modelInfo().vision) {
       toast(NO_VISION, { kind: 'warning' });
@@ -270,7 +278,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     }
   });
   textarea.addEventListener('paste', (e) => {
-    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
+    const files = [...(e.clipboardData?.files || [])].filter((f) => isImage(f) || onFiles);
     if (files.length) {
       e.preventDefault();
       addFiles(files);
@@ -304,6 +312,8 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   function attachDropTarget(target) {
     let overlay = null;
     const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+    // (While dragging, only the kinds of the files are known: a file that isn't a picture goes into a project.)
+    const otherFiles = (e) => !!onFiles && [...(e.dataTransfer?.items || [])].some((i) => i.kind === 'file' && !i.type.startsWith('image/'));
     const hide = () => {
       dragDepth = 0;
       overlay?.remove();
@@ -315,15 +325,18 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
       dragDepth++;
       if (overlay) return;
       const ok = modelInfo().vision;
-      overlay = h('div', { class: `drop-overlay${ok ? '' : ' is-blocked'}` },
-        h('div', {}, icon(ok ? 'image' : 'alert', 24), h('p', {}, ok ? 'Drop images to add them' : "This model can't see images"),
-          h('small', {}, ok ? `PNG, JPEG, WebP or GIF · up to ${MAX_IMAGES}` : 'Choose a model with image support first.')));
+      overlay = otherFiles(e)
+        ? h('div', { class: 'drop-overlay' },
+          h('div', {}, icon('folder', 24), h('p', {}, 'Drop files to add them'), h('small', {}, 'Files go into projects.')))
+        : h('div', { class: `drop-overlay${ok ? '' : ' is-blocked'}` },
+          h('div', {}, icon(ok ? 'image' : 'alert', 24), h('p', {}, ok ? 'Drop images to add them' : "This model can't see images"),
+            h('small', {}, ok ? `PNG, JPEG, WebP or GIF · up to ${MAX_IMAGES}` : 'Choose a model with image support first.')));
       target.appendChild(overlay);
     });
     target.addEventListener('dragover', (e) => {
       if (!hasFiles(e)) return;
       e.preventDefault();
-      e.dataTransfer.dropEffect = modelInfo().vision ? 'copy' : 'none';
+      e.dataTransfer.dropEffect = modelInfo().vision || otherFiles(e) ? 'copy' : 'none';
     });
     target.addEventListener('dragleave', (e) => {
       if (!hasFiles(e)) return;

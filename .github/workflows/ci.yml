@@ -166,6 +166,14 @@ jobs:
       - run: pip install -r requirements-dev.txt -c requirements-lock.txt
       - name: Python tests (Windows code paths)
         run: pytest -q
+      # Screen control on a real desktop (design 8.5): the same checks as "Check this PC" (the
+      # pointer, typing into a test window, a capture, the keyboard hook, the bar), with what the
+      # runner's desktop looks like. It reports only: nobody knows yet whether a hosted runner
+      # delivers injected input, and the proof is the check on the owner's PC.
+      - name: Screen control probe (reported only)
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python tools/screen_probe.py
       # ORACLE_GITHUB_TOKEN lets Oracle's llama.cpp release lookup authenticate to the GitHub API
       # (shared runner IPs often use up the 60 unauthenticated requests per hour). e2e_real.py passes
       # it on to the Oracle it starts. CI only: normal installs don't set it. The job's token can

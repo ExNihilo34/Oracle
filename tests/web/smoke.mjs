@@ -27,9 +27,10 @@
 // Screenshots go to $ORACLE_SHOTS (default /tmp/claude-0/oracle-shots/). Exits non-zero on any
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
-// (setup, elsewhere, app, behaviour, reveal, conflict, problems, paired, phone, tools, real).
-// The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
-// ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review.
+// (setup, elsewhere, app, behaviour, reveal, conflict, problems, paired, phone, tools, projects,
+// real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
+// and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px).
 import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -3127,6 +3128,525 @@ async function tools(browser, base, P) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Projects (design 1.3; scenario 8): both pages in every state, the dialogs, the upload queue,
+// a chat started in a project, moving chats, delete with Undo, a file dropped on a chat
+// ---------------------------------------------------------------------------------------------
+
+const HOUSE = '9f2c4e1ab07d4c11';
+const TAX = '4b1d0c9e7a2f3e55';
+
+function projectSizes() {
+  const parse = (v) => (/^(\d+)x(\d+)$/.exec(v || '') || []).slice(1).map(Number);
+  const [dw, dh] = parse(process.env.ORACLE_PROJECTS_DESKTOP);
+  const [pw, ph] = parse(process.env.ORACLE_PROJECTS_PHONE);
+  return {
+    desktop: { viewport: { width: dw || 1440, height: dh || 900 }, deviceScaleFactor: 1 },
+    phone: pw ? { ...devices['iPhone 15 Pro'], viewport: { width: pw, height: ph }, deviceScaleFactor: 1 } : { ...devices['iPhone 15 Pro'] },
+  };
+}
+
+/**
+ * Drop files on an element as a person would (dragenter, dragover, drop). files: [{name, type,
+ * size?, text?, head?}]: the content is text, or size bytes that start with head.
+ */
+async function dropFiles(page, selector, files, { only = '' } = {}) {
+  const dt = await page.evaluateHandle((list) => {
+    const dt = new DataTransfer();
+    for (const f of list) {
+      let body;
+      if (typeof f.text === 'string') body = [f.text];
+      else {
+        const bytes = new Uint8Array(f.size || 1);
+        for (let i = 0; i < bytes.length; i++) bytes[i] = 32 + ((i * 7) % 90);
+        const head = f.head || '';
+        for (let i = 0; i < head.length; i++) bytes[i] = head.charCodeAt(i);
+        body = [bytes];
+      }
+      dt.items.add(new File(body, f.name, { type: f.type || '' }));
+    }
+    return dt;
+  }, files);
+  for (const type of only ? [only] : ['dragenter', 'dragover', 'drop']) await page.dispatchEvent(selector, type, { dataTransfer: dt });
+}
+
+const api = async (base, method, urlPath, body) => {
+  const res = await fetch(`${base}${urlPath}`, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  return res.json();
+};
+
+async function openProject(page, id) {
+  await page.evaluate((x) => { location.hash = x; }, `#/project/${id}`);
+  await page.locator('.proj-detail .proj-name').waitFor();
+  await page.locator('.proj-chats .proj-chat.is-skeleton').first().waitFor({ state: 'detached' });
+  await page.waitForTimeout(250);
+}
+
+async function openList(page) {
+  await page.evaluate(() => { location.hash = '#/projects'; });
+  await page.locator('.proj-list .proj-card:not(.is-skeleton), .proj-list .proj-empty').first().waitFor();
+  await page.waitForTimeout(200);
+}
+
+async function projectsPart(browser, base, P) {
+  const phone = P === 'phone';
+  const S = `${P}-proj`;
+  const sizes = projectSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  // (The preview answers some of what the page asks on purpose with 4xx / 503: refused files, the
+  // project that is gone, a PC that doesn't answer. Chromium logs each one; that's not a page error.)
+  con.allow.push(/Failed to load resource: the server responded with a status of (400|404|409|503)/);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const openDrawer = async () => {
+    if (!phone) return;
+    await page.locator('.main .topbar').getByRole('button', { name: 'Open chats' }).tap();
+    await page.locator('.app.drawer-open').waitFor();
+    await page.waitForTimeout(300);
+  };
+
+  await step(page, P, 'projects: loading (skeleton cards)', async () => {
+    // (The list loads with the app: a fresh page, with the PC answering slowly, shows the skeleton.)
+    await postJSON(base, '/__preview/delay?what=projects&seconds=2.5');
+    await page.evaluate(() => { location.hash = '#/projects'; });
+    await page.reload();
+    await page.locator('.proj-grid .proj-card.is-skeleton').first().waitFor();
+    assert(await page.locator('.proj-grid .proj-card.is-skeleton').count() === 6, 'not six skeleton cards');
+    await shot(page, S, 'loading');
+    await page.locator('.proj-grid .proj-card:not(.is-skeleton)').first().waitFor();
+    await page.evaluate((x) => { location.hash = x; }, `#/project/${HOUSE}`);
+    await page.locator('.proj-chats .proj-chat.is-skeleton').first().waitFor();
+    assert(await page.locator('.proj-chats .proj-chat.is-skeleton').count() === 3, 'not three skeleton chat rows');
+    await shot(page, S, 'page-loading');
+    await page.locator('.proj-chats .proj-chat.is-skeleton').first().waitFor({ state: 'detached' });
+    await postJSON(base, '/__preview/delay?what=projects&seconds=0');
+  });
+
+  await step(page, P, 'projects: the list, search and no match', async () => {
+    await openDrawer();
+    await tap(page.locator('.projects-nav'));
+    await page.waitForURL(/#\/projects$/);
+    await page.locator('.proj-grid .proj-card:not(.is-skeleton)').first().waitFor();
+    assert(await page.title() === 'Projects – Oracle', `title ${await page.title()}`);
+    const names = await page.locator('.proj-card-name').allInnerTexts();
+    assert(names.join('|') === 'House renovation|Book club|Tax return 2026|Garden plans', `cards: ${names.join('|')}`);
+    const meta = await page.locator('.proj-card', { hasText: 'House renovation' }).locator('.proj-card-meta').innerText();
+    assert(/^3 files · 2 chats · 2 hours ago$/.test(meta), `meta line: ${meta}`);
+    await shot(page, S, 'list');
+    await page.locator('.proj-search input').fill('receipts');
+    assert((await page.locator('.proj-card-name').allInnerTexts()).join() === 'Tax return 2026', 'search by description');
+    await page.locator('.proj-search input').fill('zebra');
+    await page.locator('.proj-empty', { hasText: 'No projects match "zebra".' }).waitFor();
+    await shot(page, S, 'no-match');
+    await page.locator('.proj-search input').fill('');
+  });
+
+  if (!phone) {
+    await step(page, P, 'projects: the sidebar (starred projects, the quiet project suffix)', async () => {
+      const rows = await page.locator('.project-row:not(.all-projects) .chat-title').allInnerTexts();
+      assert(rows.join('|') === 'House renovation|Book club', `starred projects: ${rows.join('|')}`);
+      await page.locator('.all-projects', { hasText: 'All projects' }).waitFor();
+      const suffix = await page.locator('.chat-row:not(.project-row)', { hasText: 'Compare the roof offers' }).locator('.chat-project').innerText();
+      assert(suffix === 'House renovation', `suffix: ${suffix}`);
+      await page.locator('.sidebar .search input').fill('roof');
+      assert(await page.locator('.project-row').count() === 0, 'the projects section shows while searching');
+      await page.locator('.sidebar .search input').fill('');
+    });
+  }
+
+  await step(page, P, 'projects: a project read in full', async () => {
+    await tap(page.locator('.proj-card', { hasText: 'House renovation' }));
+    await page.waitForURL(new RegExp(`#/project/${HOUSE}$`));
+    await page.locator('.proj-chats .proj-chat:not(.is-skeleton)').first().waitFor();
+    assert(await page.title() === 'House renovation – Oracle', `title ${await page.title()}`);
+    assert(await page.locator('.proj-composer .composer-input').getAttribute('placeholder') === 'Start a chat in this project', 'placeholder');
+    if (phone) {
+      await page.locator('.proj-row', { hasText: 'Files · 3' }).waitFor();
+      await shot(page, S, 'page');
+      await tap(page.locator('.proj-row', { hasText: 'Files · 3' }));
+      await page.locator('.full-sheet .files-box').waitFor();
+      // (The sheet slides up: measure the buttons once it is in place.)
+      await page.waitForFunction(() => document.querySelector('.full-sheet').getAnimations().every((a) => a.playState !== 'running'));
+    }
+    const cap = await page.locator('.files-box .capacity p').innerText();
+    assert(/^Read in full with every message · \d+ % of Gemma 4 12B's context size$/.test(cap), `capacity: ${cap}`);
+    const subs = await page.locator('.files-box .file-row .file-sub').allInnerTexts();
+    assert(subs[0] === 'PDF · 471 KB' && subs[2] === "No text found. This PDF is probably a scan, which Oracle can't read yet.", `file lines: ${subs.join(' | ')}`);
+    if (phone) {
+      assert((await hitSize(page, '.files-box .file-more')).w >= 40, 'the file menu button is too small to tap');
+      await shot(page, S, 'files-sheet');
+      await tap(page.getByRole('button', { name: 'Done' }));
+      await page.locator('.full-sheet').waitFor({ state: 'detached' });
+      const row = await hitSize(page, '.proj-row');
+      assert(row.h >= 44, `a phone row is ${row.h} px high`);
+    } else {
+      await shot(page, S, 'page');
+      await page.setViewportSize({ width: 1000, height: 800 });
+      await page.waitForTimeout(300);
+      const side = await page.locator('.proj-side').boundingBox();
+      const comp = await page.locator('.proj-composer').boundingBox();
+      const chats = await page.locator('.proj-chats').boundingBox();
+      assert(side.y > comp.y && side.y < chats.y, 'below 1,100 px the cards are not between the message box and the chats');
+      await shot(page, S, 'page-1000');
+      await page.setViewportSize(sizes.desktop.viewport);
+    }
+  });
+
+  await step(page, P, 'projects: too much to read, a model that can\'t search, no model', async () => {
+    const capText = async () => {
+      if (phone) return page.locator('.proj-row', { hasText: 'Files' }).locator('.proj-row-sub').innerText();
+      return page.locator('.files-box .capacity p').innerText();
+    };
+    await openProject(page, TAX);
+    await until(async () => (await capText()).startsWith('Too much to read at once. Oracle picks the best passages for each message, and the model can search the files.'), 'the "search" line');
+    if (!phone) assert(await page.locator('.files-box .capacity.is-warn').count() === 1, 'the bar is not in the warning colour');
+    await shot(page, S, 'too-much');
+    if (!phone) {
+      await selectModel(base, 'llama-3.3-8b-instruct-Q8_0');
+      await until(async () => (await capText()).includes("This model can't search the files itself, so answers may miss things."), 'the "auto" line', 8000);
+      await shot(page, S, 'too-much-no-search');
+      await postJSON(base, '/api/models/unload');
+      await until(async () => (await capText()) === 'Load a model to see how much of this it can read.', 'the "no model" line', 8000);
+      await shot(page, S, 'no-model');
+      await selectModel(base, 'gemma-4-12b-it-Q4_K_M');
+      await until(async () => (await capText()).startsWith('Too much'), 'the line after loading again', 8000);
+    }
+  });
+
+  let tripId = '';
+  await step(page, P, 'projects: create, rename, star; a project without chats, files or instructions', async () => {
+    await openList(page);
+    await tap(page.locator('.proj-new'));
+    await page.locator('.project-dialog').waitFor();
+    const text = await page.locator('.project-dialog').innerText();
+    for (const want of ['New project', 'Name', 'What is it about? (optional)', "Only for you. The model doesn't read this.", 'Create', 'Cancel']) {
+      assert(text.includes(want), `the dialog has no "${want}"`);
+    }
+    assert(await page.locator('.project-dialog .btn-primary').isDisabled(), 'Create works without a name');
+    await page.locator('.project-dialog input').fill('Trip to Rome');
+    await page.locator('.project-dialog textarea').fill('Flights, hotels and the plan for each day.');
+    await shot(page, S, 'new-dialog');
+    await tap(page.locator('.project-dialog .btn-primary'));
+    await page.waitForURL(/#\/project\/[a-f0-9]+$/);
+    tripId = /#\/project\/([a-f0-9]+)/.exec(page.url())[1];
+    await page.locator('.proj-no-chats', { hasText: 'No chats in this project yet.' }).waitFor();
+    if (!phone) {
+      await page.locator('.files-box .box-help', { hasText: 'Add files the model should know: PDFs, documents, notes.' }).waitFor();
+      await page.locator('.instr-box', { hasText: 'Tell the model how to answer in this project. This applies to every chat here.' }).waitFor();
+    } else {
+      await page.locator('.proj-row', { hasText: 'Add instructions' }).waitFor();
+    }
+    await shot(page, S, 'empty-project');
+    await tap(page.locator('.proj-name'));
+    await page.locator('.proj-name-input').fill('Trip to Lisbon');
+    await page.locator('.proj-name-input').press('Enter');
+    await page.locator('.proj-name', { hasText: 'Trip to Lisbon' }).waitFor();
+    await until(async () => (await api(base, 'GET', `/api/projects/${tripId}`)).name === 'Trip to Lisbon', 'the new name on the PC');
+    await tap(page.getByRole('button', { name: 'Star project' }));
+    await page.getByRole('button', { name: 'Unstar project' }).waitFor();
+    if (!phone) await page.locator('.project-row .chat-title', { hasText: 'Trip to Lisbon' }).waitFor();
+  });
+
+  await step(page, P, 'projects: instructions (dialog, the long warning, saved)', async () => {
+    await tap(phone ? page.locator('.proj-row', { hasText: 'Instructions' }) : page.locator('.instr-box .box-add'));
+    await page.locator('.instr-dialog').waitFor();
+    await page.locator('.instr-dialog textarea').fill('Plan for two adults. '.repeat(260));
+    await page.locator('.instr-warn', { hasText: /^These instructions use [\d,]+ of this model's context size of [\d,]+ tokens\.$/ }).waitFor();
+    await shot(page, S, 'instructions-long');
+    await page.locator('.instr-dialog textarea').fill('Plan for two adults.\nKeep each day under 15 km of walking.\nPrices in euros.');
+    assert(await page.locator('.instr-warn').innerText() === '', 'the warning stays for short instructions');
+    await shot(page, S, 'instructions');
+    await tap(page.locator('.instr-dialog').getByRole('button', { name: 'Save' }));
+    await page.locator('.instr-dialog').waitFor({ state: 'detached' });
+    if (!phone) await page.locator('.instr-preview', { hasText: 'Keep each day under 15 km of walking.' }).waitFor();
+    else await page.locator('.proj-row', { hasText: 'Plan for two adults.' }).waitFor();
+  });
+
+  await step(page, P, 'projects: three files at once go one after another; a refused one stays', async () => {
+    await postJSON(base, '/__preview/delay?what=upload&seconds=3');
+    // Count, in the page, how many rows were ever uploading at the same time.
+    await page.evaluate(() => {
+      window.__up = { max: 0, seen: [] };
+      new MutationObserver(() => {
+        const n = document.querySelectorAll('.upload-row.is-uploading').length;
+        window.__up.max = Math.max(window.__up.max, n);
+        const t = [...document.querySelectorAll('.upload-row .file-sub')].map((e) => e.textContent).join('|');
+        if (t && window.__up.seen[window.__up.seen.length - 1] !== t) window.__up.seen.push(t);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    const files = [
+      // (Large enough that the connection's buffers can't take it all at once: the percentage moves.)
+      { name: 'Hotel booking.pdf', type: 'application/pdf', size: 16 * 1024 * 1024, head: '%PDF-1.7\n' },
+      { name: 'Packing list.txt', type: 'text/plain', text: 'Passports\nSun cream\nTram tickets\n' },
+      { name: 'Tram map.png', type: 'image/png', size: 2048, head: '\x89PNG\r\n\x1a\n' },
+    ];
+    if (phone) {
+      await page.locator('.proj-row', { hasText: 'Files' }).tap();
+      await page.locator('.full-sheet .files-box').waitFor();
+      const handles = await page.evaluateHandle((list) => {
+        const dt = new DataTransfer();
+        for (const f of list) {
+          const bytes = typeof f.text === 'string' ? [f.text] : [(() => { const b = new Uint8Array(f.size); for (let i = 0; i < b.length; i++) b[i] = 32 + ((i * 7) % 90); for (let i = 0; i < (f.head || '').length; i++) b[i] = f.head.charCodeAt(i); return b; })()];
+          dt.items.add(new File(bytes, f.name, { type: f.type }));
+        }
+        const input = document.querySelector('.proj-file-input');
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change'));
+        return true;
+      }, files);
+      await handles.dispose();
+    } else {
+      await dropFiles(page, '.proj-main', files.slice(0, 1), { only: 'dragenter' });
+      await page.locator('.proj-drop', { hasText: 'Drop files to add them' }).waitFor();
+      await shot(page, S, 'drop');
+      await dropFiles(page, '.proj-main', files, { only: 'drop' });
+      await page.locator('.proj-drop').waitFor({ state: 'detached' });
+    }
+    await page.locator('.upload-row.is-uploading').waitFor();
+    await page.locator('.upload-row .file-sub', { hasText: 'Waiting…' }).first().waitFor();
+    await page.locator('.upload-row.is-uploading .file-sub', { hasText: /^Uploading… \d+ %$/ }).waitFor();
+    await page.locator('.upload-row.is-uploading .file-sub', { hasText: /^Uploading… [1-9]\d? %$/ }).waitFor({ timeout: 4000 }).catch(() => {});
+    await shot(page, S, 'uploading');
+    const refused = page.locator('.upload-row.is-refused', { hasText: 'Tram map.png' });
+    await refused.locator('.file-sub', { hasText: "Pictures can't be project files yet. You can attach a picture to a message." }).waitFor({ timeout: 20000 });
+    await page.locator('.file-row:not(.upload-row)', { hasText: 'Packing list.txt' }).waitFor({ timeout: 10000 });
+    await page.locator('.file-row:not(.upload-row)', { hasText: 'Hotel booking.pdf' }).waitFor();
+    await shot(page, S, 'upload-refused');
+    const up = await page.evaluate(() => window.__up);
+    assert(up.max === 1, `${up.max} uploads ran at the same time`);
+    const order = up.seen.map((t) => t.split('|')[0]);
+    assert(up.seen.some((t) => /^Uploading… \d+ %\|Waiting…\|Waiting…$/.test(t)), `never one uploading and two waiting: ${up.seen.slice(0, 6).join(' / ')}`);
+    assert(order.length > 0, 'no upload rows');
+    await tap(refused.getByRole('button', { name: 'Dismiss' }));
+    await refused.waitFor({ state: 'detached' });
+    await page.locator('.file-row:not(.upload-row) .file-sub', { hasText: 'Reading…' }).first().waitFor({ state: 'detached', timeout: 10000 });
+    await postJSON(base, '/__preview/delay?what=upload&seconds=0');
+    const p = await api(base, 'GET', `/api/projects/${tripId}`);
+    assert(p.files.map((f) => f.name).sort().join('|') === 'Hotel booking.pdf|Packing list.txt', `files on the PC: ${p.files.map((f) => f.name).join('|')}`);
+    assert(p.files.find((f) => f.name === 'Hotel booking.pdf').sizeBytes === 16 * 1024 * 1024, 'the file arrived damaged');
+  });
+
+  await step(page, P, 'projects: view text, remove a file', async () => {
+    const row = page.locator('.file-row:not(.upload-row)', { hasText: 'Packing list.txt' });
+    await row.hover().catch(() => {});
+    await tap(row.locator('.file-more'));
+    await clickMenuItem(page, 'View text');
+    await page.locator('.text-dialog pre.file-text', { hasText: 'Tram tickets' }).waitFor();
+    assert(await page.locator('.text-dialog h2').innerText() === 'Packing list.txt', 'title is not the file name');
+    await page.locator('.text-dialog', { hasText: 'This is the text the model reads.' }).waitFor();
+    await shot(page, S, 'view-text');
+    await page.keyboard.press('Escape');
+    if (phone) await tap(page.locator('.text-dialog .dialog-close')).catch(() => {});
+    await page.locator('.text-dialog').waitFor({ state: 'detached' });
+    await tap(row.locator('.file-more'));
+    await clickMenuItem(page, 'Remove');
+    await page.locator('.dialog h2', { hasText: 'Remove "Packing list.txt" from this project?' }).waitFor();
+    await shot(page, S, 'remove-file');
+    await tap(page.locator('.dialog').getByRole('button', { name: 'Remove' }));
+    await row.waitFor({ state: 'detached' });
+    if (phone) {
+      await tap(page.getByRole('button', { name: 'Done' }));
+      await page.locator('.full-sheet').waitFor({ state: 'detached' });
+    }
+  });
+
+  let chatId = '';
+  await step(page, P, 'projects: a chat started in a project, with file chips', async () => {
+    await openProject(page, HOUSE);
+    const box = page.locator('.proj-composer .composer-input');
+    await box.click();
+    await box.fill('What does the roof cost?');
+    await tap(page.locator('.proj-composer .send-btn'));
+    await page.waitForURL(/#\/chat\/[a-f0-9]+$/);
+    chatId = chatIdOf(page);
+    await waitReplyDone(page, 20000);
+    await page.locator('.topbar .topbar-project', { hasText: 'House renovation' }).waitFor();
+    assert(await page.locator('.topbar .topbar-sep').innerText() === '/', 'no "/" between project and chat');
+    const chips = await lastAssistant(page).locator('.src-chip .src-name').allInnerTexts();
+    assert(chips.length === 2 && chips[0].startsWith('Offer roof.pdf') && chips[1].startsWith('Insulation notes.md'), `file chips: ${chips.join('|')}`);
+    await shot(page, S, 'chat');
+    await tap(lastAssistant(page).locator('.src-chip').first());
+    await page.locator('.text-dialog pre.file-text mark').waitFor();
+    await shot(page, S, 'source-text');
+    await page.keyboard.press('Escape');
+    await page.locator('.text-dialog').waitFor({ state: 'detached' });
+    await tap(page.locator('.topbar .topbar-project'));
+    await page.waitForURL(new RegExp(`#/project/${HOUSE}$`));
+    await page.locator('.proj-chat', { hasText: 'What does the roof cost?' }).waitFor();
+    // Back: the chat again (the project page is its own place in the history).
+    await page.goBack();
+    await page.waitForURL(new RegExp(`#/chat/${chatId}$`));
+    await lastAssistant(page).waitFor();
+  });
+
+  await step(page, P, 'projects: move a chat (to a project, to a new one, out)', async () => {
+    const title = 'Plan a weekend in Lisbon';
+    await openDrawer();
+    await openRowMenu(page, title);
+    await clickMenuItem(page, 'Move to project…');
+    await page.locator('.move-dialog').waitFor();
+    const rows = await page.locator('.move-dialog .move-row .menu-label').allInnerTexts();
+    assert(rows.includes('Book club') && rows.at(-2) === 'New project…' && rows.at(-1) === 'No project', `move rows: ${rows.join('|')}`);
+    await shot(page, S, 'move');
+    await tap(page.locator('.move-dialog .move-row', { hasText: 'Book club' }));
+    await page.locator('.move-dialog').waitFor({ state: 'detached' });
+    const summary = async () => (await api(base, 'GET', '/api/chats')).find((c) => c.title === title);
+    const club = '77aa88bb99cc0011';
+    await until(async () => (await summary())?.projectId === club, 'the chat to move');
+    if (!phone) await page.locator('.chat-row', { hasText: title }).locator('.chat-project', { hasText: 'Book club' }).waitFor();
+    // From the chat's own title menu: into a new project.
+    if (phone) await page.keyboard.press('Escape').catch(() => {});
+    await page.evaluate((id) => { location.hash = `#/chat/${id}`; }, (await summary()).id);
+    await page.locator('.topbar .topbar-project', { hasText: 'Book club' }).waitFor();
+    await tap(page.locator('.topbar .title-chevron'));
+    await clickMenuItem(page, 'Move to project…');
+    await tap(page.locator('.move-dialog .move-row', { hasText: 'New project…' }));
+    await page.locator('.project-dialog').waitFor();
+    await page.locator('.project-dialog input').fill('Weekend trips');
+    await tap(page.locator('.project-dialog .btn-primary'));
+    await page.locator('.topbar .topbar-project', { hasText: 'Weekend trips' }).waitFor();
+    assert(/#\/chat\//.test(page.url()), 'creating a project from the move dialog left the chat');
+    await tap(page.locator('.topbar .title-chevron'));
+    await clickMenuItem(page, 'Move to project…');
+    await tap(page.locator('.move-dialog .move-row', { hasText: 'No project' }));
+    await page.locator('.topbar .topbar-crumb').waitFor({ state: 'hidden' });
+    await until(async () => !(await summary()).projectId, 'the chat to leave its project');
+    // Back into "Weekend trips", for the delete below.
+    const weekend = (await api(base, 'GET', '/api/projects')).find((p) => p.name === 'Weekend trips').id;
+    await fetch(`${base}/api/chats/${(await summary()).id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: weekend }) });
+  });
+
+  await step(page, P, 'projects: delete with Undo; delete with the chats', async () => {
+    const weekend = (await api(base, 'GET', '/api/projects')).find((p) => p.name === 'Weekend trips').id;
+    await openProject(page, weekend);
+    await page.locator('.proj-chat').first().waitFor();
+    await tap(page.getByRole('button', { name: 'Project options' }));
+    await clickMenuItem(page, 'Delete');
+    await page.locator('.dialog h2', { hasText: 'Delete "Weekend trips"?' }).waitFor();
+    const text = await page.locator('.dialog[role="alertdialog"]').innerText();
+    assert(text.includes('Its instructions and 0 files will be deleted.') && text.includes('Also delete the chat in this project'), `delete dialog: ${text}`);
+    await shot(page, S, 'delete');
+    await tap(page.locator('.dialog').getByRole('button', { name: 'Delete' }));
+    await page.waitForURL(/#\/projects$/);
+    await page.locator('.toast', { hasText: 'Project deleted' }).waitFor();
+    assert(!(await page.locator('.proj-card-name').allInnerTexts()).includes('Weekend trips'), 'the card is still there');
+    await shot(page, S, 'deleted-toast');
+    await tap(page.locator('.toast').getByRole('button', { name: 'Undo' }));
+    await page.waitForURL(new RegExp(`#/project/${weekend}$`));
+    await page.locator('.proj-name', { hasText: 'Weekend trips' }).waitFor();
+    // Again, with the chat: gone from the list at once, and from the PC after the Undo time.
+    const chat = (await api(base, 'GET', '/api/chats')).find((c) => c.projectId === weekend);
+    await tap(page.getByRole('button', { name: 'Project options' }));
+    await clickMenuItem(page, 'Delete');
+    await tap(page.locator('.dialog .delete-chats'));
+    assert(await page.locator('.dialog .delete-chats').getAttribute('aria-checked') === 'true', 'the box is not ticked');
+    await tap(page.locator('.dialog').getByRole('button', { name: 'Delete' }));
+    await page.waitForURL(/#\/projects$/);
+    await page.locator('.toast', { hasText: 'Project deleted' }).waitFor();
+    await until(() => page.evaluate((t) => ![...document.querySelectorAll('.sidebar .chat-row')].some((r) => r.textContent.includes(t)), chat.title), 'the chat to leave the sidebar');
+    await until(async () => (await fetch(`${base}/api/projects/${weekend}`)).status === 404, 'the project to be deleted on the PC', 15000);
+    assert((await fetch(`${base}/api/chats/${chat.id}`)).status === 404, 'its chat was kept');
+  });
+
+  await step(page, P, 'projects: a project that is gone', async () => {
+    await openProject(page, tripId);
+    await fetch(`${base}/api/projects/${tripId}?chats=keep`, { method: 'DELETE' });
+    await page.evaluate(() => { location.hash = '#/new'; });
+    await composer(page).waitFor();
+    await page.evaluate((x) => { location.hash = x; }, `#/project/${tripId}`);
+    await page.locator('.proj-gone', { hasText: "That project doesn't exist any more." }).waitFor();
+    await shot(page, S, 'gone');
+    await tap(page.locator('.proj-gone').getByRole('link', { name: 'Back to Projects' }));
+    await page.waitForURL(/#\/projects$/);
+  });
+
+  await step(page, P, 'projects: the PC can\'t be reached (kept, greyed, Try again)', async () => {
+    await openProject(page, HOUSE);
+    await postJSON(base, '/__preview/drop-events?seconds=4');
+    await page.locator('.proj-main .banner:not([hidden])').waitFor();
+    await page.locator('.proj-stale', { hasText: 'This may be out of date.' }).waitFor();
+    assert(await page.locator('.proj-layout.is-stale .proj-name', { hasText: 'House renovation' }).count() === 1, 'the page is not kept greyed');
+    await shot(page, S, 'unreachable');
+    await page.locator('.proj-stale').waitFor({ state: 'detached', timeout: 15000 });
+  });
+
+  await step(page, P, 'projects: a file dropped on a chat', async () => {
+    await page.evaluate(() => { location.hash = '#/new'; });
+    await composer(page).waitFor();
+    await dropFiles(page, '.main', [{ name: 'Quarterly report.pdf', type: 'application/pdf', size: 40000, head: '%PDF-1.7\n' }]);
+    await page.locator('.dialog h2', { hasText: 'Files go into projects' }).waitFor();
+    assert(await page.locator('.dialog p').innerText() === 'Create a project with this file?', 'the question');
+    await shot(page, S, 'file-on-chat');
+    await tap(page.locator('.dialog').getByRole('button', { name: 'Create project' }));
+    await page.waitForURL(/#\/project\/[a-f0-9]+$/);
+    await page.locator('.proj-name', { hasText: 'Quarterly report' }).waitFor();
+    const id = /#\/project\/([a-f0-9]+)/.exec(page.url())[1];
+    await until(async () => (await api(base, 'GET', `/api/projects/${id}`)).files?.length === 1, 'the file to reach the PC', 10000);
+  });
+
+  await step(page, P, 'projects: hostile strings stay text', async () => {
+    const { id } = await postJSON(base, '/__preview/hostile-project');
+    await openList(page);
+    await page.locator('.proj-card', { hasText: `Project ${HOSTILE_TAG}` }).waitFor();
+    await openProject(page, id);
+    if (phone) {
+      await tap(page.locator('.proj-row', { hasText: 'Files' }));
+      await page.locator('.full-sheet .file-name').first().waitFor();
+    }
+    await page.locator('.file-name', { hasText: `Notes ${HOSTILE_TAG}.txt` }).waitFor();
+    const made = await page.evaluate(() => document.querySelectorAll('img[src="x"], [onerror]').length);
+    assert(made === 0, `${made} element(s) made from outside strings`);
+    await shot(page, S, 'hostile');
+    if (phone) {
+      await tap(page.getByRole('button', { name: 'Done' }));
+      await page.locator('.full-sheet').waitFor({ state: 'detached' });
+    }
+    await fetch(`${base}/api/projects/${id}`, { method: 'DELETE' });
+  });
+
+  await step(page, P, 'projects: an old route falls back to a new chat', async () => {
+    await page.evaluate(() => { location.hash = '#/folders/old-thing'; });
+    await composer(page).waitFor();
+    assert(/#\/folders\/old-thing$/.test(page.url()) && await page.locator('.main.is-empty').count() === 1, 'an unknown address is not a new chat');
+    await postJSON(base, '/__preview/features?list=tools');
+    await until(() => page.evaluate(() => document.querySelector('.projects-nav')?.hidden === true), 'the Projects row to go');
+    await page.evaluate((x) => { location.hash = x; }, `#/project/${HOUSE}`);
+    await page.waitForURL(/#\/new$/);
+    await composer(page).waitFor();
+    assert(await page.locator('.proj-main').count() === 0, 'a project page on a PC without projects');
+    await postJSON(base, '/__preview/features?list=tools,projects');
+    await until(() => page.evaluate(() => document.querySelector('.projects-nav')?.hidden === false), 'the Projects row to come back');
+  });
+
+  await step(page, P, 'projects: none at all, and the move dialog without projects', async () => {
+    for (const p of await api(base, 'GET', '/api/projects')) await fetch(`${base}/api/projects/${p.id}?chats=keep`, { method: 'DELETE' });
+    await page.reload();
+    await composer(page).waitFor();
+    await openList(page);
+    await page.locator('.proj-empty', { hasText: 'A project keeps chats, instructions and files for one topic together.' }).getByRole('button', { name: 'New project' }).waitFor();
+    assert(await page.locator('.proj-search').isHidden(), 'a search field without projects');
+    await shot(page, S, 'none');
+    await page.evaluate((id) => { location.hash = `#/chat/${id}`; }, chatId);
+    await lastAssistant(page).waitFor();
+    await tap(page.locator('.topbar .title-chevron'));
+    await clickMenuItem(page, 'Move to project…');
+    const rows = await page.locator('.move-dialog .move-row .menu-label').allInnerTexts();
+    assert(rows.join('|') === 'New project…|No project', `move rows without projects: ${rows.join('|')}`);
+    await shot(page, S, 'move-none');
+    await page.keyboard.press('Escape');
+  });
+
+  if (con.errors.length) failures.push(`${P} projects: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
   for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
@@ -3197,6 +3717,11 @@ async function main() {
       log('Tools (desktop and paired phone): the "+" menu, web search replies, Settings → Tools');
       await tools(browser, await preview([]), 'desktop');
       await tools(browser, await preview([]), 'phone');
+    }
+    if (wanted('projects')) {
+      log('Projects (desktop and paired phone): both pages in every state, uploads, moving and deleting');
+      await projectsPart(browser, await preview([]), 'desktop');
+      await projectsPart(browser, await preview([]), 'phone');
     }
     if (wanted('real')) {
       log('Desktop (1440x900): the real gateway with a stand-in for llama.cpp');

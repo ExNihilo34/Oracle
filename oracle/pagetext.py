@@ -336,6 +336,13 @@ def _read(html: str, skip: frozenset[str], deadline: float | None,
             _check(deadline, cancelled)
             reader.feed(html[start:start + PIECE_CHARS])
         _check(deadline, cancelled)
+        # What the parser still holds is something the page began and never finished. A tag,
+        # comment or declaration left open at the end is dropped, as browsers and current
+        # html.parser versions do. Python 3.12.10 (the last 3.12 with a Windows installer)
+        # would instead read it as text, one "<" at a time, which takes minutes on a page
+        # built of a million unfinished "<!": that close() can't be interrupted.
+        if len(reader.rawdata) > 1 and reader.rawdata.startswith("<"):
+            reader.rawdata = ""
         reader.close()
     except TimeoutError:
         raise

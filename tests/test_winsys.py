@@ -358,7 +358,8 @@ def test_open_ui_uses_an_edge_app_window(monkeypatch, browser):
     winsys.open_ui(URL + "#/settings")
     assert not browser
     (args, kwargs), = FakePopen.launched
-    assert args == [edge, f"--app={URL}#/settings", "--new-window"]
+    # The app window's address carries w=app (before the route), so the page knows what it is.
+    assert args == [edge, f"--app={URL}?w=app#/settings", "--new-window"]
     assert not any(a.startswith("--user-data-dir") for a in args)  # default profile
     assert kwargs["creationflags"] & procutil.CREATE_NO_WINDOW
     # Edge may become the user's own browser process: it doesn't get Oracle's error mode.
@@ -907,3 +908,170 @@ def test_taskbar_is_dark_on_any_registry_error(fake_reg, monkeypatch):
 
 def test_taskbar_is_dark_elsewhere(not_windows):
     assert winsys.taskbar_is_light() is False
+
+
+# ---------------------------------------------------------------------------
+# app_window_url
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("url, want", [
+    ("http://127.0.0.1:8484/", "http://127.0.0.1:8484/?w=app"),
+    ("http://127.0.0.1:8484", "http://127.0.0.1:8484/?w=app"),
+    ("http://127.0.0.1:8484/#/chat/abc", "http://127.0.0.1:8484/?w=app#/chat/abc"),
+    ("http://127.0.0.1:8484/?x=1#/settings", "http://127.0.0.1:8484/?x=1&w=app#/settings"),
+    ("http://127.0.0.1:8484/?w=other&x=1", "http://127.0.0.1:8484/?x=1&w=app"),
+    ("http://127.0.0.1:8484/?w=app", "http://127.0.0.1:8484/?w=app"),
+])
+def test_app_window_url_marks_the_query_before_the_route(url, want):
+    assert winsys.app_window_url(url) == want
+
+
+def test_open_ui_in_the_browser_keeps_the_address_as_given(monkeypatch, browser):
+    monkeypatch.setattr(winsys, "IS_WINDOWS", True)
+    monkeypatch.setattr(winsys, "find_edge", lambda: None)
+    winsys.open_ui(URL + "#/settings")
+    assert browser == [(URL + "#/settings", 2)]
+
+
+# ---------------------------------------------------------------------------
+# ask_yes_no: the native question
+# ---------------------------------------------------------------------------
+
+
+class FakeUser32Box:
+    def __init__(self, answer=winsys.IDYES, wait: threading.Event | None = None, fail: Exception | None = None):
+        self.answer, self.wait, self.fail = answer, wait, fail
+        self.calls: list[tuple] = []
+        self.entered = threading.Event()
+
+    def MessageBoxTimeoutW(self, hwnd, text, caption, flags, lang, ms):  # noqa: N802 - the Win32 name
+        self.calls.append((hwnd, text, caption, flags, lang, ms))
+        self.entered.set()
+        if self.wait is not None:
+            self.wait.wait(5)
+        if self.fail is not None:
+            raise self.fail
+        return self.answer
+
+
+@pytest.fixture
+def box(monkeypatch):
+    def make(**kwargs):
+        fake = FakeUser32Box(**kwargs)
+        monkeypatch.setattr(winsys, "IS_WINDOWS", True)
+        monkeypatch.setattr(winsys, "_user32", fake)
+        return fake
+    return make
+
+
+def test_ask_yes_no_is_true_only_for_yes(box):
+    fake = box(answer=winsys.IDYES)
+    assert winsys.ask_yes_no("Oracle", "Allow this?") is True
+    (hwnd, text, caption, flags, lang, ms), = fake.calls
+    assert (hwnd, text, caption, lang, ms) == (None, "Allow this?", "Oracle", 0, 60_000)
+    # Yes/No, No is the default button, on top of everything.
+    assert flags & winsys.MB_YESNO and flags & winsys.MB_DEFBUTTON2 and flags & winsys.MB_TOPMOST
+    for answer in (7, 0, winsys.MB_TIMEDOUT):  # IDNO, a failed box, the time ran out
+        box(answer=answer)
+        assert winsys.ask_yes_no("Oracle", "Allow this?") is False
+
+
+def test_ask_yes_no_times_out_as_no_and_clamps_the_time(box):
+    fake = box(answer=winsys.MB_TIMEDOUT)
+    assert winsys.ask_yes_no("Oracle", "Allow?", timeout=0.01) is False
+    assert winsys.ask_yes_no("Oracle", "Allow?", timeout=10**9) is False
+    assert [c[5] for c in fake.calls] == [1000, 24 * 3600 * 1000]
+
+
+def test_ask_yes_no_strips_nul_characters(box):
+    fake = box()
+    winsys.ask_yes_no("Ora\x00cle", "A\x00B")
+    assert fake.calls[0][1:3] == ("AB", "Oracle")
+
+
+def test_ask_yes_no_errors_are_a_no(box, caplog):
+    box(fail=OSError("no desktop"))
+    assert winsys.ask_yes_no("Oracle", "Allow?") is False
+    assert not winsys.question_open()
+
+
+def test_ask_yes_no_elsewhere_is_a_no(not_windows):
+    assert winsys.ask_yes_no("Oracle", "Allow?") is False
+    assert not winsys.question_open()
+
+
+def test_ask_yes_no_one_at_a_time(box):
+    release = threading.Event()
+    fake = box(wait=release)
+    answers: list[bool] = []
+    first = threading.Thread(target=lambda: answers.append(winsys.ask_yes_no("Oracle", "First?")))
+    first.start()
+    assert fake.entered.wait(5)
+    try:
+        assert winsys.question_open()
+        with pytest.raises(winsys.QuestionOpen) as info:
+            winsys.ask_yes_no("Oracle", "Second?")
+        assert info.value.status == 409
+        assert str(info.value) == winsys.MSG_QUESTION_OPEN
+    finally:
+        release.set()
+        first.join(5)
+    assert answers == [True]
+    assert len(fake.calls) == 1  # the second question was never shown
+    assert not winsys.question_open()
+    assert winsys.ask_yes_no("Oracle", "Third?") is True  # free again
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_message_box_timeout_has_its_prototype_on_windows():
+    fn = winsys._user32.MessageBoxTimeoutW
+    assert fn.restype is not None and len(fn.argtypes) == 6
+
+
+# ---------------------------------------------------------------------------
+# Oracle's own window titles (rule 8 of screen control)
+# ---------------------------------------------------------------------------
+
+
+def test_the_title_format_matches_app_js():
+    """app.js sets "{title} – Oracle" or "Oracle": the rule's constants must say the same."""
+    source = (ROOT / "oracle" / "web" / "assets" / "app.js").read_text(encoding="utf-8")
+    import re
+
+    m = re.search(r"document\.title\s*=\s*title\s*\?\s*`\$\{title\}(.*?)`\s*:\s*'(.*?)'", source)
+    assert m, "app.js no longer sets document.title the way winsys expects"
+    assert m.group(1) == winsys.OWN_TITLE_SEPARATOR + winsys.OWN_TITLE
+    assert m.group(2) == winsys.OWN_TITLE
+    # And what the page sets is recognised.
+    assert winsys.is_own_title("Chat about cats" + m.group(1))
+    assert winsys.is_own_title(m.group(2))
+
+
+@pytest.mark.parametrize("title", [
+    "Oracle", "oracle", "  Oracle  ", "Oracle - Microsoft Edge", "Oracle - Microsoft\u200bEdge",
+    "Chat about cats \u2013 Oracle", "Chat about cats \u2013 Oracle - Microsoft Edge",
+    "Chat about cats - Oracle", "Chat about cats \u2014 Oracle - Personal - Google Chrome",
+    "Chat about cats \u2013 Oracle | Firefox",
+    "127.0.0.1:8484/#/settings - Microsoft Edge", "localhost:8485", "http://[::1]:8484/",
+    "LOCALHOST:8484 and more", "DevTools - 127.0.0.1:8484/", "devtools",
+])
+def test_own_titles(title):
+    assert winsys.is_own_title(title)
+
+
+@pytest.mark.parametrize("title", [
+    "", "Untitled - Notepad", "Oracles of Delphi - Wikipedia", "Oracle Database - Microsoft Edge",
+    "localhost:84841", "127.0.0.1:9000", "Settings", "My Oracle notes.txt - Notepad",
+])
+def test_not_own_titles(title):
+    assert not winsys.is_own_title(title)
+
+
+def test_own_titles_take_extra_ports():
+    assert not winsys.is_own_title("127.0.0.1:9000")
+    assert winsys.is_own_title("127.0.0.1:9000", ports=[9000])
+    assert winsys.is_own_title("localhost:8484", ports=[9000])  # the fixed ones always count
+    assert not winsys.is_own_title("127.0.0.1:9000", ports=[True, -1, 70000, "9000"])  # junk is ignored
+    assert not winsys.is_own_title(None)  # type: ignore[arg-type]
+

@@ -8,6 +8,8 @@ import { initTooltips, closePopover, popoverOpen, dialogOpen } from './ui/overla
 import { createSidebar } from './ui/sidebar.js';
 import { createMain } from './ui/chat.js';
 import { refreshChats, chatTitle } from './ui/chatops.js';
+import { createProjectsView } from './ui/projects.js';
+import { loadProjects, projectsSupported, projectName } from './ui/projectops.js';
 import { refreshModels, initModelWatch, openModelPicker } from './ui/modelpicker.js';
 import { openSettings, closeSettings, settingsOpen, settingsMayClose, settingsGuardedPage, loadSettings } from './ui/settings.js';
 import { initDownloadWatch } from './ui/downloads.js';
@@ -20,7 +22,7 @@ const skeleton = [...appEl.childNodes].map((n) => n.cloneNode(true));
 let phase = 'boot'; // boot | pairing | loading | onboarding | app | error
 let events = null;
 let screen = null; // the mounted full-screen view (pairing / onboarding), {destroy()}
-let shell = null; // {sidebar, main, scrim}
+let shell = null; // {sidebar, main, projects, scrim, view}: view is main or projects, whichever is shown
 let pairedViaLink = false;
 let lastBaseHash = '#/new';
 let settingsPushed = false;
@@ -39,6 +41,8 @@ function parseRoute(hash = location.hash) {
   if (pair) return { name: 'new', pair: pair[1] };
   const parts = raw.replace(/^\/+/, '').split('/').filter(Boolean);
   if (parts[0] === 'chat' && parts[1]) return { name: 'chat', id: parts[1] };
+  if (parts[0] === 'projects' && !parts[1]) return { name: 'projects' };
+  if (parts[0] === 'project' && parts[1]) return { name: 'project', id: parts[1] };
   if (parts[0] === 'settings') return { name: 'settings', tab: parts[1] || '', sub: parts.slice(2).join('/') };
   return { name: 'new' };
 }
@@ -94,9 +98,32 @@ function applyRoute() {
   applyBase(r);
 }
 
+/** Show the chat column or the projects pages (only one is in the page at a time). */
+function showView(view) {
+  if (shell.view === view) return;
+  shell.view = view;
+  appEl.replaceChildren(shell.sidebar.el, shell.scrim, view.el);
+  syncSidebar();
+}
+
 function applyBase(r) {
   closeDrawer();
   closePopover();
+  if ((r.name === 'projects' || r.name === 'project') && !projectsSupported()) {
+    // An older Oracle on the PC has no projects (or the address is from somewhere else): a new chat.
+    navigate('#/new', { replace: true });
+    return;
+  }
+  if (r.name === 'projects' || r.name === 'project') {
+    shell.main.park();
+    if (state.route.name !== r.name || state.route.id !== r.id) set({ route: r.id ? { name: r.name, id: r.id } : { name: r.name } });
+    showView(shell.projects);
+    if (r.name === 'projects') shell.projects.showList();
+    else shell.projects.showProject(r.id);
+    return;
+  }
+  shell.projects.leave();
+  showView(shell.main);
   if (r.name === 'chat') {
     if (state.route.name !== 'chat' || state.route.id !== r.id) set({ route: { name: 'chat', id: r.id } });
     shell.main.openChat(r.id);
@@ -142,7 +169,8 @@ function syncSidebar() {
   if (!shell) return;
   const phone = isPhone();
   const hidden = phone ? !state.drawerOpen : state.sidebarCollapsed;
-  const { sidebar, main } = shell;
+  const { sidebar } = shell;
+  const main = shell.view || shell.main;
   const hadFocus = sidebar.el.contains(document.activeElement);
   appEl.classList.toggle('sidebar-collapsed', !phone && state.sidebarCollapsed);
   appEl.classList.toggle('drawer-open', phone && state.drawerOpen);
@@ -218,7 +246,7 @@ function syncViewport() {
   const full = document.documentElement.clientHeight || window.innerHeight;
   const height = Math.round(vv.height);
   // Keep the conversation pinned to its latest message when the keyboard opens or closes.
-  const scroller = shell?.main.el.querySelector('.scroller');
+  const scroller = shell && shell.view === shell.main ? shell.main.el.querySelector('.scroller') : null;
   const pinned = scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
   root.setProperty('--app-h', `${height}px`);
   root.setProperty('--app-y', `${Math.max(0, Math.round(vv.offsetTop))}px`);
@@ -293,13 +321,14 @@ function onKeyDown(e) {
   if (e.key === 'Escape') {
     if (dialogOpen() || popoverOpen()) return;
     if (state.drawerOpen) { e.preventDefault(); closeDrawer(); return; }
-    if (shell.main.generating) { e.preventDefault(); shell.main.stop(); }
+    if (shell.view === shell.main && shell.main.generating) { e.preventDefault(); shell.main.stop(); }
     return;
   }
-  // Start typing anywhere to write in the composer (desktop).
-  if (!e.altKey && e.key.length === 1 && e.key !== ' ' && !isTyping(document.activeElement) &&
+  // Start typing anywhere to write in the composer (desktop): the chat's, or a project page's.
+  const composer = shell.view === shell.main ? shell.main.composer : shell.projects.mode === 'project' ? shell.projects.composer : null;
+  if (composer && !e.altKey && e.key.length === 1 && e.key !== ' ' && !isTyping(document.activeElement) &&
       !dialogOpen() && !popoverOpen() && !coarsePointer()) {
-    shell.main.composer.forceFocus();
+    composer.forceFocus();
   }
 }
 
@@ -358,8 +387,10 @@ function catchUp({ settings = false } = {}) {
   if (settings) loadSettings().catch(() => { /* keep what we have */ });
   if (phase !== 'app') return;
   caughtUp = Date.now();
-  shell?.main.resume();
+  if (shell?.view === shell?.projects) shell.projects.resume();
+  else shell?.main.resume();
   refreshChats();
+  loadProjects();
 }
 
 function showBootError(err) {
@@ -461,7 +492,7 @@ async function startApp() {
     return;
   }
   // Chats and models: wait briefly so the first frame is complete, but never block on them.
-  await Promise.race([Promise.allSettled([refreshChats(), refreshModels()]), new Promise((r) => setTimeout(r, 1500))]);
+  await Promise.race([Promise.allSettled([refreshChats(), refreshModels(), loadProjects()]), new Promise((r) => setTimeout(r, 1500))]);
   if (phase !== 'loading') return;
   if (state.status && state.status.firstRun) {
     phase = 'onboarding';
@@ -474,6 +505,7 @@ async function startApp() {
         screen = null;
         refreshModels();
         refreshChats();
+        loadProjects();
         api.get('/api/settings').then((settings) => set({ settings })).catch(() => { /* keep what we have */ });
         buildShell();
       },
@@ -493,9 +525,21 @@ function buildShell() {
       openDrawer,
       pairTip: () => pairedViaLink || !!parseRoute().pair,
     });
+    const projects = createProjectsView({
+      openModelPicker,
+      toggleSidebar,
+      openDrawer,
+      newChat: () => main.newChat(),
+      // A chat started on a project's page opens in the chat column and gets its first message.
+      startChat: (created, payload) => {
+        showView(main);
+        shell.projects.leave();
+        main.adoptChat(created, payload);
+      },
+    });
     const scrim = h('div', { class: 'drawer-scrim', 'aria-hidden': 'true' });
     scrim.addEventListener('click', closeDrawer);
-    shell = { sidebar, main, scrim };
+    shell = { sidebar, main, projects, scrim, view: null };
     initModelWatch();
     initDownloadWatch();
     initDrawerGestures(sidebar.el, scrim);
@@ -505,20 +549,28 @@ function buildShell() {
         requestAnimationFrame(() => sidebar.el.querySelector('.nav-row')?.focus({ preventScroll: true }));
       }
     });
-    on('chat route', updateTitle);
+    on('chat route project projects', updateTitle);
+    // Status says whether the PC has projects at all; the first time it does, load them.
+    on('status', () => { if (projectsSupported() && !state.projectsLoaded) loadProjects(); });
     window.addEventListener('hashchange', applyRoute);
     document.addEventListener('keydown', onKeyDown);
   }
   settle();
-  appEl.replaceChildren(shell.sidebar.el, shell.scrim, shell.main.el);
-  syncSidebar();
+  shell.view = null;
+  showView(shell.main);
   applyRoute();
   syncViewport();
 }
 
 function updateTitle() {
   const chat = state.chat;
-  const title = chat && state.route.name === 'chat' ? chatTitle(chat) : '';
+  const r = state.route;
+  let title = chat && r.name === 'chat' ? chatTitle(chat) : '';
+  if (r.name === 'projects') title = 'Projects';
+  else if (r.name === 'project') {
+    const p = state.project?.id === r.id ? state.project : state.projects.find((x) => x.id === r.id);
+    title = p ? projectName(p) : 'Projects';
+  }
   document.title = title ? `${title} – Oracle` : 'Oracle';
 }
 
@@ -534,7 +586,7 @@ onUnauthorized(() => {
 });
 
 document.addEventListener('oracle:focus-composer', () => {
-  requestAnimationFrame(() => shell?.main.composer.focus());
+  requestAnimationFrame(() => (shell?.view === shell?.projects ? shell.projects.composer : shell?.main.composer)?.focus());
 });
 
 let lastWake = 0;
@@ -556,7 +608,7 @@ window.addEventListener('pageshow', (e) => { if (e.persisted) wake(); });
 setInterval(() => {
   if (phase !== 'app' || document.hidden || state.connection !== 'ok') return;
   // The list says which chats changed; the open one loads its new messages when it is among them.
-  if (Date.now() - caughtUp >= 14000) { caughtUp = Date.now(); refreshChats(); }
+  if (Date.now() - caughtUp >= 14000) { caughtUp = Date.now(); refreshChats(); loadProjects(); }
 }, 15000);
 
 window.addEventListener('resize', onResize);
