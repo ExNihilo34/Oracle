@@ -123,6 +123,19 @@ are listed under **Paired devices**, where you can remove one at any time.
 | Let the model use the mouse and keyboard (PC only) | First **Settings → Tools → Screen control**: **Check this PC**, **Test this model**, then switch it on. Then **+** → **Screen control** in a chat |
 | Quit Oracle | Right-click the tray icon (bottom-right of the screen) → **Quit Oracle** |
 
+### Artifacts, threads and memory (2.1)
+
+* **Artifacts.** Pages, documents, programs and drawings the model writes open beside the chat,
+  with a live preview, versions, editing and download.
+* **Projects that work by themselves.** Each project has its own chat. Tell it what you need and
+  it starts **threads**: chats that work through a task on their own with a checklist, ask you
+  when they must, and report back. Threads take turns, because the PC runs one model at a time.
+* **Memory.** Oracle keeps its own notes about you and about each project, updates them after
+  chats, and reads them before it answers, whichever model is loaded. You can read and edit
+  every note in **Settings → Memory**.
+
+Step by step: [docs/SETUP.md](docs/SETUP.md#5a-2-artifacts-threads-and-memory-new-in-21).
+
 ### Tools, said honestly
 
 * **Web search** asks DuckDuckGo, Mojeek and Wikipedia (or your own SearXNG, if you have one),

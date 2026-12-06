@@ -233,3 +233,13 @@ Manual check on a phone before a release (the tests can't see layout or the stre
 * Paid ($99/year Apple Developer Program): installed from Xcode the app keeps working for a
   year; installed through TestFlight each build lasts 90 days. Not needed for everyday use.
 * Until then (and always as a backup): the Home Screen web app.
+
+## Oracle 2.1 on the iPhone
+
+The native app shows a project's own chat and its threads in a section of the project's page
+(`ProjectView.threadsSection`), with each thread's state, and leaves them out of the chat list
+(`ChatSummary.isPlain`). Messages Oracle sent itself (`ChatMessage.via` starts with `oracle`) are
+drawn as notes (`OracleNote`). Answering a thread's question, or writing to a thread, is sending
+a message in its chat. Artifacts appear as their code block; the side panel, the library, the
+memory editor and the thread actions (Stop, Run again, Mark as done) are in the web app, which
+the iPhone also opens from the Home Screen.

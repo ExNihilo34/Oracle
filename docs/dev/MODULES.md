@@ -602,6 +602,49 @@ def passage_sources(passages, numbers) -> list[Source]; def match_file_name(want
   and `clean_name`. Sync methods are thread-safe; call `search`, `passages` and `read_part` from a
   thread (`asyncio.to_thread`). Indexes: the 2 most recent projects; texts: the 6 most recent files.
 
+## oracle/artifacts.py  (2.1)
+
+Finds artifacts in a reply and keeps them. `parse(text) -> [Found]` (title, language, content,
+closed) reads the `Artifact: <title>` + fenced block form; the web app's
+`ui/artifactparse.js` is the same parser, and both are tested against
+`tests/data/artifact_cases.json`. `ArtifactStore(root)`: `seal(chat_id, message_id, text)` keeps
+what an ended reply holds and returns the references for `Message.artifacts`; `list(chat_ids)`,
+`summary`, `get`, `version(id, n)`, `add_version` (an edit by hand), `rename`, `delete`,
+`delete_for_chat`. Same title in the same chat = a new version; 40 versions and 1,000,000
+characters at most. `view_document(kind, content)` is the HTML the gateway serves as a preview
+(html and svg only), `file_name` the name of a download, `GUIDE` the text that tells a model how
+to make one, `shorten_old` replaces superseded versions in earlier replies by one line so the
+model need not read them again. Imports the standard library, `schema` and `config` only.
+
+## oracle/memory.py and oracle/memkeeper.py  (2.1)
+
+`MemoryStore(root)`: scope `"app"` (Oracle's own memory) or a project's id. A note is one
+Markdown file with a name, a one-line description and one fact per line; `MEMORY.md` is the
+index, written again after every change. `notes`, `read`, `save(scope, note|None, name=, text=)`
+(the person's edits), `remember(scope, subject, fact)` (one line under a subject; `None` when it
+was already there), `forget`, `delete`, `clear`, `export`, `block(scope)` (what the model is told). 100 notes per memory, 6,000 characters per note.
+
+`MemoryKeeper` learns after replies: when nothing else needs the model it asks the loaded model
+about the person's newest own messages of a chat and reads an answer of `REMEMBER:`, `PROJECT:`,
+`FORGET:` or `NONE` lines; at most five changes per pass. A long note is tidied by the model, and
+the tidied text is accepted only when it is shorter and not under a sixth of the original.
+`recent(scope)` lists the changes (`MemoryChange`), `noted(...)` adds a line a thread saved with
+its `remember` tool, `forget_scope` drops a cleared memory's record. A reply that starts cancels
+the pass.
+
+## oracle/threads.py  (2.1)
+
+The tools of the project chat (`start_thread`, `list_threads`, `read_thread`, `message_thread`,
+`remember`) and of a thread (`update_checklist`, `remember`, `finish`, `ask_user`), and the
+`ThreadRunner`. `plan_part(chat, can_call=)` gives the role text and tools for a chat with a
+`kind`. `project_chat`, `start_thread`, `action(chat_id, "stop"|"resume"|"done"|"answer")`,
+`person_writes` (the person's own message in a thread or project chat comes first),
+`reply_started` / `reply_done` (called by the chat manager), `status()` (`Status.threads`),
+`counts(project_id)`, `project_threads(project_id)`. One thread works at a time; a thread may
+write 12 replies by itself and the project chat may start 6 threads between two messages of the
+person. "Stop" wins also when it arrives just as a thread's turn begins. A finished thread's
+summary is saved in the project's memory under "Thread results".
+
 ## oracle/tools/files.py
 `SearchFilesTool(store, project_id, k=3)` (`search_files`) and `ReadFileTool(store, project_id)`
 (`read_file`), kind "files", specs as in design 2.6. Arguments are read leniently (`query`/`q`/

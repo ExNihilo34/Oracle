@@ -694,6 +694,49 @@ and 1.5; `ui/projectops.js` holds them in `T` with the pure helpers (no DOM, uni
   one. Smoke step 8 (`ORACLE_SMOKE_ONLY=projects`) runs every state on the PC and on a paired
   phone; `ORACLE_PROJECTS_DESKTOP` / `ORACLE_PROJECTS_PHONE` (e.g. `1280x800`) set the sizes.
 
+## Oracle 2.1: the animation, artifacts, the project chat and threads, memory
+
+Each part is shown only when `Status.features` lists it (`"artifacts"`, `"memory"`,
+`"threads"`); on an older PC nothing of it appears. As everywhere, words and decisions live in a
+pure module (no DOM, unit-tested with `node --test tests/web/*.test.mjs`) and a second module
+builds the DOM. Every module is in `sw.js`'s `SHELL`.
+
+* **Background animation** (`rain.js`): the falling glyphs run in the main app too, around the
+  chat column and on the new-chat screen, never behind text, and stop under
+  `prefers-reduced-motion`. `.main[data-rain]` is `quiet` or `full`; Settings → General →
+  Background animation: Off / Quiet / Full (`digitalRain`, `rainStrength`). This relaxes the
+  earlier "setup screens only" rule on the owner's request; text contrast is unchanged.
+* **Artifacts** (`ui/artifactparse.js`, `ui/artifacts.js`): a reply's `Artifact: <title>` + code
+  block is drawn as a card (`.md-artifact .art-card`), also while it is still being written.
+  The panel (`.art-panel`) opens beside the chat (a full sheet on a phone): Preview / Code,
+  the version stepper, Edit (saves a version), Copy, Download, Rename, Delete. The preview is
+  an `<iframe sandbox>` on `/api/artifacts/{id}/versions/{n}/view`; Markdown is drawn by the
+  app itself. `artifactPanel().openKept(summary)` opens one from a project's library.
+* **Project page** (`ui/threadstate.js`, `ui/threads.js`, additions in `ui/projects.js`): above
+  the message box a choice `Project chat | New chat` (project chat first; placeholder `What
+  should this project work on?`). Below: the project chat's row, **Threads** grouped as `Needs
+  you` (waiting, ready to look at, failed), `At work`, `Finished`, each a card with a state
+  pill, the progress of its checklist, its question with answer buttons, and a menu (Stop, Run
+  again, Mark as done, Delete: asked once). `New thread` opens a dialog (task, optional name).
+  The side column gains **Project memory** and **Library**; on a phone they are rows that open
+  sheets. A starred project's sidebar row shows a dot while a thread needs the person.
+* **In a thread or the project chat** (`ui/chat.js`): a bar under the top bar (`.thread-bar`)
+  with the state, the checklist (open while it works) and the actions; messages Oracle sent
+  itself (`Message.via` starts with `oracle`) are notes (`.msg-note`), not bubbles; the message
+  box says `Write to this thread` or `Type your answer`. These chats are not in the chat list
+  (`plainChats`), cannot be moved to another project, and the project chat is not renamed.
+  The page follows `Status.threads.version`.
+* **Memory** (`ui/memorystate.js`, `ui/memory.js`): `openMemory({scope})` is one window for
+  Oracle's memory and for a project's: the notes on the left, the open note's editor on the
+  right (one pane at a time on a phone), `Learned lately` with the chat each line came from,
+  `Save a copy`, `Clear all`. Settings → Memory has the switches `Remember across chats` and
+  `Learn from chats`, a summary and `View and edit`. Settings → Tools has the `Artifacts`
+  switch (not on General: that page must fit its window without scrolling).
+* **Smoke test**: part `v21` (`ORACLE_SMOKE_ONLY=v21`) walks through all of it on a desktop and
+  a phone; `tools/ui_preview.py` plays a project chat that starts two threads, threads that
+  tick a checklist, save to memory, write an artifact and finish, one that asks a question,
+  and one that fails.
+
 ## Quality bar (check before calling it done)
 
 Review screenshots of every screen at 1440 × 900 and on an iPhone 15 Pro viewport and fix anything

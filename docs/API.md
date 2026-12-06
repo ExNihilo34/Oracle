@@ -500,6 +500,97 @@ X-Content-Type-Options: nosniff
 `filename` is plain ASCII (other characters become `_`), `filename*` carries the real name; neither
 holds quotes, control characters or path separators.
 
+## Artifacts, memory and threads (2.1)
+
+Listed in `Status.features` as `"artifacts"`, `"memory"` and `"threads"` (absent on a 2.0 PC:
+then none of these routes exist). A paired device may use all of it; who did something is
+recorded (`by`, `startedBy`: `"pc"` or a device id). Like every route that changes something,
+`POST`, `PATCH` and `DELETE` need `Content-Type: application/json` (send `{}` when there is
+nothing to say).
+
+New in `Status`:
+
+```json
+"threads": { "version": 12, "working": "<chat id or empty>", "queued": 1, "waiting": 0, "review": 2 },
+"memory":  { "version": 4, "learning": false }
+```
+
+`threads.version` goes up whenever a thread changes and whenever a reply starts or ends in a
+project chat or a thread: read the project (or the open chat) again then. `review` counts threads
+that are ready to look at or have failed. `memory.version` goes up when any note changes;
+`learning` is true while Oracle updates its memory after a chat.
+
+### Artifacts
+
+The model writes an artifact in its reply as a line `Artifact: <title>` followed by one fenced
+code block. The PC keeps it when the reply ends and notes it on the message:
+`Message.artifacts = [{id, version, title, kind, language, at}]` (`at`: its place among the
+artifacts of the text). The same title in the same chat is a new version of the same artifact.
+A client that knows nothing of this simply shows the code block.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/artifacts?chat=<id>` or `?project=<id>` | `{"artifacts": []Artifact}` without contents, newest first; with neither, all of them. `Artifact` = `{id, chatId, chatTitle, projectId?, title, kind, language, version, versions, chars, createdAt, updatedAt}` (`version` = the newest one's number, `versions` = how many are kept); `kind` is `html`, `svg`, `markdown`, `code` or `text` |
+| GET | `/api/artifacts/{id}` | the artifact plus `history`: every kept version `{n, content, createdAt, messageId?, modelName?, by?}` (40 at most). 404 when it is gone |
+| POST | `/api/artifacts/{id}/versions` | `{"content":"..."}` → 201, the artifact with the new version (an edit by hand). 400 empty · 413 over 1,000,000 characters |
+| PATCH | `/api/artifacts/{id}` | `{"title":"..."}` → the artifact |
+| DELETE | `/api/artifacts/{id}` | → `{"ok":true}`. Deleting a chat deletes what it made |
+| GET | `/api/artifacts/{id}/versions/{n}/view` | the live preview as `text/html` for a frame of Oracle's own page (`html` and `svg` only; 404 for other kinds). Served with `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; …`: its scripts run with an origin of their own and can load or reach nothing |
+| GET | `/api/artifacts/{id}/versions/{n}/download` | the version as a file (`Content-Disposition: attachment`) |
+
+### Memory
+
+`/api/memory…` is Oracle's own memory; `/api/projects/{id}/memory…` is a project's, with the same
+routes. A memory is a set of notes, one per subject; a note's text is lines that start with `- `.
+With the setting `memory` on, the notes are part of what the model is told before every reply
+(a chat in a project gets both memories). With `memoryAuto` on, Oracle updates its memory by
+itself after a reply, when nothing else is being written.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/memory` | `{scope, enabled, auto, notes: [{id, name, description, updatedAt, chars, facts}], recent: []MemoryChange, folder?}`. `recent` = what was learned or dropped lately, newest first: `{at, action: "remember"\|"forget"\|"tidy", scope, subject, fact, chatId, chatTitle}`. `folder` (where the notes are kept) is sent to the PC only |
+| GET | `/api/memory/notes/{note}` | the note with its `text` |
+| POST | `/api/memory/notes` | `{"name":"...","text":"..."}` → 201 the note. 400 no name · 409 a note with that name exists, or 100 notes already |
+| PATCH | `/api/memory/notes/{note}` | any of `name`, `text` → the note |
+| DELETE | `/api/memory/notes/{note}` | → `{"ok":true}` |
+| DELETE | `/api/memory` | clears the whole memory → `{"ok":true}` |
+| GET | `/api/memory/export` | every note as one Markdown file (a download) |
+
+### The project chat and threads
+
+A project has one chat of its own (`Chat.kind = "project-chat"`). Its model is offered the tools
+`start_thread`, `list_threads`, `read_thread`, `message_thread` and `remember`. A thread is a chat
+with `kind = "thread"` and a record `Chat.thread`:
+
+```json
+{ "state": "working", "task": "…", "checklist": [{"text": "Read the offers", "state": "done"}],
+  "result": "", "question": "", "options": [], "note": "", "startedBy": "project-chat",
+  "parentId": "<the project chat>", "createdAt": "…", "startedAt": "…", "finishedAt": "…" }
+```
+
+`state` is `queued`, `working`, `waiting` (it asked the person something: `question`, `options`),
+`review` (finished, not looked at yet), `done`, `failed` or `stopped`. A thread's model is offered
+`update_checklist`, `remember`, `finish` and `ask_user`. The PC runs one thread at a time; the
+others wait as `queued`. What Oracle sends in these chats itself are user messages with
+`Message.via` = `"oracle:task"` (the task), `"oracle:go-on"`, `"oracle:report"` (a thread's report
+in the project chat) or `"oracle:note"`: draw them as notes, not as the person's own words. A
+message the person sends in a thread is theirs as in any chat (it answers a waiting question).
+In `GET /api/chats`, summaries of these chats carry `kind` and `thread`; leave them out of the
+ordinary chat list.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/projects/{id}/chat` | → the project's own `Chat` (made the first time it is asked for) |
+| POST | `/api/projects/{id}/threads` | `{"title":"...","task":"..."}` (`title` optional) → 201 the thread's `Chat`, `state: "queued"`. 400 no task · 409 too many unfinished threads in the project |
+| POST | `/api/chats/{id}/thread` | `{"action":"stop"\|"resume"\|"done"\|"answer","answer":"..."}` → the `Chat`. 409 `That chat is not a thread.`, or the action does not fit its state |
+
+`ProjectSummary` gains `threads` (not finished) and `review` (ready to look at, or failed), and
+`chats` no longer counts these chats. `Project` gains `chatId` (`""` until the project chat was
+opened), `threads` (their chat summaries, each with `thread` and `generating`), `artifacts` and
+`memoryNotes` (counts). New step kinds in replies: `thread`, `thread-info`, `memory`, `checklist`.
+New settings: `artifacts`, `memory`, `memoryAuto` (all `true` by default) and `rainStrength`
+(`"quiet"` or `"full"`, beside `digitalRain`).
+
 ## Web search
 
 Listed in `Status.features` as `"tools"`. The per-chat switch is `Chat.tools.web`; the master

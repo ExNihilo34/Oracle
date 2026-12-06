@@ -212,6 +212,37 @@ there and it stops working at once.
   and sends it at once; the pencil changes a waiting message and **×** removes it. After you
   press **Stop**, or when a reply fails, waiting messages stay until you send them.
 
+### 5a-2. Artifacts, threads and memory (new in 2.1)
+
+* **Artifacts**: when you ask for something to keep (a web page, a document, a small program, a
+  drawing), the model writes it as an artifact. A card appears in the reply and the artifact
+  opens beside the chat: **Preview** shows a page or drawing live, **Code** shows its text. You
+  can edit it by hand, copy it, download it as a file and step back through its versions; ask
+  the model to change it and you get a new version. A preview runs closed off from Oracle and
+  from the internet. **Settings → Tools → Artifacts** switches this off.
+* **The project chat and threads**: every project has a chat of its own. Type what you need in
+  the box on the project's page: the project chat answers, or hands the work to **threads**.
+  A thread is a chat that works by itself on one task: it keeps a checklist, saves what it
+  finds to the project's memory, writes its results as artifacts, and reports back to the
+  project chat when it is done. Because the PC runs one model at a time, threads work one after
+  another. The project page lists them by what they need: **Needs you** (a thread has a
+  question, or is ready to look at), **At work** and **Finished**. Answer a question with one
+  of its buttons or in your own words. **Stop**, **Run again** and **Mark as done** are on
+  each thread; **New thread** starts one yourself. This needs a model that can use tools, and
+  larger models (27B and up) manage it much better than small ones. To start an ordinary chat
+  in the project instead, pick **New chat** above the box.
+* **Library**: everything the project's chats and threads made, in one list on the project page.
+* **Memory**: Oracle keeps notes about you and how you like things, reads them before it
+  answers, and updates them by itself after a chat when the PC has nothing else to do. The
+  notes belong to Oracle, not to a model: switch models and they are still there. Each project
+  has a memory of its own that all its chats and threads share. **Settings → Memory → View and
+  edit** shows every note; you can change, add and delete them, see what was learned lately
+  and from which chat, save a copy, or clear everything. **Remember across chats** switches
+  the memory off; **Learn from chats** only stops Oracle from adding to it by itself. The
+  notes are plain text files on your PC and never leave it.
+* **Background animation**: the falling green glyphs are back around the chat, never behind
+  text. **Settings → General → Background animation**: **Off**, **Quiet** or **Full**.
+
 ### 5b. Screen control (on the PC only)
 
 The model can use the mouse and keyboard for short, simple jobs: open a program, change a setting

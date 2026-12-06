@@ -207,6 +207,30 @@ capped to the room left in the context.
 * **Test report** (`diagnose.py`): Settings → About → "Save a test report" runs the checks only
   the owner's PC can answer and saves a text file without chat text to the Desktop.
 
+## Artifacts, memory and threads (2.1)
+
+Three additions, all kept as plain files on the PC and none tied to a model:
+
+* **Artifacts** (`artifacts.py`): a reply makes one by writing a line `Artifact: <title>` and
+  one fenced code block, so no tool calling is needed and an old client just shows the code.
+  When a reply ends, `App._seal_reply` keeps what it made with its versions
+  (`%LOCALAPPDATA%\Oracle\artifacts`). A preview is served as a document that may run its own
+  scripts but has an origin of its own and can load or reach nothing (`ARTIFACT_CSP`).
+* **Memory** (`memory.py`, `memkeeper.py`): Oracle's own memory and one memory per project,
+  each a folder of Markdown notes with an index (`%LOCALAPPDATA%\Oracle\memory`). The notes
+  are part of the system message of every reply. After a reply, when nothing else needs the
+  model, the keeper asks the loaded model whether the person's own messages hold anything
+  worth keeping, and records every change with the chat it came from. Only the person's own
+  words are read, so a web page or a file cannot plant a memory.
+* **Threads** (`threads.py`): a project has a chat of its own whose model can start threads:
+  chats that work on one task by themselves. The `ThreadRunner` runs one at a time (one model
+  is loaded at a time), sends each its task, says "go on" after every reply until the model
+  calls `finish`, asks the person something or runs out of rounds, and then reports to the
+  project chat, whose model answers the report. A reply the person asked for always comes
+  first: it interrupts a thread's reply, which is written again afterwards. Every thread's
+  state is in its chat file, so a restart loses nothing. Threads share what they learn through
+  the project's memory, which is why it survives a switch of model.
+
 ## Modules
 
 | Module | Job |
@@ -224,6 +248,9 @@ capped to the room left in the context.
 | `oracle/projects.py`, `oracle/extract.py`, `oracle/textindex.py` | Projects, reading files into text, searching them. |
 | `oracle/screen.py`, `oracle/winscreen.py` | Screen control: rules, the bar, pictures; the Windows side. |
 | `oracle/diagnose.py` | "Save a test report". |
+| `oracle/artifacts.py` | Artifacts: finding them in a reply, keeping their versions, the preview document. |
+| `oracle/memory.py`, `oracle/memkeeper.py` | Oracle's and each project's memory (Markdown notes); learning after a reply. |
+| `oracle/threads.py` | The project chat's and the threads' tools; the runner that makes threads work by themselves. |
 | `oracle/remote.py` | Tailscale status / `serve`, LAN addresses. |
 | `oracle/gateway/` | aiohttp server: auth, pairing, API, proxies, static web app. |
 | `oracle/winsys.py`, `oracle/tray.py` | Start at login, window opening, single instance, tray icon. |
@@ -231,6 +258,6 @@ capped to the room left in the context.
 | `oracle/main.py` | Command line + startup. |
 | `oracle/web/` | The web app (plain HTML/CSS/JS, no build step). |
 | `tools/mockllama.py` | Fake llama-server router for tests and UI work. |
-| `tools/e2e_real.py` | What CI runs against the real thing: a real llama.cpp build and model (chat, the test report, the tool loop, a Thinking level, a project, the queue), llama.cpp's live release list (a download for every graphics card), the built Oracle.exe and the installer (install, upgrade, uninstall). |
+| `tools/e2e_real.py` | What CI runs against the real thing: a real llama.cpp build and model (chat, the test report, the tool loop, a Thinking level, a project, the queue, and 2.1's memory, artifacts and a thread), llama.cpp's live release list (a download for every graphics card), the built Oracle.exe and the installer (install, upgrade, uninstall). |
 | `packaging/` | PyInstaller spec, Inno Setup installer, icons. |
 | `ios/` | Native SwiftUI iPhone app (Xcode project). |
