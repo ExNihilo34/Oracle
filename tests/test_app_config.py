@@ -259,6 +259,18 @@ def test_the_new_settings_have_their_defaults() -> None:
     assert config.SCREEN_KEEP_DAYS == (0, 1, 7) and config.CHOICES["screenConfirm"] == ("each",)
 
 
+def test_the_background_animation_has_a_strength_and_old_configs_get_quiet() -> None:
+    settings = config.default_settings()
+    assert settings["digitalRain"] is True and settings["rainStrength"] == "quiet"
+    assert config.CHOICES["rainStrength"] == ("quiet", "full")
+    # A config written by Oracle 2.0 has no strength: the animation stays as quiet as it was.
+    old = {key: value for key, value in settings.items() if key != "rainStrength"}
+    assert normalize({"settings": old})["settings"]["rainStrength"] == "quiet"
+    assert normalize({"settings": {**settings, "rainStrength": "full"}})["settings"]["rainStrength"] == "full"
+    for bad in ("storm", "", None, True, 2, ["full"]):
+        assert normalize({"settings": {**settings, "rainStrength": bad}})["settings"]["rainStrength"] == "quiet"
+
+
 @pytest.mark.parametrize("key, value, expected", [
     ("webSearch", "yes", True), ("webSearch", 0, True), ("webSearch", False, False),
     ("webSearchDefault", 1, False), ("webSearchDefault", None, False), ("webSearchDefault", True, True),

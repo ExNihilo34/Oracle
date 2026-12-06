@@ -1558,7 +1558,7 @@ async function desktopBehaviour(browser, base) {
     await page.locator('.banner').waitFor({ state: 'hidden', timeout: 15000 });
     con.allow.pop();
     await page.waitForTimeout(300);
-    await page.getByRole('switch', { name: 'Background animation' }).click();
+    await page.getByRole('radiogroup', { name: 'Background animation' }).getByRole('radio', { name: 'Off' }).click();
     await page.waitForFunction(() => fetch('/api/settings').then((r) => r.json()).then((s) => s.digitalRain === false));
     assert(stale.length === 0, 'after reconnecting the page still sent settings the PC no longer knew');
     // (b) A restart the page did not notice: the change is made to the settings as they are now.
@@ -2527,10 +2527,11 @@ async function realGateway(browser, python) {
   await step(page, P, 'the chat and a changed setting are still there after a reload', async () => {
     await page.locator('.account-row').click();
     await page.locator('.settings').waitFor();
-    const sw = page.getByRole('switch', { name: 'Background animation' });
-    const was = await sw.getAttribute('aria-checked');
-    await sw.click();
-    await page.waitForFunction((v) => fetch('/api/settings').then((r) => r.json()).then((s) => String(s.digitalRain) !== v), was);
+    // The background animation: Quiet at first, and its canvas is in the main pane.
+    assert(await page.locator('.main').getAttribute('data-rain') === 'quiet', 'the background animation is not at Quiet at first');
+    await page.getByRole('radiogroup', { name: 'Background animation' }).getByRole('radio', { name: 'Full' }).click();
+    await page.waitForFunction(() => fetch('/api/settings').then((r) => r.json()).then((s) => s.digitalRain === true && s.rainStrength === 'full'));
+    await page.waitForFunction(() => document.querySelector('.main')?.dataset.rain === 'full');
     await page.keyboard.press('Escape');
     await page.locator('.settings').waitFor({ state: 'detached' });
     await page.reload();
@@ -2538,7 +2539,8 @@ async function realGateway(browser, python) {
     await page.locator('.msg-assistant .msg-body').first().waitFor();
     assert(await page.locator('.chat-row').count() === 1, 'the chat is not in the list');
     const settings = await page.evaluate(() => fetch('/api/settings').then((r) => r.json()));
-    assert(String(settings.digitalRain) !== was, 'the setting was not kept');
+    assert(settings.rainStrength === 'full', 'the setting was not kept');
+    assert(await page.locator('.main').getAttribute('data-rain') === 'full', 'the page does not show the kept setting');
   });
 
   await step(page, P, 'no console errors (real gateway)', async () => {

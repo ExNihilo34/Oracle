@@ -13,7 +13,7 @@ oracle/web/assets/app.css        (design tokens at the top as CSS custom propert
 oracle/web/assets/app.js         (entry; imports the modules below)
 oracle/web/assets/api.js         (fetch + SSE helpers, auth, reconnect)
 oracle/web/assets/markdown.js    (safe markdown renderer, see below)
-oracle/web/assets/rain.js        (the quiet background animation for sign-in and setup screens)
+oracle/web/assets/rain.js        (the background animation: sign-in, setup and the main pane)
 oracle/web/assets/icons.js       (one consistent inline-SVG icon set)
 oracle/web/assets/ui/*.js        (components: sidebar, chat, composer, model picker, settings, pairing, toasts;
                                   toolsmenu.js: the "+" menu and the tool pills; steps.js: the work row,
@@ -40,8 +40,10 @@ the Claude app, Linear or Raycast: calm, precise, consistent and quiet. The Matr
 2. The **logo**: a minimal geometric ring with a short vertical "falling glyph" stroke.
 3. **Small monospace details**: the wordmark, metadata (stats line, quant/size labels, code
    language labels, keyboard hints). Everything else uses the system sans font.
-4. A **very faint background animation** of falling glyphs on the sign-in (pairing) and first-run
-   setup screens only, plus a brief "decode" reveal of the greeting on a new chat.
+4. A **background animation** of falling glyphs behind the sign-in (pairing) and first-run setup
+   screens and, since 2.1, behind the main pane, plus a brief "decode" reveal of the greeting on a
+   new chat. Very faint by default ("Quiet"); the owner can turn it up to "Full" or off. It never
+   runs behind text (see "Background animation" below).
 
 Not allowed: glows, text-shadows, neon outlines, CRT scanlines, gradients on text, green body text,
 heavy borders, busy textures, emoji in the UI chrome, novelty easter eggs, all-caps headings.
@@ -111,14 +113,28 @@ Dark appearance only. Define these as CSS custom properties on `:root` and use n
   (`#0d0f0e` to `#131815` subtle top-to-bottom gradient), ring at ~52% of the tile, optically
   centred, crisp at 16 px (simplify the stroke at small sizes; tray icon: ring + stroke only, no
   tile, readable on light and dark taskbars).
-* **Background animation** (`rain.js`, `<canvas>`): sparse columns of half-width katakana and
-  digits drifting slowly downward in `--accent` at very low alpha (overall ≈ 6–8% visibility),
-  heads only slightly brighter, a radial mask that fades it out behind the centre content so text
-  stays perfectly clean. ≤ 24 fps, devicePixelRatio aware, pauses when hidden. Only on the pairing
-  screen and first-run setup. In setup, which is a tall column and not a small centred card, the
-  mask covers the whole column, and on windows narrower than 760 px (phones), where the column
-  fills the screen, the animation is not shown at all. Off when `prefers-reduced-motion` or
-  Settings → General → "Background animation" (`digitalRain`) is off.
+* **Background animation** (`rain.js`, `<canvas>`): columns of half-width katakana and digits
+  falling in `--accent`. Since 2.1 it runs in the main pane too (the owner asked for it back), in
+  two strengths chosen in Settings → General → "Background animation" (Off / Quiet / Full; the
+  settings `digitalRain` and `rainStrength`, see `rainLevel()`):
+  * **Quiet** (the default): sparse, slow, very low alpha (overall ≈ 6–8% visibility), heads only
+    slightly brighter.
+  * **Full**: denser and faster, clear trails with a bright head, as in the film. Still flat: no
+    glow, no blur.
+
+  The rule that does not bend: **text is never drawn over moving glyphs.** A CSS mask on the canvas
+  keeps the animation out from behind content:
+  * pairing screen and first-run setup: a radial mask behind the centred card; in setup, a tall
+    column, the mask covers the whole column, and under 760 px (phones) the animation is not shown;
+  * new-chat screen (`.main.is-empty`): a radial mask around the greeting, message box and chips;
+    on a phone the animation keeps to the top and bottom of the screen;
+  * a conversation: only the side margins, outside the text column (`--content-w` plus a soft
+    64 px edge); under 1100 px, where there are no margins, it is not shown.
+
+  The canvas sits under everything in `.main` (`z-index: -1` inside `isolation: isolate`), below
+  the top bar. ≤ 24 fps, devicePixelRatio aware, pauses when the page is hidden. Off under
+  `prefers-reduced-motion` whatever the setting. The page keeps the level in `localStorage`
+  (`digitalRain`, `rainStrength`) so the sign-in screen can show it before the settings load.
 * **Greeting decode**: on a new chat the greeting's characters resolve from random glyphs into
   the final text once, left to right, within ~450 ms (mono glyphs during the scramble, final text
   in the sans font). Instant when reduced motion is on.
@@ -142,7 +158,8 @@ Desktop (≥ 900 px):
     (14 px, weight 500; click to rename inline) with a chevron menu (Star, Rename, Delete); on the
     right a small connection indicator (only visible when not perfectly connected, or as a remote
     badge when signed in from another device).
-  * **New chat / empty state**: no background animation. Vertically centred block (slightly above
+  * **New chat / empty state**: the background animation around the edges, never behind the
+    block itself. Vertically centred block (slightly above
     centre): 28 px logo mark, greeting "Good evening, Alex" (Settings.userName and local time;
     "Good evening" alone if no name) with the decode reveal, the composer under it (max width
     680 px), and 4 suggestion chips below ("Explain a concept", "Write code", "Summarize text",
@@ -198,7 +215,7 @@ Desktop (≥ 900 px):
   accent when on. Buttons: primary (accent fill), secondary (`--surface` + border), ghost, and
   destructive (danger text; danger fill only inside confirm dialogs).
   * **General**: your name, open chat at startup, start with Windows, open as app window vs
-    browser, Enter to send, background animation.
+    browser, Enter to send, background animation (Off / Quiet / Full).
   * **Models**: installed list (size, quant, fit, state; per-model settings sheet: context size
     select [Auto, 4K, 8K, 16K, 32K, 64K, 128K, Max], GPU layers [Auto, All, number], thinking
     [Auto, On, Off], temperature/top-p/top-k/min-p sliders with a "Reset" link, system prompt,

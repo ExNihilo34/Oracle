@@ -1099,6 +1099,7 @@ class Fake(ScreenFake):
             "enginePath": "",
             "checkUpdates": True,
             "digitalRain": True,
+            "rainStrength": "quiet",
             "sendWithEnter": True,
             "webSearch": True,
             "webSearchDefault": False,

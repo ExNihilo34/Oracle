@@ -3,6 +3,7 @@
 import { api, readSSE } from '../api.js';
 import { renderMarkdown, renderMarkdownBlocks, normalizeMarkdown } from '../markdown.js';
 import { PACE, newReveal, feedReveal, revealStep, revealAll, gateAt, gateOpen } from './typewriter.js';
+import { startRain, rainLevel } from '../rain.js';
 import { h, icon, mark, iconButton, clear, fmtNumber, greetingFor, kbd, copyText, announce, isIOS, isStandalone, isPhone, reducedMotion, storage } from './dom.js';
 import { state, set, on, notify, navigate } from './store.js';
 import { openMenu } from './overlay.js';
@@ -134,8 +135,22 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const jumpBtn = h('button', { type: 'button', class: 'jump-btn', 'aria-label': 'Scroll to the latest message', 'data-tip': 'Jump to latest', hidden: true }, icon('arrowDown', 16));
   const dock = h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, jumpBtn, queueRows.el, composer.el, composer.statusEl));
 
+  // The background animation (rain.js): behind the new-chat screen and in the margins of a
+  // conversation; app.css keeps it out from behind the text.
+  const rainCanvas = h('canvas', { class: 'rain rain-main', 'aria-hidden': 'true' });
+  let rainAnim = null;
+  let rainKey = '';
+  const syncRain = () => {
+    const level = rainLevel(state.settings);
+    if (level === rainKey) return;
+    rainKey = level;
+    rainAnim?.stop();
+    main.dataset.rain = level;
+    rainAnim = startRain(rainCanvas, { enabled: level !== 'off', level });
+  };
+
   const main = h('main', { class: 'main is-empty', id: 'main' },
-    topbar, banner, scroller,
+    rainCanvas, topbar, banner, scroller,
     h('div', { class: 'empty-spacer top' }), hero, dock, chips, foot, h('div', { class: 'empty-spacer bottom' }));
   composer.attachDropTarget(main);
 
@@ -1604,6 +1619,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   on('chat chatStatus status', renderQueue);
   on('chats', noticeList);
   on('status', () => { if (state.chat?.generating) scheduleRender(); });
+  on('settings', syncRain);
   on('settings', () => {
     if (main.classList.contains('is-empty')) {
       const text = greetingFor(state.settings?.userName);
@@ -1612,6 +1628,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   });
   renderTopbar();
   renderBanner();
+  syncRain();
   decodeGreeting();
   renderFoot();
 

@@ -16,7 +16,7 @@
 import { api } from '../api.js';
 import { h, icon, mark, fmtGB, fmtBytes, progressBar, setProgress, pct, metaLine, keepFocus, radioKeys, announce } from './dom.js';
 import { state, on } from './store.js';
-import { startRain } from '../rain.js';
+import { startRain, rainLevel } from '../rain.js';
 import { toast } from './toasts.js';
 import { onPC, setupDoneElsewhere } from './access.js';
 import { downloadSlot, downloadState, downloadFraction } from './downloads.js';
@@ -68,7 +68,7 @@ export function mountOnboarding(container, { onDone }) {
     h('div', { class: 'screen-brand' }, mark(18), h('span', { class: 'wordmark' }, 'Oracle')),
     h('div', { class: 'screen-inner onboard' }, progress, stepBox));
   container.replaceChildren(screen);
-  const anim = startRain(canvas, { enabled: state.settings?.digitalRain !== false });
+  const anim = startRain(canvas, { enabled: rainLevel(state.settings) !== 'off', level: rainLevel(state.settings) });
 
   let step = 0;
   let hardware = null;

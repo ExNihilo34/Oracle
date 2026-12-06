@@ -158,7 +158,8 @@ def default_settings() -> dict[str, Any]:
         "engineBackend": "auto",
         "enginePath": "",
         "checkUpdates": True,
-        "digitalRain": True,
+        "digitalRain": True,  # the background animation (falling glyphs) is shown at all
+        "rainStrength": "quiet",  # how strong: "quiet" (barely there) or "full"
         "sendWithEnter": True,
         # Tools. Only the PC itself may change these (oracle.gateway.server.PC_ONLY_SETTINGS).
         "webSearch": True,  # the master switch: off = no chat can search the web
@@ -199,6 +200,7 @@ CHOICES = _CHOICES = {
     "remoteMode": ("off", "tailscale", "lan"),
     "engineBackend": ("auto", "cuda", "vulkan", "cpu", "hip", "sycl", "custom"),
     "screenConfirm": ("each",),
+    "rainStrength": ("quiet", "full"),
 }
 
 

@@ -6,7 +6,7 @@
 // On a paired device (not the PC itself) the controls only the PC may use are left out, with one
 // short line saying where to change them instead (see access.js for the list).
 import { api } from '../api.js';
-import { h, icon, mark, iconButton, switchControl, segmented, progressBar, setProgress, keepFocus, fmtBytes, fmtGB, timeAgo, copyText, pct, isPhone, metaLine, fitInfo } from './dom.js';
+import { h, icon, mark, iconButton, switchControl, segmented, progressBar, setProgress, keepFocus, fmtBytes, fmtGB, timeAgo, copyText, pct, isPhone, metaLine, fitInfo, storage } from './dom.js';
 import { state, set, on, navigate } from './store.js';
 import { openModal, openMenu, confirmDialog, promptDialog, choiceDialog } from './overlay.js';
 import { toast } from './toasts.js';
@@ -226,6 +226,12 @@ function generalPage() {
   const openAs = segmented([{ value: 'app', label: 'App window' }, { value: 'browser', label: 'Browser tab' }], s.openAs || 'app',
     (v) => saveSettings({ openAs: v }).catch(() => openAs.setValue(state.settings?.openAs || 'app')), { label: 'Open Oracle as' });
 
+  const rainNow = () => (state.settings?.digitalRain === false ? 'off' : state.settings?.rainStrength === 'full' ? 'full' : 'quiet');
+  const rain = segmented([{ value: 'off', label: 'Off' }, { value: 'quiet', label: 'Quiet' }, { value: 'full', label: 'Full' }], rainNow(),
+    (v) => saveSettings(v === 'off' ? { digitalRain: false } : { digitalRain: true, rainStrength: v })
+      .then(() => { storage('digitalRain', v === 'off' ? '0' : '1'); if (v !== 'off') storage('rainStrength', v); })
+      .catch(() => rain.setValue(rainNow())), { label: 'Background animation' });
+
   const el = h('div', {}, pageHead('General'),
     group('Profile', [row({ label: 'Your name', id: 'set-name', desc: 'Used in the greeting on a new chat.', control: nameInput, cls: 'wrap-control' })]),
     group('On your PC', [
@@ -237,7 +243,7 @@ function generalPage() {
       row({ label: 'Enter to send', desc: s.sendWithEnter === false ? 'Press Ctrl+Enter to send. Enter adds a new line.' : 'Shift+Enter adds a new line.', control: switchControl(s.sendWithEnter !== false, (v, sw) => {
         saveSettings({ sendWithEnter: v }).then(() => { sw.closest('.row').querySelector('.row-desc').textContent = v ? 'Shift+Enter adds a new line.' : 'Press Ctrl+Enter to send. Enter adds a new line.'; }).catch(() => sw.setAttribute('aria-checked', String(!v)));
       }, 'Enter to send') }),
-      row({ label: 'Background animation', desc: 'Faint falling glyphs on the sign-in and setup screens.', control: settingSwitch('digitalRain', 'Background animation') }),
+      row({ label: 'Background animation', desc: 'Falling green glyphs around the chat, never behind text.', control: rain }),
     ]));
 
   if (isRemoteClient()) {

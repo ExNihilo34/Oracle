@@ -105,7 +105,7 @@ _SETTING_LABELS = {
     "openAs": "Open chats in", "remoteMode": "Remote access", "engineBackend": "The llama.cpp version",
     "startAtLogin": "Start with Windows", "openChatOnStartup": "Open chat at startup",
     "autoLoadLastModel": "Load the last model at startup", "requireLoginOnPC": "Require pairing on this PC too",
-    "checkUpdates": "Check for updates", "digitalRain": "Background animation", "sendWithEnter": "Send with Enter",
+    "checkUpdates": "Check for updates", "digitalRain": "Background animation", "rainStrength": "Background animation", "sendWithEnter": "Send with Enter",
     "keepAwake": "Keep this PC awake",
     "webSearch": "Web search", "webSearchDefault": "Web search in new chats",
     "searxngUrl": "The address of your own search service", "screenControl": "Screen control",

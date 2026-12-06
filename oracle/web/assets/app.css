@@ -1358,6 +1358,30 @@ ul, ol { margin: 0; padding: 0; }
 @media (max-width: 759px) {
   .screen:has(.onboard) .rain { display: none; }
 }
+/* The main pane's animation lies under everything in the pane (the pane is its own stacking
+   context). On the new-chat screen it is everywhere but behind the greeting and the message box;
+   in a conversation it stays in the side margins: the text column, with a soft edge, is masked
+   out, so no glyph is ever behind a word. Narrow windows, where the column is the pane: none. */
+.main { isolation: isolate; }
+.rain.rain-main {
+  position: absolute; z-index: -1; left: 0; right: 0; bottom: 0; top: calc(var(--topbar-h) + var(--safe-top));
+  width: 100%; height: calc(100% - var(--topbar-h) - var(--safe-top));
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(50% - var(--content-w) / 2 - 72px), transparent calc(50% - var(--content-w) / 2 - 8px), transparent calc(50% + var(--content-w) / 2 + 8px), #000 calc(50% + var(--content-w) / 2 + 72px));
+  mask-image: linear-gradient(to right, #000 0, #000 calc(50% - var(--content-w) / 2 - 72px), transparent calc(50% - var(--content-w) / 2 - 8px), transparent calc(50% + var(--content-w) / 2 + 8px), #000 calc(50% + var(--content-w) / 2 + 72px));
+}
+.main.is-empty .rain.rain-main {
+  -webkit-mask-image: radial-gradient(ellipse 460px 300px at 50% 44%, transparent 0%, transparent 62%, #000 100%);
+  mask-image: radial-gradient(ellipse 460px 300px at 50% 44%, transparent 0%, transparent 62%, #000 100%);
+}
+@media (max-width: 1099px) {
+  .main:not(.is-empty) .rain.rain-main { display: none; }
+}
+@media (max-width: 759px) {
+  .main.is-empty .rain.rain-main {
+    -webkit-mask-image: linear-gradient(to bottom, #000 0, transparent 18%, transparent 78%, #000 100%);
+    mask-image: linear-gradient(to bottom, #000 0, transparent 18%, transparent 78%, #000 100%);
+  }
+}
 .screen-inner { position: relative; z-index: 1; width: 100%; margin: auto 0; display: flex; flex-direction: column; }
 .screen-brand { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--s2); align-self: flex-start; margin-bottom: var(--s8); }
 

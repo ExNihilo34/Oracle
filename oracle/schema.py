@@ -568,7 +568,8 @@ class Settings(TypedDict, total=False):
     engineBackend: str  # auto | cuda | vulkan | cpu | hip | sycl | custom
     enginePath: str  # used when engineBackend == "custom"
     checkUpdates: bool
-    digitalRain: bool  # faint falling-glyph animation on the sign-in and setup screens
+    digitalRain: bool  # the falling-glyph background animation is on (main pane, sign-in, setup)
+    rainStrength: str  # "quiet" | "full": how strong the animation is
     sendWithEnter: bool  # Enter sends, Shift+Enter = new line (default True)
     # Tools (all of them can only be changed on the PC itself)
     webSearch: bool  # web search can be switched on in chats (default True); off: no chat searches

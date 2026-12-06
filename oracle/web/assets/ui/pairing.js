@@ -32,7 +32,7 @@ export const HINT_PC = 'On this PC, right-click the Oracle icon in the taskbar a
  * Mount the pairing screen into container. opts: {code, autoSubmit, onPaired(result), rain, local}
  * (local: this is the PC itself, from /api/auth). Returns {destroy()}.
  */
-export function mountPairing(container, { code = '', autoSubmit = false, onPaired, rain = true, local = false }) {
+export function mountPairing(container, { code = '', autoSubmit = false, onPaired, rain = true, rainStrength = 'quiet', local = false }) {
   const canvas = h('canvas', { class: 'rain', 'aria-hidden': 'true' });
   const codeInput = h('input', {
     class: 'input code-input', id: 'pair-code', type: 'text', inputmode: 'text', autocomplete: 'one-time-code',
@@ -58,7 +58,7 @@ export function mountPairing(container, { code = '', autoSubmit = false, onPaire
       h('p', { class: 'lead' }, 'Enter the code shown on your PC to use Oracle on this device.'),
       form));
   container.replaceChildren(screen);
-  const anim = startRain(canvas, { enabled: rain });
+  const anim = startRain(canvas, { enabled: rain, level: rainStrength === 'full' ? 'full' : 'quiet' });
 
   let busy = false;
   const setBusy = (b) => {

@@ -444,6 +444,7 @@ function showPairing() {
     code,
     autoSubmit: !!code,
     rain: storage('digitalRain') !== '0',
+    rainStrength: storage('rainStrength') === 'full' ? 'full' : 'quiet',
     local: !!state.auth?.local,
     onPaired: () => {
       screen?.destroy?.();
@@ -485,6 +486,7 @@ async function startApp() {
       api.get('/api/settings').then((settings) => {
         set({ settings });
         storage('digitalRain', settings && settings.digitalRain === false ? '0' : '1');
+        storage('rainStrength', settings && settings.rainStrength === 'full' ? 'full' : 'quiet');
       }),
       api.get('/api/status').then((status) => { if (!state.status) set({ status }); }),
     ]);
