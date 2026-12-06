@@ -348,7 +348,7 @@ class RememberTool(_RunnerTool):
         if not note:
             return ToolResult("Give the note to save.", ok=False, invalid=True, error="No note was given")
         try:
-            await self.runner.remember(self.project_id, subject or "Notes", note)
+            await self.runner.remember(self.project_id, subject or "Notes", note, self.chat_id)
         except UserError as exc:
             return ToolResult(exc.message, ok=False, error=exc.message)
         return ToolResult("Saved in the project's memory.", summary=clean_name(note, 80))
@@ -476,7 +476,8 @@ class ThreadRunner:
       stops the reply being written there; ``generating(chat_id)`` and ``busy()`` say whether a
       reply is being written in that chat, or in any.
     * ``project_name(project_id)`` is the project's name, or None when it doesn't exist.
-    * ``remember(project_id, subject, note)`` saves a line in the project's memory.
+    * ``remember(project_id, subject, note)`` saves a line in the project's memory (true when the
+      line is new); ``noted(project_id, subject, note, chat)`` is then told which chat saved it.
     * ``made(chat_id)`` lists the artifacts a chat made (summaries with ``title`` and ``kind``).
     * ``web_default()`` says whether a new thread gets web search (the setting for new chats).
     * ``blocked()`` is True while nothing may be sent (screen control is running).
@@ -487,6 +488,7 @@ class ThreadRunner:
                  stop: Callable[[str], Awaitable[None]], generating: Callable[[str], bool],
                  busy: Callable[[], bool], project_name: Callable[[str], Optional[str]],
                  remember: Optional[Callable[[str, str, str], Any]] = None,
+                 noted: Optional[Callable[[str, str, str, dict], Any]] = None,
                  made: Optional[Callable[[str], list[dict]]] = None,
                  web_default: Optional[Callable[[], bool]] = None,
                  blocked: Optional[Callable[[], bool]] = None,
@@ -500,6 +502,7 @@ class ThreadRunner:
         self._busy = busy
         self._project_name = project_name
         self._remember = remember
+        self._noted = noted
         self._made = made
         self._web_default = web_default
         self._blocked = blocked
@@ -731,10 +734,15 @@ class ThreadRunner:
         self._wake.set()
         return chat
 
-    async def remember(self, project_id: str, subject: str, note: str) -> None:
+    async def remember(self, project_id: str, subject: str, note: str, chat_id: str = "") -> None:
+        """Save a line in the project's memory. ``chat_id``: the chat or thread that saves it,
+        so that the memory's "Learned lately" can say where the line came from."""
         if self._remember is None:
             raise UserError("Memory is switched off.", 409)
-        await asyncio.to_thread(self._remember, project_id, subject, note)
+        new = await asyncio.to_thread(self._remember, project_id, subject, note)
+        if new and self._noted is not None:
+            title = next((s.get("title") or "" for s in self._store.list() if s["id"] == chat_id), "")
+            self._noted(project_id, subject, note, {"id": chat_id, "title": title})
 
     async def project_chat(self, project_id: str) -> Chat:
         """The project's own chat; it is made the first time somebody asks for it."""
@@ -1102,6 +1110,8 @@ class ThreadRunner:
         last = messages[-1] if messages else None
         if info.get("state") == "queued":
             def begin(i: dict) -> None:
+                if i.get("state") != "queued":  # (stopped while it was its turn)
+                    return
                 i["state"] = "working"
                 i.setdefault("startedAt", now_iso())
 
@@ -1117,6 +1127,10 @@ class ThreadRunner:
         else:
             text = RESUME if info.get("state") == "queued" else GO_ON_OR_FINISH if self._idle.get(chat_id) else GO_ON
             start = lambda: self._send(chat_id, text, VIA_GO_ON)  # noqa: E731
+        # "Stop" may have arrived while this turn was prepared: a stopped thread writes nothing.
+        now = next((x["thread"].get("state") for x in self._threads() if x["id"] == chat_id), "")
+        if now != "working":
+            return
         msg, error, offered = await self._reply(chat_id, start)
         await self._after_turn(chat_id, msg, error, offered)
 
@@ -1180,7 +1194,7 @@ class ThreadRunner:
             return
         title = clean_name(chat.get("title") or "", 60)
         try:
-            await self.remember(project_id, MEMORY_RESULTS, f"{title}: {result}")
+            await self.remember(project_id, MEMORY_RESULTS, f"{title}: {result}", chat.get("id") or "")
         except Exception:  # noqa: BLE001
             log.debug("Keeping a thread's result failed", exc_info=True)
 

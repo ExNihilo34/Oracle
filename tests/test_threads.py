@@ -498,6 +498,38 @@ async def test_stop_resume_and_done(world: Any) -> None:
         await w.runner.action("d" * 16, "stop")
 
 
+async def test_stop_pressed_just_as_a_thread_starts_wins(world: Any) -> None:
+    """The runner has picked the thread and is about to write: Stop still stops it, nothing is written."""
+    w = world(worker)
+    # Stopped between "it is this thread's turn" and its first word.
+    chat = await w.runner.start_thread(PID, "Plan the kitchen", "Write a plan.")
+    real_change = w.runner.change
+    hit = {"n": 0}
+
+    async def change(chat_id: str, edit: Any) -> Any:
+        out = await real_change(chat_id, edit)
+        if chat_id == chat["id"] and out["thread"]["state"] == "working" and not hit["n"]:
+            hit["n"] += 1
+            await w.runner.action(chat_id, "stop")
+        return out
+
+    w.runner.change = change  # type: ignore[method-assign]
+    await w.until(lambda: hit["n"] == 1)
+    await w.settle()
+    assert w.state(chat["id"]) == "stopped"
+    assert w.store.get(chat["id"])["messages"] == [], "a stopped thread wrote anyway"
+    # Stopped before its turn came at all: it is never begun.
+    w.runner.change = real_change  # type: ignore[method-assign]
+    second = await w.runner.start_thread(PID, "Plan the bath", "Write a plan.")
+    await w.runner.action(second["id"], "stop")
+    await w.settle()
+    assert w.state(second["id"]) == "stopped" and w.store.get(second["id"])["messages"] == []
+    # Run again, both work as usual.
+    await w.runner.action(chat["id"], "resume")
+    await w.settle()
+    assert w.state(chat["id"]) == "review"
+
+
 async def test_stop_pressed_in_the_chat_stops_the_thread(world: Any) -> None:
     gate = asyncio.Event()
 

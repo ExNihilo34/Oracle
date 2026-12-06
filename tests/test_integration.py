@@ -703,3 +703,177 @@ async def test_a_project_in_each_mode(oracle_app, monkeypatch):
         final = (await _ask(c, stale["id"], "What does the car need?"))["message"]
         last = (await _mock_stats(app))["last_request"]
         assert "sources" not in final and all(m["role"] != "system" for m in last["messages"])
+
+
+# -- Oracle 2.1: artifacts, memory, the project chat and its threads --------------------------------
+
+
+async def _thread_in(c: Http, project_id: str, title: str, states: tuple[str, ...]):
+    detail = await c.json("GET", f"/api/projects/{project_id}")
+    found = next((t for t in detail.get("threads", []) if t["title"] == title), None)
+    return found if found and found["thread"]["state"] in states and not found.get("generating") else None
+
+
+async def test_a_project_chat_starts_a_thread_that_works_by_itself_and_reports_back(oracle_app, monkeypatch):
+    monkeypatch.setenv("MOCKLLAMA_SPEED", "10")
+    app, port = oracle_app
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        st = await _download_and_load(c, TOOLS_MODEL)
+        assert {"artifacts", "memory", "threads"} <= set(st["features"])
+        assert st["threads"]["working"] == "" and st["threads"]["queued"] == 0
+        project = await c.json("POST", "/api/projects", {"name": "Roof"}, expect=201)
+        pchat = await c.json("POST", f"/api/projects/{project['id']}/chat")
+        assert pchat["kind"] == "project-chat" and pchat["projectId"] == project["id"]
+        assert (await c.json("POST", f"/api/projects/{project['id']}/chat"))["id"] == pchat["id"]
+
+        # The project chat is offered the coordinator's tools; it starts a thread with one of them.
+        task = 'mock:tool finish {"summary": "Offer B is the cheapest by 400."}'
+        got = await _ask(c, pchat["id"], "mock:tool start_thread " + json.dumps({"title": "Compare the offers", "task": task}))
+        (step,) = got["message"]["steps"]
+        assert (step["kind"], step["tool"], step["status"]) == ("thread", "start_thread", "done")
+        assert step["title"] == "Started a thread" and step["detail"] == "Compare the offers"
+        assert got["message"]["stepsSummary"].endswith("Started a thread")
+
+        # The thread works by itself: its task is its first message, it calls finish, and is ready to review.
+        thread = await _wait(lambda: _thread_in(c, project["id"], "Compare the offers", ("review",)), 40,
+                             "the thread to finish its task")
+        assert thread["kind"] == "thread" and thread["thread"]["result"] == "Offer B is the cheapest by 400."
+        assert thread["thread"]["parentId"] == pchat["id"]
+        full = await c.json("GET", f"/api/chats/{thread['id']}")
+        assert full["messages"][0]["role"] == "user" and full["messages"][0]["via"] == "oracle:task"
+        assert task in full["messages"][0]["content"]
+        steps = [x for m in full["messages"] for x in m.get("steps", [])]
+        assert [(x["tool"], x["status"]) for x in steps] == [("finish", "done")]
+
+        # It reports to the project chat, which answers the report by itself.
+        async def reported():
+            chat = await c.json("GET", f"/api/chats/{pchat['id']}")
+            via = [m.get("via", "") for m in chat["messages"]]
+            return chat if "oracle:report" in via and chat["messages"][-1]["role"] == "assistant" \
+                and not chat.get("generating") else None
+
+        chat = await _wait(reported, 40, "the report and the project chat's answer to it")
+        report = next(m for m in chat["messages"] if m.get("via") == "oracle:report")
+        assert "Compare the offers" in report["content"] and "Offer B is the cheapest by 400." in report["content"]
+        st = await c.status()
+        assert st["threads"]["review"] == 1 and st["threads"]["working"] == ""
+        listed = {p["id"]: p for p in await c.json("GET", "/api/projects")}
+        assert (listed[project["id"]]["threads"], listed[project["id"]]["review"]) == (0, 1)  # (at work, to look at)
+        # Neither kind of chat is in the way among the person's own chats of the project.
+        assert listed[project["id"]]["chats"] == 0
+
+        # Marked as done, it no longer asks for the person.
+        done = await c.json("POST", f"/api/chats/{thread['id']}/thread", {"action": "done"})
+        assert done["thread"]["state"] == "done"
+        assert (await c.status())["threads"]["review"] == 0
+
+        # A thread started by hand, stopped before it gets anywhere, can be run again.
+        mine = await c.json("POST", f"/api/projects/{project['id']}/threads",
+                            {"title": "List the permits", "task": 'mock:tool finish {"summary": "Two permits."}'}, expect=201)
+        assert mine["thread"]["startedBy"] == "pc" and mine["thread"]["state"] in ("queued", "working")
+        stopped = await c.json("POST", f"/api/chats/{mine['id']}/thread", {"action": "stop"})
+        assert stopped["thread"]["state"] == "stopped"
+        refused = await c.json("POST", f"/api/chats/{mine['id']}/thread", {"action": "answer", "answer": "x"}, expect=409)
+        assert isinstance(refused["error"], str)
+        again = await c.json("POST", f"/api/chats/{mine['id']}/thread", {"action": "resume"})
+        assert again["thread"]["state"] in ("queued", "working")
+        await _wait(lambda: _thread_in(c, project["id"], "List the permits", ("review",)), 40, "the thread run again")
+
+        # A plain chat has no thread to steer, and deleting the project takes its threads with it.
+        plain = await c.json("POST", "/api/chats", {})
+        await c.json("POST", f"/api/chats/{plain['id']}/thread", {"action": "stop"}, expect=409)
+        await c.json("DELETE", f"/api/projects/{project['id']}?chats=delete")
+        ids = {x["id"] for x in await c.json("GET", "/api/chats")}
+        assert not ids & {pchat["id"], thread["id"], mine["id"]}
+        assert (await c.status())["threads"]["queued"] == 0
+
+
+async def test_memory_reaches_the_model_and_a_thread_saves_to_its_project(oracle_app, monkeypatch):
+    monkeypatch.setenv("MOCKLLAMA_SPEED", "10")
+    app, port = oracle_app
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        await _download_and_load(c, TOOLS_MODEL)
+        await c.json("PUT", "/api/settings", {"memory": True, "memoryAuto": False})
+        note = await c.json("POST", "/api/memory/notes", {"name": "About you", "text": "- Alex keeps bees."}, expect=201)
+        memory = await c.json("GET", "/api/memory")
+        assert [n["id"] for n in memory["notes"]] == [note["id"]] and "memory" in memory["folder"]
+
+        # Oracle's own memory is part of what every chat is told.
+        chat = await c.json("POST", "/api/chats", {})
+        await _ask(c, chat["id"], "hello")
+        system = (await _mock_stats(app))["last_request"]["messages"][0]
+        assert system["role"] == "system" and "Alex keeps bees." in system["content"]
+
+        # A thread saves to its project's memory, and another chat of the project reads it:
+        # the memory is Oracle's, not the model's.
+        project = await c.json("POST", "/api/projects", {"name": "Garden"}, expect=201)
+        task = 'mock:tool remember {"subject": "Decisions", "note": "The hives go behind the shed."}'
+        await c.json("POST", f"/api/projects/{project['id']}/threads", {"title": "Place the hives", "task": task}, expect=201)
+
+        async def saved():
+            found = await c.json("GET", f"/api/projects/{project['id']}/memory")
+            return found if found["notes"] else None
+
+        found = await _wait(saved, 40, "the thread to save to the project's memory")
+        assert [n["name"] for n in found["notes"]] == ["Decisions"]
+        learned = found["recent"][0]
+        assert (learned["fact"], learned["action"], learned["subject"]) == ("The hives go behind the shed.", "remember", "Decisions")
+        assert learned["chatTitle"] == "Place the hives", "a saved line says which thread it came from"
+        text = (await c.json("GET", f"/api/projects/{project['id']}/memory/notes/{found['notes'][0]['id']}"))["text"]
+        assert "The hives go behind the shed." in text
+        thread = (await c.json("GET", f"/api/projects/{project['id']}"))["threads"][0]
+        await c.json("POST", f"/api/chats/{thread['id']}/thread", {"action": "stop"})
+        await _wait(lambda: _thread_in(c, project["id"], "Place the hives", ("stopped",)), 20, "the thread to stop")
+
+        inside = await c.json("POST", "/api/chats", {"projectId": project["id"]})
+        await _ask(c, inside["id"], "hello")
+        system = (await _mock_stats(app))["last_request"]["messages"][0]["content"]
+        assert "The hives go behind the shed." in system and "Alex keeps bees." in system
+        outside = await c.json("POST", "/api/chats", {})
+        await _ask(c, outside["id"], "hello")
+        system = (await _mock_stats(app))["last_request"]["messages"][0]["content"]
+        assert "The hives go behind the shed." not in system, "a project's memory stays in the project"
+
+        # Switched off, nothing of it is told to the model; the notes stay.
+        await c.json("PUT", "/api/settings", {"memory": False})
+        await _ask(c, outside["id"], "hello again")
+        system = (await _mock_stats(app))["last_request"]["messages"][0]["content"]
+        assert "Alex keeps bees." not in system
+        assert (await c.json("GET", "/api/memory"))["notes"]
+
+
+@pytest.mark.artifact_guide
+async def test_an_artifact_in_a_reply_is_kept_with_its_versions(oracle_app, monkeypatch):
+    monkeypatch.setenv("MOCKLLAMA_SPEED", "10")
+    app, port = oracle_app
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        await _download_and_load(c, TOOLS_MODEL)
+        chat = await c.json("POST", "/api/chats", {})
+        got = await _ask(c, chat["id"], "hello")
+        system = (await _mock_stats(app))["last_request"]["messages"][0]["content"]
+        assert "Artifact:" in system, "the model is told how to make an artifact"
+        assert "artifacts" not in got["message"]
+
+        # What the reply holds is kept as the PC keeps it (the stand-in can't write one by itself).
+        message = got["message"]
+        text = "Here it is.\n\nArtifact: Bee calendar\n```html\n<!doctype html><title>Bees</title><h1>March</h1>\n```\n"
+        refs = app.artifact_store.seal(chat["id"], message["id"], text, model_name="mock")
+        assert [(r["title"], r["kind"], r["version"]) for r in refs] == [("Bee calendar", "html", 1)]
+        listed = (await c.json("GET", f"/api/artifacts?chat={chat['id']}"))["artifacts"]
+        assert [(a["title"], a["chatId"]) for a in listed] == [("Bee calendar", chat["id"])]
+        aid = listed[0]["id"]
+        saved = await c.json("POST", f"/api/artifacts/{aid}/versions", {"content": "<h1>April</h1>"}, expect=201)
+        assert [v["n"] for v in saved["history"]] == [1, 2] and saved["history"][1]["by"] == "pc"
+        async with c.s.get(f"{c.base}/api/artifacts/{aid}/versions/2/view", headers={"Origin": c.base}) as r:
+            assert r.status == 200 and "<h1>April</h1>" in await r.text()
+            assert r.headers["Content-Security-Policy"].startswith("sandbox allow-scripts;")
+        async with c.s.get(f"{c.base}/api/artifacts/{aid}/versions/1/download", headers={"Origin": c.base}) as r:
+            assert r.status == 200 and "attachment" in r.headers["Content-Disposition"]
+            assert "March" in await r.text()
+        # Deleting the chat takes what it made with it.
+        await c.json("DELETE", f"/api/chats/{chat['id']}")
+        assert (await c.json("GET", "/api/artifacts"))["artifacts"] == []
+        await c.json("GET", f"/api/artifacts/{aid}", expect=404)

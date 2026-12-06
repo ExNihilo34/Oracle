@@ -647,7 +647,7 @@ async function desktopApp(browser, base) {
     assert(!cookies.some((c) => c.name === 'oracle_token'), 'creating an API key set a sign-in cookie on the PC');
     const auth = await page.evaluate(() => fetch('/api/auth').then((r) => r.json()));
     assert(auth.local === true && !auth.device, `the PC is now signed in as a device: ${JSON.stringify(auth)}`);
-    await dlg.getByRole('button', { name: 'Done' }).click();
+    await dlg.getByRole('button', { name: 'Done', exact: true }).click();
     await dlg.waitFor({ state: 'detached' });
     assert(!(await page.content()).includes(token), 'the key is still on the page after closing the dialog');
     const keyRow = page.locator('.settings-page .device-row', { hasText: 'VS Code' });
@@ -3796,7 +3796,7 @@ async function projectsPart(browser, base, P) {
       const add = await hitSize(page, '.full-sheet .files-add');
       assert(add && add.h >= 43.5, `"Add files" is ${add && `${add.w}x${add.h}`} to a finger`);
       await shot(page, S, 'files-sheet');
-      await tap(page.getByRole('button', { name: 'Done' }));
+      await tap(page.getByRole('button', { name: 'Done', exact: true }));
       await page.locator('.full-sheet').waitFor({ state: 'detached' });
       const row = await hitSize(page, '.proj-row');
       assert(row.h >= 44, `a phone row is ${row.h} px high`);
@@ -3973,7 +3973,7 @@ async function projectsPart(browser, base, P) {
     await tap(page.locator('.dialog').getByRole('button', { name: 'Remove' }));
     await row.waitFor({ state: 'detached' });
     if (phone) {
-      await tap(page.getByRole('button', { name: 'Done' }));
+      await tap(page.getByRole('button', { name: 'Done', exact: true }));
       await page.locator('.full-sheet').waitFor({ state: 'detached' });
     }
   });
@@ -4127,7 +4127,7 @@ async function projectsPart(browser, base, P) {
     assert(made === 0, `${made} element(s) made from outside strings`);
     await shot(page, S, 'hostile');
     if (phone) {
-      await tap(page.getByRole('button', { name: 'Done' }));
+      await tap(page.getByRole('button', { name: 'Done', exact: true }));
       await page.locator('.full-sheet').waitFor({ state: 'detached' });
     }
     await fetch(`${base}/api/projects/${id}`, { method: 'DELETE' });
@@ -4349,7 +4349,7 @@ async function v21Part(browser, base, P) {
     await page.keyboard.press('Escape');
     if (await page.locator('.art-panel').isVisible()) await tap(page.locator('.art-panel').getByRole('button', { name: 'Close' }).first());
     await page.locator('.art-panel').waitFor({ state: 'hidden' });
-    if (phone && await page.locator('.full-sheet').count()) await tap(page.getByRole('button', { name: 'Done' }));
+    if (phone && await page.locator('.full-sheet').count()) await tap(page.getByRole('button', { name: 'Done', exact: true }));
   });
 
   await step(page, P, 'memory: a project keeps notes that every thread wrote to, and you can edit them', async () => {

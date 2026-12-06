@@ -325,6 +325,7 @@ class App:
             regenerate=lambda chat_id: self.chat_manager.regenerate(chat_id, via="oracle"),
             stop=self.chat_manager.stop, generating=self.chat_manager.generating, busy=self.chat_manager.busy,
             project_name=self._project_name, remember=self._project_remember,
+            noted=lambda scope, subject, note, chat: self.keeper.noted(scope, subject, note, chat),
             made=lambda chat_id: self.artifact_store.list([chat_id]),
             web_default=lambda: self.config.get()["settings"].get("webSearch") is True
             and self.config.get()["settings"].get("webSearchDefault") is True,
@@ -2262,12 +2263,16 @@ class App:
         person's answer to a thread's question (``via`` is then "pc" or a device id)."""
         return await self.chat_manager.send(chat_id, text, [], from_pc=via == "pc", via=via)
 
-    def _project_remember(self, project_id: str, subject: str, note: str) -> None:
-        """A thread or the project chat saves a line in the project's memory (in a worker thread)."""
+    def _project_remember(self, project_id: str, subject: str, note: str) -> bool:
+        """A thread or the project chat saves a line in the project's memory (in a worker thread).
+        True when the line is new."""
         if self.config.get()["settings"].get("memory") is not True:
             raise UserError("Memory is switched off in Settings.", 409)
-        if self.memory_store.remember(project_id, subject, note) is not None and self.loop is not None:
+        if self.memory_store.remember(project_id, subject, note) is None:
+            return False
+        if self.loop is not None:
             self.loop.call_soon_threadsafe(self._memory_changed, project_id)
+        return True
 
     async def project_chat(self, project_id: str, *, by: str = "pc") -> Chat:
         chat = await self.threads.project_chat(project_id)

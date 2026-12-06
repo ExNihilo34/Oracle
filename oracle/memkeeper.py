@@ -193,6 +193,12 @@ class MemoryKeeper:
                  "chatId": chat.get("id") or "", "chatTitle": str(chat.get("title") or "")[:120]}
         self._state["recent"][scope] = [entry, *self._state["recent"].get(scope, [])][:MAX_RECENT]
 
+    def noted(self, scope: str, subject: str, fact: str, chat: dict) -> None:
+        """A thread or a project chat saved this line itself (its ``remember`` tool): it is listed
+        with what Oracle learned, so the person sees where every line came from."""
+        self._record(scope, "remember", subject, fact, chat)
+        self._write_state()
+
     # -- lifecycle -------------------------------------------------------------
 
     def start(self) -> None:
