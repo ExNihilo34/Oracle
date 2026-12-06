@@ -529,6 +529,10 @@ class Toolkit:
         notices: list[str] = []
 
         screen_ok, screen_notice = self._screen_gate(chat, from_pc=from_pc, model_id=model_id, caps=caps)
+        if chat.get("kind"):
+            # A project's own chat or a thread works without anybody watching: it never gets the
+            # mouse and keyboard, even if somebody switched screen control on in that chat.
+            screen_ok, screen_notice = False, ""
         if screen_ok and caps is not None:
             return await self._screen_plan(chat, model_id=model_id, caps=caps, newest=newest)
         if screen_notice:

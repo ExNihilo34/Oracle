@@ -768,6 +768,20 @@ async def test_a_reply_that_may_not_use_the_screen_is_an_ordinary_one(tmp_path: 
         assert any(n.startswith(screen_mod.SKIPPED_NOTICE.split("{")[0]) for n in plan.notices), plan.notices
 
 
+@pytest.mark.parametrize("kind", ["thread", "project-chat"])
+async def test_a_thread_or_project_chat_never_gets_the_screen(tmp_path: Path, kind: str) -> None:
+    """They work without anybody watching: even armed, from the PC, with a tested model."""
+    kit, fake, stopped = screen_toolkit(tmp_path)
+    kit.screen.arm("c0ffee01")
+    chat = _chat("Open Notepad and type hello.")
+    chat["kind"] = kind
+    plan = await kit.plan(chat, from_pc=True, model_id=MODEL)
+    assert "computer" not in names(plan) and plan.session is None
+    assert fake.inputs == [] and stopped == []
+    chat.pop("kind")
+    assert names(await kit.plan(chat, from_pc=True, model_id=MODEL)) == ["computer"]
+
+
 async def test_the_owed_notice_reaches_a_reply_to_a_device(tmp_path: Path) -> None:
     from oracle import screen as screen_mod
 
