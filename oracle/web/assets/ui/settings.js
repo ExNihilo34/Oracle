@@ -1,6 +1,7 @@
 // Settings: a centred dialog with a left nav on desktop; a full-screen sheet with a grouped list on
 // phones. Pages: General, Models (installed, per-model settings, folders, Download), Tools (web
-// search, and screen control from ui/screenbar.js; only with "tools" in Status.features), Connect iPhone (called Devices on
+// search, and screen control from ui/screenbar.js; only with "tools" in Status.features), Memory
+// (only with "memory" there; the notes open in ui/memory.js), Connect iPhone (called Devices on
 // other devices), Remote access, llama.cpp, Logs, About.
 //
 // On a paired device (not the PC itself) the controls only the PC may use are left out, with one
@@ -16,6 +17,8 @@ import { openApiKeyDialog } from './apikey.js';
 import { downloadSlot, downloadState } from './downloads.js';
 import { openFolderPicker } from './folderpicker.js';
 import { screenSettings } from './screenbar.js';
+import { openMemory, loadMemory } from './memory.js';
+import { T as MEMORY_T, memoryLine, recentOf } from './memorystate.js';
 
 const REPO_URL = 'https://github.com/ExNihilo34/oracle';
 const DOCS_URL = 'https://github.com/ExNihilo34/oracle/tree/main/docs';
@@ -25,6 +28,7 @@ export const TABS = [
   { id: 'general', label: 'General', icon: 'sliders' },
   { id: 'models', label: 'Models', icon: 'cube' },
   { id: 'tools', label: 'Tools', icon: 'tool', feature: 'tools' },
+  { id: 'memory', label: 'Memory', icon: 'bookmark', feature: 'memory' },
   { id: 'iphone', label: 'Connect iPhone', remoteLabel: 'Devices', icon: 'phone' },
   { id: 'remote', label: 'Remote access', icon: 'globe' },
   { id: 'engine', label: 'llama.cpp', icon: 'chip' },
@@ -199,6 +203,9 @@ export async function addModelFolder(path) {
   api.post('/api/models/rescan', {}).catch(() => {});
 }
 
+/** Does the PC have this part of Oracle (Status.features)? */
+const hasFeature = (name) => Array.isArray(state.status?.features) && state.status.features.includes(name);
+
 function settingSwitch(key, label) {
   if (PC_ONLY_SETTINGS.includes(key) && isRemoteClient()) return null; // the PC would refuse it (403)
   return switchControl(state.settings?.[key] !== false && !!state.settings?.[key], (v, el) => {
@@ -244,6 +251,7 @@ function generalPage() {
         saveSettings({ sendWithEnter: v }).then(() => { sw.closest('.row').querySelector('.row-desc').textContent = v ? 'Shift+Enter adds a new line.' : 'Press Ctrl+Enter to send. Enter adds a new line.'; }).catch(() => sw.setAttribute('aria-checked', String(!v)));
       }, 'Enter to send') }),
       row({ label: 'Background animation', desc: 'Falling green glyphs around the chat, never behind text.', control: rain }),
+      hasFeature('artifacts') ? row({ label: 'Artifacts', desc: 'Pages, documents and programs the model writes open beside the chat, where you can preview, edit and download them.', control: settingSwitch('artifacts', 'Artifacts') }) : null,
     ]));
 
   if (isRemoteClient()) {
@@ -991,6 +999,56 @@ const WEB_OFFLINE = "This PC doesn't seem to be connected to the internet.";
 const PROVIDER_DOTS = { ok: 'ok', resting: 'warn', error: 'err' };
 
 /** On a paired device a PC-only switch is shown as its state in words. */
+// ---- Memory ---------------------------------------------------------------------------------
+
+/** Settings → Memory: the two switches, what is remembered, and what Oracle learned lately. */
+function memoryPage(ctx) {
+  const summary = h('div', { class: 'row-desc', 'aria-live': 'polite' }, 'Loading…');
+  const openBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, 'View and edit');
+  const recentBody = h('div', { class: 'group-body' });
+  const recentGroup = h('section', { class: 'group', hidden: true }, h('div', { class: 'group-label' }, h('span', {}, MEMORY_T.recent)), recentBody);
+  let seq = 0;
+  async function load() {
+    const mine = ++seq;
+    try {
+      const memory = await loadMemory('app');
+      if (mine !== seq) return;
+      const line = memoryLine(memory);
+      const learning = state.status?.memory?.learning === true;
+      summary.textContent = [line || 'Nothing is remembered yet.', learning ? MEMORY_T.learning : ''].filter(Boolean).join(' ');
+      const recent = recentOf(memory, 6);
+      recentGroup.hidden = !recent.length;
+      recentBody.replaceChildren(...recent.map((r) => row({
+        label: h('div', { class: 'row-label' }, r.verb, r.subject ? h('span', { class: 'mem-set-subject' }, ` · ${r.subject}`) : null),
+        desc: h('div', { class: 'row-desc' }, r.fact ? h('div', {}, r.fact) : null,
+          h('div', { class: 'mem-set-from' }, [r.from ? `From “${r.from}”` : '', r.at ? timeAgo(r.at) : ''].filter(Boolean).join(' · '))),
+      })));
+    } catch (err) {
+      if (mine !== seq) return;
+      summary.textContent = err.message;
+    }
+  }
+  openBtn.addEventListener('click', () => openMemory({ scope: 'app', onChange: load }));
+  let version = state.status?.memory?.version;
+  let learning = state.status?.memory?.learning;
+  ctx.watch('status', () => {
+    const m = state.status?.memory || {};
+    if (m.version === version && m.learning === learning) return;
+    version = m.version;
+    learning = m.learning;
+    load();
+  });
+  load();
+  return h('div', {}, pageHead('Memory'),
+    group('Memory', [
+      row({ label: 'Remember across chats', desc: 'Oracle reads its memory before it answers, in every chat and with every model. Everything stays on your PC.', control: settingSwitch('memory', 'Remember across chats') }),
+      row({ label: 'Learn from chats', desc: 'After a reply, Oracle notes down lasting things you told it, such as your work or how you like answers. Passwords and codes are never kept.', control: settingSwitch('memoryAuto', 'Learn from chats') }),
+    ]),
+    group('What Oracle remembers', [row({ label: MEMORY_T.appTitle, desc: summary, control: openBtn })],
+      { note: 'Each project also has a memory of its own, on the project’s page. Its threads and chats share it.' }),
+    recentGroup);
+}
+
 function stateText(on) {
   return h('span', { class: 'row-value' }, on ? 'On' : 'Off');
 }
@@ -1304,7 +1362,7 @@ function reportButton() {
   return btn;
 }
 
-const PAGES = { general: generalPage, models: modelsPage, tools: toolsPage, iphone: iphonePage, remote: remotePage, engine: enginePage, logs: logsPage, about: aboutPage };
+const PAGES = { general: generalPage, models: modelsPage, tools: toolsPage, memory: memoryPage, iphone: iphonePage, remote: remotePage, engine: enginePage, logs: logsPage, about: aboutPage };
 
 /** A tab that needs a part of Oracle this PC doesn't have (Status.features) is left out. */
 const tabShown = (t) => !t.feature || (Array.isArray(state.status?.features) && state.status.features.includes(t.feature));

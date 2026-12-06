@@ -2767,3 +2767,7 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
   .th-pill.is-live .th-dot, .th-step.is-doing .th-step-mark::after { animation: none; }
   .th-bar > span { transition: none; }
 }
+
+/* Settings → Memory: what Oracle learned lately. */
+.mem-set-subject { font-weight: 400; color: var(--text-secondary); }
+.mem-set-from { font-size: var(--fs-12); color: var(--text-tertiary); }
