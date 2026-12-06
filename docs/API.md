@@ -84,7 +84,7 @@ screenshots of a screen run, and text that was typed during one. See
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/`, `/index.html`, `/assets/*`, `/manifest.webmanifest`, `/icons/*`, `/sw.js` | the web app |
-| GET | `/api/ping` | `{"app":"oracle","version":"2.0.0"}` |
+| GET | `/api/ping` | `{"app":"oracle","version":"2.1.0"}` |
 | GET | `/api/auth` | `{"authenticated":bool,"local":bool,"device":Device?,"pairingRequired":bool}` |
 | POST | `/api/pair` | body `{"code":"ABCD-EFGH","name":"Alex's iPhone","kind":"browser"\|"app"\|"api"}` → `{"token":"...","device":Device}` and, for a `browser`, sets the cookie (the native app and API keys send the token themselves and get no cookie). A `browser` device paired from the PC itself (also the default when `kind` is left out) gets a token that only works from this PC; from anywhere else it gets 401. Programs that need a token for use elsewhere pair as `app` or use an API key. Codes are case-insensitive; dash and spaces optional. A code made for API keys always makes an API key. 400 bad code, 409 too many devices (100), 429 rate-limited, 503 while the device list can't be read. |
 

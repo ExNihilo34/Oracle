@@ -1,17 +1,18 @@
-# Oracle v2.0.0
+# Oracle v2.1.0
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.0 gives the
-model tools: it can search the web, work with your files in Projects and, if you allow it, use
-the PC's mouse and keyboard. Everything still runs on your own PC, with no account and nothing
-to pay for. Nothing has to be set up again.
+Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.1 makes
+Projects work by themselves: a project has a chat of its own that hands work to threads, the
+model can write pages and documents that open beside the chat, and Oracle keeps a memory that it
+updates itself. Everything still runs on your own PC, with no account and nothing to pay for.
+Nothing has to be set up again.
 
 **Download**
-* `Oracle-Setup-v2.0.0.exe`: the installer (recommended). Oracle isn't signed with a paid
+* `Oracle-Setup-v2.1.0.exe`: the installer (recommended). Oracle isn't signed with a paid
   certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.0.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. Like the
+* `Oracle-v2.1.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. Like the
   installed app it starts with Windows and keeps your chats and settings in
   `%LOCALAPPDATA%\Oracle`, not in its own folder. Before you delete it, set **Settings → Remote
   access** to **Off**, switch off **Start with Windows** in **Settings → General** and quit
@@ -19,78 +20,68 @@ to pay for. Nothing has to be set up again.
   ([details](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP.md#removing-a-portable-copy)).
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
-Already have Oracle 1.0? Run the new installer over it: there is no need to uninstall or quit
-Oracle first, and your chats, models, settings and paired devices are kept. The Home Screen app
-on your iPhone updates itself. If you built the native iPhone app, build it again from this
-release with Xcode to get the new features (see "On the iPhone" below).
+Already have Oracle? Run the new installer over it: there is no need to uninstall or quit
+Oracle first, and your chats, projects, models, settings and paired devices are kept. The Home
+Screen app on your iPhone updates itself. If you built the native iPhone app, build it again
+from this release with Xcode (see "On the iPhone" below).
 
-**What's new in 2.0**
+**What's new in 2.1**
 
-Tools for the model
-* **Web search.** **+** in the message box → **Web search** lets the model look things up and
-  read web pages, and its answer lists the pages it used. It needs no account and no key: it
-  asks DuckDuckGo, Mojeek and Wikipedia, or your own SearXNG if you have one. Only the search
-  words and the pages the model opens leave your PC, never your chat. **Settings → Tools** can
-  switch it on for every new chat.
-* **Projects.** **Projects** in the sidebar keeps files and instructions together, like a
-  folder the model can read: PDF, Word, Excel, PowerPoint, e-books, web pages and text files.
-  Chats started in a project know its files. The files stay on your PC. Projects work on the
-  iPhone too.
-* **Screen control (PC only, off until you switch it on).** The model can use the mouse and
-  keyboard to do a task on the PC. It asks before every single action: a bar at the top of the
-  screen shows what it wants to do, `F8` allows it, `F9` skips it and `Esc` stops everything. To
-  switch it on, go to **Settings → Tools → Screen control**, run **Check this PC** and **Test
-  this model**, then choose **+** → **Screen control** in a chat. A phone or any other device can
-  never start it or say yes to an action. It is slow and works best with large models; don't use
-  it for banking, shopping or passwords.
+Projects that work by themselves
+* **A chat for the whole project.** Open a project and type what you need in the box at the top.
+  The project chat answers, or splits the work into **threads** and starts them by itself.
+* **Threads.** A thread is a chat that works through one task on its own: it keeps a checklist
+  you can watch, saves what it finds, writes its results, and reports back to the project chat
+  when it is done. If it needs a decision it asks, with buttons for the answers. Threads work
+  one after another, because your PC runs one model at a time, and a message you send anywhere
+  always goes first. The project page sorts them into **Needs you**, **At work** and
+  **Finished**; **Stop**, **Run again**, **Mark as done** and **New thread** are there too.
+  Closing Oracle loses nothing: threads go on where they were.
+* **Library.** Everything a project's chats and threads made, in one list on the project page.
+* This needs a model that can use tools. Large models (27B and up) plan and finish such work
+  far better than small ones; a small model may need more of your help.
 
-Chatting
-* **Thinking level.** The **Thinking** button next to the model name chooses how much a model
-  that can think does so before it answers: Auto, Off, Low, Medium or High.
-* **Send while it answers.** Type your next message while a reply is being written: it waits
-  above the message box and goes out by itself when the reply is done. **Send now** stops the
-  reply and sends it at once; the pencil changes it and the **×** removes it. This works from
-  the iPhone too.
-* Replies appear letter by letter at a quick, even pace.
-* **Use a model you already have.** First-run setup no longer insists on a download: choose
-  **Use a model I already have** to point Oracle at the model files on your PC, or download a
-  new one.
+Artifacts
+* When you ask for something to keep (a web page, a document, a small program, a drawing), the
+  model writes it as an **artifact**. It opens beside the chat with a live **Preview** and its
+  **Code**. You can edit it, copy it, download it as a file and go back through its versions;
+  ask for a change and you get a new version.
+* A preview runs closed off: it cannot reach Oracle, your files or the internet.
+* **Settings → Tools → Artifacts** switches this off.
 
-On the PC
-* **Remote access keeps your other programs' Tailscale addresses.** If another program already
-  uses the PC's Tailscale address, Oracle asks first: **Keep both** gives Oracle its own address
-  ending in `:8443` and leaves the other program's alone; **Replace** gives the address to
-  Oracle. Something another program shares publicly through Tailscale Funnel is never touched.
-* **Save a test report** (**Settings → About**) checks what only your PC can tell: whether the
-  loaded model can use tools and think, whether web search answers and whether screen control
-  can work. After a few minutes a text file appears on your Desktop; it holds no chats. If the
-  Desktop can't be written to, the message says where the file went instead.
-* Web search checks a site's security certificate the way Windows itself does, so a site that
-  opens in your browser also opens for the model.
+Memory
+* **Oracle remembers.** It keeps notes about you and how you like things done, reads them
+  before every answer, and updates them by itself after a chat while the PC is idle. The notes
+  are Oracle's, not a model's: switch to another model and they are all still there.
+* **Each project has a memory of its own** that all its chats and threads share, so a later
+  thread knows what an earlier one found out, also after you changed the model.
+* **You can read and change all of it.** **Settings → Memory → View and edit** shows every
+  note; change, add or delete them, see what was learned lately and from which chat, save a
+  copy, or clear everything. **Remember across chats** switches the memory off; **Learn from
+  chats** only stops Oracle from adding to it by itself.
+* Oracle learns only from what you wrote yourself, never from a web page or a file, and the
+  notes are plain text files on your PC that never leave it.
+
+Look
+* **The Matrix animation is back in the app.** Falling green glyphs around the chat and on the
+  new-chat screen, never behind text. **Settings → General → Background animation**: **Off**,
+  **Quiet** or **Full**. It stays still if Windows is set to reduce motion.
 
 On the iPhone
-* Native app (build it again from this release with Xcode): web search, Projects, the Thinking
-  button and sending while it answers, with the pages each answer used. It shows when the PC is
-  using screen control and can stop it, but never sees the screen, what is typed or the model's
-  thinking during it.
-* The native app from 1.0 keeps working with Oracle 2.0. It only shows a message that waited
-  above the message box after you open the chat again, so it is worth rebuilding.
-* Home Screen app: everything above, with larger buttons and text fields on a phone.
+* Home Screen app: everything above, including the project chat, threads, artifacts and the
+  memory window, laid out for a phone.
+* Native app (build it again from this release with Xcode): a project shows its own chat and
+  its threads with their state, and you can read them, answer their questions and write to
+  them. Artifacts appear as their text; the side panel, the library and the memory window are
+  in the Home Screen app.
+* The native app from 2.0 keeps working. It lists project chats and threads among your other
+  chats, so it is worth rebuilding.
+* A phone can start and steer threads, but screen control stays on the PC only, and a thread or
+  a project chat can never use the mouse and keyboard.
 
 For apps that use Oracle's API
-* From another device (with an API key), pictures must be sent as the picture itself (a
-  `data:` address), not as a web link. Apps on the PC itself are not affected. Oracle's API
-  otherwise works as in 1.0 and only gained new parts; they are described in the
-  [API guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/API.md).
-
-Security
-* Text from the web, a file or the screen is marked as outside text, so a page can't pose as
-  you or as Oracle.
-* The model's tools can only reach the public internet, never your PC, your home network or
-  your Tailscale devices.
-* While the model controls the screen, Oracle accepts no changes from anywhere (only **Stop**),
-  it refuses to type any address of this PC in any spelling, and it doesn't act if the window
-  changed between its question and your yes.
+* Nothing changed for existing apps; 2.1 only added parts (artifacts, memory, threads). They are
+  described in the [API guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/API.md).
 
 **What's in it**
 * Starts with Windows and opens the chat window straight away; type while the model loads.
@@ -98,8 +89,10 @@ Security
 * Finds models already on your PC and suggests downloads that fit your hardware.
 * One-click model switching from the message box or the tray.
 * A clean chat app with chat history, search, starred chats, pictures (for models that can see),
-  code blocks and the model's "thinking".
-* Web search, Projects and screen control, as above.
+  code blocks, the model's "thinking" and a Thinking level per chat.
+* Web search, Projects with files and instructions, and screen control that asks before every
+  action (PC only, off until you switch it on).
+* Artifacts, threads and memory, as above.
 * iPhone: add Oracle to the Home Screen, or build the native app in `ios/` with Xcode.
 * Access from anywhere through Tailscale. Every new device is paired with a short-lived code
   shown on the PC (valid for 10 minutes; it works up to three times, so the same code also
