@@ -10,7 +10,10 @@ import { icon as iconSvg } from '../icons.js';
 import { safeUrl } from '../markdown.js';
 
 export const STEP_STATUSES = Object.freeze(['running', 'waiting', 'done', 'error', 'refused', 'stopped']);
-const STEP_ICONS = { search: 'search', page: 'fileText', files: 'folder', screen: 'monitor' };
+const STEP_ICONS = {
+  search: 'search', page: 'fileText', files: 'folder', screen: 'monitor',
+  thread: 'thread', 'thread-info': 'thread', memory: 'bookmark', checklist: 'checklist',
+};
 /** The summary phrase that says every web search of a reply failed (shown in the warning colour). */
 export const FAILED_PHRASE = "Web search didn't work";
 const MAX_CITE = 999;
@@ -95,6 +98,15 @@ export function timeline(reasoning, steps) {
 /** Things that count: the number of steps with this kind that ended "done". */
 const doneOf = (steps, kind) => steps.filter((s) => s.kind === kind && statusOf(s) === 'done').length;
 
+/** Project work that is named once however often it happened (the PC's list: tools/prompt.py). */
+const WORK_PHRASES = [
+  ['message_thread', 'Wrote to a thread'],
+  ['update_checklist', 'Updated the checklist'],
+  ['remember', 'Saved to memory'],
+  ['ask_user', 'Asked you a question'],
+  ['finish', 'Finished the work'],
+];
+
 /**
  * The collapsed summary of a finished reply, as the PC writes it (oracle/tools/prompt.py,
  * steps_summary): "Thought for 12 s · Searched the web · Read 2 pages". The page shows the PC's
@@ -113,6 +125,10 @@ export function summaryText(steps, thinkingMs = 0) {
   if (doneOf(list, 'files')) parts.push('Looked in the project files');
   const actions = list.filter((s) => s.kind === 'screen' && s.acted === true).length;
   if (actions) parts.push(actions === 1 ? '1 screen action' : `${actions} screen actions`);
+  const used = (tool) => list.filter((s) => s.tool === tool && statusOf(s) === 'done').length;
+  const started = used('start_thread');
+  if (started) parts.push(started === 1 ? 'Started a thread' : `Started ${started} threads`);
+  for (const [tool, phrase] of WORK_PHRASES) if (used(tool)) parts.push(phrase);
   return parts.join(' · ');
 }
 

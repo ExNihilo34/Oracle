@@ -166,6 +166,10 @@ class FakeBackend:
         self._file_texts: dict[str, str] = {}  # file id -> the text "read" from it
         self.files_dir: Optional[Path] = None
         self.shots_dir: Optional[Path] = None
+        self._scratch_dir: Optional[Path] = None
+        self._artifact_store: Any = None
+        self._memory_store: Any = None
+        self.memory_recent: dict[str, list[dict[str, Any]]] = {}  # scope -> Memory.recent
         self._temp_dir: Optional[str] = None
         self.upload_room = 2 * 1024**3
         self.web_providers: list[dict[str, Any]] = [
@@ -725,6 +729,157 @@ class FakeBackend:
         self._call("project_file_path", project_id, file_id)
         entry = self._file(project_id, file_id)
         return self._files_root() / project_id / file_id, entry["name"]
+
+    # -- artifacts, memory and threads (Oracle 2.1) ------------------------
+    #
+    # Artifacts and memory are the PC's own stores in a scratch folder; threads are kept simply:
+    # a thread is a chat with a record, and nothing runs it.
+
+    def _scratch(self) -> Path:
+        if self._scratch_dir is None:
+            import tempfile
+
+            self._scratch_dir = Path(tempfile.mkdtemp(prefix="oracle-fake-"))
+        return self._scratch_dir
+
+    @property
+    def artifact_store(self) -> Any:
+        if self._artifact_store is None:
+            from oracle.artifacts import ArtifactStore
+
+            self._artifact_store = ArtifactStore(self._scratch() / "artifacts")
+        return self._artifact_store
+
+    @property
+    def memory_store(self) -> Any:
+        if self._memory_store is None:
+            from oracle.memory import MemoryStore
+
+            self._memory_store = MemoryStore(self._scratch() / "memory")
+        return self._memory_store
+
+    def _artifact_out(self, item: dict[str, Any]) -> dict[str, Any]:
+        chat = self._chats.get(item["chatId"])
+        if chat is not None:
+            item["chatTitle"] = chat.get("title") or ""
+            if chat.get("projectId") in self._projects:
+                item["projectId"] = chat["projectId"]
+        return item
+
+    async def artifacts(self, *, chat_id: str = "", project_id: str = "") -> list[dict[str, Any]]:
+        self._call("artifacts", chat_id=chat_id, project_id=project_id)
+        if chat_id:
+            ids: Optional[list[str]] = [chat_id]
+        elif project_id:
+            self._project(project_id)
+            ids = [c["id"] for c in self._chats.values() if c.get("projectId") == project_id]
+        else:
+            ids = None
+        return [self._artifact_out(a) for a in self.artifact_store.list(ids)]
+
+    async def get_artifact(self, artifact_id: str) -> dict[str, Any]:
+        self._call("get_artifact", artifact_id)
+        out = self._artifact_out(self.artifact_store.summary(artifact_id))
+        out["history"] = self.artifact_store.get(artifact_id)["versions"]
+        return out
+
+    async def artifact_version(self, artifact_id: str, n: Optional[int] = None) -> tuple[dict[str, Any], dict[str, Any]]:
+        self._call("artifact_version", artifact_id, n)
+        return self.artifact_store.version(artifact_id, n)
+
+    async def save_artifact(self, artifact_id: str, content: str, *, by: str = "pc") -> dict[str, Any]:
+        self._call("save_artifact", artifact_id, content, by=by)
+        self.artifact_store.add_version(artifact_id, content, by=by)
+        return await self.get_artifact(artifact_id)
+
+    async def rename_artifact(self, artifact_id: str, title: str) -> dict[str, Any]:
+        self._call("rename_artifact", artifact_id, title)
+        self.artifact_store.rename(artifact_id, title)
+        return await self.get_artifact(artifact_id)
+
+    async def delete_artifact(self, artifact_id: str) -> None:
+        self._call("delete_artifact", artifact_id)
+        self.artifact_store.delete(artifact_id)
+
+    def _memory_scope(self, scope: str) -> str:
+        if scope != "app":
+            self._project(scope)
+        return scope
+
+    async def memory(self, scope: str = "app", *, from_pc: bool = False) -> dict[str, Any]:
+        self._call("memory", scope, from_pc=from_pc)
+        scope = self._memory_scope(scope)
+        out: dict[str, Any] = {"scope": scope, "enabled": self._settings.get("memory") is True,
+                               "auto": self._settings.get("memoryAuto") is True,
+                               "notes": self.memory_store.notes(scope),
+                               "recent": copy.deepcopy(self.memory_recent.get(scope, []))}
+        if from_pc:
+            out["folder"] = str(self.memory_store.folder(scope))
+        return out
+
+    async def memory_note(self, scope: str, note: str) -> dict[str, Any]:
+        self._call("memory_note", scope, note)
+        return self.memory_store.read(self._memory_scope(scope), note)
+
+    async def save_memory_note(self, scope: str, note: Optional[str], *, name: Optional[str] = None,
+                               text: Optional[str] = None) -> dict[str, Any]:
+        self._call("save_memory_note", scope, note, name=name, text=text)
+        return self.memory_store.save(self._memory_scope(scope), note, name=name, text=text)
+
+    async def delete_memory_note(self, scope: str, note: str) -> None:
+        self._call("delete_memory_note", scope, note)
+        self.memory_store.delete(self._memory_scope(scope), note)
+
+    async def clear_memory(self, scope: str) -> None:
+        self._call("clear_memory", scope)
+        self.memory_store.clear(self._memory_scope(scope))
+
+    async def export_memory(self, scope: str) -> str:
+        self._call("export_memory", scope)
+        return self.memory_store.export(self._memory_scope(scope))
+
+    def _new_chat(self, title: str, project_id: str, **extra: Any) -> dict[str, Any]:
+        chat_id = uuid.uuid4().hex[:16]
+        now = _now()
+        self._chats[chat_id] = {"id": chat_id, "title": title, "systemPrompt": "", "createdAt": now,
+                                "updatedAt": now, "starred": False, "messages": [], "projectId": project_id, **extra}
+        return self._chats[chat_id]
+
+    async def project_chat(self, project_id: str, *, by: str = "pc") -> dict[str, Any]:
+        self._call("project_chat", project_id, by=by)
+        self._project(project_id)
+        chat = next((c for c in self._chats.values()
+                     if c.get("projectId") == project_id and c.get("kind") == "project-chat"), None)
+        if chat is None:
+            chat = self._new_chat("Project chat", project_id, kind="project-chat")
+        return self._chat_out(chat)
+
+    async def start_thread(self, project_id: str, title: str, task: str, *, by: str = "pc") -> dict[str, Any]:
+        self._call("start_thread", project_id, title, task, by=by)
+        self._project(project_id)
+        if not task.strip():
+            raise UserError("Say what the thread should do.", 400)
+        chat = self._new_chat(title.strip() or task.strip()[:60], project_id, kind="thread",
+                              thread={"state": "queued", "task": task.strip(), "createdAt": _now(), "startedBy": by})
+        return self._chat_out(chat)
+
+    async def thread_action(self, chat_id: str, action: str, *, answer: str = "", by: str = "pc") -> dict[str, Any]:
+        self._call("thread_action", chat_id, action, answer=answer, by=by)
+        chat = self._chat(chat_id)
+        info = chat.get("thread")
+        if chat.get("kind") != "thread" or not isinstance(info, dict):
+            raise UserError("That chat is not a thread.", 409)
+        if action == "answer":
+            if info.get("state") != "waiting":
+                raise UserError("This thread is not waiting for an answer.", 409)
+            if not answer.strip():
+                raise UserError("Type an answer first.", 400)
+            info.pop("question", None)
+            info.pop("options", None)
+            info["state"] = "working"
+        else:
+            info["state"] = {"stop": "stopped", "resume": "queued", "done": "done"}[action]
+        return self._chat_out(chat)
 
     # -- web search, screen control, the test report -----------------------
 

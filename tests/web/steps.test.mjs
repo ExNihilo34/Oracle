@@ -62,6 +62,16 @@ test('the summary says what the PC says, and a failed search in its own words', 
   assert.equal(summaryText([search({ status: 'error', error: 'offline' })], 300), `Thought for 1 s · ${FAILED_PHRASE}`);
   assert.equal(summaryText([search({ status: 'error' }), search({ id: 's2' })]), 'Searched the web');
   assert.equal(summaryText([{ id: 'f', kind: 'files', status: 'done' }]), 'Looked in the project files');
+  const work = (tool, kind, over = {}) => ({ id: tool, kind, tool, status: 'done', ...over });
+  assert.equal(summaryText([work('start_thread', 'thread'), work('start_thread', 'thread', { id: 'b' }),
+    work('message_thread', 'thread'), work('remember', 'memory'), work('start_thread', 'thread', { id: 'c', status: 'refused' })]),
+  'Started 2 threads · Wrote to a thread · Saved to memory');
+  assert.equal(summaryText([work('update_checklist', 'checklist'), work('finish', 'checklist')], 2000),
+    'Thought for 2 s · Updated the checklist · Finished the work');
+  assert.equal(summaryText([work('ask_user', 'checklist')]), 'Asked you a question');
+  assert.equal(stepIcon('thread'), 'thread');
+  assert.equal(stepIcon('memory'), 'bookmark');
+  assert.equal(stepIcon('checklist'), 'checklist');
   assert.deepEqual(summaryParts(`Thought for 3 s · ${FAILED_PHRASE}`), [
     { text: 'Thought for 3 s', failed: false }, { text: FAILED_PHRASE, failed: true }]);
 });

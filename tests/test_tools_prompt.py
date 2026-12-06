@@ -337,6 +337,14 @@ def test_steps_summary_phrases() -> None:
                                            "Looked in the project files · 1 screen action")
     assert steps_summary([step("page")], 0) == "Read a page"
     assert steps_summary([step("screen", acted=True)] * 3, 0) == "3 screen actions"
+    work = [step("thread", tool="start_thread"), step("thread", tool="start_thread"),
+            step("thread", tool="message_thread"), step("memory", tool="remember"),
+            step("memory", tool="remember"), step("thread", "refused", tool="start_thread")]
+    assert steps_summary(work, 0) == "Started 2 threads · Wrote to a thread · Saved to memory"
+    done = [step("checklist", tool="update_checklist"), step("checklist", tool="finish")]
+    assert steps_summary(done, 2_000) == "Thought for 2 s · Updated the checklist · Finished the work"
+    assert steps_summary([step("checklist", tool="ask_user")], 0) == "Asked you a question"
+    assert steps_summary([step("thread", tool="start_thread")], 0) == "Started a thread"
 
 
 def test_steps_summary_says_when_the_search_did_not_work() -> None:

@@ -838,13 +838,25 @@ def step_notices(steps: Sequence[Step]) -> list[str]:
     return [NOTICE_SEARCH_FAILED] if failed and not found else []
 
 
+#: Project work that is named once in the summary however often it happened: (tool, phrase).
+#: The page has the same list (web/assets/ui/steps.js).
+_WORK_PHRASES = (
+    ("message_thread", "Wrote to a thread"),
+    ("update_checklist", "Updated the checklist"),
+    ("remember", "Saved to memory"),
+    ("ask_user", "Asked you a question"),
+    ("finish", "Finished the work"),
+)
+
+
 def steps_summary(steps: Sequence[Step], thinking_ms: int) -> str:
     """The collapsed work row of a finished reply, for example
     ``Thought for 12 s · Searched the web · Read 2 pages``. "" when there is nothing to say.
 
     Only what was carried out counts: searches and page reads that ended ``done``, any look into
-    the project files, and screen steps the loop marked ``acted``. When every web search of the
-    reply failed, ``Web search didn't work`` stands in the place of ``Searched the web``."""
+    the project files, screen steps the loop marked ``acted``, and project work (threads started,
+    the checklist, memory) that ended ``done``. When every web search of the reply failed,
+    ``Web search didn't work`` stands in the place of ``Searched the web``."""
     parts: list[str] = []
     if isinstance(thinking_ms, (int, float)) and not isinstance(thinking_ms, bool) and thinking_ms > 0:
         parts.append(f"Thought for {max(1, math.floor(thinking_ms / 1000 + 0.5))} s")
@@ -862,4 +874,14 @@ def steps_summary(steps: Sequence[Step], thinking_ms: int) -> str:
     actions = sum(1 for s in steps if s.get("kind") == "screen" and s.get("acted") is True)
     if actions:
         parts.append("1 screen action" if actions == 1 else f"{actions} screen actions")
+
+    def used(tool: str) -> int:
+        return sum(1 for s in steps if s.get("tool") == tool and s.get("status") == "done")
+
+    started = used("start_thread")
+    if started:
+        parts.append("Started a thread" if started == 1 else f"Started {started} threads")
+    for tool, phrase in _WORK_PHRASES:
+        if used(tool):
+            parts.append(phrase)
     return " · ".join(parts)[:MAX_STEPS_SUMMARY]

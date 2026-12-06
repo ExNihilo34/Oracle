@@ -32,11 +32,13 @@ from oracle import diagnose as diagnose_mod
 from oracle import engine as engine_mod
 from oracle import hardware as hardware_mod
 from oracle import llamasrv
+from oracle import memkeeper as memkeeper_mod
 from oracle import memory as memory_mod
 from oracle import models as models_mod
 from oracle import projects as projects_mod
 from oracle import remote as remote_mod
 from oracle import screen as screen_mod
+from oracle import threads as threads_mod
 from oracle import toolkit as toolkit_mod
 from oracle import websearch
 from oracle.config import (
@@ -316,6 +318,24 @@ class App:
             load_epoch=lambda: self.caps.epoch, effort=self._effort, sender=self._send_queued,
             blocked=lambda: bool(self.screen.active_chat()),
             sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done)
+        # Oracle 2.1: project threads (chats of a project that work by themselves, one at a
+        # time) and the keeper that updates the memory after a reply, when the PC is quiet.
+        self.threads = threads_mod.ThreadRunner(
+            self.chat_store, send=self._oracle_send,
+            regenerate=lambda chat_id: self.chat_manager.regenerate(chat_id, via="oracle"),
+            stop=self.chat_manager.stop, generating=self.chat_manager.generating, busy=self.chat_manager.busy,
+            project_name=self._project_name, remember=self._project_remember,
+            made=lambda chat_id: self.artifact_store.list([chat_id]),
+            web_default=lambda: self.config.get()["settings"].get("webSearch") is True
+            and self.config.get()["settings"].get("webSearchDefault") is True,
+            blocked=lambda: bool(self.screen.active_chat()) or self._diagnosing, changed=self._emit)
+        self.toolkit.threads = self.threads
+        self.keeper = memkeeper_mod.MemoryKeeper(
+            self.memory_store, self.chat_store, self.paths.memory_dir / "keeper.json",
+            complete=self._keeper_complete, model=self._keeper_model,
+            enabled=lambda: self.config.get()["settings"].get("memory") is True
+            and self.config.get()["settings"].get("memoryAuto") is True,
+            free=self._keeper_free, project_name=self._project_name, changed=self._memory_changed)
         cfg = self.config.get()
         # remote.json remembers the port last shared through Tailscale, so that share is still
         # recognised as Oracle's own after the port changes (--port).
@@ -353,6 +373,8 @@ class App:
         except Exception:  # noqa: BLE001 - Projects still open; reading starts with the next upload
             log.exception("starting to read project files failed")
         self._spawn(self._screen_loop())  # screenshots past their days go now and once a day
+        self.threads.start()  # threads that were at work when Oracle was closed go on
+        self.keeper.start()
         self._emit()
 
     async def stop(self) -> None:
@@ -360,6 +382,11 @@ class App:
         self._find_cancel.set()  # a search for models ends its thread at the next folder
         self.screen.stop("quit")  # first: no more input, before anything else is taken down
         await self._cancel_background(STOP_TASKS_SECONDS)
+        for part in (self.threads, self.keeper):  # before the chats: nothing new is sent
+            try:
+                await asyncio.wait_for(part.close(), 5)
+            except Exception:  # noqa: BLE001
+                log.exception("stopping a background helper failed")
         try:
             await asyncio.wait_for(self.chat_manager.shutdown(), 5)
         except Exception:  # noqa: BLE001
@@ -489,14 +516,15 @@ class App:
             "firstRun": not (engine_ready and has_models),
             "features": self._features(),
             "screen": self._screen_status(cfg),
-            "memory": {"version": self._memory_rev, "learning": False},
+            "memory": {"version": self._memory_rev, "learning": self.keeper.learning},
+            "threads": self.threads.status(),
         }
 
     def _features(self) -> list[str]:
         """Status.features: the parts of the toolkit this Oracle really has. Clients show
         Projects, the tools menu and the screen-control banner only for a name listed here."""
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
-        return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory"]
+        return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory", "threads"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -2098,6 +2126,8 @@ class App:
         self._screen_switch(chat_id, False)
         await asyncio.to_thread(self.screen.delete_chat, chat_id)  # its screenshots go with it
         await asyncio.to_thread(self.artifact_store.delete_for_chat, chat_id)  # ... and what it made
+        self.threads.chat_deleted(chat_id)
+        self.keeper.chat_deleted(chat_id)
 
     async def _check_force(self, chat_id: str, force: str) -> None:
         """A reply that must start with a web search ("Search the web for this") is refused with
@@ -2117,8 +2147,13 @@ class App:
             raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
         if not from_pc:
             self._owe_notice(chat_id)
-        sent = await self.chat_manager.send(chat_id, content, images or [], from_pc=from_pc, via=via, force=force,
-                                            effort=effort)
+        await self.threads.person_writes(chat_id)  # (a thread that waited for an answer goes on)
+        try:
+            sent = await self.chat_manager.send(chat_id, content, images or [], from_pc=from_pc, via=via,
+                                                force=force, effort=effort)
+        except BaseException:
+            await self.threads.person_gave_up(chat_id)
+            raise
         if not from_pc:
             self._device_wrote([chat_id], via)
         return sent
@@ -2190,14 +2225,63 @@ class App:
     # threaded in the store and the toolkit. Writes by a device switch screen control off for the
     # project's chats (_device_wrote).
 
+    def _plain_chats(self) -> list[ChatSummary]:
+        """The chats people started themselves: a project counts these, not its own chat and
+        its threads."""
+        return [c for c in self.chat_store.list() if not c.get("kind")]
+
     async def projects(self) -> list[ProjectSummary]:
-        return self.project_store.list(self.chat_store.list())
+        out = self.project_store.list(self._plain_chats())
+        for summary in out:
+            summary["threads"], summary["review"] = self.threads.counts(summary["id"])
+        return out
 
     async def _project_out(self, project_id: str) -> Project:
-        """The project as GET /api/projects/{id} shows it, with ``knowledge``."""
-        project = self.project_store.get(project_id, self.chat_store.list())
+        """The project as GET /api/projects/{id} shows it, with ``knowledge``, its own chat, its
+        threads, and how much it has made and remembers."""
+        project = self.project_store.get(project_id, self._plain_chats())
         project["knowledge"] = await self._knowledge(project_id)  # type: ignore[typeddict-item]
+        project["chatId"] = self.threads.project_chat_id(project_id)
+        project["threads"] = self.threads.project_threads(project_id)  # type: ignore[typeddict-item]
+        ids = self.chat_store.ids_in_project(project_id)
+        project["artifacts"] = len(await asyncio.to_thread(self.artifact_store.list, ids)) if ids else 0
+        project["memoryNotes"] = len(await asyncio.to_thread(self.memory_store.notes, project_id))
         return project
+
+    def _project_name(self, project_id: str) -> Optional[str]:
+        """A project's name, or None when it doesn't exist."""
+        try:
+            return self.project_store.name_of(project_id) if project_id else None
+        except (NotFound, UserError):
+            return None
+
+    # -- threads -------------------------------------------------------------
+
+    async def _oracle_send(self, chat_id: str, text: str, via: str) -> Any:
+        """A message the thread runner sends: Oracle's own (the task, "go on", a report), or the
+        person's answer to a thread's question (``via`` is then "pc" or a device id)."""
+        return await self.chat_manager.send(chat_id, text, [], from_pc=via == "pc", via=via)
+
+    def _project_remember(self, project_id: str, subject: str, note: str) -> None:
+        """A thread or the project chat saves a line in the project's memory (in a worker thread)."""
+        if self.config.get()["settings"].get("memory") is not True:
+            raise UserError("Memory is switched off in Settings.", 409)
+        if self.memory_store.remember(project_id, subject, note) is not None and self.loop is not None:
+            self.loop.call_soon_threadsafe(self._memory_changed, project_id)
+
+    async def project_chat(self, project_id: str, *, by: str = "pc") -> Chat:
+        chat = await self.threads.project_chat(project_id)
+        chat["generating"] = self.chat_manager.generating(chat["id"])
+        return self._with_screen(chat)
+
+    async def start_thread(self, project_id: str, title: str, task: str, *, by: str = "pc") -> Chat:
+        return await self.threads.start_thread(project_id, title, task, by=by or "pc")
+
+    async def thread_action(self, chat_id: str, action: str, *, answer: str = "", by: str = "pc") -> Chat:
+        if action == "answer" and by != "pc":
+            self._owe_notice(chat_id)
+        chat = await self.threads.action(chat_id, action, answer=answer, by=by or "pc")
+        return self._with_screen(self._hide_gone_project(chat))
 
     async def _knowledge(self, project_id: str) -> dict:
         """Project.knowledge: how the project's files reach the selected model, worked out as for
@@ -2279,6 +2363,8 @@ class App:
         await asyncio.to_thread(self.project_store.delete, project_id)
         with contextlib.suppress(UserError):
             await asyncio.to_thread(self.memory_store.clear, project_id)  # its memory goes with it
+        self.keeper.forget_scope(project_id)
+        self.threads.touch()  # (its threads are ordinary chats now, or gone)
 
     def check_project_upload(self, project_id: str, size: int) -> None:
         self.project_store.check_upload(project_id, size)
@@ -2319,10 +2405,38 @@ class App:
             msg["artifacts"] = refs  # type: ignore[typeddict-unknown-key]
 
     def _reply_started(self, chat_id: str) -> None:
-        """A reply starts in some chat (the person's, or a thread's)."""
+        """A reply starts in some chat (the person's, or a thread's): the memory keeper lets go
+        of the model, and a thread's reply makes room for one the person asked for."""
+        self.keeper.reply_started(chat_id)
+        self.threads.reply_started(chat_id)
 
     def _reply_done(self, chat_id: str, msg: Message, error: str) -> None:
         """A reply has ended and its last event went out."""
+        self.threads.reply_done(chat_id, msg, error)
+        self.keeper.reply_done(chat_id, msg, error)
+
+    # -- the memory keeper's view of the PC ------------------------------------
+
+    def _keeper_model(self) -> str:
+        """The model the keeper may ask: the selected one while it is loaded and awake."""
+        mid = self.config.get()["lastModelId"]
+        rm = self._router_models.get(mid) if mid else None
+        return mid if rm is not None and _router_state(rm) == "loaded" else ""
+
+    def _keeper_free(self) -> bool:
+        """Nothing else needs the model: no reply, no thread at work or in line, no screen run."""
+        threads = self.threads.status()
+        return not (self.chat_manager.busy() or self.screen.active_chat() or self._diagnosing
+                    or threads["working"] or threads["queued"] or self._stopping)
+
+    async def _keeper_complete(self, model_id: str, messages: list[dict], extra: dict) -> str:
+        fields = dict(extra)
+        with contextlib.suppress(Exception):
+            off = await self._effort(model_id, "off")  # (no thinking: the answer is a few lines)
+            if off is not None:
+                fields.update(off[0])
+        result = await self._complete(model_id, messages, lambda _c, _r: None, extra=fields)
+        return str(result.get("content") or "")
 
     # ------------------------------------------------------------------
     # artifacts
@@ -2402,7 +2516,7 @@ class App:
         return out
 
     def _memory_recent(self, scope: str) -> list[dict]:
-        return []
+        return self.keeper.recent(scope)
 
     async def memory_note(self, scope: str, note: str) -> dict:
         return await asyncio.to_thread(self.memory_store.read, self._memory_scope(scope), note)
@@ -2422,6 +2536,7 @@ class App:
     async def clear_memory(self, scope: str) -> None:
         scope = self._memory_scope(scope)
         await asyncio.to_thread(self.memory_store.clear, scope)
+        self.keeper.forget_scope(scope)
         self._memory_changed(scope)
 
     async def export_memory(self, scope: str) -> str:

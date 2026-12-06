@@ -158,7 +158,8 @@ _CHAT_KEYS = ("id", "title", "systemPrompt", "createdAt", "updatedAt", "starred"
 _MESSAGE_KEYS = ("id", "role", "content", "images", "reasoning", "modelId", "modelName", "createdAt",
                  "stats", "pending", "error", "truncated", "via", "steps", "sources", "notices", "stepsSummary",
                  "effort", "retryEffort", "artifacts")
-_EDIT_KEYS = ("title", "systemPrompt", "starred", "projectId", "tools", "systemPromptBy", "effort")
+_EDIT_KEYS = ("title", "systemPrompt", "starred", "projectId", "tools", "systemPromptBy", "effort", "kind",
+              "thread")
 _STORED_EFFORTS = tuple(e for e in EFFORTS if e != "auto")  # "auto" is never stored: absent means it
 _DATA_URL_RE = re.compile(r"data:image/(png|jpeg|jpg|webp|gif);base64,", re.IGNORECASE)
 _TITLE_MARKUP_RE = re.compile(r"^(?:#{1,6}\s+|>\s*)+")
@@ -1443,6 +1444,10 @@ class ChatStore:
         if starred is not None:
             chat["starred"] = starred
         if project_id is not None:
+            if project_id != (chat.get("projectId") or ""):
+                # A project's own chat or thread that leaves its project is an ordinary chat.
+                chat.pop("kind", None)  # type: ignore[misc]
+                chat.pop("thread", None)  # type: ignore[misc]
             if project_id:
                 chat["projectId"] = project_id
             else:

@@ -309,7 +309,8 @@ class Step(TypedDict, total=False):
     step with ``typed`` read "Type (n characters)", or what ``public`` gives for them."""
 
     id: str  # "s1", "s2", ... within one message
-    kind: str  # "search" | "page" | "files" | "screen" (picks the icon; unknown = generic)
+    kind: str  # "search" | "page" | "files" | "screen" | "thread" | "thread-info" | "memory" | "checklist"
+    #            (picks the icon; unknown = generic)
     tool: str  # the tool's name
     status: str  # "running" | "waiting" | "done" | "error" | "refused" | "stopped"
     title: str  # "Searching the web" / "Searched the web"
@@ -432,6 +433,7 @@ class MemoryChange(TypedDict, total=False):
     subject: str
     fact: str
     chatId: str
+    chatTitle: str  # the chat's title when it happened ("" for a chat without one)
 
 
 class Memory(TypedDict, total=False):
@@ -481,7 +483,7 @@ class ThreadInfo(TypedDict, total=False):
     options: list[str]  # ... and the answers it offers (the person may also type one)
     note: str  # why it stopped or failed, in Oracle's words
     turns: int  # replies written so far
-    startedBy: str  # "project-chat", "pc" or a device id
+    startedBy: str  # "project-chat" (the project chat's model), "pc" or a device id
     parentId: str  # the project chat that gets the report
     createdAt: str
     startedAt: str  # when it first began to work
@@ -492,9 +494,11 @@ class ThreadInfo(TypedDict, total=False):
 class ThreadsStatus(TypedDict, total=False):
     """Status.threads: what the runner is doing."""
 
+    version: int  # goes up whenever any thread changed (pages then read their project again)
     working: str  # the chat id of the thread that is working now ("" = none)
     queued: int  # threads waiting for their turn
     waiting: int  # threads waiting for the person's answer
+    review: int  # threads that finished or failed and were not looked at yet
 
 
 class ChatTools(TypedDict, total=False):
@@ -553,7 +557,7 @@ class ChatSummary(TypedDict, total=False):
 
 
 class StreamEvent(TypedDict, total=False):
-    """One event of GET /api/chats/{id}/stream. type: snapshot|delta|step|done|error|idle|queue|thread"""
+    """One event of GET /api/chats/{id}/stream. type: snapshot|delta|step|done|error|idle|queue"""
 
     type: str
     messageId: str
@@ -565,7 +569,6 @@ class StreamEvent(TypedDict, total=False):
     sources: list[Source]  # step: the sources this step added (optional)
     queue: list[QueuedMessage]  # queue (and snapshot/idle/done/error): the chat's waiting messages
     next: dict  # done: {"messageId", "assistantId"} of the queued message that was sent next
-    thread: ThreadInfo  # thread: the chat's thread changed (its state, checklist or question)
 
 
 # ---------------------------------------------------------------------------

@@ -1411,10 +1411,13 @@ class Fake(ScreenFake):
                 store.remember(p["id"], "Decisions", "The kitchen gets oak worktops; the budget limit is 18,000.")
                 store.remember(p["id"], "People", "The builder is Sam; he works Tuesdays to Fridays.")
         self.memory_recent["app"] = [
-            {"at": now_iso(-dt.timedelta(hours=2)), "what": "remember", "note": "About you",
-             "text": "Works as a nurse, mostly night shifts.", "chatTitle": "Plan a weekend in Lisbon"},
-            {"at": now_iso(-dt.timedelta(days=1)), "what": "remember", "note": "How to answer",
-             "text": "Prefers short answers in plain words, metric units.", "chatTitle": "Recipe ideas for dinner"},
+            {"at": now_iso(-dt.timedelta(hours=2)), "action": "remember", "scope": "app", "subject": "About you",
+             "fact": "Works as a nurse, mostly night shifts.", "chatId": "", "chatTitle": "Plan a weekend in Lisbon"},
+            {"at": now_iso(-dt.timedelta(days=1)), "action": "remember", "scope": "app", "subject": "How to answer",
+             "fact": "Prefers short answers in plain words, metric units.", "chatId": "",
+             "chatTitle": "Recipe ideas for dinner"},
+            {"at": now_iso(-dt.timedelta(days=3)), "action": "forget", "scope": "app", "subject": "About you",
+             "fact": "Lives in Porto.", "chatId": "", "chatTitle": "Moving checklist"},
         ]
 
     def memory_scope(self, scope: str) -> bool:

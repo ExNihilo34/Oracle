@@ -1184,8 +1184,8 @@ class _Api:
         return json_response(await self.backend.chats())
 
     @staticmethod
-    def _chat(request: web.Request, chat: Any) -> web.Response:
-        return json_response(chat if request[AUTH_RESULT].from_pc else public_chat(chat))
+    def _chat(request: web.Request, chat: Any, status: int = 200) -> web.Response:
+        return json_response(chat if request[AUTH_RESULT].from_pc else public_chat(chat), status=status)
 
     async def create_chat(self, request: web.Request) -> web.Response:
         r: AuthResult = request[AUTH_RESULT]
@@ -1522,6 +1522,33 @@ class _Api:
         request[SANDBOXED] = True
         return web.FileResponse(found, headers=download_headers(name))
 
+    # -- threads: chats of a project that work by themselves -----------------
+
+    async def project_chat(self, request: web.Request) -> web.Response:
+        """The project's own chat (made when there is none yet)."""
+        chat = await self.backend.project_chat(_project_id(request), by=_caller(request[AUTH_RESULT]))
+        return self._chat(request, chat)
+
+    async def start_thread(self, request: web.Request) -> web.Response:
+        project_id = _project_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        title = _opt_str(body, "title", 500) or ""
+        task = _opt_str(body, "task", MAX_PROMPT) or ""
+        if not task.strip():
+            raise UserError("Say what the thread should do.", 400)
+        chat = await self.backend.start_thread(project_id, title, task, by=_caller(request[AUTH_RESULT]))
+        return self._chat(request, chat, status=201)
+
+    async def thread_action(self, request: web.Request) -> web.Response:
+        chat_id = _chat_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        action = body.get("action")
+        if action not in ("stop", "resume", "done", "answer"):
+            raise UserError("“action” must be stop, resume, done or answer.", 400)
+        answer = _opt_str(body, "answer", MAX_CONTENT) or ""
+        chat = await self.backend.thread_action(chat_id, action, answer=answer, by=_caller(request[AUTH_RESULT]))
+        return self._chat(request, chat)
+
     # -- artifacts ---------------------------------------------------------
 
     async def artifacts(self, request: web.Request) -> web.Response:
@@ -1748,6 +1775,10 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_delete("/api/projects/{id}/files/{file}", api.delete_project_file)
     r.add_get("/api/projects/{id}/files/{file}/text", api.project_file_text)
     r.add_get("/api/projects/{id}/files/{file}/download", api.download_project_file, allow_head=False)
+
+    r.add_post("/api/projects/{id}/chat", api.project_chat)
+    r.add_post("/api/projects/{id}/threads", api.start_thread)
+    r.add_post("/api/chats/{id}/thread", api.thread_action)
 
     r.add_get("/api/artifacts", api.artifacts)
     r.add_get("/api/artifacts/{id}", api.get_artifact)
