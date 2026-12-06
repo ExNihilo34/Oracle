@@ -894,6 +894,21 @@ class FakeBackend:
 ECHO_REQUESTS = web.AppKey("echo_requests", list)
 ECHO_GATE = web.AppKey("echo_gate", asyncio.Event)
 ECHO_CLIENT_GONE = web.AppKey("echo_client_gone", asyncio.Event)
+ECHO_STREAMS = web.AppKey("echo_streams", list)  # the streaming requests that are waiting at the gate
+
+
+async def echo_hung_up(app: web.Application, timeout: float = 3.0) -> bool:
+    """Whether the echo server's client (the proxy) closed every waiting stream within
+    ``timeout``. Waiting for this before opening the gate keeps a test from racing the proxy's
+    own hang-up (the socket closes a moment after the proxy's client has its last byte)."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while True:
+        if all(r.transport is None or r.transport.is_closing() for r in app[ECHO_STREAMS]):
+            return True
+        if loop.time() >= end:
+            return False
+        await asyncio.sleep(0.01)
 
 
 def create_echo_app() -> web.Application:
@@ -905,11 +920,13 @@ def create_echo_app() -> web.Application:
     then waits for ``app[ECHO_GATE]`` before the rest (to test prompt flushing).
     If its client (the proxy) has hung up by then, it sets
     ``app[ECHO_CLIENT_GONE]`` instead (llama-server would stop generating).
+    ``app[ECHO_STREAMS]``: the requests waiting at the gate (``echo_hung_up`` reads them).
     """
     app = web.Application(client_max_size=128 * 1024 * 1024)
     app[ECHO_REQUESTS] = []
     app[ECHO_GATE] = asyncio.Event()
     app[ECHO_CLIENT_GONE] = asyncio.Event()
+    app[ECHO_STREAMS] = []
 
     async def handle(request: web.Request) -> web.StreamResponse:
         body = await request.read()
@@ -929,7 +946,12 @@ def create_echo_app() -> web.Application:
             await resp.prepare(request)
             chunk = {"choices": [{"index": 0, "delta": {"content": "Hel"}}], "model": parsed.get("model")}
             await resp.write(f"data: {json.dumps(chunk)}\n\n".encode())
-            await request.app[ECHO_GATE].wait()
+            request.app[ECHO_STREAMS].append(request)
+            try:
+                await request.app[ECHO_GATE].wait()
+            except asyncio.CancelledError:  # aiohttp ends the handler of a client that hung up
+                request.app[ECHO_CLIENT_GONE].set()
+                raise
             if request.transport is None or request.transport.is_closing():
                 request.app[ECHO_CLIENT_GONE].set()
                 return resp

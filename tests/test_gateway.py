@@ -32,7 +32,7 @@ from oracle.gateway.auth import (
 )
 from oracle.schema import Busy, NotFound, UserError
 from tests.fakes import (
-    CURRENT_MODEL, ECHO_CLIENT_GONE, ECHO_GATE, ECHO_REQUESTS, FAKE_REPLY, FakeBackend, create_echo_app,
+    CURRENT_MODEL, ECHO_CLIENT_GONE, ECHO_GATE, ECHO_REQUESTS, FAKE_REPLY, FakeBackend, create_echo_app, echo_hung_up,
 )
 
 TS_HOST = "pc.tail1234.ts.net"
@@ -2190,6 +2190,7 @@ async def _rest_after_cutoff(resp: aiohttp.ClientResponse, echo) -> bytes:
     rest = b""
     with contextlib.suppress(aiohttp.ClientError):
         rest = await asyncio.wait_for(resp.content.read(), 3)
+    assert await echo_hung_up(echo.app), "the proxy did not hang up on llama-server"
     echo.app[ECHO_GATE].set()
     # The proxy hung up on llama-server, which is how it stops generating.
     await asyncio.wait_for(echo.app[ECHO_CLIENT_GONE].wait(), 3)
