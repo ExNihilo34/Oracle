@@ -16,6 +16,7 @@ import re
 import socket
 import struct
 import sys
+from pathlib import Path
 
 import aiohttp
 import pytest
@@ -3784,3 +3785,418 @@ async def test_oracles_own_page_reader_is_refused_everywhere(client, classic, ba
     for ua in ("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Oracle/2.0 CFNetwork", "OracleLocal AI", ""):
         r = await client.get("/api/status", headers={**local(client), "User-Agent": ua})
         assert r.status == 200, ua
+
+
+# ---------------------------------------------------------------------------
+# Oracle 2.1: artifacts, memory, the project chat and threads
+# ---------------------------------------------------------------------------
+
+# Every route that Oracle 2.1 adds: {p} a project, {c} a chat, {a} an artifact, {n} a note.
+ROUTES_21 = (
+    ("GET", "/api/artifacts"), ("GET", "/api/artifacts/{a}"), ("PATCH", "/api/artifacts/{a}"),
+    ("POST", "/api/artifacts/{a}/versions"), ("GET", "/api/artifacts/{a}/versions/1/view"),
+    ("GET", "/api/artifacts/{a}/versions/1/download"), ("DELETE", "/api/artifacts/{a}"),
+    ("GET", "/api/memory"), ("GET", "/api/memory/export"), ("POST", "/api/memory/notes"),
+    ("GET", "/api/memory/notes/{n}"), ("PATCH", "/api/memory/notes/{n}"), ("DELETE", "/api/memory/notes/{n}"),
+    ("DELETE", "/api/memory"),
+    ("GET", "/api/projects/{p}/memory"), ("GET", "/api/projects/{p}/memory/export"),
+    ("POST", "/api/projects/{p}/memory/notes"), ("GET", "/api/projects/{p}/memory/notes/{n}"),
+    ("PATCH", "/api/projects/{p}/memory/notes/{n}"), ("DELETE", "/api/projects/{p}/memory/notes/{n}"),
+    ("DELETE", "/api/projects/{p}/memory"),
+    ("POST", "/api/projects/{p}/chat"), ("POST", "/api/projects/{p}/threads"), ("POST", "/api/chats/{c}/thread"),
+)
+ARTIFACT_PAGE = "<!doctype html>\n<html><head><title>Roof</title></head><body><h1>Roof offers</h1></body></html>"
+ROUTE_21_BODIES = {
+    "/api/artifacts/{a}": {"title": "Roof offers, compared"},
+    "/api/artifacts/{a}/versions": {"content": "<p>Edited by hand.</p>"},
+    "/api/memory/notes": {"name": "Garden", "text": "- The apple tree is pruned in March."},
+    "/api/memory/notes/{n}": {"text": "- Changed."},
+    "/api/projects/{p}/memory/notes": {"name": "Garden", "text": "- The apple tree is pruned in March."},
+    "/api/projects/{p}/memory/notes/{n}": {"text": "- Changed."},
+    "/api/projects/{p}/chat": {},
+    "/api/projects/{p}/threads": {"title": "Compare the offers", "task": "Compare the three roof offers."},
+    "/api/chats/{c}/thread": {"action": "stop"},
+}
+
+
+def new_artifact(backend: FakeBackend, chat_id: str, title: str = "Roof offers", language: str = "html",
+                 content: str = ARTIFACT_PAGE) -> dict:
+    """An artifact kept the way a finished reply leaves one."""
+    refs = backend.artifact_store.seal(chat_id, "m1", f"Here it is.\n\nArtifact: {title}\n```{language}\n{content}\n```\n")
+    assert len(refs) == 1, refs
+    return refs[0]
+
+
+async def stage_21(client: TestClient, backend: FakeBackend) -> dict[str, str]:
+    """A project with a thread, an artifact of that thread, and one note in each memory."""
+    project = await new_project(client)
+    thread = await backend.start_thread(project["id"], "Compare the offers", "Compare the three roof offers.")
+    artifact = new_artifact(backend, thread["id"])
+    note = backend.memory_store.save("app", None, name="Household", text="- Alex lives in a wooden house.")
+    backend.memory_store.save(project["id"], None, name="Household", text="- The roof is from 1987.")
+    backend.calls.clear()
+    return {"p": project["id"], "c": thread["id"], "a": artifact["id"], "n": note["id"]}
+
+
+def body_21(method: str, template: str) -> bytes | None:
+    if method in ("GET", "DELETE"):
+        return None
+    return json.dumps(ROUTE_21_BODIES[template]).encode()
+
+
+async def test_every_2_1_route_refuses_api_keys_and_strangers(client, backend):
+    api_token, _ = await paired(client, kind="api")
+    ids = await stage_21(client, backend)
+    for method, template in ROUTES_21:
+        path, body = template.format(**ids), body_21(method, template)
+        r = await client.request(method, path, data=body, headers=bearer(api_token, **JSON_TYPE))
+        assert r.status == 403, (method, path)
+        assert (await r.json())["error"] == auth_mod.MSG_API_ONLY
+        r = await client.request(method, path, data=body, headers=cookie(api_token, **JSON_TYPE))
+        assert r.status == 403, (method, path)
+        r = await client.request(method, path, data=body, headers=remote(**JSON_TYPE))
+        assert r.status == 401, (method, path)
+        r = await client.request(method, path, data=body, headers={"Origin": "https://evil.example", **JSON_TYPE})
+        assert r.status == 403, (method, path)
+    assert reached(backend) == [], "nothing reached the backend"
+    routes = {(route.method, route.resource.canonical) for route in client.server.app.router.routes()
+              if route.resource is not None}
+    for method, template in ROUTES_21:
+        canonical = (template.replace("{p}", "{id}").replace("{c}", "{id}").replace("{a}", "{id}")
+                     .replace("{n}", "{note}").replace("/versions/1/", "/versions/{n}/"))
+        assert (method, canonical) in routes, (method, canonical)
+
+
+async def test_every_2_1_route_answers_the_pc_and_a_paired_device(client, backend):
+    """Nothing of 2.1 is for the PC only: a paired phone reads and changes all of it."""
+    token, _ = await paired(client)
+    created = {"/api/artifacts/{a}/versions", "/api/memory/notes", "/api/projects/{p}/memory/notes",
+               "/api/projects/{p}/threads"}
+    for who, headers in (("pc", pc(client, **{"Sec-Fetch-Site": "same-origin"})), ("device", bearer(token, **JSON_TYPE))):
+        for method, template in ROUTES_21:
+            ids = await stage_21(client, backend)
+            if method == "POST" and template.endswith("/notes"):
+                backend.memory_store.clear("app")
+                backend.memory_store.clear(ids["p"])
+            r = await client.request(method, template.format(**ids), data=body_21(method, template), headers=headers)
+            assert r.status == (201 if method == "POST" and template in created else 200), \
+                (who, method, template, await r.text())
+            assert len(reached(backend)) >= 1, (who, method, template)
+            backend.memory_store.clear("app")
+
+
+async def test_artifacts_are_listed_read_changed_and_deleted(client, backend):
+    project = await new_project(client)
+    chat = await new_chat(client, projectId=project["id"])
+    other = await new_chat(client)
+    ref = new_artifact(backend, chat["id"])
+    new_artifact(backend, other["id"], title="Shopping list", language="markdown", content="- Nails")
+
+    r = await client.get("/api/artifacts", headers=local(client))
+    assert r.status == 200
+    assert sorted(a["title"] for a in (await r.json())["artifacts"]) == ["Roof offers", "Shopping list"]
+    r = await client.get(f"/api/artifacts?chat={chat['id']}", headers=local(client))
+    listed = (await r.json())["artifacts"]
+    assert [(a["id"], a["title"], a["kind"], a["chatId"]) for a in listed] == [(ref["id"], "Roof offers", "html", chat["id"])]
+    assert "content" not in listed[0], "a list carries no contents"
+    r = await client.get(f"/api/artifacts?project={project['id']}", headers=local(client))
+    assert [a["id"] for a in (await r.json())["artifacts"]] == [ref["id"]]
+    # With both, the chat decides.
+    r = await client.get(f"/api/artifacts?chat={other['id']}&project={project['id']}", headers=local(client))
+    assert [a["title"] for a in (await r.json())["artifacts"]] == ["Shopping list"]
+    assert backend.call_kwargs[-1] == ("artifacts", {"chat_id": other["id"], "project_id": ""})
+
+    r = await client.get(f"/api/artifacts/{ref['id']}", headers=local(client))
+    assert r.status == 200
+    got = await r.json()
+    assert got["title"] == "Roof offers" and [v["n"] for v in got["history"]] == [1]
+    assert got["history"][0]["content"] == ARTIFACT_PAGE
+
+    token, device = await paired(client)
+    r = await client.post(f"/api/artifacts/{ref['id']}/versions", json={"content": "<p>By hand.</p>"}, headers=bearer(token))
+    assert r.status == 201, await r.text()
+    got = await r.json()
+    assert [v["n"] for v in got["history"]] == [1, 2]
+    assert got["history"][1]["by"] == device["id"], "an edit names the device it came from"
+    r = await client.post(f"/api/artifacts/{ref['id']}/versions", json={"content": "<p>On the PC.</p>"}, headers=pc(client))
+    assert (await r.json())["history"][-1]["by"] == "pc"
+
+    r = await client.patch(f"/api/artifacts/{ref['id']}", json={"title": "Roof offers, compared"}, headers=pc(client))
+    assert r.status == 200 and (await r.json())["title"] == "Roof offers, compared"
+
+    r = await client.delete(f"/api/artifacts/{ref['id']}", headers=pc(client))
+    assert r.status == 200 and (await r.json()) == {"ok": True}
+    r = await client.get(f"/api/artifacts/{ref['id']}", headers=local(client))
+    assert r.status == 404
+
+
+async def test_artifact_requests_are_checked_before_the_backend(client, backend):
+    chat = await new_chat(client)
+    ref = new_artifact(backend, chat["id"])
+    backend.calls.clear()
+    base = f"/api/artifacts/{ref['id']}"
+    for method, path, body, status in (
+        ("GET", "/api/artifacts/NOT-AN-ID", None, 404),
+        ("GET", "/api/artifacts/..%2F..%2Fsecrets", None, 404),
+        ("DELETE", "/api/artifacts/abc", None, 404),
+        ("GET", "/api/artifacts?chat=../../x", None, 404),
+        ("GET", "/api/artifacts?project=Roof", None, 404),
+        ("GET", f"{base}/versions/0/view", None, 404),
+        ("GET", f"{base}/versions/-1/download", None, 404),
+        ("GET", f"{base}/versions/one/view", None, 404),
+        ("GET", f"{base}/versions/1234567/view", None, 404),
+        ("GET", f"{base}/versions/%D9%A1/view", None, 404),  # a digit, but not an ASCII one
+        ("POST", f"{base}/versions", {"content": 5}, 400),
+        ("POST", f"{base}/versions", {}, 400),
+        ("POST", f"{base}/versions", ["<p>x</p>"], 400),
+        ("PATCH", base, {"title": "   "}, 400),
+        ("PATCH", base, {}, 400),
+        ("PATCH", base, {"title": 7}, 400),
+        ("PATCH", base, {"title": "x" * 501}, 400),
+    ):
+        r = await client.request(method, path, data=None if body is None else json.dumps(body).encode(),
+                                 headers=pc(client))
+        assert r.status == status, (method, path, body, await r.text())
+        assert isinstance((await r.json())["error"], str)
+    assert reached(backend) == [], "a request that is wrong on its face never reaches the backend"
+    # What the store itself refuses comes back as the person's own mistake, in words.
+    r = await client.post(f"{base}/versions", json={"content": "   "}, headers=pc(client))
+    assert r.status == 400 and (await r.json())["error"] == "An artifact can't be empty."
+    r = await client.get(f"{base}/versions/9/view", headers=local(client))
+    assert r.status == 404
+    r = await client.get("/api/artifacts/0123456789abcdef", headers=local(client))
+    assert r.status == 404
+    # A version too large for a request is cut off by the gateway.
+    r = await client.post(f"{base}/versions", data=b'{"content": "' + b"x" * (server_mod.MAX_ARTIFACT_BODY + 10) + b'"}',
+                          headers=pc(client))
+    assert r.status == 413
+
+
+async def test_an_artifact_preview_is_a_page_that_can_reach_nothing(client, backend):
+    chat = await new_chat(client)
+    ref = new_artifact(backend, chat["id"], content="<html><head></head><body><script>document.title = 1</script></body></html>")
+    token, _ = await paired(client)
+    for headers in (local(client), bearer(token)):
+        r = await client.get(f"/api/artifacts/{ref['id']}/versions/1/view", headers=headers)
+        assert r.status == 200
+        assert r.headers["Content-Type"] == "text/html; charset=utf-8"
+        assert r.headers["Content-Security-Policy"] == server_mod.ARTIFACT_CSP
+        policy = [part.strip() for part in server_mod.ARTIFACT_CSP.split(";")]
+        assert policy[0] == "sandbox allow-scripts", "scripts run, but with an origin of their own"
+        assert "allow-same-origin" not in server_mod.ARTIFACT_CSP and "default-src 'none'" in policy
+        assert "connect-src" not in server_mod.ARTIFACT_CSP and "frame-ancestors 'self'" in policy
+        assert r.headers["X-Frame-Options"] == "SAMEORIGIN"
+        assert r.headers["X-Content-Type-Options"] == "nosniff"
+        assert r.headers["Cache-Control"] == "no-store"
+        text = await r.text()
+        assert "<script>document.title = 1</script>" in text
+    # A drawing is shown in a page of its own; text has no live preview.
+    svg = new_artifact(backend, chat["id"], title="Logo", language="svg", content='<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>')
+    r = await client.get(f"/api/artifacts/{svg['id']}/versions/1/view", headers=local(client))
+    assert r.status == 200 and "<circle" in await r.text()
+    assert r.headers["Content-Security-Policy"] == server_mod.ARTIFACT_CSP
+    code = new_artifact(backend, chat["id"], title="Sum", language="python", content="print(1 + 1)")
+    r = await client.get(f"/api/artifacts/{code['id']}/versions/1/view", headers=local(client))
+    assert r.status == 404 and (await r.json())["error"] == "This kind of artifact has no live preview."
+    assert r.headers["Content-Security-Policy"] != server_mod.ARTIFACT_CSP
+    # HEAD is not offered: a preview is fetched whole or not at all.
+    r = await client.head(f"/api/artifacts/{ref['id']}/versions/1/view", headers=local(client))
+    assert r.status in (404, 405)
+
+
+async def test_an_artifact_download_is_saved_and_never_shown(client, backend):
+    chat = await new_chat(client)
+    ref = new_artifact(backend, chat["id"], title='Roof: "offers" <2026>/../x')
+    r = await client.get(f"/api/artifacts/{ref['id']}/versions/1/download", headers=local(client))
+    assert r.status == 200
+    assert await r.read() == ARTIFACT_PAGE.encode()
+    assert r.headers["Content-Type"] == "application/octet-stream"
+    assert r.headers["Content-Security-Policy"] == "sandbox"
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    disposition = r.headers["Content-Disposition"]
+    assert disposition.startswith('attachment; filename="') and ".html" in disposition
+    name = disposition.split('filename="')[1].split('"')[0]
+    assert not set(name) & set('<>:"/\\|?*'), name
+    code = new_artifact(backend, chat["id"], title="Sum", language="python", content="print(1 + 1)")
+    r = await client.get(f"/api/artifacts/{code['id']}/versions/1/download", headers=local(client))
+    assert 'filename="Sum.py"' in r.headers["Content-Disposition"] and await r.text() == "print(1 + 1)"
+
+
+async def test_memory_is_read_and_edited_for_the_app_and_for_a_project(client, backend):
+    project = await new_project(client)
+    token, _ = await paired(client)
+    for scope, base in (("app", "/api/memory"), (project["id"], f"/api/projects/{project['id']}/memory")):
+        r = await client.get(base, headers=local(client))
+        assert r.status == 200, await r.text()
+        got = await r.json()
+        assert got["scope"] == scope and got["notes"] == [] and got["recent"] == []
+        assert Path(got["folder"]).name, "the PC is told where the notes are kept"
+        r = await client.get(base, headers=bearer(token))
+        assert "folder" not in await r.json(), "another device is never told a folder of the PC"
+        assert backend.calls[-1] == ("memory", (scope,)) and backend.call_kwargs[-1] == ("memory", {"from_pc": False})
+
+        r = await client.post(f"{base}/notes", json={"name": "Household", "text": "- Alex has two cats."}, headers=pc(client))
+        assert r.status == 201, await r.text()
+        note = await r.json()
+        assert note["name"] == "Household" and "two cats" in note["text"]
+        r = await client.post(f"{base}/notes", json={"name": "household"}, headers=pc(client))
+        assert r.status == 409, "one note per subject"
+
+        r = await client.get(f"{base}/notes/{note['id']}", headers=bearer(token))
+        assert r.status == 200 and (await r.json())["text"] == note["text"]
+        r = await client.patch(f"{base}/notes/{note['id']}", json={"text": "- Alex has three cats."}, headers=bearer(token, **JSON_TYPE))
+        assert r.status == 200 and "three cats" in (await r.json())["text"]
+        assert (await r.json())["name"] == "Household", "what is not sent stays as it is"
+        r = await client.patch(f"{base}/notes/{note['id']}", json={"name": "Home"}, headers=pc(client))
+        assert r.status == 200 and (await r.json())["name"] == "Home" and "three cats" in (await r.json())["text"]
+
+        r = await client.get(base, headers=local(client))
+        assert [(n["id"], n["name"]) for n in (await r.json())["notes"]] == [(note["id"], "Home")]
+        r = await client.get(f"{base}/export", headers=local(client))
+        assert r.status == 200 and "three cats" in await r.text()
+        assert r.headers["Content-Type"] == "application/octet-stream"
+        assert r.headers["Content-Security-Policy"] == "sandbox"
+        wanted = "Oracle memory.md" if scope == "app" else "Project memory.md"
+        assert f'filename="{wanted.replace(" ", "_")}"' in r.headers["Content-Disposition"] \
+            or f'filename="{wanted}"' in r.headers["Content-Disposition"]
+
+        r = await client.delete(f"{base}/notes/{note['id']}", headers=pc(client))
+        assert r.status == 200
+        r = await client.get(f"{base}/notes/{note['id']}", headers=local(client))
+        assert r.status == 404
+        await client.post(f"{base}/notes", json={"name": "A", "text": "- one"}, headers=pc(client))
+        await client.post(f"{base}/notes", json={"name": "B", "text": "- two"}, headers=pc(client))
+        r = await client.delete(base, headers=pc(client))
+        assert r.status == 200
+        assert (await (await client.get(base, headers=local(client))).json())["notes"] == []
+
+
+async def test_the_two_memories_are_kept_apart(client, backend):
+    first, second = await new_project(client), await new_project(client, name="Garden")
+    await client.post("/api/memory/notes", json={"name": "Me", "text": "- app"}, headers=pc(client))
+    await client.post(f"/api/projects/{first['id']}/memory/notes", json={"name": "Me", "text": "- first"}, headers=pc(client))
+    texts = {}
+    for key, base in (("app", "/api/memory"), ("first", f"/api/projects/{first['id']}/memory"),
+                      ("second", f"/api/projects/{second['id']}/memory")):
+        texts[key] = await (await client.get(f"{base}/export", headers=local(client))).text()
+    assert "- app" in texts["app"] and "- first" not in texts["app"]
+    assert "- first" in texts["first"] and "- app" not in texts["first"]
+    assert "- first" not in texts["second"] and "- app" not in texts["second"]
+    await client.delete(f"/api/projects/{first['id']}/memory", headers=pc(client))
+    assert "- app" in await (await client.get("/api/memory/export", headers=local(client))).text()
+
+
+async def test_memory_requests_are_checked_before_the_backend(client, backend):
+    project = await new_project(client)
+    backend.calls.clear()
+    for method, path, body, status in (
+        ("GET", "/api/memory/notes/..%2Fsecrets", None, 404),
+        ("GET", "/api/memory/notes/UPPER", None, 404),
+        ("GET", "/api/memory/notes/-dash", None, 404),
+        ("GET", "/api/memory/notes/" + "a" * 49, None, 404),
+        ("DELETE", "/api/memory/notes/a.md", None, 404),
+        ("PATCH", "/api/memory/notes/a_b", {"text": "x"}, 404),
+        ("GET", "/api/projects/NOPE/memory", None, 404),
+        ("DELETE", "/api/projects/..%2F../memory", None, 404),
+        ("POST", "/api/projects/NOPE/memory/notes", {"name": "x"}, 404),
+        ("POST", "/api/memory/notes", {}, 400),
+        ("POST", "/api/memory/notes", {"name": "  "}, 400),
+        ("POST", "/api/memory/notes", {"name": 5}, 400),
+        ("POST", "/api/memory/notes", {"name": "x" * 501}, 400),
+        ("POST", "/api/memory/notes", {"name": "ok", "text": 5}, 400),
+        ("POST", "/api/memory/notes", {"name": "ok", "text": "x" * (server_mod.MAX_NOTE_BODY + 1)}, 400),
+        ("POST", f"/api/projects/{project['id']}/memory/notes", ["name"], 400),
+        ("PATCH", "/api/memory/notes/household", {"text": ["x"]}, 400),
+    ):
+        r = await client.request(method, path, data=None if body is None else json.dumps(body).encode(),
+                                 headers=pc(client))
+        assert r.status == status, (method, path, body, await r.text())
+    assert reached(backend) == []
+    # A project or a note that does not exist is the backend's to say.
+    r = await client.get("/api/projects/0123456789abcdef/memory", headers=local(client))
+    assert r.status == 404
+    r = await client.get("/api/memory/notes/household", headers=local(client))
+    assert r.status == 404
+    r = await client.patch("/api/memory/notes/household", json={"text": "x"}, headers=pc(client))
+    assert r.status == 404
+
+
+async def test_the_project_chat_is_made_once_and_threads_are_started_and_steered(client, backend):
+    project = await new_project(client)
+    token, device = await paired(client)
+    r = await client.post(f"/api/projects/{project['id']}/chat", json={}, headers=pc(client))
+    assert r.status == 200, await r.text()
+    chat = await r.json()
+    assert chat["kind"] == "project-chat" and chat["projectId"] == project["id"]
+    r = await client.post(f"/api/projects/{project['id']}/chat", json={}, headers=bearer(token, **JSON_TYPE))
+    assert (await r.json())["id"] == chat["id"], "a project has one chat of its own"
+    assert backend.calls[-1] == ("project_chat", (project["id"],))
+    assert backend.call_kwargs[-1] == ("project_chat", {"by": device["id"]})
+
+    r = await client.post(f"/api/projects/{project['id']}/threads",
+                          json={"title": "Compare the offers", "task": "Compare the three roof offers."},
+                          headers=bearer(token, **JSON_TYPE))
+    assert r.status == 201, await r.text()
+    thread = await r.json()
+    assert thread["kind"] == "thread" and thread["title"] == "Compare the offers"
+    assert thread["thread"]["state"] == "queued" and thread["thread"]["task"] == "Compare the three roof offers."
+    assert thread["thread"]["startedBy"] == device["id"]
+    r = await client.post(f"/api/projects/{project['id']}/threads", json={"task": "List the permits."}, headers=pc(client))
+    assert r.status == 201 and (await r.json())["thread"]["startedBy"] == "pc"
+    assert (await r.json())["title"] == "List the permits."
+
+    base = f"/api/chats/{thread['id']}/thread"
+    r = await client.post(base, json={"action": "stop"}, headers=pc(client))
+    assert r.status == 200 and (await r.json())["thread"]["state"] == "stopped"
+    r = await client.post(base, json={"action": "resume"}, headers=bearer(token, **JSON_TYPE))
+    assert (await r.json())["thread"]["state"] == "queued"
+    r = await client.post(base, json={"action": "answer", "answer": "The cheaper one."}, headers=pc(client))
+    assert r.status == 409 and (await r.json())["error"] == "This thread is not waiting for an answer."
+    backend._chats[thread["id"]]["thread"].update(state="waiting", question="Which offer?", options=["A", "B"])
+    r = await client.post(base, json={"action": "answer", "answer": " "}, headers=pc(client))
+    assert r.status == 400
+    r = await client.post(base, json={"action": "answer", "answer": "The cheaper one."}, headers=pc(client))
+    assert r.status == 200, await r.text()
+    assert (await r.json())["thread"]["state"] == "working" and "question" not in (await r.json())["thread"]
+    assert backend.calls[-1] == ("thread_action", (thread["id"], "answer"))
+    assert backend.call_kwargs[-1] == ("thread_action", {"answer": "The cheaper one.", "by": "pc"})
+    r = await client.post(base, json={"action": "done"}, headers=pc(client))
+    assert (await r.json())["thread"]["state"] == "done"
+    # A plain chat is not a thread.
+    plain = await new_chat(client)
+    r = await client.post(f"/api/chats/{plain['id']}/thread", json={"action": "stop"}, headers=pc(client))
+    assert r.status == 409 and (await r.json())["error"] == "That chat is not a thread."
+
+
+async def test_thread_requests_are_checked_before_the_backend(client, backend):
+    project = await new_project(client)
+    thread = await backend.start_thread(project["id"], "", "Compare the offers.")
+    backend.calls.clear()
+    threads, action = f"/api/projects/{project['id']}/threads", f"/api/chats/{thread['id']}/thread"
+    for method, path, body, status in (
+        ("POST", "/api/projects/NOPE/chat", {}, 404),
+        ("POST", "/api/projects/NOPE/threads", {"task": "x"}, 404),
+        ("POST", threads, {}, 400),
+        ("POST", threads, {"task": "   "}, 400),
+        ("POST", threads, {"task": 5}, 400),
+        ("POST", threads, {"task": "x", "title": ["y"]}, 400),
+        ("POST", threads, {"task": "x", "title": "y" * 501}, 400),
+        ("POST", threads, ["x"], 400),
+        ("POST", "/api/chats/NOPE/thread", {"action": "stop"}, 404),
+        ("POST", action, {}, 400),
+        ("POST", action, {"action": "delete"}, 400),
+        ("POST", action, {"action": ["stop"]}, 400),
+        ("POST", action, {"action": "answer", "answer": 5}, 400),
+    ):
+        r = await client.request(method, path, data=json.dumps(body).encode(), headers=pc(client))
+        assert r.status == status, (method, path, body, await r.text())
+    assert reached(backend) == []
+    r = await client.post(threads, json={"task": "x"}, headers=pc(client))
+    assert r.status == 201
+    r = await client.post("/api/projects/0123456789abcdef/threads", json={"task": "x"}, headers=pc(client))
+    assert r.status == 404
+    r = await client.post("/api/chats/0123456789abcdef/thread", json={"action": "stop"}, headers=pc(client))
+    assert r.status == 404
+    # Changing something from another site's page in the PC's browser is refused like everything else.
+    r = await client.post(threads, json={"task": "x"}, headers={"Origin": "https://evil.example", **JSON_TYPE})
+    assert r.status == 403

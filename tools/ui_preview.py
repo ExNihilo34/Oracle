@@ -1389,7 +1389,7 @@ class ThreadFake:
 
                 def save() -> None:
                     self.memory_store.remember(pid, "Decisions", fact[:300])
-                    self.memory_changed()
+                    self.memory_learned(pid, "Decisions", fact[:300], c)
 
                 return ({"actions": [*work_step("s1", "remember", "memory", "Saving to memory", "Saved to memory", "Decisions"),
                                      ("text", "I saved that in the project's memory, so every thread knows it.")],
@@ -1458,8 +1458,9 @@ class ThreadFake:
             pid = c["projectId"]
 
             def note() -> None:
-                self.memory_store.remember(pid, "Findings", f"{c['title']}: work can start in the second week of May.")
-                self.memory_changed()
+                fact = f"{c['title']}: work can start in the second week of May."
+                self.memory_store.remember(pid, "Findings", fact)
+                self.memory_learned(pid, "Findings", fact, c)
 
             return ({"actions": [*check("s1", 2), *work_step("s2", "remember", "memory", "Saving to memory",
                                                              "Saved to memory", "Findings"),
@@ -1885,6 +1886,14 @@ class Fake(ScreenFake, ThreadFake):
             {"at": now_iso(-dt.timedelta(days=3)), "action": "forget", "scope": "app", "subject": "About you",
              "fact": "Lives in Porto.", "chatId": "", "chatTitle": "Moving checklist"},
         ]
+
+    def memory_learned(self, scope: str, subject: str, fact: str, chat: dict[str, Any]) -> None:
+        """Note what was just saved under "Learned lately" (newest first), as the PC does."""
+        self.memory_recent.setdefault(scope, []).insert(0, {
+            "at": now_iso(), "action": "remember", "scope": scope, "subject": subject, "fact": fact,
+            "chatId": chat["id"], "chatTitle": chat.get("title") or ""})
+        del self.memory_recent[scope][20:]
+        self.memory_changed()
 
     def memory_scope(self, scope: str) -> bool:
         return scope == "app" or scope in self.projects

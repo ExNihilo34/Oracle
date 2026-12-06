@@ -3173,7 +3173,9 @@ async function tools(browser, base, P) {
     for (const want of ['Web search', 'Lets the model look things up on the internet in chats where you switch it on.', 'On in new chats',
       'New chats start with web search switched on.', 'DuckDuckGo: working']) assert(text.includes(want), `Settings → Tools has no "${want}"`);
     if (phone) {
-      assert(await page.locator('.settings-page .switch').count() === 0, 'a PC-only switch on another device');
+      // (Artifacts is not PC-only: it changes how replies are shown, not what the PC does.)
+      const switches = await page.locator('.settings-page [role="switch"]').evaluateAll((all) => all.map((s) => s.getAttribute('aria-label')));
+      assert(switches.join() === 'Artifacts', `a PC-only switch on another device: ${switches.join(', ')}`);
       assert(await page.getByRole('button', { name: 'Test search' }).count() === 0, '"Test search" on another device');
       await page.locator('.settings-page .pc-only-note', { hasText: 'You can change these on the PC running Oracle.' }).waitFor();
       await shot(page, P, 'tools-settings-paired');
@@ -3771,7 +3773,12 @@ async function projectsPart(browser, base, P) {
     await page.waitForURL(new RegExp(`#/project/${HOUSE}$`));
     await page.locator('.proj-chats .proj-chat:not(.is-skeleton)').first().waitFor();
     assert(await page.title() === 'House renovation – Oracle', `title ${await page.title()}`);
-    assert(await page.locator('.proj-composer .composer-input').getAttribute('placeholder') === 'Start a chat in this project', 'placeholder');
+    // (Since 2.1 a message typed here goes to the project chat; "New chat" is one click away.)
+    const input = page.locator('.proj-composer .composer-input');
+    assert(await input.getAttribute('placeholder') === 'What should this project work on?', 'placeholder (project chat)');
+    await tap(page.locator('.proj-target').getByRole('radio', { name: 'New chat' }));
+    assert(await input.getAttribute('placeholder') === 'Start a chat in this project', 'placeholder (new chat)');
+    await tap(page.locator('.proj-target').getByRole('radio', { name: 'Project chat' }));
     if (phone) {
       await page.locator('.proj-row', { hasText: 'Files · 3' }).waitFor();
       await shot(page, S, 'page');
@@ -3974,6 +3981,7 @@ async function projectsPart(browser, base, P) {
   let chatId = '';
   await step(page, P, 'projects: a chat started in a project, with file chips', async () => {
     await openProject(page, HOUSE);
+    await tap(page.locator('.proj-target').getByRole('radio', { name: 'New chat' }));
     const box = page.locator('.proj-composer .composer-input');
     await box.click();
     await box.fill('What does the roof cost?');
@@ -4169,6 +4177,235 @@ async function projectsPart(browser, base, P) {
 const QWEN36 = 'qwen3.6-35b-a3b-UD-Q4_K_XL';
 
 /** The screen sizes of the thinking part: CI's, or others for a screenshot review. */
+// ---------------------------------------------------------------------------------------------
+// Oracle 2.1: artifacts, the project chat and its threads, the library, memory
+// ---------------------------------------------------------------------------------------------
+
+async function v21Part(browser, base, P) {
+  const phone = P === 'phone';
+  const S = `${P}-v21`;
+  const sizes = projectSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  con.allow.push(/Failed to load resource: the server responded with a status of (400|404|409)/);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const threads = async () => (await api(base, 'GET', `/api/projects/${HOUSE}`)).threads || [];
+
+  await step(page, P, 'artifacts: a page the model writes opens beside the chat, with code, versions and a download', async () => {
+    await sendMessage(page, 'Please make an artifact');
+    await page.locator('.md-artifact .art-card').first().waitFor();
+    await waitReplyDone(page, 30000);
+    if (!(await page.locator('.art-panel').isVisible())) await tap(page.locator('.md-artifact .art-card').last());
+    await page.locator('.art-panel .art-title').waitFor();
+    const frame = page.locator('.art-panel iframe.art-frame');
+    await frame.waitFor();
+    const src = await frame.getAttribute('src');
+    assert(/^\/api\/artifacts\/[a-f0-9]+\/versions\/1\/view$/.test(src || ''), `the preview comes from ${src}`);
+    const sandbox = await frame.getAttribute('sandbox');
+    assert(sandbox !== null && !/allow-same-origin/.test(sandbox), `the preview frame is not closed off: sandbox="${sandbox}"`);
+    const res = await fetch(`${base}${src}`);
+    const csp = res.headers.get('content-security-policy') || '';
+    assert(csp.startsWith('sandbox allow-scripts;') && csp.includes("default-src 'none'"), `the preview's policy: ${csp}`);
+    await shot(page, S, 'artifact');
+    await tap(page.locator('.art-panel .art-tabs').getByRole('radio', { name: 'Code' }));
+    await page.locator('.art-panel pre, .art-panel .art-editor').first().waitFor();
+    const listed = (await api(base, 'GET', '/api/artifacts')).artifacts;
+    assert(listed.length >= 1 && listed.every((a) => !('content' in a)), 'the list of artifacts');
+    await page.keyboard.press('Escape');
+    if (await page.locator('.art-panel').isVisible()) await tap(page.locator('.art-panel').getByRole('button', { name: 'Close' }).first());
+    await page.locator('.art-panel').waitFor({ state: 'hidden' });
+    assert(await page.locator('.md-artifact .art-card').count() >= 1, 'the card left the chat with the panel');
+  });
+
+  await step(page, P, 'threads: the project page shows the project chat, threads by what they need, and the library', async () => {
+    await openProject(page, HOUSE);
+    await page.locator('.th-card').first().waitFor();
+    const groups = (await page.locator('.proj-threads .th-group').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+    assert(groups.join('|') === 'Needs you 2|Finished 2', `thread groups: ${groups.join('|')}`);
+    const states = await page.locator('.th-card').evaluateAll((all) => all.map((c) => c.dataset.state));
+    assert(states.join() === 'waiting,review,done,stopped' || states.slice().sort().join() === 'done,review,stopped,waiting', `thread states: ${states.join()}`);
+    const waiting = page.locator('.th-card[data-state="waiting"]');
+    assert((await waiting.locator('.th-question-text').innerText()).trim().length > 10, 'the waiting thread shows no question');
+    assert(await waiting.locator('.th-answer').count() >= 2, 'the question offers no answers to click');
+    await page.locator('.proj-pchat-link').waitFor();
+    if (phone) {
+      await page.locator('.proj-row', { hasText: 'Library' }).waitFor();
+      await page.locator('.proj-row', { hasText: 'Project memory' }).waitFor();
+      for (const sel of ['.th-card .th-more', '.th-new', '.proj-pchat-link']) {
+        await page.locator(sel).first().scrollIntoViewIfNeeded();
+        const size = await hitSize(page, sel);
+        assert(size && size.h >= 40, `${sel} is ${size && `${size.w}x${size.h}`} to a finger`);
+      }
+    } else {
+      await page.locator('.library-box .lib-row').first().waitFor();
+      assert((await page.locator('.memory-box').innerText()).includes('Project memory'), 'no project memory box');
+    }
+    const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+    assert(fits, 'the project page is wider than the screen');
+    await shot(page, S, 'project');
+  });
+
+  await step(page, P, 'threads: an answer picked with a button sets the waiting thread to work', async () => {
+    const before = (await threads()).find((t) => t.thread.state === 'waiting');
+    await tap(page.locator('.th-card[data-state="waiting"] .th-answer').first());
+    await until(async () => {
+      const t = (await threads()).find((x) => x.id === before.id);
+      return t && t.thread.state !== 'waiting';
+    }, 'the thread to leave "waiting"');
+    await page.locator(`.th-card[data-id="${before.id}"]:not([data-state="waiting"])`).waitFor();
+    // It works by itself from here: checklist steps get ticked, and it ends ready for review.
+    await until(async () => (await threads()).find((x) => x.id === before.id).thread.state === 'review', 'the thread to finish', 40000);
+    await page.locator(`.th-card[data-id="${before.id}"][data-state="review"]`).waitFor();
+  });
+
+  await step(page, P, 'threads: a message to the project chat starts threads that work one after another and report back', async () => {
+    const had = (await threads()).length;
+    const box = page.locator('.proj-composer .composer-input');
+    await box.click();
+    await box.fill('Plan the garden party for June');
+    await tap(page.locator('.proj-composer .send-btn'));
+    await page.waitForURL(/#\/chat\/[a-f0-9]+$/);
+    await page.locator('.thread-bar:not([hidden])').waitFor();
+    assert(await page.locator('.thread-bar').getAttribute('data-kind') === 'project-chat', 'the project chat has no bar of its own');
+    await until(async () => (await threads()).length === had + 2, 'two threads to be started');
+    const live = (await threads()).filter((t) => ['working', 'queued'].includes(t.thread.state));
+    assert(live.filter((t) => t.thread.state === 'working').length <= 1, 'two threads work at the same time');
+    const pid = chatIdOf(page);
+    await until(async () => (await api(base, 'GET', `/api/chats/${pid}`)).messages.some((m) => (m.steps || []).some((x) => x.kind === 'thread')),
+      'the project chat to show that it started threads');
+    await shot(page, S, 'project-chat');
+    // Watch one of them work: its bar shows the state and the checklist.
+    await tap(page.locator('.thread-bar a', { hasText: 'See threads' }));
+    await page.waitForURL(new RegExp(`#/project/${HOUSE}$`));
+    const card = page.locator('.th-card[data-state="working"], .th-card[data-state="queued"]').first();
+    await card.waitFor();
+    await shot(page, S, 'project-live');
+    await tap(card.locator('.th-card-link'));
+    await page.waitForURL(/#\/chat\/[a-f0-9]+$/);
+    await page.locator('.thread-bar[data-kind="thread"] .th-pill').waitFor();
+    await page.locator('.msg-note').first().waitFor();
+    assert(await composer(page).getAttribute('placeholder') === 'Write to this thread', 'the composer of a thread');
+    await page.locator('.thread-bar .th-steps .th-step').first().waitFor({ timeout: 30000 });
+    await shot(page, S, 'thread');
+    // Both end by themselves, and each tells the project chat, which answers.
+    await until(async () => (await threads()).every((t) => !['working', 'queued'].includes(t.thread.state)), 'both threads to finish', 90000);
+    const done = (await threads()).filter((t) => t.title.includes('garden party'));
+    assert(done.length === 2 && done.every((t) => t.thread.state === 'review'), `the new threads ended as ${done.map((t) => t.thread.state).join()}`);
+    const p = await api(base, 'GET', `/api/projects/${HOUSE}`);
+    await until(async () => {
+      const chat = await api(base, 'GET', `/api/chats/${p.chatId}`);
+      return chat.messages.filter((m) => m.via === 'oracle:report').length >= 2 && !chat.generating;
+    }, 'both reports in the project chat', 30000);
+    assert(await page.locator('.thread-bar .th-pill').getAttribute('data-state') === 'review', 'the open thread still shows as working');
+    await tap(page.locator('.thread-bar .th-action[data-action="done"]'));
+    await page.locator('.thread-bar .th-pill[data-state="done"]').waitFor();
+  });
+
+  await step(page, P, 'threads: New thread, stop, run again, delete', async () => {
+    await openProject(page, HOUSE);
+    await tap(page.locator('.th-new'));
+    await page.locator('.thread-dialog').waitFor();
+    assert(await page.getByRole('button', { name: 'Start thread' }).isDisabled(), '"Start thread" without a task');
+    await page.locator('.thread-dialog .th-task-input').fill('Collect three quotes for a new front door');
+    await page.locator('.thread-dialog input').fill('Front door quotes');
+    await shot(page, S, 'new-thread');
+    await tap(page.getByRole('button', { name: 'Start thread' }));
+    await page.locator('.thread-dialog').waitFor({ state: 'detached' });
+    const card = page.locator('.th-card', { hasText: 'Front door quotes' });
+    await card.waitFor();
+    const id = await card.getAttribute('data-id');
+    await tap(card.locator('.th-more'));
+    await clickMenuItem(page, 'Stop');
+    await page.locator(`.th-card[data-id="${id}"][data-state="stopped"]`).waitFor();
+    await tap(page.locator(`.th-card[data-id="${id}"] .th-more`));
+    await clickMenuItem(page, 'Run again');
+    await page.locator(`.th-card[data-id="${id}"]:not([data-state="stopped"])`).waitFor();
+    await tap(page.locator(`.th-card[data-id="${id}"] .th-more`));
+    await clickMenuItem(page, 'Delete');
+    await tap(page.getByRole('button', { name: 'Delete', exact: true }).last());
+    await page.locator(`.th-card[data-id="${id}"]`).waitFor({ state: 'detached' });
+    assert(!(await threads()).some((t) => t.id === id), 'the deleted thread is still on the PC');
+  });
+
+  await step(page, P, 'library: what threads made opens from the project page', async () => {
+    await openProject(page, HOUSE);
+    if (phone) {
+      await tap(page.locator('.proj-row', { hasText: 'Library' }));
+      await page.locator('.full-sheet .lib-row').first().waitFor();
+      await shot(page, S, 'library-sheet');
+    }
+    const rows = page.locator(phone ? '.full-sheet .lib-row' : '.library-box .lib-row');
+    assert(await rows.count() >= 3, `the library lists ${await rows.count()} of what the threads made`);
+    await tap(rows.first());
+    await page.locator('.art-panel .art-title').waitFor();
+    await shot(page, S, 'library-open');
+    await page.keyboard.press('Escape');
+    if (await page.locator('.art-panel').isVisible()) await tap(page.locator('.art-panel').getByRole('button', { name: 'Close' }).first());
+    await page.locator('.art-panel').waitFor({ state: 'hidden' });
+    if (phone && await page.locator('.full-sheet').count()) await tap(page.getByRole('button', { name: 'Done' }));
+  });
+
+  await step(page, P, 'memory: a project keeps notes that every thread wrote to, and you can edit them', async () => {
+    await openProject(page, HOUSE);
+    if (phone) await tap(page.locator('.proj-row', { hasText: 'Project memory' }));
+    else await tap(page.locator('.memory-box button').first());
+    await page.locator('.memory-dialog .mem-row:not(.is-skeleton)').first().waitFor();
+    const memory = await api(base, 'GET', `/api/projects/${HOUSE}/memory`);
+    assert(memory.notes.length >= 1 && memory.recent.length >= 1, 'the threads saved nothing to the project memory');
+    await shot(page, S, 'project-memory');
+    await tap(page.locator('.memory-dialog .mem-add'));
+    await page.locator('.memory-dialog .mem-name').fill('Neighbours');
+    await page.locator('.memory-dialog .mem-text').fill('The Smiths next door are away in July.');
+    await tap(page.getByRole('button', { name: 'Add note' }));
+    await until(async () => (await api(base, 'GET', `/api/projects/${HOUSE}/memory`)).notes.some((n) => n.name === 'Neighbours'), 'the note to be saved');
+    assert(!(await api(base, 'GET', '/api/memory')).notes.some((n) => n.name === 'Neighbours'), "a project's note went into Oracle's own memory");
+    // (On a phone the window shows one pane at a time: the list is behind the open note.)
+    await page.locator('.memory-dialog .mem-row', { hasText: 'Neighbours' }).waitFor({ state: 'attached' });
+    await page.getByRole('button', { name: 'Save', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    if (await page.locator('.memory-dialog').count()) await tap(page.locator('.memory-dialog').getByRole('button', { name: /^(Close|Done)$/ }).first());
+    await page.locator('.memory-dialog').waitFor({ state: 'detached' });
+  });
+
+  await step(page, P, 'memory: Settings → Memory shows what Oracle knows, with its switches', async () => {
+    await page.evaluate(() => { location.hash = '#/settings/memory'; });
+    await page.locator('.settings-page h1', { hasText: 'Memory' }).waitFor();
+    await page.getByRole('button', { name: 'View and edit' }).waitFor();
+    const text = await page.locator('.settings-page').innerText();
+    for (const want of ['Remember across chats', 'Learn from chats', 'View and edit']) assert(text.includes(want), `Settings → Memory has no "${want}"`);
+    await shot(page, S, 'settings-memory');
+    await tap(page.getByRole('button', { name: 'View and edit' }));
+    await page.locator('.memory-dialog .mem-row:not(.is-skeleton)').first().waitFor();
+    await tap(page.locator('.memory-dialog .mem-row').first());
+    await page.locator('.memory-dialog .mem-text').waitFor();
+    const before = await until(() => page.locator('.memory-dialog .mem-text').inputValue(), 'the note to open with its text');
+    await page.locator('.memory-dialog .mem-text').fill(`${before}\nLikes short answers.`);
+    await tap(page.getByRole('button', { name: 'Save', exact: true }));
+    await until(async () => JSON.stringify(await api(base, 'GET', '/api/memory')).includes('Likes short answers.') === false
+      ? (await fetch(`${base}/api/memory/export`).then((r) => r.text())).includes('Likes short answers.') : true, 'the edit to be saved');
+    await until(() => page.getByRole('button', { name: 'Save', exact: true }).isDisabled(), 'the window to know the note is saved');
+    await shot(page, S, 'memory-note');
+    await page.keyboard.press('Escape');
+    if (await page.locator('.memory-dialog').count()) await tap(page.locator('.memory-dialog').getByRole('button', { name: /^(Close|Done)$/ }).first());
+    await page.locator('.memory-dialog').waitFor({ state: 'detached' });
+    // Switched off, it is not offered to the model and learns nothing.
+    await page.getByRole('switch', { name: 'Remember across chats' }).click();
+    await until(async () => (await (await fetch(`${base}/api/settings`)).json()).memory === false, 'the switch to be saved');
+    await page.getByRole('switch', { name: 'Remember across chats' }).click();
+    await until(async () => (await (await fetch(`${base}/api/settings`)).json()).memory === true, 'the switch to be saved again');
+  });
+
+  if (con.errors.length) failures.push(`${P} 2.1: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 function effortSizes() {
   const parse = (v) => (/^(\d+)x(\d+)$/.exec(v || '') || []).slice(1).map(Number);
   const [dw, dh] = parse(process.env.ORACLE_EFFORT_DESKTOP);
@@ -4607,6 +4844,11 @@ async function main() {
       log('Projects (desktop and paired phone): both pages in every state, uploads, moving and deleting');
       await projectsPart(browser, await preview([]), 'desktop');
       await projectsPart(browser, await preview([]), 'phone');
+    }
+    if (wanted('v21')) {
+      log('Oracle 2.1 (desktop and paired phone): artifacts, the project chat and threads, the library, memory');
+      await v21Part(browser, await preview([]), 'desktop');
+      await v21Part(browser, await preview([]), 'phone');
     }
     if (wanted('effort')) {
       log('Thinking (desktop and paired phone): the level button, its menu, a level per chat');

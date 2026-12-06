@@ -57,7 +57,8 @@ export function openMemory({ scope = 'app', title = '', onChange = null } = {}) 
     h('div', { class: 'mem-foot' }, folderLine, exportBtn, clearBtn));
 
   const dirty = () => !!cur && isDirty(cur.id ? cur : null, nameInput.value, area.value);
-  const leaveOk = async () => !dirty() || confirmDialog({ title: 'Discard your changes?', message: 'What you typed in this note will be lost.', confirm: 'Discard', danger: true });
+  // (While a note is being saved the window stays: its text is not lost, and not asked about.)
+  const leaveOk = async () => (saving ? false : !dirty() || confirmDialog({ title: 'Discard your changes?', message: 'What you typed in this note will be lost.', confirm: 'Discard', danger: true }));
 
   function renderList() {
     clear(list);

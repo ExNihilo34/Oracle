@@ -7,11 +7,11 @@
 //   newThreadDialog   "New thread": a task and an optional name
 
 import { api } from '../api.js';
-import { state } from './store.js';
+import { state, navigate } from './store.js';
 import { h, icon, iconButton, clear, timeAgo, announce } from './dom.js';
 import { openModal, openMenu, confirmDialog } from './overlay.js';
 import { toast } from './toasts.js';
-import { chatTitle, deleteChat } from './chatops.js';
+import { chatTitle, refreshChats } from './chatops.js';
 import {
   T, kindOf, infoOf, stateOf, stateLabel, stateTone, checklistOf, progressOf, progressText, threadLine, optionsOf,
   actionsFor, ACTION_LABELS, countsLine,
@@ -121,8 +121,20 @@ function actionButton(chat, action, cls = 'btn btn-secondary btn-sm') {
 async function removeThread(chat) {
   const ok = await confirmDialog({ title: `Delete the thread "${chatTitle(chat)}"?`, message: 'Its conversation is deleted. What it made stays in the library until you remove it there.', confirm: 'Delete', danger: true });
   if (!ok) return;
+  // (Asked once, here: no second question from the chat list, and nothing left running.)
   if (['queued', 'working', 'waiting'].includes(stateOf(chat))) await threadAction(chat.id, 'stop').catch(() => {});
-  await deleteChat(chat.id);
+  try {
+    await api.del(`/api/chats/${enc(chat.id)}`);
+  } catch (err) {
+    if (err.status !== 404) {
+      toast(`The thread couldn't be deleted. ${err.message}`, { kind: 'error' });
+      changed(null);
+      return;
+    }
+  }
+  announce('Thread deleted.');
+  if (state.chat && state.chat.id === chat.id) navigate(`#/project/${enc(chat.projectId || '')}`, { replace: true });
+  await refreshChats().catch(() => {});
   changed(null);
 }
 

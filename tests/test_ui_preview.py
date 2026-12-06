@@ -466,11 +466,16 @@ async def _upload(client: TestClient, pid: str, name: str, data: bytes) -> Any:
 async def test_projects_are_listed_starred_first_with_counts(pc):
     listed = await (await pc.get("/api/projects")).json()
     assert [p["name"] for p in listed][:2] == ["House renovation", "Book club"]
-    assert all(set(p) == {"id", "name", "description", "starred", "updatedAt", "files", "chats"} for p in listed)
+    keys = {"id", "name", "description", "starred", "updatedAt", "files", "chats", "threads", "review"}
+    assert all(set(p) == keys for p in listed)
     house = listed[0]
     assert (house["files"], house["chats"], house["starred"]) == (3, 2, True)
+    assert (house["threads"], house["review"]) == (1, 1)  # one waits for an answer, one is ready to look at
     chats = await (await pc.get("/api/chats")).json()
-    assert sum(1 for c in chats if c.get("projectId") == house["id"]) == 2
+    mine = [c for c in chats if c.get("projectId") == house["id"]]
+    # The project's own chat and its threads are chats too, marked with "kind" (not counted above).
+    assert sum(1 for c in mine if not c.get("kind")) == 2
+    assert sorted(c["kind"] for c in mine if c.get("kind")) == ["project-chat", "thread", "thread", "thread", "thread"]
 
 
 async def test_a_project_carries_its_files_and_what_the_model_can_read(pc):

@@ -251,7 +251,6 @@ function generalPage() {
         saveSettings({ sendWithEnter: v }).then(() => { sw.closest('.row').querySelector('.row-desc').textContent = v ? 'Shift+Enter adds a new line.' : 'Press Ctrl+Enter to send. Enter adds a new line.'; }).catch(() => sw.setAttribute('aria-checked', String(!v)));
       }, 'Enter to send') }),
       row({ label: 'Background animation', desc: 'Falling green glyphs around the chat, never behind text.', control: rain }),
-      hasFeature('artifacts') ? row({ label: 'Artifacts', desc: 'Pages, documents and programs the model writes open beside the chat, where you can preview, edit and download them.', control: settingSwitch('artifacts', 'Artifacts') }) : null,
     ]));
 
   if (isRemoteClient()) {
@@ -1125,7 +1124,10 @@ function toolsPage(ctx) {
     if (searx && document.activeElement !== searx) searx.value = now.searxngUrl || '';
   });
   const screen = screenSettings(ctx, { row, group, selectControl, pcOnlySection, saveSettings });
-  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services, screen);
+  const artifacts = hasFeature('artifacts') ? group('Artifacts', [
+    row({ label: 'Artifacts', desc: 'Pages, documents and programs the model writes open beside the chat, where you can preview, edit and download them.', control: settingSwitch('artifacts', 'Artifacts') }),
+  ]) : null;
+  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services, artifacts, screen);
 }
 
 // ---- llama.cpp ------------------------------------------------------------------------------
