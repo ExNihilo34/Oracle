@@ -137,10 +137,12 @@ class World:
 
     async def settle(self) -> None:
         """Wait until nothing is being written and the runner has nothing left to do."""
-        await self.until(lambda: not self.manager.busy() and self.runner._pick() is None
-                         and self.runner._turn is None and not self.runner._tasks)
+        def quiet() -> bool:
+            return not self.manager.busy() and self.runner.idle() and self.runner._pick() is None
+
+        await self.until(quiet)
         await asyncio.sleep(0.03)
-        if self.manager.busy() or self.runner._pick() is not None or self.runner._turn is not None:
+        if not quiet():
             await self.settle()
 
     async def close(self) -> None:

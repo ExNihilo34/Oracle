@@ -510,6 +510,7 @@ class ThreadRunner:
         self._changed = changed
         self._resume_after = resume_after
         self._wake = asyncio.Event()
+        self._draining = False  # the loop is at work (see idle())
         self._quiet = asyncio.Event()  # set whenever a reply ended (somebody may be waiting for quiet)
         self._task: Optional[asyncio.Task] = None
         self._turn: Optional[_Turn] = None
@@ -1038,6 +1039,7 @@ class ThreadRunner:
         while not self._closing:
             await self._wake.wait()
             self._wake.clear()
+            self._draining = True
             try:
                 await self._drain()
             except asyncio.CancelledError:
@@ -1046,6 +1048,14 @@ class ThreadRunner:
                 log.exception("Running the project threads failed")
                 await asyncio.sleep(2)
                 self._wake.set()
+            finally:
+                self._draining = False
+
+    def idle(self) -> bool:
+        """True when the runner has nothing in hand and nothing waiting for it: no turn, no
+        report, nothing it was woken for. (Between two steps of a report, say while a file is
+        being saved, it is not idle, although no reply is being written at that moment.)"""
+        return not (self._draining or self._wake.is_set() or self._tasks or self._turn is not None)
 
     def _pick(self) -> Optional[tuple[str, str]]:
         """What to do next: ("turn", thread id), ("report", thread id) or None."""

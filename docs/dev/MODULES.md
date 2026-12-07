@@ -1668,6 +1668,15 @@ PC check and a passed pointing test stored (`ctl.values`, `ctl.fake_state`, `ctl
 `armed_chat(ctl)` and `GATE_OK` for the gate. The `.lnk` fixtures in
 `tests/fixtures/shortcuts/` are made by `make_shortcuts.py` there (a test checks they match).
 
+## tests/slow_machine.py
+A pytest plugin that is loaded only on request: `SLOW_DISK=0.1 python -m pytest -p
+tests.slow_machine tests/test_threads.py tests/test_integration.py`. It makes disk work in threads
+slower and timers coarse, like GitHub's Windows runners, so a test that looks before a file is
+saved fails here too. Run it over the chat, thread and memory tests before a release. Tests that
+wait for the thread runner ask `ThreadRunner.idle()` (nothing in hand, nothing it was woken for)
+together with "no reply is being written"; looking at single fields of the runner misses the
+moments in between.
+
 ## tools/ui_preview.py
 Serves `oracle/web` and fakes the whole HTTP API in memory (`--first-run`, `--unauth`, `--remote`;
 see its docstring for the prompts that produce special replies). Pages get the gateway's own
