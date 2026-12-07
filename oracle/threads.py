@@ -31,6 +31,7 @@ import asyncio
 import contextlib
 import logging
 import time
+from datetime import datetime, timedelta
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
@@ -574,6 +575,19 @@ class ThreadRunner:
         out.sort(key=lambda s: (s["thread"].get("createdAt") or "", s["id"]))
         return out  # type: ignore[return-value]
 
+    def _created_now(self) -> str:
+        """The creation time of a new thread: later than every other thread's, so that threads
+        work in the order they were started, also when two are started within one millisecond."""
+        now = now_iso()
+        latest = max((s["thread"].get("createdAt") or "" for s in self._threads()), default="")
+        if not isinstance(latest, str) or now > latest:
+            return now
+        try:
+            after = datetime.fromisoformat(latest.replace("Z", "+00:00")) + timedelta(milliseconds=1)
+        except ValueError:
+            return now
+        return after.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
     def project_threads(self, project_id: str) -> list[dict]:
         """A project's threads for its page: the ones that need the person first, then newest
         activity first."""
@@ -786,7 +800,7 @@ class ThreadRunner:
             with contextlib.suppress(NotFound):
                 parent = await self._store.get_async(parent_id)
                 web = (parent.get("tools") or {}).get("web") is True
-        info: dict[str, Any] = {"state": "queued", "task": task, "createdAt": now_iso(), "startedBy": by}
+        info: dict[str, Any] = {"state": "queued", "task": task, "createdAt": self._created_now(), "startedBy": by}
         if parent_id:
             info["parentId"] = parent_id
         chat = self._store.create(title, "", project_id=project_id, tools={"web": True} if web else None, by="pc",

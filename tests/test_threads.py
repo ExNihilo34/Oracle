@@ -244,11 +244,14 @@ async def test_the_project_chat_starts_threads_that_work_and_report(world: Any) 
     assert status["version"] == w.runner.version > 1 and w.changes > 5
 
     # The model of the project chat is told what its threads are doing.
+    # (The request that answers this question is looked at, not "the last one": this stand-in
+    # model starts threads again when asked anything, and those may be at work by now.)
     await w.person(chat["id"], "How is it going?")
     await w.settle()
-    system = w.brain.requests[-1]["system"]
+    asked = next(r for r in w.brain.requests if r["coordinator"] and r["role"] == "user" and "How is it going?" in r["text"])
+    system = asked["system"]
     assert th.THREADS_NOW in system and "1. “Kitchen plan”: finished" in system and "2. “Bathroom plan”: finished" in system
-    assert w.brain.requests[-1]["tools"] == list(th.COORDINATOR_TOOLS)
+    assert asked["tools"] == list(th.COORDINATOR_TOOLS)
 
 
 async def test_a_thread_started_by_hand_and_its_role(world: Any) -> None:
@@ -483,7 +486,7 @@ async def test_stop_resume_and_done(world: Any) -> None:
 
     gate.set()
     out = await w.runner.action(first["id"], "resume")
-    assert out["thread"]["state"] == "queued"
+    assert out["thread"]["state"] in ("queued", "working")  # (its turn may have come at once)
     await w.settle()
     assert w.state(first["id"]) == "review" and w.state(second["id"]) == "stopped"
     assert not any(m.get("error") for m in w.store.get(first["id"])["messages"])
@@ -528,6 +531,17 @@ async def test_stop_pressed_just_as_a_thread_starts_wins(world: Any) -> None:
     await w.runner.action(chat["id"], "resume")
     await w.settle()
     assert w.state(chat["id"]) == "review"
+
+
+async def test_threads_work_in_the_order_they_were_started(world: Any) -> None:
+    """Also when several are started within the same millisecond (as a project chat does)."""
+    w = world(worker)
+    await w.runner.close()  # nothing works yet: only the order is looked at
+    started = [await w.runner.start_thread(PID, f"Thread {n}", "A task.") for n in range(1, 9)]
+    stamps = [w.thread(c["id"])["createdAt"] for c in started]
+    assert stamps == sorted(stamps) and len(set(stamps)) == len(stamps), stamps
+    assert [s["id"] for s in w.runner._threads()] == [c["id"] for c in started]
+    assert w.runner._pick() == ("turn", started[0]["id"])
 
 
 async def test_stop_pressed_in_the_chat_stops_the_thread(world: Any) -> None:
