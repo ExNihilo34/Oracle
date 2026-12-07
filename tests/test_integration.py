@@ -815,14 +815,16 @@ async def test_memory_reaches_the_model_and_a_thread_saves_to_its_project(oracle
 
         async def saved():
             found = await c.json("GET", f"/api/projects/{project['id']}/memory")
-            return found if found["notes"] else None
+            return found if any(n["name"] == "Decisions" for n in found["notes"]) else None
 
         found = await _wait(saved, 40, "the thread to save to the project's memory")
-        assert [n["name"] for n in found["notes"]] == ["Decisions"]
-        learned = found["recent"][0]
-        assert (learned["fact"], learned["action"], learned["subject"]) == ("The hives go behind the shed.", "remember", "Decisions")
+        # (A thread that has ended by then has also kept its result, in a note of its own.)
+        assert {n["name"] for n in found["notes"]} <= {"Decisions", "Thread results"}
+        decisions = next(n for n in found["notes"] if n["name"] == "Decisions")
+        learned = next(x for x in found["recent"] if x["subject"] == "Decisions")
+        assert (learned["fact"], learned["action"]) == ("The hives go behind the shed.", "remember")
         assert learned["chatTitle"] == "Place the hives", "a saved line says which thread it came from"
-        text = (await c.json("GET", f"/api/projects/{project['id']}/memory/notes/{found['notes'][0]['id']}"))["text"]
+        text = (await c.json("GET", f"/api/projects/{project['id']}/memory/notes/{decisions['id']}"))["text"]
         assert "The hives go behind the shed." in text
         thread = (await c.json("GET", f"/api/projects/{project['id']}"))["threads"][0]
         # It is stopped, or has ended by itself already (the stand-in writes in a fraction of a
