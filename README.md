@@ -72,17 +72,18 @@ uninstaller, so before you delete its folder follow
 
 ## Updating Oracle
 
-Oracle keeps llama.cpp up to date for you, but it does not update itself and does not tell you
-when a new version of Oracle is out. To update:
+Oracle updates itself (since 2.1.1). It looks for a new version on GitHub a few minutes after it
+starts and every few hours after that, downloads it in the background, checks it, and installs it
+the next time it has had nothing to do for ten minutes. It closes, updates and opens again by
+itself, in about half a minute. Your chats, models, settings and paired devices are all kept.
 
-1. Open the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest) and compare
-   its number with the one under **Settings → About** in Oracle.
-2. If the release is newer, download its **Oracle-Setup** file and open it, exactly as when you
-   first installed. There is no need to uninstall or to quit Oracle first: Setup closes Oracle,
-   replaces it and offers to open it again.
+**Settings → About → Updates** shows what's new, has **Check now**, lets you choose
+**Automatically**, **Ask me** or **Off**, and offers to **go back** to the version you had before.
 
-Your chats, models, settings and paired devices are all kept. More detail, also for the portable
-copy, is in [docs/SETUP.md](docs/SETUP.md#6-updating-oracle).
+Coming from 2.1.0 or older? Install the newest version once by hand: download its **Oracle-Setup**
+file from the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest) and open it (no need to
+uninstall or quit Oracle first). More detail, also for the portable copy, is in
+[docs/SETUP.md](docs/SETUP.md#6-updating-oracle).
 
 ## Use it on your iPhone
 

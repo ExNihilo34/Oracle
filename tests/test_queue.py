@@ -396,8 +396,10 @@ async def test_a_bad_stored_queue_is_cleaned(store):
                     {"id": "cccccccccccc", "content": "same id"}, {"id": "dddddddddddd", "content": "  "}]
     path.write_text(json.dumps(raw), encoding="utf-8")
     again = ChatStore(store.dir)
-    assert again.get(cid)["queue"] == [{"id": "cccccccccccc", "content": "ok", "images": ["data:x"],
-                                        "createdAt": again.get(cid)["queue"][0]["createdAt"]}]
+    # (Read once: an entry stored without a time gets the time it is read, so two reads a
+    # millisecond apart differ.)
+    queue = again.get(cid)["queue"]
+    assert queue == [{"id": "cccccccccccc", "content": "ok", "images": ["data:x"], "createdAt": queue[0]["createdAt"]}]
 
 
 async def test_send_now_is_busy_while_another_send_now_runs(store, make_manager):

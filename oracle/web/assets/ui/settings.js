@@ -21,6 +21,8 @@ import { openMemory, loadMemory } from './memory.js';
 import { T as MEMORY_T, memoryLine, recentOf } from './memorystate.js';
 import { fmtMB } from './voicestate.js';
 import { Speaker } from './speaker.js';
+import { renderMarkdown } from '../markdown.js';
+import { UPDATE_MODES, updateLine, updateKey } from './updates.js';
 
 const REPO_URL = 'https://github.com/ExNihilo34/oracle';
 const DOCS_URL = 'https://github.com/ExNihilo34/oracle/tree/main/docs';
@@ -1526,18 +1528,130 @@ export function openLogsDialog({ source = 'app' } = {}) {
 
 // ---- About ----------------------------------------------------------------------------------
 
-function aboutPage() {
+function aboutPage(ctx) {
   const v = state.status?.app?.version || '';
   const es = state.status?.engine || {};
   return h('div', {}, pageHead('About'),
     h('div', { class: 'about' }, h('div', { class: 'about-brand' }, mark(36), h('span', { class: 'wordmark' }, 'Oracle')), v ? h('div', { class: 'about-version' }, `Version ${v}`) : null),
     h('p', { class: 'page-intro' }, 'Private AI that runs on your own PC. Your chats stay on this computer.'),
+    state.status?.appUpdate ? updatesGroup(ctx) : null,
     group('', [
       row({ label: 'Source code', desc: 'Oracle on GitHub', control: externalButton('Open', REPO_URL) }),
       row({ label: 'Documentation', desc: 'How Oracle works and how to set it up', control: externalButton('Open', DOCS_URL) }),
       row({ label: 'Engine', desc: es.version ? `llama.cpp ${es.version}` : 'llama.cpp', control: externalButton('Open', 'https://github.com/ggml-org/llama.cpp') }),
       onPC(state.auth) ? row({ label: 'Test report', desc: 'Checks what only this PC can tell (the model, tools, web search, screen control) and saves the results to your Desktop. Takes a few minutes. No chats are included.', control: reportButton() }) : null,
     ].filter(Boolean)));
+}
+
+/**
+ * Settings → About → Updates: Oracle's own updates from its GitHub releases (Status.appUpdate,
+ * GET /api/app-update for the release notes). Installing restarts Oracle, so only the PC may start
+ * it; other devices see what's coming and when it will happen.
+ */
+function updatesGroup(ctx) {
+  const box = h('div', {});
+  let info = null; // GET /api/app-update: the notes of the new version
+  let infoFor = '';
+  let lastKey = '';
+  let progress = null; // {bar, percent} while downloading
+  let busy = false;
+
+  async function loadInfo() {
+    try {
+      info = await api.get('/api/app-update');
+      infoFor = info.latest || '';
+      render();
+    } catch { /* the status alone still says what's going on */ }
+  }
+
+  async function act(path, body, doneText) {
+    if (busy) return;
+    busy = true;
+    render();
+    try {
+      const out = await api.post(path, body || {});
+      if (path.endsWith('/check')) { info = out; infoFor = out.latest || ''; }
+      if (doneText) toast(doneText, { kind: 'info', duration: 6000 });
+    } catch (err) {
+      toast(err.message, { kind: 'error' });
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  function render() {
+    const u = state.status?.appUpdate || {};
+    const pc = !isRemoteClient();
+    if ((u.latest || '') !== infoFor) { infoFor = u.latest || ''; loadInfo(); }
+    const line = updateLine(u);
+    const btn = (label, cls, onClick, extra = {}) => {
+      const b = h('button', { type: 'button', class: `btn ${cls} btn-sm`, 'aria-disabled': busy ? 'true' : undefined, ...extra }, label);
+      b.addEventListener('click', () => { if (!busy) onClick(); });
+      return b;
+    };
+    let control = null;
+    if (u.state === 'available' || u.state === 'ready') {
+      control = pc && u.canInstall
+        ? btn(u.state === 'ready' ? 'Restart to update' : 'Install update', 'btn-primary', async () => {
+          const ok = await confirmDialog({ title: `Update Oracle to ${u.latest}?`, message: 'Oracle closes, installs the new version and opens again by itself. It takes about half a minute. Your chats, settings and models are kept. Replies being written now are stopped.', confirm: 'Update now' });
+          if (ok) act('/api/app-update/install', {}, 'Updating Oracle… it opens again by itself in a moment.');
+        }, { 'data-focus-key': 'app-update-install' })
+        : null;
+    } else if (u.state !== 'downloading' && u.state !== 'installing') {
+      control = btn(u.state === 'checking' || busy ? 'Checking…' : 'Check now', 'btn-secondary', () => act('/api/app-update/check'), { 'data-focus-key': 'app-update-check' });
+    }
+    progress = u.state === 'downloading' ? { bar: progressBar(u.progress || 0, 'thick', 'Downloading the update'), percent: h('span', {}, pct(u.progress || 0)) } : null;
+    const desc = progress
+      ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' } }, h('div', { class: 'card-progress-text' }, h('span', {}, line.text), progress.percent), progress.bar)
+      : h('div', { class: `row-desc${line.kind === 'err' ? ' update-problem' : ''}` }, line.text);
+    const statusRow = row({
+      label: h('div', { class: 'model-row-name' }, h('span', {}, `Oracle ${u.current || ''}`), u.latest && !u.skipped ? h('span', { class: 'badge accent' }, `${u.latest} ${u.state === 'ready' ? 'ready' : 'available'}`) : null),
+      desc, control, cls: 'wrap-control',
+    });
+    const rows = [statusRow];
+    const notes = info && info.latest && info.latest === u.latest ? info.notes : '';
+    if (notes) {
+      const doc = h('div', { class: 'md update-notes' });
+      try { doc.innerHTML = renderMarkdown(notes); } catch { doc.textContent = notes; }
+      rows.push(h('div', { class: 'row update-notes-row' }, h('div', { class: 'row-text' },
+        h('div', { class: 'row-label' }, `What’s new in ${u.latest}`), doc,
+        info.url ? h('a', { class: 'link-btn', href: info.url, target: '_blank', rel: 'noopener noreferrer' }, 'Read it on GitHub') : null)));
+    }
+    if (pc) {
+      const mode = segmented(UPDATE_MODES, state.settings?.appUpdates || u.mode || 'auto',
+        (val) => saveSettings({ appUpdates: val }).catch(() => mode.setValue(state.settings?.appUpdates || 'auto')), { label: 'Install updates' });
+      rows.push(row({ label: 'Install updates', desc: (UPDATE_MODES.find((m) => m.value === (state.settings?.appUpdates || u.mode || 'auto')) || UPDATE_MODES[0]).desc, control: mode, cls: 'wrap-control' }));
+      if (u.updatedFrom && u.updatedFrom !== u.current && u.state !== 'installing' && u.canInstall) {
+        rows.push(row({
+          label: `Go back to ${u.updatedFrom}`,
+          desc: u.updateKind === 'rollback' ? `Oracle went back to ${u.current}.` : `If something doesn’t work as well since the update, Oracle can reinstall ${u.updatedFrom}. ${u.current} then isn’t installed again by itself.`,
+          control: btn('Go back', 'btn-secondary', async () => {
+            const ok = await confirmDialog({ title: `Go back to Oracle ${u.updatedFrom}?`, message: 'Oracle closes, installs the earlier version and opens again by itself. Your chats, settings and models are kept.', confirm: 'Go back' });
+            if (ok) act('/api/app-update/rollback', {}, `Going back to Oracle ${u.updatedFrom}…`);
+          }),
+        }));
+      }
+    }
+    keepFocus(box, () => box.replaceChildren(group('Updates', rows, {
+      note: pc ? undefined : pcOnlyNote('Updates are installed on the PC running Oracle. With automatic updates on, it installs them by itself when it isn’t busy.'),
+    })));
+  }
+
+  render();
+  ctx.watch('status settings', () => {
+    const u = state.status?.appUpdate || {};
+    const key = `${updateKey(u)}|${state.settings?.appUpdates || ''}`;
+    if (key === lastKey && u.state === 'downloading' && progress) {
+      setProgress(progress.bar, u.progress || 0);
+      progress.percent.textContent = pct(u.progress || 0);
+      return;
+    }
+    if (key === lastKey) return;
+    lastKey = key;
+    render();
+  });
+  return box;
 }
 
 /**

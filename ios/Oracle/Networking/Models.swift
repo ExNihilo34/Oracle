@@ -153,6 +153,50 @@ struct HardwareSummary: Decodable, Equatable {
     }
 }
 
+/// Oracle's own updates on the PC (Oracle 2.1.1). Installing restarts Oracle, so the iPhone only
+/// says what is coming; the PC installs it (by itself when it isn't busy, or when asked there).
+struct AppUpdateStatus: Decodable, Equatable {
+    var state = ""
+    var current = ""
+    var latest = ""
+    var progress: Double = 0
+    var mode = ""
+    var canInstall = false
+    var skipped = false
+    var message = ""
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey { case state, current, latest, progress, mode, canInstall, skipped, message }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = c.value(.state, default: "")
+        current = c.value(.current, default: "")
+        latest = c.value(.latest, default: "")
+        progress = c.value(.progress, default: 0)
+        mode = c.value(.mode, default: "")
+        canInstall = c.value(.canInstall, default: false)
+        skipped = c.value(.skipped, default: false)
+        message = c.value(.message, default: "")
+    }
+
+    /// One plain sentence for Settings → About, or "" when there is nothing to say.
+    var summary: String {
+        switch state {
+        case "downloading": return "Downloading Oracle \(latest)…"
+        case "installing": return "Installing Oracle \(latest). Oracle restarts on your PC in a moment."
+        case "available", "ready":
+            if latest.isEmpty { return "" }
+            if mode == "auto" && canInstall && !skipped {
+                return "Oracle \(latest) is out. Your PC installs it by itself when Oracle isn’t busy."
+            }
+            return "Oracle \(latest) is out. Install it on your PC: Settings → About."
+        default: return ""
+        }
+    }
+}
+
 struct OracleStatus: Decodable, Equatable {
     var app = AppInfo()
     var engine = EngineStatus()
@@ -171,10 +215,12 @@ struct OracleStatus: Decodable, Equatable {
     var voice: VoiceStatus?
     /// Oracle's voice, for voice conversations and "Read aloud" (Oracle 2.2; absent on older PCs).
     var speech: SpeechStatus?
+    /// Oracle's own updates (absent before Oracle 2.1.1).
+    var appUpdate: AppUpdateStatus?
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice, speech }
+    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice, speech, appUpdate }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -190,6 +236,7 @@ struct OracleStatus: Decodable, Equatable {
         screen = c.maybe(.screen)
         voice = c.maybe(.voice)
         speech = c.maybe(.speech)
+        appUpdate = c.maybe(.appUpdate)
     }
 }
 

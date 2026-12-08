@@ -63,6 +63,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\Oracle.exe"; Description: "Open Oracle now"; Flags: nowait postinstall skipifsilent
+; Oracle updating itself (oracle/selfupdate.py) runs this Setup with /VERYSILENT /RELAUNCH=window
+; (the owner clicked "Install") or /RELAUNCH=tray (installed by itself while Oracle wasn't busy):
+; start the new Oracle again, with its window or quietly next to the clock.
+Filename: "{app}\Oracle.exe"; Flags: nowait; Check: RelaunchWanted('window')
+Filename: "{app}\Oracle.exe"; Parameters: "--no-window"; Flags: nowait; Check: RelaunchWanted('tray')
 
 [UninstallRun]
 ; Entries run in this order, before any file is removed.
@@ -125,9 +130,50 @@ begin
   WaitUntilOracleStops(10);
 end;
 
+var
+  { Set once the new files are in place (the [Run] entries then start Oracle). }
+  FilesInstalled: Boolean;
+  { Setup closed a running Oracle (so it must start one again, whatever happens). }
+  StoppedOracle: Boolean;
+
+{ /RELAUNCH=window or /RELAUNCH=tray: Oracle started this Setup to update itself. }
+function RelaunchWanted(How: String): Boolean;
+begin
+  Result := CompareText(ExpandConstant('{param:relaunch|}'), How) = 0;
+end;
+
 { Runs after "Install" is clicked and before any file is replaced. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  StoppedOracle := OracleRunning();
   StopOracle();
   Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    FilesInstalled := True;
+end;
+
+{ Safe rollback for self-updates: when Setup stops before the new files are in place (Inno Setup
+  then puts the old files back), start the Oracle that was there before, so an update that fails
+  never leaves the owner without Oracle. }
+procedure DeinitializeSetup();
+var
+  Exe: String;
+  Params: String;
+  ResultCode: Integer;
+begin
+  if FilesInstalled or not StoppedOracle then
+    Exit;
+  if not (RelaunchWanted('window') or RelaunchWanted('tray')) then
+    Exit;
+  Exe := ExpandConstant('{app}\Oracle.exe');
+  if not FileExists(Exe) then
+    Exit;
+  Params := '';
+  if RelaunchWanted('tray') then
+    Params := '--no-window';
+  Exec(Exe, Params, '', SW_SHOWNORMAL, ewNoWait, ResultCode);
 end;

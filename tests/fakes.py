@@ -1123,6 +1123,25 @@ class FakeBackend:
         self._engine_state = "installing"
         self.publish()
 
+    def app_update(self) -> dict[str, Any]:
+        self._call("app_update")
+        return {"state": "available", "current": "2.1.1", "latest": "2.2.0", "notes": "## New", "canInstall": True}
+
+    async def check_app_update(self) -> dict[str, Any]:
+        self._call("check_app_update")
+        return self.app_update()
+
+    async def install_app_update(self) -> None:
+        self._call("install_app_update")
+
+    async def rollback_app_update(self) -> str:
+        self._call("rollback_app_update")
+        return "2.1.0"
+
+    def skip_app_update(self, version: str) -> dict[str, Any]:
+        self._call("skip_app_update", version)
+        return self.app_update()
+
     async def restart_server(self) -> None:
         self._call("restart_server")
 
