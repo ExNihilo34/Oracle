@@ -527,6 +527,7 @@ async def test_send_saves_pending_then_streams_and_saves_reply(store: ChatStore,
     assert on_disk["messages"][1]["modelId"] == MODEL[0] and on_disk["messages"][1]["modelName"] == MODEL[1]
 
     await asyncio.wait_for(comp.paused.wait(), 5)
+    assert mgr.answering()  # (the model is in use: Oracle doesn't switch or unload it now)
     live = store.get(chat["id"])  # GET /api/chats/{id} shows the reply in progress
     assert live["generating"] is True
     assert live["messages"][1]["pending"] is True and live["messages"][1]["content"] == "The answer"
@@ -541,7 +542,7 @@ async def test_send_saves_pending_then_streams_and_saves_reply(store: ChatStore,
     done = events[-1]
     assert done["type"] == "done" and done["messageId"] == assistant_id and "error" not in done
 
-    assert not mgr.generating(chat["id"]) and not mgr.busy()
+    assert not mgr.generating(chat["id"]) and not mgr.busy() and not mgr.answering()
     final = read_file(store, chat["id"])["messages"][1]
     assert final == done["message"]
     assert final["content"] == "The answer is 42." and "pending" not in final and "error" not in final
@@ -957,6 +958,8 @@ async def test_stop_while_waiting_for_the_model(store: ChatStore, make_manager: 
     chat = store.create()
     await mgr.send(chat["id"], "hi")
     await asyncio.wait_for(started.wait(), 5)
+    # Waiting for the model isn't using it: a switch to another model may go ahead (App._model_busy).
+    assert mgr.busy() and not mgr.answering()
     await mgr.stop(chat["id"])
     reply = read_file(store, chat["id"])["messages"][-1]
     assert reply["content"] == "" and reply["error"] == "Stopped" and comp.calls == []

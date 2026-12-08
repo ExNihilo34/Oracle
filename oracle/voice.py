@@ -712,6 +712,7 @@ class Voice(Downloads):
         self._cpu_only = False  # the graphics card build couldn't start on the card: run it on the processor
         self._sessions: dict[str, Dictation] = {}
         self._last_use = time.monotonic()
+        self._started = self._last_use  # (used_within: not used since it was made)
         self._idle_task: Optional[asyncio.Task] = None
         self._warm_task: Optional[asyncio.Task] = None
         self._closed = False
@@ -1059,6 +1060,11 @@ class Voice(Downloads):
             await server.stop()
             self.log.write("[oracle] whisper.cpp stopped")
             self.changed()
+
+    def used_within(self, seconds: float) -> bool:
+        """A dictation is open, or one was used less than ``seconds`` ago (a voice conversation
+        is likely going on: the browser opens a dictation for each turn)."""
+        return bool(self._sessions) or (self._last_use != self._started and time.monotonic() - self._last_use < seconds)
 
     def _schedule_idle_stop(self) -> None:
         self._last_use = time.monotonic()

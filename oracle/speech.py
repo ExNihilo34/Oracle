@@ -368,6 +368,7 @@ class Speech(Downloads):
         self._speak_lock = asyncio.Lock()
         self._http: Optional[aiohttp.ClientSession] = None
         self._last_use = time.monotonic()
+        self._started = self._last_use  # (used_within: not used since it was made)
         self._idle_task: Optional[asyncio.Task] = None
         self._closed = False
         self._available = engine_available()
@@ -585,6 +586,10 @@ class Speech(Downloads):
                 await asyncio.wait_for(procutil.wait_exit(proc), 10)
             self.log.write("[oracle] Oracle's voice stopped")
             self.changed()
+
+    def used_within(self, seconds: float) -> bool:
+        """Oracle is speaking, or spoke less than ``seconds`` ago."""
+        return self._speak_lock.locked() or (self._last_use != self._started and time.monotonic() - self._last_use < seconds)
 
     def _schedule_idle_stop(self) -> None:
         self._last_use = time.monotonic()
