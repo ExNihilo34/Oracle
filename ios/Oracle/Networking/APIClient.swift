@@ -125,8 +125,15 @@ actor APIClient {
         return try APIClient.decode(type, result.0)
     }
 
-    private func perform(_ method: String, _ path: String, body: Data?, timeout: TimeInterval? = nil) async throws -> Data {
-        var request = try makeRequest(method, path, body: body, accept: "application/json")
+    /// Sends a JSON body and returns the answer as it is: POST /api/speech answers with a WAV file.
+    func bytes<Body: Encodable>(_ method: String, _ path: String, body: Body, accept: String) async throws -> Data {
+        let encoded = try JSON.encode(body)
+        return try await perform(method, path, body: encoded, accept: accept)
+    }
+
+    private func perform(_ method: String, _ path: String, body: Data?, timeout: TimeInterval? = nil,
+                         accept: String = "application/json") async throws -> Data {
+        var request = try makeRequest(method, path, body: body, accept: accept)
         if let timeout {
             request.timeoutInterval = timeout
         }

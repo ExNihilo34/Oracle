@@ -456,6 +456,9 @@ struct ChatToolsPatch: Encodable, Equatable {
 struct RegenerateRequest: Encodable {
     var force: String?
     var effort: String?
+    /// An older reply to write again (Oracle 2.2): it and what came after it are kept as an
+    /// earlier version. Absent: the last reply.
+    var messageId: String? = nil
 }
 
 struct QueueEditRequest: Encodable {

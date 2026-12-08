@@ -39,10 +39,12 @@ struct DictationResult: Decodable, Equatable {
     var text = ""
     var partial = ""
     var seconds = 0.0
+    /// The language the PC hears ("en", "es", ...), once it knows; "" before.
+    var language = ""
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case id, text, partial, seconds }
+    enum CodingKeys: String, CodingKey { case id, text, partial, seconds, language }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -50,6 +52,30 @@ struct DictationResult: Decodable, Equatable {
         text = c.value(.text, default: "")
         partial = c.value(.partial, default: "")
         seconds = c.value(.seconds, default: 0.0)
+        language = c.value(.language, default: "")
+    }
+}
+
+/// Status.speech: Oracle's voice on this PC (Oracle 2.2), for voice conversations and "Read aloud".
+struct SpeechStatus: Decodable, Equatable {
+    var enabled = true
+    /// "missing" (needs its one-time download), "installing", "ready", "failed" or "unavailable".
+    var state = ""
+    var message = ""
+    var progress = 0.0
+    var downloadMB = 0
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey { case enabled, state, message, progress, downloadMB }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = c.value(.enabled, default: true)
+        state = c.value(.state, default: "")
+        message = c.value(.message, default: "")
+        progress = c.value(.progress, default: 0.0)
+        downloadMB = c.value(.downloadMB, default: 0)
     }
 }
 
@@ -59,8 +85,6 @@ struct DictationAudioBody: Encodable {
     let audio: String
     let final: Bool
 }
-
-struct EmptyBody: Encodable {}
 
 /// The words and small rules of voice typing, pure so OracleTests can check them.
 enum VoiceText {

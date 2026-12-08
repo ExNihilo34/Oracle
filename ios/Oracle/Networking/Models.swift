@@ -169,10 +169,12 @@ struct OracleStatus: Decodable, Equatable {
     var screen: ScreenStatus?
     /// Voice typing (Oracle 2.2; absent on older PCs).
     var voice: VoiceStatus?
+    /// Oracle's voice, for voice conversations and "Read aloud" (Oracle 2.2; absent on older PCs).
+    var speech: SpeechStatus?
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice }
+    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice, speech }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -187,6 +189,7 @@ struct OracleStatus: Decodable, Equatable {
         features = c.list(.features)
         screen = c.maybe(.screen)
         voice = c.maybe(.voice)
+        speech = c.maybe(.speech)
     }
 }
 
@@ -310,12 +313,20 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
     /// Who sent a user message: "" or "pc" or a device id for the person; "oracle:task",
     /// "oracle:go-on", "oracle:report", "oracle:note" for what Oracle sent itself (Oracle 2.1).
     var via = ""
+    /// Where the chat has other versions (an edited message, a reply written again; Oracle 2.2):
+    /// how many there are (0: none) and which one is shown, from 0.
+    var versionCount = 0
+    var version = 0
+    /// Your thumbs up or down on a reply, which Oracle learns from (Oracle 2.2).
+    var reaction: Reaction?
+    /// Said in a voice conversation (Oracle 2.2): the PC asks for a short answer that sounds natural read aloud.
+    var spoken = false
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, images, reasoning, modelId, modelName, createdAt, stats, pending, error, truncated
-        case steps, sources, notices, stepsSummary, effort, retryEffort, via
+        case steps, sources, notices, stepsSummary, effort, retryEffort, via, versionCount, version, reaction, spoken
     }
 
     init(from decoder: Decoder) throws {
@@ -339,6 +350,10 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
         effort = c.value(.effort, default: "")
         retryEffort = c.value(.retryEffort, default: "")
         via = c.value(.via, default: "")
+        versionCount = max(0, c.value(.versionCount, default: 0))
+        version = max(0, c.value(.version, default: 0))
+        reaction = c.maybe(.reaction)
+        spoken = c.value(.spoken, default: false)
     }
 
     var isUser: Bool { role == "user" }
@@ -377,6 +392,29 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
         message.pending = true
         message.createdAt = Date()
         return message
+    }
+}
+
+/// A thumbs up or down on a reply (Oracle 2.2): "up" or "down", what was wrong (a thumbs down
+/// only, words from `MessageRules.reasons`) and a note.
+struct Reaction: Decodable, Equatable {
+    var value = ""
+    var reasons: [String] = []
+    var note = ""
+
+    init(value: String = "", reasons: [String] = [], note: String = "") {
+        self.value = value
+        self.reasons = reasons
+        self.note = note
+    }
+
+    enum CodingKeys: String, CodingKey { case value, reasons, note }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        value = c.value(.value, default: "")
+        reasons = c.list(.reasons)
+        note = c.value(.note, default: "")
     }
 }
 
@@ -625,14 +663,20 @@ struct OracleSettings: Decodable {
     var webSearch: Bool?
     /// New chats start with web search switched on.
     var webSearchDefault = false
+    /// Voice conversations (Oracle 2.2): "hands-free" (a pause ends your turn) or "push" (hold to talk).
+    var talkMode = "hands-free"
+    /// Talking while Oracle speaks stops it.
+    var talkInterrupt = true
 
-    enum CodingKeys: String, CodingKey { case userName, webSearch, webSearchDefault }
+    enum CodingKeys: String, CodingKey { case userName, webSearch, webSearchDefault, talkMode, talkInterrupt }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         userName = c.value(.userName, default: "")
         webSearch = c.maybe(.webSearch)
         webSearchDefault = c.value(.webSearchDefault, default: false)
+        talkMode = c.value(.talkMode, default: "hands-free") == "push" ? "push" : "hands-free"
+        talkInterrupt = c.value(.talkInterrupt, default: true)
     }
 }
 
@@ -664,11 +708,38 @@ struct NewChatRequest: Encodable {
     var tools: ChatToolsPatch? = nil
 }
 
-/// POST /api/chats/{id}/send and /queue. `effort` only to a PC that lists "effort".
+/// POST /api/chats/{id}/send and /queue. `effort` only to a PC that lists "effort"; `spoken`
+/// (said in a voice conversation) only to a PC that lists "talk".
 struct SendRequest: Encodable {
     let content: String
     let images: [String]
     var effort: String? = nil
+    var spoken: Bool? = nil
+}
+
+/// POST /api/chats/{id}/messages/{message}/edit: the message with new words, sent again.
+struct EditRequest: Encodable {
+    let content: String
+    var effort: String? = nil
+}
+
+/// POST /api/chats/{id}/messages/{message}/version: show another version (from 0).
+struct VersionRequest: Encodable {
+    let version: Int
+}
+
+/// PUT /api/chats/{id}/messages/{message}/reaction. No `value` takes the reaction back.
+struct ReactionRequest: Encodable, Equatable {
+    var value: String?
+    var reasons: [String]? = nil
+    var note: String? = nil
+}
+
+/// POST /api/speech: a sentence in Oracle's voice (a WAV file comes back). The voice and its
+/// speed are the PC's settings; `language` picks a voice that speaks it ("" = the chosen voice).
+struct SpeechRequest: Encodable {
+    let text: String
+    var language: String? = nil
 }
 
 /// PATCH /api/chats/{id}: absent keys are left as they are; `projectId: ""` takes the chat out of
