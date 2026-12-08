@@ -3084,6 +3084,8 @@ async function tools(browser, base, P) {
     assert((await lastAssistant(page).locator('.sources-label').innerText()) === 'Sources', 'no "Sources" label');
     assert(await lastAssistant(page).locator('.src-chip').first().getAttribute('aria-label') === 'Source 1: example.org', 'a chip has no spoken name');
     if (phone) {
+      // (The page stays where the turn started, so the end of a long reply may be out of view.)
+      await lastAssistant(page).locator('.src-chip').first().scrollIntoViewIfNeeded();
       const hit = await hitSize(page, '.msg-assistant:last-child .src-chip');
       assert(hit.h >= 44, `a chip is ${hit.h} px high to a finger`);
     }
@@ -4021,7 +4023,7 @@ async function projectsPart(browser, base, P) {
     const box = page.locator('.proj-composer .composer-input');
     await box.click();
     await box.fill('What does the roof cost?');
-    await tap(page.locator('.proj-composer .send-btn'));
+    await tap(page.locator('.proj-composer button[type="submit"].send-btn'));
     await page.waitForURL(/#\/chat\/[a-f0-9]+$/);
     chatId = chatIdOf(page);
     await waitReplyDone(page, 20000);
@@ -4306,7 +4308,7 @@ async function v21Part(browser, base, P) {
     const box = page.locator('.proj-composer .composer-input');
     await box.click();
     await box.fill('Plan the garden party for June');
-    await tap(page.locator('.proj-composer .send-btn'));
+    await tap(page.locator('.proj-composer button[type="submit"].send-btn'));
     await page.waitForURL(/#\/chat\/[a-f0-9]+$/);
     await page.locator('.thread-bar:not([hidden])').waitFor();
     assert(await page.locator('.thread-bar').getAttribute('data-kind') === 'project-chat', 'the project chat has no bar of its own');
