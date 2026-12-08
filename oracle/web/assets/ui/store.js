@@ -17,6 +17,7 @@ export const state = {
   search: '',
   draftTools: null, // {web} chosen in the "+" menu before the new chat exists (ui/toolsmenu.js)
   draftEffort: null, // the thinking level chosen before the new chat exists (ui/effort.js)
+  draftCouncil: null, // the council style chosen before the new chat exists (ui/council.js)
   projects: [], // ProjectSummary[] (ui/projectops.js)
   projectsLoaded: false,
   projectsError: '', // the last load failed: the pages keep what they had, greyed

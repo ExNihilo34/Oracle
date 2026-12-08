@@ -2359,6 +2359,229 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 }
 
 /* ------------------------------------------------------------------------------------------- */
+/* The Council (Oracle 2.3): the button and menu of the message box (ui/councilpicker.js), the    */
+/* council's row on a reply (ui/councilpanel.js) and Settings → Council (ui/councilsettings.js)   */
+/* ------------------------------------------------------------------------------------------- */
+.council-btn {
+  display: inline-flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 var(--s2);
+  border-radius: var(--r-md); font-size: var(--fs-13); font-weight: 500; color: var(--text-secondary); white-space: nowrap;
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+.council-btn[hidden] { display: none; }
+.council-btn .icon { width: 16px; height: 16px; color: var(--text-tertiary); flex: none; }
+.council-btn:not(.is-set) { width: 32px; padding: 0; justify-content: center; }
+.council-btn.is-set { color: var(--text); }
+.council-btn.is-set .icon { color: var(--accent); }
+.council-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+@media (hover: hover) {
+  .council-btn:hover { background: var(--hover); color: var(--text); }
+}
+.council-btn:active { background: var(--active); }
+.council-menu { display: flex; flex-direction: column; }
+.council-row { min-height: 44px; padding-top: var(--s1); padding-bottom: var(--s1); align-items: center; }
+.council-row .menu-check { flex: none; }
+.council-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding-top: 2px; padding-bottom: 2px; }
+.council-heading .council-seats-link { min-height: 28px; font-size: var(--fs-12); font-weight: 500; }
+.council-foot { padding: var(--s2) var(--s3) var(--s1); margin-top: var(--s1); border-top: 1px solid var(--border); }
+.council-seats { margin: 0 0 var(--s1); font-size: var(--fs-13); line-height: 1.45; color: var(--text-secondary); }
+.council-note { margin: 0; font-size: var(--fs-12); line-height: 1.45; color: var(--text-tertiary); }
+.sheet .council-note { margin-bottom: var(--s2); }
+.council-seats-link { display: inline-flex; align-items: center; gap: 2px; min-height: 28px; font-size: var(--fs-13); }
+.council-seats-link .icon { width: 14px; height: 14px; }
+.sheet .council-row .tool-label { font-size: var(--fs-16); }
+.sheet .council-row { min-height: 56px; }
+.sheet .council-seats, .sheet .council-seats-link { font-size: var(--fs-14); }
+.sheet .council-note { font-size: var(--fs-13); }
+@media (max-width: 899px), (pointer: coarse) {
+  .council-btn { position: relative; }
+  .council-btn::before { content: ""; position: absolute; inset: -6px -2px; }
+  .council-seats-link { min-height: 44px; }
+}
+/* On a phone the style's name stays in the button's tip and name: the icon alone (accent when a
+   council is on), so the model button keeps its room. */
+@media (max-width: 599px) {
+  .council-btn.is-set { width: 32px; padding: 0; justify-content: center; }
+  .council-btn .council-btn-label { display: none; }
+}
+
+/* The council's row on a reply: the same row as the work row, above it. */
+.council { margin-bottom: var(--s3); }
+.council[hidden] { display: none; }
+.council-toggle {
+  display: inline-flex; align-items: flex-start; gap: var(--s2); min-height: 28px; max-width: 100%; padding: 4px var(--s2);
+  margin-left: calc(-1 * var(--s2)); border-radius: var(--r-md); font-size: var(--fs-14); color: var(--text-secondary); text-align: left;
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+@media (hover: hover) {
+  .council-toggle:hover { background: var(--hover); color: var(--text); }
+}
+.council-toggle .icon { color: var(--text-tertiary); transition: transform var(--t-menu) var(--ease); }
+.council-toggle > .chev { margin-top: 3px; flex: none; }
+.council-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.council-icon { display: inline-flex; flex: none; margin-top: 2px; }
+.council-icon .icon { width: 16px; height: 16px; }
+.council-label { min-width: 0; line-height: 20px; }
+.council-label.is-live {
+  background: linear-gradient(90deg, var(--text-tertiary) 0%, var(--text-tertiary) 35%, var(--text) 50%, var(--text-tertiary) 65%, var(--text-tertiary) 100%);
+  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: shimmer-text 2.2s linear infinite;
+}
+.council-badge {
+  flex: none; align-self: center; height: 20px; padding: 0 var(--s2); border-radius: var(--r-pill); background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border); font-size: var(--fs-12); line-height: 20px; color: var(--text-tertiary);
+}
+.council-badge[hidden] { display: none; }
+.council-body {
+  display: flex; flex-direction: column; gap: var(--s3); margin: var(--s2) 0 var(--s1); padding: 0 0 0 var(--s4);
+  border-left: 2px solid var(--border-strong);
+}
+.council-body[hidden] { display: none; }
+.council-lead[hidden] { display: none; }
+.council-turns { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.council-turn { min-width: 0; }
+.council-turn-head {
+  display: flex; align-items: flex-start; gap: var(--s2); width: calc(100% + var(--s2)); min-height: 32px; padding: 6px var(--s2);
+  margin-left: calc(-1 * var(--s2)); border-radius: var(--r-md); text-align: left; color: var(--text);
+  transition: background-color var(--t-hover) var(--ease);
+}
+@media (hover: hover) {
+  .council-turn-head:not(:disabled):hover { background: var(--hover); }
+}
+.council-turn-head:disabled { cursor: default; color: var(--text); opacity: 1; }
+.council-turn-head .chev { flex: none; margin-top: 3px; color: var(--text-tertiary); transition: transform var(--t-menu) var(--ease); }
+.council-turn-head:disabled .chev { visibility: hidden; }
+.council-turn-head[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.council-dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--border-strong); }
+.council-dot.is-done { background: var(--accent); }
+.council-dot.is-running { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+.council-dot.is-waiting { background: transparent; box-shadow: inset 0 0 0 1.5px var(--border-strong); }
+.council-dot.is-error, .council-dot.is-stopped { background: var(--warning); }
+.council-dot.is-skipped { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-tertiary); }
+.council-turn[data-vote="deny"] .council-dot.is-done { background: var(--danger); }
+.council-turn-text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--s3); row-gap: 0; }
+.council-turn-title { font-size: var(--fs-14); line-height: 20px; color: var(--text); min-width: 0; }
+.council-turn-title.is-live {
+  background: linear-gradient(90deg, var(--text-secondary) 0%, var(--text-secondary) 35%, var(--text) 50%, var(--text-secondary) 65%, var(--text-secondary) 100%);
+  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: shimmer-text 2.2s linear infinite;
+}
+.council-turn[data-status="skipped"] .council-turn-title, .council-turn[data-status="waiting"] .council-turn-title { color: var(--text-secondary); }
+.council-turn-meta { margin-left: auto; font-family: var(--font-mono); font-size: var(--fs-12); line-height: 20px; color: var(--text-tertiary); font-feature-settings: "tnum"; }
+.council-turn-meta[hidden] { display: none; }
+.council-turn-panel { padding: var(--s1) 0 var(--s2) calc(8px + var(--s2)); }
+.council-turn-panel[hidden] { display: none; }
+.council-turn-body.md { font-size: var(--fs-14); line-height: 1.6; color: var(--text-secondary); }
+.council-turn-body.md h1, .council-turn-body.md h2, .council-turn-body.md h3 { font-size: var(--fs-15); }
+.council-turn-body.is-plain { white-space: pre-wrap; }
+.council-waiting { margin: 0; font-size: var(--fs-13); color: var(--text-tertiary); animation: shimmer 1.4s ease-in-out infinite; }
+.council-turn-actions { display: flex; margin-top: var(--s2); margin-left: calc(-1 * var(--s2)); }
+.council-turn-actions [hidden] { display: none; }
+.council-copy { height: 28px; color: var(--text-secondary); }
+.council-copy .icon { width: 14px; height: 14px; }
+.council-foot-line { margin: 0; font-size: var(--fs-12); line-height: 1.45; color: var(--text-tertiary); }
+.council-foot-line[hidden] { display: none; }
+
+/* The Magi: three tiles with the judges' votes, and the count under them. */
+.magi { display: flex; flex-direction: column; gap: var(--s2); }
+.magi-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); max-width: 560px; }
+.magi-tile {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: var(--s3); border-radius: var(--r-lg);
+  background: var(--surface); box-shadow: inset 0 0 0 1px var(--border);
+}
+.magi-tile.is-approve { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent); }
+.magi-tile.is-deny { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 42%, transparent); }
+.magi-name { font-size: var(--fs-14); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.magi-role { font-size: var(--fs-12); color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.magi-vote { display: inline-flex; align-items: center; gap: 4px; margin-top: var(--s2); font-size: var(--fs-13); font-weight: 600; color: var(--text-secondary); }
+.magi-vote .icon { width: 14px; height: 14px; }
+.magi-tile.is-approve .magi-vote { color: var(--accent); }
+.magi-tile.is-deny .magi-vote { color: var(--danger); }
+.magi-tile.is-live .magi-vote { animation: shimmer 1.4s ease-in-out infinite; }
+.magi-stakes { font-size: var(--fs-12); color: var(--text-tertiary); }
+.magi-result { margin: 0; font-size: var(--fs-13); line-height: 1.5; color: var(--text-secondary); }
+.magi-result strong { font-weight: 600; color: var(--text); }
+.magi-result.is-approved strong { color: var(--accent); }
+.magi-result.is-denied strong { color: var(--danger); }
+.magi-result.is-none strong { color: var(--warning); }
+
+/* The Triumvirate: its outcome, the side-effect tier, and what is left for the person. */
+.tri { display: flex; flex-direction: column; gap: var(--s2); }
+.tri-title { margin: 0; font-size: var(--fs-14); font-weight: 600; color: var(--text); }
+.tri-title.is-open { color: var(--warning); }
+.tri-tier { margin: 0; font-size: var(--fs-13); color: var(--text-secondary); }
+.tri-tier-badge {
+  display: inline-block; height: 20px; padding: 0 var(--s2); border-radius: var(--r-pill); font-family: var(--font-mono);
+  font-size: var(--fs-12); line-height: 20px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-secondary);
+}
+.tri-tier-badge.is-t1 { color: var(--warning); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 35%, transparent); }
+.tri-tier-badge.is-t2 { color: var(--danger); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 40%, transparent); }
+.tri-list h4 { margin: 0 0 2px; font-size: var(--fs-12); font-weight: 600; color: var(--text-secondary); }
+.tri-list ul { margin: 0; padding-left: 18px; font-size: var(--fs-13); line-height: 1.5; color: var(--text-secondary); }
+.tri-list.is-issues h4 { color: var(--warning); }
+.tri-same { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--fs-12); color: var(--text-tertiary); }
+.tri-same .icon { width: 14px; height: 14px; flex: none; }
+
+@media (max-width: 899px), (pointer: coarse) {
+  .council-toggle { min-height: 36px; padding-top: 8px; padding-bottom: 8px; }
+  /* (the live label stays on one line, so the row doesn't jump as the turns change; a finished one wraps) */
+  .council-label.is-live { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .council-turn-head { min-height: 44px; padding-top: 12px; padding-bottom: 12px; }
+  .council-turn-meta { margin-left: 0; flex-basis: 100%; }
+  .magi-tile { padding: var(--s2) var(--s2) var(--s2) var(--s3); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .council-label.is-live, .council-turn-title.is-live { animation: none; color: var(--text-secondary); background: none; }
+  .council-dot.is-running, .council-waiting, .magi-tile.is-live .magi-vote { animation: none; }
+}
+
+/* Settings → Council */
+.council-style-group .segmented { height: 36px; }
+.council-style-group .select-btn { width: 100%; }
+.council-style-help { margin: var(--s2) 0 0; font-size: var(--fs-13); line-height: 1.5; color: var(--text-secondary); }
+.council-seat-list { display: flex; flex-direction: column; gap: var(--s2); }
+.council-seat {
+  display: flex; flex-direction: column; gap: var(--s3); padding: var(--s3) var(--s4) var(--s4); border-radius: var(--r-lg);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.council-seat.has-problem { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 45%, transparent); }
+.council-seat-head { display: flex; align-items: center; gap: var(--s2); }
+.council-seat-n {
+  flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--border-strong); font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-secondary);
+}
+.council-seat-name { flex: 1; height: 34px; font-weight: 500; }
+.council-seat-remove { margin-right: calc(-1 * var(--s2)); }
+.council-seat-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: var(--s3); }
+.council-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.council-field-label { font-size: var(--fs-12); color: var(--text-tertiary); }
+.council-field .select-btn { width: 100%; min-width: 0; height: 34px; }
+.council-fixed-role {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s2); height: 34px; padding: 0 var(--s3);
+  border-radius: var(--r-md); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--fs-14); color: var(--text-secondary);
+}
+.council-fixed-role .icon { width: 14px; height: 14px; flex: none; color: var(--text-tertiary); }
+.council-seat-help { margin: calc(-1 * var(--s1)) 0 0; font-size: var(--fs-12); line-height: 1.45; color: var(--text-tertiary); }
+.council-seat-help > span::after { content: " "; }
+.council-seat-words { width: 100%; min-height: 60px; height: auto; padding: var(--s2) var(--s3); resize: vertical; line-height: 1.5; field-sizing: content; max-height: 220px; }
+.council-seat-words-box[hidden], .council-add-words[hidden] { display: none; }
+.council-add-words { font-size: var(--fs-12); white-space: nowrap; }
+.council-seat-warn { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: var(--fs-12); line-height: 1.45; color: var(--warning); }
+.council-seat-warn .icon { width: 14px; height: 14px; flex: none; margin-top: 1px; }
+.council-add .icon { width: 14px; height: 14px; }
+.council-warn { display: flex; align-items: flex-start; gap: 6px; color: var(--text-secondary); }
+.council-warn[hidden] { display: none; }
+.council-warn .icon { width: 14px; height: 14px; flex: none; margin-top: 3px; color: var(--warning); }
+.council-model-btn { max-width: 100%; }
+@media (max-width: 899px) {
+  .council-seat { padding: var(--s3); }
+  .council-seat-fields { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+  .council-seat-name, .council-field .select-btn, .council-fixed-role { height: 44px; font-size: var(--fs-16); }
+  .council-seat-words { font-size: var(--fs-16); }
+  .council-seat-remove { width: 44px; height: 44px; }
+  .council-add-words { display: inline-flex; align-items: center; min-height: 44px; margin: -10px 0; font-size: var(--fs-13); }
+}
+
+/* ------------------------------------------------------------------------------------------- */
 /* Screen control (design 1.4, 1.5): the cover on the PC's page, the banner on other devices,  */
 /* the screenshots of screen steps, and the section in Settings → Tools                        */
 /* ------------------------------------------------------------------------------------------- */

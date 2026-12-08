@@ -13,6 +13,8 @@ import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workL
   sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon } from './steps.js';
 import { webState, newChatTools, resetDraftTools } from './toolsmenu.js';
 import { effortBody, effortSupported, chatLevel, adoptLevel, resetDraftEffort, retryLabel, isLevel } from './effort.js';
+import { councilBody, chatStyle, adoptStyle, resetDraftCouncil, recordOf, applyCouncilText, councilLive, withoutCouncil, nonCouncilSteps } from './council.js';
+import { councilCard } from './councilpanel.js';
 import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './chatops.js';
 import { projectsSupported, projectName } from './projectops.js';
 import { openMoveDialog, filesOnChat } from './projects.js';
@@ -549,9 +551,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const searchBtn = h('button', { type: 'button', class: 'msg-search', hidden: true }, icon('globe', 16), 'Search the web for this');
     const stats = h('span', { class: 'msg-stats' });
     const actions = h('div', { class: 'msg-actions', hidden: true }, copyBtn, retryBtn, searchBtn, stats);
-    const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, thinking, body, sources, notes, notice, actions);
+    // A reply written by a council (ui/councilpanel.js): its own row above the work row.
+    const council = councilCard();
+    const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, council.el, thinking, body, sources, notes, notice, actions);
     const node = {
-      el, role: 'assistant', modelEl, thinking, thinkToggle, thinkIcon, thinkLabel, thinkBody, workBody, body, dot, sources, notes, notice, actions,
+      el, role: 'assistant', modelEl, council, thinking, thinkToggle, thinkIcon, thinkLabel, thinkBody, workBody, body, dot, sources, notes, notice, actions,
       copyBtn, retryBtn, searchBtn, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
     };
     thinkToggle.addEventListener('click', () => {
@@ -821,10 +825,15 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.modelEl.hidden = !opts.showModel;
       node.modelEl.textContent = m.modelName || '';
     }
+    // The council's row (a reply written by a council); its steps are left out of the work row.
+    const record = recordOf(m);
+    node.council.update(m);
+    const deliberating = councilLive(m, record);
     // Thinking, or for a reply that used tools the work row that takes its place
-    const steps = shownSteps(m);
+    const allSteps = shownSteps(m);
+    const steps = record ? nonCouncilSteps(allSteps) : allSteps;
     const tools = steps.length > 0;
-    announceSteps(node, m, steps);
+    announceSteps(node, m, allSteps);
     const hasThinking = !!m.reasoning && /\S/.test(m.reasoning);
     node.thinking.hidden = !hasThinking && !tools;
     if (hasThinking || tools) {
@@ -832,7 +841,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       if (tools) {
         const gate = gates.get(m.id)?.get(steps[steps.length - 1].id);
         const writing = gate ? content.length > gate.content : !!content;
-        label = workLabel(m, { live, steps, writing, thinkingMs: thinkMs(m) });
+        label = workLabel(record ? { ...m, stepsSummary: withoutCouncil(m.stepsSummary, m.steps) } : m, { live, steps, writing, thinkingMs: thinkMs(m) });
       } else label = thinkingText(m);
       const labelKey = `${tools ? 1 : 0}|${label.live ? 1 : 0}|${label.text}|${tools ? rowKind(steps) : ''}`;
       if (L.thinkText !== labelKey) {
@@ -862,7 +871,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const srcs = sourcesOf(m);
     const srcKey = srcs.map((x) => `${x.n}:${x.url || x.fileId || ''}`).join(' ');
     const waiting = live && !content;
-    const waitKey = waiting ? `${hasThinking || tools ? 1 : 0}|${hasThinking || tools ? '' : modelInfo().state}` : '';
+    const waitKey = waiting ? `${hasThinking || tools || deliberating ? 1 : 0}|${hasThinking || tools || deliberating ? '' : modelInfo().state}` : '';
     if (!live && (node.unlinked || (L.srcKey !== undefined && L.srcKey !== srcKey))) {
       // Finished: what the PC wrote is shown as it is (a link held back while it streamed comes
       // back if the PC kept it), and citations follow the reply's final sources.
@@ -880,7 +889,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         node.body.classList.remove('is-plain');
         node.body.replaceChildren(h('div', { class: 'msg-pending-dots' }, h('span', { class: 'stream-dot' }),
           loading && !hasThinking ? h('span', { class: 'msg-waiting' }, `Waiting for ${modelInfo().name} to finish loading…`) : null));
-        node.body.hidden = hasThinking || tools;
+        node.body.hidden = hasThinking || tools || deliberating;
       }
     } else if (L.wait || L.body !== content || L.live !== live) {
       if (L.wait) node.body.replaceChildren(); // the waiting dots
@@ -969,7 +978,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.retryBtn.hidden = !newest || noticeHasRetry;
       // Small models often answer "I can't browse" with the tool in front of them: one click
       // writes the reply again with a web search as its first step.
-      node.searchBtn.hidden = !(newest && !err && m.content && !stepsOf(m).length && webState().on);
+      node.searchBtn.hidden = !(newest && !err && m.content && !nonCouncilSteps(stepsOf(m)).length && webState().on);
       const s = m.stats;
       const bits = [];
       if (s && s.tokensPerSecond) bits.push(`${s.tokensPerSecond >= 10 ? Math.round(s.tokensPerSecond) : s.tokensPerSecond.toFixed(1)} tok/s`);
@@ -1205,6 +1214,25 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         chat.queue = queueOf(ev);
         renderQueue();
         return false;
+      case 'council': {
+        // The council's whole record (Oracle 2.3): it changed shape (a turn began or ended).
+        if (!ev.council || typeof ev.council !== 'object' || typeof ev.messageId !== 'string') return false;
+        let m = findMsg(ev.messageId);
+        if (!m) {
+          upsertMessage({ id: ev.messageId, role: 'assistant', content: '', reasoning: '', pending: true });
+          m = findMsg(ev.messageId);
+        }
+        m.council = ev.council;
+        m.pending = true;
+        scheduleRender();
+        return false;
+      }
+      case 'councilText': {
+        // More of the text a seat is writing.
+        const m = typeof ev.messageId === 'string' ? findMsg(ev.messageId) : null;
+        if (m && applyCouncilText(recordOf(m), ev)) scheduleRender();
+        return false;
+      }
       case 'step': {
         if (!ev.step || typeof ev.step !== 'object' || typeof ev.messageId !== 'string') return false;
         let m = findMsg(ev.messageId);
@@ -1381,6 +1409,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     gates.clear();
     resetDraftTools();
     resetDraftEffort(); // (a new chat starts at Auto)
+    resetDraftCouncil(); // (and with the council style of Settings → Council)
     clear(thread);
     if (artPanel.source()) artPanel.close({ restore: false });
     set({ chat: null, chatStatus: 'idle', chatError: '' });
@@ -1433,9 +1462,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       send(payload);
     }
     resetDraftEffort(); // (the level chosen on the project's page went with the first message)
+    resetDraftCouncil(); // (and so did the council style)
   }
 
-  async function send({ content, images, effort = chatLevel() }) {
+  async function send({ content, images, effort = chatLevel(), council = chatStyle() }) {
     if (sending) { composer.restore(content, images); return; }
     sending = true;
     pendingStop = false;
@@ -1498,12 +1528,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         delete chat._draft;
         resetDraftTools();
         resetDraftEffort();
+        resetDraftCouncil();
         notify('chat');
         navigate(`#/chat/${chat.id}`);
       }
       let res;
       try {
-        res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/send`, { content, images, ...effortBody(effort) });
+        res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/send`, { content, images, ...effortBody(effort), ...councilBody(council) });
       } catch (err) {
         if (state.chat !== chat) return;
         const busy = err.status === 409; // the PC is already writing a reply in this chat
@@ -1517,6 +1548,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       }
       if (state.chat !== chat) return;
       adoptLevel(chat, effort); // (the PC keeps the level as the chat's own)
+      if (councilBody(council).council) adoptStyle(chat, council); // (and the council style)
       // Adopt the server ids.
       const ui = chat.messages.indexOf(userMsg);
       if (ui >= 0 && res.message) {
@@ -1551,11 +1583,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const queuePath = (chat, item = null) => `/api/chats/${encodeURIComponent(chat.id)}/queue${item ? `/${encodeURIComponent(item.id)}` : ''}`;
 
   /** A message sent while a reply is being written waits in the chat's queue on the PC. */
-  async function queueMessage({ content, images, effort = chatLevel() }) {
+  async function queueMessage({ content, images, effort = chatLevel(), council = chatStyle() }) {
     const chat = state.chat;
     if (!chat || !chat.id) { composer.restore(content, images); return; }
     try {
-      const res = await api.post(queuePath(chat), { content, images, ...effortBody(effort) });
+      const res = await api.post(queuePath(chat), { content, images, ...effortBody(effort), ...councilBody(council) });
       if (state.chat !== chat) return;
       chat.queue = queueOf(res);
       renderQueue();
@@ -1645,8 +1677,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }, 2000);
   }
 
-  /** Write the last reply again. force: 'web_search' makes its first step a web search; effort: its thinking level (else the chat's). */
-  async function regenerate({ force = '', effort = '' } = {}) {
+  /**
+   * Write the last reply again. force: 'web_search' makes its first step a web search; effort: its
+   * thinking level (else the chat's); council: its council style (else the chat's).
+   */
+  async function regenerate({ force = '', effort = '', council = '' } = {}) {
     const chat = state.chat;
     if (!chat || chat.generating || sending) return;
     if (!modelInfo().usable) {
@@ -1669,9 +1704,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (hadFocus) composer.focus();
     try {
       const level = effort || chatLevel(chat);
-      const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/regenerate`, { ...(force ? { force } : {}), ...effortBody(level) });
+      const style = council || chatStyle(chat);
+      const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/regenerate`, { ...(force ? { force } : {}), ...effortBody(level), ...councilBody(style) });
       if (state.chat !== chat) return;
       adoptLevel(chat, level);
+      if (councilBody(style).council) adoptStyle(chat, style);
       if (res.assistantId) {
         const node = nodes.get(placeholder.id);
         if (node) { nodes.delete(placeholder.id); nodes.set(res.assistantId, node); }

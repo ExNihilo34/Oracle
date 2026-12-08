@@ -1565,8 +1565,11 @@ def _must_fix(found: dict[str, int]) -> bool:
     return found.get("blockers", 0) + found.get("majors", 0) > 0
 
 
+_COUNT_WORDS = {"blockers": "blocking issue", "majors": "major issue"}  # (plain words for a step's title)
+
+
 def _counts(found: dict[str, int]) -> str:
-    words = [_plural(found.get(k, 0), k[:-1]) for k in ("blockers", "majors") if found.get(k, 0)]
+    words = [_plural(found.get(k, 0), _COUNT_WORDS[k]) for k in ("blockers", "majors") if found.get(k, 0)]
     if not words and found.get("minors", 0):
         words = [_plural(found["minors"], "minor point")]
     return ", ".join(words) or "nothing to fix"
@@ -1771,6 +1774,8 @@ def step_title(kind: str, status: str, name: str, turn: Optional[dict] = None) -
         return f"{name} sat this one out"
     if status == "stopped":
         return f"{name} stopped"
+    if status == "waiting":  # (its model is busy with another seat, or still loading)
+        return f"{name} is waiting for a turn"
     running, done, failed = _TITLES.get(kind, _TITLES["draft"])
     if status == "error":
         return failed.format(name=name)

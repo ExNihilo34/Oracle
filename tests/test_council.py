@@ -407,15 +407,17 @@ def test_fitting_hands_unused_room_to_the_long_parts() -> None:
 
 def test_step_titles() -> None:
     assert c.step_title("review", "done", "Reviewer", {"verdict": {"blockers": 1, "majors": 2, "minors": 0}}) \
-        == "Reviewer found 1 blocker, 2 majors"
+        == "Reviewer found 1 blocking issue, 2 major issues"
     assert c.step_title("review", "done", "Reviewer", {"verdict": {"blockers": 0, "majors": 0, "minors": 3}}) \
         == "Reviewer approved the answer"
     assert c.step_title("delta-review", "done", "R", {"verdict": {"blockers": 0, "majors": 1, "minors": 0}}) \
-        == "R rejected the changes: 1 major"
+        == "R rejected the changes: 1 major issue"
     assert c.step_title("vote", "done", "Casper", {"vote": "deny"}) == "Casper voted to deny"
     assert c.step_title("vote", "done", "Casper", {}) == "Casper didn't vote clearly"
     assert c.step_title("optimize", "done", "O", {"unchanged": True}) == "O found nothing to improve"
     assert c.step_title("build", "running", "B") == "B is building the answer"
+    assert c.step_title("vote", "waiting", "Casper") == "Casper is waiting for a turn"
+    assert c.step_title("route", "waiting", "The chair") == "Choosing a seat"
     assert c.step_title("draft", "skipped", "A") == "A sat this one out"
     assert c.step_title("route", "done", "Teacher") == "Chose Teacher"
 
@@ -579,7 +581,7 @@ async def test_the_triumvirate_builds_reviews_fixes_and_optimizes() -> None:
     assert delib.final_model == "m1" and delib.final_role.startswith("In the Triumvirate you are the Builder.")
     review = run.turns("review")[0]
     assert review["verdict"] == {"blockers": 0, "majors": 1, "minors": 1}
-    assert run.sink.steps[review["id"]]["title"] == "Reviewer found 1 major"
+    assert run.sink.steps[review["id"]]["title"] == "Reviewer found 1 major issue"
     # The review saw the contract and the answer; the fix saw the findings; the Optimizer only the approved answer.
     review_request = hooks.calls[2][2][-1]["content"]
     assert "--- Contract (by the Reviewer) ---\nGOAL: Back up" in review_request

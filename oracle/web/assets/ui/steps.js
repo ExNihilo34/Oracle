@@ -12,7 +12,7 @@ import { safeUrl } from '../markdown.js';
 export const STEP_STATUSES = Object.freeze(['running', 'waiting', 'done', 'error', 'refused', 'stopped']);
 const STEP_ICONS = {
   search: 'search', page: 'fileText', files: 'folder', screen: 'monitor',
-  thread: 'thread', 'thread-info': 'thread', memory: 'bookmark', checklist: 'checklist',
+  thread: 'thread', 'thread-info': 'thread', memory: 'bookmark', checklist: 'checklist', council: 'council',
 };
 /** The summary phrase that says every web search of a reply failed (shown in the warning colour). */
 export const FAILED_PHRASE = "Web search didn't work";
