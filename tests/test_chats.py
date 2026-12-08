@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -160,7 +161,15 @@ async def wait_until(predicate: Any, timeout: float = 5.0) -> None:
 
 
 def read_file(store: ChatStore, chat_id: str) -> dict:
-    return json.loads((store.dir / f"{chat_id}.json").read_text(encoding="utf-8"))
+    path = store.dir / f"{chat_id}.json"
+    for attempt in range(50):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except PermissionError:  # Windows: a save is putting the new file in place at this moment
+            if sys.platform != "win32" or attempt == 49:
+                raise
+            time.sleep(0.01)
+    raise AssertionError("unreachable")
 
 
 async def finish(mgr: ChatManager, chat_id: str) -> list[dict]:
