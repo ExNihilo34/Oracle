@@ -167,10 +167,12 @@ struct OracleStatus: Decodable, Equatable {
     var features: [String] = []
     /// Screen control (absent on a PC without it).
     var screen: ScreenStatus?
+    /// Voice typing (Oracle 2.2; absent on older PCs).
+    var voice: VoiceStatus?
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen }
+    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -184,6 +186,7 @@ struct OracleStatus: Decodable, Equatable {
         firstRun = c.value(.firstRun, default: false)
         features = c.list(.features)
         screen = c.maybe(.screen)
+        voice = c.maybe(.voice)
     }
 }
 

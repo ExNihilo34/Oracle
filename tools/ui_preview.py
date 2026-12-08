@@ -138,10 +138,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import binascii
 import contextlib
 import copy
 import datetime as dt
 import json
+import math
 import random
 import re
 import secrets
@@ -167,6 +170,24 @@ GIB = 1024**3
 VERSION = "2.1.0"
 PAIR_FIXED = "ABCDEFGH"
 VIEW_COOKIE = "oracle_preview_as"  # "device" or "pc": see the module docstring
+# What the fake voice typing "hears": three words per second of loud audio, in this order.
+FAKE_DICTATION = ("Remind me to water the plants tomorrow morning and then call the bakery about the cake for "
+                  "Saturday because the party starts at noon and everyone is bringing something to share")
+
+
+def loud_seconds(pcm: bytes) -> float:
+    """Seconds of 16-bit audio louder than a whisper (frames of 30 ms)."""
+    import array
+    a = array.array("h")
+    a.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+    if sys.byteorder != "little":
+        a.byteswap()
+    loud = 0
+    for i in range(0, len(a) - 479, 480):
+        chunk = a[i:i + 480]
+        if math.sqrt(sum(x * x for x in chunk) / 480) > 300:
+            loud += 1
+    return loud * 0.03
 
 # What only the PC may do (the same words as oracle/gateway/server.py).
 PC_ONLY_SETTINGS = {
@@ -183,6 +204,7 @@ PC_ONLY_SETTINGS = {
     "screenMaxActions": "The limits of screen control",
     "screenMaxMinutes": "The limits of screen control",
     "screenKeepDays": "How long screenshots are kept",
+    "voiceDevice": "Where voice typing runs",
 }
 MSG_PC_ONLY_CODES = ("For your security, pairing codes can only be made on the PC itself: "
                      "open Oracle there, then Settings → Connect iPhone.")
@@ -1675,6 +1697,10 @@ class Fake(ScreenFake, ThreadFake):
             "artifacts": True,
             "memory": True,
             "memoryAuto": True,
+            "voice": True,
+            "voiceQuality": "auto",
+            "voiceLanguage": "auto",
+            "voiceDevice": "auto",
         }
         # Settings revisions, as in oracle.app: GET /api/settings carries "revision", and a PUT from an
         # older one applies only the fields that page changed.
@@ -1702,7 +1728,12 @@ class Fake(ScreenFake, ThreadFake):
         self.file_texts: dict[tuple[str, str], str] = {}
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
-        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads"]  # see /__preview/features
+        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "voice"]  # see /__preview/features
+        # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
+        # "hear" FAKE_DICTATION, three words per second of loud audio (see /api/dictation).
+        self.voice: dict[str, Any] = {"state": "missing", "downloadMB": 1227}
+        self.dictations: dict[str, dict[str, Any]] = {}
+        self.voice_task: asyncio.Task | None = None
         # Artifacts and memory are the PC's own stores (oracle.artifacts, oracle.memory) in a
         # folder that lasts as long as this preview.
         from oracle.artifacts import ArtifactStore
@@ -2258,7 +2289,17 @@ class Fake(ScreenFake, ThreadFake):
             **({"memory": {"version": self.memory_rev, "learning": False}} if "memory" in self.features else {}),
             **({"threads": self.threads_status()} if "threads" in self.features else {}),
             **({"screen": self.screen_status()} if "screen" in self.features else {}),
+            **({"voice": self.voice_status()} if "voice" in self.features else {}),
         }
+
+    def voice_status(self) -> dict[str, Any]:
+        quality = self.settings.get("voiceQuality") or "auto"
+        quality = "best" if quality == "auto" else quality
+        device = "cpu" if self.settings.get("voiceDevice") == "cpu" else "gpu"
+        return {"enabled": self.settings.get("voice") is not False, "quality": quality,
+                "model": {"fast": "Fast", "balanced": "Balanced", "best": "Best"}[quality], "device": device,
+                "language": self.settings.get("voiceLanguage") or "auto", "running": bool(self.dictations),
+                "sessions": len(self.dictations), **self.voice}
 
     # ---- remote access: something else is already shared on the Tailscale address --------------
 
@@ -3929,6 +3970,96 @@ def create_app(fake: Fake) -> web.Application:
         fake.projects[pid]["files"][0]["name"] = f"Notes {HOSTILE}.txt"
         return web.json_response({"id": pid})
 
+    # ---- voice typing ----------------------------------------------------------------------
+
+    @routes.post("/api/voice/install")
+    async def voice_install(_r):
+        if fake.voice.get("state") == "installing":
+            return web.json_response({"ok": True}, status=202)
+
+        async def run() -> None:
+            for i in range(1, 11):
+                await asyncio.sleep(0.2)
+                fake.voice = {"state": "installing", "progress": i / 10,
+                              "message": f"Downloading the voice model… {i * 123} / 1227 MB"}
+                fake.emit()
+            fake.voice = {"state": "ready"}
+            fake.emit()
+
+        fake.voice = {"state": "installing", "progress": 0.0, "message": "Looking for the newest whisper.cpp…"}
+        fake.voice_task = asyncio.ensure_future(run())
+        fake.emit()
+        return web.json_response({"ok": True}, status=202)
+
+    @routes.post("/api/voice/install/cancel")
+    async def voice_install_cancel(_r):
+        if fake.voice_task is not None:
+            fake.voice_task.cancel()
+        if fake.voice.get("state") == "installing":
+            fake.voice = {"state": "missing", "downloadMB": 1227}
+            fake.emit()
+        return web.json_response({"ok": True})
+
+    @routes.delete("/api/voice")
+    async def voice_remove(request):
+        refused = pc_only(request, "Voice typing can only be removed on the PC itself.")
+        if refused:
+            return refused
+        fake.voice = {"state": "missing", "downloadMB": 1227}
+        fake.dictations.clear()
+        fake.emit()
+        return web.json_response({"ok": True})
+
+    def dictation_owner(request: web.Request) -> str:
+        dev = device_for(request)
+        return dev["id"] if dev else "pc"
+
+    @routes.post("/api/dictation")
+    async def dictation_open(request):
+        if fake.settings.get("voice") is False:
+            return err("Voice typing is switched off. Switch it on in Settings → Voice.", 409)
+        if fake.voice.get("state") != "ready":
+            return err("Voice typing needs a one-time download first.", 409)
+        did = secrets.token_hex(12)
+        fake.dictations[did] = {"owner": dictation_owner(request), "seq": 0, "seconds": 0.0, "loud": 0.0}
+        fake.emit()
+        return web.json_response({"id": did, "text": "", "partial": "", "seconds": 0.0, "language": ""}, status=201)
+
+    @routes.post("/api/dictation/{id}/audio")
+    async def dictation_audio(request):
+        d = fake.dictations.get(request.match_info["id"])
+        if d is None or d["owner"] != dictation_owner(request):
+            return err("That dictation has ended. Press the microphone to start again.", 404)
+        data = await request.json()
+        seq, final = data.get("seq"), data.get("final") is True
+        try:
+            pcm = base64.b64decode(data.get("audio") or "", validate=True)
+        except (binascii.Error, ValueError):
+            return err("“audio” must be base64 text of 16 kHz mono 16-bit audio.", 400)
+        if seq == d["seq"] + 1:
+            d["seq"] = seq
+            d["seconds"] += len(pcm) / 32000
+            d["loud"] += loud_seconds(pcm)
+        await asyncio.sleep(0.15)  # the PC needs a moment to write it down
+        words = FAKE_DICTATION.split()
+        said = min(len(words), int(d["loud"] * 3 + (0.999 if d["loud"] > 0 else 0)))
+        fixed = max(0, said - 4)
+        out = {"id": request.match_info["id"], "text": " ".join(words[:fixed]),
+               "partial": " ".join(words[fixed:said]), "seconds": round(d["seconds"], 2), "language": "en"}
+        if final:
+            out.update(text=" ".join(words[:said]), partial="")
+            fake.dictations.pop(request.match_info["id"], None)
+            fake.emit()
+        return web.json_response(out)
+
+    @routes.delete("/api/dictation/{id}")
+    async def dictation_cancel(request):
+        d = fake.dictations.get(request.match_info["id"])
+        if d is not None and d["owner"] == dictation_owner(request):
+            fake.dictations.pop(request.match_info["id"], None)
+            fake.emit()
+        return web.json_response({"ok": True})
+
     # ---- web search ------------------------------------------------------------------------
 
     @routes.get("/api/web/status")
@@ -4135,6 +4266,8 @@ def main() -> None:
                     help="the browser is a paired device, not the PC (or open the page once with ?as=device)")
     ap.add_argument("--remote-conflict", choices=REMOTE_CONFLICTS, default="",
                     help="Tailscale mode with something else already shared on the PC's Tailscale address")
+    ap.add_argument("--voice", choices=("missing", "ready"), default="missing",
+                    help="voice typing starts without its download (default) or ready to use")
     ap.add_argument("--export-fixtures", metavar="DIR", default="",
                     help="write the JSON of the tool scenarios (and damaged variants) for the iPhone tests, then exit")
     args = ap.parse_args()
@@ -4143,6 +4276,8 @@ def main() -> None:
             print(path)
         return
     fake = Fake(first_run=args.first_run, unauth=args.unauth, remote=args.remote)
+    if args.voice == "ready":
+        fake.voice = {"state": "ready"}
     if args.remote_conflict:
         fake.set_remote_conflict(args.remote_conflict)
     hint = "  (pairing code ABCD-EFGH)" if args.unauth or args.remote else ""

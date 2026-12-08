@@ -46,6 +46,10 @@ private struct ComposerBox: View {
     @State private var showTools = false
     @State private var toolsFollowUp: ToolsFollowUp? = nil
     @State private var showPhotos = false
+    /// Voice typing (Oracle 2.2): what was typed before the microphone started, and the setup question.
+    @State private var dictation = DictationController()
+    @State private var draftBefore = ""
+    @State private var showVoiceSetup = false
 
     private var placeholder: String {
         if controller.isEmpty && !controller.projectId.isEmpty && app.hasProjects {
@@ -70,28 +74,20 @@ private struct ComposerBox: View {
             .tint(Theme.accent)
             .lineLimit(1...8)
             .focused(focus)
+            .disabled(dictation.isActive)
             .padding(.horizontal, 6)
             .accessibilityLabel("Message")
 
-            HStack(spacing: Theme.Space.xxs) {
-                attachButton
-                Spacer(minLength: Theme.Space.xs)
-                // When the row is narrow, the model name is shortened first, never these.
-                if controller.webOn {
-                    WebSearchPill(controller: controller)
-                        .layoutPriority(1)
-                }
-                if app.hasEffort {
-                    EffortButton(controller: controller)
-                        .layoutPriority(1)
-                }
-                ModelButton()
-                if controller.canQueue && controller.hasDraft {
-                    QueueButton(controller: controller)
-                        .layoutPriority(1)
-                }
-                SendButton(controller: controller)
-                    .layoutPriority(1)
+            if dictation.isActive {
+                DictationBar(
+                    dictation: dictation,
+                    canSend: app.hasModel && !controller.isGenerating,
+                    cancel: cancelDictation,
+                    done: { finishDictation(andSend: false) },
+                    send: { finishDictation(andSend: true) }
+                )
+            } else {
+                buttonRow
             }
         }
         // The bottom row's buttons have 44 pt touch areas around 32 pt circles: these insets
@@ -118,6 +114,99 @@ private struct ComposerBox: View {
         .sheet(isPresented: $showTools, onDismiss: afterTools) {
             ToolsSheet(controller: controller, followUp: $toolsFollowUp)
                 .environment(app)
+        }
+        .onChange(of: dictation.spoken) { _, spoken in
+            if dictation.isActive {
+                controller.draft = VoiceText.compose(before: draftBefore, spoken: spoken)
+            }
+        }
+        .alert(VoiceText.setupTitle, isPresented: $showVoiceSetup) {
+            Button(VoiceText.setupConfirm) { setUpVoice() }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text(VoiceText.setupMessage(app.status?.voice?.downloadMB ?? 0))
+        }
+        .onDisappear { dictation.cancel() }
+    }
+
+    /// The bottom row: "+", tools, model, microphone, queue and Send.
+    private var buttonRow: some View {
+        HStack(spacing: Theme.Space.xxs) {
+            attachButton
+            Spacer(minLength: Theme.Space.xs)
+            // When the row is narrow, the model name is shortened first, never these.
+            if controller.webOn {
+                WebSearchPill(controller: controller)
+                    .layoutPriority(1)
+            }
+            if app.hasEffort {
+                EffortButton(controller: controller)
+                    .layoutPriority(1)
+            }
+            ModelButton()
+            if VoiceText.shown(features: app.status?.features ?? [], voice: app.status?.voice) {
+                MicButton(voice: app.status?.voice, tap: micTapped)
+                    .layoutPriority(1)
+            }
+            if controller.canQueue && controller.hasDraft {
+                QueueButton(controller: controller)
+                    .layoutPriority(1)
+            }
+            SendButton(controller: controller)
+                .layoutPriority(1)
+        }
+    }
+
+    // MARK: Voice typing
+
+    private func micTapped() {
+        let voice = app.status?.voice
+        switch VoiceText.action(features: app.status?.features ?? [], voice: voice) {
+        case "record":
+            draftBefore = controller.draft
+            focus.wrappedValue = false
+            dictation.finishedEarly = { text in
+                controller.draft = VoiceText.compose(before: draftBefore, spoken: text)
+            }
+            Task { @MainActor in
+                await dictation.start(api: app.api) { message in
+                    app.showToast(message, icon: "mic.slash", isError: true, seconds: 6)
+                }
+            }
+        case "setup":
+            showVoiceSetup = true
+        case "wait":
+            app.showToast(VoiceText.installing(voice?.progress ?? 0), icon: "arrow.down.circle")
+        case "off":
+            app.showToast(VoiceText.off, icon: "mic.slash")
+        default:
+            break
+        }
+    }
+
+    private func setUpVoice() {
+        Task { @MainActor in
+            do {
+                try await app.api?.call("POST", "/api/voice/install")
+                app.showToast(VoiceText.installing(0), icon: "arrow.down.circle")
+            } catch {
+                app.showToast(error.localizedDescription, icon: "exclamationmark.triangle", isError: true)
+            }
+        }
+    }
+
+    private func cancelDictation() {
+        dictation.cancel()
+        controller.draft = draftBefore
+    }
+
+    private func finishDictation(andSend: Bool) {
+        Task { @MainActor in
+            let spoken = await dictation.finish()
+            controller.draft = VoiceText.compose(before: draftBefore, spoken: spoken)
+            if andSend && controller.canSend && app.hasModel {
+                await controller.send()
+            }
         }
     }
 

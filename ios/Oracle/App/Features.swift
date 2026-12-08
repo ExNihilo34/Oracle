@@ -9,6 +9,7 @@ enum Features {
     static let screen = "screen"
     static let effort = "effort"
     static let queue = "queue"
+    static let voice = "voice"
 
     static func has(_ feature: String, in status: OracleStatus?) -> Bool {
         status?.features.contains(feature) ?? false

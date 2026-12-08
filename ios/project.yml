@@ -48,6 +48,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Oracle
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSCameraUsageDescription: Scan the pairing QR code shown by Oracle on your PC.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Turn what you say into text with Oracle on your PC.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: Oracle connects to your PC on your home network.
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: "YES"

@@ -719,6 +719,59 @@ ul, ol { margin: 0; padding: 0; }
 }
 .send-btn.is-stop .icon { width: 16px; height: 16px; }
 
+/* Voice typing (Oracle 2.2): the microphone, and the bar shown while someone speaks. */
+.mic-btn {
+  position: relative; width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 50%;
+  color: var(--text-secondary); transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+.mic-btn[hidden] { display: none; }
+.mic-btn .icon { width: 18px; height: 18px; }
+@media (hover: hover) {
+  .mic-btn:hover { background: var(--hover); color: var(--text); }
+}
+.mic-btn:active { background: var(--active); }
+.mic-btn.is-installing .icon { color: var(--text-tertiary); }
+.mic-ring { position: absolute; inset: 6px; display: grid; place-items: center; pointer-events: none; }
+.mic-ring[hidden] { display: none; }
+.mic-ring .ring-progress { width: 20px; height: 20px; }
+.mic-ring .ring-progress .bar { stroke: var(--accent); }
+.composer.is-dictating { border-color: rgba(61, 214, 140, 0.45); }
+.composer.is-dictating .composer-input { caret-color: transparent; cursor: default; }
+.dictation-bar { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s2) var(--s2); cursor: default; }
+.dictation-bar[hidden] { display: none; }
+.dict-mid {
+  flex: 1; min-width: 0; height: 32px; display: flex; align-items: center; gap: var(--s3); padding: 0 var(--s3);
+  border-radius: var(--r-pill); background: var(--accent-subtle);
+}
+.dict-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: dict-pulse 1.4s ease-in-out infinite; }
+@keyframes dict-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.dict-wave { flex: 1; min-width: 40px; height: 22px; display: flex; align-items: center; justify-content: flex-end; gap: 2px; overflow: hidden; }
+.dict-wave span {
+  flex: none; width: 3px; height: 100%; border-radius: 2px; background: var(--accent); opacity: 0.85;
+  transform: scaleY(0.12); transform-origin: center; transition: transform 90ms linear;
+}
+.dict-label { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-13); color: var(--text-secondary); }
+.dict-label:empty { display: none; }
+.dict-time { flex: none; font-size: var(--fs-13); color: var(--text-secondary); min-width: 34px; text-align: right; }
+.dict-cancel { flex: none; border-radius: 50%; }
+.dict-done {
+  flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--active); color: var(--text); transition: background-color var(--t-hover) var(--ease);
+}
+.dict-done .icon { width: 18px; height: 18px; stroke-width: 2.2; }
+@media (hover: hover) {
+  .dict-done:hover { background: var(--border-strong); }
+}
+.dict-done:disabled, .dict-cancel:disabled { opacity: 0.5; }
+@media (prefers-reduced-motion: reduce) {
+  .dict-dot { animation: none; }
+  .dict-wave span { transition: none; }
+}
+@media (max-width: 899px) {
+  .mic-btn, .dict-done, .dict-cancel { position: relative; }
+  .mic-btn::before, .dict-done::before, .dict-cancel::before { content: ""; position: absolute; inset: -6px; }
+}
+
 .attachments { display: flex; flex-wrap: wrap; gap: var(--s3); padding: var(--s4) var(--s4) 0; cursor: default; }
 .attachment { position: relative; width: 56px; height: 56px; border-radius: var(--r-lg); background: var(--bg); }
 .attachment img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }

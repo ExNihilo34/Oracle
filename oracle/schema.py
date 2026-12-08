@@ -103,7 +103,7 @@ class RemoteStatus(TypedDict, total=False):
 # What a PC's Oracle can do, as listed in Status.features. Clients show Projects, the tools menu
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
-FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads")
+FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "voice")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -148,6 +148,31 @@ class Status(_StatusBase, total=False):
     screen: ScreenStatus  # absent = this PC has no screen control
     threads: ThreadsStatus  # what the project threads are doing (Oracle 2.1)
     memory: dict  # {"version": int, "learning": bool}: version changes when Oracle's memory changes
+    voice: VoiceStatus  # voice typing (Oracle 2.2)
+
+
+# Voice typing (Oracle 2.2): Settings.voiceQuality, voiceDevice and voiceLanguage.
+VOICE_QUALITIES = ("auto", "fast", "balanced", "best")
+VOICE_DEVICES = ("auto", "gpu", "cpu")
+VOICE_LANGUAGES = ("auto", "en", "es", "fr", "de", "it", "pt", "nl", "sv", "da", "no", "fi", "pl", "cs", "el", "tr",
+                   "ru", "uk", "ar", "he", "hi", "ja", "ko", "zh", "vi", "th", "id", "ms", "tl", "ro", "hu")
+
+
+class VoiceStatus(TypedDict, total=False):
+    """Voice typing as every device sees it (Status.voice)."""
+
+    enabled: bool  # Settings.voice: the microphone button is shown
+    state: str  # "missing" (needs its one-time download) | "installing" | "ready" | "failed" | "unavailable"
+    message: str  # plain English: what is happening, or why it failed / can't be used
+    progress: float  # 0..1 while installing
+    downloadMB: int  # about this many MB still have to be downloaded ("missing", "failed")
+    quality: str  # what Settings.voiceQuality stands for here: "fast" | "balanced" | "best"
+    model: str  # its name: "Fast" | "Balanced" | "Best"
+    device: str  # "gpu" | "cpu": where it runs
+    language: str  # Settings.voiceLanguage
+    running: bool  # the recognizer is loaded right now
+    sessions: int  # dictations going on
+    note: str  # e.g. it had to move to the processor
 
 
 # ---------------------------------------------------------------------------
@@ -732,6 +757,11 @@ class Settings(TypedDict, total=False):
     artifacts: bool  # models are told how to make artifacts, and replies' artifacts are kept (default True)
     memory: bool  # Oracle's memory is read before every reply (default True)
     memoryAuto: bool  # Oracle updates its memory by itself after replies (default True)
+    # Voice typing (Oracle 2.2)
+    voice: bool  # the microphone button is shown (default True)
+    voiceQuality: str  # one of VOICE_QUALITIES (default "auto")
+    voiceLanguage: str  # one of VOICE_LANGUAGES (default "auto": detected)
+    voiceDevice: str  # one of VOICE_DEVICES (default "auto"); only the PC can change it
     # Tools (all of them can only be changed on the PC itself)
     webSearch: bool  # web search can be switched on in chats (default True); off: no chat searches
     webSearchDefault: bool  # new chats start with web search switched on (default False)
@@ -950,6 +980,16 @@ class Backend(Protocol):
     async def update_settings(self, settings: Settings) -> Settings: ...
 
     async def engine(self) -> EngineInfo: ...
+
+    # Voice typing (Oracle 2.2). ``owner`` is the device id ("pc" for the PC itself): a dictation
+    # can only be used by the device that started it.
+    async def install_voice(self) -> None: ...
+    async def cancel_voice_install(self) -> None: ...
+    async def remove_voice(self) -> None: ...
+    async def dictation_open(self, owner: str) -> dict: ...
+    async def dictation_audio(self, dictation_id: str, owner: str, seq: int, pcm: bytes, *,
+                              final: bool = False) -> dict: ...
+    async def dictation_cancel(self, dictation_id: str, owner: str) -> None: ...
     async def install_engine(self, backend: str = "auto") -> None: ...
     async def restart_server(self) -> None: ...
 

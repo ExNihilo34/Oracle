@@ -2,9 +2,15 @@
 // with the tools (ui/toolsmenu.js) and the pills of the tools that are on, model picker button,
 // Send / Stop, and the status line under it (model loading, no model, load failure). Files that
 // are not pictures go to onFiles (a project's files; on a chat, the "Files go into projects" dialog).
+// The microphone (Oracle 2.2, ui/dictation.js) turns speech into text in the box: while someone
+// speaks, the bar shows Cancel, a level meter with the time, Keep (✓) and Send.
 import { h, icon, iconButton, progressBar, setProgress, coarsePointer, kbd, pct } from './dom.js';
 import { state, on } from './store.js';
 import { toast } from './toasts.js';
+import { api } from '../api.js';
+import { confirmDialog } from './overlay.js';
+import { Dictation, micSupported, micSecure } from './dictation.js';
+import { T as VOICE_T, voiceShown, micAction, micProblem, composeText, spokenText, clock } from './voicestate.js';
 import { hasTools, openToolsMenu, toolPills, TOOLS_TIP } from './toolsmenu.js';
 import { effortButton } from './effortpicker.js';
 import { chatLevel } from './effort.js';
@@ -12,6 +18,8 @@ import { screenRunning, T as SCREEN_T } from './screenstate.js';
 import { canQueue } from './queuestate.js';
 
 const MAX_IMAGES = 8;
+const WAVE_BARS = 32;
+let activeDictation = null; // the composer that is listening ({cancel}); one at a time on a page
 const MAX_SIDE = 1600;
 const NO_VISION = "This model can't see images. Choose a model with image support to attach pictures.";
 
@@ -83,9 +91,21 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   const queueBtn = h('button', { type: 'button', class: 'queue-btn', hidden: true, 'aria-label': 'Send when the reply finishes', 'data-tip': 'Send when the reply finishes', 'data-kbd': kbd('enter') }, icon('arrowUp', 18));
   const sendBtn = h('button', { type: 'submit', class: 'send-btn', 'aria-label': 'Send message', 'data-tip': 'Send message', 'data-kbd': kbd('enter') }, icon('arrowUp', 18));
   const thumbs = h('div', { class: 'attachments', hidden: true });
+  // Voice typing: the microphone, and the bar that replaces the buttons while someone speaks.
+  const micRing = h('span', { class: 'mic-ring', hidden: true });
+  const micBtn = h('button', { type: 'button', class: 'mic-btn', hidden: true, 'aria-label': VOICE_T.mic, 'data-tip': VOICE_T.micTip }, icon('mic', 18), micRing);
+  const waveBars = Array.from({ length: WAVE_BARS }, () => h('span', {}));
+  const wave = h('div', { class: 'dict-wave', 'aria-hidden': 'true' }, ...waveBars);
+  const dictLabel = h('span', { class: 'dict-label' }, VOICE_T.starting);
+  const dictTime = h('span', { class: 'dict-time tnum' }, '0:00');
+  const dictCancel = iconButton('x', VOICE_T.cancel, { cls: 'dict-cancel', kbd: 'Esc' });
+  const dictDone = h('button', { type: 'button', class: 'dict-done', 'aria-label': VOICE_T.done, 'data-tip': VOICE_T.done, 'data-kbd': kbd('enter') }, icon('check', 18));
+  const dictSend = h('button', { type: 'button', class: 'send-btn dict-send', 'aria-label': 'Send message', 'data-tip': 'Send message' }, icon('arrowUp', 18));
+  const dictBar = h('div', { class: 'dictation-bar', hidden: true, role: 'group', 'aria-label': 'Dictation' },
+    dictCancel, h('div', { class: 'dict-mid' }, h('span', { class: 'dict-dot', 'aria-hidden': 'true' }), wave, dictLabel, dictTime), dictDone, dictSend);
+  const bar = h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, effort.el, modelBtn, micBtn, queueBtn, sendBtn);
   const form = h('form', { class: 'composer', novalidate: true, 'aria-label': 'Message' },
-    thumbs, textarea,
-    h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, effort.el, modelBtn, queueBtn, sendBtn));
+    thumbs, textarea, bar, dictBar);
   const statusEl = h('div', { class: 'composer-status', 'aria-live': 'polite' });
 
   // ---- behaviour -------------------------------------------------------------------------
@@ -196,7 +216,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   }
 
   function submit() {
-    if (busy()) return;
+    if (busy() || dict) return;
     if (generating()) {
       if (!queueing() || !canSend()) return;
       const content = textarea.value.replace(/\s+$/, '');
@@ -293,6 +313,16 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   textarea.addEventListener('focus', () => form.classList.add('is-focused'));
   textarea.addEventListener('blur', () => form.classList.remove('is-focused'));
   textarea.addEventListener('keydown', (e) => {
+    if (dict) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        cancelDictation();
+      } else if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        finishDictation(false);
+      }
+      return;
+    }
     if (e.key === 'Escape' && generating()) {
       e.preventDefault();
       onStop();
@@ -338,6 +368,206 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   modelBtn.addEventListener('click', () => openModelPicker(modelBtn, { placement: 'top-end' }));
   queueBtn.addEventListener('click', () => submit());
 
+  // ---- voice typing ----------------------------------------------------------------------
+
+  let dict = null; // {run, before, after, original, started, levels, finishing, timer}
+  let voiceWas = state.status?.voice?.state || '';
+
+  function renderMic() {
+    const v = state.status?.voice || {};
+    micBtn.hidden = !voiceShown(state.status);
+    const installing = v.state === 'installing';
+    micBtn.classList.toggle('is-installing', installing);
+    if (installing) {
+      const r = 8;
+      const c = 2 * Math.PI * r;
+      micRing.hidden = false;
+      micRing.innerHTML = `<svg class="ring-progress" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle class="track" cx="10" cy="10" r="${r}" fill="none" stroke-width="2"/><circle class="bar" cx="10" cy="10" r="${r}" fill="none" stroke-width="2" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${(c * (1 - (v.progress || 0))).toFixed(2)}"/></svg>`;
+      micBtn.dataset.tip = VOICE_T.installing(v.progress);
+    } else {
+      micRing.hidden = true;
+      micRing.textContent = '';
+      micBtn.dataset.tip = VOICE_T.micTip;
+    }
+    // The download finished while this page was open: say so once (only the composer on screen).
+    if (voiceWas === 'installing' && v.state === 'ready' && form.isConnected && !micBtn.hidden) toast(VOICE_T.ready, { kind: 'success' });
+    if (voiceWas === 'installing' && v.state === 'failed' && form.isConnected && v.message) toast(v.message, { kind: 'error' });
+    voiceWas = v.state || '';
+    if (dict) {
+      const label = dict.state === 'listening' && v.running === false ? VOICE_T.loadingModel : dict.label;
+      if (label && dictLabel.textContent !== label) dictLabel.textContent = label;
+    }
+  }
+
+  async function setupVoice() {
+    const v = state.status?.voice || {};
+    const ok = await confirmDialog({
+      title: VOICE_T.setupTitle,
+      message: `${v.state === 'failed' && v.message ? `${v.message} ` : ''}${VOICE_T.setupMessage(v.downloadMB)}`,
+      confirm: VOICE_T.setupConfirm,
+    });
+    if (!ok) return;
+    try {
+      await api.post('/api/voice/install', {});
+      voiceWas = 'installing';
+      toast(VOICE_T.installing(0));
+    } catch (err) {
+      toast(err.message, { kind: 'error' });
+    }
+  }
+
+  function showSpoken(d, text, partial) {
+    if (dict !== d) return;
+    const { value, caret } = composeText(d.before, d.after, spokenText(text, partial));
+    d.label = '';
+    dictLabel.textContent = '';
+    textarea.value = value;
+    autosize();
+    textarea.setSelectionRange(caret, caret);
+    textarea.scrollTop = textarea.scrollHeight;
+  }
+
+  function showLevel(d, l) {
+    if (dict !== d) return;
+    if (!form.isConnected) { cancelDictation(); return; }
+    const now = performance.now();
+    if (now - (d.waveAt || 0) < 60) { d.peak = Math.max(d.peak || 0, l); return; }
+    d.waveAt = now;
+    d.levels.push(Math.max(l, d.peak || 0));
+    d.peak = 0;
+    d.levels.splice(0, d.levels.length - WAVE_BARS);
+    d.levels.forEach((x, i) => { waveBars[i].style.transform = `scaleY(${(0.12 + 0.88 * x).toFixed(3)})`; });
+  }
+
+  function enterDictation(d) {
+    dict = d;
+    form.classList.add('is-dictating');
+    textarea.readOnly = true;
+    bar.hidden = true;
+    dictBar.hidden = false;
+    dictLabel.textContent = VOICE_T.starting;
+    dictTime.textContent = '0:00';
+    waveBars.forEach((b) => { b.style.transform = 'scaleY(0.12)'; });
+    for (const b of [dictCancel, dictDone, dictSend]) b.disabled = false;
+    d.timer = setInterval(() => { if (dict === d) dictTime.textContent = clock((performance.now() - d.started) / 1000); }, 250);
+    activeDictation?.cancel();
+    activeDictation = { cancel: cancelDictation };
+    dictDone.focus({ preventScroll: true });
+  }
+
+  function leaveDictation() {
+    const d = dict;
+    if (d) clearInterval(d.timer);
+    dict = null;
+    if (activeDictation && activeDictation.cancel === cancelDictation) activeDictation = null;
+    form.classList.remove('is-dictating');
+    textarea.readOnly = false;
+    dictBar.hidden = true;
+    bar.hidden = false;
+    autosize();
+    updateButtons();
+  }
+
+  async function startDictation() {
+    if (dict) return;
+    const action = micAction(state.status);
+    const v = state.status?.voice || {};
+    if (action === 'off') { toast(VOICE_T.off); return; }
+    if (action === 'unavailable') { toast(v.message || VOICE_T.noBrowser, { kind: 'warning' }); return; }
+    if (action === 'wait') { toast(VOICE_T.installing(v.progress)); return; }
+    if (action === 'setup') { setupVoice(); return; }
+    const problem = micProblem({ secure: micSecure(), hasMedia: micSupported(), hasAudio: true });
+    if (problem) { toast(problem, { kind: 'warning', duration: 7000 }); return; }
+    const value = textarea.value;
+    const a = textarea.selectionStart ?? value.length;
+    const b = textarea.selectionEnd ?? a;
+    const d = { before: value.slice(0, a), after: value.slice(b), original: value, started: performance.now(), levels: [], label: VOICE_T.starting, state: 'starting' };
+    d.run = new Dictation({
+      onText: (text, partial) => showSpoken(d, text, partial),
+      onLevel: (l) => showLevel(d, l),
+      onState: (st) => {
+        if (dict !== d) return;
+        d.state = st;
+        if (st === 'listening') {
+          d.started = performance.now();
+          if (!textarea.value.slice(d.before.length).trim() || textarea.value === d.original) d.label = VOICE_T.listening;
+        }
+        if (st === 'finishing') d.label = VOICE_T.finishing;
+        dictLabel.textContent = d.label;
+        renderMic();
+      },
+      onError: (message) => {
+        if (dict !== d) return;
+        const { value: v2, caret } = composeText(d.before, d.after, spokenText(d.run.text, d.run.partial));
+        leaveDictation();
+        textarea.value = v2;
+        textarea.setSelectionRange(caret, caret);
+        autosize();
+        updateButtons();
+        toast(message || VOICE_T.lost, { kind: 'error', duration: 7000 });
+      },
+      onLimit: () => finishDictation(false, VOICE_T.tooLong),
+    });
+    enterDictation(d);
+    try {
+      await d.run.start();
+    } catch (err) {
+      if (dict !== d) return;
+      leaveDictation();
+      textarea.value = d.original;
+      autosize();
+      toast(err.message, { kind: 'error', duration: 7000 });
+    }
+  }
+
+  async function finishDictation(andSend, note = '') {
+    const d = dict;
+    if (!d || d.finishing) return;
+    d.finishing = true;
+    for (const b of [dictCancel, dictDone, dictSend]) b.disabled = true;
+    d.label = VOICE_T.finishing;
+    dictLabel.textContent = d.label;
+    let text = '';
+    try {
+      text = await d.run.finish();
+    } catch (err) {
+      text = err.partialText || '';
+      toast(err.message, { kind: 'error', duration: 7000 });
+    }
+    if (dict !== d) return;
+    leaveDictation();
+    const { value, caret } = composeText(d.before, d.after, text);
+    textarea.value = value;
+    autosize();
+    updateButtons();
+    if (note) toast(note);
+    if (andSend && canSend()) {
+      submit();
+      return;
+    }
+    textarea.focus({ preventScroll: true });
+    textarea.setSelectionRange(caret, caret);
+  }
+
+  function cancelDictation() {
+    const d = dict;
+    if (!d) return;
+    d.run.cancel();
+    leaveDictation();
+    textarea.value = d.original;
+    autosize();
+    updateButtons();
+  }
+
+  micBtn.addEventListener('click', () => startDictation());
+  dictCancel.addEventListener('click', () => cancelDictation());
+  dictDone.addEventListener('click', () => finishDictation(false));
+  dictSend.addEventListener('click', () => finishDictation(true));
+  dictBar.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelDictation(); }
+  });
+  window.addEventListener('pagehide', () => cancelDictation());
+
   /** Drag & drop images anywhere on the main column. */
   function attachDropTarget(target) {
     let overlay = null;
@@ -382,9 +612,10 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     window.addEventListener('dragend', hide);
   }
 
-  on('status', renderModel);
+  on('status', () => { renderModel(); renderMic(); });
   on('chat connection settings draftTools', () => { updateButtons(); renderStatus(); });
   renderModel();
+  renderMic();
 
   return {
     el: form,
@@ -419,7 +650,10 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
       autosize();
       updateButtons();
     },
-    update() { renderModel(); autosize(); },
+    update() { renderModel(); renderMic(); autosize(); },
+    /** Voice typing: start (or, while listening, keep the text). */
+    dictate() { if (dict) finishDictation(false); else startDictation(); },
+    dictating: () => !!dict,
     autosize,
   };
 }

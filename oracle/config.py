@@ -18,6 +18,7 @@ from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from oracle import APP_ID
+from oracle.schema import VOICE_DEVICES, VOICE_LANGUAGES, VOICE_QUALITIES
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,7 @@ class Paths:
     toolstate_file: Path  # toolstate.json: what Oracle's own checks found out (see ToolState)
     artifacts_dir: Path  # artifacts/<artifactId>.json: what replies made, with every version
     memory_dir: Path  # memory/app/ and memory/projects/<projectId>/: notes, one .md file per subject
+    voice_dir: Path  # voice/engine/<tag>-<cuda|cpu>/ (whisper.cpp) and voice/models/ (Whisper models)
 
     @classmethod
     def at(cls, root: os.PathLike | str) -> Paths:
@@ -75,6 +77,7 @@ class Paths:
             toolstate_file=r / "toolstate.json",
             artifacts_dir=r / "artifacts",
             memory_dir=r / "memory",
+            voice_dir=r / "voice",
         )
 
     @classmethod
@@ -168,6 +171,11 @@ def default_settings() -> dict[str, Any]:
         "artifacts": True,  # models are told how to make artifacts, and replies' artifacts are kept
         "memory": True,  # Oracle's memory is read before every reply
         "memoryAuto": True,  # ... and Oracle updates it by itself after replies
+        # Voice typing (Oracle 2.2): the microphone in the message box.
+        "voice": True,
+        "voiceQuality": "auto",  # auto | fast | balanced | best
+        "voiceLanguage": "auto",  # auto (detected) or a language code (schema.VOICE_LANGUAGES)
+        "voiceDevice": "auto",  # auto | gpu | cpu; only the PC can change it
         # Tools. Only the PC itself may change these (oracle.gateway.server.PC_ONLY_SETTINGS).
         "webSearch": True,  # the master switch: off = no chat can search the web
         "webSearchDefault": False,  # new chats start with web search switched on
@@ -208,6 +216,9 @@ CHOICES = _CHOICES = {
     "engineBackend": ("auto", "cuda", "vulkan", "cpu", "hip", "sycl", "custom"),
     "screenConfirm": ("each",),
     "rainStrength": ("quiet", "full"),
+    "voiceQuality": VOICE_QUALITIES,
+    "voiceLanguage": VOICE_LANGUAGES,
+    "voiceDevice": VOICE_DEVICES,
 }
 
 

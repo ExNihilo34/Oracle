@@ -47,6 +47,25 @@ from oracle.schema import (
 )
 
 FAKE_REPLY = "Hello from the **fake** model. It streams word by word."
+# What the fake voice typing "hears": three words per second of loud audio, in this order.
+FAKE_DICTATION = ("Remind me to water the plants tomorrow morning and then call the bakery about the cake for "
+                  "Saturday because the party starts at noon and everyone is bringing something to share")
+
+
+def _loud_seconds(pcm: bytes) -> float:
+    """Seconds of 16-bit audio louder than a whisper (frames of 30 ms)."""
+    import array
+    import math
+    a = array.array("h")
+    a.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+    if sys.byteorder != "little":
+        a.byteswap()
+    loud = 0
+    for i in range(0, len(a) - 479, 480):
+        chunk = a[i:i + 480]
+        if math.sqrt(sum(x * x for x in chunk) / 480) > 300:
+            loud += 1
+    return loud * 0.03
 CURRENT_MODEL = "gemma-3-4b-it-Q4_K_M"
 
 
@@ -172,6 +191,11 @@ class FakeBackend:
         self.memory_recent: dict[str, list[dict[str, Any]]] = {}  # scope -> Memory.recent
         self._temp_dir: Optional[str] = None
         self.upload_room = 2 * 1024**3
+        # Voice typing (Oracle 2.2): Status.voice, and the dictations (id -> {owner, seconds, seq}).
+        self.voice: dict[str, Any] = {"enabled": True, "state": "ready", "quality": "best", "model": "Best",
+                                      "device": "gpu", "language": "auto", "running": False, "sessions": 0}
+        self.dictations: dict[str, dict[str, Any]] = {}
+        self.install_seconds = 0.6  # how long the fake download of voice typing takes
         self.web_providers: list[dict[str, Any]] = [
             {"id": "duckduckgo", "name": "DuckDuckGo", "state": "ok", "message": "DuckDuckGo: working", "until": ""},
             {"id": "mojeek", "name": "Mojeek", "state": "unknown", "message": "Mojeek: not tried yet", "until": ""}]
@@ -232,6 +256,8 @@ class FakeBackend:
             "features": list(self.features),
             "screen": {**copy.deepcopy(self.screen), "enabled": bool(self._settings.get("screenControl")),
                        "active": self.locked or bool(self.screen.get("active"))},
+            "voice": {**copy.deepcopy(self.voice), "enabled": self._settings.get("voice") is not False,
+                      "sessions": len(self.dictations)},
         }
 
     def status(self) -> dict[str, Any]:
@@ -983,6 +1009,85 @@ class FakeBackend:
 
     async def restart_server(self) -> None:
         self._call("restart_server")
+
+    # -- voice typing --------------------------------------------------------
+
+    async def install_voice(self) -> None:
+        self._call("install_voice")
+        if self.voice.get("state") == "installing":
+            return
+        self.voice.update(state="installing", progress=0.0, message="Downloading whisper.cpp… 0 / 1227 MB")
+        self.voice.pop("downloadMB", None)
+        self.publish()
+
+        async def finish() -> None:
+            steps = 6
+            for i in range(1, steps + 1):
+                await asyncio.sleep(self.install_seconds / steps)
+                if self.voice.get("state") != "installing":
+                    return
+                self.voice.update(progress=i / steps, message=f"Downloading the voice model… {i * 204} / 1227 MB")
+                self.publish()
+            self.voice.update(state="ready", message="")
+            self.voice.pop("progress", None)
+            self.publish()
+
+        self._tasks["voice-install"] = asyncio.ensure_future(finish())
+
+    async def cancel_voice_install(self) -> None:
+        self._call("cancel_voice_install")
+        if self.voice.get("state") == "installing":
+            self.voice.update(state="missing", downloadMB=1227, message="")
+            self.voice.pop("progress", None)
+            self.publish()
+
+    async def remove_voice(self) -> None:
+        self._call("remove_voice")
+        self.dictations.clear()
+        self.voice.update(state="missing", downloadMB=1227, running=False)
+        self.publish()
+
+    async def dictation_open(self, owner: str) -> dict[str, Any]:
+        self._call("dictation_open", owner)
+        if self._settings.get("voice") is False:
+            raise UserError("Voice typing is switched off. Switch it on in Settings → Voice.", 409)
+        if self.voice.get("state") != "ready":
+            raise UserError("Voice typing needs a one-time download first.", 409)
+        did = uuid.uuid4().hex[:24]
+        self.dictations[did] = {"owner": owner, "seconds": 0.0, "seq": 0, "loud": 0.0}
+        self.voice["running"] = True
+        self.publish()
+        return {"id": did, "text": "", "partial": "", "seconds": 0.0, "language": ""}
+
+    async def dictation_audio(self, dictation_id: str, owner: str, seq: int, pcm: bytes, *,
+                              final: bool = False) -> dict[str, Any]:
+        self._call("dictation_audio", dictation_id, owner, seq, len(pcm), final)
+        d = self.dictations.get(dictation_id)
+        if d is None or d["owner"] != owner:
+            raise UserError("That dictation has ended. Press the microphone to start again.", 404)
+        if seq == d["seq"] + 1:
+            d["seq"] = seq
+            d["seconds"] += len(pcm) / 32000
+            d["loud"] += _loud_seconds(pcm)
+        elif seq > d["seq"] + 1:
+            raise UserError("A piece of the audio went missing on the way.", 409)
+        words = FAKE_DICTATION.split()
+        said = min(len(words), int(d["loud"] * 3 + (0.999 if d["loud"] > 0 else 0)))
+        fixed = max(0, said - 4)
+        out = {"id": dictation_id, "text": " ".join(words[:fixed]), "partial": " ".join(words[fixed:said]),
+               "seconds": round(d["seconds"], 2), "language": "en"}
+        if final:
+            out = {**out, "text": " ".join(words[:said]), "partial": ""}
+            self.dictations.pop(dictation_id, None)
+            self.publish()
+        return out
+
+    async def dictation_cancel(self, dictation_id: str, owner: str) -> None:
+        self._call("dictation_cancel", dictation_id, owner)
+        d = self.dictations.get(dictation_id)
+        if d is not None and d["owner"] == owner:
+            self.dictations.pop(dictation_id, None)
+            self.publish()
 
     async def remote_status(self) -> dict[str, Any]:
         self._call("remote_status")
