@@ -2000,8 +2000,12 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     renderThread();
     requestAnimationFrame(() => {
       size();
-      input.focus({ preventScroll: true });
-      input.setSelectionRange(input.value.length, input.value.length);
+      // The caret goes to the end, unless the box already has the focus (and maybe a selection):
+      // a tap that landed first keeps its place.
+      if (document.activeElement !== input) {
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
       el.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
     });
   }

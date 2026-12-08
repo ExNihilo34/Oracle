@@ -770,6 +770,8 @@ ul, ol { margin: 0; padding: 0; }
 @media (max-width: 899px) {
   .mic-btn, .dict-done, .dict-cancel { position: relative; }
   .mic-btn::before, .dict-done::before, .dict-cancel::before { content: ""; position: absolute; inset: -6px; }
+  /* The room after it keeps its 44 px to a finger clear of Send's (or the sound-wave button's). */
+  .mic-btn { margin-right: var(--s2); }
 }
 
 .attachments { display: flex; flex-wrap: wrap; gap: var(--s3); padding: var(--s4) var(--s4) 0; cursor: default; }
@@ -2026,6 +2028,8 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
   .step-result { flex-basis: 100%; margin-left: calc(16px + var(--s2)); padding-left: 0; }
   /* (Room between the pill's tap area and the model button's.) */
   .tool-pills { margin-right: var(--s2); }
+  /* (And between "+" and the pill, when the bar is full: each reaches 6 px past its edge.) */
+  .composer-bar .grow { min-width: var(--s1); }
   .msg-search { height: 36px; }
   .searx-row .row-control .input { width: 100%; }
 }
@@ -2413,7 +2417,8 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 /* The narrowest phones (320 px): the icon alone (accent when a level is set; the level is in its
    name), so the model button keeps room for a few letters next to the queue button and Stop. */
 @media (max-width: 359px) {
-  .effort-btn { width: 32px; padding: 0; justify-content: center; }
+  .effort-btn { width: 32px; padding: 0; justify-content: center; margin-right: 6px; }
+  .effort-btn::before { inset: -6px; }
   .effort-btn .effort-btn-label { display: none; }
 }
 
