@@ -43,6 +43,10 @@ Voice
 * Fixed: a voice conversation started on the new-chat screen kept the microphone on after you went
   to Projects.
 
+Fixes
+* A waiting message you were editing could close, or one you had just added could blink away, when
+  updates from the PC arrived late.
+
 For apps that use Oracle's API
 * `POST /api/models/select` and `POST /api/models/unload` may answer with `"notice"`: the change
   waits until a reply is finished. See the
