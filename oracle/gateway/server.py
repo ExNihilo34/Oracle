@@ -994,6 +994,14 @@ def _ok(status: int = 200) -> web.Response:
     return json_response({"ok": True}, status=status)
 
 
+def _ok_notice(notice: object) -> web.Response:
+    """202 for a model switch or Unload; ``notice``: a sentence for the person when the change
+    waits until a reply is finished (Oracle doesn't change the model under a reply)."""
+    if isinstance(notice, str) and notice:
+        return json_response({"ok": True, "notice": notice}, status=202)
+    return _ok(202)
+
+
 class _Api:
     def __init__(self, state: GatewayState):
         self.state = state
@@ -1159,12 +1167,12 @@ class _Api:
 
     async def select_model(self, request: web.Request) -> web.Response:
         body = await read_json_object(request, MAX_JSON_BODY)
-        await self.backend.select_model(_check_id(body.get("id")))
-        return _ok(202)
+        notice = await self.backend.select_model(_check_id(body.get("id")))
+        return _ok_notice(notice)
 
     async def unload_model(self, request: web.Request) -> web.Response:
-        await self.backend.unload_model()
-        return _ok(202)
+        notice = await self.backend.unload_model()
+        return _ok_notice(notice)
 
     async def model_settings(self, request: web.Request) -> web.Response:
         body = await read_json_object(request, MAX_JSON_BODY)

@@ -21,7 +21,14 @@ export async function selectModel(model) {
   const st = state.status;
   if (st) set({ status: { ...st, model: { id: model.id, name: model.name, state: 'loading', progress: 0, vision: !!model.vision } } });
   try {
-    await api.post('/api/models/select', { id: model.id });
+    const res = await api.post('/api/models/select', { id: model.id });
+    if (res?.notice) {
+      // A reply is using the current model: the switch waits until it is finished.
+      pendingSwitch = null;
+      toast(res.notice, { kind: 'info' });
+      const cur = state.status;
+      if (cur && cur.model?.id === model.id && st) set({ status: { ...cur, model: st.model } });
+    }
   } catch (err) {
     pendingSwitch = null;
     toast(err.message, { kind: 'error' });
@@ -30,8 +37,9 @@ export async function selectModel(model) {
 
 export async function unloadModel() {
   try {
-    await api.post('/api/models/unload', {});
-    toast('Model unloaded. Your GPU memory is free.', { kind: 'success' });
+    const res = await api.post('/api/models/unload', {});
+    if (res?.notice) toast(res.notice, { kind: 'info' });
+    else toast('Model unloaded. Your GPU memory is free.', { kind: 'success' });
   } catch (err) {
     toast(err.message, { kind: 'error' });
   }

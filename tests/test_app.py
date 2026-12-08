@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 
+from oracle import app as app_mod
 from oracle import engine as engine_mod
 from oracle import llamasrv
 from oracle import models as models_mod
@@ -2198,3 +2199,138 @@ async def test_esc_on_the_pc_stops_the_reply_with_the_notice(make_app, tmp_path:
     stopped = [n for n in message.get("notices") or [] if n.startswith("Screen control stopped")]
     assert len(stopped) == 1 and "Esc" in stopped[0], message
     assert len(fake.inputs) == 2 and not app.screen.locked() and app.screen.armed(chat["id"])
+
+
+# ---------------------------------------------------------------------------
+# Nothing switches, unloads or restarts the model while a reply is using it
+# ---------------------------------------------------------------------------
+
+
+def answering(app: App, monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """Pretend a reply is using the model while ``flag["on"]``."""
+    flag = {"on": True}
+    monkeypatch.setattr(app.chat_manager, "answering", lambda: flag["on"])
+    monkeypatch.setattr(app_mod, "BUSY_POLL_SECONDS", 0.02)
+    return flag
+
+
+async def test_a_switch_asked_for_during_a_reply_waits_until_the_reply_is_finished(make_app, tmp_path: Path,
+                                                                                   monkeypatch) -> None:
+    ns = await make_app(router=True, speed=4.0, unload_seconds=0.2, local_models=three_models(tmp_path))
+    app, router = ns.app, ns.router
+    async with watching(app):
+        assert await app.select_model("alpha") == ""
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        busy = answering(app, monkeypatch)
+        notice = await app.select_model("beta")
+        assert "as soon as the reply" in notice
+        await asyncio.sleep(0.3)
+        assert app.config.get()["lastModelId"] == "alpha"  # (the reply's next step still finds its model)
+        assert router.models["alpha"].status == "loaded" and not router.models["alpha"].stopping
+        assert router.models["beta"].status == "unloaded"
+        # A later pick replaces the waiting one.
+        assert await app.select_model("gamma") != ""
+        busy["on"] = False
+        await loaded_in_oracle_and_llama(ns, "gamma")
+        assert router.models["alpha"].status == "unloaded"
+
+
+async def test_picking_the_model_in_use_again_cancels_a_waiting_switch(make_app, tmp_path: Path,
+                                                                       monkeypatch) -> None:
+    ns = await make_app(router=True, speed=4.0, unload_seconds=0.2, local_models=three_models(tmp_path))
+    app, router = ns.app, ns.router
+    async with watching(app):
+        await app.select_model("alpha")
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        busy = answering(app, monkeypatch)
+        assert await app.select_model("beta")
+        assert await app.select_model("alpha") == ""  # (it is the model in use: nothing to wait for)
+        busy["on"] = False
+        await asyncio.sleep(0.5)
+        assert router.models["alpha"].status == "loaded" and router.models["beta"].status == "unloaded"
+        assert app.config.get()["lastModelId"] == "alpha"
+
+
+async def test_unload_during_a_reply_waits_until_the_reply_is_finished(make_app, monkeypatch) -> None:
+    ns = await make_app(router=True, unload_seconds=0.1)
+    app = ns.app
+    await app.select_model(CACHE)
+    await wait_for(lambda: ns.router.models[CACHE].status == "loaded", what="load")
+    await app._refresh_router_models()
+    busy = answering(app, monkeypatch)
+    assert "unload" in await app.unload_model()
+    await asyncio.sleep(0.3)
+    assert ns.router.models[CACHE].status == "loaded" and not ns.router.models[CACHE].stopping
+    busy["on"] = False
+    await wait_for(lambda: ns.router.models[CACHE].status == "unloaded", what="unloaded after the reply")
+
+
+async def test_llama_cpp_restarts_for_a_setting_only_after_the_reply(make_app, monkeypatch) -> None:
+    ns = await make_app(router=True)
+    app = ns.app
+    calls = await no_restart(app, monkeypatch)
+    busy = answering(app, monkeypatch)
+    await app.update_settings({"idleUnloadMinutes": 10})
+    await asyncio.sleep(0.2)
+    assert calls == []
+    busy["on"] = False
+    await wait_for(lambda: calls == [True], what="restart after the reply")
+
+
+async def test_new_model_settings_reach_llama_cpp_after_the_reply(make_app, tmp_path: Path, monkeypatch) -> None:
+    ns = await make_app(router=True, local_models=three_models(tmp_path))
+    app = ns.app
+    async with watching(app):
+        await app.select_model("alpha")
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        applied: list[str] = []
+        real = app._apply_model_settings
+
+        async def apply(mid: str) -> None:
+            applied.append(mid)
+            await real(mid)
+
+        monkeypatch.setattr(app, "_apply_model_settings", apply)
+        busy = answering(app, monkeypatch)
+        await app.set_model_settings("alpha", {"contextSize": 4096})
+        await asyncio.sleep(0.2)
+        assert applied == [] and ns.router.models["alpha"].status == "loaded"
+        assert read_presets(app)["alpha"].get("c") == "4096"  # (saved at once)
+        busy["on"] = False
+        await wait_for(lambda: applied == ["alpha"], what="settings applied after the reply")
+
+
+async def test_a_model_in_use_is_not_deleted(make_app, monkeypatch) -> None:
+    ns = await make_app(router=True)
+    app = ns.app
+    await app.select_model(CACHE)
+    await wait_for(lambda: ns.router.models[CACHE].status == "loaded", what="load")
+    await app._refresh_router_models()
+    answering(app, monkeypatch)
+    with pytest.raises(UserError, match="still writing a reply"):
+        await app.delete_model(CACHE)
+
+
+async def test_model_busy_counts_screen_control_and_other_apps(make_app, monkeypatch) -> None:
+    app = (await make_app()).app
+    assert app._model_busy() == ""
+    monkeypatch.setattr(app_mod.gateway_proxy, "_in_flight", 1)
+    assert app._model_busy() == "api"
+    monkeypatch.setattr(app_mod.gateway_proxy, "_in_flight", 0)
+    monkeypatch.setattr(app.screen, "locked", lambda: True)
+    assert app._model_busy() == "screen"
+
+
+async def test_no_update_during_a_voice_conversation(make_app, monkeypatch) -> None:
+    app = (await make_app()).app
+    monkeypatch.setattr(app.voice, "used_within", lambda s: False)
+    monkeypatch.setattr(app.speech, "used_within", lambda s: False)
+    assert app._quiet_for_update()
+    monkeypatch.setattr(app.speech, "used_within", lambda s: True)
+    assert not app._quiet_for_update()
+    monkeypatch.setattr(app.speech, "used_within", lambda s: False)
+    monkeypatch.setattr(app.voice, "used_within", lambda s: True)
+    assert not app._quiet_for_update()
+    monkeypatch.setattr(app.voice, "used_within", lambda s: False)
+    monkeypatch.setattr(app.chat_manager, "answering", lambda: True)
+    assert not app._quiet_for_update()

@@ -125,6 +125,15 @@ async def cancel_streams(app: web.Application) -> None:
         await asyncio.wait(tasks, timeout=5)
 
 
+_in_flight = 0  # requests forwarded to llama-server whose answer hasn't finished yet
+
+
+def requests_in_flight() -> int:
+    """How many requests from other apps (``/v1``, the classic app) llama-server is answering now:
+    Oracle doesn't switch or unload the model under them (``App._model_busy``)."""
+    return _in_flight
+
+
 def track_stream(request: web.Request) -> Callable[[], None]:
     """Register the current handler task as a long-lived stream; returns the
     function that unregisters it."""
@@ -365,6 +374,8 @@ async def forward(request: web.Request, backend: Backend, *, rewrite: bool) -> w
     still_allowed = _auth_check(request)
     session = request.app[UPSTREAM_KEY].session()
     untrack = track_stream(request)
+    global _in_flight
+    _in_flight += 1
     try:
         try:
             # Large bodies (images) go out in chunks so the event loop isn't blocked.
@@ -401,6 +412,7 @@ async def forward(request: web.Request, backend: Backend, *, rewrite: bool) -> w
                 # Dropping the connection tells llama-server to stop generating.
                 upstream.close()
     finally:
+        _in_flight -= 1
         untrack()
 
 

@@ -40,6 +40,35 @@ export function queueOf(chat) {
   return Array.isArray(chat?.queue) ? chat.queue.filter((q) => q && typeof q.id === 'string') : [];
 }
 
+/** What tells two queues apart (ids, words, pictures, levels): equal keys show the same rows. */
+export function queueKey(queue) {
+  return JSON.stringify((Array.isArray(queue) ? queue : []).map((q) => [
+    q?.id || '', q?.content || '', Array.isArray(q?.images) ? q.images.length : 0, q?.effort || '']));
+}
+
+// The PC answers this page's own change of the queue at once, and tells the chat's stream too,
+// where the news can come late: behind the words of the reply being written. So news on the
+// stream can be older than what the page already shows. Until the stream has caught up with the
+// page's own change (for a few seconds at most), older news is skipped; otherwise a message just
+// added would vanish for a moment, and one being edited would close.
+export const CATCH_UP_MS = 4000;
+
+/**
+ * The PC answered this page's own change with ``queue``; ``shown``: what the page shows now,
+ * ``wait``: the stream not caught up yet ({key, until}) or null. Returns the wait from now on
+ * (the same one when the answer is what the page shows already: the stream's news came first).
+ */
+export function ownQueueWait(shown, queue, now, wait = null) {
+  const key = queueKey(queue);
+  return key === queueKey(shown) ? wait : { key, until: now + CATCH_UP_MS };
+}
+
+/** News about the queue on the chat's stream: {apply, wait}: show it or not, and the wait from now on. */
+export function streamQueueNews(wait, queue, now) {
+  if (!wait || now >= wait.until || queueKey(queue) === wait.key) return { apply: true, wait: null };
+  return { apply: false, wait };
+}
+
 /** Whether this PC can keep a queue (Status.features has "queue"). */
 export function canQueue(status) {
   return Array.isArray(status?.features) && status.features.includes('queue');

@@ -172,6 +172,11 @@ there and it stops working at once.
 * **Quitting**: right-click the tray icon → **Quit Oracle**. Closing the chat window keeps Oracle
   running so your phone can still reach it.
 * **Gaming or video editing**: model picker → **Unload model** frees your graphics card's memory.
+* **Oracle never pulls the model out from under a reply.** Picking another model, **Unload model**,
+  changing a model's settings or **Free GPU memory when idle**, and installing a llama.cpp update
+  all wait until the reply being written is finished (a note says so), and so does screen control
+  or another app's request. **Free GPU memory when idle** only counts time in which nothing at all
+  was asked of the model.
   Pick the model again when you're done.
 * **More models**: model picker → **Get more models…**. You can also paste any model from
   Hugging Face in the form `user/repo:Q4_K_M`.
@@ -287,6 +292,9 @@ there and it stops working at once.
   * The **microphone** button in the panel pauses listening; **✕** ends the conversation.
   * **Hold to talk**: in **Settings → Voice**, set **Taking turns** to **Hold to talk**, then hold
     the circle (or the space bar on the PC) for as long as you talk.
+  * **In a project** (2.2.1): the box on a project's page has the button too. With **Project chat**
+    chosen above the box, the conversation happens in the project chat; with **New chat**, in a
+    new chat of the project, which is only made once you say something.
   * On the iPhone, the screen stays on during a conversation; a phone call, or leaving the app,
     ends it.
 * **Read aloud**: the speaker button under a reply reads it in Oracle's voice; press it again to
@@ -405,7 +413,7 @@ Since version 2.1.1 Oracle updates itself, and it keeps llama.cpp up to date for
   GitHub whether a newer version is out. If one is, Oracle downloads it in the background and
   checks it (its size and two checksums; a file that doesn't match is deleted, never run). Then it
   waits until it has had nothing to do for ten minutes (no reply being written, no thread at work,
-  no download, no screen control), closes, installs the new version and opens again by itself. That
+  no voice conversation, no download, no screen control, no other app's request), closes, installs the new version and opens again by itself. That
   takes about half a minute. An Oracle window that was open loads the new version by itself.
 * **Your choice.** **Settings → About → Updates → Install updates**: **Automatically** (the
   default), **Ask me** (Oracle downloads the update and you click **Install update** when it suits

@@ -116,8 +116,11 @@ Dev-only helpers for tests (all POST, except the two GETs above):
                                         /api/chats/{id}), create (POST /api/chats), projects (GET
                                         /api/projects and /api/projects/{id}), upload (the body of
                                         a file upload arrives over N seconds), diagnose ("Save a
-                                        test report" runs N seconds instead of 1.2) or speech (each
-                                        sentence Oracle says, POST /api/speech); 0 turns it off
+                                        test report" runs N seconds instead of 1.2), speech (each
+                                        sentence Oracle says, POST /api/speech) or queue (news of
+                                        the waiting messages on a reply's stream comes N seconds
+                                        after the PC's answer, as behind a long reply on a slow
+                                        connection); 0 turns it off
     /__preview/features?list=L          Status.features from now on: a comma list of tools,
                                         projects, effort, screen, queue, artifacts, memory, threads
                                         and council (?list=tools is an Oracle without projects or
@@ -189,7 +192,7 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 PREVIEW_NEXT_VERSION = "2.3.0"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.3.0
 
@@ -280,7 +283,7 @@ MSG_INSTALL_FAILED = ("Installing llama.cpp failed. Check your internet connecti
 MSG_VC_MISSING = ("llama.cpp needs the Microsoft Visual C++ Redistributable, which isn't installed on this "
                   "PC. Download it from https://aka.ms/vc14/vc_redist.x64.exe, install it, then try again.")
 CLASSIC_URL = "http://127.0.0.1:8485/"  # llama.cpp's own chat page, as the real gateway serves it
-DELAYS = ("send", "chat", "create", "projects", "upload", "diagnose", "speech")
+DELAYS = ("send", "chat", "create", "projects", "upload", "diagnose", "speech", "queue")
 MSG_PC_ONLY_FILES = ("For your security, the folders of the PC can only be looked through on the PC itself. "
                      "Open Oracle there to choose a folder with your models.")
 MSG_FOLDER_PATH = "Type the full path of a folder, for example D:\\AI\\Models."
@@ -4204,6 +4207,8 @@ def create_app(fake: Fake) -> web.Application:
 
         async def send(ev: dict[str, Any]) -> None:
             ev = light_event(ev)
+            if ev.get("type") == "queue" and fake.delays.get("queue"):
+                await asyncio.sleep(fake.delays["queue"])
             await resp.write(f"data: {json.dumps(ev if pc else public_event(ev))}\n\n".encode())
 
         cid = c["id"]

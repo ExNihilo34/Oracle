@@ -75,6 +75,7 @@ from oracle.schema import (
     UserError,
     WebStatus,
 )
+from oracle.gateway import proxy as gateway_proxy
 from oracle.tools import clean_name
 from oracle.tools.web import PageReader
 
@@ -130,6 +131,13 @@ MSG_DOWNLOAD_UNFINISHED = ("This download didn't finish. Download it again to co
 MSG_SETTINGS_UNREADABLE = ("Oracle can't open its settings file right now (another program may be using it), "
                            "so it can't save changes. Try again in a moment.")
 MSG_ENGINE_RESTARTING = "llama.cpp is restarting. Try again in a moment."
+# Oracle never switches, unloads or restarts the model while it is answering (see _model_busy):
+# a change asked for meanwhile waits until the answer is finished.
+MSG_SWITCH_LATER = "Oracle will switch to {name} as soon as the reply it is writing is finished."
+MSG_UNLOAD_LATER = "Oracle will unload the model as soon as the reply it is writing is finished."
+MSG_DELETE_BUSY = "Oracle is still writing a reply with this model. Delete it once the reply is finished."
+BUSY_POLL_SECONDS = 0.5  # how often a change that waits for a reply looks again
+VOICE_RECENT_SECONDS = 120.0  # a voice conversation counts as going on this long after its last sound
 _LOG_TAIL_MARK = "\n\nLast lines of its log:"
 
 _SETTINGS_KEYS = set(default_settings().keys())
@@ -316,6 +324,9 @@ class App:
         self.updater = selfupdate.AppUpdater(self.paths.data_dir, self.paths.logs_dir, on_change=self._emit)
         self._app_update_quiet_since: Optional[float] = None
         self._app_update_retry_at = 0.0
+        # Changes that wait until no reply is using the model (_after_work): key -> action.
+        self._deferred: OrderedDict[str, Callable[[], Any]] = OrderedDict()
+        self._deferred_task: Optional[asyncio.Task] = None
         self.supervisor: Optional[llamasrv.Supervisor] = None
         self._supervisor_lock = asyncio.Lock()
         self._install_task: Optional[asyncio.Task] = None
@@ -1063,6 +1074,7 @@ class App:
                 await asyncio.to_thread(self.installer.prune, 2)
             except Exception:  # noqa: BLE001
                 log.warning("could not remove old llama.cpp builds", exc_info=True)
+            await self._until_model_free()  # (the new llama.cpp starts once no reply is using the old one)
             await self._restart_server(load_last=True)
         except UserError as e:
             self._install_failed(e.message)
@@ -1101,12 +1113,58 @@ class App:
     # Oracle's own updates
     # ------------------------------------------------------------------
 
+    def _model_busy(self) -> str:
+        """Why the model mustn't be switched, unloaded or restarted right now ("" when it may):
+        a reply is using it ("reply", also a Council run, which happens inside a reply), screen
+        control is running ("screen"), or another app's request through /v1 is being answered
+        ("api"). llama.cpp itself never sleeps (Unload after idle) while it answers a request."""
+        if self.chat_manager.answering():
+            return "reply"
+        if self.screen.locked():
+            return "screen"
+        if gateway_proxy.requests_in_flight():
+            return "api"
+        return ""
+
+    def _after_work(self, key: str, action: Callable[[], Any]) -> None:
+        """Run ``action`` (a coroutine function) once the model is free (_model_busy). Actions
+        wait in order; a new one with the same ``key`` replaces the waiting one (the last model
+        picked wins; picking a model replaces a waiting Unload, key "model")."""
+        self._deferred.pop(key, None)
+        self._deferred[key] = action
+        if self._deferred_task is None or self._deferred_task.done():
+            self._deferred_task = asyncio.ensure_future(self._run_after_work())
+
+    async def _until_model_free(self) -> None:
+        reason = self._model_busy()
+        if reason:
+            log.info("waiting until the model is free (%s)", reason)
+        # (Polled: a reply, screen control and a /v1 request end in three different places.)
+        while self._model_busy() and not self._stopping:  # noqa: ASYNC110
+            await asyncio.sleep(BUSY_POLL_SECONDS)
+
+    async def _run_after_work(self) -> None:
+        while self._deferred and not self._stopping:
+            await self._until_model_free()
+            if self._stopping or not self._deferred:
+                return
+            key = next(iter(self._deferred))
+            action = self._deferred.pop(key)
+            try:
+                await action()
+            except Exception:  # noqa: BLE001 - one failed change must not keep the others waiting
+                log.exception("a change that waited for the reply failed (%s)", key)
+            self._emit()
+
     def _app_update_mode(self) -> str:
         return self.config.get()["settings"].get("appUpdates", "auto")
 
     def _quiet_for_update(self) -> bool:
         """Nothing is going on that an update (which restarts Oracle) would cut short."""
         if self.chat_manager.busy() or not self.threads.idle() or self.screen.locked():
+            return False
+        if self._model_busy() or self.voice.used_within(VOICE_RECENT_SECONDS) \
+                or self.speech.used_within(VOICE_RECENT_SECONDS):
             return False
         if any(d.get("state") == "downloading" for d in self._downloads.values()):
             return False
@@ -1720,10 +1778,17 @@ class App:
         await self._refresh_router_models()
         return mid in self._router_models
 
-    async def select_model(self, model_id: str) -> None:
+    async def select_model(self, model_id: str) -> str:
+        """Make ``model_id`` the selected model and load it. While a reply is using the current
+        model, the switch waits until the reply is finished: the answer is a sentence that says
+        so ("" when the switch starts now)."""
         model_id = (model_id or "").strip()
         if not model_id or not await self._known_model(model_id):
             raise NotFound("That model isn't on this PC any more. Try Rescan in Settings → Models.")
+        if model_id != self.config.get()["lastModelId"] and self._model_busy():
+            self._after_work("model", lambda: self.select_model(model_id))
+            return MSG_SWITCH_LATER.format(name=self._model_name(model_id))
+        self._deferred.pop("model", None)  # (a switch or Unload that was waiting is replaced)
         self.config.update(lambda c: c.__setitem__("lastModelId", model_id))
         self._emit()
         if not self._server_path():
@@ -1736,12 +1801,13 @@ class App:
             if state not in ("starting", "restarting") and not self._supervisor_lock.locked() \
                     and not self._booting:
                 self._spawn(self._restart_server(load_last=True))
-            return
+            return ""
         if model_id not in self._router_models:
             # A model folder changed since the server started: rewrite presets and reload the list.
             await asyncio.to_thread(self._write_presets)
             await self._refresh_router_models(reload=True)
         self._begin_load(model_id)
+        return ""
 
     def _router_client(self) -> Optional[llamasrv.RouterClient]:
         sup = self.supervisor
@@ -1922,16 +1988,23 @@ class App:
                 await self._ask_unload(client, model_id)  # Unload was pressed while llama.cpp took the load
             return True, None
 
-    async def unload_model(self) -> None:
+    async def unload_model(self) -> str:
+        """Unload the model. While a reply is using it, Unload waits until the reply is finished:
+        the answer is a sentence that says so ("" when the model is unloaded now)."""
+        if self._model_busy():
+            self._after_work("model", self.unload_model)
+            return MSG_UNLOAD_LATER
+        self._deferred.pop("model", None)
         self._unload_gen += 1  # (also stops a model switch that is under way, see _load)
         self._loading_target = ""
         client = self._router_client()
         if client is None:
-            return
+            return ""
         for mid, rm in list(self._router_models.items()):
             if rm.status in _RUNNING:
                 await self._ask_unload(client, mid)
         await self._refresh_router_models()
+        return ""
 
     # -- the council's models (Oracle 2.3, oracle.council) ------------------------------------
 
@@ -2134,6 +2207,18 @@ class App:
         self.config.update(lambda c: c["models"].__setitem__(model_id, clean))
         changed = await asyncio.to_thread(self._write_presets)
         if changed and self._router_client() is not None:
+            if self._model_busy() and model_id in self._router_models \
+                    and self._router_models[model_id].status in _RUNNING:
+                # llama.cpp would reload the model under the reply: the new settings apply once
+                # the reply is finished (they are saved already).
+                self._after_work(f"settings:{model_id}", lambda: self._apply_model_settings(model_id))
+                return await self._model_entry(model_id)
+            await self._apply_model_settings(model_id)
+        return await self._model_entry(model_id)
+
+    async def _apply_model_settings(self, model_id: str) -> None:
+        """Let llama.cpp read the model list again after the settings of ``model_id`` changed."""
+        if self._router_client() is not None:
             was_loaded = self._router_models.get(model_id)
             was = was_loaded.status if was_loaded else ""
             if was in _RUNNING:
@@ -2146,6 +2231,8 @@ class App:
                 await self._refresh_router_models()
             if was in ("loaded", "loading") and model_id == self.config.get()["lastModelId"]:
                 self._begin_load(model_id)
+
+    async def _model_entry(self, model_id: str) -> Model:
         for m in await self.models():
             if m["id"] == model_id:
                 return m
@@ -2267,6 +2354,8 @@ class App:
                 raise NotFound("That model isn't on this PC any more.")
         if rm.status == "downloading":
             raise UserError("This model is still downloading. Cancel the download instead.", 409)
+        if rm.status in _RUNNING and self._model_busy():
+            raise UserError(MSG_DELETE_BUSY, 409)
         running = rm.status in _RUNNING or model_id in self._oracle_unloads
         # Its settings are forgotten first, so no preset section brings it back as a model without
         # files (llama.cpp also refuses to delete a model that has a section). They are kept here
@@ -3229,7 +3318,7 @@ class App:
                 or _models_max(new) != _models_max(old)):
             self._refresh_engine_status()
             if self._server_path():
-                self._spawn(self._restart_server(load_last=True))
+                self._after_work("restart", lambda: self._restart_server(load_last=True))
         self._emit()
         return self.settings()
 

@@ -153,9 +153,9 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/models` | `{"current":"<id>","models":[]Model}` sorted: current first, then by name. Each model has `tools` (true or false) once Oracle has seen it loaded; absent = never loaded, not known. `thinking` (true or false) likewise: whether it can think before it answers. |
-| POST | `/api/models/select` | `{"id":"..."}` → 202. Unloads the old model, loads this one, remembers it. |
-| POST | `/api/models/unload` | → 202. Frees GPU memory (e.g. before gaming). |
-| POST | `/api/models/settings` | `{"id":"...","settings":ModelSettings}` → `Model`. Reloads the model if it is loaded. |
+| POST | `/api/models/select` | `{"id":"..."}` → 202. Unloads the old model, loads this one, remembers it. While a reply (or screen control, or a `/v1` request) is using the model, the switch waits until it is finished; the answer then carries `"notice"`, a sentence for the person. |
+| POST | `/api/models/unload` | → 202. Frees GPU memory (e.g. before gaming). Like select, it waits for a reply in progress and then answers with `"notice"`. |
+| POST | `/api/models/settings` | `{"id":"...","settings":ModelSettings}` → `Model`. Reloads the model if it is loaded (once no reply is using it). |
 | POST | `/api/models/rescan` | → 202 |
 | POST | `/api/models/find` | PC only. Body `{}` → `ModelSearch`: folders with models (`.gguf`) that Oracle doesn't read yet, see below. Answers when the search is done: up to about 15 seconds. |
 | POST | `/api/models/find/cancel` | PC only. Body `{}` → `{"ok":true}`. Ends a running search early; the waiting `find` request answers with what was found so far (`complete:false`). |

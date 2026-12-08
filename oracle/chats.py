@@ -1892,6 +1892,7 @@ class _Generation:
         self.stop_reason = ""  # "" | "stopped" | "shutdown" | "deleted"
         self.started = False  # the reply task has begun to run (only then can it be cancelled, see end())
         self.finishing = False
+        self.answering = False  # the model is ready and this reply is using it (see ChatManager.answering)
         self.dirty = False
         self.t_start = time.monotonic()
         self.t_reasoning: Optional[float] = None
@@ -2556,6 +2557,13 @@ class ChatManager:
         """The models writing replies right now (past loading); the council doesn't unload them."""
         return {g.active_model for g in self._gens.values() if g.active_model and not g.finishing}
 
+    def answering(self) -> bool:
+        """True while a reply is using the model: it is past waiting for the model to load and
+        not finished yet (between two steps too, e.g. while a web search runs). Switching or
+        unloading the model now would cut the reply short. (A reply still waiting for the model
+        doesn't count: it waits for whichever model is picked.)"""
+        return any(g.answering for g in self._gens.values())
+
     async def shutdown(self) -> None:
         """Stop every reply in progress, keeping and saving the partial text
         (``error: "Interrupted"``), and wait for all saves. New sends fail."""
@@ -2919,6 +2927,7 @@ class ChatManager:
                 if not model_id:
                     raise UserError(NO_MODEL)
                 loading = False
+                gen.answering = True
                 gen.active_model = model_id
                 msg["modelId"], msg["modelName"] = model_id, model_name  # the model that actually answers
                 plan = RunPlan()
