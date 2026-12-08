@@ -357,7 +357,12 @@ Desktop (≥ 900 px):
   control of the same row; after Save or Cancel on the row's Edit; when the row went away (Remove,
   or it went out by itself) on the same control of the next row, else the one before; after
   `Send now`, and when no row is left, in the message box. On a phone the edit box is 16 px and
-  every button 44 px to a finger.
+  every button 44 px to a finger. The PC's answer to the page's own change shows at once; its
+  news on the reply's stream can come later (behind the reply's words), so until the stream has
+  caught up with that change (4 s at most, `ownQueueWait` / `streamQueueNews` in
+  `ui/queuestate.js`) older news is skipped: a row just added never blinks away, and an edit box
+  isn't closed by news from before it (2.2.1; the smoke test's queue part runs its first two steps
+  with `/__preview/delay?what=queue`).
 * **Unsaved model settings** ask "Save your changes?" (Save / Discard / Cancel) on every way out
   of the page: Done, the X, Esc, a click outside, another tab, Ctrl+Shift+O, and the browser's
   Back (the address is put back first, see `holdSettingsRoute` in `app.js`).

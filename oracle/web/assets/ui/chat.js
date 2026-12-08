@@ -19,7 +19,7 @@ import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './c
 import { projectsSupported, projectName, loadProjects } from './projectops.js';
 import { openMoveDialog, filesOnChat } from './projects.js';
 import { createQueue } from './queue.js';
-import { queueOf, T as QUEUE_T } from './queuestate.js';
+import { queueOf, ownQueueWait, streamQueueNews, T as QUEUE_T } from './queuestate.js';
 import { mountArtifactPanel } from './artifacts.js';
 import { parseArtifacts, titleKey, kindOf } from './artifactparse.js';
 import { kindOf as chatKind, oracleNote, canRegenerate, stateOf as threadState, T as THREAD_T } from './threadstate.js';
@@ -211,6 +211,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   // started on the project's page, for a new chat there (talkNew). '' for an ordinary new chat.
   let newIn = '';
   let askedFor = ''; // the project the top bar asked the list for (see renderTopbar)
+  let queueWait = null; // the stream has yet to catch up with this page's own change of the queue (ownQueue)
 
   // The conversation's scrollbar gutters (one on each side) narrow its text column; the composer
   // below has no scrollbar, so it gets the same amount as padding and both share their edges.
@@ -1360,8 +1361,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!chat || chat.id !== chatId || !ev || typeof ev.type !== 'string') return false;
     switch (ev.type) {
       case 'snapshot':
-        chat.queue = queueOf(ev);
-        renderQueue();
+        streamQueue(chat, queueOf(ev));
         if (ev.message) {
           upsertMessage(ev.message);
           // Steps the PC already had are shown at once (a reload, a reconnect), each where it was.
@@ -1399,8 +1399,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         return false;
       }
       case 'queue':
-        chat.queue = queueOf(ev);
-        renderQueue();
+        streamQueue(chat, queueOf(ev));
         return false;
       case 'step': {
         if (!ev.step || typeof ev.step !== 'object' || typeof ev.messageId !== 'string') return false;
@@ -1438,7 +1437,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         if (!fin || !onScreen || fin.error === 'Stopped' || !(fin.content || '').startsWith(onScreen[0]) || !(fin.reasoning || '').startsWith(onScreen[1])) endTyping();
         instant = false;
         chat.generating = false;
-        chat.queue = queueOf(ev);
+        streamQueue(chat, queueOf(ev));
         scheduleRender();
         notify('chat');
         refreshOwn();
@@ -1451,8 +1450,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       case 'idle':
         endTyping();
         instant = false;
-        chat.queue = queueOf(ev);
-        renderQueue();
+        streamQueue(chat, queueOf(ev));
         if (chat.generating || chat.messages.some((m) => m.pending)) {
           chat.generating = false;
           reloadChat(chatId);
@@ -1605,6 +1603,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (readingId) stopReading();
     editing = null;
     newIn = '';
+    queueWait = null;
     dropAnchor();
   }
 
@@ -1829,6 +1828,22 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     queueRows.render(chat && chat.id ? queueOf(chat) : [], !!chat?.generating);
   }
 
+  /** The PC's answer to this page's own change of the queue: shown at once (ui/queuestate.js, CATCH_UP_MS). */
+  function ownQueue(chat, queue) {
+    queueWait = ownQueueWait(queueOf(chat), queue, Date.now(), queueWait);
+    chat.queue = queue;
+    renderQueue();
+  }
+
+  /** News about the queue on the chat's stream: shown, unless it is older than the page's own change. */
+  function streamQueue(chat, queue) {
+    const news = streamQueueNews(queueWait, queue, Date.now());
+    queueWait = news.wait;
+    if (!news.apply) return;
+    chat.queue = queue;
+    renderQueue();
+  }
+
   const queuePath = (chat, item = null) => `/api/chats/${encodeURIComponent(chat.id)}/queue${item ? `/${encodeURIComponent(item.id)}` : ''}`;
 
   /** A message sent while a reply is being written waits in the chat's queue on the PC. */
@@ -1838,8 +1853,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     try {
       const res = await api.post(queuePath(chat), { content, images, ...effortBody(effort) });
       if (state.chat !== chat) return;
-      chat.queue = queueOf(res);
-      renderQueue();
+      ownQueue(chat, queueOf(res));
       if (res.sent) reloadChat(chat.id, { turn: true }); // (the reply had just finished: it went out at once)
       else announce(QUEUE_T.queued);
     } catch (err) {
@@ -1867,8 +1881,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }
     if (state.chat !== chat) return;
     instant = false;
-    chat.queue = queueOf(chat).filter((q) => q.id !== item.id);
-    renderQueue(); // (the row goes at once, and the keyboard with it to the message box)
+    ownQueue(chat, queueOf(chat).filter((q) => q.id !== item.id)); // (the row goes at once, and the keyboard with it to the message box)
     reloadChat(chat.id, { turn: true });
   }
 
@@ -1877,7 +1890,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!chat || !chat.id) return false;
     try {
       const res = await api.patch(queuePath(chat, item), { content });
-      if (state.chat === chat) { chat.queue = queueOf(res); renderQueue(); }
+      if (state.chat === chat) ownQueue(chat, queueOf(res));
       return true;
     } catch (err) {
       toast(err.message, { kind: 'error' });
@@ -1891,7 +1904,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!chat || !chat.id) return;
     try {
       const res = await api.del(queuePath(chat, item));
-      if (state.chat === chat) { chat.queue = queueOf(res); renderQueue(); }
+      if (state.chat === chat) ownQueue(chat, queueOf(res));
     } catch (err) {
       toast(err.message, { kind: 'error' });
     }

@@ -4752,6 +4752,10 @@ async function queuePart(browser, base, P) {
     // PC apply "On in new chats", which an app from before 2.0 doesn't know about.)
     const created = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/chats');
     await sendMessage(page, 'Give me a long answer about gardening');
+    // News of the waiting messages on the reply's stream comes late in this step and the next, as
+    // behind a long reply on a slow connection: what the page shows never goes back to older news
+    // (a message just added doesn't vanish for a moment, one being edited doesn't close).
+    await postJSON(base, '/__preview/delay?what=queue&seconds=0.6');
     const made = (await created).postDataJSON();
     assert(made.tools && typeof made.tools === 'object' && !Array.isArray(made.tools), `a new chat was made without "tools": ${JSON.stringify(made)}`);
     await page.locator('.send-btn.is-stop').waitFor();
@@ -4817,6 +4821,10 @@ async function queuePart(browser, base, P) {
     await until(async () => (await queueRows(page).count()) === 1, 'the row to go');
     assert((await pcQueue()).join('|') === 'Also, what about roses?', 'the PC still has the removed message');
     if (!phone) assert(await focusIs(page, '.queue-item:first-child [data-act="remove"]'), 'after Remove the keyboard did not move to the row that is left');
+    // The late news has come by now, and changed nothing.
+    await page.waitForTimeout(2000);
+    assert((await queueRows(page).count()) === 1 && (await queueRows(page).first().innerText()).includes('Also, what about roses?'), 'late news brought back an older queue');
+    await postJSON(base, '/__preview/delay?what=queue&seconds=0');
   });
 
   await step(page, P, 'queue: the waiting message goes out by itself when the reply finishes', async () => {
