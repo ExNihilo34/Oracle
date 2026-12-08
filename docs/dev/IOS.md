@@ -195,6 +195,12 @@ xcodebuild -project ios/Oracle.xcodeproj -scheme Oracle \
 * `TextRulesTests`: effort and queue words, when a reconnected stream has missed a reply,
   project texts (sizes, capacity line, upload rows), the link rule and how a refused link is
   shown.
+* `CouncilTests` (2.3): decoding a council chat (a Triumvirate reply and a Magi reply), the row's
+  label and badge, the summary without the council's part, the Triumvirate's outcome, the Magi's
+  tiles and result, turn titles and the line under them, a seat's text as Markdown (the expected
+  strings are the web app's), text streamed in with emoji, replaying the Magi reply's whole
+  stream to the finished record, damaged records, the council settings, the feature gate and
+  the request bodies.
 
 Fixtures (`OracleTests/Fixtures/`, copied into the test bundle; `Fixture.swift` also finds them
 next to the source file):
@@ -202,8 +208,10 @@ next to the source file):
 * exported by the PC's preview tool:
   `python tools/ui_preview.py --export-fixtures ios/OracleTests/Fixtures` writes
   `search_chat.json`, `search_events.json`, `search_reply_damaged.json`,
-  `search_reply_steps_string.json`, `project.json`, `project_no_model.json`, `projects.json` and
-  `project_chat.json`. Re-export after changing the API shape and run the tests.
+  `search_reply_steps_string.json`, `project.json`, `project_no_model.json`, `projects.json`,
+  `project_chat.json`, `council_chat.json` and `council_events.json` (the stream of the chat's
+  Magi reply; ids, times and durations are the same on every export). Re-export after changing
+  the API shape and run the tests.
 * written by hand until the export covers them: `status_screen.json` (a 2.0 status during a
   screen run, all features, a thinking model), `status_1_0.json` (a 1.0 status without
   `features`), `chat_queue.json`, `queue_events.json`, `queue_response.json`.
@@ -220,7 +228,12 @@ Manual check on a phone before a release (the tests can't see layout or the stre
    ends the run.
 5. Thinking: change the level, send; with a model that can't think the button is greyed out.
 6. Queue two messages while a reply is written, edit one, Send now the other.
-7. Against a 1.0.x PC (or `features` removed): none of the above shows.
+7. Council: pick Triumvirate, send; the council's row says what the seat at work is doing, opens
+   to the turns (the one being written opens by itself), and folds into "Triumvirate: …" with
+   its tier and questions; pick Magi and send "… critical deny": the three tiles, Denied and
+   the reply that says so; Copy what a seat wrote; Off gives an ordinary reply; with the Council
+   button switched off on the PC, the phone's button goes when the app comes back to the front.
+8. Against a 1.0.x PC (or `features` removed): none of the above shows.
 
 ## Getting it onto the iPhone (README content)
 
@@ -243,3 +256,35 @@ drawn as notes (`OracleNote`). Answering a thread's question, or writing to a th
 a message in its chat. Artifacts appear as their code block; the side panel, the library, the
 memory editor and the thread actions (Stop, Run again, Mark as done) are in the web app, which
 the iPhone also opens from the Home Screen.
+
+## Oracle 2.3 on the iPhone: the Council
+
+Shown only when the PC lists `"council"` in `features` and its setting `council` (the Council
+button) isn't `false` (`AppModel.hasCouncil`; the settings are read again when the app comes to
+the front and when the PC gains the feature). Words and rules are pure functions in
+`App/Council.swift`, kept in step with the web app's `oracle/web/assets/ui/council.js`; the
+JSON in `Networking/CouncilModels.swift`.
+
+* **The Council button** (`Views/Chat/CouncilPicker.swift`): `person.3` before the Thinking
+  button (filled and in the accent colour while a council is on), 44 pt. Its sheet lists the
+  seven styles with a line of help each, who sits in the chosen style's seats (from
+  `councilLineups`) and that seats and models are chosen on the PC (the phone changes no
+  settings). The style belongs to the chat (`PATCH /api/chats/{id}` `council`); a chat not made
+  yet starts with `councilDefault` and is made with the style shown. Send, Retry and a queued
+  message carry `council` only to a PC that shows the button (`ChatController.councilField`).
+* **The council of a reply** (`Views/Chat/CouncilCard.swift`, above the work row): while the
+  seats work, the turn being written ("Melchior is voting…", shimmering); afterwards the PC's
+  phrase ("Council of 3", "Magi: approved, 2 of 3") with the style as a badge when the phrase
+  doesn't name it. Opened: the Magi's three tiles and result, or the Triumvirate's outcome, tier,
+  open issues, questions for the person and the same-model note; then every turn with a status
+  dot, the model, tokens and time. A turn opens to what the seat wrote (forms such as
+  `GOAL:` / `VERDICT:` as bold headings, `[MAJOR]` as words, via `Council.turnMarkdown`) with
+  Copy; the turn being written is open by itself until closed by hand. The council's steps and
+  its part of `stepsSummary` are left out of the work row (`Council.workMessage`).
+* **Streaming**: a `council` event replaces the reply's record; `councilText` adds to a turn at
+  `at`, counted in Unicode scalars as the PC counts characters (`Council.applyText`: text the app
+  has already is not added twice, a gap waits for the next record). The PC never checks a
+  seat's links, so a seat's text always follows the live link rule
+  (`ChatController.councilLinks`).
+* **Older apps**: a 2.2 or older iPhone app shows the final answer as any reply and the council's
+  steps as generic steps in its work row.

@@ -165,7 +165,7 @@ private struct TurnRow: View {
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
                     // (The dot's middle sits a little above the title's baseline, as a letter's.)
-                    StatusDot(status: turn.shownStatus, denied: turn.vote == "deny", live: writing)
+                    TurnDot(status: turn.shownStatus, denied: turn.vote == "deny", live: writing)
                         .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 4.5 }
                     VStack(alignment: .leading, spacing: 1) {
                         if writing {
@@ -238,7 +238,7 @@ private struct TurnRow: View {
 /// The dot of a turn: accent when done (danger for a judge that denied), pulsing while it is
 /// written, an outline while it waits or when the seat sat out, the warning colour when it
 /// didn't work or was stopped.
-private struct StatusDot: View {
+private struct TurnDot: View {
     let status: String
     let denied: Bool
     let live: Bool
