@@ -7,7 +7,8 @@ import {
   STYLES, STORED_STYLES, FLEX_STYLES, FIXED_STYLES, CHAIR_STYLES, MAX_SEATS, T, ROLES, FIXED_ROLES, OPTIONS,
   councilSupported, councilShown, isStyle, styleWords, defaultStyle, chatStyle, councilBody, resetDraftCouncil,
   adoptStyle, setStyle, lineupOf, roleLabel, roleHelp, canAddSeat, canRemoveSeat, freeName, addSeat, removeSeat,
-  updateSeat, seatProblem, withLineup, sameModelSeats, sameModelNote, joinNames, modelChoices, modelName, lineupLine,
+  updateSeat, seatProblem, withLineup, sameModelSeats, sameModelNote, joinNames, modelChoices, seatModelProblem,
+  modelName, lineupLine,
   optionValue, recordOf, turnsOf, applyCouncilText, seatOf, turnTitle, turnActive, councilLive, activeTurn,
   councilPhrase, withoutCouncil, nonCouncilSteps, councilLabel, magiTiles, magiResult, triView, turnMeta,
   turnMarkdown,
@@ -304,8 +305,9 @@ test('the Triumvirate warns when its roles share a model', () => {
   assert.equal(joinNames(['A', 'B', 'C']), 'A, B and C');
 });
 
-test('a model dropdown: the chat’s model first, then the installed models, a missing one marked', () => {
-  const models = [{ id: 'gemma', name: 'Gemma 4 12B' }, { id: 'qwen', name: '' }, null, { name: 'no id' }];
+test('a model dropdown: the chat’s model first, then the models a seat can use, a missing one marked', () => {
+  const models = [{ id: 'gemma', name: 'Gemma 4 12B' }, { id: 'qwen', name: '' }, null, { name: 'no id' },
+    { id: 'phi', name: 'Phi 5 Mini', usable: false }];
   assert.deepEqual(modelChoices(models, ''), [
     { value: '', label: T.chatModel, help: T.chatModelHelp },
     { value: 'gemma', label: 'Gemma 4 12B' },
@@ -314,7 +316,14 @@ test('a model dropdown: the chat’s model first, then the installed models, a m
   const withGone = modelChoices(models, 'llama-old');
   assert.equal(withGone.length, 4);
   assert.deepEqual(withGone[3], { value: 'llama-old', label: `llama-old (${T.notInstalled})`, missing: true });
+  // A model llama.cpp can't open is only listed when the seat already names it.
+  assert.deepEqual(modelChoices(models, 'phi').at(-1), { value: 'phi', label: `Phi 5 Mini (${T.cantUse})`, missing: true });
   assert.equal(modelChoices(null, '').length, 1);
+  assert.equal(seatModelProblem(models, ''), '');
+  assert.equal(seatModelProblem(models, 'gemma'), '');
+  assert.equal(seatModelProblem(models, 'llama-old'), T.seatModelGone);
+  assert.equal(seatModelProblem(models, 'phi'), T.seatModelBroken);
+  assert.equal(seatModelProblem(null, 'llama-old'), ''); // (the list isn't known yet)
   assert.equal(modelName(models, ''), T.chatModel);
   assert.equal(modelName(models, 'gemma'), 'Gemma 4 12B');
   assert.equal(modelName(models, 'gone'), 'gone');
@@ -390,6 +399,14 @@ test('text that streams into a turn: added once, overlaps skipped, gaps wait for
   assert.equal(turn.text, 'Think about which photos you');
   // A gap (an event was missed): left for the next whole record.
   assert.equal(applyCouncilText(record, { turnId: 'c2', at: 99, add: 'later' }), false);
+  // Places are counted as the PC counts them: an emoji is one character, not two.
+  turn.text = 'Photos 📷 first';
+  assert.equal(applyCouncilText(record, { turnId: 'c2', at: 14, add: ', then 🎥' }), true);
+  assert.equal(turn.text, 'Photos 📷 first, then 🎥');
+  assert.equal(applyCouncilText(record, { turnId: 'c2', at: 9, add: 'first, then 🎥' }), false);
+  assert.equal(applyCouncilText(record, { turnId: 'c2', at: 8, add: ' second' }), true);
+  assert.equal(turn.text, 'Photos 📷 second');
+  turn.text = 'Think about which photos you';
   // Unknown turns and malformed events are ignored.
   assert.equal(applyCouncilText(record, { turnId: 'nope', at: 0, add: 'x' }), false);
   assert.equal(applyCouncilText(record, { turnId: 'c2', at: -1, add: 'x' }), false);

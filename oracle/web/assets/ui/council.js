@@ -37,6 +37,12 @@ export const T = Object.freeze({
   chatModel: 'The chat’s model',
   chatModelHelp: 'Whichever model the chat uses when you send',
   notInstalled: 'not on this computer',
+  cantUse: 'can’t be used',
+  seatModelGone: 'This model isn’t on this computer any more.',
+  seatModelBroken: 'llama.cpp can’t use this model.',
+  seatSitsOut: 'The seat sits out until you choose another one.',
+  seatStandIn: 'The chat’s model takes this seat until you choose another one.',
+  chairStandIn: 'The chat’s model chairs until you choose another one.',
   intro: 'Several models work on a reply together. Pick a style for a chat with the Council button in the message box; here you choose who sits on each style’s council.',
   sameModel: (names) => `${names} use the same model. The Triumvirate works best with a different model in each role, so that each one catches what the others miss.`,
   sameModelAll: 'All three roles use the same model. The Triumvirate works best with a different model in each role, so that each one catches what the others miss.',
@@ -342,16 +348,33 @@ export function joinNames(names) {
 }
 
 /**
- * The choices of a model dropdown: the chat's model first, then the installed models (Model.id,
- * Model.name). A model the seat names that isn't installed is kept as a choice, marked.
+ * The choices of a model dropdown: the chat's model first, then the models a seat can use
+ * (Model.id, Model.name; not one llama.cpp can't open, Model.usable false). A model the seat
+ * names that it can't use is kept as a choice, marked.
  */
 export function modelChoices(models, current = '') {
   const list = Array.isArray(models) ? models.filter((m) => isObj(m) && str(m.id)) : [];
-  const out = [{ value: '', label: T.chatModel, help: T.chatModelHelp }];
-  for (const m of list) out.push({ value: m.id, label: str(m.name) || m.id });
   const cur = str(current).trim();
+  const out = [{ value: '', label: T.chatModel, help: T.chatModelHelp }];
+  for (const m of list) {
+    if (m.usable === false && m.id !== cur) continue;
+    const label = str(m.name) || m.id;
+    out.push(m.usable === false ? { value: m.id, label: `${label} (${T.cantUse})`, missing: true } : { value: m.id, label });
+  }
   if (cur && !list.some((m) => m.id === cur)) out.push({ value: cur, label: `${cur} (${T.notInstalled})`, missing: true });
   return out;
+}
+
+/**
+ * Why a seat (or the chair) can't use the model it names, or '' when it can: it isn't on this
+ * computer any more, or llama.cpp can't open it. As the PC sees it (oracle/app.py _model_names).
+ */
+export function seatModelProblem(models, id) {
+  const cur = str(id).trim();
+  if (!cur || !Array.isArray(models)) return '';
+  const m = models.find((x) => isObj(x) && x.id === cur);
+  if (!m) return T.seatModelGone;
+  return m.usable === false ? T.seatModelBroken : '';
 }
 
 /** The name of a seat's model for a line of text. */
@@ -394,17 +417,19 @@ export function turnsOf(record) {
 }
 
 /**
- * Add a "councilText" event's text to its turn. `at` is where in the turn's text it starts: text
- * the page has already (a snapshot sent meanwhile) is not added twice; a gap (an event missed)
- * waits for the next whole record. Returns true when the text changed.
+ * Add a "councilText" event's text to its turn. `at` is where in the turn's text it starts, in
+ * characters as Python counts them (code points: an emoji is one, not two): text the page has
+ * already (a snapshot sent meanwhile) is not added twice; a gap (an event missed) waits for the
+ * next whole record. Returns true when the text changed.
  */
 export function applyCouncilText(record, ev) {
   if (!record || !isObj(ev) || typeof ev.add !== 'string' || !Number.isInteger(ev.at) || ev.at < 0) return false;
   const turn = turnsOf(record).find((t) => t.id === ev.turnId);
   if (!turn) return false;
   const text = str(turn.text);
-  if (ev.at > text.length) return false;
-  const next = text.slice(0, ev.at) + ev.add;
+  const chars = Array.from(text);
+  if (ev.at > chars.length) return false;
+  const next = (ev.at === chars.length ? text : chars.slice(0, ev.at).join('')) + ev.add;
   if (next.length <= text.length && text.startsWith(next)) return false;
   turn.text = next;
   if (ev.add) delete turn.thinking;

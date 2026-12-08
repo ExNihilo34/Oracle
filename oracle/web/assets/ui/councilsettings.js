@@ -14,8 +14,8 @@ import { refreshModels, sortedModels } from './modelpicker.js';
 import {
   T, STORED_STYLES, FLEX_STYLES, FIXED_STYLES, CHAIR_STYLES, ROLES, ROLE_KEYS, CHAIR_WORDS, OPTIONS,
   LENGTHS, LENGTH_WORDS, MAX_SEATS, MAX_NAME, MAX_INSTRUCTIONS, STYLES, styleWords, lineupOf, withLineup, addSeat,
-  removeSeat, updateSeat, canAddSeat, canRemoveSeat, seatProblem, sameModelNote, modelChoices, roleLabel, roleHelp,
-  optionValue, defaultStyle,
+  removeSeat, updateSeat, canAddSeat, canRemoveSeat, seatProblem, sameModelNote, modelChoices, seatModelProblem,
+  roleLabel, roleHelp, optionValue, defaultStyle,
 } from './council.js';
 
 const TEXT_PAUSE_MS = 700;
@@ -143,7 +143,10 @@ export function councilPage(ctx, sub, kit) {
       (v) => save(updateSeat(current(), seat.id, { model: v })), `Model of ${seat.name || `seat ${i + 1}`}`);
     modelControl.classList.add('council-model-btn');
     modelControl.dataset.focusKey = `seat-model-${seat.id}`;
-    const missing = seat.model && !models().some((m) => m.id === seat.model);
+    // (A model that is gone: until another one is chosen, the seat sits out, or in the Triumvirate
+    // and the Magi, where every role has its part, the chat's model takes it. Not known while the
+    // list of models is still loading.)
+    const gone = state.models ? seatModelProblem(models(), seat.model) : '';
 
     const fields = h('div', { class: 'council-seat-fields' },
       h('div', { class: 'council-field' }, h('span', { class: 'council-field-label' }, 'Role'), roleControl),
@@ -155,7 +158,10 @@ export function councilPage(ctx, sub, kit) {
       placeholder: seat.role === 'custom' ? 'How this seat should work, for example: “Answer as a careful family doctor.”' : 'Anything else this seat should keep in mind (optional)',
     });
     words.value = seat.instructions || '';
-    words.addEventListener('input', () => typed(updateSeat(current(), seat.id, { instructions: words.value })));
+    words.addEventListener('input', () => {
+      typed(updateSeat(current(), seat.id, { instructions: words.value }));
+      showProblem(seatProblem({ ...seat, instructions: words.value }));
+    });
     words.addEventListener('blur', flushText);
     const showWords = seat.role === 'custom' || !!(seat.instructions || '').trim();
     const wordsBox = h('div', { class: 'council-seat-words-box', hidden: !showWords }, words);
@@ -169,10 +175,29 @@ export function councilPage(ctx, sub, kit) {
 
     const help = h('p', { class: 'council-seat-help' }, h('span', {}, roleHelp(seat.role)), addWords);
     const notes = [];
-    if (missing) notes.push(h('p', { class: 'council-seat-warn' }, icon('warning', 14), 'This model isn’t on this computer any more. The seat sits out until you choose another one.'));
-    if (problem) notes.push(h('p', { class: 'council-seat-warn', role: 'alert' }, icon('warning', 14), problem));
-    return h('div', { class: `council-seat${problem ? ' has-problem' : ''}`, 'data-seat': seat.id, 'data-role': seat.role },
+    if (gone) notes.push(h('p', { class: 'council-seat-warn' }, icon('warning', 14), `${gone} ${fixed ? T.seatStandIn : T.seatSitsOut}`));
+    // What keeps the seat from being saved (a role of its own with no words yet): it goes as soon
+    // as there are words, and comes back if they are deleted again.
+    const problemId = `seat-problem-${seat.id}`;
+    const problemText = h('span');
+    const problemNote = h('p', { class: 'council-seat-warn', id: problemId, role: 'alert' }, icon('warning', 14), problemText);
+    notes.push(problemNote);
+    const card = h('div', { class: 'council-seat', 'data-seat': seat.id, 'data-role': seat.role },
       head, fields, help, wordsBox, ...notes);
+    function showProblem(text) {
+      problemNote.hidden = !text;
+      problemText.textContent = text || '';
+      card.classList.toggle('has-problem', !!text);
+      if (text) {
+        words.setAttribute('aria-invalid', 'true');
+        words.setAttribute('aria-describedby', problemId);
+      } else {
+        words.removeAttribute('aria-invalid');
+        words.removeAttribute('aria-describedby');
+      }
+    }
+    showProblem(problem);
+    return card;
   }
 
   let warnEl = null;
@@ -222,7 +247,9 @@ export function councilPage(ctx, sub, kit) {
     const pick = selectControl(modelChoices(models(), chair), chair, (v) => save({ ...current(), chair: v }), 'Model of the chair');
     pick.classList.add('council-model-btn');
     pick.dataset.focusKey = 'chair-model';
-    chairHome.replaceChildren(group('Chair', [row({ label: 'Chair’s model', desc: CHAIR_WORDS[style], control: pick, cls: 'wrap-control' })]));
+    const gone = state.models ? seatModelProblem(models(), chair) : '';
+    chairHome.replaceChildren(group('Chair', [row({ label: 'Chair’s model', desc: CHAIR_WORDS[style], control: pick, cls: 'wrap-control' })],
+      gone ? { note: `${gone} ${T.chairStandIn}` } : {}));
   }
 
   function renderOptions() {

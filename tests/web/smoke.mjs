@@ -28,7 +28,7 @@
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
 // (setup, elsewhere, app, behaviour, reveal, conflict, problems, paired, phone, tools, projects,
-// effort, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// v21, effort, queue, council, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
 // ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
 // and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px;
 // ORACLE_EFFORT_DESKTOP and ORACLE_EFFORT_PHONE for the thinking part; ORACLE_SCREEN_DESKTOP and
@@ -2939,8 +2939,9 @@ async function tools(browser, base, P) {
   });
 
   if (phone) {
-    await step(page, P, 'tools: Send stays inside the message box with the pill, Thinking and a long model name', async () => {
-      // The model name is what gives way (an ellipsis), on every phone width down to 320 px.
+    await step(page, P, 'tools: Send stays inside the message box with the pill, Council, Thinking and a long model name', async () => {
+      // The model name is what gives way (an ellipsis), on every phone width down to 320 px; every
+      // button keeps 44 px to a finger, none taking another's.
       const size = page.viewportSize();
       const out = [];
       for (const width of [375, 320]) {
@@ -2955,10 +2956,14 @@ async function tools(browser, base, P) {
           const box = rect('.composer');
           const send = rect('.composer .send-btn');
           const chev = rect('.composer .model-btn .icon');
-          return { box: box.right, send: send.right, chev: chev.right, sendLeft: send.left, pill: visible('.tool-pill.is-icon'), effort: visible('.composer .effort-btn'), cut: name.scrollWidth > name.clientWidth };
+          return { box: box.right, send: send.right, chev: chev.right, sendLeft: send.left, pill: visible('.tool-pill.is-icon'), effort: visible('.composer .effort-btn'), council: visible('.composer .council-btn'), cut: name.scrollWidth > name.clientWidth };
         });
-        assert(r.pill && r.effort, `at ${width} px the pill or the Thinking button is missing`);
+        assert(r.pill && r.effort && r.council, `at ${width} px the pill, the Council button or the Thinking button is missing`);
         if (r.send > r.box - 4 || r.chev > r.sendLeft || !r.cut) out.push(`${width} px: Send ends at ${Math.round(r.send)}, the box at ${Math.round(r.box)}, the chevron at ${Math.round(r.chev)}${r.cut ? '' : ', the name is not shortened'}`);
+        for (const [name, sel] of [['"+"', '.composer .attach-btn'], ['the pill', '.tool-pill.is-icon'], ['Council', '.composer .council-btn'], ['Thinking', '.composer .effort-btn'], ['Send', '.composer .send-btn']]) {
+          const hit = await hitSize(page, sel);
+          if (!hit || hit.w < 44 || hit.h < 44) out.push(`${width} px: ${name} is ${hit && `${hit.w}x${hit.h}`} to a finger`);
+        }
         await shot(page, P, `tools-long-model-${width}`);
         await page.evaluate(() => { document.querySelector('.composer .model-btn-name').textContent = window.__modelName; });
       }
@@ -4769,6 +4774,323 @@ async function queuePart(browser, base, P) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------------------------------------
+// The Council (Oracle 2.3): the button and its menu, a council's reply, Settings → Council
+// ---------------------------------------------------------------------------------------------
+
+const councilBtn = (page) => page.locator('.composer .council-btn');
+const councilMenu = (page) => page.locator('.council-menu');
+const councilRows = (page) => page.locator('.council-menu .council-row');
+const councilCardOf = (loc) => loc.locator('.council');
+
+async function councilPart(browser, base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = effortSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const S = `${P}-council`;
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const api = async (method, urlPath, body) => (await callJSON(base, method, urlPath, body)).body;
+  const label = async () => (await councilBtn(page).innerText()).trim();
+  async function openMenu() {
+    await tap(councilBtn(page));
+    await councilMenu(page).waitFor();
+    await page.waitForTimeout(250);
+  }
+  async function pick(style) {
+    await openMenu();
+    await tap(councilRows(page).and(page.locator(`[data-style="${style}"]`)));
+    await councilMenu(page).waitFor({ state: 'detached' });
+  }
+  const chatIdNow = () => page.evaluate(() => (/#\/chat\/([^/]+)/.exec(location.hash) || [])[1] || '');
+  const card = () => councilCardOf(lastAssistant(page));
+  async function openCard() {
+    const toggle = card().locator('.council-toggle');
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await tap(toggle);
+    await card().locator('.council-body:not([hidden])').waitFor();
+  }
+  const settingsLineup = async (style) => (await api('GET', '/api/settings')).councilLineups[style];
+
+  await selectModel(base, GEMMA);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+
+  await step(page, P, 'council: the button sits before Thinking and opens the ways to convene', async () => {
+    await councilBtn(page).waitFor();
+    const next = await councilBtn(page).evaluate((e) => e.nextElementSibling?.classList.contains('effort-btn'));
+    assert(next, 'the Council button is not right before the Thinking button');
+    assert(await label() === '', `a new chat's button says "${await label()}"`);
+    assert(await councilBtn(page).getAttribute('aria-label') === 'Council: Off. Let several models answer together', 'the button has no spoken state');
+    assert(await councilBtn(page).getAttribute('aria-haspopup') === 'menu', 'the button does not say it opens a menu');
+    if (phone) {
+      const hit = await hitSize(page, '.composer .council-btn');
+      assert(hit.w >= 44 && hit.h >= 44, `the Council button is ${hit.w}x${hit.h} to a finger`);
+      await openMenu();
+    } else {
+      await councilBtn(page).focus();
+      await page.keyboard.press('Enter');
+      await councilMenu(page).waitFor();
+      await page.waitForTimeout(250);
+      assert(await focusIs(page, '.council-menu [data-focus-key="council-off"]'), 'the menu did not open at the chosen style');
+      // The whole menu fits above or below the box on the new-chat screen (no scrolling).
+      const fits = await page.locator('.council-pop').evaluate((e) => e.scrollHeight <= e.clientHeight + 1 && e.getBoundingClientRect().bottom <= innerHeight);
+      assert(fits, 'the menu does not fit on the screen');
+    }
+    const words = await councilRows(page).locator('.tool-label').allInnerTexts();
+    assert(words.join('|') === 'Off|Merge|Review|Debate|Route|Triumvirate|Magi', `the styles are ${words.join('|')}`);
+    const text = await councilMenu(page).innerText();
+    for (const want of ['One model answers', 'Three judges vote on the reply', 'Contract, build, review, fix, optimize', 'For this chat.', 'Seats and models']) {
+      assert(text.includes(want), `the menu has no "${want}": ${text}`);
+    }
+    // One line each: no help text is cut off.
+    const cut = await councilRows(page).locator('.tool-help').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent));
+    assert(!cut.length, `cut off in the menu: ${cut.join(' | ')}`);
+    assert(await councilRows(page).first().getAttribute('role') === 'menuitemradio', 'a style is not a menu radio');
+    assert(await councilRows(page).first().getAttribute('aria-checked') === 'true', 'Off is not ticked');
+    if (phone) {
+      const rowH = await councilRows(page).first().evaluate((e) => e.getBoundingClientRect().height);
+      assert(rowH >= 52, `a style is ${rowH} px high in the sheet`);
+    }
+    await shot(page, S, 'menu');
+    if (phone) {
+      await councilRows(page).and(page.locator('[data-style="triumvirate"]')).tap();
+    } else {
+      for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowDown');
+      assert(await focusIs(page, '.council-menu [data-focus-key="council-triumvirate"]'), 'Arrow Down did not reach "Triumvirate"');
+      await page.keyboard.press('Enter');
+    }
+    await councilMenu(page).waitFor({ state: 'detached' });
+    if (!phone) assert(await focusIs(page, '.composer .council-btn'), 'closing the menu did not give the keyboard back');
+    if (phone) {
+      // (on a phone the icon alone shows it: accent when a council is on)
+      await until(() => councilBtn(page).evaluate((e) => e.classList.contains('is-set')), 'the button to show a council');
+      assert(/Triumvirate/.test(await councilBtn(page).getAttribute('aria-label')), 'the button does not say Triumvirate');
+    } else {
+      await until(async () => await label() === 'Triumvirate', 'the button to say Triumvirate');
+    }
+    await shot(page, S, 'triumvirate-set');
+  });
+
+  await step(page, P, 'council: the Triumvirate works live, then folds into a row with its outcome', async () => {
+    await sendMessage(page, 'How should I back up my photos?');
+    await page.waitForURL(/#\/chat\//);
+    const live = card().locator('.council-label.is-live');
+    await live.waitFor({ timeout: 10000 });
+    assert(/…$/.test(await live.innerText()), `the live label says "${await live.innerText()}"`);
+    await openCard();
+    // A turn being written is open by itself and shows its words as they come.
+    await card().locator('.council-turn[data-status="running"] .council-turn-panel:not([hidden])').first().waitFor({ timeout: 10000 });
+    await shot(page, S, 'live');
+    await waitReplyDone(page, 60000);
+    const id = await chatIdNow();
+    const chat = await api('GET', `/api/chats/${id}`);
+    assert(chat.council === 'triumvirate', `the chat was made with ${chat.council}`);
+    const reply = chat.messages.at(-1);
+    assert(reply.council?.style === 'triumvirate' && reply.council.phase === 'done', 'the reply has no finished council');
+    const lab = (await card().locator('.council-label').innerText()).trim();
+    assert(lab === 'Triumvirate: approved after 1 fix round, optimized', `the row says "${lab}"`);
+    assert(await card().locator('.council-label.is-live').count() === 0, 'the row still shimmers');
+    assert((await card().locator('.tri-tier-badge').innerText()).trim() === 'Tier 1', 'no tier');
+    assert(/About how many photos/.test(await card().locator('.tri-list.is-questions').innerText()), 'the question for the person is missing');
+    assert(/used the same model/.test(await card().locator('.tri-same').innerText()), 'no note that the roles shared a model');
+    const titles = await card().locator('.council-turn-title').allInnerTexts();
+    assert(titles[0] === 'Reviewer wrote the contract' && titles.includes('Reviewer found 1 major issue') && titles.length === 7, `the turns are ${titles.join(' | ')}`);
+    assert(!(await card().locator('.tri-title').count()), 'the outcome is said twice');
+    assert(/Final answer by Gemma 4 12B/.test(await card().locator('.council-foot-line').innerText()), 'no line about the final answer');
+    // The work row doesn't say the council's outcome again (the council's row does).
+    const work = lastAssistant(page).locator('.thinking');
+    assert(!(await work.isVisible()) || !/Triumvirate/.test(await work.innerText()), 'the work row repeats the council');
+    assert(/Assumptions/.test(await lastAssistant(page).locator('.msg-body').innerText()), 'the Builder did not deliver with its assumptions');
+    await shot(page, S, 'triumvirate-done');
+  });
+
+  await step(page, P, 'council: a turn opens to what the seat wrote, its form as headings', async () => {
+    const first = card().locator('.council-turn').first();
+    await tap(first.locator('.council-turn-head'));
+    const body = first.locator('.council-turn-body');
+    await body.waitFor();
+    const strong = await body.locator('strong').allInnerTexts();
+    assert(strong.includes('Goal:') && strong.includes('Checks'), `the contract's headings are ${strong.join(' | ')}`);
+    assert(!/GOAL:/.test(await body.innerText()), 'the contract shows its raw form');
+    assert(await first.locator('.council-copy').isVisible(), 'no Copy button');
+    assert(await first.locator('.council-turn-head').getAttribute('aria-expanded') === 'true', 'the opened turn does not say so');
+    await shot(page, S, 'turn-open');
+    await tap(first.locator('.council-turn-head'));
+    await body.waitFor({ state: 'hidden' });
+  });
+
+  await step(page, P, 'council: the Magi vote; one denial is outvoted and noted', async () => {
+    await pick('magi');
+    const id = await chatIdNow();
+    await until(async () => (await api('GET', `/api/chats/${id}`)).council === 'magi', 'the PC to keep Magi');
+    await sendMessage(page, 'How should I back up my photos? deny');
+    await waitReplyDone(page, 60000);
+    await openCard();
+    const tiles = card().locator('.magi-tile');
+    assert(await tiles.count() === 3, `${await tiles.count()} tiles`);
+    const names = await tiles.locator('.magi-name').allInnerTexts();
+    assert(names.join('|') === 'Melchior|Balthasar|Casper', `the judges are ${names.join('|')}`);
+    assert(await tiles.nth(2).evaluate((e) => e.classList.contains('is-deny')), 'Casper\'s denial does not show');
+    assert(await tiles.nth(0).evaluate((e) => e.classList.contains('is-approve')), 'Melchior\'s approval does not show');
+    const result = await card().locator('.magi-result').innerText();
+    assert(/Approved, 2 of 3/.test(result) && /2 of 3 must approve/.test(result), `the result says ${result}`);
+    assert((await card().locator('.council-label').innerText()).trim() === 'Magi: approved, 2 of 3', 'the row does not count the votes');
+    assert(/One judge, Casper/.test(await lastAssistant(page).locator('.msg-body').innerText()), 'the dissent is not in the reply');
+    // A vote reads as its form, in plain words.
+    const vote = card().locator('.council-turn[data-kind="vote"]').first();
+    await tap(vote.locator('.council-turn-head'));
+    const text = await vote.locator('.council-turn-body').innerText();
+    assert(/Reasons:/.test(text) && /Vote: Approve/.test(text), `the vote reads: ${text}`);
+    await shot(page, S, 'magi');
+  });
+
+  await step(page, P, 'council: critical stakes need all three; a denial stops the reply', async () => {
+    await sendMessage(page, 'Should I delete the originals now? critical deny');
+    await waitReplyDone(page, 60000);
+    await openCard();
+    const result = await card().locator('.magi-result').innerText();
+    assert(/Denied/.test(result) && /all 3 must approve/.test(result), `the result says ${result}`);
+    assert(await card().locator('.magi-result.is-denied').count() === 1, 'a denial does not look like one');
+    assert(/wouldn't approve/.test(await lastAssistant(page).locator('.msg-body').innerText()), 'the reply does not say the council stopped it');
+    const kinds = await card().locator('.council-turn').evaluateAll((els) => els.map((e) => e.dataset.kind));
+    assert(kinds.includes('amend'), `the chair did not amend once: ${kinds.join(',')}`);
+    await shot(page, S, 'magi-critical');
+  });
+
+  await step(page, P, 'council: Off gives an ordinary reply', async () => {
+    await pick('off');
+    const id = await chatIdNow();
+    await until(async () => !('council' in await api('GET', `/api/chats/${id}`)), 'the PC to switch the chat off');
+    await sendMessage(page, 'hello');
+    await waitReplyDone(page);
+    assert(await card().evaluate((e) => e.hidden), 'an ordinary reply shows a council');
+  });
+
+  await step(page, P, 'council: Settings → Council: seats added and removed, a model per seat, own words', async () => {
+    // The way there: the menu's link, at the style the chat has (Off: the first style).
+    await openMenu();
+    await tap(page.locator('.council-seats-link'));
+    await page.waitForURL(/#\/settings\/council\/merge/);
+    const seats = page.locator('.council-seat');
+    await seats.first().waitFor();
+    assert(await seats.count() === 3, `Merge has ${await seats.count()} seats`);
+    await shot(page, S, 'settings');
+    // Add a seat: the next role nobody has, saved on the PC.
+    await tap(page.locator('.council-add'));
+    await until(async () => (await settingsLineup('merge')).seats.length === 4, 'the PC to keep a fourth seat');
+    const fourth = seats.nth(3);
+    assert(await fourth.locator('.council-seat-name').inputValue() === 'Expert', 'the new seat is not the Expert');
+    // A model for that seat, from its dropdown.
+    await tap(fourth.locator('.council-model-btn'));
+    const menu = page.locator('.popover, .sheet').last();
+    const choices = await menu.getByRole('menuitemradio').allInnerTexts();
+    assert(choices[0].includes('The chat’s model') && choices.some((c) => c.includes('Qwen 3.6 35B A3B')), `the choices are ${choices.join(' | ')}`);
+    assert(!choices.some((c) => c.includes('Phi 5 Mini')), 'a model llama.cpp can\'t use is offered');
+    await tap(menu.getByRole('menuitemradio', { name: 'Qwen 3.6 35B A3B' }));
+    await until(async () => (await settingsLineup('merge')).seats[3].model === QWEN36, 'the PC to keep the seat\'s model');
+    assert((await fourth.locator('.council-model-btn').innerText()).includes('Qwen 3.6'), 'the dropdown does not show the model');
+    // A custom role needs its words: shown, not saved until they are there.
+    await tap(fourth.locator('.select-btn').first());
+    await tap(page.locator('.popover, .sheet').last().getByRole('menuitemradio', { name: 'Custom' }));
+    await fourth.locator('.council-seat-warn[role="alert"]').waitFor();
+    assert((await settingsLineup('merge')).seats[3].role === 'expert', 'a custom role without words was saved');
+    assert(await fourth.locator('.council-seat-words').getAttribute('aria-invalid') === 'true', 'the words box is not marked as needing words');
+    await fourth.locator('.council-seat-words').fill('Answer as a careful family doctor.');
+    await until(async () => (await settingsLineup('merge')).seats[3].role === 'custom', 'the PC to keep the custom role', 5000);
+    assert((await settingsLineup('merge')).seats[3].instructions === 'Answer as a careful family doctor.', 'the words were not kept');
+    await fourth.locator('.council-seat-warn[role="alert"]').waitFor({ state: 'hidden' });
+    assert(await fourth.locator('.council-seat-words').getAttribute('aria-invalid') === null, 'the words box is still marked as needing words');
+    assert(!(await fourth.evaluate((e) => e.classList.contains('has-problem'))), 'the seat still shows a problem');
+    await shot(page, S, 'settings-seat');
+    // Remove it again.
+    await tap(fourth.locator('.council-seat-remove'));
+    await until(async () => (await settingsLineup('merge')).seats.length === 3, 'the PC to remove the seat');
+    assert(await seats.count() === 3, 'the page still shows four seats');
+    // Down to one seat, never none.
+    for (let i = 0; i < 2; i++) {
+      await tap(seats.first().locator('.council-seat-remove'));
+      await until(async () => (await settingsLineup('merge')).seats.length === 2 - i, 'a seat to go');
+    }
+    assert(await page.locator('.council-seat-remove').count() === 0, 'the last seat can be removed');
+  });
+
+  await step(page, P, 'council: Settings → Council: the Triumvirate\'s three roles and their models', async () => {
+    if (phone) {
+      await tap(page.locator('.council-style-pick .select-btn'));
+      await tap(page.locator('.popover, .sheet').last().getByRole('menuitemradio', { name: 'Triumvirate' }));
+    } else {
+      await page.locator('.council-style-pick').getByRole('radio', { name: 'Triumvirate' }).or(page.locator('.council-style-pick button', { hasText: 'Triumvirate' })).first().click();
+    }
+    const seats = page.locator('.council-seat');
+    await until(async () => (await seats.first().getAttribute('data-role')) === 'builder', 'the Triumvirate\'s seats');
+    const roles = await page.locator('.council-role-name').allInnerTexts();
+    assert(roles.join('|') === 'Builder|Reviewer|Optimizer', `the roles are ${roles.join('|')}`);
+    assert(await page.locator('.council-add').count() === 0 && await page.locator('.council-seat-remove').count() === 0, 'fixed roles can be added or removed');
+    assert(/All three roles use the same model/.test(await page.locator('.council-warn').innerText()), 'no warning about one model in every role');
+    await tap(seats.nth(1).locator('.council-model-btn'));
+    await tap(page.locator('.popover, .sheet').last().getByRole('menuitemradio', { name: 'Llama 3.3 8B Instruct' }));
+    await until(async () => (await settingsLineup('triumvirate')).seats[1].model === LLAMA, 'the PC to keep the Reviewer\'s model');
+    await until(async () => /Builder and Optimizer use the same model/.test(await page.locator('.council-warn').innerText()), 'the warning to name the two roles');
+    if (phone) {
+      const h = await seats.first().locator('.council-model-btn').evaluate((e) => e.getBoundingClientRect().height);
+      assert(h >= 44, `a model dropdown is ${h} px high on a phone`);
+    }
+    await shot(page, S, 'settings-triumvirate');
+    // Put it back for the screenshots of later runs.
+    await api('PUT', '/api/settings', { councilLineups: { triumvirate: { ...(await settingsLineup('triumvirate')), seats: (await settingsLineup('triumvirate')).seats.map((x) => ({ ...x, model: '' })) } } });
+  });
+
+  await step(page, P, 'council: Settings → Council: the style of new chats, and the Council button switched off', async () => {
+    // (Still on Settings → Council.) The style new chats start with: a new chat starts with it.
+    const settingsPage = async () => {
+      await page.evaluate(() => { location.hash = '#/settings/council'; });
+      await page.getByRole('switch', { name: 'Council button' }).waitFor();
+    };
+    await settingsPage();
+    await tap(page.getByRole('button', { name: 'New chats start with' }));
+    await tap(page.locator('.popover, .sheet').last().getByRole('menuitemradio', { name: 'Debate' }));
+    await until(async () => (await api('GET', '/api/settings')).councilDefault === 'debate', 'the PC to keep the style of new chats');
+    await newChat(page);
+    if (phone) await until(() => councilBtn(page).evaluate((e) => /Debate/.test(e.getAttribute('aria-label'))), 'a new chat to start with Debate');
+    else await until(async () => await label() === 'Debate', 'a new chat to start with Debate');
+    await sendMessage(page, 'What should I cook tonight?');
+    await page.waitForURL(/#\/chat\//);
+    await waitReplyDone(page, 60000);
+    const made = await api('GET', `/api/chats/${await chatIdNow()}`);
+    assert(made.council === 'debate' && made.messages.at(-1).council?.style === 'debate', `a new chat was made with ${made.council}`);
+    // The button switched off: none in the message box, and its chat's own style is kept for later.
+    await settingsPage();
+    await tap(page.getByRole('switch', { name: 'Council button' }));
+    await until(async () => (await api('GET', '/api/settings')).council === false, 'the PC to keep the button off');
+    await newChat(page);
+    assert(await councilBtn(page).evaluate((e) => e.hidden), 'the button shows while switched off');
+    await settingsPage();
+    await tap(page.getByRole('switch', { name: 'Council button' }));
+    await until(async () => (await api('GET', '/api/settings')).council === true, 'the PC to keep the button on');
+    // Back to Off, as a change made on another device (seen when the page loads again).
+    await api('PUT', '/api/settings', { councilDefault: 'off' });
+    await page.reload();
+    await newChat(page);
+    await councilBtn(page).waitFor();
+    assert(!(await councilBtn(page).evaluate((e) => e.classList.contains('is-set'))), 'a new chat does not start with Off again');
+  });
+
+  await step(page, P, 'council: an older PC has no Council button', async () => {
+    await postJSON(base, '/__preview/features?list=tools,projects,effort,queue');
+    await until(() => councilBtn(page).evaluate((e) => e.hidden), 'the button to go on an older PC', 8000);
+    await postJSON(base, '/__preview/features?list=tools,projects,effort,queue,council');
+    await until(() => councilBtn(page).evaluate((e) => !e.hidden), 'the button to come back', 8000);
+  });
+
+  if (con.errors.length) failures.push(`${P} council: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
   for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real|screen)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
@@ -4859,6 +5181,11 @@ async function main() {
       log('Queue (desktop and paired phone): messages typed while a reply is written, Send now');
       await queuePart(browser, await preview([]), 'desktop');
       await queuePart(browser, await preview([]), 'phone');
+    }
+    if (wanted('council')) {
+      log('Council (desktop and paired phone): the button and its menu, a council\'s reply, Settings → Council');
+      await councilPart(browser, await preview([]), 'desktop');
+      await councilPart(browser, await preview([]), 'phone');
     }
     if (wanted('screen')) {
       log('Screen control (the PC\'s app window and a paired device, desktop and phone): Settings, the switch, a run');

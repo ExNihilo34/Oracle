@@ -1967,6 +1967,8 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
   .step-result { flex-basis: 100%; margin-left: calc(16px + var(--s2)); padding-left: 0; }
   /* (Room between the pill's tap area and the model button's.) */
   .tool-pills { margin-right: var(--s2); }
+  /* (And between "+" and the pill, when the bar is full: each reaches 6 px past its edge.) */
+  .composer-bar .grow { min-width: var(--s1); }
   .msg-search { height: 36px; }
   .searx-row .row-control .input { width: 100%; }
 }
@@ -2354,7 +2356,8 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 /* The narrowest phones (320 px): the icon alone (accent when a level is set; the level is in its
    name), so the model button keeps room for a few letters next to the queue button and Stop. */
 @media (max-width: 359px) {
-  .effort-btn { width: 32px; padding: 0; justify-content: center; }
+  .effort-btn { width: 32px; padding: 0; justify-content: center; margin-right: 6px; }
+  .effort-btn::before { inset: -6px; }
   .effort-btn .effort-btn-label { display: none; }
 }
 
@@ -2392,16 +2395,27 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 .sheet .council-row { min-height: 56px; }
 .sheet .council-seats, .sheet .council-seats-link { font-size: var(--fs-14); }
 .sheet .council-note { font-size: var(--fs-13); }
+/* To a finger, 44 px: 6 px around the 32 px button. The room after it keeps that area off the
+   Thinking button's (which reaches 2 px past its own edge); the web pill before it has its own
+   room (.tool-pills). */
 @media (max-width: 899px), (pointer: coarse) {
-  .council-btn { position: relative; }
-  .council-btn::before { content: ""; position: absolute; inset: -6px -2px; }
+  .council-btn { position: relative; margin-right: var(--s1); }
+  .council-btn::before { content: ""; position: absolute; inset: -6px; }
   .council-seats-link { min-height: 44px; }
+}
+/* (A touch screen wider than a phone shows the web pill as words, with no room after it.) */
+@media (min-width: 900px) and (pointer: coarse) {
+  .council-btn { margin-left: var(--s1); }
 }
 /* On a phone the style's name stays in the button's tip and name: the icon alone (accent when a
    council is on), so the model button keeps its room. */
 @media (max-width: 599px) {
   .council-btn.is-set { width: 32px; padding: 0; justify-content: center; }
   .council-btn .council-btn-label { display: none; }
+}
+/* The narrowest phones, where Thinking is an icon too: 44 px for each, side by side. */
+@media (max-width: 359px) {
+  .council-btn { margin-right: var(--s2); }
 }
 
 /* The council's row on a reply: the same row as the work row, above it. */
