@@ -38,6 +38,7 @@ from oracle import models as models_mod
 from oracle import projects as projects_mod
 from oracle import remote as remote_mod
 from oracle import screen as screen_mod
+from oracle import selfupdate
 from oracle import threads as threads_mod
 from oracle import toolkit as toolkit_mod
 from oracle import websearch
@@ -82,6 +83,14 @@ LOAD_WAIT_SECONDS = 15 * 60
 # llama.cpp restarting, another program asking for another model).
 LOAD_KICKS = 3
 UPDATE_CHECK_INTERVAL = 24 * 3600
+# Oracle's own updates (oracle.selfupdate): the first look a little after start, then every few
+# hours; with "Install updates automatically", a downloaded update is installed once Oracle has
+# had nothing to do for APP_UPDATE_QUIET_SECONDS (no reply, thread, download or screen run).
+APP_UPDATE_FIRST_CHECK = 90.0
+APP_UPDATE_INTERVAL = 6 * 3600
+APP_UPDATE_TICK = 60.0
+APP_UPDATE_QUIET_SECONDS = 10 * 60
+APP_UPDATE_RETRY_SECONDS = 30 * 60
 # An unload Oracle asked for is remembered until llama.cpp reports the model as gone, at most this
 # long (after that Oracle shows whatever llama.cpp reports about the model).
 ORACLE_UNLOAD_GRACE = 60.0
@@ -109,7 +118,7 @@ _SETTING_LABELS = {
     "openAs": "Open chats in", "remoteMode": "Remote access", "engineBackend": "The llama.cpp version",
     "startAtLogin": "Start with Windows", "openChatOnStartup": "Open chat at startup",
     "autoLoadLastModel": "Load the last model at startup", "requireLoginOnPC": "Require pairing on this PC too",
-    "checkUpdates": "Check for updates", "digitalRain": "Background animation", "rainStrength": "Background animation", "sendWithEnter": "Send with Enter",
+    "checkUpdates": "Check for updates", "appUpdates": "Oracle updates", "digitalRain": "Background animation", "rainStrength": "Background animation", "sendWithEnter": "Send with Enter",
     "keepAwake": "Keep this PC awake", "artifacts": "Artifacts", "memory": "Memory",
     "memoryAuto": "Updating the memory",
     "webSearch": "Web search", "webSearchDefault": "Web search in new chats",
@@ -235,6 +244,10 @@ class App:
         self._model_changed = asyncio.Event()
 
         self.installer = engine_mod.Installer(self.paths.engine_dir, self.paths.temp_dir)
+        # Oracle's own updates, from its GitHub releases (see oracle/selfupdate.py).
+        self.updater = selfupdate.AppUpdater(self.paths.data_dir, self.paths.logs_dir, on_change=self._emit)
+        self._app_update_quiet_since: Optional[float] = None
+        self._app_update_retry_at = 0.0
         self.supervisor: Optional[llamasrv.Supervisor] = None
         self._supervisor_lock = asyncio.Lock()
         self._install_task: Optional[asyncio.Task] = None
@@ -369,6 +382,12 @@ class App:
         self._spawn(self._apply_remote(cfg["settings"]["remoteMode"], quiet=True))
         self._spawn(self._remote_watch_loop())
         self._spawn(self._update_check_loop())
+        try:
+            self.updater.startup()  # did an update that was being installed arrive?
+        except Exception:  # noqa: BLE001
+            log.exception("reading the update state failed")
+        if not os.environ.get(selfupdate.DISABLE_ENV):
+            self._spawn(self._app_update_loop())
         try:
             await self.project_store.start()  # files left waiting at the last exit are read now
         except Exception:  # noqa: BLE001 - Projects still open; reading starts with the next upload
@@ -519,13 +538,15 @@ class App:
             "screen": self._screen_status(cfg),
             "memory": {"version": self._memory_rev, "learning": self.keeper.learning},
             "threads": self.threads.status(),
+            "appUpdate": self.updater.status(cfg["settings"].get("appUpdates", "auto")),
         }
 
     def _features(self) -> list[str]:
         """Status.features: the parts of the toolkit this Oracle really has. Clients show
         Projects, the tools menu and the screen-control banner only for a name listed here."""
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
-        return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory", "threads"]
+        return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory", "threads",
+                                                                              "appUpdate"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -942,6 +963,104 @@ class App:
                 except Exception:  # noqa: BLE001
                     log.info("update check failed", exc_info=True)
             await asyncio.sleep(3600)
+
+    # ------------------------------------------------------------------
+    # Oracle's own updates
+    # ------------------------------------------------------------------
+
+    def _app_update_mode(self) -> str:
+        return self.config.get()["settings"].get("appUpdates", "auto")
+
+    def _quiet_for_update(self) -> bool:
+        """Nothing is going on that an update (which restarts Oracle) would cut short."""
+        if self.chat_manager.busy() or not self.threads.idle() or self.screen.locked():
+            return False
+        if any(d.get("state") == "downloading" for d in self._downloads.values()):
+            return False
+        return self._engine_status.get("state") != "installing"
+
+    async def _app_update_loop(self) -> None:
+        await asyncio.sleep(APP_UPDATE_FIRST_CHECK)
+        while True:
+            try:
+                await self._app_update_round()
+            except Exception:  # noqa: BLE001 - one bad round must not end the updates for good
+                log.exception("the update round failed")
+            await asyncio.sleep(APP_UPDATE_TICK)
+
+    async def _app_update_round(self, now: Optional[float] = None) -> None:
+        """One minute of the updates loop: look for a new version when it is time, download it
+        (modes "auto" and "ask"), and in mode "auto" install it once Oracle has been quiet for a
+        while. A download that failed is tried again after APP_UPDATE_RETRY_SECONDS; a version
+        whose install didn't finish isn't installed automatically again for a day (a click on
+        Install still does)."""
+        now = time.time() if now is None else now
+        mode = self._app_update_mode()
+        if mode == "off":
+            self._app_update_quiet_since = None
+            return
+        if self.updater.pending:
+            # Oracle started again while Setup was (perhaps) still at work: once it is known how
+            # that ended, go on (a failed version then waits a day, see failed_recently).
+            self.updater.startup()
+            if self.updater.pending:
+                return
+        if now - self.updater.last_check >= APP_UPDATE_INTERVAL or now < self.updater.last_check:
+            await self.updater.check()
+        rel = self.updater.latest
+        if rel is None or not self.updater.can_install or rel.version in self.updater.skipped:
+            self._app_update_quiet_since = None
+            return
+        if self.updater.ready_file(rel) is None:
+            if now < self._app_update_retry_at:
+                return
+            try:
+                await self.updater.download(rel)
+            except UserError:
+                self._app_update_retry_at = now + APP_UPDATE_RETRY_SECONDS  # (the reason is in the status)
+                return
+        if mode != "auto" or self.updater.failed_recently(rel.version, now) or not self._quiet_for_update():
+            self._app_update_quiet_since = None
+            return
+        if self._app_update_quiet_since is None:
+            self._app_update_quiet_since = now
+            return
+        if now - self._app_update_quiet_since < APP_UPDATE_QUIET_SECONDS:
+            return
+        log.info("installing Oracle %s automatically (Oracle has been quiet)", rel.version)
+        try:
+            await self.updater.install(relaunch="tray")
+        except UserError:
+            self._app_update_quiet_since = None
+            self._app_update_retry_at = now + APP_UPDATE_RETRY_SECONDS
+
+    def app_update(self) -> dict[str, Any]:
+        """GET /api/app-update."""
+        return self.updater.info(self._app_update_mode())
+
+    async def check_app_update(self) -> dict[str, Any]:
+        """POST /api/app-update/check: look for a new version now."""
+        await self.updater.check()
+        return self.app_update()
+
+    async def install_app_update(self) -> None:
+        """POST /api/app-update/install: download (if needed) and install the new version now.
+        Returns once Setup has started; Setup then closes Oracle and starts the new one."""
+        rel = self.updater.latest
+        if rel is not None and rel.version in self.updater.skipped:
+            self.updater.unskip(rel.version)  # installing it by hand undoes "skip"
+        self._app_update_quiet_since = None
+        await self.updater.install(relaunch="window")
+
+    async def rollback_app_update(self) -> str:
+        """POST /api/app-update/rollback: go back to the version Oracle was updated from."""
+        self._app_update_quiet_since = None
+        return await self.updater.rollback(relaunch="window")
+
+    def skip_app_update(self, version: str) -> dict[str, Any]:
+        """POST /api/app-update/skip: don't install this version automatically."""
+        self.updater.skip(version)
+        return self.app_update()
 
     # ------------------------------------------------------------------
     # llama-server

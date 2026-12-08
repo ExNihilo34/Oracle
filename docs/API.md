@@ -56,9 +56,10 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/devices/pair-code` | pairing codes and API keys are made on the PC only |
 | `PATCH` / `DELETE /api/devices?id=...` for another device | a device may rename or remove itself |
 | `POST /api/engine/install` | installing or updating llama.cpp |
+| `POST /api/app-update/install`, `/rollback`, `/skip` | installing (or going back to) a version of Oracle restarts it; looking (`/check`) is fine |
 | `POST /api/remote` with a different mode | sending the current mode again is fine |
 | `POST /api/remote` with `resolve` or `target` | always, also when the mode stays the same: it changes what Tailscale shares |
-| `PUT /api/settings` changing `enginePath`, `engineBackend`, `remoteMode`, `requireLoginOnPC` or `startAtLogin` | values sent back unchanged are fine |
+| `PUT /api/settings` changing `enginePath`, `engineBackend`, `remoteMode`, `requireLoginOnPC`, `startAtLogin` or `appUpdates` | values sent back unchanged are fine |
 | `PUT /api/settings` changing `webSearch`, `webSearchDefault`, `searxngUrl`, `screenControl`, `screenConfirm`, `screenMaxActions`, `screenMaxMinutes` or `screenKeepDays` | what leaves the PC, and what may act on it; values sent back unchanged are fine |
 | `PUT /api/settings` adding to `modelFolders` | removing folders is fine |
 | `POST /api/models/find`, `POST /api/models/find/cancel` | looking for models on the PC's disks |
@@ -356,6 +357,39 @@ In chats (`GET`, and the answers to `POST` and `PATCH`), in the `snapshot`, `ste
 `"typed": <number of characters>`, and may give the wording for other readers in
 `"public": {"detail": "...", "ask": "..."}`. The gateway removes `public`, and replaces lines that
 begin `Type: ` or `after typing: ` in a screen step even when neither is given.)
+
+## Oracle's own updates (2.1.1)
+
+Oracle updates itself from its GitHub releases (`oracle/selfupdate.py`; the whole path is
+described at the top of that file). `Status.appUpdate` (absent before 2.1.1, and `"appUpdate"`
+in `features`):
+
+```json
+"appUpdate": { "state": "ready", "current": "2.1.1", "latest": "2.2.0", "canInstall": true,
+               "mode": "auto", "checkedAt": "2026-12-09T03:00:00Z" }
+```
+
+* `state`: `"current"` (nothing newer), `"checking"`, `"available"` (a newer version is out),
+  `"downloading"` (with `progress` 0..1), `"ready"` (downloaded and checked) or `"installing"`
+  (Setup has started; it closes Oracle and starts the new version).
+* `latest`: the newer version, when there is one. `skipped`: true when the owner went back from
+  it (or skipped it): it is then not installed automatically.
+* `canInstall`: false for Oracle run from source and for the portable copy; they only say that a
+  new version is out (`message` says what to do instead).
+* `mode`: the setting `appUpdates`: `"auto"` (download, and install once Oracle has had nothing to
+  do for 10 minutes), `"ask"` (download; install when asked) or `"off"` (no automatic checks).
+* `message`: the last problem in plain English (GitHub unreachable, a damaged download that was
+  deleted, an update that didn't finish).
+* `updatedFrom`, `updatedAt`, `updateKind` (`"update"` or `"rollback"`): set after Oracle was
+  updated (or went back), so a page can say so once and offer to go back.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/app-update` | The status above plus `notes` (the new version's release notes, Markdown), `url` (its page on GitHub), `publishedAt`, `size` (bytes) and `releasesUrl`. |
+| POST | `/api/app-update/check` | `{}` → as GET, after asking GitHub now. |
+| POST | `/api/app-update/install` | PC only. `{}` → 202 once Setup has started (it downloads and checks the installer first if needed). 409 when there is nothing to install or this Oracle can't install updates. |
+| POST | `/api/app-update/rollback` | PC only. `{}` → 202 `{"ok":true,"version":"2.1.1"}`: installs the version Oracle was updated from; the version left is skipped. |
+| POST | `/api/app-update/skip` | PC only. `{"version":"2.2.0"}` → as GET: that version isn't installed automatically. Installing it by hand undoes this. |
 
 ## Settings, engine, remote
 

@@ -103,7 +103,7 @@ class RemoteStatus(TypedDict, total=False):
 # What a PC's Oracle can do, as listed in Status.features. Clients show Projects, the tools menu
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
-FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads")
+FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -132,6 +132,22 @@ class ScreenStatus(TypedDict, total=False):
     public: dict  # {"ask": "..."}: what readers that are not the PC get instead (see Step.public)
 
 
+class AppUpdateStatus(TypedDict, total=False):
+    """Status.appUpdate (Oracle 2.1.1): Oracle's own updates from its GitHub releases."""
+    state: Literal["current", "checking", "available", "downloading", "ready", "installing"]
+    current: str  # the running version, "2.1.1"
+    latest: str  # the newer version found ("" / absent when there is none)
+    skipped: bool  # the owner went back from ``latest`` (or skipped it): not installed automatically
+    progress: float  # 0..1 while downloading
+    canInstall: bool  # this Oracle can install updates itself (the packaged Oracle.exe)
+    mode: Literal["auto", "ask", "off"]  # Settings → About → Updates (the setting appUpdates)
+    checkedAt: str  # ISO 8601: the last time GitHub was asked
+    message: str  # the last problem, in plain English
+    updatedFrom: str  # the version this Oracle was updated from (Settings offers to go back)
+    updatedAt: str  # ISO 8601
+    updateKind: Literal["update", "rollback"]
+
+
 class _StatusBase(TypedDict):
     app: AppInfo
     engine: EngineStatus
@@ -148,6 +164,7 @@ class Status(_StatusBase, total=False):
     screen: ScreenStatus  # absent = this PC has no screen control
     threads: ThreadsStatus  # what the project threads are doing (Oracle 2.1)
     memory: dict  # {"version": int, "learning": bool}: version changes when Oracle's memory changes
+    appUpdate: AppUpdateStatus  # Oracle's own updates (Oracle 2.1.1)
 
 
 # ---------------------------------------------------------------------------
@@ -725,7 +742,8 @@ class Settings(TypedDict, total=False):
     idleUnloadMinutes: int  # free GPU memory after idle minutes (0 = never)
     engineBackend: str  # auto | cuda | vulkan | cpu | hip | sycl | custom
     enginePath: str  # used when engineBackend == "custom"
-    checkUpdates: bool
+    checkUpdates: bool  # look for a newer llama.cpp once a day
+    appUpdates: Literal["auto", "ask", "off"]  # Oracle's own updates (default "auto"; only the PC may change it)
     digitalRain: bool  # the falling-glyph background animation is on (main pane, sign-in, setup)
     rainStrength: str  # "quiet" | "full": how strong the animation is
     sendWithEnter: bool  # Enter sends, Shift+Enter = new line (default True)
@@ -952,6 +970,13 @@ class Backend(Protocol):
     async def engine(self) -> EngineInfo: ...
     async def install_engine(self, backend: str = "auto") -> None: ...
     async def restart_server(self) -> None: ...
+
+    # Oracle's own updates (Oracle 2.1.1): GET /api/app-update and its POSTs
+    def app_update(self) -> dict[str, Any]: ...
+    async def check_app_update(self) -> dict[str, Any]: ...
+    async def install_app_update(self) -> None: ...
+    async def rollback_app_update(self) -> str: ...
+    def skip_app_update(self, version: str) -> dict[str, Any]: ...
 
     async def remote_status(self) -> RemoteStatus: ...
     async def set_remote_mode(self, mode: RemoteMode) -> RemoteStatus: ...
