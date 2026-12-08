@@ -515,7 +515,12 @@ class Toolkit:
 
     # -- the plan ---------------------------------------------------------------
 
-    async def plan(self, chat: Chat, *, from_pc: bool, model_id: str, force: str = "") -> RunPlan:
+    async def plan(self, chat: Chat, *, from_pc: bool, model_id: str, force: str = "",
+                   seat: bool = False) -> RunPlan:
+        """What one reply gets (``oracle.tools.ToolProvider``). ``seat`` (Oracle 2.3): the plan of
+        a council seat's request (``oracle.council``): the same prompt text (project knowledge,
+        a thread's part, artifacts, memory), but no tools, no screen control, and none of the
+        once-only notices (they belong to the final answer's plan)."""
         try:
             caps = await self._fetch_caps(model_id) if model_id else None
         except Exception:  # noqa: BLE001 - not known: no tools, the history sized as before
@@ -523,12 +528,15 @@ class Toolkit:
             caps = None
         known_ctx = caps.n_ctx if caps is not None and caps.n_ctx > 0 else 0
         n_ctx = known_ctx or ASSUMED_CTX
-        can_call = caps is not None and caps.tools
+        can_call = caps is not None and caps.tools and not seat
         newest = _newest_user(chat)
         newest_text = newest.get("content") if newest is not None and isinstance(newest.get("content"), str) else ""
         notices: list[str] = []
 
-        screen_ok, screen_notice = self._screen_gate(chat, from_pc=from_pc, model_id=model_id, caps=caps)
+        if seat:
+            screen_ok, screen_notice = False, ""
+        else:
+            screen_ok, screen_notice = self._screen_gate(chat, from_pc=from_pc, model_id=model_id, caps=caps)
         if chat.get("kind"):
             # A project's own chat or a thread works without anybody watching: it never gets the
             # mouse and keyboard, even if somebody switched screen control on in that chat.
@@ -540,7 +548,7 @@ class Toolkit:
 
         tools: list[Tool] = []
         switches = chat.get("tools") if isinstance(chat.get("tools"), dict) else {}
-        web_wanted = switches.get("web") is True and self._setting("webSearch") is True
+        web_wanted = switches.get("web") is True and self._setting("webSearch") is True and not seat
         if web_wanted:
             notice = self._switched_notice(chat, newest, from_pc)
             if notice:
@@ -568,9 +576,11 @@ class Toolkit:
                 role_text, role_tools = "", []
             tools += role_tools
         house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text)
+        if seat:
+            tools = []  # (a seat answers from what it is given; the final answer has the tools)
 
         force_tool, max_rounds = "", loop_mod.MAX_ROUNDS
-        wanted_tests = [t for t in self._test_tools if t.spec.name in newest_text]
+        wanted_tests = [t for t in self._test_tools if t.spec.name in newest_text] if not seat else []
         if wanted_tests and can_call:
             tools += wanted_tests[:1]
             force_tool, max_rounds = wanted_tests[0].spec.name, 1
@@ -615,6 +625,18 @@ class Toolkit:
             plan.verify = self._verifier(model_id)
             plan.refresh = self._refresher(model_id, n_ctx)
         return plan
+
+    def screen_armed(self, chat: Chat, *, from_pc: bool) -> bool:
+        """This reply would most likely be a screen run (screen control is switched on in the chat,
+        and the person wrote at the PC): the council sits it out. Only the cheap conditions."""
+        ctl = self.screen
+        chat_id = str(chat.get("id") or "")
+        if ctl is None or not chat_id or chat.get("kind") or not from_pc:
+            return False
+        try:
+            return bool(ctl.armed(chat_id)) and bool(ctl.enabled())
+        except Exception:  # noqa: BLE001
+            return False
 
     def _house(self, chat: Chat, *, n_ctx: int, newest_text: str, role_text: str = "") -> str:
         """Oracle's own words for the system message of an ordinary reply (``RunPlan.house_text``):

@@ -255,7 +255,7 @@ def test_the_new_settings_have_their_defaults() -> None:
     old = {key: value for key, value in settings.items() if key not in TOOL_DEFAULTS}
     opened = normalize({"settings": old})["settings"]
     assert {key: opened[key] for key in TOOL_DEFAULTS} == TOOL_DEFAULTS
-    assert config.INT_RANGES == {"screenMaxActions": (5, 30), "screenMaxMinutes": (2, 30)}
+    assert config.INT_RANGES == {"screenMaxActions": (5, 30), "screenMaxMinutes": (2, 30), "councilModelsAtOnce": (1, 3)}
     assert config.SCREEN_KEEP_DAYS == (0, 1, 7) and config.CHOICES["screenConfirm"] == ("each",)
 
 

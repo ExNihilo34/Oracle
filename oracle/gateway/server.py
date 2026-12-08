@@ -58,6 +58,7 @@ from oracle.gateway.auth import (
     is_json_request, json_response, read_json_object, single_header, utc_iso,
 )
 from oracle import artifacts as artifacts_mod
+from oracle import council as council_mod
 from oracle.artifacts import MSG_ARTIFACT_GONE, MSG_VERSION_GONE
 from oracle.memory import MSG_NOTE_GONE
 from oracle.schema import (
@@ -661,6 +662,15 @@ def _effort(body: dict[str, Any]) -> Optional[str]:
     return value
 
 
+def _council(body: dict[str, Any]) -> Optional[str]:
+    """The council style of send, regenerate, a queued message or a chat change: None when not
+    given (Oracle 2.3, oracle.council)."""
+    value = body.get("council")
+    if value is None:
+        return None
+    return council_mod.check_style(value)
+
+
 def _strict_int_query(request: web.Request, key: str, default: int, lo: int, hi: Optional[int] = None) -> int:
     """A whole number from the query, from ``lo`` to ``hi`` (400 otherwise; nothing is clamped)."""
     raw = request.query.get(key)
@@ -1210,9 +1220,10 @@ class _Api:
         project_id = _chat_project(body)
         tools = _chat_tools(body, r)
         effort = _effort(body)
+        council = _council(body)
         return self._chat(request, await self.backend.update_chat(
             chat_id, title=title, system_prompt=prompt, starred=starred, project_id=project_id, tools=tools,
-            from_pc=r.from_pc, by=_caller(r), effort=effort))
+            from_pc=r.from_pc, by=_caller(r), effort=effort, council=council))
 
     async def delete_chat(self, request: web.Request) -> web.Response:
         await self.backend.delete_chat(_chat_id(request))
@@ -1224,9 +1235,11 @@ class _Api:
         content, images = _message_body(body)
         force = _force(body)
         effort = _effort(body)
+        council = _council(body)
         r: AuthResult = request[AUTH_RESULT]
         message, assistant_id = await self.backend.send_message(
-            chat_id, content, images or None, from_pc=r.from_pc, via=_caller(r), force=force, effort=effort)
+            chat_id, content, images or None, from_pc=r.from_pc, via=_caller(r), force=force, effort=effort,
+            council=council)
         return json_response({"message": message, "assistantId": assistant_id})
 
     async def regenerate(self, request: web.Request) -> web.Response:
@@ -1234,8 +1247,9 @@ class _Api:
         body = await read_json_object(request, MAX_JSON_BODY)  # optional: older apps send none, or {}
         force = _force(body)
         effort = _effort(body)
+        council = _council(body)
         assistant_id = await self.backend.regenerate(chat_id, from_pc=request[AUTH_RESULT].from_pc, force=force,
-                                                     effort=effort)
+                                                     effort=effort, council=council)
         return json_response({"assistantId": assistant_id})
 
     async def stop(self, request: web.Request) -> web.Response:
@@ -1249,9 +1263,10 @@ class _Api:
         body = await read_json_object(request, MAX_SEND_BODY)
         content, images = _message_body(body)
         effort = _effort(body)
+        council = _council(body)
         r: AuthResult = request[AUTH_RESULT]
         queue, sent = await self.backend.queue_message(chat_id, content, images, from_pc=r.from_pc,
-                                                       via=_caller(r), effort=effort)
+                                                       via=_caller(r), effort=effort, council=council)
         out: dict[str, Any] = {"queue": queue}
         if sent is not None:
             out["sent"] = {"message": sent[0], "assistantId": sent[1]}

@@ -35,6 +35,7 @@ from datetime import datetime, timedelta
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
+from oracle import council as council_mod
 from oracle.chats import INTERRUPTED, STOPPED, ChatStore, clean_checklist, now_iso
 from oracle.schema import (
     MAX_CHECKLIST,
@@ -797,15 +798,22 @@ class ThreadRunner:
                                 "started will do.", 409)
             self._auto[project_id] = self._auto.get(project_id, 0) + 1
         web = self._web_default is not None and self._web_default()
+        council = "off"  # (Oracle 2.3: a thread convenes the council the way the chat that started it does)
         if parent_id:
             with contextlib.suppress(NotFound):
                 parent = await self._store.get_async(parent_id)
                 web = (parent.get("tools") or {}).get("web") is True
+                council = council_mod.chat_style(parent)
+        else:
+            home = self.project_chat_id(project_id)
+            if home:
+                with contextlib.suppress(NotFound):
+                    council = council_mod.chat_style(await self._store.get_async(home))
         info: dict[str, Any] = {"state": "queued", "task": task, "createdAt": self._created_now(), "startedBy": by}
         if parent_id:
             info["parentId"] = parent_id
         chat = self._store.create(title, "", project_id=project_id, tools={"web": True} if web else None, by="pc",
-                                  kind="thread", thread=info)
+                                  kind="thread", thread=info, council=council)
         self._touch()
         self._wake.set()
         return chat
