@@ -879,13 +879,13 @@ button) isn't off. Contract: docs/API.md, "The council". Words, rules and the ca
   (answer length, `Run seats at the same time`, models loaded at once, with a line about the
   PC's memory). Every change is saved at once (typed text after 0.7 s); the PC's 400 sentence
   shows when it can't keep one and the page goes back to what the PC has.
-* **Smoke test**: part `council` (`ORACLE_SMOKE_ONLY=council`) on a desktop and a phone: the
-  button and menu (keyboard and tap sizes), the Triumvirate live and finished, a turn opened,
-  the Magi outvoted and stopped, Off, a seat's links, Settings → Council (seats added and
-  removed, models, custom words, the Triumvirate's roles), the style of new chats and the button
-  switched off, and an older PC without the button. `tools/ui_preview.py` runs the real
-  `oracle/council.py` with scripted seats; words in the message steer it (`strict`/`lenient`,
-  `deny`, `critical`, `council fail`, `slow council`, `with links`).
+* **Smoke test**: part `council` (`ORACLE_SMOKE_ONLY=council`) on a desktop and a phone: the button
+  and menu (keyboard and tap sizes), the Triumvirate live and finished, a turn opened, the Magi
+  outvoted and stopped, Off, a Retry with a council (each version shows its own council), a seat's
+  links, Settings → Council (seats added and removed, models, custom words, the Triumvirate's
+  roles), the style of new chats and the button switched off, and an older PC without the button.
+  `tools/ui_preview.py` runs the real `oracle/council.py` with scripted seats; words in the message
+  steer it (`strict`/`lenient`, `deny`, `critical`, `council fail`, `slow council`, `with links`).
 
 ## Quality bar (check before calling it done)
 

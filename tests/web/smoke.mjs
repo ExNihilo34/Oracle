@@ -5674,6 +5674,26 @@ async function councilPart(browser, base, P) {
     assert(await card().evaluate((e) => e.hidden), 'an ordinary reply shows a council');
   });
 
+  await step(page, P, 'council: Retry with a council keeps the plain reply as a version; each shows its own', async () => {
+    // (Oracle 2.2's versions: ‹ 1 / 2 › goes between the replies, each with what wrote it.)
+    await pick('merge');
+    const id = await chatIdNow();
+    await until(async () => (await api('GET', `/api/chats/${id}`)).council === 'merge', 'the PC to keep Merge');
+    await tap(lastAssistant(page).getByRole('button', { name: 'Retry' }));
+    await waitReplyDone(page, 60000);
+    const nav = () => lastAssistant(page).locator('.msg-versions');
+    await nav().waitFor();
+    assert((await nav().innerText()).includes('2 / 2'), `the reply's arrows say ${await nav().innerText()}`);
+    assert(/^Council of \d/.test((await card().locator('.council-label').innerText()).trim()), 'the retried reply has no council row');
+    await shot(page, S, 'versions');
+    await tap(nav().getByRole('button', { name: 'Previous version' }));
+    await until(async () => (await nav().innerText()).includes('1 / 2'), 'the plain reply to come back');
+    await until(() => card().evaluate((e) => e.hidden), 'the plain reply to show no council');
+    await tap(nav().getByRole('button', { name: 'Next version' }));
+    await until(async () => (await nav().innerText()).includes('2 / 2'), 'the council\'s reply to come back');
+    await until(() => card().evaluate((e) => !e.hidden), 'its council row to come back');
+  });
+
   await step(page, P, 'council: a seat\'s link stays a link only to an address the chat holds', async () => {
     // (The PC checks a finished reply's links, never a seat's: the page holds them to the rule.)
     await pick('merge');
