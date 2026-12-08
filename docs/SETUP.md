@@ -243,6 +243,36 @@ there and it stops working at once.
 * **Background animation**: the falling green glyphs are back around the chat, never behind
   text. **Settings → General → Background animation**: **Off**, **Quiet** or **Full**.
 
+### 5a-3. Voice typing (new in 2.2)
+
+* **The first time**: press the **microphone** in the message box (left of the send arrow).
+  Oracle asks whether to download voice typing: the speech recognizer
+  [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a voice model, about 1.2 GB on a PC
+  with an NVIDIA graphics card (the best model, run on the card) and 100 to 300 MB without one.
+  A ring around the microphone shows how far the download got; you can keep chatting meanwhile.
+  **Settings → Voice** has the same download button.
+* **Talking**: press the microphone and speak. The buttons of the message box make room for a
+  bar with moving lines and a clock, and your words appear in the box as you go (the last few
+  words may still change while Oracle hears more). Talk as long as you like, with pauses; after
+  30 minutes it stops by itself and keeps the text. Then:
+  **✓** (or `Enter`) keeps the text in the box so you can change it before sending,
+  the **arrow** sends it right away, **✕** (or `Esc`) throws it away and puts back what was there.
+  Anything you had typed stays, and the spoken words go where the cursor was.
+* **On the phone**: the microphone works in Safari or Chrome over your Tailscale address (a
+  browser only allows the microphone on a secure `https://` address), and in the native iPhone
+  app. The first time, the phone asks whether Oracle may use the microphone: allow it. The phone
+  sends the sound to your PC, which writes it down, so it is just as good as on the PC.
+* **The first words take a moment** when voice typing hasn't been used for a while: Oracle loads
+  the voice model when you start talking ("Loading the voice model…") and unloads it after 10
+  minutes without use, so it doesn't take graphics memory away from the chat model.
+* **Settings → Voice**: **Quality** (Automatic, Fast, Balanced, Best; Automatic picks the best
+  this PC can run while you talk), **Language** (Automatic finds it by itself; choosing yours
+  helps with short sentences), and on the PC **Runs on** (graphics card or processor) and
+  **Remove** (deletes the download). Switching off **Microphone in the message box** hides the
+  button everywhere.
+* **Privacy**: the sound goes from the microphone to your PC and is thrown away once it is
+  written down. Nothing is sent to the internet, and other paired devices can't listen in.
+
 ### 5b. Screen control (on the PC only)
 
 The model can use the mouse and keyboard for short, simple jobs: open a program, change a setting

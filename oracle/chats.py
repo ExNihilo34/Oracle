@@ -157,7 +157,7 @@ _CHAT_KEYS = ("id", "title", "systemPrompt", "createdAt", "updatedAt", "starred"
               "projectId", "tools", "systemPromptBy", "effort", "queue", "kind", "thread")
 _MESSAGE_KEYS = ("id", "role", "content", "images", "reasoning", "modelId", "modelName", "createdAt",
                  "stats", "pending", "error", "truncated", "via", "steps", "sources", "notices", "stepsSummary",
-                 "effort", "retryEffort", "artifacts")
+                 "effort", "retryEffort", "artifacts", "spoken")
 _EDIT_KEYS = ("title", "systemPrompt", "starred", "projectId", "tools", "systemPromptBy", "effort", "kind",
               "thread")
 _STORED_EFFORTS = tuple(e for e in EFFORTS if e != "auto")  # "auto" is never stored: absent means it
@@ -560,6 +560,8 @@ def _clean_message(raw: Any) -> Optional[Message]:
     for key in ("effort", "retryEffort"):
         if raw.get(key) in _STORED_EFFORTS:
             msg[key] = raw[key]
+    if raw.get("spoken") is True and raw["role"] == "user":
+        msg["spoken"] = True
     refs = _clean_artifact_refs(raw.get("artifacts"))
     if refs:
         msg["artifacts"] = refs
@@ -772,6 +774,16 @@ def _picture_note(count: int) -> str:
     return "[picture]" if count == 1 else f"[{count} pictures]"
 
 
+# Added to the system message when the newest user message was said aloud (a voice conversation):
+# the reply will be read out by Oracle's voice, so it should sound like talking, not a document.
+SPOKEN_GUIDE = (
+    "The person is talking with you by voice, and your reply will be read aloud. Answer the way "
+    "you would speak: warm, natural sentences, usually two to four of them, and say more only "
+    "when they ask for detail. Don't use headings, lists, tables, links or emoji. If the answer "
+    "truly needs code, say what it does in a sentence first: code is shown in the chat but not read "
+    "aloud.")
+
+
 def _system_text(chat: Chat, system_extra: str = "") -> str:
     """The one system message of a request: the chat's own system prompt, then ``system_extra``."""
     system = chat.get("systemPrompt") if isinstance(chat.get("systemPrompt"), str) else ""
@@ -883,6 +895,8 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         turns.pop(0)
 
     system = _system_text(chat, system_extra)
+    if newest_user is not None and newest_user.get("spoken") is True:
+        system = f"{system}\n\n{SPOKEN_GUIDE}" if system else SPOKEN_GUIDE
     sizes = [sum(len(t) for t in parts) for _, parts, _ in turns]
     total = len(system) + sum(sizes)
     users = [i for i, t in enumerate(turns) if t[0] == "user"]
@@ -1852,13 +1866,15 @@ class ChatManager:
 
     async def send(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                    from_pc: bool = False, via: str = "", force: str = "",
-                   effort: Optional[str] = None) -> tuple[Message, str]:
+                   effort: Optional[str] = None, spoken: bool = False) -> tuple[Message, str]:
         """Add a user message and start writing the reply in the background.
 
         ``from_pc``: the message was sent at the PC itself. ``via`` says where from ("pc" or a
         device id) and is stored on the user message. ``force``: "" or the name of the tool
         the reply's first step must call. All three are for the tool provider. ``effort``: the
         thinking level (EFFORTS); it becomes the chat's level. None: the chat's own level.
+        ``spoken``: said aloud in a voice conversation; stored on the message, and the reply is
+        asked to be short and easy to listen to (``SPOKEN_GUIDE``).
 
         Returns ``(user_message, assistant_message_id)`` once both are saved.
         Raises NotFound, Busy (a reply is already being written in this chat)
@@ -1885,6 +1901,8 @@ class ChatManager:
                     user["images"] = clean_images
                 if isinstance(via, str) and via:
                     user["via"] = via[:MAX_VIA]
+                if spoken is True:
+                    user["spoken"] = True
                 level = chat_effort(chat) if effort is None else effort
                 pending = self._new_reply(now, level)
                 before = (chat["title"], chat["updatedAt"], len(chat["messages"]))

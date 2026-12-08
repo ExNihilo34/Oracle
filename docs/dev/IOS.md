@@ -234,6 +234,19 @@ Manual check on a phone before a release (the tests can't see layout or the stre
   year; installed through TestFlight each build lasts 90 days. Not needed for everyday use.
 * Until then (and always as a backup): the Home Screen web app.
 
+## Oracle 2.2 on the iPhone: voice typing
+
+`MicButton` sits in the composer's bottom row (only with `Features.voice` and an enabled
+`OracleStatus.voice` that is not `unavailable`), with a progress ring while the PC downloads it.
+The first tap on a PC that hasn't set it up asks once and starts `POST /api/voice/install`.
+`DictationController` records with `AVAudioEngine`, converts to 16 kHz mono 16-bit with
+`AVAudioConverter`, and sends a piece about every 0.9 s (`DictationAudioBody`); a piece whose
+answer got lost is sent again with the same `seq`. While it listens, `DictationBar` replaces the
+bottom row (✕, moving bars, clock, ✓, send) and the text field shows
+`VoiceText.compose(before:spoken:)`. The words and rules are in `VoiceText` (tested in
+`OracleTests/VoiceTextTests.swift`). The microphone permission text is
+`INFOPLIST_KEY_NSMicrophoneUsageDescription` in both build configurations and `project.yml`.
+
 ## Oracle 2.1 on the iPhone
 
 The native app shows a project's own chat and its threads in a section of the project's page

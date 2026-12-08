@@ -18,7 +18,7 @@ from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from oracle import APP_ID
-from oracle.schema import VOICE_DEVICES, VOICE_LANGUAGES, VOICE_QUALITIES
+from oracle.schema import SPEAK_SPEEDS, SPEAK_VOICE_IDS, TALK_MODES, VOICE_DEVICES, VOICE_LANGUAGES, VOICE_QUALITIES
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +55,7 @@ class Paths:
     artifacts_dir: Path  # artifacts/<artifactId>.json: what replies made, with every version
     memory_dir: Path  # memory/app/ and memory/projects/<projectId>/: notes, one .md file per subject
     voice_dir: Path  # voice/engine/<tag>-<cuda|cpu>/ (whisper.cpp) and voice/models/ (Whisper models)
+    speech_dir: Path  # speech/<voice pack>/ (Oracle's voice: Kokoro and voices for other languages)
 
     @classmethod
     def at(cls, root: os.PathLike | str) -> Paths:
@@ -78,6 +79,7 @@ class Paths:
             artifacts_dir=r / "artifacts",
             memory_dir=r / "memory",
             voice_dir=r / "voice",
+            speech_dir=r / "speech",
         )
 
     @classmethod
@@ -176,6 +178,12 @@ def default_settings() -> dict[str, Any]:
         "voiceQuality": "auto",  # auto | fast | balanced | best
         "voiceLanguage": "auto",  # auto (detected) or a language code (schema.VOICE_LANGUAGES)
         "voiceDevice": "auto",  # auto | gpu | cpu; only the PC can change it
+        # Voice conversations (Oracle 2.2): talk with Oracle, which answers aloud.
+        "talk": True,
+        "speakVoice": "af_heart",  # schema.SPEAK_VOICE_IDS; af_heart = warm and calm
+        "speakSpeed": "unhurried",  # slow | unhurried | natural | brisk
+        "talkMode": "hands-free",  # hands-free (a pause ends your turn) | push (hold to talk)
+        "talkInterrupt": True,  # talking while Oracle speaks stops it
         # Tools. Only the PC itself may change these (oracle.gateway.server.PC_ONLY_SETTINGS).
         "webSearch": True,  # the master switch: off = no chat can search the web
         "webSearchDefault": False,  # new chats start with web search switched on
@@ -219,6 +227,9 @@ CHOICES = _CHOICES = {
     "voiceQuality": VOICE_QUALITIES,
     "voiceLanguage": VOICE_LANGUAGES,
     "voiceDevice": VOICE_DEVICES,
+    "speakVoice": SPEAK_VOICE_IDS,
+    "speakSpeed": SPEAK_SPEEDS,
+    "talkMode": TALK_MODES,
 }
 
 

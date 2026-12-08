@@ -645,6 +645,27 @@ write 12 replies by itself and the project chat may start 6 threads between two 
 person. "Stop" wins also when it arrives just as a thread's turn begins. A finished thread's
 summary is saved in the project's memory under "Thread results".
 
+## oracle/voice.py  (2.2)
+
+Voice typing. `Voice(root, temp_dir, settings=, hardware=, changed=, log_sink=, ...)`:
+`status()` (`Status.voice`), `install()` / `cancel_install()` / `remove()`, `open(owner)`,
+`add_audio(id, owner, seq, pcm, final=)`, `cancel(id, owner)`, `settings_changed()`, `close()`.
+Pure helpers: `resolve_device`, `resolve_quality`, `model_for`, `pick_build` (the newest
+whisper.cpp release with a CUDA build the driver can run, or the CPU build), `find_cut` (the
+middle of the longest pause), `clean_text`, `drop_invented`. `WhisperServer` runs one
+`whisper-server` on 127.0.0.1 (`/health`, `/inference` with `verbose_json`) in a job object; a
+graphics-card start that fails is retried on the processor. `ORACLE_WHISPER_SERVER` names a
+program to use instead of a download; `ORACLE_VOICE_TINY=1` picks the tiny English model (CI);
+`ORACLE_TEST_WHISPER` (in `app.py`) runs `tools/mockwhisper.py` with this Python.
+
+## tools/mockwhisper.py
+
+A fake `whisper-server`: a loud stretch of a sine tone is one word, 300 Hz + 25 Hz × n is `wN`
+(`speech(words, pauses=)` makes such audio, `hear(pcm)` reads it back), so tests can check that a
+long dictation comes back as every word once, in order. Silence answers "Thank you." with a high
+`no_speech_prob`. `--fail-gpu` exits like a CUDA out-of-memory start without `-ng`;
+`--load-seconds`, `--delay`; `MOCKWHISPER_LOG` logs every request.
+
 ## oracle/tools/files.py
 `SearchFilesTool(store, project_id, k=3)` (`search_files`) and `ReadFileTool(store, project_id)`
 (`read_file`), kind "files", specs as in design 2.6. Arguments are read leniently (`query`/`q`/
@@ -1694,6 +1715,8 @@ second later),
 something else already shared on the PC's address, in the real `oracle.remote` words; also
 `--remote-conflict KIND` at start. `POST /api/remote` with `resolve` then behaves like the gateway:
 takes a moment, 403 for a paired device, a refusal for `refuse`, the conflict again for `changed`),
+`--voice missing|ready` (voice typing starts not set up, the default, or ready; its download
+takes about 2 seconds, and a dictation "hears" a fixed sentence, three words per loud second),
 `screen` (a JSON body: `features`, `enabled`, `checked`, `model`, `available`, `check`, `test`,
 `hold`, `release`, `stop`; screen control with the real sentences of `oracle.screen`, a run that
 looks, opens Notepad, types and saves, and the gateway's 423 and redaction for other devices).

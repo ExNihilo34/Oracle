@@ -40,6 +40,7 @@ from oracle import remote as remote_mod
 from oracle import screen as screen_mod
 from oracle import threads as threads_mod
 from oracle import toolkit as toolkit_mod
+from oracle import speech as speech_mod
 from oracle import voice as voice_mod
 from oracle import websearch
 from oracle.config import (
@@ -115,6 +116,8 @@ _SETTING_LABELS = {
     "memoryAuto": "Updating the memory",
     "voice": "Voice typing", "voiceQuality": "Voice typing quality", "voiceLanguage": "The language you speak",
     "voiceDevice": "Where voice typing runs",
+    "talk": "Voice conversations", "speakVoice": "Oracle's voice", "speakSpeed": "How fast Oracle speaks",
+    "talkMode": "How you take turns", "talkInterrupt": "Interrupt by talking",
     "webSearch": "Web search", "webSearchDefault": "Web search in new chats",
     "searxngUrl": "The address of your own search service", "screenControl": "Screen control",
     "screenMaxActions": "Actions per screen run", "screenMaxMinutes": "Minutes per screen run",
@@ -348,6 +351,11 @@ class App:
             self.paths.voice_dir, self.paths.temp_dir, settings=lambda: self.config.get()["settings"],
             hardware=lambda: self._hw, changed=self._emit, log_sink=self.voice_log,
             server_command=[sys.executable, mock] if mock else None)
+        # Oracle 2.2: Oracle's own voice for voice conversations (Kokoro through sherpa-onnx, in a
+        # helper process started when Oracle first speaks). Its lines go to the voice log too.
+        self.speech = speech_mod.Speech(
+            self.paths.speech_dir, self.paths.temp_dir, settings=lambda: self.config.get()["settings"],
+            hardware=lambda: self._hw, changed=self._emit, log_sink=self.voice_log)
         cfg = self.config.get()
         # remote.json remembers the port last shared through Tailscale, so that share is still
         # recognised as Oracle's own after the port changes (--port).
@@ -411,6 +419,10 @@ class App:
             await asyncio.wait_for(self.voice.close(), 15)
         except Exception:  # noqa: BLE001
             log.exception("stopping voice typing failed")
+        try:
+            await asyncio.wait_for(self.speech.close(), 15)
+        except Exception:  # noqa: BLE001
+            log.exception("stopping Oracle's voice failed")
         stopped = await self._stop_supervisor(None)
         self.caps.forget_all()  # (ends a question to llama.cpp that may still be under way)
         if self.toolkit is not None:
@@ -535,13 +547,14 @@ class App:
             "memory": {"version": self._memory_rev, "learning": self.keeper.learning},
             "threads": self.threads.status(),
             "voice": self.voice.status(),
+            "speech": self.speech.status(),
         }
 
     def _features(self) -> list[str]:
         """Status.features: the parts of the toolkit this Oracle really has. Clients show
         Projects, the tools menu and the screen-control banner only for a name listed here."""
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
-        return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory", "threads", "voice"]
+        return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory", "threads", "voice", "talk"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -881,6 +894,23 @@ class App:
 
     async def dictation_cancel(self, dictation_id: str, owner: str) -> None:
         self.voice.cancel(dictation_id, owner)
+
+    # -- voice conversations (Oracle 2.2): Oracle's voice ------------------------------------
+
+    async def install_speech(self, language: str = "") -> None:
+        self.speech.install(language)
+
+    async def cancel_speech_install(self) -> None:
+        await self.speech.cancel_install()
+
+    async def remove_speech(self) -> None:
+        await self.speech.remove()
+
+    async def speak(self, text: str, *, voice: str = "", language: str = "", speed: str = "") -> bytes:
+        return await self.speech.speak(text, voice=voice, language=language, speed=speed)
+
+    async def warm_speech(self) -> None:
+        await self.speech.warm()
 
     async def engine(self) -> EngineInfo:
         cfg = self.config.get()
@@ -2179,7 +2209,7 @@ class App:
 
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                            from_pc: bool = False, via: str = "", force: str = "",
-                           effort: Optional[str] = None) -> tuple[Message, str]:
+                           effort: Optional[str] = None, spoken: bool = False) -> tuple[Message, str]:
         await self._check_force(chat_id, force)
         if images and not self._model_vision(self.config.get()["lastModelId"]):
             raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
@@ -2188,7 +2218,7 @@ class App:
         await self.threads.person_writes(chat_id)  # (a thread that waited for an answer goes on)
         try:
             sent = await self.chat_manager.send(chat_id, content, images or [], from_pc=from_pc, via=via,
-                                                force=force, effort=effort)
+                                                force=force, effort=effort, spoken=spoken)
         except BaseException:
             await self.threads.person_gave_up(chat_id)
             raise
@@ -2834,6 +2864,8 @@ class App:
             self._spawn(asyncio.to_thread(self.screen.purge))
         if any(new.get(k) != old.get(k) for k in ("voice", "voiceQuality", "voiceLanguage", "voiceDevice")):
             self.voice.settings_changed()
+        if any(new.get(k) != old.get(k) for k in ("talk", "speakVoice", "speakSpeed")):
+            self.speech.settings_changed()
         if (new["idleUnloadMinutes"] != old["idleUnloadMinutes"]
                 or (new["engineBackend"] == "custom") != (old["engineBackend"] == "custom")
                 or new.get("enginePath") != old.get("enginePath")):

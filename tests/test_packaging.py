@@ -897,7 +897,7 @@ def test_pdf_reading_is_pinned_and_bundled():
     assert hidden and {"oracle.extract", "oracle.projects", "oracle.tools.files"} <= set(
         re.findall(r'"([^"]+)"', hidden.group(1)))
     assert '*collect_submodules("pypdf")' in hidden.group(1)
-    assert "from PyInstaller.utils.hooks import collect_submodules" in spec
+    assert re.search(r"from PyInstaller\.utils\.hooks import .*\bcollect_submodules\b", spec)
 
 
 def test_pyproject_and_requirements_name_the_same_dependencies():
@@ -977,3 +977,21 @@ def test_ci_names_the_release_files_after_the_app_version():
     assert _iss_setup("OutputBaseFilename") == "Oracle-Setup-v{#AppVersion}"
     assert "dist/Oracle-Setup-v${{ steps.ver.outputs.version }}.exe" in text
     assert "dist/Oracle-v${{ steps.ver.outputs.version }}-portable.zip" in text
+
+
+def test_oracles_voice_is_pinned_and_bundled():
+    """Oracle's voice (oracle.speech) runs sherpa-onnx in "Oracle.exe --speak-worker": the
+    package, its compiled module and onnxruntime's DLLs must be inside Oracle.exe, and the
+    version must stay on 1.13.x (2.0.x has no espeak frontend, so the voices can't speak)."""
+    from oracle import main as main_mod
+    from oracle import speech
+
+    pins = _locked()
+    assert pins.get("sherpa-onnx", (0,))[:2] == (1, 13) and pins.get("sherpa-onnx-core") == pins["sherpa-onnx"]
+    assert any(r.startswith("sherpa-onnx>=") for r in _requirements("requirements.txt"))
+    spec = (ROOT / "packaging" / "oracle.spec").read_text(encoding="utf-8")
+    assert '"oracle.speech"' in spec and 'collect_submodules("sherpa_onnx")' in spec
+    assert 'binaries=collect_dynamic_libs("sherpa_onnx")' in spec
+    assert re.search(r"from PyInstaller\.utils\.hooks import .*\bcollect_dynamic_libs\b", spec)
+    assert '"numpy"' in spec  # still left out: Oracle's voice doesn't need it
+    assert main_mod.SPEAK_FLAG == speech.WORKER_FLAG

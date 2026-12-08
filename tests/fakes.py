@@ -196,6 +196,15 @@ class FakeBackend:
                                       "device": "gpu", "language": "auto", "running": False, "sessions": 0}
         self.dictations: dict[str, dict[str, Any]] = {}
         self.install_seconds = 0.6  # how long the fake download of voice typing takes
+        # Voice conversations (Oracle 2.2): Status.speech, and what Oracle was asked to say.
+        from oracle import speech as _speech
+
+        self.speech: dict[str, Any] = {
+            "state": "ready", "running": False, "languages": ["en", "zh"],
+            "voices": [{"id": v.id, "name": v.name, "description": v.description, "accent": v.accent,
+                        "gender": v.gender} for v in _speech.SPEAK_VOICES]}
+        self.spoken: list[dict[str, Any]] = []  # {"text", "voice", "language", "speed"} per /api/speech
+        self.speak_seconds_per_word = 0.12
         self.web_providers: list[dict[str, Any]] = [
             {"id": "duckduckgo", "name": "DuckDuckGo", "state": "ok", "message": "DuckDuckGo: working", "until": ""},
             {"id": "mojeek", "name": "Mojeek", "state": "unknown", "message": "Mojeek: not tried yet", "until": ""}]
@@ -258,6 +267,9 @@ class FakeBackend:
                        "active": self.locked or bool(self.screen.get("active"))},
             "voice": {**copy.deepcopy(self.voice), "enabled": self._settings.get("voice") is not False,
                       "sessions": len(self.dictations)},
+            "speech": {**copy.deepcopy(self.speech), "enabled": self._settings.get("talk") is not False,
+                       "voice": self._settings.get("speakVoice") or "af_heart",
+                       "speed": self._settings.get("speakSpeed") or "unhurried"},
         }
 
     def status(self) -> dict[str, Any]:
@@ -449,9 +461,9 @@ class FakeBackend:
 
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                            from_pc: bool = False, via: str = "", force: str = "",
-                           effort: Optional[str] = None) -> tuple[dict[str, Any], str]:
+                           effort: Optional[str] = None, spoken: bool = False) -> tuple[dict[str, Any], str]:
         self._call("send_message", chat_id, content, images, from_pc=from_pc, via=via, force=force,
-                   **_given(effort=effort))
+                   **_given(effort=effort), **({"spoken": True} if spoken else {}))
         chat = self._chat(chat_id)
         if chat_id in self._tasks:
             raise UserError("Oracle is still writing a reply in this chat.", 409)
@@ -463,6 +475,8 @@ class FakeBackend:
             user["via"] = via
         if images:
             user["images"] = list(images)
+        if spoken:
+            user["spoken"] = True
         chat["messages"].append(user)
         if not chat["title"]:
             chat["title"] = content.strip().splitlines()[0][:60] if content.strip() else "Image"
@@ -1089,6 +1103,63 @@ class FakeBackend:
             self.dictations.pop(dictation_id, None)
             self.publish()
 
+    # -- voice conversations: Oracle's voice ---------------------------------
+
+    async def install_speech(self, language: str = "") -> None:
+        self._call("install_speech", language)
+        if self.speech.get("state") == "installing":
+            return
+        self.speech.update(state="installing", progress=0.0, message="Downloading Oracle's voice… 0 / 334 MB")
+        self.speech.pop("downloadMB", None)
+        self.publish()
+
+        async def finish() -> None:
+            steps = 4
+            for i in range(1, steps + 1):
+                await asyncio.sleep(self.install_seconds / steps)
+                if self.speech.get("state") != "installing":
+                    return
+                self.speech.update(progress=i / steps, message=f"Downloading Oracle's voice… {i * 83} / 334 MB")
+                self.publish()
+            self.speech.update(state="ready", message="")
+            self.speech.pop("progress", None)
+            self.publish()
+
+        self._tasks["speech-install"] = asyncio.ensure_future(finish())
+
+    async def cancel_speech_install(self) -> None:
+        self._call("cancel_speech_install")
+        if self.speech.get("state") == "installing":
+            self.speech.update(state="missing", downloadMB=334, message="")
+            self.speech.pop("progress", None)
+            self.publish()
+
+    async def remove_speech(self) -> None:
+        self._call("remove_speech")
+        self.speech.update(state="missing", downloadMB=334, running=False)
+        self.publish()
+
+    async def speak(self, text: str, *, voice: str = "", language: str = "", speed: str = "") -> bytes:
+        self._call("speak", text)
+        from oracle import speech as _speech
+
+        if self._settings.get("talk") is False:
+            raise UserError(_speech.MSG_OFF, 409)
+        if self.speech.get("state") != "ready":
+            raise UserError(_speech.MSG_NOT_READY, 409)
+        said = _speech.speakable(text)
+        self.spoken.append({"text": said, "voice": voice, "language": language, "speed": speed})
+        if not self.speech.get("running"):
+            self.speech["running"] = True
+            self.publish()
+        return fake_wav(len(said.split()) * self.speak_seconds_per_word)
+
+    async def warm_speech(self) -> None:
+        self._call("warm_speech")
+        if self.speech.get("state") == "ready" and not self.speech.get("running"):
+            self.speech["running"] = True
+            self.publish()
+
     async def remote_status(self) -> dict[str, Any]:
         self._call("remote_status")
         return copy.deepcopy(self._remote)
@@ -1230,3 +1301,21 @@ def create_echo_app() -> web.Application:
 
     app.router.add_route("*", "/{tail:.*}", handle)
     return app
+
+
+def fake_wav(seconds: float, rate: int = 24000) -> bytes:
+    """A quiet 330 Hz tone as a 16-bit mono WAV: what the fake Oracle "says"."""
+    import io
+    import math
+    import struct
+    import wave
+
+    n = max(1, int(seconds * rate))
+    frames = b"".join(struct.pack("<h", int(3000 * math.sin(2 * math.pi * 330 * i / rate))) for i in range(n))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(frames)
+    return buf.getvalue()

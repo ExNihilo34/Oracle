@@ -4,7 +4,7 @@
 import re
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo,
     StringFileInfo,
@@ -42,12 +42,16 @@ a = Analysis(  # noqa: F821
     [str(ROOT / "packaging" / "launcher.py")],
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "oracle" / "web"), "oracle/web")],
+    binaries=collect_dynamic_libs("sherpa_onnx"),
     # launcher.py imports oracle.main (and, for --cleanup-remote, oracle.remote) inside functions;
     # oracle.main imports oracle.extract only for "Oracle.exe --extract", which imports pypdf
     # only when a PDF is read (and pypdf picks some of its own modules at run time). truststore
     # (certificate checks for the web tools) is imported when the first web tool runs.
+    # oracle.speech (Oracle's voice, "Oracle.exe --speak-worker") imports sherpa_onnx, whose
+    # compiled module and onnxruntime DLLs live in sherpa_onnx/lib.
     hiddenimports=["pystray._win32", "oracle.main", "oracle.app", "oracle.gateway", "oracle.remote",
                    "oracle.extract", "oracle.projects", "oracle.tools.files", "oracle.screen", "oracle.winscreen",
+                   "oracle.speech", *collect_submodules("sherpa_onnx"),
                    *collect_submodules("pypdf"), *collect_submodules("truststore")],
     excludes=["tkinter", "unittest", "pydoc", "test", "lib2to3", "IPython", "numpy"],
     noarchive=False,

@@ -103,7 +103,7 @@ class RemoteStatus(TypedDict, total=False):
 # What a PC's Oracle can do, as listed in Status.features. Clients show Projects, the tools menu
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
-FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "voice")
+FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "voice", "talk")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -149,6 +149,7 @@ class Status(_StatusBase, total=False):
     threads: ThreadsStatus  # what the project threads are doing (Oracle 2.1)
     memory: dict  # {"version": int, "learning": bool}: version changes when Oracle's memory changes
     voice: VoiceStatus  # voice typing (Oracle 2.2)
+    speech: SpeechStatus  # Oracle's own voice, for voice conversations (Oracle 2.2)
 
 
 # Voice typing (Oracle 2.2): Settings.voiceQuality, voiceDevice and voiceLanguage.
@@ -173,6 +174,28 @@ class VoiceStatus(TypedDict, total=False):
     running: bool  # the recognizer is loaded right now
     sessions: int  # dictations going on
     note: str  # e.g. it had to move to the processor
+
+
+# Voice conversations (Oracle 2.2): Settings.speakVoice, speakSpeed and talkMode.
+SPEAK_VOICE_IDS = ("af_heart", "bf_emma", "af_nicole", "af_bella", "bf_isabella", "af_sarah", "am_michael",
+                   "bm_george", "am_fenrir", "bm_daniel")  # oracle.speech.SPEAK_VOICES (a test compares them)
+SPEAK_SPEEDS = ("slow", "unhurried", "natural", "brisk")
+TALK_MODES = ("hands-free", "push")
+
+
+class SpeechStatus(TypedDict, total=False):
+    """Oracle's voice as every device sees it (Status.speech)."""
+
+    enabled: bool  # Settings.talk: the voice conversation button is shown
+    state: str  # "missing" (needs its one-time download) | "installing" | "ready" | "failed" | "unavailable"
+    message: str  # plain English: what is happening, or why it failed / can't be used
+    progress: float  # 0..1 while installing
+    downloadMB: int  # about this many MB to download ("missing", "failed")
+    voice: str  # Settings.speakVoice
+    speed: str  # Settings.speakSpeed
+    running: bool  # the voice is loaded right now
+    voices: list[dict]  # [{"id", "name", "description", "accent": "us"|"gb", "gender": "f"|"m"}]
+    languages: list[str]  # languages Oracle can say aloud right now (others download when first heard)
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +403,7 @@ class Message(TypedDict, total=False):
     effort: str  # assistant: the thinking level it was written with ("off" ... "high"); absent = "auto"
     retryEffort: str  # assistant: the level its "used all its room for thinking" error suggests trying
     artifacts: list[ArtifactRef]  # assistant: the artifacts in this reply's text, in order (Oracle 2.1)
+    spoken: bool  # user messages: said aloud in a voice conversation (Oracle 2.2); absent = typed
 
 
 # ---------------------------------------------------------------------------
@@ -762,6 +786,12 @@ class Settings(TypedDict, total=False):
     voiceQuality: str  # one of VOICE_QUALITIES (default "auto")
     voiceLanguage: str  # one of VOICE_LANGUAGES (default "auto": detected)
     voiceDevice: str  # one of VOICE_DEVICES (default "auto"); only the PC can change it
+    # Voice conversations (Oracle 2.2)
+    talk: bool  # the voice conversation button is shown (default True)
+    speakVoice: str  # one of SPEAK_VOICE_IDS (default "af_heart": warm and calm)
+    speakSpeed: str  # one of SPEAK_SPEEDS (default "unhurried")
+    talkMode: str  # one of TALK_MODES (default "hands-free": a pause ends your turn; "push": hold to talk)
+    talkInterrupt: bool  # talking while Oracle speaks stops it (default True)
     # Tools (all of them can only be changed on the PC itself)
     webSearch: bool  # web search can be switched on in chats (default True); off: no chat searches
     webSearchDefault: bool  # new chats start with web search switched on (default False)
@@ -878,10 +908,11 @@ class Backend(Protocol):
     async def delete_chat(self, chat_id: str) -> None: ...
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                            from_pc: bool = False, via: str = "", force: str = "",
-                           effort: Optional[str] = None) -> tuple[Message, str]:
+                           effort: Optional[str] = None, spoken: bool = False) -> tuple[Message, str]:
         """``force``: "" or "web_search" (the reply's first step must be a search; 409 with a
         plain sentence when that isn't possible in this chat). ``effort``: None = the chat's own
-        level, else one of EFFORTS, which also becomes the chat's level."""
+        level, else one of EFFORTS, which also becomes the chat's level. ``spoken``: the message
+        was said in a voice conversation (the reply is written to be heard)."""
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
                          effort: Optional[str] = None) -> str: ...
     async def stop_generation(self, chat_id: str) -> None: ...
@@ -990,6 +1021,13 @@ class Backend(Protocol):
     async def dictation_audio(self, dictation_id: str, owner: str, seq: int, pcm: bytes, *,
                               final: bool = False) -> dict: ...
     async def dictation_cancel(self, dictation_id: str, owner: str) -> None: ...
+    # Voice conversations (Oracle 2.2): Oracle's voice.
+    async def install_speech(self, language: str = "") -> None: ...
+    async def cancel_speech_install(self) -> None: ...
+    async def speak(self, text: str, *, voice: str = "", language: str = "", speed: str = "") -> bytes:
+        """A WAV file of ``text`` read aloud (UserError 409 when the voice isn't ready or is off)."""
+    async def warm_speech(self) -> None: ...
+    async def remove_speech(self) -> None: ...
     async def install_engine(self, backend: str = "auto") -> None: ...
     async def restart_server(self) -> None: ...
 

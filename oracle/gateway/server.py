@@ -168,6 +168,8 @@ MSG_PC_ONLY_SHOTS = "Screenshots of screen control can only be seen on the PC it
 MSG_PC_ONLY_SHOTS_DELETE = "Screenshots of screen control can only be deleted on the PC itself."
 MSG_PC_ONLY_DIAGNOSE = "The test report can only be made on the PC itself."
 MSG_PC_ONLY_VOICE = "Voice typing can only be removed on the PC itself."
+MSG_PC_ONLY_SPEECH = "Oracle's voice can only be removed on the PC itself."
+MSG_SPEAK = "“text” must be text to say (at most 1,200 characters); “voice”, “language” and “speed” are optional."
 MSG_DICTATION_GONE = "That dictation has ended. Press the microphone to start again."
 MSG_AUDIO = "“audio” must be base64 text of 16 kHz mono 16-bit audio, “seq” a whole number from 1."
 # One piece of audio: 25 seconds of 16 kHz 16-bit mono (800 KB) as base64 inside JSON.
@@ -1232,9 +1234,13 @@ class _Api:
         content, images = _message_body(body)
         force = _force(body)
         effort = _effort(body)
+        spoken = body.get("spoken", False)
+        if not isinstance(spoken, bool):
+            raise UserError("“spoken” must be true or false.", 400)
         r: AuthResult = request[AUTH_RESULT]
         message, assistant_id = await self.backend.send_message(
-            chat_id, content, images or None, from_pc=r.from_pc, via=_caller(r), force=force, effort=effort)
+            chat_id, content, images or None, from_pc=r.from_pc, via=_caller(r), force=force, effort=effort,
+            **({"spoken": True} if spoken else {}))
         return json_response({"message": message, "assistantId": assistant_id})
 
     async def regenerate(self, request: web.Request) -> web.Response:
@@ -1679,6 +1685,43 @@ class _Api:
         await self.backend.remove_voice()
         return _ok()
 
+    # -- voice conversations (Oracle 2.2): Oracle's voice -------------------
+    #
+    # Every paired device may hear Oracle speak and start the one-time download (Kokoro, from
+    # sherpa-onnx's releases, checked against a fixed checksum). Removing it is for the PC only.
+
+    async def speak(self, request: web.Request) -> web.Response:
+        body = await read_json_object(request, MAX_JSON_BODY)
+        text = body.get("text")
+        opts = {k: body.get(k, "") for k in ("voice", "language", "speed")}
+        if (not isinstance(text, str) or not text.strip() or len(text) > 4000
+                or not all(isinstance(v, str) and len(v) <= 40 for v in opts.values())):
+            raise UserError(MSG_SPEAK, 400)
+        wav = await self.backend.speak(text, **opts)
+        return web.Response(body=wav, content_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    async def warm_speech(self, request: web.Request) -> web.Response:
+        await read_json_object(request, MAX_JSON_BODY)
+        await self.backend.warm_speech()
+        return _ok()
+
+    async def install_speech(self, request: web.Request) -> web.Response:
+        body = await read_json_object(request, MAX_JSON_BODY)
+        language = body.get("language", "")
+        if not isinstance(language, str) or len(language) > 10:
+            raise UserError("“language” must be a language code such as “es”.", 400)
+        await self.backend.install_speech(language)
+        return _ok(202)
+
+    async def cancel_speech_install(self, request: web.Request) -> web.Response:
+        await self.backend.cancel_speech_install()
+        return _ok()
+
+    async def remove_speech(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SPEECH)
+        await self.backend.remove_speech()
+        return _ok()
+
     @staticmethod
     def _owner(request: web.Request) -> str:
         r = request[AUTH_RESULT]
@@ -1882,6 +1925,11 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_post("/api/dictation", api.dictation_open)
     r.add_post("/api/dictation/{id}/audio", api.dictation_audio)
     r.add_delete("/api/dictation/{id}", api.dictation_cancel)
+    r.add_post("/api/speech", api.speak)
+    r.add_post("/api/speech/warm", api.warm_speech)
+    r.add_post("/api/speech/install", api.install_speech)
+    r.add_post("/api/speech/install/cancel", api.cancel_speech_install)
+    r.add_delete("/api/speech", api.remove_speech)
     r.add_get("/api/engine", api.engine)
     r.add_post("/api/engine/install", api.install_engine)
     r.add_post("/api/server/restart", api.restart_server)

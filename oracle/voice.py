@@ -571,7 +571,111 @@ class Dictation:
 # ---------------------------------------------------------------------------
 
 
-class Voice:
+class Downloads:
+    """Resumable downloads with progress, for voice typing and the speaking voice (oracle.speech).
+    Needs ``root``, ``changed``, ``_session_factory``, ``retry_delay``, ``download_retries``,
+    ``_install`` and ``_progress_at``."""
+
+    root: Path
+    changed: Callable[[], None]
+    _session_factory: Callable[[], aiohttp.ClientSession]
+    retry_delay: float
+    download_retries: int
+    _install: dict[str, Any]
+    _progress_at: float
+
+    def _progress(self, done: int, total: int, message: str) -> None:
+        self._install = {"progress": min(1.0, done / total) if total > 0 else 0.0, "message": message}
+        now = time.monotonic()
+        if now - self._progress_at > 0.25:
+            self._progress_at = now
+            self.changed()
+
+    def _check_space(self, need: int) -> None:
+        try:
+            free = shutil.disk_usage(self.root).free
+        except OSError:
+            return
+        if need and free < need + 200 * 1024 * 1024:
+            raise UserError(f"There isn't enough free disk space for voice typing. It needs about "
+                            f"{need // (1024 * 1024) + 200} MB but only {free // (1024 * 1024)} MB are free.", 507)
+
+    async def _download(self, url: str, dest: Path, size: int, digest: str, label: str,
+                        done_before: int, total: int) -> Path:
+        """Download ``url`` into ``dest`` (resuming ``dest``.part), checking size and sha256."""
+        part = dest.with_name(dest.name + ".part")
+        failures = 0
+
+        def show(have: int) -> None:
+            mb = (done_before + have) // (1024 * 1024)
+            whole = f" / {total // (1024 * 1024)} MB" if total else " MB"
+            self._progress(done_before + have, total, f"Downloading {label}… {mb}{whole}")
+
+        async with self._session_factory() as session:
+            while True:
+                have = part.stat().st_size if part.exists() else 0
+                if size and have > size:
+                    await asyncio.to_thread(part.unlink)
+                    have = 0
+                if size and have == size:
+                    break
+                headers = {"User-Agent": USER_AGENT}
+                if have:
+                    headers["Range"] = f"bytes={have}-"
+                try:
+                    complete = await self._fetch(session, url, part, have, size, headers, show)
+                except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                    complete = False
+                    log.info("voice download interrupted: %r", e)
+                if complete:
+                    break
+                failures += 1
+                if failures > self.download_retries:
+                    raise UserError(f"The download of {label} keeps getting interrupted. Check your internet "
+                                    "connection and try again; Oracle continues where it stopped.", 503)
+                await asyncio.sleep(min(self.retry_delay * (2 ** (failures - 1)), 15.0))
+        if size and part.stat().st_size != size:
+            raise UserError(f"The download of {label} has the wrong size. Please try again.", 502)
+        algo, _, want = digest.partition(":")
+        if algo == "sha256" and want:
+            got = await asyncio.to_thread(_sha256, part)
+            if got != want.lower():
+                await asyncio.to_thread(part.unlink)
+                raise UserError(f"The download of {label} was damaged on the way (its checksum didn't match). "
+                                "Please try again.", 502)
+        await asyncio.to_thread(os.replace, part, dest)
+        return dest
+
+    async def _fetch(self, session: aiohttp.ClientSession, url: str, part: Path, have: int, size: int,
+                     headers: dict[str, str], show: Callable[[int], None]) -> bool:
+        timeout = aiohttp.ClientTimeout(total=None, connect=30, sock_connect=30, sock_read=60)
+        async with session.get(url, headers=headers, timeout=timeout) as resp:
+            if resp.status == 416:
+                return bool(size) and have == size
+            if resp.status == 206 and have:
+                mode = "ab"
+            elif resp.status == 200:
+                mode, have = "wb", 0
+            else:
+                raise UserError(f"The download failed (HTTP {resp.status}). Please try again later.", 502)
+            expected = size or ((have + resp.content_length) if resp.content_length is not None else -1)
+            f = await asyncio.to_thread(open, part, mode)
+            try:
+                async for chunk in resp.content.iter_chunked(DOWNLOAD_CHUNK):
+                    await asyncio.to_thread(f.write, chunk)
+                    have += len(chunk)
+                    if expected >= 0 and have > expected:
+                        raise UserError("The download is bigger than expected, so Oracle stopped it.", 502)
+                    show(have)
+            except OSError as e:
+                raise UserError(f"Oracle couldn't save the download ({e.strerror or e}). Make sure your disk "
+                                "has free space.", 507) from e
+            finally:
+                await asyncio.to_thread(f.close)
+            return expected < 0 or have == expected
+
+
+class Voice(Downloads):
     """Voice typing for the whole app. ``settings()`` returns the current settings, ``hardware()``
     the detected hardware; ``changed()`` is called whenever ``status()`` changes."""
 
@@ -766,13 +870,6 @@ class Voice:
         finally:
             self.changed()
 
-    def _progress(self, done: int, total: int, message: str) -> None:
-        self._install = {"progress": min(1.0, done / total) if total > 0 else 0.0, "message": message}
-        now = time.monotonic()
-        if now - self._progress_at > 0.25:
-            self._progress_at = now
-            self.changed()
-
     async def _install_parts(self, plan: dict[str, Any]) -> None:
         device, mf = plan["device"], plan["model"]
         await asyncio.to_thread(self._ensure_dirs)
@@ -810,15 +907,6 @@ class Voice:
     def _ensure_dirs(self) -> None:
         for d in (self.engine_dir, self.models_dir, self.temp_dir):
             d.mkdir(parents=True, exist_ok=True)
-
-    def _check_space(self, need: int) -> None:
-        try:
-            free = shutil.disk_usage(self.root).free
-        except OSError:
-            return
-        if need and free < need + 200 * 1024 * 1024:
-            raise UserError(f"There isn't enough free disk space for voice typing. It needs about "
-                            f"{need // (1024 * 1024) + 200} MB but only {free // (1024 * 1024)} MB are free.", 507)
 
     async def _latest(self, kind: str) -> Build:
         url = f"{self.api_base}/repos/{WHISPER_REPO}/releases?per_page=15"
@@ -865,80 +953,6 @@ class Voice:
                             "connection and try again.", 503) from e
         digest = etag.lower() if re.fullmatch(r"[0-9a-fA-F]{64}", etag) else ""
         return (int(size) if size.isdigit() else 0), digest
-
-    async def _download(self, url: str, dest: Path, size: int, digest: str, label: str,
-                        done_before: int, total: int) -> Path:
-        """Download ``url`` into ``dest`` (resuming ``dest``.part), checking size and sha256."""
-        part = dest.with_name(dest.name + ".part")
-        failures = 0
-
-        def show(have: int) -> None:
-            mb = (done_before + have) // (1024 * 1024)
-            whole = f" / {total // (1024 * 1024)} MB" if total else " MB"
-            self._progress(done_before + have, total, f"Downloading {label}… {mb}{whole}")
-
-        async with self._session_factory() as session:
-            while True:
-                have = part.stat().st_size if part.exists() else 0
-                if size and have > size:
-                    await asyncio.to_thread(part.unlink)
-                    have = 0
-                if size and have == size:
-                    break
-                headers = {"User-Agent": USER_AGENT}
-                if have:
-                    headers["Range"] = f"bytes={have}-"
-                try:
-                    complete = await self._fetch(session, url, part, have, size, headers, show)
-                except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                    complete = False
-                    log.info("voice download interrupted: %r", e)
-                if complete:
-                    break
-                failures += 1
-                if failures > self.download_retries:
-                    raise UserError(f"The download of {label} keeps getting interrupted. Check your internet "
-                                    "connection and try again; Oracle continues where it stopped.", 503)
-                await asyncio.sleep(min(self.retry_delay * (2 ** (failures - 1)), 15.0))
-        if size and part.stat().st_size != size:
-            raise UserError(f"The download of {label} has the wrong size. Please try again.", 502)
-        algo, _, want = digest.partition(":")
-        if algo == "sha256" and want:
-            got = await asyncio.to_thread(_sha256, part)
-            if got != want.lower():
-                await asyncio.to_thread(part.unlink)
-                raise UserError(f"The download of {label} was damaged on the way (its checksum didn't match). "
-                                "Please try again.", 502)
-        await asyncio.to_thread(os.replace, part, dest)
-        return dest
-
-    async def _fetch(self, session: aiohttp.ClientSession, url: str, part: Path, have: int, size: int,
-                     headers: dict[str, str], show: Callable[[int], None]) -> bool:
-        timeout = aiohttp.ClientTimeout(total=None, connect=30, sock_connect=30, sock_read=60)
-        async with session.get(url, headers=headers, timeout=timeout) as resp:
-            if resp.status == 416:
-                return bool(size) and have == size
-            if resp.status == 206 and have:
-                mode = "ab"
-            elif resp.status == 200:
-                mode, have = "wb", 0
-            else:
-                raise UserError(f"The download failed (HTTP {resp.status}). Please try again later.", 502)
-            expected = size or ((have + resp.content_length) if resp.content_length is not None else -1)
-            f = await asyncio.to_thread(open, part, mode)
-            try:
-                async for chunk in resp.content.iter_chunked(DOWNLOAD_CHUNK):
-                    await asyncio.to_thread(f.write, chunk)
-                    have += len(chunk)
-                    if expected >= 0 and have > expected:
-                        raise UserError("The download is bigger than expected, so Oracle stopped it.", 502)
-                    show(have)
-            except OSError as e:
-                raise UserError(f"Oracle couldn't save the download ({e.strerror or e}). Make sure your disk "
-                                "has free space.", 507) from e
-            finally:
-                await asyncio.to_thread(f.close)
-            return expected < 0 or have == expected
 
     def _unpack(self, archive: Path, build: Build) -> None:
         final = self.engine_dir / f"{build.tag}-{build.kind}"

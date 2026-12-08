@@ -73,6 +73,7 @@ finds on disk plus your per-model settings. See `docs/dev/research/llamacpp-serv
 | Chats | `%LOCALAPPDATA%\Oracle\chats\<id>.json` |
 | Logs | `%LOCALAPPDATA%\Oracle\logs\` |
 | llama.cpp builds | `%LOCALAPPDATA%\Oracle\engine\<tag>-<backend>\` |
+| Voice typing (2.2) | `%LOCALAPPDATA%\Oracle\voice\engine\<tag>-cuda\` or `<tag>-cpu\` (whisper.cpp) and `voice\models\` (Whisper models) |
 | Downloaded models | llama.cpp's cache = Hugging Face hub cache (`%USERPROFILE%\.cache\huggingface\hub` unless `LLAMA_CACHE`/`HF_HOME` say otherwise) |
 | Your own GGUF files | folders in Settings (defaults: `%USERPROFILE%\Models`, `%USERPROFILE%\.lmstudio\models`, `%USERPROFILE%\Downloads`) |
 
@@ -231,6 +232,28 @@ Three additions, all kept as plain files on the PC and none tied to a model:
   state is in its chat file, so a restart loses nothing. Threads share what they learn through
   the project's memory, which is why it survives a switch of model.
 
+## Voice typing (2.2)
+
+`voice.py` turns speech into text on the PC with whisper.cpp. The microphone button of the web
+app (any browser, the PC's or a phone's) and of the iPhone app records 16 kHz mono audio and sends
+it about once a second (`POST /api/dictation/{id}/audio`, base64 in JSON like every other change);
+the answer is the text so far, shown in the message box while the person talks.
+
+* **The program**: `whisper-server` from the releases of ggml-org/whisper.cpp (the CUDA build on
+  an NVIDIA card, else the CPU build with OpenBLAS), with a Whisper model from Hugging Face
+  (large-v3-turbo on a graphics card, small or base on the processor). Both are downloaded once,
+  when the person first presses the microphone or in Settings → Voice. Oracle starts it on
+  127.0.0.1 when someone begins to speak, in the same kind of job object as llama-server, and
+  stops it after 10 minutes without use so its graphics memory goes back to llama.cpp. When the
+  card has no room for it, it starts again on the processor (`-ng`).
+* **Long speech**: Whisper reads 30 seconds at most, so each dictation keeps its audio and a
+  point up to which the text is fixed. Every piece of audio triggers a pass over the open part;
+  once that is 12 seconds long, the audio up to the longest pause (by loudness) is written down
+  for good and the rest stays open, so text appears within a second or two however long the
+  person talks (up to 30 minutes). The fixed text is Whisper's prompt for what follows.
+* **What it never does**: send silence to Whisper (it invents "Thank you."), keep its typical
+  inventions and noise tags, or let one device add to or read another's dictation.
+
 ## Modules
 
 | Module | Job |
@@ -251,6 +274,7 @@ Three additions, all kept as plain files on the PC and none tied to a model:
 | `oracle/artifacts.py` | Artifacts: finding them in a reply, keeping their versions, the preview document. |
 | `oracle/memory.py`, `oracle/memkeeper.py` | Oracle's and each project's memory (Markdown notes); learning after a reply. |
 | `oracle/threads.py` | The project chat's and the threads' tools; the runner that makes threads work by themselves. |
+| `oracle/voice.py` | Voice typing: downloading whisper.cpp and its model, running `whisper-server`, dictations of any length. |
 | `oracle/remote.py` | Tailscale status / `serve`, LAN addresses. |
 | `oracle/gateway/` | aiohttp server: auth, pairing, API, proxies, static web app. |
 | `oracle/winsys.py`, `oracle/tray.py` | Start at login, window opening, single instance, tray icon. |
@@ -258,6 +282,7 @@ Three additions, all kept as plain files on the PC and none tied to a model:
 | `oracle/main.py` | Command line + startup. |
 | `oracle/web/` | The web app (plain HTML/CSS/JS, no build step). |
 | `tools/mockllama.py` | Fake llama-server router for tests and UI work. |
-| `tools/e2e_real.py` | What CI runs against the real thing: a real llama.cpp build and model (chat, the test report, the tool loop, a Thinking level, a project, the queue, and 2.1's memory, artifacts and a thread), llama.cpp's live release list (a download for every graphics card), the built Oracle.exe and the installer (install, upgrade, uninstall). |
+| `tools/mockwhisper.py` | Fake whisper-server for tests and UI work (it "hears" tone bursts as numbered words). |
+| `tools/e2e_real.py` | What CI runs against the real thing: a real llama.cpp build and model (chat, the test report, the tool loop, a Thinking level, a project, the queue, 2.1's memory, artifacts and a thread, and 2.2's voice typing with real speech), llama.cpp's live release list (a download for every graphics card), the built Oracle.exe and the installer (install, upgrade, uninstall). |
 | `packaging/` | PyInstaller spec, Inno Setup installer, icons. |
 | `ios/` | Native SwiftUI iPhone app (Xcode project). |

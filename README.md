@@ -37,6 +37,9 @@ Everything runs on your own computer: nothing you type is sent to an AI company.
   Low, Medium and High for models that can think before they answer.
 * **Type while it answers.** Messages you send while a reply is being written line up and go out
   one after another. **Send now** stops the reply and sends that message at once.
+* **Talk instead of typing.** Press the microphone in the message box, on the PC, the phone or the
+  iPhone app, and your words appear as you speak, however long you talk. Your PC turns speech into
+  text with [whisper.cpp](https://github.com/ggml-org/whisper.cpp); your voice never leaves it.
 
 ## Install (Windows 10 or 11)
 
@@ -119,6 +122,7 @@ are listed under **Paired devices**, where you can remove one at any time.
 | Send another message while it answers | Type it and press `Enter`: it waits above the message box. **Send now** sends it at once, the pencil changes it, the **×** removes it |
 | Let the model search the web | **+** in the message box → **Web search** (for this chat). **Settings → Tools** switches it on for new chats |
 | Make it think more, or less | The **Thinking** button next to the model name: Auto, Off, Low, Medium or High |
+| Talk instead of typing | The **microphone** in the message box. The first time, Oracle asks to download voice typing (about 1.2 GB with an NVIDIA card, less without). Talk, then **✓** keeps the text to edit, the arrow sends it, **✕** throws it away |
 | Give the model your files and instructions | **Projects** in the sidebar → **New project**, then add files (PDF, Word, text and more) and start a chat in it |
 | Let the model use the mouse and keyboard (PC only) | First **Settings → Tools → Screen control**: **Check this PC**, **Test this model**, then switch it on. Then **+** → **Screen control** in a chat |
 | Quit Oracle | Right-click the tray icon (bottom-right of the screen) → **Quit Oracle** |
@@ -135,6 +139,17 @@ are listed under **Paired devices**, where you can remove one at any time.
   every note in **Settings → Memory**.
 
 Step by step: [docs/SETUP.md](docs/SETUP.md#5a-2-artifacts-threads-and-memory-new-in-21).
+
+### Voice typing (2.2)
+
+Press the microphone in the message box and talk: the words appear in the box while you speak,
+and you can talk for as long as you like (up to 30 minutes at a time). Press **✓** to keep the
+text and edit it, the arrow to send it, **✕** to throw it away. It works in the PC's chat window,
+in a phone's browser and in the iPhone app; a phone sends the sound to your PC, so it is just as
+accurate there. The speech recognizer is [whisper.cpp](https://github.com/ggml-org/whisper.cpp),
+downloaded once and run by Oracle on your PC (on an NVIDIA graphics card when you have one), so
+nothing you say goes anywhere else. **Settings → Voice** picks the quality and the language.
+Step by step: [docs/SETUP.md](docs/SETUP.md#5a-3-voice-typing-new-in-22).
 
 ### Tools, said honestly
 
@@ -153,7 +168,8 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-2-artifacts-threads-and-memory-ne
 
 ## Privacy and security
 
-* The AI runs entirely on your PC. Oracle never sends your chats anywhere. With web search on in
+* The AI runs entirely on your PC. Oracle never sends your chats anywhere, and voice typing turns
+  speech into text on the PC too. With web search on in
   a chat, only the search words and the addresses of the pages the model opens go out (see
   [Tools, said honestly](#tools-said-honestly)). Text from the web, a file or the screen is
   marked as outside text, so a page can't pose as you or as Oracle.

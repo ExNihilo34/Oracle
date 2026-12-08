@@ -737,6 +737,37 @@ builds the DOM. Every module is in `sw.js`'s `SHELL`.
   tick a checklist, save to memory, write an artifact and finish, one that asks a question,
   and one that fails.
 
+## Oracle 2.2: voice typing
+
+Shown only when `Status.features` lists `"voice"` and `Status.voice` is enabled and not
+`unavailable`. Words and decisions are in the pure `ui/voicestate.js` (unit-tested: what a press
+does, the 48/44.1 kHz → 16 kHz resampler, base64 of 16-bit samples, putting the words between the
+text before and after the cursor); `ui/dictation.js` records (an AudioWorklet, `ui/micworklet.js`,
+with a ScriptProcessor fallback) and talks to `/api/dictation`; `ui/composer.js` draws it.
+
+* **The microphone** (`.mic-btn`, 32 px circle, ghost like the "+") sits left of the queue and
+  Send buttons. While the one-time download runs, a 2 px accent ring around it shows the progress
+  (`.mic-ring`), and a press says how far it got. The first press asks once (`Set up voice
+  typing?` with the size) before anything is downloaded.
+* **While talking** (`.composer.is-dictating`): the button row is replaced by `.dictation-bar`:
+  ✕ (`Esc`), then a pill with a pulsing accent dot, 32 thin accent bars that follow the voice
+  (`transform: scaleY`, nothing moves under reduced motion but the bars' height), the label
+  (`Starting…`, `Loading the voice model…`, `Listening…`, `Writing it down…`) and a `0:00`
+  clock in tabular figures, then ✓ (`Enter`, keep the text) and the Send arrow (keep and send).
+  The message box is read-only meanwhile and grows with the words; the text keeps the accent
+  caret colour of the box. Every button keeps its 44 px hit area on a phone.
+* **Problems** are toasts in plain words: no secure address (`http://` from another device), no
+  microphone, permission refused (where to allow it), the PC lost. What was heard so far is kept.
+* **Settings → Voice** (`voicePage`): a status card (Ready / Getting ready with Cancel / One-time
+  download with Download / Not available), the switch `Microphone in the message box`, Quality
+  (segmented: Automatic, Fast, Balanced, Best, with a line on what Automatic picked here),
+  Language (select: Automatic + 30 languages), and on the PC only `Runs on` (Automatic, Graphics
+  card, Processor) and Remove.
+* **Smoke test**: part `voice` uses Chromium's fake microphone (a steady beep that
+  `tools/ui_preview.py` "hears" as a fixed sentence, three words per loud second): the setup
+  question and the download ring, live words, ✓, ✕, the arrow, Esc / Enter and Settings → Voice,
+  on a desktop and a paired phone.
+
 ## Quality bar (check before calling it done)
 
 Review screenshots of every screen at 1440 × 900 and on an iPhone 15 Pro viewport and fix anything
