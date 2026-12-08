@@ -8,7 +8,7 @@ the PC; nothing goes to the internet.
   ordinary processor) for English and Chinese, and Piper voices for the other languages, both run
   with sherpa-onnx (a Python package inside Oracle, no separate program). The models are
   downloaded once from sherpa-onnx's releases on GitHub into ``<data>/speech/``: Kokoro about
-  334 MB, each other language about 65 MB, fetched the first time it is needed.
+  334 MB, each other language 65 to 110 MB, fetched the first time it is needed.
 * **A process of its own**: the voice is made in a child process (``Oracle.exe --speak-worker
   <port>``), a small web server on 127.0.0.1 that answers ``POST /speak`` with a WAV file. A crash
   in the speech engine can't take Oracle down with it, and making a sentence doesn't hold up the

@@ -74,6 +74,7 @@ finds on disk plus your per-model settings. See `docs/dev/research/llamacpp-serv
 | Logs | `%LOCALAPPDATA%\Oracle\logs\` |
 | llama.cpp builds | `%LOCALAPPDATA%\Oracle\engine\<tag>-<backend>\` |
 | Voice typing (2.2) | `%LOCALAPPDATA%\Oracle\voice\engine\<tag>-cuda\` or `<tag>-cpu\` (whisper.cpp) and `voice\models\` (Whisper models) |
+| Oracle's voice (2.2) | `%LOCALAPPDATA%\Oracle\speech\<voice pack>\` (Kokoro, and Piper voices for other languages) |
 | Downloaded models | llama.cpp's cache = Hugging Face hub cache (`%USERPROFILE%\.cache\huggingface\hub` unless `LLAMA_CACHE`/`HF_HOME` say otherwise) |
 | Your own GGUF files | folders in Settings (defaults: `%USERPROFILE%\Models`, `%USERPROFILE%\.lmstudio\models`, `%USERPROFILE%\Downloads`) |
 
@@ -254,6 +255,44 @@ the answer is the text so far, shown in the message box while the person talks.
 * **What it never does**: send silence to Whisper (it invents "Thank you."), keep its typical
   inventions and noise tags, or let one device add to or read another's dictation.
 
+## Oracle's voice and voice conversations (2.2)
+
+`speech.py` makes Oracle's speaking voice on the PC. A voice conversation is three parts that
+already exist working together: voice typing hears the person (a dictation per turn), the chat
+answers (the message carries `spoken: true`, and the reply is asked to sound natural read aloud),
+and `speech.py` says the reply sentence by sentence while it is still being written.
+
+* **The voice**: Kokoro (82M parameters) for English and Chinese, Piper voices for 22 other
+  languages, run with sherpa-onnx 1.13.8 (a Python package inside Oracle; version 2.0 lacks the
+  phonemizer Kokoro needs). Downloaded once from sherpa-onnx's GitHub releases, checked against
+  fixed checksums. It runs on the processor and never takes graphics memory from the model.
+* **A process of its own**: `Oracle.exe --speak-worker <port>` serves `POST /speak` on 127.0.0.1
+  with a random token. A crash in the speech engine can't take Oracle down, and making a sentence
+  doesn't hold up the rest. Started when a conversation begins (`/api/speech/warm`), stopped after
+  10 minutes without use.
+* **The apps do the timing**: the web app (`ui/talk.js`, `ui/speaker.js`) and the iPhone app
+  (`TalkController`, `Speaker`) listen with one microphone for the whole conversation, decide when
+  a turn starts and ends by loudness (`TurnDetector`, which learns the room's noise), cut the
+  reply into sentences as it streams (code is never read), fetch the next sentences while one
+  plays, and stop everything when the person talks over Oracle. The iPhone plays Oracle's voice
+  through the same audio engine as its microphone with voice processing on, so the echo of
+  Oracle's own voice is taken out of what the microphone hears.
+
+## Message actions (2.2)
+
+Edit, Retry of any reply, versions, delete and reactions live in `chats.py`. A place in a chat with
+more than one version stores them on its first message (`alts`: each version is that message and
+everything after it; `alt`: the one shown). The API never shows `alts`: a message there carries
+`versionCount` and `version`, and the chat's `messages` are the version shown. At most 10 versions
+are kept per place. A reaction (`reaction` on a reply) is saved with the chat; the next reply in
+that chat is told about it, a reply written again after a thumbs down gets what was wrong
+(`RETRY_GUIDE`), and the memory keeper looks at it like something the person said. Project chats
+and threads refuse edits and deletes (they are the record of what Oracle did).
+
+The apps keep the page steady while a reply is written: the person's message is placed at the top
+of the screen and blank space below a short reply keeps it there, so the reply can be read from its
+start; the page never follows the end of the reply.
+
 ## Modules
 
 | Module | Job |
@@ -275,6 +314,7 @@ the answer is the text so far, shown in the message box while the person talks.
 | `oracle/memory.py`, `oracle/memkeeper.py` | Oracle's and each project's memory (Markdown notes); learning after a reply. |
 | `oracle/threads.py` | The project chat's and the threads' tools; the runner that makes threads work by themselves. |
 | `oracle/voice.py` | Voice typing: downloading whisper.cpp and its model, running `whisper-server`, dictations of any length. |
+| `oracle/speech.py` | Oracle's voice: downloading Kokoro and Piper voices, the `--speak-worker` helper process, cleaning text to be said. |
 | `oracle/remote.py` | Tailscale status / `serve`, LAN addresses. |
 | `oracle/gateway/` | aiohttp server: auth, pairing, API, proxies, static web app. |
 | `oracle/winsys.py`, `oracle/tray.py` | Start at login, window opening, single instance, tray icon. |

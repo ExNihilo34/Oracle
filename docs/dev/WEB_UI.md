@@ -768,6 +768,58 @@ with a ScriptProcessor fallback) and talks to `/api/dictation`; `ui/composer.js`
   question and the download ring, live words, ✓, ✕, the arrow, Esc / Enter and Settings → Voice,
   on a desktop and a paired phone.
 
+## Oracle 2.2: voice conversations
+
+Shown only with `"talk"` in `Status.features` and `Status.speech` enabled and not `unavailable`.
+Rules and words are in the pure `ui/talkstate.js` (unit-tested: what the button does, what is
+missing, sentences while a reply streams, code never read, `TurnDetector`, the voice for a
+reply's script); `ui/speaker.js` plays sentences (fetching the next while one plays);
+`ui/talk.js` runs the conversation and draws its panel.
+
+* **The button** (`.talk-start`, a 32 px accent circle with a sound wave) takes Send's place while
+  the message box is empty and nothing is being written. The first press asks once (`Set up voice
+  conversations?`, with what is missing and its size).
+* **The panel** (`.talk`) takes the message box's place: the microphone switch (danger tint when
+  paused), the circle (`.talk-orb`: a ring while listening; filled and growing with the voice while
+  the person talks or Oracle speaks; breathing while Oracle writes; grey while paused), the title
+  (`Listening`, `Listening…`, `Writing it down…`, `Thinking…`, `Speaking`, `Paused`) with a
+  two-line hint or the words being heard, and ✕ (`Esc`). Hold to talk: hold the circle or Space.
+  The screen is kept awake (Wake Lock) while it runs.
+* **Read aloud**: a speaker button in each reply's actions; while it reads, a stop square.
+* **Settings → Voice** gets the groups `Voice conversations` (status card with the download, the
+  switch, `Taking turns`: Hands-free / Hold to talk, `Interrupt by talking`) and `Oracle's voice`
+  (the voices, each with a sample to hear, and `Speed`: Slow, Unhurried, Natural, Brisk).
+* **Smoke test**: part `talk` plays a whole conversation with the fake microphone and
+  `tools/ui_preview.py`'s fake voice: the setup question, turns, the spoken reply, interrupting,
+  pausing, Hold to talk, Read aloud and Settings → Voice, on a desktop and a phone.
+
+## Oracle 2.2: message actions and a steady page
+
+Shown with `"messages"` in `Status.features` (an older PC keeps Copy and Retry of the last reply).
+Rules and words are in the pure `ui/msgstate.js` (unit-tested: which actions a message offers,
+versions, the reaction body, what a delete takes away).
+
+* **Under a message of the person's** (on hover; always on a touch screen): versions `‹ 2 / 3 ›`,
+  Copy, Edit (pencil) and Delete (trash). Edit turns the bubble into `.msg-edit`: a growing box
+  with the hint `Sending it again keeps the earlier version…`, Cancel (`Esc`) and Send (`Enter`).
+* **Under a reply**: versions, Copy, Read aloud, 👍, 👎, Retry (any reply; the tip of an older one
+  says what is kept), Delete, `Search the web for this` and the stats. A thumb that is on is
+  accent-coloured; pressing it again takes it back.
+* **Feedback** (`.feedback`, a popover on a desktop, a sheet on a phone): 👍 is saved at once and
+  offers a note; 👎 asks first, with reason chips (`.fb-chip`), a note and `Oracle learns from
+  this. It stays on your PC.`; Skip saves a plain 👎. A toast thanks the person after a 👎 or a
+  note.
+* **Delete** asks first, in words that say what goes (`Your message and Oracle's reply to it…`).
+* **In a project chat or a thread** only Copy, Read aloud and the thumbs are offered.
+* **A steady page**: when a turn starts (send, Retry, an edit, a queued message, a conversation
+  turn), the person's message is scrolled to the top and `.end-space` (blank space after the
+  thread) keeps it there while the reply is shorter than the screen. The page never follows the
+  reply's end; the round `.jump-btn` appears when the end is out of view and goes there once.
+  A turn started on another device moves the page only for a reader who was at the end.
+* **Smoke tests**: part `actions` (copy, edit with versions, retry of an older reply, thumbs with
+  reasons, delete, a thread's limits) and part `reveal` (the message stays put while a long reply
+  is written; the jump button).
+
 ## Quality bar (check before calling it done)
 
 Review screenshots of every screen at 1440 × 900 and on an iPhone 15 Pro viewport and fix anything

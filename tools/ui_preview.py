@@ -176,7 +176,7 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 PAIR_FIXED = "ABCDEFGH"
 VIEW_COOKIE = "oracle_preview_as"  # "device" or "pc": see the module docstring
 # What the fake voice typing "hears": three words per second of loud audio, in this order.

@@ -247,6 +247,42 @@ bottom row (✕, moving bars, clock, ✓, send) and the text field shows
 `OracleTests/VoiceTextTests.swift`). The microphone permission text is
 `INFOPLIST_KEY_NSMicrophoneUsageDescription` in both build configurations and `project.yml`.
 
+## Oracle 2.2 on the iPhone: voice conversations, message actions, a steady page
+
+The rules without a screen are in `MessageRules` and `TalkRules` (with `TurnDetector`), the same
+as the web app's `ui/msgstate.js` and `ui/talkstate.js`, and tested in
+`OracleTests/MessageRulesTests.swift` and `TalkRulesTests.swift` with the web app's cases.
+
+* **A steady page** (`ConversationView`): `ChatController.turnAnchor` is the person's message of
+  the latest turn (`turnCount` changes with each turn; `turnStart` says whether it started here,
+  elsewhere or as the chat opened). The rows from that message on are one group at least as tall as
+  the screen (`containerRelativeFrame`), so `scrollTo(turnID, anchor: .top)` can put the message at
+  the top whatever the length of the reply, which then grows below it without moving the page.
+  The jump button shows while the end is out of view (iOS 18: `onScrollGeometryChange`; iOS 17:
+  the end marker's appearing). On iOS 18 a chat opens at its end with
+  `defaultScrollAnchor(.bottom, for: .initialOffset)`; iOS 17 scrolls there on appear (its
+  `defaultScrollAnchor` would follow every change of size).
+* **Message actions** (PCs that list `"messages"`): long-press your message for Copy, Edit (a sheet,
+  `EditMessageSheet`) and Delete (a confirmation that says what goes); `VersionSwitcher` (‹ 2 / 3 ›)
+  under a message or reply with versions. Under a reply: Copy, Read aloud, 👍, 👎, Retry (any
+  reply: `retry(reply:)` sends `messageId`); long-press adds Delete. `FeedbackSheet` asks what went
+  wrong (reason chips in a `FlowLayout`, a note); 👍 is saved first and offers a note. An older PC
+  gets Copy and Retry of the last reply only.
+* **Read aloud**: `Speaker` fetches each sentence from `POST /api/speech` (two ahead) and plays
+  them through an `AVAudioEngine`; the first tap on a PC without Oracle's voice asks once and
+  starts `POST /api/speech/install`.
+* **Voice conversations** (`"talk"`): `TalkButton` (a sound wave) takes Send's place while the box
+  is empty; `TalkPanel` takes the message box's place while talking (microphone switch, the circle,
+  title and hint, ✕). `TalkController` opens the audio session as `.playAndRecord` / `.voiceChat`
+  and one `AVAudioEngine` with voice processing on: the microphone tap feeds `TurnDetector` and the
+  turn's dictation (`TalkTurn`, the same calls as voice typing, with 0.7 s of audio from before the
+  speech began), and `Speaker` plays Oracle's voice through the same engine, so the echo is taken
+  out of what the microphone hears. A turn is sent with `ChatController.sendSpoken`;
+  `ChatController.onReply` hands every piece of the reply over, and its sentences are said as
+  they become complete. Talking over Oracle (when `talkInterrupt` is on) or tapping the circle
+  stops its voice and the reply. Hold to talk follows `talkMode`. The screen stays on; a phone
+  call, Siri or leaving the app ends the conversation; new headphones restart the engine.
+
 ## Oracle 2.1 on the iPhone
 
 The native app shows a project's own chat and its threads in a section of the project's page

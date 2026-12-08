@@ -273,6 +273,48 @@ there and it stops working at once.
 * **Privacy**: the sound goes from the microphone to your PC and is thrown away once it is
   written down. Nothing is sent to the internet, and other paired devices can't listen in.
 
+### 5a-4. Voice conversations and message actions (new in 2.2)
+
+* **Talk with Oracle**: when the message box is empty, the send arrow becomes a green
+  **sound-wave** button. The first time, Oracle asks to download what a conversation needs: voice
+  typing (above) if it isn't there yet, and Oracle's voice (about 330 MB, once). Then press it
+  and talk. The message box turns into a panel with a circle: **Listening** while it waits for
+  you, the circle grows with your voice while you talk, and a pause of about a second ends your
+  turn. Your words are written down on the PC and sent; Oracle answers out loud, sentence by
+  sentence, while it is still writing. Everything said stays in the chat as text.
+  * **Interrupt** by starting to talk while Oracle speaks, or tap the circle. If it hears itself
+    through the speakers, use headphones or switch off **Interrupt by talking**.
+  * The **microphone** button in the panel pauses listening; **✕** ends the conversation.
+  * **Hold to talk**: in **Settings → Voice**, set **Taking turns** to **Hold to talk**, then hold
+    the circle (or the space bar on the PC) for as long as you talk.
+  * On the iPhone, the screen stays on during a conversation; a phone call, or leaving the app,
+    ends it.
+* **Read aloud**: the speaker button under a reply reads it in Oracle's voice; press it again to
+  stop. Code is shown, not read.
+* **Oracle's voice**: **Settings → Voice → Oracle's voice** lists ten voices with a sample each
+  (the first, Heart, is warm and calm) and the **Speed** (Slow, Unhurried, Natural, Brisk). It
+  runs on the PC's processor, so it never takes graphics memory from the model. Replies in
+  another language are read with a voice for that language, downloaded the first time it is
+  needed (Chinese is included).
+* **Your messages**: under each message of yours, **Copy**, the **pencil** (edit) and the **trash
+  can** (delete); on the iPhone app press and hold the message. Editing opens your words in a
+  box: change them and press **Send**. Oracle answers again, and the earlier version (with its
+  answer and everything after it) is kept: **‹ 1/2 ›** under the message goes between them.
+* **Oracle's replies**: under each reply, **Copy**, **Read aloud**, 👍, 👎, **Retry** and the
+  trash can (on the iPhone app, Delete is in the press-and-hold menu). Retry works on any reply,
+  not only the last; the earlier answer stays behind **‹ ›**. 👍 offers a note about what you
+  liked; 👎 asks what went wrong (Not true, Too long, Should have searched the web, …) with an
+  optional note. Oracle takes it into account in the next reply, and its memory learns from it
+  (when **Learn from chats** is on in Settings → Memory). Press the same thumb again to take it
+  back.
+* **Deleting** your message deletes Oracle's reply to it too. Where a message has versions, only
+  the version you see is deleted.
+* In a project's own chat and in its threads, messages can't be edited or deleted: they are the
+  record of what Oracle did. Copy, Read aloud and the thumbs still work there.
+* **Reading while it writes**: after you send a message, it moves to the top of the screen and
+  the reply appears below it. The page stays still while the reply is written, so you can read
+  from the beginning; scroll as you like, and the round arrow at the bottom goes to the end.
+
 ### 5b. Screen control (on the PC only)
 
 The model can use the mouse and keyboard for short, simple jobs: open a program, change a setting
