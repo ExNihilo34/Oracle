@@ -176,7 +176,7 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 PREVIEW_NEXT_VERSION = "2.3.0"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.3.0
 
