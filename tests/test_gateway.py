@@ -1703,6 +1703,29 @@ async def test_settings_routes(client, backend):
     assert (await client.put("/api/settings", json=[1], headers=h)).status == 400
 
 
+async def test_app_update_routes_install_only_from_the_pc(client, backend):
+    h = local(client)
+    info = await (await client.get("/api/app-update")).json()
+    assert info["latest"] == "2.2.0" and info["notes"] == "## New"
+    assert (await client.post("/api/app-update/check", json={}, headers=h)).status == 200
+    assert (await client.post("/api/app-update/install", json={}, headers=h)).status == 202
+    r = await client.post("/api/app-update/rollback", json={}, headers=h)
+    assert r.status == 202 and (await r.json())["version"] == "2.1.0"
+    assert (await client.post("/api/app-update/skip", json={"version": "2.2.0"}, headers=h)).status == 200
+    assert (await client.post("/api/app-update/skip", json={}, headers=h)).status == 400
+    assert backend.called("skip_app_update") == [("2.2.0",)]
+    # A paired phone sees the update and may look for one, but restarting Oracle is the PC's call.
+    token, _ = await paired(client, name="Phone")
+    assert (await client.get("/api/app-update", headers=bearer(token))).status == 200
+    assert (await client.post("/api/app-update/check", json={}, headers=bearer(token))).status == 200
+    for path in ("install", "rollback", "skip"):
+        r = await client.post(f"/api/app-update/{path}", json={"version": "2.2.0"}, headers=bearer(token))
+        assert r.status == 403 and "PC" in (await r.json())["error"], path
+    assert len(backend.called("install_app_update")) == 1 and len(backend.called("rollback_app_update")) == 1
+    r = await client.put("/api/settings", json={"appUpdates": "off"}, headers=bearer(token))
+    assert r.status == 403
+
+
 async def test_engine_remote_logs_routes(client, backend):
     h = local(client)
     assert (await client.get("/api/engine")).status == 200
@@ -2762,7 +2785,7 @@ async def test_paired_devices_cannot_change_web_search_or_screen_control(client,
 async def test_status_lists_what_this_oracle_can_do(client, backend):
     st = await (await client.get("/api/status", headers=local(client))).json()
     assert st["features"] == ["tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads",
-                              "voice", "talk", "messages", "council"]
+                              "appUpdate", "voice", "talk", "messages", "council"]
     assert st["screen"]["enabled"] is False and st["screen"]["active"] is False
     backend.features = []
     assert (await (await client.get("/api/status", headers=local(client))).json())["features"] == []

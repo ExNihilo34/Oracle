@@ -24,6 +24,7 @@ const SHELL = [
   '/assets/ui/store.js',
   '/assets/ui/overlay.js',
   '/assets/ui/toasts.js',
+  '/assets/ui/updates.js',
   '/assets/ui/sidebar.js',
   '/assets/ui/chat.js',
   '/assets/ui/typewriter.js',

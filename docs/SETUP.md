@@ -398,8 +398,29 @@ no chats and no file names, so you can attach it to a question or an issue on Gi
 
 ## 6. Updating Oracle
 
-Oracle keeps llama.cpp up to date for you (**Settings → llama.cpp**), but it does not update
-itself, and it does not tell you when a new version of Oracle is out.
+Since version 2.1.1 Oracle updates itself, and it keeps llama.cpp up to date for you too
+(**Settings → llama.cpp**).
+
+* **What happens.** A few minutes after it starts, and every few hours after that, Oracle asks
+  GitHub whether a newer version is out. If one is, Oracle downloads it in the background and
+  checks it (its size and two checksums; a file that doesn't match is deleted, never run). Then it
+  waits until it has had nothing to do for ten minutes (no reply being written, no thread at work,
+  no download, no screen control), closes, installs the new version and opens again by itself. That
+  takes about half a minute. An Oracle window that was open loads the new version by itself.
+* **Your choice.** **Settings → About → Updates → Install updates**: **Automatically** (the
+  default), **Ask me** (Oracle downloads the update and you click **Install update** when it suits
+  you) or **Off** (no looking; **Check now** still works). The same place shows what's new in the
+  next version.
+* **Going back.** After an update, **Settings → About → Go back to …** reinstalls the version you
+  had. Oracle then doesn't install the newer one again by itself until you click **Install update**.
+* **If an update fails** half way, Windows Setup puts the old files back and Oracle opens again as
+  it was; **Settings → About** says what went wrong, and the details are in Oracle's logs folder
+  (`update-install.log`).
+
+Everything is kept: your chats, settings, models, llama.cpp, your paired iPhone and other
+devices, API keys and remote access. Nothing has to be connected again.
+
+**Updating by hand** (Oracle 2.1.0 or older, which can't update itself yet):
 
 1. See which version you have: **Settings → About**.
 2. Open the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest). If its number
@@ -410,13 +431,7 @@ itself, and it does not tell you when a new version of Oracle is out.
    reports that files are still in use, quit Oracle yourself (right-click the tray icon →
    **Quit Oracle**) and run Setup again.
 
-Everything is kept: your chats, settings, models, llama.cpp, your paired iPhone and other
-devices, API keys and remote access. Nothing has to be connected again.
-
-* **Hearing about new versions**: if you have a GitHub account, open the
-  [project page](https://github.com/ExNihilo34/Oracle), click **Watch → Custom**, tick
-  **Releases** and click **Apply**. GitHub then emails you when a new version is published.
-* **The portable copy**: quit Oracle (tray icon → **Quit Oracle**), delete the old folder, unzip
+* **The portable copy** tells you when a new version is out but can't install it. Quit Oracle (tray icon → **Quit Oracle**), delete the old folder, unzip
   the new zip in the same place and start `Oracle.exe`. Your chats and settings are not in that
   folder, so nothing is lost.
 

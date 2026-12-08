@@ -59,7 +59,8 @@ own code (oracle/engine.py), so it runs from the source tree with the requiremen
 (Windows only; meant for a CI machine, because it really installs and uninstalls Oracle for the
 current user) installs Oracle silently, checks the installed copy starts, serves the web app and
 has registered "start with Windows", installs again over the running Oracle (Setup has to close it
-by itself), then uninstalls while Oracle is running and checks that the program, its shortcut and
+by itself), installs once more the way Oracle updates itself (Setup with /RELAUNCH=tray closes
+Oracle and must start it again by itself), then uninstalls while Oracle is running and checks that the program, its shortcut and
 the start-up entry are gone while the data folder is kept.
 """
 
@@ -219,6 +220,9 @@ def wait_until(fn, timeout: float, what: str, interval: float = 1.0):
     raise Fail(f"timed out after {timeout:.0f}s waiting for {what} (last: {last!r})")
 
 
+SELF_UPDATE_OFF_ENV = "ORACLE_NO_SELF_UPDATE"  # oracle.selfupdate.DISABLE_ENV
+
+
 def oracle_env(base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
     """The environment Oracle is started with: this script's own, with ORACLE_GITHUB_TOKEN
     passed on (trimmed) when it is set, so Oracle's llama.cpp release lookup authenticates to
@@ -227,6 +231,7 @@ def oracle_env(base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
     token = env.pop(TOKEN_ENV, "").strip()
     if token:
         env[TOKEN_ENV] = token
+    env[SELF_UPDATE_OFF_ENV] = "1"  # no automatic update checks (the check below asks once, by hand)
     return env
 
 
@@ -1139,6 +1144,20 @@ DEFAULT_PORT = 8484
 SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
 
 
+
+def check_app_update(c: Client) -> dict:
+    """Settings → About → "Check now": Oracle asks GitHub for its own newest release. A build
+    being tested is never older than the newest release, so there must be nothing to install."""
+    info = c.ok("POST", "/api/app-update/check", {})
+    if info.get("state") not in ("current", "available", "ready"):
+        raise Fail(f"Oracle's update check ended in state {info.get('state')!r}: {info.get('message')}")
+    msg = info.get("message") or ""
+    if info.get("latest") and "source" not in msg:
+        raise Fail(f"the update check offers {info['latest']}, which isn't newer than this build ({info.get('current')})")
+    return {"state": info.get("state"), "current": info.get("current"), "checkedAt": info.get("checkedAt", ""),
+            "note": msg}
+
+
 def setup_command(setup: Path, log: Path) -> list[str]:
     """Run Setup (or the uninstaller) without any window; Inno Setup writes what it did to ``log``."""
     return [str(setup), *SILENT, f"/LOG={log}"]
@@ -1189,8 +1208,11 @@ def check_installer(setup_exe: str, logs_out: str = "", *, platform: str = sys.p
         if exe.exists() or _answers(DEFAULT_PORT):
             raise Fail("Oracle is already installed or running here; this check is for a clean CI machine")
 
-        def setup_run(program: Path, log_name: str, what: str) -> None:
-            done = subprocess.run(setup_command(program, logs / log_name), timeout=900)  # noqa: S603
+        # Oracle's automatic updates stay off here (Setup passes this on to the Oracle it starts).
+        os.environ[SELF_UPDATE_OFF_ENV] = "1"
+
+        def setup_run(program: Path, log_name: str, what: str, extra: tuple[str, ...] = ()) -> None:
+            done = subprocess.run([*setup_command(program, logs / log_name), *extra], timeout=900)  # noqa: S603
             if done.returncode != 0:
                 raise Fail(f"{what} ended with exit code {done.returncode} (see {log_name})")
 
@@ -1241,6 +1263,19 @@ def check_installer(setup_exe: str, logs_out: str = "", *, platform: str = sys.p
         if not exe.exists() or not list(app_dir.rglob("web/index.html")):
             raise Fail("after installing over the old copy, Oracle's files are incomplete")
         step("installed over a running Oracle")
+
+        # 4b. the way Oracle updates itself (oracle/selfupdate.py): Setup with /RELAUNCH=tray closes
+        # the running Oracle and, once the new files are in, starts Oracle again by itself
+        updating = start()
+        setup_run(setup, "self-update.log", "Setup, run the way Oracle updates itself,", ("/SP-", "/NOCANCEL", "/RELAUNCH=tray"))
+        try:
+            updating.wait(30)
+        except subprocess.TimeoutExpired:
+            raise Fail("a self-update Setup didn't close the running Oracle") from None
+        wait_until(lambda: _answers(DEFAULT_PORT), 120, "Setup to start Oracle again after a self-update")
+        step("self-update restarted Oracle")
+        subprocess.run([str(exe), "--quit"], timeout=60)  # noqa: S603 - the Oracle Setup started
+        wait_until(lambda: not _answers(DEFAULT_PORT), 60, "the restarted Oracle to quit")
 
         # 5. uninstall while Oracle is running again
         second = start()
@@ -1299,6 +1334,7 @@ def run(args: argparse.Namespace) -> dict:
         wait_until(lambda: c.ok("GET", "/api/status")["server"].get("state") == "running", 120, "llama-server")
         step("server running")
         step("hardware detected", **check_hardware(c))
+        step("Oracle's own update check", **check_app_update(c))
 
         # 3. model
         candidates = [args.model] if args.model else TINY_MODELS

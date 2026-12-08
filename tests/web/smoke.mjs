@@ -27,7 +27,7 @@
 // Screenshots go to $ORACLE_SHOTS (default /tmp/claude-0/oracle-shots/). Exits non-zero on any
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
-// (setup, elsewhere, app, behaviour, reveal, conflict, problems, paired, phone, tools, projects,
+// (setup, elsewhere, app, behaviour, reveal, conflict, updates, problems, paired, phone, tools, projects,
 // effort, queue, v21, voice, actions, talk, council, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
 // ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
 // and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px;
@@ -2097,6 +2097,79 @@ async function replyReveal(browser, base) {
 // Remote access: something else is already shared on the PC's Tailscale address
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Oracle's own updates (Settings → About → Updates, ui/updates.js): what's new, the confirmation,
+ * the download's progress, installing, the page loading the new version by itself, and "Go back".
+ * A paired device sees what's coming but has no Install button.
+ */
+async function appUpdates(browser, base) {
+  const P = 'updates';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const pane = page.locator('.settings-page');
+  // The versions the preview runs and "finds" (tools/ui_preview.py VERSION, PREVIEW_NEXT_VERSION).
+  const status = await (await fetch(`${base}/api/status`)).json();
+  const was = status.app.version;
+  const next = status.appUpdate.latest;
+  assert(was && next && was !== next, `the preview offers no newer version (${was} → ${next})`);
+
+  await step(page, P, 'About shows the new version, what is new in it, and the update mode', async () => {
+    await page.goto(`${base}/?as=pc#/settings/about`);
+    await pane.getByText(`Oracle ${next} is out.`).waitFor();
+    await pane.getByText(`What’s new in ${next}`).waitFor();
+    assert(await pane.locator('.update-notes li').count() >= 2, 'the release notes are not shown as a list');
+    assert(await pane.getByRole('radio', { name: 'Automatically' }).getAttribute('aria-checked') === 'true', 'Automatically should be the default');
+    await shot(page, P, 'available');
+  });
+
+  await step(page, P, 'Install asks first, then downloads, installs and the page loads the new version', async () => {
+    await pane.getByRole('button', { name: 'Install update' }).click();
+    const dlg = page.locator('.dialog', { hasText: `Update Oracle to ${next}?` });
+    await dlg.waitFor();
+    await dlg.getByRole('button', { name: 'Update now' }).click();
+    await pane.locator('.progress').first().waitFor();
+    await pane.getByText(`Installing Oracle ${next}`, { exact: false }).waitFor();
+    // The PC now runs the new version; the settings dialog is open, so the page offers to reload.
+    await page.locator('.toast', { hasText: `Oracle is now version ${next}` }).waitFor();
+    await pane.getByText('You have the newest version.', { exact: false }).waitFor();
+    await pane.getByText(`Go back to ${was}`).waitFor();
+    await shot(page, P, 'updated');
+    await page.keyboard.press('Escape');
+    await page.locator('.settings').waitFor({ state: 'detached' });
+    // The next status update finds nothing open and nothing typed: the page loads the new version.
+    const reloaded = page.waitForEvent('load');
+    await postJSON(base, '/api/app-update/check');
+    await reloaded;
+    await page.locator('.composer-input').waitFor();
+    // The new page says once what happened, with a way to what's new.
+    const note = page.locator('.toast', { hasText: `Oracle was updated to ${next}.` });
+    await note.waitFor();
+    await note.getByRole('button', { name: 'What’s new' }).click();
+    await pane.getByText(`Go back to ${was}`).waitFor();
+  });
+
+  await step(page, P, 'a paired device sees the update but cannot install it', async () => {
+    const phone = await ctx.newPage();
+    const con2 = watchConsole(phone, P);
+    await phone.goto(`${base}/?as=device#pair=${PAIR_CODE}`);
+    await phone.locator('.composer-input').waitFor();
+    await phone.goto(`${base}/?as=device#/settings/about`);
+    await phone.locator('.settings-page').getByText('Updates are installed on the PC running Oracle', { exact: false }).waitFor();
+    assert(await phone.getByRole('button', { name: /Install update|Go back/ }).count() === 0, 'a paired device has an install button');
+    const r = await phone.request.post(`${base}/api/app-update/install`, { data: {} });
+    assert(r.status() === 403, `install from a paired device answered ${r.status()}`);
+    assert(con2.errors.length === 0, `console errors: ${con2.errors.join(' | ')}`);
+    await phone.close();
+  });
+
+  await step(page, P, 'no console errors', async () => {
+    assert(con.errors.length === 0, `console errors: ${con.errors.join(' | ')}`);
+  });
+  await ctx.close();
+}
+
 async function remoteConflict(browser, base) {
   const P = 'desktop';
   const TITLE = 'The Tailscale address is already in use';
@@ -3089,6 +3162,8 @@ async function tools(browser, base, P) {
     assert((await lastAssistant(page).locator('.sources-label').innerText()) === 'Sources', 'no "Sources" label');
     assert(await lastAssistant(page).locator('.src-chip').first().getAttribute('aria-label') === 'Source 1: example.org', 'a chip has no spoken name');
     if (phone) {
+      // (The page stays where the turn started, so the end of a long reply may be out of view.)
+      await lastAssistant(page).locator('.src-chip').first().scrollIntoViewIfNeeded();
       const hit = await hitSize(page, '.msg-assistant:last-child .src-chip');
       assert(hit.h >= 44, `a chip is ${hit.h} px high to a finger`);
     }
@@ -4026,7 +4101,7 @@ async function projectsPart(browser, base, P) {
     const box = page.locator('.proj-composer .composer-input');
     await box.click();
     await box.fill('What does the roof cost?');
-    await tap(page.locator('.proj-composer .send-btn'));
+    await tap(page.locator('.proj-composer button[type="submit"].send-btn'));
     await page.waitForURL(/#\/chat\/[a-f0-9]+$/);
     chatId = chatIdOf(page);
     await waitReplyDone(page, 20000);
@@ -4311,7 +4386,7 @@ async function v21Part(browser, base, P) {
     const box = page.locator('.proj-composer .composer-input');
     await box.click();
     await box.fill('Plan the garden party for June');
-    await tap(page.locator('.proj-composer .send-btn'));
+    await tap(page.locator('.proj-composer button[type="submit"].send-btn'));
     await page.waitForURL(/#\/chat\/[a-f0-9]+$/);
     await page.locator('.thread-bar:not([hidden])').waitFor();
     assert(await page.locator('.thread-bar').getAttribute('data-kind') === 'project-chat', 'the project chat has no bar of its own');
@@ -5772,6 +5847,10 @@ async function main() {
     if (wanted('conflict')) {
       log('Desktop (1440x900): the Tailscale address is already in use');
       await remoteConflict(browser, await preview([]));
+    }
+    if (wanted('updates')) {
+      log('Desktop (1440x900): Oracle updates itself');
+      await appUpdates(browser, await preview([]));
     }
     if (wanted('problems')) {
       log('Desktop (1440x900): first run with problems');

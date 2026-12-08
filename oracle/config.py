@@ -167,7 +167,10 @@ def default_settings() -> dict[str, Any]:
         "idleUnloadMinutes": 0,
         "engineBackend": "auto",
         "enginePath": "",
-        "checkUpdates": True,
+        "checkUpdates": True,  # look for a newer llama.cpp once a day
+        # Oracle's own updates from its GitHub releases: "auto" (download, and install when Oracle
+        # has nothing to do), "ask" (download, install when asked) or "off" (don't look).
+        "appUpdates": "auto",
         "digitalRain": True,  # the background animation (falling glyphs) is shown at all
         "rainStrength": "quiet",  # how strong: "quiet" (barely there) or "full"
         "sendWithEnter": True,
@@ -240,6 +243,7 @@ CHOICES = _CHOICES = {
     "speakVoice": SPEAK_VOICE_IDS,
     "speakSpeed": SPEAK_SPEEDS,
     "talkMode": TALK_MODES,
+    "appUpdates": ("auto", "ask", "off"),
     "councilDefault": council_mod.STYLES,
     "councilLength": tuple(council_mod.LENGTHS),
 }
