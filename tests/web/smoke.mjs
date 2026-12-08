@@ -3048,7 +3048,7 @@ async function tools(browser, base, P) {
   });
 
   if (phone) {
-    await step(page, P, 'tools: Send stays inside the message box with the pill, Council, Thinking and a long model name', async () => {
+    await step(page, P, 'tools: Send stays inside the message box with the pill, Council, Thinking, the microphone and a long model name', async () => {
       // The model name is what gives way (an ellipsis), on every phone width down to 320 px; every
       // button keeps 44 px to a finger, none taking another's.
       const size = page.viewportSize();
@@ -3069,7 +3069,10 @@ async function tools(browser, base, P) {
         });
         assert(r.pill && r.effort && r.council, `at ${width} px the pill, the Council button or the Thinking button is missing`);
         if (r.send > r.box - 4 || r.chev > r.sendLeft || !r.cut) out.push(`${width} px: Send ends at ${Math.round(r.send)}, the box at ${Math.round(r.box)}, the chevron at ${Math.round(r.chev)}${r.cut ? '' : ', the name is not shortened'}`);
-        for (const [name, sel] of [['"+"', '.composer .attach-btn'], ['the pill', '.tool-pill.is-icon'], ['Council', '.composer .council-btn'], ['Thinking', '.composer .effort-btn'], ['Send', '.composer .send-btn']]) {
+        // (Send, or the sound-wave button in its place while the box is empty: Oracle 2.2)
+        const sendOrTalk = '.composer .send-btn[type="submit"]:not([hidden]), .composer .talk-start:not([hidden])';
+        for (const [name, sel] of [['"+"', '.composer .attach-btn'], ['the pill', '.tool-pill.is-icon'], ['Council', '.composer .council-btn'], ['Thinking', '.composer .effort-btn'], ['the microphone', '.composer .mic-btn'], ['Send', sendOrTalk]]) {
+          if (name === 'the microphone' && !(await page.locator(sel).isVisible())) continue; // (voice typing off)
           const hit = await hitSize(page, sel);
           if (!hit || hit.w < 44 || hit.h < 44) out.push(`${width} px: ${name} is ${hit && `${hit.w}x${hit.h}`} to a finger`);
         }
@@ -5154,7 +5157,7 @@ async function actionsPart(browser, base, P) {
     const nav = () => userMsg().locator('.msg-versions');
     await nav().waitFor();
     assert((await nav().innerText()).includes('2 / 2'), `the arrows say ${await nav().innerText()}`);
-    assert(await userMsg().locator('.bubble').innerText() === 'Say hello in French', 'the edited text is not shown');
+    assert(await userMsg().locator('.bubble').innerText() === 'Say hello in French', `the edited text is not shown: "${await userMsg().locator('.bubble').innerText()}"`);
     assert(await reply().locator('.react-up').getAttribute('aria-pressed') === 'false', 'the new reply has the old 👍');
     await shot(page, S, 'versions');
     await tap(nav().getByRole('button', { name: 'Previous version' }));

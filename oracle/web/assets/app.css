@@ -770,6 +770,8 @@ ul, ol { margin: 0; padding: 0; }
 @media (max-width: 899px) {
   .mic-btn, .dict-done, .dict-cancel { position: relative; }
   .mic-btn::before, .dict-done::before, .dict-cancel::before { content: ""; position: absolute; inset: -6px; }
+  /* The room after it keeps its 44 px to a finger clear of Send's (or the sound-wave button's). */
+  .mic-btn { margin-right: var(--s2); }
 }
 
 .attachments { display: flex; flex-wrap: wrap; gap: var(--s3); padding: var(--s4) var(--s4) 0; cursor: default; }
