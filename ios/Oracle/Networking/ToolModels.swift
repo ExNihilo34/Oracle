@@ -472,6 +472,9 @@ struct RegenerateRequest: Encodable {
     var effort: String?
     /// The council style for the new reply (only to a PC that lists "council").
     var council: String?
+    /// An older reply to write again (Oracle 2.2): it and what came after it are kept as an
+    /// earlier version. Absent: the last reply.
+    var messageId: String? = nil
 }
 
 struct QueueEditRequest: Encodable {

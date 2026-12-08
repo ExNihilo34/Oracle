@@ -271,6 +271,20 @@ def test_the_background_animation_has_a_strength_and_old_configs_get_quiet() -> 
         assert normalize({"settings": {**settings, "rainStrength": bad}})["settings"]["rainStrength"] == "quiet"
 
 
+def test_voice_conversation_settings_have_calm_defaults() -> None:
+    settings = config.default_settings()
+    assert (settings["talk"], settings["speakVoice"], settings["speakSpeed"]) == (True, "af_heart", "unhurried")
+    assert (settings["talkMode"], settings["talkInterrupt"]) == ("hands-free", True)
+    assert config.CHOICES["speakSpeed"] == ("slow", "unhurried", "natural", "brisk")
+    assert config.CHOICES["talkMode"] == ("hands-free", "push") and "af_heart" in config.CHOICES["speakVoice"]
+    # An older config has none of them; a wrong value falls back to the default.
+    old = {k: v for k, v in settings.items() if k not in ("talk", "speakVoice", "speakSpeed", "talkMode")}
+    opened = normalize({"settings": {**old, "speakVoice": "someone", "talkInterrupt": "no"}})["settings"]
+    assert (opened["talk"], opened["speakVoice"], opened["speakSpeed"], opened["talkMode"]) == (
+        True, "af_heart", "unhurried", "hands-free")
+    assert opened["talkInterrupt"] is True
+
+
 @pytest.mark.parametrize("key, value, expected", [
     ("webSearch", "yes", True), ("webSearch", 0, True), ("webSearch", False, False),
     ("webSearchDefault", 1, False), ("webSearchDefault", None, False), ("webSearchDefault", True, True),

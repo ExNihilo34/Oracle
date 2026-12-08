@@ -41,6 +41,8 @@ from oracle import remote as remote_mod
 from oracle import screen as screen_mod
 from oracle import threads as threads_mod
 from oracle import toolkit as toolkit_mod
+from oracle import speech as speech_mod
+from oracle import voice as voice_mod
 from oracle import websearch
 from oracle.config import (
     CHOICES, INT_RANGES, MAX_IDLE_UNLOAD_MINUTES, MAX_SEARXNG_URL, SCREEN_KEEP_DAYS, ConfigStore, Paths, ToolState,
@@ -129,6 +131,10 @@ _SETTING_LABELS = {
     "checkUpdates": "Check for updates", "digitalRain": "Background animation", "rainStrength": "Background animation", "sendWithEnter": "Send with Enter",
     "keepAwake": "Keep this PC awake", "artifacts": "Artifacts", "memory": "Memory",
     "memoryAuto": "Updating the memory",
+    "voice": "Voice typing", "voiceQuality": "Voice typing quality", "voiceLanguage": "The language you speak",
+    "voiceDevice": "Where voice typing runs",
+    "talk": "Voice conversations", "speakVoice": "Oracle's voice", "speakSpeed": "How fast Oracle speaks",
+    "talkMode": "How you take turns", "talkInterrupt": "Interrupt by talking",
     "webSearch": "Web search", "webSearchDefault": "Web search in new chats",
     "searxngUrl": "The address of your own search service", "screenControl": "Screen control",
     "screenMaxActions": "Actions per screen run", "screenMaxMinutes": "Minutes per screen run",
@@ -281,6 +287,7 @@ class App:
         self.quit_event = asyncio.Event()
         self.server_log = llamasrv.RingLog(2000, str(self.paths.logs_dir / "llama-server.log"))
         self.app_log = llamasrv.RingLog(2000, None)
+        self.voice_log = llamasrv.RingLog(1000, str(self.paths.logs_dir / "whisper-server.log"))
 
         # State shown in Status
         self._hw: Hardware = hardware_mod.load_cached(self.paths.hardware) or {}
@@ -382,6 +389,7 @@ class App:
             load_epoch=lambda: self.caps.epoch, effort=self._effort, sender=self._send_queued,
             blocked=lambda: bool(self.screen.active_chat()),
             sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done,
+            on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text),
             council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]))
         # Oracle 2.1: project threads (chats of a project that work by themselves, one at a
         # time) and the keeper that updates the memory after a reply, when the PC is quiet.
@@ -402,6 +410,18 @@ class App:
             enabled=lambda: self.config.get()["settings"].get("memory") is True
             and self.config.get()["settings"].get("memoryAuto") is True,
             free=self._keeper_free, project_name=self._project_name, changed=self._memory_changed)
+        # Oracle 2.2: voice typing (whisper.cpp, started when someone dictates). ORACLE_TEST_WHISPER names
+        # tools/mockwhisper.py for the tests (run with this Python).
+        mock = os.environ.get("ORACLE_TEST_WHISPER", "").strip()
+        self.voice = voice_mod.Voice(
+            self.paths.voice_dir, self.paths.temp_dir, settings=lambda: self.config.get()["settings"],
+            hardware=lambda: self._hw, changed=self._emit, log_sink=self.voice_log,
+            server_command=[sys.executable, mock] if mock else None)
+        # Oracle 2.2: Oracle's own voice for voice conversations (Kokoro through sherpa-onnx, in a
+        # helper process started when Oracle first speaks). Its lines go to the voice log too.
+        self.speech = speech_mod.Speech(
+            self.paths.speech_dir, self.paths.temp_dir, settings=lambda: self.config.get()["settings"],
+            hardware=lambda: self._hw, changed=self._emit, log_sink=self.voice_log)
         cfg = self.config.get()
         # remote.json remembers the port last shared through Tailscale, so that share is still
         # recognised as Oracle's own after the port changes (--port).
@@ -461,6 +481,14 @@ class App:
             await asyncio.wait_for(self.project_store.shutdown(), 5)
         except Exception:  # noqa: BLE001
             log.exception("stopping the reading of project files failed")
+        try:
+            await asyncio.wait_for(self.voice.close(), 15)
+        except Exception:  # noqa: BLE001
+            log.exception("stopping voice typing failed")
+        try:
+            await asyncio.wait_for(self.speech.close(), 15)
+        except Exception:  # noqa: BLE001
+            log.exception("stopping Oracle's voice failed")
         stopped = await self._stop_supervisor(None)
         self.caps.forget_all()  # (ends a question to llama.cpp that may still be under way)
         if self.toolkit is not None:
@@ -584,6 +612,8 @@ class App:
             "screen": self._screen_status(cfg),
             "memory": {"version": self._memory_rev, "learning": self.keeper.learning},
             "threads": self.threads.status(),
+            "voice": self.voice.status(),
+            "speech": self.speech.status(),
         }
 
     def _features(self) -> list[str]:
@@ -591,7 +621,7 @@ class App:
         Projects, the tools menu and the screen-control banner only for a name listed here."""
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory", "threads",
-                                                                     "council"]
+                                                                     "voice", "talk", "messages", "council"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -910,6 +940,44 @@ class App:
                 st["updateAvailable"] = latest
             self._engine_status = st
         self._emit()
+
+    # -- voice typing (Oracle 2.2) ------------------------------------------------------------
+
+    async def install_voice(self) -> None:
+        self.voice.install()
+
+    async def cancel_voice_install(self) -> None:
+        await self.voice.cancel_install()
+
+    async def remove_voice(self) -> None:
+        await self.voice.remove()
+
+    async def dictation_open(self, owner: str) -> dict:
+        return self.voice.open(owner)
+
+    async def dictation_audio(self, dictation_id: str, owner: str, seq: int, pcm: bytes, *,
+                              final: bool = False) -> dict:
+        return await self.voice.add_audio(dictation_id, owner, seq, pcm, final=final)
+
+    async def dictation_cancel(self, dictation_id: str, owner: str) -> None:
+        self.voice.cancel(dictation_id, owner)
+
+    # -- voice conversations (Oracle 2.2): Oracle's voice ------------------------------------
+
+    async def install_speech(self, language: str = "") -> None:
+        self.speech.install(language)
+
+    async def cancel_speech_install(self) -> None:
+        await self.speech.cancel_install()
+
+    async def remove_speech(self) -> None:
+        await self.speech.remove()
+
+    async def speak(self, text: str, *, voice: str = "", language: str = "", speed: str = "") -> bytes:
+        return await self.speech.speak(text, voice=voice, language=language, speed=speed)
+
+    async def warm_speech(self) -> None:
+        await self.speech.warm()
 
     async def engine(self) -> EngineInfo:
         cfg = self.config.get()
@@ -2300,7 +2368,7 @@ class App:
     async def get_chat(self, chat_id: str) -> Chat:
         chat = await self.chat_store.get_async(chat_id)
         chat["generating"] = self.chat_manager.generating(chat_id)
-        return self._with_screen(self._hide_gone_project(chat))
+        return chats_mod.light_chat(self._with_screen(self._hide_gone_project(chat)))
 
     async def update_chat(self, chat_id: str, title: Optional[str] = None,
                           system_prompt: Optional[str] = None, starred: Optional[bool] = None, *,
@@ -2324,7 +2392,7 @@ class App:
             self._screen_switch(chat_id, screen)
         if project_id is None and self._project_gone(chat.get("projectId")):
             chat = await self.chat_store.update_async(chat_id, project_id="")
-        return self._with_screen(self._hide_gone_project(chat))
+        return chats_mod.light_chat(self._with_screen(self._hide_gone_project(chat)))
 
     async def delete_chat(self, chat_id: str) -> None:
         if self.screen.active_chat() == chat_id:
@@ -2350,7 +2418,8 @@ class App:
 
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                            from_pc: bool = False, via: str = "", force: str = "",
-                           effort: Optional[str] = None, council: Optional[str] = None) -> tuple[Message, str]:
+                           effort: Optional[str] = None, spoken: bool = False,
+                           council: Optional[str] = None) -> tuple[Message, str]:
         await self._check_force(chat_id, force)
         if images and not self._model_vision(self.config.get()["lastModelId"]):
             raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
@@ -2359,7 +2428,7 @@ class App:
         await self.threads.person_writes(chat_id)  # (a thread that waited for an answer goes on)
         try:
             sent = await self.chat_manager.send(chat_id, content, images or [], from_pc=from_pc, via=via,
-                                                force=force, effort=effort, council=council)
+                                                force=force, effort=effort, spoken=spoken, council=council)
         except BaseException:
             await self.threads.person_gave_up(chat_id)
             raise
@@ -2368,15 +2437,40 @@ class App:
         return sent
 
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
-                         effort: Optional[str] = None, council: Optional[str] = None) -> str:
+                         effort: Optional[str] = None, message_id: str = "", council: Optional[str] = None) -> str:
         await self._check_force(chat_id, force)
         if not from_pc:
             self._owe_notice(chat_id)
         started = await self.chat_manager.regenerate(chat_id, from_pc=from_pc, force=force, effort=effort,
-                                                     council=council)
+                                                     message_id=message_id, council=council)
         if not from_pc:
             self._device_wrote([chat_id], "")
         return started
+
+    # message actions (Oracle 2.2): edit and send again, delete, versions, thumbs up or down
+
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, from_pc: bool = False,
+                           via: str = "", force: str = "", effort: Optional[str] = None) -> tuple[Message, str]:
+        await self._check_force(chat_id, force)
+        if not from_pc:
+            self._owe_notice(chat_id)
+        await self.threads.person_writes(chat_id)
+        sent = await self.chat_manager.edit_message(chat_id, message_id, content, from_pc=from_pc, via=via,
+                                                    force=force, effort=effort)
+        if not from_pc:
+            self._device_wrote([chat_id], via)
+        return sent
+
+    async def delete_message(self, chat_id: str, message_id: str) -> Chat:
+        chat = await self.chat_manager.delete_message(chat_id, message_id)
+        return self._with_screen(self._hide_gone_project(chat))
+
+    async def show_version(self, chat_id: str, message_id: str, version: int) -> Chat:
+        chat = await self.chat_manager.show_version(chat_id, message_id, version)
+        return self._with_screen(self._hide_gone_project(chat))
+
+    async def react(self, chat_id: str, message_id: str, reaction: Optional[dict]) -> Message:
+        return await self.chat_manager.react(chat_id, message_id, reaction)
 
     # the queue: messages typed while a reply is being written (oracle.chats, queue_add)
 
@@ -2488,7 +2582,7 @@ class App:
     async def project_chat(self, project_id: str, *, by: str = "pc") -> Chat:
         chat = await self.threads.project_chat(project_id)
         chat["generating"] = self.chat_manager.generating(chat["id"])
-        return self._with_screen(chat)
+        return chats_mod.light_chat(self._with_screen(chat))
 
     async def start_thread(self, project_id: str, title: str, task: str, *, by: str = "pc") -> Chat:
         return await self.threads.start_thread(project_id, title, task, by=by or "pc")
@@ -2497,7 +2591,7 @@ class App:
         if action == "answer" and by != "pc":
             self._owe_notice(chat_id)
         chat = await self.threads.action(chat_id, action, answer=answer, by=by or "pc")
-        return self._with_screen(self._hide_gone_project(chat))
+        return chats_mod.light_chat(self._with_screen(self._hide_gone_project(chat)))
 
     async def _knowledge(self, project_id: str) -> dict:
         """Project.knowledge: how the project's files reach the selected model, worked out as for
@@ -3007,6 +3101,10 @@ class App:
             self._armed_seen.clear()
         if new.get("screenKeepDays") != old.get("screenKeepDays"):
             self._spawn(asyncio.to_thread(self.screen.purge))
+        if any(new.get(k) != old.get(k) for k in ("voice", "voiceQuality", "voiceLanguage", "voiceDevice")):
+            self.voice.settings_changed()
+        if any(new.get(k) != old.get(k) for k in ("talk", "speakVoice", "speakSpeed")):
+            self.speech.settings_changed()
         if (new["idleUnloadMinutes"] != old["idleUnloadMinutes"]
                 or (new["engineBackend"] == "custom") != (old["engineBackend"] == "custom")
                 or new.get("enginePath") != old.get("enginePath")
@@ -3234,6 +3332,8 @@ class App:
         tail = max(1, min(int(tail or 500), 5000))
         if source == "server":
             return self.server_log.tail(tail)
+        if source == "voice":
+            return self.voice_log.tail(tail)
         return self.app_log.tail(tail)
 
 

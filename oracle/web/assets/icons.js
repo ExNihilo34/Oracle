@@ -5,6 +5,8 @@ const P = (d) => `<path d="${d}"/>`;
 const C = (cx, cy, r) => `<circle cx="${cx}" cy="${cy}" r="${r}"/>`;
 const R = (x, y, w, h, rx) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}"/>`;
 const DOT = (cx, cy, r = 1.35) => `<circle cx="${cx}" cy="${cy}" r="${r}" fill="currentColor" stroke="none"/>`;
+const THUMB = P('M7.5 10.5 11 4.3a1.9 1.9 0 0 1 3.5 1.3l-.9 3.9h4.6a2 2 0 0 1 2 2.4l-1.3 6.4a2 2 0 0 1-2 1.7H7.5z')
+  + P('M7.5 10.5H5A1.5 1.5 0 0 0 3.5 12v6.5A1.5 1.5 0 0 0 5 20h2.5z');
 
 function gearPath() {
   // Eight rounded teeth around a ring; generated once so the geometry is exact.
@@ -81,6 +83,14 @@ const ICONS = {
   play: P('M8.5 6.2v11.6a.6.6 0 0 0 .9.5l9.2-5.8a.6.6 0 0 0 0-1L9.4 5.7a.6.6 0 0 0-.9.5z'),
   // Three seats around one table (the Council, ui/councilpicker.js).
   council: C(12, 5.75, 2.25) + C(5.75, 16.75, 2.25) + C(18.25, 16.75, 2.25) + P('M10.4 8.6 7.35 13.9M13.6 8.6l3.05 5.3M9 16.75h6'),
+  mic: R(9, 3, 6, 11.5, 3) + P('M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M9 21h6'),
+  micOff: R(9, 3, 6, 11.5, 3) + P('M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M9 21h6') + P('M4 4l16 16'),
+  // Voice conversations (Oracle 2.2): a sound wave.
+  waveform: P('M4 10.5v3M8 7.5v9M12 4.5v15M16 7.5v9M20 10.5v3'),
+  speaker: P('M4.5 9.5h3l4.5-4v13l-4.5-4h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z') + P('M15.5 9.2a4 4 0 0 1 0 5.6M18.2 6.5a7.8 7.8 0 0 1 0 11'),
+  // Thumbs up and down: closed shapes, so a chosen one can be filled (app.css, .react-btn.is-on).
+  thumbUp: THUMB,
+  thumbDown: `<g transform="matrix(1 0 0 -1 0 24)">${THUMB}</g>`,
   question: C(12, 12, 8.5) + P('M9.75 9.75a2.25 2.25 0 1 1 3.4 1.95c-.75.45-1.15.95-1.15 1.8') + DOT(12, 16.4, 1.1),
 };
 

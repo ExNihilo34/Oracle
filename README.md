@@ -37,6 +37,17 @@ Everything runs on your own computer: nothing you type is sent to an AI company.
   Low, Medium and High for models that can think before they answer.
 * **Type while it answers.** Messages you send while a reply is being written line up and go out
   one after another. **Send now** stops the reply and sends that message at once.
+* **Talk instead of typing.** Press the microphone in the message box, on the PC, the phone or the
+  iPhone app, and your words appear as you speak, however long you talk. Your PC turns speech into
+  text with [whisper.cpp](https://github.com/ggml-org/whisper.cpp); your voice never leaves it.
+* **Talk with Oracle.** The sound-wave button starts a voice conversation, like the Claude app's
+  voice mode: you talk, Oracle answers out loud in a warm, calm, natural voice, and you can talk
+  over it to interrupt. Any reply can also be **read aloud**. Oracle's voice runs on your PC too.
+* **Copy, edit, retry, rate and delete messages**, like the Claude app. Edit a message and send it
+  again, or retry any reply: the earlier versions stay, with **‹ 1/2 ›** to go between them. A
+  thumbs up or down (with what was wrong, if you like) teaches Oracle what you prefer.
+* **Read while it writes.** Your message moves to the top of the screen and the reply grows below
+  it; the page stays still, so you can read from the start while the rest is written.
 * **A council of models (2.3).** Let several of your models answer together: they draft, review
   or vote, and you can read every step while they work. Pick how the council meets with the
   **Council** button: Merge, Review, Debate, Route, the **Triumvirate** (a builder, a reviewer
@@ -124,6 +135,13 @@ are listed under **Paired devices**, where you can remove one at any time.
 | Send another message while it answers | Type it and press `Enter`: it waits above the message box. **Send now** sends it at once, the pencil changes it, the **×** removes it |
 | Let the model search the web | **+** in the message box → **Web search** (for this chat). **Settings → Tools** switches it on for new chats |
 | Make it think more, or less | The **Thinking** button next to the model name: Auto, Off, Low, Medium or High |
+| Talk instead of typing | The **microphone** in the message box. The first time, Oracle asks to download voice typing (about 1.2 GB with an NVIDIA card, less without). Talk, then **✓** keeps the text to edit, the arrow sends it, **✕** throws it away |
+| Have a conversation out loud | The **sound-wave** button in Send's place (when the box is empty). Talk; pause when you're done; Oracle answers out loud. Talk or tap the circle to interrupt, **✕** ends it |
+| Hear a reply | The **speaker** under the reply (**Read aloud**) |
+| Change what you asked | Your message → the **pencil** (on the iPhone: press and hold it → **Edit**), change it, **Send**. **‹ ›** goes back to the earlier version |
+| Get another answer | **Retry** (↻) under any reply. The earlier answer stays: **‹ ›** |
+| Tell Oracle what was good or wrong | 👍 or 👎 under a reply. 👎 asks what went wrong (pick a reason, add a note if you like); Oracle takes it into account from the next reply on |
+| Remove a message | The **trash can** (on the iPhone: press and hold → **Delete**). Your message goes with Oracle's reply to it |
 | Let several models answer together | The **Council** button in the message box: pick a style for this chat. **Settings → Council** sets each style's seats and models |
 | Give the model your files and instructions | **Projects** in the sidebar → **New project**, then add files (PDF, Word, text and more) and start a chat in it |
 | Let the model use the mouse and keyboard (PC only) | First **Settings → Tools → Screen control**: **Check this PC**, **Test this model**, then switch it on. Then **+** → **Screen control** in a chat |
@@ -141,6 +159,41 @@ are listed under **Paired devices**, where you can remove one at any time.
   every note in **Settings → Memory**.
 
 Step by step: [docs/SETUP.md](docs/SETUP.md#5a-2-artifacts-threads-and-memory-new-in-21).
+
+### Voice typing (2.2)
+
+Press the microphone in the message box and talk: the words appear in the box while you speak,
+and you can talk for as long as you like (up to 30 minutes at a time). Press **✓** to keep the
+text and edit it, the arrow to send it, **✕** to throw it away. It works in the PC's chat window,
+in a phone's browser and in the iPhone app; a phone sends the sound to your PC, so it is just as
+accurate there. The speech recognizer is [whisper.cpp](https://github.com/ggml-org/whisper.cpp),
+downloaded once and run by Oracle on your PC (on an NVIDIA graphics card when you have one), so
+nothing you say goes anywhere else. **Settings → Voice** picks the quality and the language.
+Step by step: [docs/SETUP.md](docs/SETUP.md#5a-3-voice-typing-new-in-22).
+
+### Voice conversations and message actions (2.2)
+
+* **Talk with Oracle.** Press the sound-wave button (it takes Send's place while the message box is
+  empty). Talk whenever you like and pause when you're done: your words are written down on your
+  PC, sent, and Oracle answers out loud, sentence by sentence while it is still writing. Talk over
+  it, or tap the circle, to interrupt. In **Settings → Voice**, **Taking turns** can be **Hold to
+  talk** instead (hold the circle while you talk), and you choose Oracle's voice (ten to choose
+  from; the default is warm and calm) and how fast it speaks. Everything you say and everything
+  Oracle says stays on your PC: the voice ([Kokoro](https://huggingface.co/hexgrad/Kokoro-82M),
+  run by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)) is a one-time download of about
+  330 MB and runs on the processor, so it never takes graphics memory from your model.
+* **Read aloud** under any reply says it in Oracle's voice. Code is shown, not read.
+* **Message actions.** Copy any message. Edit one of yours and send it again, or **Retry** any
+  reply: the earlier version and everything after it are kept, and **‹ 1/2 ›** goes between them.
+  👍 or 👎 a reply (👎 asks what went wrong): the next reply in the chat takes it into account,
+  and Oracle's memory learns what you like. Delete a message, and Oracle's reply goes with it. In
+  a project's own chat and its threads, which are the record of what Oracle did, messages can't be
+  edited or deleted.
+* **Read while it writes.** When you send a message it moves to the top of the screen and the reply
+  grows below it. The page no longer follows the end of the reply, so you can start reading at
+  once; the round arrow at the bottom jumps to the end when you want it.
+
+Step by step: [docs/SETUP.md](docs/SETUP.md#5a-4-voice-conversations-and-message-actions-new-in-22).
 
 ### The Council (2.3)
 
@@ -161,7 +214,7 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-2-artifacts-threads-and-memory-ne
   time, so seats on different models take turns and each switch loads a model; seats that
   share a model are quickest.
 
-Step by step: [docs/SETUP.md](docs/SETUP.md#5a-3-the-council-new-in-23).
+Step by step: [docs/SETUP.md](docs/SETUP.md#5a-5-the-council-new-in-23).
 
 ### Tools, said honestly
 
@@ -180,7 +233,8 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-3-the-council-new-in-23).
 
 ## Privacy and security
 
-* The AI runs entirely on your PC. Oracle never sends your chats anywhere. With web search on in
+* The AI runs entirely on your PC. Oracle never sends your chats anywhere, voice typing turns
+  speech into text on the PC too, and Oracle's voice is made on the PC. With web search on in
   a chat, only the search words and the addresses of the pages the model opens go out (see
   [Tools, said honestly](#tools-said-honestly)). Text from the web, a file or the screen is
   marked as outside text, so a page can't pose as you or as Oracle.

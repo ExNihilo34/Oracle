@@ -560,6 +560,7 @@ def _make_tray(runner_ref: list[Runner]) -> Any:
 # ---------------------------------------------------------------------------
 
 
+SPEAK_FLAG = "--speak-worker"  # the voice helper process (oracle.speech); keep in step with speech.WORKER_FLAG
 EXTRACT_FLAG = "--extract"  # the one-shot mode that reads one project file (oracle.extract)
 
 
@@ -582,6 +583,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == [EXTRACT_FLAG]:  # before argparse: the mode has arguments of its own
         return run_extract(raw)
+    if raw[:1] == [SPEAK_FLAG]:  # Oracle's voice runs in a child process of its own (oracle.speech)
+        from oracle import speech
+
+        return speech.run_worker(raw)
     args = parse_args(argv)
     from oracle import winsys
 

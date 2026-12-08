@@ -8,7 +8,7 @@
 // On a paired device (not the PC itself) the controls only the PC may use are left out, with one
 // short line saying where to change them instead (see access.js for the list).
 import { api } from '../api.js';
-import { h, icon, mark, iconButton, switchControl, segmented, progressBar, setProgress, keepFocus, fmtBytes, fmtGB, timeAgo, copyText, pct, isPhone, metaLine, fitInfo, storage } from './dom.js';
+import { h, icon, mark, iconButton, switchControl, segmented, radioKeys, progressBar, setProgress, keepFocus, fmtBytes, fmtGB, timeAgo, copyText, pct, isPhone, metaLine, fitInfo, storage } from './dom.js';
 import { state, set, on, navigate } from './store.js';
 import { openModal, openMenu, confirmDialog, promptDialog, choiceDialog } from './overlay.js';
 import { toast } from './toasts.js';
@@ -21,6 +21,8 @@ import { screenSettings } from './screenbar.js';
 import { openMemory, loadMemory } from './memory.js';
 import { T as MEMORY_T, memoryLine, recentOf } from './memorystate.js';
 import { councilPage } from './councilsettings.js';
+import { fmtMB } from './voicestate.js';
+import { Speaker } from './speaker.js';
 
 const REPO_URL = 'https://github.com/ExNihilo34/oracle';
 const DOCS_URL = 'https://github.com/ExNihilo34/oracle/tree/main/docs';
@@ -32,6 +34,7 @@ export const TABS = [
   { id: 'council', label: 'Council', icon: 'council', feature: 'council' },
   { id: 'tools', label: 'Tools', icon: 'tool', feature: 'tools' },
   { id: 'memory', label: 'Memory', icon: 'bookmark', feature: 'memory' },
+  { id: 'voice', label: 'Voice', icon: 'mic', feature: 'voice' },
   { id: 'iphone', label: 'Connect iPhone', remoteLabel: 'Devices', icon: 'phone' },
   { id: 'remote', label: 'Remote access', icon: 'globe' },
   { id: 'engine', label: 'llama.cpp', icon: 'chip' },
@@ -1133,6 +1136,221 @@ function toolsPage(ctx) {
   return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services, artifacts, screen);
 }
 
+// ---- Voice ----------------------------------------------------------------------------------
+
+const VOICE_QUALITY = [
+  { value: 'auto', label: 'Automatic' }, { value: 'fast', label: 'Fast' }, { value: 'balanced', label: 'Balanced' }, { value: 'best', label: 'Best' },
+];
+const VOICE_DEVICE = [{ value: 'auto', label: 'Automatic' }, { value: 'gpu', label: 'Graphics card' }, { value: 'cpu', label: 'Processor' }];
+const VOICE_LANGUAGES = [['auto', 'Detect automatically'], ['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'], ['it', 'Italian'],
+  ['pt', 'Portuguese'], ['nl', 'Dutch'], ['sv', 'Swedish'], ['da', 'Danish'], ['no', 'Norwegian'], ['fi', 'Finnish'], ['pl', 'Polish'], ['cs', 'Czech'],
+  ['el', 'Greek'], ['tr', 'Turkish'], ['ru', 'Russian'], ['uk', 'Ukrainian'], ['ar', 'Arabic'], ['he', 'Hebrew'], ['hi', 'Hindi'], ['ja', 'Japanese'],
+  ['ko', 'Korean'], ['zh', 'Chinese'], ['vi', 'Vietnamese'], ['th', 'Thai'], ['id', 'Indonesian'], ['ms', 'Malay'], ['tl', 'Tagalog'], ['ro', 'Romanian'],
+  ['hu', 'Hungarian']].map(([value, label]) => ({ value, label }));
+const QUALITY_DESC = {
+  fast: 'Fast: quick on any PC, a little less accurate.',
+  balanced: 'Balanced: accurate, and quick enough on a good processor.',
+  best: 'Best: the most accurate, close to the Claude app. Needs a graphics card to keep up.',
+};
+
+const SPEAK_SPEED = [{ value: 'slow', label: 'Slow' }, { value: 'unhurried', label: 'Unhurried' }, { value: 'natural', label: 'Natural' }, { value: 'brisk', label: 'Brisk' }];
+const TALK_MODE = [{ value: 'hands-free', label: 'Hands-free' }, { value: 'push', label: 'Hold to talk' }];
+const TALK_MODE_DESC = {
+  'hands-free': 'Hands-free: talk whenever you like; Oracle answers when you pause.',
+  push: 'Hold to talk: hold the circle (or Space on a keyboard) while you talk, and let go to send.',
+};
+const ACCENT_NAMES = { us: 'American', gb: 'British' };
+export const VOICE_SAMPLE = 'Hello, I’m Oracle. This is how I sound when I answer you.';
+
+/** Settings → Voice: whether the microphone is shown, the one-time download, quality, language. */
+function voicePage(ctx) {
+  const box = h('div', {});
+  let lastKey = '';
+  let sampling = ''; // the voice whose sample is playing
+  const sampler = new Speaker({
+    onState: (st) => { if (st === 'idle' && sampling) { sampling = ''; lastKey = ''; render(); } },
+    onError: (message) => toast(message, { kind: 'error' }),
+  });
+  ctx.cleanup(() => sampler.close());
+
+  function playSample(id) {
+    if (sampling === id) { sampler.stop(); return; }
+    sampler.unlock(); // (from the click: phones allow sound only after one)
+    sampler.stop();
+    sampling = id;
+    sampler.say(VOICE_SAMPLE, { voice: id, speed: state.settings?.speakSpeed || 'unhurried', language: 'en' });
+    sampler.end();
+    lastKey = '';
+    render();
+  }
+
+  function speechCard(sp, pc) {
+    if (sp.state === 'ready') {
+      const chosen = (sp.voices || []).find((x) => x.id === sp.voice);
+      return h('div', { class: 'status-card' }, h('span', { class: 'dot ok' }),
+        h('div', { class: 'row-text' }, h('div', { class: 'status-card-title' }, 'Ready'),
+          h('div', { class: 'status-card-msg' }, `Oracle speaks${chosen ? ` as ${chosen.name}` : ''} on ${pc ? 'this PC' : 'your PC'}${sp.running ? ', loaded now' : ''}. Press the sound-wave button in the message box to talk, or Read aloud under a reply.`)));
+    }
+    if (sp.state === 'installing') {
+      const cancel = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, 'Cancel');
+      cancel.addEventListener('click', () => api.post('/api/speech/install/cancel', {}).catch((err) => toast(err.message, { kind: 'error' })));
+      return h('div', { class: 'status-card' }, h('span', { class: 'dot warn pulse' }),
+        h('div', { class: 'row-text', style: { flex: '1' } }, h('div', { class: 'status-card-title' }, 'Getting Oracle’s voice ready'),
+          h('div', { class: 'card-progress-text' }, h('span', {}, sp.message || 'Downloading…'), h('span', {}, pct(sp.progress))),
+          progressBar(sp.progress || 0, 'thick', 'Downloading Oracle’s voice')), cancel);
+    }
+    if (sp.state === 'unavailable') {
+      return h('div', { class: 'status-card' }, h('span', { class: 'dot err' }),
+        h('div', { class: 'row-text' }, h('div', { class: 'status-card-title' }, 'Not available'), h('div', { class: 'status-card-msg' }, sp.message || '')));
+    }
+    const dl = h('button', { type: 'button', class: 'btn btn-primary btn-sm', 'data-focus-key': 'speech-install' }, icon('download', 14), sp.state === 'failed' ? 'Try again' : 'Download');
+    dl.addEventListener('click', async () => {
+      try { await api.post('/api/speech/install', {}); } catch (err) { toast(err.message, { kind: 'error' }); }
+    });
+    return h('div', { class: 'status-card' }, h('span', { class: `dot ${sp.state === 'failed' ? 'err' : ''}`.trim() }),
+      h('div', { class: 'row-text' }, h('div', { class: 'status-card-title' }, sp.state === 'failed' ? 'The download didn’t finish' : 'One-time download needed'),
+        h('div', { class: 'status-card-msg' }, `${sp.state === 'failed' && sp.message ? `${sp.message} ` : ''}Oracle downloads its voice once${sp.downloadMB ? `, about ${fmtMB(sp.downloadMB)}` : ''}. It speaks English and Chinese; another language gets a small voice of its own the first time Oracle needs it.`)), dl);
+  }
+
+  /** The voices, each with a sample to hear; choosing one also plays it. */
+  function voiceList(sp) {
+    const ready = sp.state === 'ready';
+    const chosenId = state.settings?.speakVoice || sp.voice || 'af_heart';
+    const list = h('div', { class: 'voice-list', role: 'radiogroup', 'aria-label': 'Oracle’s voice' });
+    let sync = () => {};
+    for (const v of sp.voices || []) {
+      const pick = h('button', { type: 'button', class: 'voice-pick', role: 'radio', 'aria-checked': String(v.id === chosenId), 'data-focus-key': `voice:${v.id}` },
+        h('span', { class: 'choice-radio' }),
+        h('span', { class: 'voice-text' }, h('span', { class: 'voice-name' }, v.name),
+          h('span', { class: 'voice-desc' }, [v.description, /British/.test(v.description) ? '' : ACCENT_NAMES[v.accent] || ''].filter(Boolean).join(', '))));
+      pick.addEventListener('click', () => {
+        for (const p of list.querySelectorAll('.voice-pick')) p.setAttribute('aria-checked', String(p === pick));
+        sync();
+        if (ready) playSample(v.id);
+        if ((state.settings?.speakVoice || 'af_heart') === v.id) return;
+        saveSettings({ speakVoice: v.id }).catch(() => { lastKey = ''; render(); });
+      });
+      const playing = sampling === v.id;
+      const play = h('button', {
+        type: 'button', class: 'icon-btn sm voice-play', 'aria-label': playing ? `Stop ${v.name}’s sample` : `Hear ${v.name}`,
+        'aria-pressed': String(playing), 'data-focus-key': `voice-play:${v.id}`, 'data-tip': ready ? (playing ? 'Stop' : 'Hear this voice') : 'Download Oracle’s voice first',
+        disabled: !ready,
+      }, icon(playing ? 'stop' : 'speaker', 15));
+      play.addEventListener('click', () => playSample(v.id));
+      list.appendChild(h('div', { class: `voice-item${playing ? ' is-playing' : ''}` }, pick, play));
+    }
+    sync = radioKeys(list);
+    return list;
+  }
+
+  function render() {
+    const s = state.settings || {};
+    const v = state.status?.voice || {};
+    const sp = state.status?.speech || null;
+    const talk = hasFeature('talk') && !!sp;
+    const pc = !isRemoteClient();
+    const key = JSON.stringify([v.state, Math.round((v.progress || 0) * 100), v.message, v.quality, v.device, v.running, v.note, v.downloadMB, s.voice, s.voiceQuality, s.voiceLanguage, s.voiceDevice, pc,
+      talk && [sp.state, Math.round((sp.progress || 0) * 100), sp.message, sp.running, sp.downloadMB, sp.voice, (sp.voices || []).length, s.talk, s.speakVoice, s.speakSpeed, s.talkMode, s.talkInterrupt, sampling]]);
+    if (key === lastKey) return;
+    lastKey = key;
+
+    const where = v.device === 'gpu' ? 'on the graphics card' : 'on the processor';
+    let card;
+    if (v.state === 'ready') {
+      card = h('div', { class: 'status-card' }, h('span', { class: 'dot ok' }),
+        h('div', { class: 'row-text' }, h('div', { class: 'status-card-title' }, 'Ready'),
+          h('div', { class: 'status-card-msg' }, `${v.model || 'Voice'} model, ${where}${v.running ? ', loaded now' : ''}. Press the microphone in the message box and talk.`)));
+    } else if (v.state === 'installing') {
+      const cancel = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, 'Cancel');
+      cancel.addEventListener('click', () => api.post('/api/voice/install/cancel', {}).catch((err) => toast(err.message, { kind: 'error' })));
+      card = h('div', { class: 'status-card' }, h('span', { class: 'dot warn pulse' }),
+        h('div', { class: 'row-text', style: { flex: '1' } }, h('div', { class: 'status-card-title' }, 'Getting voice typing ready'),
+          h('div', { class: 'card-progress-text' }, h('span', {}, v.message || 'Downloading…'), h('span', {}, pct(v.progress))),
+          progressBar(v.progress || 0, 'thick', 'Downloading voice typing')), cancel);
+    } else if (v.state === 'unavailable') {
+      card = h('div', { class: 'status-card' }, h('span', { class: 'dot err' }),
+        h('div', { class: 'row-text' }, h('div', { class: 'status-card-title' }, 'Not available'), h('div', { class: 'status-card-msg' }, v.message || '')));
+    } else {
+      const dl = h('button', { type: 'button', class: 'btn btn-primary btn-sm', 'data-focus-key': 'voice-install' }, icon('download', 14), v.state === 'failed' ? 'Try again' : 'Download');
+      dl.addEventListener('click', async () => {
+        try { await api.post('/api/voice/install', {}); } catch (err) { toast(err.message, { kind: 'error' }); }
+      });
+      card = h('div', { class: 'status-card' }, h('span', { class: `dot ${v.state === 'failed' ? 'err' : ''}`.trim() }),
+        h('div', { class: 'row-text' }, h('div', { class: 'status-card-title' }, v.state === 'failed' ? 'The download didn’t finish' : 'One-time download needed'),
+          h('div', { class: 'status-card-msg' }, `${v.state === 'failed' && v.message ? `${v.message} ` : ''}Oracle downloads a speech recognizer (whisper.cpp) and the ${v.model || ''} voice model${v.downloadMB ? `, about ${fmtMB(v.downloadMB)}` : ''}. It runs on your PC.`)), dl);
+    }
+
+    const quality = segmented(VOICE_QUALITY, s.voiceQuality || 'auto',
+      (val) => saveSettings({ voiceQuality: val }).catch(() => quality.setValue(state.settings?.voiceQuality || 'auto')), { label: 'Quality' });
+    const language = selectControl(VOICE_LANGUAGES, s.voiceLanguage || 'auto',
+      (val) => saveSettings({ voiceLanguage: val }).catch(() => language.setValue(state.settings?.voiceLanguage || 'auto')), 'Language');
+    const device = pc ? segmented(VOICE_DEVICE, s.voiceDevice || 'auto',
+      (val) => saveSettings({ voiceDevice: val }).catch(() => device.setValue(state.settings?.voiceDevice || 'auto')), { label: 'Runs on' }) : null;
+    const autoDesc = `Automatic picks the best model this PC can run while you talk${v.quality ? `: ${QUALITY_NAMES[v.quality] || v.quality} here` : ''}.`;
+
+    let talkGroups = [];
+    if (talk) {
+      const speed = segmented(SPEAK_SPEED, s.speakSpeed || 'unhurried',
+        (val) => saveSettings({ speakSpeed: val }).catch(() => speed.setValue(state.settings?.speakSpeed || 'unhurried')), { label: 'Speed' });
+      const mode = segmented(TALK_MODE, s.talkMode || 'hands-free',
+        (val) => saveSettings({ talkMode: val }).catch(() => mode.setValue(state.settings?.talkMode || 'hands-free')), { label: 'Taking turns' });
+      talkGroups = [
+        group('Voice conversations', [
+          speechCard(sp, pc),
+          row({ label: 'Voice conversations', desc: 'The sound-wave button in the message box, and Read aloud under replies.', control: settingSwitch('talk', 'Voice conversations') }),
+          row({ label: 'Taking turns', desc: TALK_MODE_DESC[s.talkMode] || TALK_MODE_DESC['hands-free'], control: mode, cls: 'wrap-control' }),
+          row({ label: 'Interrupt by talking', desc: 'Start talking while Oracle speaks and it stops to listen. If it hears itself through your speakers, use headphones or turn this off.', control: settingSwitch('talkInterrupt', 'Interrupt by talking') }),
+        ]),
+        group('Oracle’s voice', [
+          (sp.voices || []).length ? voiceList(sp) : null,
+          row({ label: 'Speed', desc: 'How fast Oracle speaks. Unhurried suits a calm voice; Natural is everyday speech.', control: speed, cls: 'wrap-control' }),
+        ], { note: sp.state === 'ready' ? undefined : 'You can hear the voices once Oracle’s voice is downloaded.' }),
+      ];
+    }
+
+    const parts = [pageHead('Voice'),
+      h('p', { class: 'page-intro' }, talk
+        ? 'Talk with Oracle hands-free, or speak instead of typing. Your words are written down on your PC with whisper.cpp and Oracle answers aloud with a voice that also runs there: your voice never leaves it.'
+        : 'Speak instead of typing: press the microphone in the message box, talk as long as you like, and your words appear as you go. Everything is turned into text on your PC with whisper.cpp; your voice never leaves it.'),
+      ...talkGroups,
+      v.note ? h('div', { class: 'warn-card', role: 'status' }, icon('warning', 16), h('div', {}, v.note)) : null,
+      group('Voice typing', [
+        card,
+        row({ label: 'Microphone in the message box', desc: talk ? 'Show the microphone button on every device. Voice conversations use voice typing to hear you, so they need it on too.' : 'Show the microphone button on every device.', control: settingSwitch('voice', 'Microphone in the message box') }),
+        row({ label: 'Quality', desc: QUALITY_DESC[s.voiceQuality] || autoDesc, control: quality, cls: 'wrap-control' }),
+        row({ label: 'Language', desc: 'The language you speak. Automatic detection works for most languages; choosing yours makes short phrases more accurate.', control: language }),
+        device ? row({ label: 'Runs on', desc: 'A graphics card is much faster. Voice typing frees its memory after 10 minutes without use.', control: device, cls: 'wrap-control' }) : null,
+      ], { note: pc ? undefined : pcOnlyNote('You can choose where voice typing runs on the PC running Oracle.') }),
+    ];
+    const removable = [];
+    if (pc && v.state && v.state !== 'unavailable' && v.state !== 'installing') {
+      const remove = h('button', { type: 'button', class: 'btn btn-danger btn-sm', 'aria-label': 'Remove voice typing' }, icon('trash', 14), 'Remove');
+      remove.addEventListener('click', async () => {
+        const ok = await confirmDialog({ title: 'Remove voice typing?', message: 'The speech recognizer and voice models are deleted from this PC. You can download them again at any time.', confirm: 'Remove', danger: true });
+        if (!ok) return;
+        try { await api.del('/api/voice'); toast('Voice typing was removed.'); } catch (err) { toast(err.message, { kind: 'error' }); }
+      });
+      removable.push(row({ label: 'Speech recognizer and voice models', desc: 'Voice typing. Free the disk space they use.', control: remove }));
+    }
+    if (pc && talk && sp.state && sp.state !== 'unavailable' && sp.state !== 'installing') {
+      const remove = h('button', { type: 'button', class: 'btn btn-danger btn-sm', 'aria-label': 'Remove Oracle’s voice' }, icon('trash', 14), 'Remove');
+      remove.addEventListener('click', async () => {
+        const ok = await confirmDialog({ title: 'Remove Oracle’s voice?', message: 'Its voices are deleted from this PC. Voice conversations and Read aloud ask to download it again when you next use them.', confirm: 'Remove', danger: true });
+        if (!ok) return;
+        sampler.stop();
+        try { await api.del('/api/speech'); toast('Oracle’s voice was removed.'); } catch (err) { toast(err.message, { kind: 'error' }); }
+      });
+      removable.push(row({ label: 'Oracle’s voice', desc: 'Voice conversations and Read aloud. Free the disk space its voices use.', control: remove }));
+    }
+    if (removable.length) parts.push(group('Downloads', removable));
+    keepFocus(box, () => box.replaceChildren(...parts.filter(Boolean)));
+  }
+  ctx.watch('status settings', render);
+  render();
+  return box;
+}
+const QUALITY_NAMES = { fast: 'Fast', balanced: 'Balanced', best: 'Best' };
+
 // ---- llama.cpp ------------------------------------------------------------------------------
 
 /**
@@ -1373,6 +1591,7 @@ const PAGES = {
   council: (ctx, sub) => councilPage(ctx, sub, { row, group, pageHead, selectControl, saveSettings, settingSwitch }),
   tools: toolsPage,
   memory: memoryPage,
+  voice: voicePage,
   iphone: iphonePage,
   remote: remotePage,
   engine: enginePage,

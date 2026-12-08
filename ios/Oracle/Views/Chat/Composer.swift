@@ -7,16 +7,24 @@ struct ComposerBar: View {
     @Environment(AppModel.self) private var app
     let controller: ChatController
     var focus: FocusState<Bool>.Binding
+    /// A voice conversation: while it runs, its panel takes the message box's place.
+    let talk: TalkController
 
     var body: some View {
         VStack(spacing: Theme.Space.xs) {
-            if app.hasQueue && !controller.queue.isEmpty {
+            if app.hasQueue && !controller.queue.isEmpty && !talk.active {
                 QueueRows(controller: controller)
                     .transition(.opacity)
             }
-            ComposerBox(controller: controller, focus: focus)
-            ComposerNote(controller: controller)
+            if talk.active {
+                TalkPanel(talk: talk)
+                    .transition(.opacity)
+            } else {
+                ComposerBox(controller: controller, focus: focus, talk: talk)
+                ComposerNote(controller: controller)
+            }
         }
+        .animation(Theme.Motion.menu, value: talk.active)
         .padding(.horizontal, Theme.Space.sm)
         .padding(.top, Theme.Space.xs)
         .padding(.bottom, Theme.Space.xs)
@@ -41,11 +49,19 @@ private struct ComposerBox: View {
     @Environment(AppModel.self) private var app
     @Bindable var controller: ChatController
     var focus: FocusState<Bool>.Binding
+    let talk: TalkController
     @State private var pickerItems: [PhotosPickerItem] = []
     /// The "+" sheet (PCs with tools), and what opens once it has closed.
     @State private var showTools = false
     @State private var toolsFollowUp: ToolsFollowUp? = nil
     @State private var showPhotos = false
+    /// Voice typing (Oracle 2.2): what was typed before the microphone started, and the setup question.
+    @State private var dictation = DictationController()
+    @State private var draftBefore = ""
+    @State private var showVoiceSetup = false
+    /// Voice conversations: the downloads the setup question offers.
+    @State private var talkParts: [TalkRules.Part] = []
+    @State private var showTalkSetup = false
 
     private var placeholder: String {
         if controller.isEmpty && !controller.projectId.isEmpty && app.hasProjects {
@@ -70,32 +86,20 @@ private struct ComposerBox: View {
             .tint(Theme.accent)
             .lineLimit(1...8)
             .focused(focus)
+            .disabled(dictation.isActive)
             .padding(.horizontal, 6)
             .accessibilityLabel("Message")
 
-            HStack(spacing: Theme.Space.xxs) {
-                attachButton
-                Spacer(minLength: Theme.Space.xs)
-                // When the row is narrow, the model name is shortened first, never these.
-                if controller.webOn {
-                    WebSearchPill(controller: controller)
-                        .layoutPriority(1)
-                }
-                if app.hasCouncil {
-                    CouncilButton(controller: controller)
-                        .layoutPriority(1)
-                }
-                if app.hasEffort {
-                    EffortButton(controller: controller)
-                        .layoutPriority(1)
-                }
-                ModelButton()
-                if controller.canQueue && controller.hasDraft {
-                    QueueButton(controller: controller)
-                        .layoutPriority(1)
-                }
-                SendButton(controller: controller)
-                    .layoutPriority(1)
+            if dictation.isActive {
+                DictationBar(
+                    dictation: dictation,
+                    canSend: app.hasModel && !controller.isGenerating,
+                    cancel: cancelDictation,
+                    done: { finishDictation(andSend: false) },
+                    send: { finishDictation(andSend: true) }
+                )
+            } else {
+                buttonRow
             }
         }
         // The bottom row's buttons have 44 pt touch areas around 32 pt circles: these insets
@@ -122,6 +126,169 @@ private struct ComposerBox: View {
         .sheet(isPresented: $showTools, onDismiss: afterTools) {
             ToolsSheet(controller: controller, followUp: $toolsFollowUp)
                 .environment(app)
+        }
+        .onChange(of: dictation.spoken) { _, spoken in
+            if dictation.isActive {
+                controller.draft = VoiceText.compose(before: draftBefore, spoken: spoken)
+            }
+        }
+        .alert(VoiceText.setupTitle, isPresented: $showVoiceSetup) {
+            Button(VoiceText.setupConfirm) { setUpVoice() }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text(VoiceText.setupMessage(app.status?.voice?.downloadMB ?? 0))
+        }
+        .alert(TalkRules.Words.setupTitle, isPresented: $showTalkSetup) {
+            Button(TalkRules.Words.setupConfirm) {
+                let parts = talkParts
+                Task { @MainActor in await app.installTalk(parts) }
+            }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text(talkSetupMessage)
+        }
+        .onDisappear { dictation.cancel() }
+    }
+
+    /// The bottom row: "+", tools, model, microphone, queue and Send.
+    private var buttonRow: some View {
+        HStack(spacing: Theme.Space.xxs) {
+            attachButton
+            Spacer(minLength: Theme.Space.xs)
+            // When the row is narrow, the model name is shortened first, never these.
+            if controller.webOn {
+                WebSearchPill(controller: controller)
+                    .layoutPriority(1)
+            }
+            if app.hasCouncil {
+                CouncilButton(controller: controller)
+                    .layoutPriority(1)
+            }
+            if app.hasEffort {
+                EffortButton(controller: controller)
+                    .layoutPriority(1)
+            }
+            ModelButton()
+            if VoiceText.shown(features: app.status?.features ?? [], voice: app.status?.voice) {
+                MicButton(voice: app.status?.voice, tap: micTapped)
+                    .layoutPriority(1)
+            }
+            if controller.canQueue && controller.hasDraft {
+                QueueButton(controller: controller)
+                    .layoutPriority(1)
+            }
+            if talkOffered {
+                // Like the Claude app: with nothing typed, the conversation button is in Send's place.
+                TalkButton(tap: talkTapped)
+                    .layoutPriority(1)
+            } else {
+                SendButton(controller: controller)
+                    .layoutPriority(1)
+            }
+        }
+    }
+
+    // MARK: Voice conversations
+
+    /// The sound-wave button shows: the PC has voice conversations, nothing is typed, and no reply is
+    /// being written (Stop is there then).
+    private var talkOffered: Bool {
+        TalkRules.talkShown(features: app.features, voice: app.status?.voice, speech: app.status?.speech)
+            && !controller.hasDraft && !controller.isGenerating && !controller.isSending
+    }
+
+    private func talkTapped() {
+        let status = app.status
+        switch TalkRules.talkAction(features: app.features, voice: status?.voice, speech: status?.speech) {
+        case "talk":
+            if !app.hasModel {
+                app.showModelPicker = true
+                return
+            }
+            if app.screenActive {
+                app.showToast(ScreenBanner.composerLine, icon: "display")
+                return
+            }
+            focus.wrappedValue = false
+            Haptics.send()
+            Task { @MainActor in await talk.start(app: app, chat: controller) }
+        case "setup":
+            talkParts = TalkRules.missingParts(voice: status?.voice, speech: status?.speech)
+            showTalkSetup = true
+        case "wait":
+            app.showToast(TalkRules.Words.installing(TalkRules.installProgress(voice: status?.voice, speech: status?.speech)), icon: "arrow.down.circle")
+        case "off":
+            app.showToast(TalkRules.Words.off, icon: "waveform")
+        default:
+            let why = [status?.speech?.message ?? "", status?.voice?.message ?? ""].first { !$0.isEmpty } ?? TalkRules.Words.unavailable
+            app.showToast(why, icon: "waveform", isError: true)
+        }
+    }
+
+    /// "To talk with Oracle, your PC downloads …" (after what went wrong last time, if it failed).
+    private var talkSetupMessage: String {
+        let status = app.status
+        var failed: [String] = []
+        if let voice = status?.voice, voice.state == "failed", !voice.message.isEmpty {
+            failed.append(voice.message)
+        }
+        if let speech = status?.speech, speech.state == "failed", !speech.message.isEmpty {
+            failed.append(speech.message)
+        }
+        let words = TalkRules.Words.setupMessage(TalkRules.partsText(talkParts))
+        return failed.isEmpty ? words : failed.joined(separator: " ") + " " + words
+    }
+
+    // MARK: Voice typing
+
+    private func micTapped() {
+        let voice = app.status?.voice
+        switch VoiceText.action(features: app.status?.features ?? [], voice: voice) {
+        case "record":
+            draftBefore = controller.draft
+            focus.wrappedValue = false
+            dictation.finishedEarly = { text in
+                controller.draft = VoiceText.compose(before: draftBefore, spoken: text)
+            }
+            Task { @MainActor in
+                await dictation.start(api: app.api) { message in
+                    app.showToast(message, icon: "mic.slash", isError: true, seconds: 6)
+                }
+            }
+        case "setup":
+            showVoiceSetup = true
+        case "wait":
+            app.showToast(VoiceText.installing(voice?.progress ?? 0), icon: "arrow.down.circle")
+        case "off":
+            app.showToast(VoiceText.off, icon: "mic.slash")
+        default:
+            break
+        }
+    }
+
+    private func setUpVoice() {
+        Task { @MainActor in
+            do {
+                try await app.api?.call("POST", "/api/voice/install")
+                app.showToast(VoiceText.installing(0), icon: "arrow.down.circle")
+            } catch {
+                app.showToast(error.localizedDescription, icon: "exclamationmark.triangle", isError: true)
+            }
+        }
+    }
+
+    private func cancelDictation() {
+        dictation.cancel()
+        controller.draft = draftBefore
+    }
+
+    private func finishDictation(andSend: Bool) {
+        Task { @MainActor in
+            let spoken = await dictation.finish()
+            controller.draft = VoiceText.compose(before: draftBefore, spoken: spoken)
+            if andSend && controller.canSend && app.hasModel {
+                await controller.send()
+            }
         }
     }
 

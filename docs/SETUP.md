@@ -243,7 +243,79 @@ there and it stops working at once.
 * **Background animation**: the falling green glyphs are back around the chat, never behind
   text. **Settings → General → Background animation**: **Off**, **Quiet** or **Full**.
 
-### 5a-3. The Council (new in 2.3)
+### 5a-3. Voice typing (new in 2.2)
+
+* **The first time**: press the **microphone** in the message box (left of the send arrow).
+  Oracle asks whether to download voice typing: the speech recognizer
+  [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a voice model, about 1.2 GB on a PC
+  with an NVIDIA graphics card (the best model, run on the card) and 100 to 300 MB without one.
+  A ring around the microphone shows how far the download got; you can keep chatting meanwhile.
+  **Settings → Voice** has the same download button.
+* **Talking**: press the microphone and speak. The buttons of the message box make room for a
+  bar with moving lines and a clock, and your words appear in the box as you go (the last few
+  words may still change while Oracle hears more). Talk as long as you like, with pauses; after
+  30 minutes it stops by itself and keeps the text. Then:
+  **✓** (or `Enter`) keeps the text in the box so you can change it before sending,
+  the **arrow** sends it right away, **✕** (or `Esc`) throws it away and puts back what was there.
+  Anything you had typed stays, and the spoken words go where the cursor was.
+* **On the phone**: the microphone works in Safari or Chrome over your Tailscale address (a
+  browser only allows the microphone on a secure `https://` address), and in the native iPhone
+  app. The first time, the phone asks whether Oracle may use the microphone: allow it. The phone
+  sends the sound to your PC, which writes it down, so it is just as good as on the PC.
+* **The first words take a moment** when voice typing hasn't been used for a while: Oracle loads
+  the voice model when you start talking ("Loading the voice model…") and unloads it after 10
+  minutes without use, so it doesn't take graphics memory away from the chat model.
+* **Settings → Voice**: **Quality** (Automatic, Fast, Balanced, Best; Automatic picks the best
+  this PC can run while you talk), **Language** (Automatic finds it by itself; choosing yours
+  helps with short sentences), and on the PC **Runs on** (graphics card or processor) and
+  **Remove** (deletes the download). Switching off **Microphone in the message box** hides the
+  button everywhere.
+* **Privacy**: the sound goes from the microphone to your PC and is thrown away once it is
+  written down. Nothing is sent to the internet, and other paired devices can't listen in.
+
+### 5a-4. Voice conversations and message actions (new in 2.2)
+
+* **Talk with Oracle**: when the message box is empty, the send arrow becomes a green
+  **sound-wave** button. The first time, Oracle asks to download what a conversation needs: voice
+  typing (above) if it isn't there yet, and Oracle's voice (about 330 MB, once). Then press it
+  and talk. The message box turns into a panel with a circle: **Listening** while it waits for
+  you, the circle grows with your voice while you talk, and a pause of about a second ends your
+  turn. Your words are written down on the PC and sent; Oracle answers out loud, sentence by
+  sentence, while it is still writing. Everything said stays in the chat as text.
+  * **Interrupt** by starting to talk while Oracle speaks, or tap the circle. If it hears itself
+    through the speakers, use headphones or switch off **Interrupt by talking**.
+  * The **microphone** button in the panel pauses listening; **✕** ends the conversation.
+  * **Hold to talk**: in **Settings → Voice**, set **Taking turns** to **Hold to talk**, then hold
+    the circle (or the space bar on the PC) for as long as you talk.
+  * On the iPhone, the screen stays on during a conversation; a phone call, or leaving the app,
+    ends it.
+* **Read aloud**: the speaker button under a reply reads it in Oracle's voice; press it again to
+  stop. Code is shown, not read.
+* **Oracle's voice**: **Settings → Voice → Oracle's voice** lists ten voices with a sample each
+  (the first, Heart, is warm and calm) and the **Speed** (Slow, Unhurried, Natural, Brisk). It
+  runs on the PC's processor, so it never takes graphics memory from the model. Replies in
+  another language are read with a voice for that language, downloaded the first time it is
+  needed (Chinese is included).
+* **Your messages**: under each message of yours, **Copy**, the **pencil** (edit) and the **trash
+  can** (delete); on the iPhone app press and hold the message. Editing opens your words in a
+  box: change them and press **Send**. Oracle answers again, and the earlier version (with its
+  answer and everything after it) is kept: **‹ 1/2 ›** under the message goes between them.
+* **Oracle's replies**: under each reply, **Copy**, **Read aloud**, 👍, 👎, **Retry** and the
+  trash can (on the iPhone app, Delete is in the press-and-hold menu). Retry works on any reply,
+  not only the last; the earlier answer stays behind **‹ ›**. 👍 offers a note about what you
+  liked; 👎 asks what went wrong (Not true, Too long, Should have searched the web, …) with an
+  optional note. Oracle takes it into account in the next reply, and its memory learns from it
+  (when **Learn from chats** is on in Settings → Memory). Press the same thumb again to take it
+  back.
+* **Deleting** your message deletes Oracle's reply to it too. Where a message has versions, only
+  the version you see is deleted.
+* In a project's own chat and in its threads, messages can't be edited or deleted: they are the
+  record of what Oracle did. Copy, Read aloud and the thumbs still work there.
+* **Reading while it writes**: after you send a message, it moves to the top of the screen and
+  the reply appears below it. The page stays still while the reply is written, so you can read
+  from the beginning; scroll as you like, and the round arrow at the bottom goes to the end.
+
+### 5a-5. The Council (new in 2.3)
 
 Several of your models can answer one message together, like a small panel of experts.
 
@@ -287,8 +359,11 @@ Several of your models can answer one message together, like a small panel of ex
   a time, so seats on different models take turns and every switch loads a model; seats that
   share a model are quickest. A seat whose model was deleted sits out (in the Triumvirate and
   the Magi the chat's model takes its place). **Stop** stops the council too, and what the seats
-  wrote stays readable. Screen control replies never use the council. **Settings → Council →
-  Council button** hides the button and switches the council off everywhere.
+  wrote stays readable. Screen control replies never use the council, and neither do the answers
+  in a voice conversation, which need to come quickly (the chat keeps its style for typed
+  messages). **Retry** and an edited message convene the council again, and **‹ 1/2 ›** shows each
+  version with the council that wrote it. **Settings → Council → Council button** hides the button
+  and switches the council off everywhere.
 
 ### 5b. Screen control (on the PC only)
 

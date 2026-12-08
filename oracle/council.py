@@ -629,6 +629,7 @@ FINAL_MAGI_NO_VOTE = ("The judges couldn't vote this time. Send the proposed rep
 # The quiet lines under a reply (Message.notices).
 NOTICE_ALONE = "The council couldn't add anything this time, so {model} answered alone."
 NOTICE_SCREEN = "The council sits out while Oracle controls the screen."
+NOTICE_SPOKEN = "The council sits out in voice conversations, so the answer comes right away."
 NOTICE_PICTURES = "Some seats can't look at pictures, so they sat this one out."
 NOTICE_CHAIR_PICTURES = "The chair can't look at pictures, so {model} wrote the final answer."
 NOTICE_CHAIR_GONE = "The chair's model isn't on this computer any more, so {model} took the chair."

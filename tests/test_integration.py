@@ -1011,6 +1011,77 @@ async def test_the_triumvirate_and_the_magi_follow_their_steps(oracle_app, monke
         events = await _follow(c, chat["id"])
         assert events[-1]["message"]["council"]["style"] == "debate"
         assert (await c.json("GET", f"/api/chats/{chat['id']}"))["council"] == "debate"
+
+        # Oracle 2.2's voice conversations: what was said aloud is answered at once, without the
+        # council, and the chat keeps its style; the same message edited (typed) has it again.
+        from oracle import council as council_mod
+        got = await _ask(c, chat["id"], "Quick one, out loud", spoken=True)
+        assert "council" not in got["message"] and council_mod.NOTICE_SPOKEN in got["message"]["notices"]
+        said = await c.json("GET", f"/api/chats/{chat['id']}")
+        assert said["council"] == "debate" and said["messages"][-2]["spoken"] is True
+        await c.json("POST", f"/api/chats/{chat['id']}/messages/{said['messages'][-2]['id']}/edit",
+                     {"content": "Typed instead"})
+        events = await _follow(c, chat["id"])
+        edited = events[-1]["message"]
+        assert edited["council"]["style"] == "debate" and council_mod.NOTICE_SPOKEN not in edited.get("notices", [])
+        # Both versions keep their own record: the spoken one had no council.
+        fork = (await c.json("GET", f"/api/chats/{chat['id']}"))["messages"][-2]
+        assert (fork["versionCount"], fork["version"]) == (2, 1)
+        shown = await c.json("POST", f"/api/chats/{chat['id']}/messages/{fork['id']}/version", {"version": 0})
+        assert shown["messages"][-1]["content"] == said["messages"][-1]["content"] and "council" not in shown["messages"][-1]
+        shown = await c.json("POST", f"/api/chats/{chat['id']}/messages/{shown['messages'][-2]['id']}/version",
+                             {"version": 1})
+        assert shown["messages"][-1]["council"]["style"] == "debate"
         await c.json("PATCH", f"/api/chats/{chat['id']}", {"council": "off"})
         got = await _ask(c, chat["id"], "Plain now")
         assert "council" not in got["message"] and "council" not in await c.json("GET", f"/api/chats/{chat['id']}")
+
+
+async def test_voice_typing_through_the_whole_app(tmp_path, monkeypatch):
+    """Oracle 2.2: a dictation from the web app's point of view, with tools/mockwhisper.py in place
+    of whisper.cpp (it "hears" tone bursts as the words w0, w1, ...). The model file is put in
+    place by hand: the download itself is tested in tests/test_voice.py."""
+    import base64
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    import mockwhisper
+
+    from oracle import voice
+    from oracle.app import App
+
+    monkeypatch.setenv("ORACLE_TEST_WHISPER", str(ROOT / "tools" / "mockwhisper.py"))
+    monkeypatch.delenv(voice.TEST_MODEL_ENV, raising=False)
+    paths = Paths.at(tmp_path / "home")
+    port = _free_port()
+    app = App(paths, headless=True, port=port, server_path_override=str(MOCK))
+    await app.start()
+    try:
+        async with aiohttp.ClientSession() as s:
+            c = Http(s, port)
+            await c.json("PUT", "/api/settings", {"voiceDevice": "cpu", "voiceQuality": "fast", "voiceLanguage": "en"})
+            st = await c.status()
+            assert "voice" in st["features"] and st["voice"]["state"] == "missing"
+            await c.json("POST", "/api/dictation", expect=409)
+            (paths.voice_dir / "models").mkdir(parents=True, exist_ok=True)
+            (paths.voice_dir / "models" / voice.model_for("fast", "en").name).write_bytes(b"model")
+            assert (await c.status())["voice"]["state"] == "ready"
+
+            words = list(range(30))
+            pcm = mockwhisper.speech(words, pauses={12: 0.6}, gap_s=0.15)
+            d = await c.json("POST", "/api/dictation", expect=201)
+            seq, live = 0, []
+            for i in range(0, len(pcm), 32000):
+                seq += 1
+                out = await c.json("POST", f"/api/dictation/{d['id']}/audio",
+                                   {"seq": seq, "audio": base64.b64encode(pcm[i:i + 32000]).decode()})
+                live.append(out["text"] + out["partial"])
+            final = await c.json("POST", f"/api/dictation/{d['id']}/audio", {"seq": seq + 1, "audio": "", "final": True})
+            assert [int(w.strip(".")[1:]) for w in final["text"].split()] == words
+            assert any(live)
+            st = await c.status()
+            assert st["voice"]["running"] is True and st["voice"]["sessions"] == 0
+            async with s.get(f"{c.base}/api/logs?source=voice") as r:
+                assert "whisper.cpp is ready" in await r.text()
+    finally:
+        await asyncio.wait_for(app.stop(), 30)
+    assert app.voice._server is None

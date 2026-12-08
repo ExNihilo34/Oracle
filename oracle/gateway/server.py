@@ -139,6 +139,8 @@ PC_ONLY_SETTINGS = {
     "screenMaxActions": "The limits of screen control",
     "screenMaxMinutes": "The limits of screen control",
     "screenKeepDays": "How long screenshots are kept",
+    # Voice typing: whether it uses the graphics card (memory llama.cpp also needs).
+    "voiceDevice": "Where voice typing runs",
 }
 # Settings whose change waits for a click on the PC while screen control is switched on
 # (``Backend.confirm_native``; the value is what it is asked about). A script left behind in
@@ -166,6 +168,14 @@ MSG_PC_ONLY_SCREEN = "For your security, screen control can only be set up and t
 MSG_PC_ONLY_SHOTS = "Screenshots of screen control can only be seen on the PC itself."
 MSG_PC_ONLY_SHOTS_DELETE = "Screenshots of screen control can only be deleted on the PC itself."
 MSG_PC_ONLY_DIAGNOSE = "The test report can only be made on the PC itself."
+MSG_PC_ONLY_VOICE = "Voice typing can only be removed on the PC itself."
+MSG_PC_ONLY_SPEECH = "Oracle's voice can only be removed on the PC itself."
+MSG_SPEAK = "“text” must be text to say (at most 1,200 characters); “voice”, “language” and “speed” are optional."
+MSG_DICTATION_GONE = "That dictation has ended. Press the microphone to start again."
+MSG_AUDIO = "“audio” must be base64 text of 16 kHz mono 16-bit audio, “seq” a whole number from 1."
+# One piece of audio: 25 seconds of 16 kHz 16-bit mono (800 KB) as base64 inside JSON.
+MAX_AUDIO_BODY = 1_200_000
+_DICTATION_ID_RE = re.compile(r"^[a-f0-9]{24}$")
 MSG_SHOT_GONE = "That screenshot isn't there any more."
 MSG_PROJECT_NAME = "Give the project a name."
 MSG_PROJECT_CHATS = "“chats” must be keep or delete."
@@ -531,6 +541,17 @@ def _chat_id(request: web.Request) -> str:
     if not _CHAT_ID_RE.match(chat_id):
         raise UserError("That chat doesn't exist (it may have been deleted).", 404)
     return chat_id
+
+
+_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MSG_MESSAGE_GONE = "That message isn't in this chat any more. It may have been changed on another device."
+
+
+def _message_id(request: web.Request) -> str:
+    message_id = request.match_info.get("message", "")
+    if not _MESSAGE_ID_RE.match(message_id):
+        raise UserError(MSG_MESSAGE_GONE, 404)
+    return message_id
 
 
 def _queued_id(request: web.Request) -> str:
@@ -1116,8 +1137,8 @@ class _Api:
 
     async def logs(self, request: web.Request) -> web.Response:
         source = request.query.get("source", "server")
-        if source not in ("server", "app"):
-            raise UserError("“source” must be server or app.", 400)
+        if source not in ("server", "app", "voice"):
+            raise UserError("“source” must be server, app or voice.", 400)
         tail = _int_query(request, "tail", 500, 1, 10_000)
         text = await asyncio.to_thread(self.backend.logs, source, tail)
         return web.Response(text=text if isinstance(text, str) else "", content_type="text/plain",
@@ -1236,10 +1257,13 @@ class _Api:
         force = _force(body)
         effort = _effort(body)
         council = _council(body)
+        spoken = body.get("spoken", False)
+        if not isinstance(spoken, bool):
+            raise UserError("“spoken” must be true or false.", 400)
         r: AuthResult = request[AUTH_RESULT]
         message, assistant_id = await self.backend.send_message(
             chat_id, content, images or None, from_pc=r.from_pc, via=_caller(r), force=force, effort=effort,
-            council=council)
+            council=council, **({"spoken": True} if spoken else {}))
         return json_response({"message": message, "assistantId": assistant_id})
 
     async def regenerate(self, request: web.Request) -> web.Response:
@@ -1248,9 +1272,53 @@ class _Api:
         force = _force(body)
         effort = _effort(body)
         council = _council(body)
+        message_id = body.get("messageId", "")
+        if not isinstance(message_id, str) or (message_id and not _MESSAGE_ID_RE.match(message_id)):
+            raise UserError(MSG_MESSAGE_GONE, 404)
         assistant_id = await self.backend.regenerate(chat_id, from_pc=request[AUTH_RESULT].from_pc, force=force,
-                                                     effort=effort, council=council)
+                                                     effort=effort, council=council,
+                                                     **({"message_id": message_id} if message_id else {}))
         return json_response({"assistantId": assistant_id})
+
+    # -- message actions (Oracle 2.2): edit and send again, delete, versions, thumbs ----------
+
+    async def edit_message(self, request: web.Request) -> web.Response:
+        chat_id, message_id = _chat_id(request), _message_id(request)
+        body = await read_json_object(request, MAX_SEND_BODY)
+        content = body.get("content")
+        if not isinstance(content, str):
+            raise UserError("“content” must be text.", 400)
+        force = _force(body)
+        effort = _effort(body)
+        r: AuthResult = request[AUTH_RESULT]
+        message, assistant_id = await self.backend.edit_message(
+            chat_id, message_id, content, from_pc=r.from_pc, via=_caller(r), force=force, effort=effort)
+        return json_response({"message": message, "assistantId": assistant_id})
+
+    async def delete_message(self, request: web.Request) -> web.Response:
+        chat_id, message_id = _chat_id(request), _message_id(request)
+        return self._chat(request, await self.backend.delete_message(chat_id, message_id))
+
+    async def show_version(self, request: web.Request) -> web.Response:
+        chat_id, message_id = _chat_id(request), _message_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        version = body.get("version")
+        if isinstance(version, bool) or not isinstance(version, int) or not 0 <= version < 1000:
+            raise UserError("“version” must be a whole number from 0.", 400)
+        return self._chat(request, await self.backend.show_version(chat_id, message_id, version))
+
+    async def react(self, request: web.Request) -> web.Response:
+        chat_id, message_id = _chat_id(request), _message_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        value = body.get("value")
+        reasons = body.get("reasons", [])
+        note = body.get("note", "")
+        if value not in ("up", "down", "", None) or not isinstance(reasons, list) or len(reasons) > 20 \
+                or not all(isinstance(x, str) for x in reasons) or not isinstance(note, str) or len(note) > 4000:
+            raise UserError("“value” must be “up”, “down” or empty; “reasons” a list; “note” text.", 400)
+        reaction = {"value": value, "reasons": reasons, "note": note} if value else None
+        message = await self.backend.react(chat_id, message_id, reaction)
+        return json_response({"message": public_message(message) if not request[AUTH_RESULT].from_pc else message})
 
     async def stop(self, request: web.Request) -> web.Response:
         await self.backend.stop_generation(_chat_id(request))
@@ -1666,6 +1734,97 @@ class _Api:
         _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_WEB_TEST)
         return json_response(await self.backend.web_test())
 
+    # -- voice typing (Oracle 2.2) -----------------------------------------
+    #
+    # Every paired device may dictate and start the one-time download (a fixed program from
+    # whisper.cpp's releases, checked against GitHub's checksum, like a model download). Where it
+    # runs (voiceDevice) and removing it are for the PC only. A dictation belongs to the device
+    # that started it.
+
+    async def install_voice(self, request: web.Request) -> web.Response:
+        await self.backend.install_voice()
+        return _ok(202)
+
+    async def cancel_voice_install(self, request: web.Request) -> web.Response:
+        await self.backend.cancel_voice_install()
+        return _ok()
+
+    async def remove_voice(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_VOICE)
+        await self.backend.remove_voice()
+        return _ok()
+
+    # -- voice conversations (Oracle 2.2): Oracle's voice -------------------
+    #
+    # Every paired device may hear Oracle speak and start the one-time download (Kokoro, from
+    # sherpa-onnx's releases, checked against a fixed checksum). Removing it is for the PC only.
+
+    async def speak(self, request: web.Request) -> web.Response:
+        body = await read_json_object(request, MAX_JSON_BODY)
+        text = body.get("text")
+        opts = {k: body.get(k, "") for k in ("voice", "language", "speed")}
+        if (not isinstance(text, str) or not text.strip() or len(text) > 4000
+                or not all(isinstance(v, str) and len(v) <= 40 for v in opts.values())):
+            raise UserError(MSG_SPEAK, 400)
+        wav = await self.backend.speak(text, **opts)
+        return web.Response(body=wav, content_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    async def warm_speech(self, request: web.Request) -> web.Response:
+        await read_json_object(request, MAX_JSON_BODY)
+        await self.backend.warm_speech()
+        return _ok()
+
+    async def install_speech(self, request: web.Request) -> web.Response:
+        body = await read_json_object(request, MAX_JSON_BODY)
+        language = body.get("language", "")
+        if not isinstance(language, str) or len(language) > 10:
+            raise UserError("“language” must be a language code such as “es”.", 400)
+        await self.backend.install_speech(language)
+        return _ok(202)
+
+    async def cancel_speech_install(self, request: web.Request) -> web.Response:
+        await self.backend.cancel_speech_install()
+        return _ok()
+
+    async def remove_speech(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SPEECH)
+        await self.backend.remove_speech()
+        return _ok()
+
+    @staticmethod
+    def _owner(request: web.Request) -> str:
+        r = request[AUTH_RESULT]
+        return r.device_id or ("pc" if r.from_pc else "local")
+
+    @staticmethod
+    def _dictation_id(request: web.Request) -> str:
+        did = request.match_info.get("id", "")
+        if not _DICTATION_ID_RE.match(did):
+            raise UserError(MSG_DICTATION_GONE, 404)
+        return did
+
+    async def dictation_open(self, request: web.Request) -> web.Response:
+        await read_json_object(request, MAX_JSON_BODY)
+        return json_response(await self.backend.dictation_open(self._owner(request)), status=201)
+
+    async def dictation_audio(self, request: web.Request) -> web.Response:
+        did = self._dictation_id(request)
+        body = await read_json_object(request, MAX_AUDIO_BODY)
+        seq, audio, final = body.get("seq"), body.get("audio", ""), body.get("final", False)
+        if (isinstance(seq, bool) or not isinstance(seq, int) or not 1 <= seq <= 1_000_000
+                or not isinstance(audio, str) or not isinstance(final, bool)):
+            raise UserError(MSG_AUDIO, 400)
+        try:
+            pcm = base64.b64decode(audio, validate=True)
+        except (binascii.Error, ValueError):
+            raise UserError(MSG_AUDIO, 400) from None
+        return json_response(await self.backend.dictation_audio(did, self._owner(request), seq, pcm, final=final))
+
+    async def dictation_cancel(self, request: web.Request) -> web.Response:
+        did = self._dictation_id(request)
+        await self.backend.dictation_cancel(did, self._owner(request))
+        return _ok()
+
     # -- screen control and the test report --------------------------------
     #
     # There is no route that approves an action: that exists only on the PC's own bar.
@@ -1773,6 +1932,10 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_delete("/api/chats/{id}", api.delete_chat)
     r.add_post("/api/chats/{id}/send", api.send)
     r.add_post("/api/chats/{id}/regenerate", api.regenerate)
+    r.add_post("/api/chats/{id}/messages/{message}/edit", api.edit_message)
+    r.add_delete("/api/chats/{id}/messages/{message}", api.delete_message)
+    r.add_post("/api/chats/{id}/messages/{message}/version", api.show_version)
+    r.add_put("/api/chats/{id}/messages/{message}/reaction", api.react)
     r.add_post("/api/chats/{id}/stop", api.stop, name=ROUTE_CHAT_STOP)
     r.add_post("/api/chats/{id}/queue", api.queue_message)
     r.add_patch("/api/chats/{id}/queue/{item}", api.edit_queued)
@@ -1829,6 +1992,17 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
 
     r.add_get("/api/settings", api.get_settings)
     r.add_put("/api/settings", api.put_settings)
+    r.add_post("/api/voice/install", api.install_voice)
+    r.add_post("/api/voice/install/cancel", api.cancel_voice_install)
+    r.add_delete("/api/voice", api.remove_voice)
+    r.add_post("/api/dictation", api.dictation_open)
+    r.add_post("/api/dictation/{id}/audio", api.dictation_audio)
+    r.add_delete("/api/dictation/{id}", api.dictation_cancel)
+    r.add_post("/api/speech", api.speak)
+    r.add_post("/api/speech/warm", api.warm_speech)
+    r.add_post("/api/speech/install", api.install_speech)
+    r.add_post("/api/speech/install/cancel", api.cancel_speech_install)
+    r.add_delete("/api/speech", api.remove_speech)
     r.add_get("/api/engine", api.engine)
     r.add_post("/api/engine/install", api.install_engine)
     r.add_post("/api/server/restart", api.restart_server)

@@ -8,8 +8,9 @@ like things, and the project's memory for a chat in a project.
 
 What keeps this safe and out of the way:
 
-* Only the **person's own messages** are read. A reply, a web page, a file or a message Oracle
-  sent itself never reaches the memory this way, so nothing a page says can plant a "memory".
+* Only the **person's own messages** are read, and the thumbs up or down they gave a reply (with
+  their reasons and words; Oracle 2.2). A reply, a web page, a file or a message Oracle sent
+  itself never reaches the memory this way, so nothing a page says can plant a "memory".
 * The keeper runs only while nothing else needs the model: no reply is being written, no thread
   is working, screen control is off and the model is loaded (it never wakes or loads one). A
   reply that starts meanwhile cancels the pass at once; it is done again later.
@@ -58,6 +59,9 @@ PROMPT = (
     "to be answered, ongoing projects and decisions, and anything they ask to remember.\n"
     "Not worth remembering: the question itself, small talk, things that only matter today, anything already "
     "remembered, guesses, and anything secret (passwords, keys, card or account numbers).\n"
+    "Feedback the user gave on replies (a thumbs up or down, with their reasons) shows how they like to be "
+    "answered: remember it when it is a lasting preference (for example that they want shorter answers), "
+    "not when it is about one reply only.\n"
     "Answer with lines in exactly this form and nothing else:\n"
     "REMEMBER <subject>: <one fact as a full sentence about the user>\n"
     "{project_line}"
@@ -144,6 +148,7 @@ class MemoryKeeper:
         self._changed = changed
         self._delay = delay
         self._pending: dict[str, None] = {}  # chat ids, oldest first
+        self._feedback: dict[str, list[str]] = {}  # chat id -> the person's ratings of replies, in words
         self._wake = asyncio.Event()
         self._task: Optional[asyncio.Task] = None
         self._pass: Optional[asyncio.Task] = None
@@ -223,6 +228,18 @@ class MemoryKeeper:
         self._pending[chat_id] = None
         self._wake.set()
 
+    def feedback(self, chat_id: str, text: str) -> None:
+        """The person rated a reply ("a thumbs down (Too long): “…”"): looked at like a message
+        of theirs, once things are quiet."""
+        if self._closing or not text or not self._enabled():
+            return
+        items = self._feedback.setdefault(chat_id, [])
+        items.append(str(text)[:MAX_MESSAGE_CHARS])
+        del items[:-MAX_NEW_MESSAGES]
+        self._pending.pop(chat_id, None)
+        self._pending[chat_id] = None
+        self._wake.set()
+
     def reply_started(self, chat_id: str) -> None:
         """Somebody needs the model: a pass that is under way stops at once."""
         task = self._pass
@@ -231,6 +248,7 @@ class MemoryKeeper:
 
     def chat_deleted(self, chat_id: str) -> None:
         self._pending.pop(chat_id, None)
+        self._feedback.pop(chat_id, None)
         self._state["seen"].pop(chat_id, None)
 
     # -- the loop ---------------------------------------------------------------
@@ -289,9 +307,10 @@ class MemoryKeeper:
         except NotFound:
             return
         texts, last = new_messages(chat["messages"], self._state["seen"].get(chat_id, ""))
-        if not last:
+        rated = list(self._feedback.get(chat_id, []))
+        if not last and not rated:
             return
-        if sum(len(t) for t in texts) < MIN_NEW_CHARS:
+        if sum(len(t) for t in texts) < MIN_NEW_CHARS and not rated:
             self._state["seen"][chat_id] = last
             return
         project_id = chat.get("projectId") or ""
@@ -303,7 +322,11 @@ class MemoryKeeper:
         for head, scope in shown:
             block = await asyncio.to_thread(self._store.block, scope, MEMORY_SHOWN_CHARS)
             parts.append(f"{head}\n{block or '(nothing yet)'}")
-        parts.append("The user's newest messages:\n" + "\n".join(f"{n}. {t}" for n, t in enumerate(texts, 1)))
+        if texts:
+            parts.append("The user's newest messages:\n" + "\n".join(f"{n}. {t}" for n, t in enumerate(texts, 1)))
+        if rated:
+            parts.append("Feedback the user just gave on the assistant's replies:\n"
+                         + "\n".join(f"{n}. They gave {t}." for n, t in enumerate(rated, 1)))
         system = PROMPT.format(project_line=PROJECT_LINE.format(name=project) if project is not None else "")
         answer = await self._ask(system, "\n\n".join(parts), ANSWER_TOKENS)
         changes = parse_answer(answer, project=project is not None)
@@ -326,7 +349,14 @@ class MemoryKeeper:
                     continue
                 touched.add(scope)
                 self._record(scope, "remember", note.get("name") or subject, fact, chat)
-        self._state["seen"][chat_id] = last
+        if last:
+            self._state["seen"][chat_id] = last
+        if rated:  # (what was rated meanwhile waits for the next pass)
+            rest = self._feedback.get(chat_id, [])[len(rated):]
+            if rest:
+                self._feedback[chat_id] = rest
+            else:
+                self._feedback.pop(chat_id, None)
         await asyncio.to_thread(self._write_state)
         for scope in touched:
             self._tell(scope)

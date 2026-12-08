@@ -68,6 +68,8 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/screen/check`, `POST /api/screen/test`, `DELETE /api/screen/shots` | everything about screen control except stopping it |
 | `GET /api/chats/{id}/shots/{run}/{n}.jpg` | screenshots show whatever was on the PC's screen |
 | `POST /api/diagnose` | the test report |
+| `PUT /api/settings` changing `voiceDevice` | where voice typing runs (graphics card or processor) |
+| `DELETE /api/voice` | removing voice typing's downloads |
 
 The settings list is `PC_ONLY_SETTINGS` in `oracle/gateway/server.py`, and the web app keeps the
 same list in `assets/ui/access.js` (a test compares them).
@@ -84,7 +86,7 @@ screenshots of a screen run, and text that was typed during one. See
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/`, `/index.html`, `/assets/*`, `/manifest.webmanifest`, `/icons/*`, `/sw.js` | the web app |
-| GET | `/api/ping` | `{"app":"oracle","version":"2.1.0"}` |
+| GET | `/api/ping` | `{"app":"oracle","version":"2.2.0"}` |
 | GET | `/api/auth` | `{"authenticated":bool,"local":bool,"device":Device?,"pairingRequired":bool}` |
 | POST | `/api/pair` | body `{"code":"ABCD-EFGH","name":"Alex's iPhone","kind":"browser"\|"app"\|"api"}` → `{"token":"...","device":Device}` and, for a `browser`, sets the cookie (the native app and API keys send the token themselves and get no cookie). A `browser` device paired from the PC itself (also the default when `kind` is left out) gets a token that only works from this PC; from anywhere else it gets 401. Programs that need a token for use elsewhere pair as `app` or use an API key. Codes are case-insensitive; dash and spaces optional. A code made for API keys always makes an API key. 400 bad code, 409 too many devices (100), 429 rate-limited, 503 while the device list can't be read. |
 
@@ -105,7 +107,7 @@ screenshots of a screen run, and text that was typed during one. See
 | GET | `/api/status` | `Status` |
 | GET | `/api/events` | Server-Sent Events. `event: status` with `data: <Status JSON>` immediately, then on every change; `: ping` comment every 20 s. |
 | GET | `/api/hardware` | `Hardware` |
-| GET | `/api/logs?source=server\|app&tail=500` | `text/plain` |
+| GET | `/api/logs?source=server\|app\|voice&tail=500` | `text/plain` (`voice`: whisper.cpp's output, 2.2) |
 
 New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
 
@@ -121,9 +123,12 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
   Projects only with `"projects"`, the screen-control banner and its Stop only with `"screen"`. No
   `features` means none. `"screen"` says that the banner and Stop exist, not that screen control is
   switched on. The Thinking button of the message box only with `"effort"` (see
-  [Thinking](#thinking)), lining up messages while a reply is written only with `"queue"`
-  (see [Waiting messages](#waiting-messages-the-queue)), and the Council button and a reply's
-  council only with `"council"` (Oracle 2.3, see [The council](#the-council-23)).
+  [Thinking](#thinking)), and lining up messages while a reply is written only with `"queue"`
+  (see [Waiting messages](#waiting-messages-the-queue)). Oracle 2.2 adds `"voice"` (the
+  microphone, [Voice typing](#voice-typing-22)), `"talk"` (voice conversations and Read aloud,
+  [Oracle's voice](#oracles-voice-and-voice-conversations-22)) and `"messages"` (edit, delete,
+  versions and reactions, [Message actions](#message-actions-22)). Oracle 2.3 adds `"council"`
+  (the Council button and a reply's council, [The council](#the-council-23)).
 * `model.tools`: present once the loaded model was asked whether it can use tools; absent = not
   known yet (leave the switches usable; the PC decides when a message is sent).
   `model.contextSize`: the real context size of the loaded model.
@@ -649,6 +654,154 @@ A reply that thought until it ran out of room ends with an `error` that says so,
 level (`… Try again with less thinking, or start a new chat.`), and `retryEffort` when a lower
 level can help.
 
+## Voice typing (2.2)
+
+Listed in `Status.features` as `"voice"`. The person talks instead of typing: the app records
+the microphone and sends the audio to the PC about once a second; the PC turns it into text with
+whisper.cpp (`whisper-server`, run by Oracle on 127.0.0.1) and answers with the text so far, which
+the app shows in the message box while the person is still talking. Nothing leaves the PC.
+
+`Status.voice` (absent on an older PC):
+
+```json
+"voice": { "enabled": true, "state": "ready", "quality": "best", "model": "Best", "device": "gpu",
+           "language": "auto", "running": false, "sessions": 0,
+           "message": "", "progress": 0.0, "downloadMB": 0, "note": "" }
+```
+
+* `enabled`: the setting `voice` (the microphone in the message box). Off: hide the button.
+* `state`: `"missing"` (needs its one-time download; `downloadMB` says about how much), `"installing"`
+  (`progress` 0 to 1 and `message`, e.g. `Downloading the voice model… 120 / 610 MB`), `"ready"`,
+  `"failed"` (the download failed; `message` says why, and the download can be started again) or
+  `"unavailable"` (this PC can't run it; `message` says why: hide the button).
+* `quality` (`fast`, `balanced`, `best`) and `device` (`gpu`, `cpu`) are what "Automatic" stands for
+  on this PC; `model` is the quality's name. `running`: whisper.cpp is started (it stops by itself
+  after 10 minutes without use, which frees its graphics memory for llama.cpp). `sessions`:
+  dictations open now. `note`: a sentence to show in Settings, e.g. when the graphics card had no
+  room and it runs on the processor.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/voice/install` | `{}` → 202. Downloads whisper.cpp (from github.com/ggml-org/whisper.cpp releases: the CUDA build on an NVIDIA card, else the CPU build) and the voice model (from huggingface.co/ggerganov/whisper.cpp) for the current settings; follow it in `Status.voice`. Any paired device may start it (the microphone offers it). 409 when it is switched off or unavailable. |
+| POST | `/api/voice/install/cancel` | `{}` → `{"ok":true}` |
+| DELETE | `/api/voice` | PC only. `{}` → `{"ok":true}`: removes the programs and models. |
+| POST | `/api/dictation` | `{}` → 201 `Dictation`. Starts a dictation for this device and starts whisper.cpp if needed (loading the model can take a few seconds; the audio sent meanwhile waits). 409 not set up yet or switched off, 429 four dictations are open already. |
+| POST | `/api/dictation/{id}/audio` | `{"seq":1,"audio":"<base64>","final":false}` → `Dictation`. `audio`: 16 kHz mono 16-bit little-endian samples, at most 25 seconds per piece (the body at most 1.2 MB); `seq` counts the pieces from 1. A piece sent again with the same `seq` (a retry after a lost answer) is not added twice; a gap gets 409. With `"final": true` (the last piece, may be empty) the whole text is written down and the dictation ends. 404 for a dictation that ended or belongs to another device, 413 after 30 minutes. |
+| DELETE | `/api/dictation/{id}` | `{}` → `{"ok":true}`: drops it (✕). |
+
+`Dictation` is `{"id":"<24 hex>","text":"...","partial":"...","seconds":12.5,"language":"en"}`:
+`text` is written down for good, `partial` is the best guess for what is being said now (it may
+still change), so the message box shows `text + " " + partial`. A dictation without audio for two
+minutes is dropped.
+
+How long speech works: Whisper reads at most 30 seconds at a time, so the PC writes the dictation
+down in pieces. Each piece of audio is transcribed with what is not yet fixed; after 12 seconds the
+text up to the longest pause is fixed (from 24 seconds also without a pause, at Whisper's own
+sentence ends), and the fixed text is given to Whisper as context so spelling and punctuation carry
+on. Silence is never sent to Whisper, and the phrases it tends to invent for silence ("Thank you.")
+and noise tags (`[BLANK_AUDIO]`, `(music)`) are removed.
+
+**Settings** (any device may change them, except `voiceDevice`):
+
+| Key | Type, default | Allowed | Notes |
+|---|---|---|---|
+| `voice` | bool, `true` | | The microphone in the message box. |
+| `voiceQuality` | `"auto"` | `auto`, `fast`, `balanced`, `best` | Fast: base (82 MB), Balanced: small (264 MB), Best: large-v3-turbo (574 MB). Automatic: Best on an NVIDIA card, else Balanced (8 or more processor threads) or Fast. With the language English, Fast and Balanced use the English-only models. |
+| `voiceLanguage` | `"auto"` | `auto` or one of 30 language codes (`en`, `es`, `fr`, `de`, …) | Auto: Whisper finds the language and keeps it after 4 seconds of speech. |
+| `voiceDevice` | `"auto"` | `auto`, `gpu`, `cpu` | PC only. Where whisper.cpp runs. |
+
+## Oracle's voice and voice conversations (2.2)
+
+Listed in `Status.features` as `"talk"`. Talk with Oracle and hear it answer, like the Claude
+app's voice mode: the app listens (a pause ends the person's turn), the turn is written down on the
+PC like voice typing (a dictation, above), sent as a message with `"spoken": true`, and Oracle's
+reply is said aloud sentence by sentence while it is still being written. Every reply also has
+"Read aloud". Oracle's voice is Kokoro (82M parameters, Apache-2.0) run by sherpa-onnx in a helper
+process on the PC's processor (no graphics memory); nothing leaves the PC.
+
+`Status.speech` (absent on an older PC):
+
+```json
+"speech": { "enabled": true, "state": "ready", "message": "", "progress": 0.0, "downloadMB": 0,
+            "voice": "af_heart", "speed": "unhurried", "running": false,
+            "voices": [{"id": "af_heart", "name": "Heart", "description": "Warm and calm",
+                        "accent": "us", "gender": "female"}],
+            "languages": ["en", "zh"] }
+```
+
+* `enabled`: the setting `talk` (the conversation button and Read aloud). Off: hide them.
+* `state`: as `Status.voice.state`: `"missing"` (one-time download of about `downloadMB`),
+  `"installing"` (`progress`, `message`), `"ready"`, `"failed"` (`message` says why; start it again)
+  or `"unavailable"` (`message` says why: hide the buttons).
+* `voices`: the voices to choose from in Settings → Voice; `languages`: what it can say right now
+  besides English. Another language's voice (Piper, about 65 to 110 MB; 22 languages) downloads
+  the first time a reply in that language is to be said; until it is there, replies in it are
+  answered in writing only.
+
+A conversation needs both `Status.voice` and `Status.speech` ready; the button offers one question
+that downloads whatever is missing (`/api/voice/install`, then `/api/speech/install`).
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/speech` | `{"text":"...","language"?:"zh","voice"?:"af_heart","speed"?:"natural"}` → `audio/wav` (mono 16-bit, 24 kHz for Kokoro). One or two sentences at a time (at most 1,200 characters said; Markdown is read as plain words). `language` picks a voice that speaks it (`""`: English or the chosen voice); `voice` and `speed` default to the settings. 409 switched off, not downloaded yet, or another language's voice is being fetched (the sentence says which), 422 no voice for that language, 413 too long, 503 the helper stopped (it starts again with the next sentence). |
+| POST | `/api/speech/warm` | `{}` → `{"ok":true}`: loads the voice now (a conversation is starting), so the first answer isn't late. |
+| POST | `/api/speech/install` | `{"language"?:"es"}` → 202. Downloads sherpa-onnx's voice files (Kokoro from github.com/k2-fsa/sherpa-onnx releases, checked against a fixed checksum; with `language`, that language's voice). Any paired device may start it. 409 when switched off or unavailable. |
+| POST | `/api/speech/install/cancel` | `{}` → `{"ok":true}` |
+| DELETE | `/api/speech` | PC only. `{}` → `{"ok":true}`: removes the voices. |
+
+`send` takes `"spoken": true` for a message said in a conversation: the PC asks the model for an
+answer that sounds natural read aloud (warm sentences, usually two to four; no headings, lists,
+tables, links or emoji; code is shown in the chat but not read aloud), and the message carries
+`spoken: true`.
+
+**Settings** (any device may change them):
+
+| Key | Type, default | Allowed | Notes |
+|---|---|---|---|
+| `talk` | bool, `true` | | Voice conversations and Read aloud. |
+| `speakVoice` | `"af_heart"` | `af_heart`, `bf_emma`, `af_nicole`, `af_bella`, `bf_isabella`, `af_sarah`, `am_michael`, `bm_george`, `am_fenrir`, `bm_daniel` | Oracle's voice. Heart: warm and calm. |
+| `speakSpeed` | `"unhurried"` | `slow`, `unhurried`, `natural`, `brisk` | How fast Oracle speaks. |
+| `talkMode` | `"hands-free"` | `hands-free`, `push` | Hands-free: a pause ends your turn. Push: hold the circle while talking. |
+| `talkInterrupt` | bool, `true` | | Talking while Oracle speaks stops it (hands-free). Off: tap the circle to stop it. |
+
+## Message actions (2.2)
+
+Listed in `Status.features` as `"messages"`. Like the Claude app: copy any message; edit one of
+yours and send it again; write any reply again; earlier versions stay, with ‹ 1/2 › to go between
+them; a thumbs up or down on a reply, which Oracle learns from; delete a message. An app that
+doesn't see `"messages"` offers Copy and Retry of the last reply only, as before.
+
+In a project chat or a thread (`Chat.kind`, Oracle works there by itself) messages can't be edited
+or deleted and versions can't be switched: those routes answer 409 `Messages in a project chat or a
+thread stay as they were: …`. Reactions and Copy work everywhere. While a reply is being written,
+edit, delete, Retry and switching versions answer 409 (the same sentence as `send`).
+
+New in `Message` (absent when not set):
+
+| Key | Meaning |
+|---|---|
+| `versionCount` | This place in the chat has 2 or more versions (an edited message of the person's, or a reply written again). At most 10 are kept; the oldest goes first. |
+| `version` | Which of them is shown, from 0 (the oldest). Absent with `versionCount`: the newest. |
+| `reaction` | On a reply: `{"value":"up"\|"down","reasons":["Too long"],"note":"...","at":"..."}` (reasons only with `down`). |
+| `spoken` | On the person's message: it was said in a voice conversation. |
+
+A version is the message and everything that followed it, so going back to version 1 of an edited
+message shows the reply it had then, and the rest of that conversation.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/chats/{id}/messages/{m}/edit` | `{"content":"...","effort"?: "..."}` → `{"message": Message, "assistantId": "..."}`, like `send`: the person's message `m` with new words (its pictures stay) is answered again, and the stream follows the new reply. The old message and all that followed it stay as the previous version. 400 empty (and no pictures), 404 `m` is gone or is not the person's. |
+| POST | `/api/chats/{id}/regenerate` | New key `"messageId"`: write that reply again (any reply, not only the last); the old one and all that followed it stay as the previous version. Without it, the last reply, as before. |
+| POST | `/api/chats/{id}/messages/{m}/version` | `{"version": 0}` → `Chat`: shows that version of the place where `m` is (`m` is the message that carries `versionCount`). 404 no such version. |
+| DELETE | `/api/chats/{id}/messages/{m}` | → `Chat`. A message of the person's goes with Oracle's reply to it; a reply goes alone. Where `m` has versions, only the one shown goes and the one before it is shown. |
+| PUT | `/api/chats/{id}/messages/{m}/reaction` | `{"value":"up"\|"down"\|null,"reasons"?:[...],"note"?:"..."}` → `{"message": Message}`. `null` (or no `value`) takes it back. `reasons` (down only, others are dropped): `Not true`, `Didn't do what I asked`, `Too long`, `Too short`, `Should have searched the web`, `Hard to follow`, `Other`. `note`: at most 500 characters are kept. 409 while that reply is still being written. |
+
+What Oracle does with a reaction: the next reply in that chat is told about it (with the reasons and
+note, so it can do better at once, or keep doing what was liked); a reply written again after a
+thumbs down is told what was wrong. Oracle's memory also looks at it like something the person
+said, once things are quiet, and keeps what lasts (when Settings → Memory → "Learn from chats" is
+on). It stays on the PC like the rest of the chat.
+
 ## The council (2.3)
 
 Several local models work on a reply together before it is written. Listed in
@@ -680,8 +833,15 @@ anything else, 400):
 
 A thread starts with the style of the chat that started it (or of its project's chat). A reply
 that controls the screen is written by one model, with the notice
-`The council sits out while Oracle controls the screen.` With the setting `council` off, no
-reply convenes a council, whatever its chat's style; the chats keep their styles for later.
+`The council sits out while Oracle controls the screen.` So is the answer to a message said in a
+voice conversation (`"spoken": true`), which has to come quickly: its notice is
+`The council sits out in voice conversations, so the answer comes right away.` The chat keeps its
+style either way. With the setting `council` off, no reply convenes a council, whatever its chat's
+style; the chats keep their styles for later.
+
+With [message actions](#message-actions-22): Retry (`regenerate`, an older reply's too) convenes
+the style it carries, else the chat's; a message edited and sent again is answered with the chat's
+style. Every version of a reply keeps its own `council`, so `‹ 1/2 ›` shows each version's council.
 
 Settings (`GET`/`PUT /api/settings`; any paired device may change them, like the other chat
 settings):

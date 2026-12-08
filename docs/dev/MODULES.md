@@ -631,6 +631,8 @@ the tidied text is accepted only when it is shorter and not under a sixth of the
 `recent(scope)` lists the changes (`MemoryChange`), `noted(...)` adds a line a thread saved with
 its `remember` tool, `forget_scope` drops a cleared memory's record. A reply that starts cancels
 the pass.
+2.2: `feedback(chat_id, text)` hands over a thumbs up or down (`chats.reaction_text`, with the
+reasons and the note); the next pass looks at it like a message of the person's.
 
 ## oracle/threads.py  (2.1)
 
@@ -644,6 +646,45 @@ The tools of the project chat (`start_thread`, `list_threads`, `read_thread`, `m
 write 12 replies by itself and the project chat may start 6 threads between two messages of the
 person. "Stop" wins also when it arrives just as a thread's turn begins. A finished thread's
 summary is saved in the project's memory under "Thread results".
+
+## oracle/voice.py  (2.2)
+
+Voice typing. `Voice(root, temp_dir, settings=, hardware=, changed=, log_sink=, ...)`:
+`status()` (`Status.voice`), `install()` / `cancel_install()` / `remove()`, `open(owner)`,
+`add_audio(id, owner, seq, pcm, final=)`, `cancel(id, owner)`, `settings_changed()`, `close()`.
+Pure helpers: `resolve_device`, `resolve_quality`, `model_for`, `pick_build` (the newest
+whisper.cpp release with a CUDA build the driver can run, or the CPU build), `find_cut` (the
+middle of the longest pause), `clean_text`, `drop_invented`. `WhisperServer` runs one
+`whisper-server` on 127.0.0.1 (`/health`, `/inference` with `verbose_json`) in a job object; a
+graphics-card start that fails is retried on the processor. `ORACLE_WHISPER_SERVER` names a
+program to use instead of a download; `ORACLE_VOICE_TINY=1` picks the tiny English model (CI);
+`ORACLE_TEST_WHISPER` (in `app.py`) runs `tools/mockwhisper.py` with this Python.
+
+## oracle/speech.py  (2.2)
+
+Oracle's voice. `Speech(root, temp_dir, settings=, hardware=, changed=, log_sink=, ...)` (a
+`voice.Downloads`, like voice typing): `status()` (`Status.speech`), `install(language="")` (Kokoro,
+or the Piper voice of that language) / `cancel_install()` / `remove()`, `speak(text, voice=,
+language=, speed=) -> WAV bytes`, `warm()` (starts the worker so the first sentence comes quickly),
+`settings_changed()`, `close()`. `_plan` picks the model: English (and a language it has no voice
+for: `MSG_NO_LANGUAGE`, 422) is Kokoro with the chosen voice (`SPEAK_VOICE_IDS`, `voice_by_id`),
+Chinese is Kokoro's Chinese voice, the other `SPOKEN_LANGUAGES` a Piper `Pack` (`other_pack`).
+`speakable(text)` takes out Markdown marks, code, addresses and emoji; `MAX_TEXT` (1,200
+characters) per request. The speech engine (sherpa-onnx, kept on 1.13.8 by the lock file: 2.0 lacks
+the espeak frontend the voices need) runs in a child process, `Oracle.exe --speak-worker <port>`
+(`run_worker`, `worker_command`): `POST /speak` on 127.0.0.1 with the header `X-Oracle-Token`
+(`$ORACLE_SPEAK_TOKEN`), stopped after `IDLE_STOP_SECONDS` (10 minutes) without use.
+`engine_available()`; `ORACLE_SPEAK_FAKE=1` makes the worker answer a tone per word (tests, the
+preview). `tests/test_speech.py` runs the real worker; `test_real_kokoro_voice` also says a sentence
+with the real model when `ORACLE_TEST_KOKORO` names its unpacked folder.
+
+## tools/mockwhisper.py
+
+A fake `whisper-server`: a loud stretch of a sine tone is one word, 300 Hz + 25 Hz × n is `wN`
+(`speech(words, pauses=)` makes such audio, `hear(pcm)` reads it back), so tests can check that a
+long dictation comes back as every word once, in order. Silence answers "Thank you." with a high
+`no_speech_prob`. `--fail-gpu` exits like a CUDA out-of-memory start without `-ng`;
+`--load-seconds`, `--delay`; `MOCKWHISPER_LOG` logs every request.
 
 ## oracle/council.py  (2.3)
 
@@ -1353,17 +1394,48 @@ then carries `next`. Not after Stop, an error or a restart. `gen.no_model` (a Us
 message out, stops the reply (`_sending_now` keeps that reply's end from sending the next one),
 sends, and puts the message back where it was when sending fails.
 
+**2.2: message actions and spoken messages** (docs/API.md, "Message actions"):
+```python
+class ChatManager:
+    def __init__(..., on_feedback=None)   # (chat_id, text): the App hands a new reaction to the keeper
+    async def send(self, chat_id, content, images=None, *, ..., spoken=False) -> tuple[Message, str]
+    async def regenerate(self, chat_id, *, ..., message_id="") -> str   # any reply, not only the last
+    async def edit_message(self, chat_id, message_id, content, *, from_pc=False, via="", force="",
+                           effort=None) -> tuple[Message, str]          # like send()
+    async def show_version(self, chat_id, message_id, version) -> Chat
+    async def delete_message(self, chat_id, message_id) -> Chat
+    async def react(self, chat_id, message_id, reaction: dict | None) -> Message
+def light_message(m) / light_chat(c) / light_event(e)   # what clients get
+def has_versions(m) -> bool; def clean_reaction(raw) -> dict | None; def reaction_text(r) -> str
+MESSAGE_NOT_FOUND, NOT_EDITABLE, SPOKEN_GUIDE, RETRY_GUIDE
+```
+Versions live on the message where the chat forks: `alts` is a list of whole rests of the chat
+from there (oldest first, the one shown is `None`'s place, at most `schema.MAX_VERSIONS`), `alt` the
+index shown. Edit and retry add a version (`_with_versions`); `show_version` swaps the rest of the
+chat (`_show_version`); `delete_message` takes the person's message together with its reply, and
+at a fork only the version shown (the one before it is shown again). `alts`, `alt` and `retryNote`
+are stored only: `light_message` gives clients `versionCount` and `version` instead (the gateway
+passes every chat, snapshot and event through these). `_clean_message` checks the versions too, at
+most `MAX_VERSION_DEPTH` deep. Nothing in a chat with a `kind` (project chat, thread) can be edited,
+deleted or switched (`NOT_EDITABLE`, 409); reacting works everywhere. A thumbs down is stored as
+`reaction` (`value`, `reasons` from `schema.FEEDBACK_REASONS`, a `note` of at most
+`MAX_FEEDBACK_NOTE`), told to `on_feedback`, and a retry of that reply gets `RETRY_GUIDE` with what
+the person said. `spoken` is kept on the person's message; when the newest one is spoken,
+`SPOKEN_GUIDE` asks the model for a short reply that sounds natural read aloud.
+
 The council (2.3, `oracle.council`): `ChatManager(..., council=Desk)`. `create`, `update`, `send`,
 `regenerate` and `queue_add` take `council=None | <one of council.STYLES>` (`check_style`); a style
 given with a send or regenerate becomes the chat's (`Chat.council`, put back when the save fails),
-and a waiting message keeps its own. `_run` asks `_deliberate(gen, upto)` first: when the reply
-has a council (and screen control isn't armed in the chat: then `NOTICE_SCREEN`), the seats work
-(`Desk.setup` / `begin`, `Deliberation.run`), and the final answer's model is loaded and held by
-`hooks.hold` while the reply is written the ordinary way; `_hand_over_notes` puts the seats' notes
-in front of the person's newest message. `_Generation` is the council's `Sink`: `council_changed`
-saves the record as `Message.council` and sends a `council` event; `council_text` gathers a
-turn's new text and sends `councilText` events at most every `UPDATE_SECONDS`. Stop cancels the
-seats; the record keeps what they wrote.
+and a waiting message keeps its own; `edit_message` answers with the chat's style. `_run` asks
+`_deliberate(gen, upto)` first: when the reply has a council (and screen control isn't armed in the
+chat: then `NOTICE_SCREEN`; and the person's newest message wasn't said in a voice conversation,
+`_said_aloud`: then `NOTICE_SPOKEN`), the seats work (`Desk.setup` / `begin`, `Deliberation.run`),
+and the final answer's model is loaded and held by `hooks.hold` while the reply is written the
+ordinary way; `_hand_over_notes` puts the seats' notes in front of the person's newest message.
+`_Generation` is the council's `Sink`: `council_changed` saves the record as `Message.council` and
+sends a `council` event; `council_text` gathers a turn's new text and sends `councilText` events at
+most every `UPDATE_SECONDS`. Stop cancels the seats; the record keeps what they wrote. Each version
+of a reply keeps its own `council` (versions store whole messages).
 
 ## oracle/remote.py
 ```python
@@ -1680,6 +1752,19 @@ control. The page is the app window when its address had `?w=app` (kept in `sess
 `assets/ui/effort.js` holds the thinking level of the open chat (words, the levels a model offers,
 `chatLevel`, `effortBody` for send and regenerate, `setLevel`; no DOM, `tests/web/effort.test.mjs`)
 and `assets/ui/effortpicker.js` the Thinking button of the message box and its menu.
+2.2: `assets/ui/voicestate.js` (voice typing without a page: what the microphone button does,
+16 kHz audio for the PC, the spoken words put into the message box; `tests/web/voicestate.test.mjs`),
+`assets/ui/dictation.js` (one dictation: records, sends audio about once a second, `finish()` /
+`cancel()`) with `assets/ui/micworklet.js` (the audio worklet). `assets/ui/talkstate.js` (voice
+conversations without a page: what the conversation button does, `sentences` cuts a reply that is
+still being written into what can be said, `TurnDetector` hears when the person starts and stops
+talking, `orbScale`; `tests/web/talkstate.test.mjs`), `assets/ui/speaker.js` (`Speaker`: says
+sentences one after another, the next one made while one plays; Read aloud and conversations) and
+`assets/ui/talk.js` (`createTalk`: the panel with the orb that takes the message box's place).
+`assets/ui/msgstate.js` (message actions without a page: `actionsFor(message, chat)`, the reasons of
+a thumbs down, version labels, the bodies of the calls; `tests/web/msgstate.test.mjs`); `ui/chat.js`
+draws the actions, the feedback box and the edit box, and keeps the page steady while a reply is
+written (the person's message moves to the top, blank room below the reply, "Jump to latest").
 
 ## tests/fakes.py
 `FakeBackend`: a complete in-memory `schema.Backend` for gateway tests (a test checks its
@@ -1745,6 +1830,10 @@ second later),
 something else already shared on the PC's address, in the real `oracle.remote` words; also
 `--remote-conflict KIND` at start. `POST /api/remote` with `resolve` then behaves like the gateway:
 takes a moment, 403 for a paired device, a refusal for `refuse`, the conflict again for `changed`),
+`--voice missing|ready` (voice typing and Oracle's voice start not set up, the default, or
+ready; a download takes about 2 seconds, a dictation "hears" a fixed sentence, three words per
+loud second, and `POST /api/speech` answers a soft tone; GET `/__preview/spoken` lists what was
+said and GET `/__preview/reactions` the thumbs given), `features?list=L` (Status.features),
 `screen` (a JSON body: `features`, `enabled`, `checked`, `model`, `available`, `check`, `test`,
 `hold`, `release`, `stop`; screen control with the real sentences of `oracle.screen`, a run that
 looks, opens Notepad, types and saves, and the gateway's 423 and redaction for other devices).

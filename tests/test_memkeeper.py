@@ -132,6 +132,27 @@ async def test_it_learns_from_what_the_person_wrote(make: Any) -> None:
     assert len(k.asked) == 2
 
 
+async def test_it_learns_from_a_thumbs_down(make: Any) -> None:
+    """Oracle 2.2: a rating of a reply is the person's own word on how to answer."""
+    k = make("REMEMBER How to answer: Wants shorter answers.")
+    chat = k.chat(["ok"])  # (too short to read by itself)
+    await k.run(chat)
+    assert k.asked == []
+    k.keeper.feedback(chat, "a thumbs down (Too long): “shorter please”")
+    await k.idle()
+    asked = k.asked[0]
+    assert "Feedback the user just gave on the assistant's replies:\n1. They gave a thumbs down (Too long): " \
+           "“shorter please”." in asked["user"]
+    assert "Reply 0" not in asked["user"] and "lasting preference" in asked["system"]
+    note = next(n for n in k.memory.notes(APP) if n["name"] == "How to answer")
+    assert k.memory.read(APP, note["id"])["text"] == "- Wants shorter answers."
+    assert not k.keeper._feedback
+    # Switched off: nothing is kept for later.
+    k.enabled = False
+    k.keeper.feedback(chat, "a thumbs down (Not true)")
+    assert not k.keeper._feedback and len(k.asked) == 1
+
+
 async def test_a_project_chat_feeds_the_projects_memory(make: Any) -> None:
     k = make("PROJECT Decisions: The kitchen gets oak worktops.\nREMEMBER Home: Is renovating a house.")
     chat = k.chat(["We decided on oak worktops for the kitchen."], project_id=PID)

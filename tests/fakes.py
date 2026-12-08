@@ -40,6 +40,7 @@ from collections.abc import AsyncIterator
 
 from aiohttp import web
 
+from oracle import chats as chats_mod
 from oracle.config import default_settings, normalize
 from oracle.schema import (
     FEATURES, MAX_PROJECT_FILES, MAX_PROJECTS, MSG_FILE_GONE, MSG_LOCKED_DEVICE, MSG_LOCKED_PC, MSG_PROJECT_GONE,
@@ -47,6 +48,25 @@ from oracle.schema import (
 )
 
 FAKE_REPLY = "Hello from the **fake** model. It streams word by word."
+# What the fake voice typing "hears": three words per second of loud audio, in this order.
+FAKE_DICTATION = ("Remind me to water the plants tomorrow morning and then call the bakery about the cake for "
+                  "Saturday because the party starts at noon and everyone is bringing something to share")
+
+
+def _loud_seconds(pcm: bytes) -> float:
+    """Seconds of 16-bit audio louder than a whisper (frames of 30 ms)."""
+    import array
+    import math
+    a = array.array("h")
+    a.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+    if sys.byteorder != "little":
+        a.byteswap()
+    loud = 0
+    for i in range(0, len(a) - 479, 480):
+        chunk = a[i:i + 480]
+        if math.sqrt(sum(x * x for x in chunk) / 480) > 300:
+            loud += 1
+    return loud * 0.03
 CURRENT_MODEL = "gemma-3-4b-it-Q4_K_M"
 
 
@@ -182,6 +202,20 @@ class FakeBackend:
         self.memory_recent: dict[str, list[dict[str, Any]]] = {}  # scope -> Memory.recent
         self._temp_dir: Optional[str] = None
         self.upload_room = 2 * 1024**3
+        # Voice typing (Oracle 2.2): Status.voice, and the dictations (id -> {owner, seconds, seq}).
+        self.voice: dict[str, Any] = {"enabled": True, "state": "ready", "quality": "best", "model": "Best",
+                                      "device": "gpu", "language": "auto", "running": False, "sessions": 0}
+        self.dictations: dict[str, dict[str, Any]] = {}
+        self.install_seconds = 0.6  # how long the fake download of voice typing takes
+        # Voice conversations (Oracle 2.2): Status.speech, and what Oracle was asked to say.
+        from oracle import speech as _speech
+
+        self.speech: dict[str, Any] = {
+            "state": "ready", "running": False, "languages": ["en", "zh"],
+            "voices": [{"id": v.id, "name": v.name, "description": v.description, "accent": v.accent,
+                        "gender": v.gender} for v in _speech.SPEAK_VOICES]}
+        self.spoken: list[dict[str, Any]] = []  # {"text", "voice", "language", "speed"} per /api/speech
+        self.speak_seconds_per_word = 0.12
         self.web_providers: list[dict[str, Any]] = [
             {"id": "duckduckgo", "name": "DuckDuckGo", "state": "ok", "message": "DuckDuckGo: working", "until": ""},
             {"id": "mojeek", "name": "Mojeek", "state": "unknown", "message": "Mojeek: not tried yet", "until": ""}]
@@ -242,6 +276,11 @@ class FakeBackend:
             "features": list(self.features),
             "screen": {**copy.deepcopy(self.screen), "enabled": bool(self._settings.get("screenControl")),
                        "active": self.locked or bool(self.screen.get("active"))},
+            "voice": {**copy.deepcopy(self.voice), "enabled": self._settings.get("voice") is not False,
+                      "sessions": len(self.dictations)},
+            "speech": {**copy.deepcopy(self.speech), "enabled": self._settings.get("talk") is not False,
+                       "voice": self._settings.get("speakVoice") or "af_heart",
+                       "speed": self._settings.get("speakSpeed") or "unhurried"},
         }
 
     def status(self) -> dict[str, Any]:
@@ -366,7 +405,7 @@ class FakeBackend:
         out = copy.deepcopy(chat)
         out["generating"] = chat["id"] in self._tasks
         out["tools"] = {**out.get("tools", {"web": False}), "screen": chat["id"] in self.armed}
-        return out
+        return chats_mod.light_chat(out)
 
     def _set_chat_extras(self, chat: dict[str, Any], project_id: Optional[str], tools: Optional[dict],
                          by: str) -> None:
@@ -434,10 +473,10 @@ class FakeBackend:
 
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                            from_pc: bool = False, via: str = "", force: str = "",
-                           effort: Optional[str] = None, council: Optional[str] = None
+                           effort: Optional[str] = None, spoken: bool = False, council: Optional[str] = None
                            ) -> tuple[dict[str, Any], str]:
         self._call("send_message", chat_id, content, images, from_pc=from_pc, via=via, force=force,
-                   **_given(effort=effort, council=council))
+                   **_given(effort=effort, council=council), **({"spoken": True} if spoken else {}))
         chat = self._chat(chat_id)
         if chat_id in self._tasks:
             raise UserError("Oracle is still writing a reply in this chat.", 409)
@@ -449,6 +488,8 @@ class FakeBackend:
             user["via"] = via
         if images:
             user["images"] = list(images)
+        if spoken:
+            user["spoken"] = True
         chat["messages"].append(user)
         if not chat["title"]:
             chat["title"] = content.strip().splitlines()[0][:60] if content.strip() else "Image"
@@ -458,23 +499,123 @@ class FakeBackend:
         return copy.deepcopy(user), assistant_id
 
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
-                         effort: Optional[str] = None, council: Optional[str] = None) -> str:
-        self._call("regenerate", chat_id, from_pc=from_pc, force=force, **_given(effort=effort, council=council))
+                         effort: Optional[str] = None, message_id: str = "", council: Optional[str] = None) -> str:
+        self._call("regenerate", chat_id, from_pc=from_pc, force=force, **_given(effort=effort, council=council),
+                   **({"message_id": message_id} if message_id else {}))
         chat = self._chat(chat_id)
         if chat_id in self._tasks:
             raise UserError("Oracle is still writing a reply in this chat.", 409)
         self._check_force(chat, force)
         _set_effort(chat, effort)
         _set_council(chat, council)
-        if chat["messages"] and chat["messages"][-1]["role"] == "assistant":
-            chat["messages"].pop()
-        return self._start_reply(chat)
+        msgs = chat["messages"]
+        cut = len(msgs)
+        while cut and msgs[cut - 1]["role"] == "assistant":
+            cut -= 1
+        if message_id:
+            cut = self._message_at(chat, message_id, "assistant")
+        versions = None
+        if cut < len(msgs):
+            if any((m.get("content") or "").strip() for m in msgs[cut:]):
+                versions = chats_mod._versions_here(msgs, cut)
+            elif chats_mod.has_versions(msgs[cut]):
+                versions = [v for k, v in enumerate(msgs[cut]["alts"]) if k != msgs[cut]["alt"]]
+        del msgs[cut:]
+        return self._start_reply(chat, versions)
 
-    def _start_reply(self, chat: dict[str, Any]) -> str:
+    def _message_at(self, chat: dict[str, Any], message_id: str, role: Optional[str] = None) -> int:
+        for i, m in enumerate(chat["messages"]):
+            if m.get("id") == message_id and (role is None or m.get("role") == role):
+                return i
+        raise NotFound(chats_mod.MESSAGE_NOT_FOUND)
+
+    # message actions (the PC's own code for versions: oracle.chats)
+
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, from_pc: bool = False,
+                           via: str = "", force: str = "", effort: Optional[str] = None) -> tuple[dict[str, Any], str]:
+        self._call("edit_message", chat_id, message_id, content, from_pc=from_pc, via=via, force=force,
+                   **_given(effort=effort))
+        chat = self._chat(chat_id)
+        if chat_id in self._tasks:
+            raise UserError("Oracle is still writing a reply in this chat.", 409)
+        if chat.get("kind"):
+            raise UserError(chats_mod.NOT_EDITABLE, 409)
+        self._check_force(chat, force)
+        msgs = chat["messages"]
+        i = self._message_at(chat, message_id, "user")
+        if not content.strip() and not msgs[i].get("images"):
+            raise UserError("Type a message first.", 400)
+        user = {"id": uuid.uuid4().hex[:12], "role": "user", "content": content, "createdAt": _now()}
+        if msgs[i].get("images"):
+            user["images"] = list(msgs[i]["images"])
+        if via:
+            user["via"] = via
+        user = chats_mod._with_versions(user, [*chats_mod._versions_here(msgs, i), None])
+        msgs[i:] = [user]
+        _set_effort(chat, effort)
+        assistant_id = self._start_reply(chat)
+        return chats_mod.light_message(copy.deepcopy(user)), assistant_id
+
+    async def delete_message(self, chat_id: str, message_id: str) -> dict[str, Any]:
+        self._call("delete_message", chat_id, message_id)
+        chat = self._chat(chat_id)
+        if chat_id in self._tasks:
+            raise UserError("Oracle is still writing a reply in this chat.", 409)
+        if chat.get("kind"):
+            raise UserError(chats_mod.NOT_EDITABLE, 409)
+        msgs = chat["messages"]
+        i = self._message_at(chat, message_id)
+        if chats_mod.has_versions(msgs[i]):
+            versions = list(msgs[i]["alts"])
+            shown = msgs[i]["alt"]
+            del versions[shown]
+            if len(versions) == 1:
+                msgs[i:] = versions[0]
+            else:
+                chats_mod._show_version(msgs, i, versions, max(0, shown - 1))
+        else:
+            end = i + 1
+            if msgs[i]["role"] == "user":
+                while end < len(msgs) and msgs[end]["role"] == "assistant":
+                    end += 1
+            del msgs[i:end]
+        chat["updatedAt"] = _now()
+        return self._chat_out(chat)
+
+    async def show_version(self, chat_id: str, message_id: str, version: int) -> dict[str, Any]:
+        self._call("show_version", chat_id, message_id, version)
+        chat = self._chat(chat_id)
+        if chat_id in self._tasks:
+            raise UserError("Oracle is still writing a reply in this chat.", 409)
+        msgs = chat["messages"]
+        i = self._message_at(chat, message_id)
+        if not chats_mod.has_versions(msgs[i]) or not 0 <= version < len(msgs[i]["alts"]):
+            raise UserError("That version doesn't exist any more.", 404)
+        if version != msgs[i]["alt"]:
+            chats_mod._show_version(msgs, i, chats_mod._versions_here(msgs, i), version)
+            chat["updatedAt"] = _now()
+        return self._chat_out(chat)
+
+    async def react(self, chat_id: str, message_id: str, reaction: Optional[dict]) -> dict[str, Any]:
+        self._call("react", chat_id, message_id, reaction)
+        chat = self._chat(chat_id)
+        msg = chat["messages"][self._message_at(chat, message_id, "assistant")]
+        if reaction is None:
+            msg.pop("reaction", None)
+        else:
+            clean = chats_mod.clean_reaction(reaction)
+            if clean is None:
+                raise UserError("“value” must be “up” or “down”.", 400)
+            msg["reaction"] = {**clean, "at": _now()}
+        return chats_mod.light_message(copy.deepcopy(msg))
+
+    def _start_reply(self, chat: dict[str, Any], versions: Optional[list] = None) -> str:
         cur = self._current() or {}
         msg = {"id": uuid.uuid4().hex[:12], "role": "assistant", "content": "", "reasoning": "",
                "modelId": cur.get("id", ""), "modelName": cur.get("name", ""), "createdAt": _now(),
                "pending": True}
+        if versions:
+            msg = chats_mod._with_versions(msg, [*versions, None])
         chat["messages"].append(msg)
         chat["updatedAt"] = _now()
         self._tasks[chat["id"]] = asyncio.ensure_future(self._generate(chat["id"], msg))
@@ -482,7 +623,7 @@ class FakeBackend:
 
     def _emit(self, chat_id: str, event: dict[str, Any]) -> None:
         for q in list(self._chat_subs.get(chat_id, ())):
-            q.put_nowait(copy.deepcopy(event))
+            q.put_nowait(chats_mod.light_event(copy.deepcopy(event)))
 
     async def _generate(self, chat_id: str, msg: dict[str, Any]) -> None:
         try:
@@ -590,7 +731,8 @@ class FakeBackend:
         self._chat_subs.setdefault(chat_id, set()).add(q)
         try:
             pending = next(m for m in reversed(chat["messages"]) if m.get("pending"))
-            yield {"type": "snapshot", "messageId": pending["id"], "message": copy.deepcopy(pending)}
+            yield {"type": "snapshot", "messageId": pending["id"],
+                   "message": chats_mod.light_message(copy.deepcopy(pending))}
             while True:
                 event = await q.get()
                 if event["type"] == "_end":
@@ -1003,6 +1145,142 @@ class FakeBackend:
     async def restart_server(self) -> None:
         self._call("restart_server")
 
+    # -- voice typing --------------------------------------------------------
+
+    async def install_voice(self) -> None:
+        self._call("install_voice")
+        if self.voice.get("state") == "installing":
+            return
+        self.voice.update(state="installing", progress=0.0, message="Downloading whisper.cpp… 0 / 1227 MB")
+        self.voice.pop("downloadMB", None)
+        self.publish()
+
+        async def finish() -> None:
+            steps = 6
+            for i in range(1, steps + 1):
+                await asyncio.sleep(self.install_seconds / steps)
+                if self.voice.get("state") != "installing":
+                    return
+                self.voice.update(progress=i / steps, message=f"Downloading the voice model… {i * 204} / 1227 MB")
+                self.publish()
+            self.voice.update(state="ready", message="")
+            self.voice.pop("progress", None)
+            self.publish()
+
+        self._tasks["voice-install"] = asyncio.ensure_future(finish())
+
+    async def cancel_voice_install(self) -> None:
+        self._call("cancel_voice_install")
+        if self.voice.get("state") == "installing":
+            self.voice.update(state="missing", downloadMB=1227, message="")
+            self.voice.pop("progress", None)
+            self.publish()
+
+    async def remove_voice(self) -> None:
+        self._call("remove_voice")
+        self.dictations.clear()
+        self.voice.update(state="missing", downloadMB=1227, running=False)
+        self.publish()
+
+    async def dictation_open(self, owner: str) -> dict[str, Any]:
+        self._call("dictation_open", owner)
+        if self._settings.get("voice") is False:
+            raise UserError("Voice typing is switched off. Switch it on in Settings → Voice.", 409)
+        if self.voice.get("state") != "ready":
+            raise UserError("Voice typing needs a one-time download first.", 409)
+        did = uuid.uuid4().hex[:24]
+        self.dictations[did] = {"owner": owner, "seconds": 0.0, "seq": 0, "loud": 0.0}
+        self.voice["running"] = True
+        self.publish()
+        return {"id": did, "text": "", "partial": "", "seconds": 0.0, "language": ""}
+
+    async def dictation_audio(self, dictation_id: str, owner: str, seq: int, pcm: bytes, *,
+                              final: bool = False) -> dict[str, Any]:
+        self._call("dictation_audio", dictation_id, owner, seq, len(pcm), final)
+        d = self.dictations.get(dictation_id)
+        if d is None or d["owner"] != owner:
+            raise UserError("That dictation has ended. Press the microphone to start again.", 404)
+        if seq == d["seq"] + 1:
+            d["seq"] = seq
+            d["seconds"] += len(pcm) / 32000
+            d["loud"] += _loud_seconds(pcm)
+        elif seq > d["seq"] + 1:
+            raise UserError("A piece of the audio went missing on the way.", 409)
+        words = FAKE_DICTATION.split()
+        said = min(len(words), int(d["loud"] * 3 + (0.999 if d["loud"] > 0 else 0)))
+        fixed = max(0, said - 4)
+        out = {"id": dictation_id, "text": " ".join(words[:fixed]), "partial": " ".join(words[fixed:said]),
+               "seconds": round(d["seconds"], 2), "language": "en"}
+        if final:
+            out = {**out, "text": " ".join(words[:said]), "partial": ""}
+            self.dictations.pop(dictation_id, None)
+            self.publish()
+        return out
+
+    async def dictation_cancel(self, dictation_id: str, owner: str) -> None:
+        self._call("dictation_cancel", dictation_id, owner)
+        d = self.dictations.get(dictation_id)
+        if d is not None and d["owner"] == owner:
+            self.dictations.pop(dictation_id, None)
+            self.publish()
+
+    # -- voice conversations: Oracle's voice ---------------------------------
+
+    async def install_speech(self, language: str = "") -> None:
+        self._call("install_speech", language)
+        if self.speech.get("state") == "installing":
+            return
+        self.speech.update(state="installing", progress=0.0, message="Downloading Oracle's voice… 0 / 334 MB")
+        self.speech.pop("downloadMB", None)
+        self.publish()
+
+        async def finish() -> None:
+            steps = 4
+            for i in range(1, steps + 1):
+                await asyncio.sleep(self.install_seconds / steps)
+                if self.speech.get("state") != "installing":
+                    return
+                self.speech.update(progress=i / steps, message=f"Downloading Oracle's voice… {i * 83} / 334 MB")
+                self.publish()
+            self.speech.update(state="ready", message="")
+            self.speech.pop("progress", None)
+            self.publish()
+
+        self._tasks["speech-install"] = asyncio.ensure_future(finish())
+
+    async def cancel_speech_install(self) -> None:
+        self._call("cancel_speech_install")
+        if self.speech.get("state") == "installing":
+            self.speech.update(state="missing", downloadMB=334, message="")
+            self.speech.pop("progress", None)
+            self.publish()
+
+    async def remove_speech(self) -> None:
+        self._call("remove_speech")
+        self.speech.update(state="missing", downloadMB=334, running=False)
+        self.publish()
+
+    async def speak(self, text: str, *, voice: str = "", language: str = "", speed: str = "") -> bytes:
+        self._call("speak", text)
+        from oracle import speech as _speech
+
+        if self._settings.get("talk") is False:
+            raise UserError(_speech.MSG_OFF, 409)
+        if self.speech.get("state") != "ready":
+            raise UserError(_speech.MSG_NOT_READY, 409)
+        said = _speech.speakable(text)
+        self.spoken.append({"text": said, "voice": voice, "language": language, "speed": speed})
+        if not self.speech.get("running"):
+            self.speech["running"] = True
+            self.publish()
+        return fake_wav(len(said.split()) * self.speak_seconds_per_word)
+
+    async def warm_speech(self) -> None:
+        self._call("warm_speech")
+        if self.speech.get("state") == "ready" and not self.speech.get("running"):
+            self.speech["running"] = True
+            self.publish()
+
     async def remote_status(self) -> dict[str, Any]:
         self._call("remote_status")
         return copy.deepcopy(self._remote)
@@ -1144,3 +1422,21 @@ def create_echo_app() -> web.Application:
 
     app.router.add_route("*", "/{tail:.*}", handle)
     return app
+
+
+def fake_wav(seconds: float, rate: int = 24000) -> bytes:
+    """A quiet 330 Hz tone as a 16-bit mono WAV: what the fake Oracle "says"."""
+    import io
+    import math
+    import struct
+    import wave
+
+    n = max(1, int(seconds * rate))
+    frames = b"".join(struct.pack("<h", int(3000 * math.sin(2 * math.pi * 330 * i / rate))) for i in range(n))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(frames)
+    return buf.getvalue()

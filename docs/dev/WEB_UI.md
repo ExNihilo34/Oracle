@@ -737,6 +737,89 @@ builds the DOM. Every module is in `sw.js`'s `SHELL`.
   tick a checklist, save to memory, write an artifact and finish, one that asks a question,
   and one that fails.
 
+## Oracle 2.2: voice typing
+
+Shown only when `Status.features` lists `"voice"` and `Status.voice` is enabled and not
+`unavailable`. Words and decisions are in the pure `ui/voicestate.js` (unit-tested: what a press
+does, the 48/44.1 kHz → 16 kHz resampler, base64 of 16-bit samples, putting the words between the
+text before and after the cursor); `ui/dictation.js` records (an AudioWorklet, `ui/micworklet.js`,
+with a ScriptProcessor fallback) and talks to `/api/dictation`; `ui/composer.js` draws it.
+
+* **The microphone** (`.mic-btn`, 32 px circle, ghost like the "+") sits left of the queue and
+  Send buttons. While the one-time download runs, a 2 px accent ring around it shows the progress
+  (`.mic-ring`), and a press says how far it got. The first press asks once (`Set up voice
+  typing?` with the size) before anything is downloaded.
+* **While talking** (`.composer.is-dictating`): the button row is replaced by `.dictation-bar`:
+  ✕ (`Esc`), then a pill with a pulsing accent dot, 32 thin accent bars that follow the voice
+  (`transform: scaleY`, nothing moves under reduced motion but the bars' height), the label
+  (`Starting…`, `Loading the voice model…`, `Listening…`, `Writing it down…`) and a `0:00`
+  clock in tabular figures, then ✓ (`Enter`, keep the text) and the Send arrow (keep and send).
+  The message box is read-only meanwhile and grows with the words; the text keeps the accent
+  caret colour of the box. Every button keeps its 44 px hit area on a phone.
+* **Problems** are toasts in plain words: no secure address (`http://` from another device), no
+  microphone, permission refused (where to allow it), the PC lost. What was heard so far is kept.
+* **Settings → Voice** (`voicePage`): a status card (Ready / Getting ready with Cancel / One-time
+  download with Download / Not available), the switch `Microphone in the message box`, Quality
+  (segmented: Automatic, Fast, Balanced, Best, with a line on what Automatic picked here),
+  Language (select: Automatic + 30 languages), and on the PC only `Runs on` (Automatic, Graphics
+  card, Processor) and Remove.
+* **Smoke test**: part `voice` uses Chromium's fake microphone (a steady beep that
+  `tools/ui_preview.py` "hears" as a fixed sentence, three words per loud second): the setup
+  question and the download ring, live words, ✓, ✕, the arrow, Esc / Enter and Settings → Voice,
+  on a desktop and a paired phone.
+
+## Oracle 2.2: voice conversations
+
+Shown only with `"talk"` in `Status.features` and `Status.speech` enabled and not `unavailable`.
+Rules and words are in the pure `ui/talkstate.js` (unit-tested: what the button does, what is
+missing, sentences while a reply streams, code never read, `TurnDetector`, the voice for a
+reply's script); `ui/speaker.js` plays sentences (fetching the next while one plays);
+`ui/talk.js` runs the conversation and draws its panel.
+
+* **The button** (`.talk-start`, a 32 px accent circle with a sound wave) takes Send's place while
+  the message box is empty and nothing is being written. The first press asks once (`Set up voice
+  conversations?`, with what is missing and its size).
+* **The panel** (`.talk`) takes the message box's place: the microphone switch (danger tint when
+  paused), the circle (`.talk-orb`: a ring while listening; filled and growing with the voice while
+  the person talks or Oracle speaks; breathing while Oracle writes; grey while paused), the title
+  (`Listening`, `Listening…`, `Writing it down…`, `Thinking…`, `Speaking`, `Paused`) with a
+  two-line hint or the words being heard, and ✕ (`Esc`). Hold to talk: hold the circle or Space.
+  The screen is kept awake (Wake Lock) while it runs.
+* **Read aloud**: a speaker button in each reply's actions; while it reads, a stop square.
+* **Settings → Voice** gets the groups `Voice conversations` (status card with the download, the
+  switch, `Taking turns`: Hands-free / Hold to talk, `Interrupt by talking`) and `Oracle's voice`
+  (the voices, each with a sample to hear, and `Speed`: Slow, Unhurried, Natural, Brisk).
+* **Smoke test**: part `talk` plays a whole conversation with the fake microphone and
+  `tools/ui_preview.py`'s fake voice: the setup question, turns, the spoken reply, interrupting,
+  pausing, Hold to talk, Read aloud and Settings → Voice, on a desktop and a phone.
+
+## Oracle 2.2: message actions and a steady page
+
+Shown with `"messages"` in `Status.features` (an older PC keeps Copy and Retry of the last reply).
+Rules and words are in the pure `ui/msgstate.js` (unit-tested: which actions a message offers,
+versions, the reaction body, what a delete takes away).
+
+* **Under a message of the person's** (on hover; always on a touch screen): versions `‹ 2 / 3 ›`,
+  Copy, Edit (pencil) and Delete (trash). Edit turns the bubble into `.msg-edit`: a growing box
+  with the hint `Sending it again keeps the earlier version…`, Cancel (`Esc`) and Send (`Enter`).
+* **Under a reply**: versions, Copy, Read aloud, 👍, 👎, Retry (any reply; the tip of an older one
+  says what is kept), Delete, `Search the web for this` and the stats. A thumb that is on is
+  accent-coloured; pressing it again takes it back.
+* **Feedback** (`.feedback`, a popover on a desktop, a sheet on a phone): 👍 is saved at once and
+  offers a note; 👎 asks first, with reason chips (`.fb-chip`), a note and `Oracle learns from
+  this. It stays on your PC.`; Skip saves a plain 👎. A toast thanks the person after a 👎 or a
+  note.
+* **Delete** asks first, in words that say what goes (`Your message and Oracle's reply to it…`).
+* **In a project chat or a thread** only Copy, Read aloud and the thumbs are offered.
+* **A steady page**: when a turn starts (send, Retry, an edit, a queued message, a conversation
+  turn), the person's message is scrolled to the top and `.end-space` (blank space after the
+  thread) keeps it there while the reply is shorter than the screen. The page never follows the
+  reply's end; the round `.jump-btn` appears when the end is out of view and goes there once.
+  A turn started on another device moves the page only for a reader who was at the end.
+* **Smoke tests**: part `actions` (copy, edit with versions, retry of an older reply, thumbs with
+  reasons, delete, a thread's limits) and part `reveal` (the message stays put while a long reply
+  is written; the jump button).
+
 ## Oracle 2.3: the Council
 
 Shown only when `Status.features` lists `"council"` and the setting `council` (the Council

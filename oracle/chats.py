@@ -53,7 +53,9 @@ from oracle.schema import (
     ARTIFACT_KINDS,
     CHAT_KINDS,
     EFFORTS,
+    FEEDBACK_REASONS,
     MAX_CHECK_TEXT,
+    MAX_FEEDBACK_NOTE,
     MAX_CHECKLIST,
     MAX_NOTICE_CHARS,
     MAX_NOTICES,
@@ -69,6 +71,7 @@ from oracle.schema import (
     MAX_THREAD_QUESTION,
     MAX_THREAD_RESULT,
     MAX_THREAD_TASK,
+    MAX_VERSIONS,
     MSG_EFFORT,
     MSG_PROJECT_GONE,
     Busy,
@@ -110,6 +113,9 @@ STOPPED = "Stopped"
 INTERRUPTED = "Interrupted"
 CHAT_NOT_FOUND = "That chat doesn't exist any more. It may have been deleted."
 CHAT_DELETED = "This chat was deleted."
+MESSAGE_NOT_FOUND = "That message isn't in this chat any more. It may have been changed on another device."
+NOT_EDITABLE = ("Messages in a project chat or a thread stay as they were: they are the record of what "
+                "Oracle did there, so they can't be edited or deleted.")
 EMPTY_REPLY = "The model didn't write anything. Try again, or pick another model."
 # Small thinking models can think in circles until the context is full, then stop without an answer.
 THOUGHT_TOO_LONG = ("The model used all its room for thinking and never got to an answer. Try again, or turn "
@@ -159,7 +165,12 @@ _CHAT_KEYS = ("id", "title", "systemPrompt", "createdAt", "updatedAt", "starred"
               "projectId", "tools", "systemPromptBy", "effort", "queue", "kind", "thread", "council")
 _MESSAGE_KEYS = ("id", "role", "content", "images", "reasoning", "modelId", "modelName", "createdAt",
                  "stats", "pending", "error", "truncated", "via", "steps", "sources", "notices", "stepsSummary",
-                 "effort", "retryEffort", "artifacts", "council")
+                 "effort", "retryEffort", "artifacts", "spoken", "alts", "alt", "reaction", "retryNote", "council")
+# Kept on the stored message only: the other versions of a place in the chat (``alts``: one entry
+# per version, each the whole rest of the chat from that message on, with None for the one shown
+# (index ``alt``)), and what a retried reply is told about the one before (``retryNote``).
+_STORED_ONLY = ("alts", "alt", "retryNote")
+MAX_VERSION_DEPTH = 12  # versions inside versions inside versions...
 _EDIT_KEYS = ("title", "systemPrompt", "starred", "projectId", "tools", "systemPromptBy", "effort", "kind",
               "thread", "council")
 _STORED_EFFORTS = tuple(e for e in EFFORTS if e != "auto")  # "auto" is never stored: absent means it
@@ -197,6 +208,34 @@ def _require_id(chat_id: Any) -> str:
     if not valid_id(chat_id):
         raise NotFound(CHAT_NOT_FOUND)
     return chat_id
+
+
+def _message_index(chat: Chat, message_id: Any, role: Optional[str] = None) -> int:
+    """Where the message is in the chat (NotFound when it isn't there, or isn't of ``role``)."""
+    if isinstance(message_id, str) and message_id:
+        for i, m in enumerate(chat["messages"]):
+            if m.get("id") == message_id:
+                if role is not None and m.get("role") != role:
+                    break
+                return i
+    raise NotFound(MESSAGE_NOT_FOUND)
+
+
+def _require_editable(chat: Chat) -> None:
+    if chat.get("kind") in CHAT_KINDS:
+        raise UserError(NOT_EDITABLE, 409)
+
+
+def _later(stamp: str) -> str:
+    """A time one millisecond after ``stamp`` (a change other devices should notice that
+    shouldn't move the chat up the list)."""
+    try:
+        t = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return now_iso()
+    from datetime import timedelta
+
+    return (t + timedelta(milliseconds=1)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _clean_text(text: str) -> str:
@@ -523,10 +562,10 @@ def _merge_fields(base: dict, fields: dict) -> dict:
     return out
 
 
-def _clean_message(raw: Any) -> Optional[Message]:
+def _clean_message(raw: Any, _depth: int = 0) -> Optional[Message]:
     """A tidy copy of a stored message, or None if it is unusable. A ``steps``, ``sources``,
     ``notices``, ``stepsSummary`` or ``via`` value of the wrong shape is dropped; the message
-    itself stays."""
+    itself stays. Its other versions (``alts``) are cleaned the same way."""
     if not isinstance(raw, dict) or raw.get("role") not in _ROLES:
         return None
     mid = raw.get("id")
@@ -562,6 +601,17 @@ def _clean_message(raw: Any) -> Optional[Message]:
     for key in ("effort", "retryEffort"):
         if raw.get(key) in _STORED_EFFORTS:
             msg[key] = raw[key]
+    if raw.get("spoken") is True and raw["role"] == "user":
+        msg["spoken"] = True
+    if raw["role"] == "assistant":
+        reaction = clean_reaction(raw.get("reaction"))
+        if reaction is not None:
+            msg["reaction"] = reaction
+        if isinstance(raw.get("retryNote"), str) and raw["retryNote"].strip():
+            msg["retryNote"] = raw["retryNote"][:MAX_FEEDBACK_NOTE + 300]
+    versions = _clean_versions(raw.get("alts"), raw.get("alt"), _depth)
+    if versions is not None:
+        msg["alts"], msg["alt"] = versions
     refs = _clean_artifact_refs(raw.get("artifacts"))
     if refs:
         msg["artifacts"] = refs
@@ -572,6 +622,133 @@ def _clean_message(raw: Any) -> Optional[Message]:
         if key not in _MESSAGE_KEYS:
             msg[key] = copy.deepcopy(value)
     return msg  # type: ignore[return-value]
+
+
+def clean_reaction(raw: Any) -> Optional[dict]:
+    """A stored or sent Reaction, or None when it isn't one."""
+    if not isinstance(raw, dict) or raw.get("value") not in ("up", "down"):
+        return None
+    out: dict[str, Any] = {"value": raw["value"]}
+    if raw["value"] == "down" and isinstance(raw.get("reasons"), list):
+        reasons = [r for r in FEEDBACK_REASONS if r in raw["reasons"]]
+        if reasons:
+            out["reasons"] = reasons
+    note = raw.get("note")
+    if isinstance(note, str) and note.strip():
+        out["note"] = " ".join(note.split())[:MAX_FEEDBACK_NOTE]
+    if isinstance(raw.get("at"), str) and raw["at"]:
+        out["at"] = raw["at"][:40]
+    return out
+
+
+def _clean_versions(alts: Any, alt: Any, depth: int) -> Optional[tuple[list, int]]:
+    """(alts, alt) as stored: two or more versions, exactly one of them None (the one shown)."""
+    if (depth >= MAX_VERSION_DEPTH or not isinstance(alts, list) or isinstance(alt, bool)
+            or not isinstance(alt, int) or not 0 <= alt < len(alts) or alts[alt] is not None):
+        return None
+    out: list = []
+    shown = -1
+    for k, tail in enumerate(alts):
+        if k == alt:
+            shown = len(out)
+            out.append(None)
+            continue
+        if not isinstance(tail, list):
+            continue
+        kept = [m for m in (_clean_message(x, depth + 1) for x in tail) if m is not None]
+        if kept:
+            out.append(kept)
+    if len(out) < 2:
+        return None
+    while len(out) > MAX_VERSIONS:  # (the oldest go first)
+        drop = 0 if shown != 0 else 1
+        del out[drop]
+        if drop < shown:
+            shown -= 1
+    return out, shown
+
+
+def has_versions(message: Any) -> bool:
+    """The message is where the chat has other versions (it stores ``alts``)."""
+    return (isinstance(message, dict) and isinstance(message.get("alts"), list) and len(message["alts"]) >= 2
+            and isinstance(message.get("alt"), int) and not isinstance(message.get("alt"), bool)
+            and 0 <= message["alt"] < len(message["alts"]))
+
+
+def light_message(message: Any) -> Any:
+    """A Message as clients get it: ``versionCount`` and ``version`` in place of the stored
+    versions (which can be large), and nothing that is only for Oracle itself."""
+    if not isinstance(message, dict) or not any(k in message for k in _STORED_ONLY):
+        return message
+    out = {k: v for k, v in message.items() if k not in _STORED_ONLY}
+    if has_versions(message):
+        out["versionCount"] = len(message["alts"])
+        out["version"] = message["alt"]
+    return out
+
+
+def light_chat(chat: Any) -> Any:
+    """A Chat as clients get it (``light_message`` for every message)."""
+    if not isinstance(chat, dict) or not isinstance(chat.get("messages"), list):
+        return chat
+    return {**chat, "messages": [light_message(m) for m in chat["messages"]]}
+
+
+def light_event(event: Any) -> Any:
+    if isinstance(event, dict) and isinstance(event.get("message"), dict):
+        return {**event, "message": light_message(event["message"])}
+    return event
+
+
+def _versions_here(msgs: list, i: int) -> list:
+    """Every version at ``msgs[i]`` as the whole rest of the chat from there, the one shown
+    included in its place. The messages themselves are not changed (the first one is copied
+    without its versions)."""
+    head = msgs[i]
+    tail = [{k: v for k, v in head.items() if k not in ("alts", "alt")}, *msgs[i + 1:]]
+    if not has_versions(head):
+        return [tail]
+    out = list(head["alts"])
+    out[head["alt"]] = tail
+    return out
+
+
+def _with_versions(head: dict, versions: list) -> dict:
+    """``head`` carrying ``versions`` (one of them None: ``head``'s own place), oldest first and
+    at most MAX_VERSIONS of them. A copy; one version alone is no versions."""
+    out = {k: v for k, v in head.items() if k not in ("alts", "alt")}
+    versions = list(versions)
+    shown = versions.index(None)
+    while len(versions) > MAX_VERSIONS:
+        drop = 0 if shown != 0 else 1
+        del versions[drop]
+        if drop < shown:
+            shown -= 1
+    if len(versions) >= 2:
+        out["alts"], out["alt"] = versions, shown
+    return out
+
+
+def _show_version(msgs: list, i: int, versions: list, k: int) -> None:
+    """``msgs[i:]`` becomes version ``k`` of ``versions`` (whole tails); the rest are kept on its
+    first message."""
+    tail = versions[k]
+    rest = list(versions)
+    rest[k] = None
+    msgs[i:] = [_with_versions(tail[0], rest), *tail[1:]]
+
+
+def reaction_text(reaction: Any) -> str:
+    """A Reaction in words: "a thumbs down (Too long): “keep it short”"."""
+    r = clean_reaction(reaction)
+    if r is None:
+        return ""
+    text = "a thumbs up" if r["value"] == "up" else "a thumbs down"
+    if r.get("reasons"):
+        text += f" ({', '.join(r['reasons'])})"
+    if r.get("note"):
+        text += f": “{r['note']}”"
+    return text
 
 
 def _clean_queue(raw: Any) -> list[QueuedMessage]:
@@ -777,8 +954,33 @@ def _unlink(path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _said_aloud(chat: Chat, upto: int) -> bool:
+    """The person's message that the reply at ``upto`` answers was said aloud in a voice
+    conversation (Oracle 2.2)."""
+    messages = (chat.get("messages") or [])[:upto]
+    newest = next((m for m in reversed(messages) if isinstance(m, dict) and not m.get("pending")
+                   and m.get("role") == "user"), None)
+    return newest is not None and newest.get("spoken") is True
+
+
 def _picture_note(count: int) -> str:
     return "[picture]" if count == 1 else f"[{count} pictures]"
+
+
+# Added to the system message when the newest user message was said aloud (a voice conversation):
+# the reply will be read out by Oracle's voice, so it should sound like talking, not a document.
+SPOKEN_GUIDE = (
+    "The person is talking with you by voice, and your reply will be read aloud. Answer the way "
+    "you would speak: warm, natural sentences, usually two to four of them, and say more only "
+    "when they ask for detail. Don't use headings, lists, tables, links or emoji. If the answer "
+    "truly needs code, say what it does in a sentence first: code is shown in the chat but not read "
+    "aloud.")
+
+
+# Added to the system message of a reply written again after the person gave the one before a
+# thumbs down (Retry): what they said about it.
+RETRY_GUIDE = ("You are answering the newest message again. The person gave your earlier answer to it "
+               "{feedback}. Write a better answer that fixes that.")
 
 
 def _system_text(chat: Chat, system_extra: str = "") -> str:
@@ -846,12 +1048,14 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     """
     limit = MAX_HISTORY_CHARS if max_chars is None else max_chars
     messages = chat.get("messages") or []
+    answering = messages[upto] if upto is not None and 0 <= upto < len(messages) else None
     if upto is not None:
         messages = messages[:upto]
     newest_user = next((m for m in reversed(messages) if isinstance(m, dict) and not m.get("pending")
                         and m.get("role") == "user"), None)
     shorter = _old_artifacts_shortened(messages)
     turns: list[tuple[str, list[str], list[str]]] = []
+    feedback = ""  # the person's thumbs up or down on the reply before: told with their next message
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("pending"):
             continue
@@ -860,6 +1064,9 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         text = shorter.get(id(msg), text)
         has_text = bool(text.strip())
         images: list[str] = []
+        if role == "user" and feedback and (has_text or msg.get("images")):
+            text = f"{feedback}\n\n{text}" if has_text else feedback
+            has_text, feedback = True, ""
         if role == "user":
             images = [u for u in (msg.get("images") or []) if isinstance(u, str)]
             if not has_text and not images:
@@ -872,6 +1079,8 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
                 text = f"{user_prefix}\n\n{text}" if has_text else user_prefix
                 has_text = True
         elif role == "assistant":
+            said = reaction_text(msg.get("reaction"))
+            feedback = f"(About your reply above, I gave {said}.)" if said else ""
             if not has_text:
                 continue
             if msg.get("sources") or msg.get("steps"):
@@ -892,6 +1101,12 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         turns.pop(0)
 
     system = _system_text(chat, system_extra)
+    if newest_user is not None and newest_user.get("spoken") is True:
+        system = f"{system}\n\n{SPOKEN_GUIDE}" if system else SPOKEN_GUIDE
+    retry_note = answering.get("retryNote") if isinstance(answering, dict) else None
+    if isinstance(retry_note, str) and retry_note.strip():
+        note = RETRY_GUIDE.format(feedback=retry_note.strip())
+        system = f"{system}\n\n{note}" if system else note
     sizes = [sum(len(t) for t in parts) for _, parts, _ in turns]
     total = len(system) + sum(sizes)
     users = [i for i, t in enumerate(turns) if t[0] == "user"]
@@ -1840,7 +2055,8 @@ class _Generation:
 
 
 def _snapshot(message: Message, chat: Optional[Chat] = None) -> StreamEvent:
-    event: StreamEvent = {"type": "snapshot", "messageId": message["id"], "message": copy.deepcopy(message)}
+    event: StreamEvent = {"type": "snapshot", "messageId": message["id"],
+                          "message": light_message(copy.deepcopy(message))}
     if chat is not None and chat.get("queue"):
         event["queue"] = chat_queue(chat)  # (absent: nothing waits)
     return event
@@ -1874,6 +2090,7 @@ class ChatManager:
                  sealer: Optional[Callable[[Chat, Message], Awaitable[None]]] = None,
                  on_start: Optional[Callable[[str], None]] = None,
                  on_done: Optional[Callable[[str, Message, str], None]] = None,
+                 on_feedback: Optional[Callable[[str, str], None]] = None,
                  council: Optional[council_mod.Desk] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
@@ -1924,6 +2141,7 @@ class ChatManager:
         self._on_start = on_start
         self._on_done = on_done
         self._council = council
+        self._on_feedback = on_feedback  # (chat_id, "a thumbs down (Too long)"): the person rated a reply
         self._gens: dict[str, _Generation] = {}
         self._sending_now: set[str] = set()  # chats whose "Send now" is under way (no automatic send)
         self._handing: set[str] = set()  # chats whose waiting message is being sent (see _HANDING)
@@ -1938,15 +2156,18 @@ class ChatManager:
 
     async def send(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                    from_pc: bool = False, via: str = "", force: str = "",
-                   effort: Optional[str] = None, council: Optional[str] = None) -> tuple[Message, str]:
+                   effort: Optional[str] = None, spoken: bool = False,
+                   council: Optional[str] = None) -> tuple[Message, str]:
         """Add a user message and start writing the reply in the background.
 
         ``from_pc``: the message was sent at the PC itself. ``via`` says where from ("pc" or a
         device id) and is stored on the user message. ``force``: "" or the name of the tool
         the reply's first step must call. All three are for the tool provider. ``effort``: the
         thinking level (EFFORTS); it becomes the chat's level. None: the chat's own level.
-        ``council``: the council style (oracle.council.STYLES); it becomes the chat's style, like
-        ``effort``. None: the chat's own style.
+        ``spoken``: said aloud in a voice conversation; stored on the message, and the reply is
+        asked to be short and easy to listen to (``SPOKEN_GUIDE``). ``council``: the council
+        style (oracle.council.STYLES); it becomes the chat's style, like ``effort``. None: the
+        chat's own style.
 
         Returns ``(user_message, assistant_message_id)`` once both are saved.
         Raises NotFound, Busy (a reply is already being written in this chat)
@@ -1975,6 +2196,8 @@ class ChatManager:
                     user["images"] = clean_images
                 if isinstance(via, str) and via:
                     user["via"] = via[:MAX_VIA]
+                if spoken is True:
+                    user["spoken"] = True
                 level = chat_effort(chat) if effort is None else effort
                 style = council_mod.chat_style(chat) if council is None else council
                 pending = self._new_reply(now, level)
@@ -2024,8 +2247,14 @@ class ChatManager:
             done.set()  # wakes a stop() that waited for the reply to start
 
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, via: str = "", force: str = "",
-                         effort: Optional[str] = None, council: Optional[str] = None) -> str:
-        """Drop the last reply and write a new one. Returns the new reply's id.
+                         effort: Optional[str] = None, message_id: str = "", council: Optional[str] = None) -> str:
+        """Write a reply again. Returns the new reply's id.
+
+        Without ``message_id``: the last reply. With it: that reply, wherever it is (Claude's
+        "Retry" on an older reply). The reply written before, and everything after it, is kept
+        as another version (the arrows under the reply switch back), unless it has no text (a
+        failed reply simply goes). When the person gave it a thumbs down, the new reply is told
+        what they said (``RETRY_GUIDE``).
         ``from_pc``, ``force`` and ``effort`` as in send() (so "try again with less thinking" is
         one request; ``council`` too, so "try again as a debate" is one as well). ``via`` is
         accepted for symmetry and changes nothing: the user message
@@ -2048,15 +2277,34 @@ class ChatManager:
                 cut = len(msgs)
                 while cut and msgs[cut - 1].get("role") == "assistant":
                     cut -= 1
+                if message_id:
+                    at = _message_index(chat, message_id, role="assistant")
+                    if at < cut:  # (an older reply: the chat branches there)
+                        _require_editable(chat)
+                    cut = at
                 if not any(m.get("role") == "user" for m in msgs[:cut]):
                     raise UserError(NOTHING_TO_ANSWER)
                 removed = msgs[cut:]
-                del msgs[cut:]
+                versions: Optional[list] = None
+                note = ""
+                if removed:
+                    if any((m.get("content") or "").strip() for m in removed):
+                        versions = _versions_here(msgs, cut)
+                    elif has_versions(removed[0]):  # (a failed reply goes; its earlier versions stay)
+                        head = removed[0]
+                        versions = [v for k, v in enumerate(head["alts"]) if k != head["alt"]]
+                    first = removed[0]
+                    if first.get("role") == "assistant" and (first.get("reaction") or {}).get("value") == "down":
+                        note = reaction_text(first["reaction"])
                 now = now_iso()
                 level = chat_effort(chat) if effort is None else effort
                 style = council_mod.chat_style(chat) if council is None else council
                 pending = self._new_reply(now, level)
-                msgs.append(pending)
+                if versions:
+                    pending = _with_versions(pending, [*versions, None])  # type: ignore[assignment]
+                if note:
+                    pending["retryNote"] = note  # type: ignore[typeddict-unknown-key]
+                msgs[cut:] = [pending]
                 chat["updatedAt"] = now
                 old_effort, old_style = chat.get("effort"), council_mod.chat_style(chat)
                 _set_effort(chat, level)  # type: ignore[arg-type]
@@ -2064,7 +2312,7 @@ class ChatManager:
                 try:
                     await self._save_or_rollback_async(chat, (before[0], before[1], cut))
                 except BaseException:
-                    msgs.extend(removed)
+                    msgs[cut:] = removed
                     _set_effort(chat, old_effort or "auto")  # type: ignore[arg-type]
                     council_mod.set_style(chat, old_style)  # type: ignore[arg-type]
                     self._store._refresh_summary(chat)
@@ -2077,6 +2325,186 @@ class ChatManager:
         finally:
             self._end_start(chat_id)
         return pending["id"]
+
+    # -- message actions (Oracle 2.2): edit, delete, versions, reactions ---------------------
+    #
+    # As in Claude: editing a message of yours sends it again and Oracle answers it again; what
+    # was there before (the old message, its reply and everything after) stays as another
+    # version, and arrows under the message switch between versions. Retry does the same for a
+    # reply. Deleting a message of yours takes Oracle's reply to it too. Oracle's own chats of a
+    # project (the project chat and its threads) can't be edited or have messages deleted: they
+    # are a record of what Oracle did. A thumbs up or down can be given everywhere.
+
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, from_pc: bool = False,
+                           via: str = "", force: str = "", effort: Optional[str] = None) -> tuple[Message, str]:
+        """Change one of the person's messages and answer it again. Returns ``(the new message,
+        the new reply's id)`` like send(). The message keeps its pictures."""
+        self._check_open()
+        _require_id(chat_id)
+        if effort is not None:
+            effort = check_effort(effort)
+        self._check_free(chat_id)
+        if not isinstance(content, str):
+            raise UserError("The message must be text.")
+        if len(content) > MAX_CONTENT:
+            raise UserError(f"This message is too long (the limit is {MAX_CONTENT:,} characters). "
+                            "Try sending it in parts.")
+        content = _clean_text(content)
+        self._begin_start(chat_id)
+        try:
+            chat = await self._store._attach_async(chat_id)
+            try:
+                self._check_open()
+                _require_editable(chat)
+                msgs = chat["messages"]
+                i = _message_index(chat, message_id, role="user")
+                old = msgs[i]
+                if not content.strip() and not old.get("images"):
+                    raise UserError("Type a message first.", 400)
+                before = (chat["title"], chat["updatedAt"], len(msgs))
+                removed = msgs[i:]
+                now = now_iso()
+                user: Message = {"id": new_message_id(), "role": "user", "content": content, "createdAt": now}
+                if old.get("images"):
+                    user["images"] = list(old["images"])
+                if isinstance(via, str) and via:
+                    user["via"] = via[:MAX_VIA]
+                user = _with_versions(user, [*_versions_here(msgs, i), None])  # type: ignore[assignment]
+                level = chat_effort(chat) if effort is None else effort
+                pending = self._new_reply(now, level)
+                msgs[i:] = [user, pending]
+                chat["updatedAt"] = now
+                old_effort = chat.get("effort")
+                _set_effort(chat, level)  # type: ignore[arg-type]
+                try:
+                    await self._save_or_rollback_async(chat, (before[0], before[1], i))
+                except BaseException:
+                    msgs[i:] = removed
+                    _set_effort(chat, old_effort or "auto")  # type: ignore[arg-type]
+                    self._store._refresh_summary(chat)
+                    raise
+                await self._start_after_save(chat, pending, from_pc=from_pc, force=force, effort=level,
+                                             council=council_mod.chat_style(chat))
+            except BaseException:
+                self._store._detach(chat_id)
+                raise
+        finally:
+            self._end_start(chat_id)
+        return light_message(copy.deepcopy(user)), pending["id"]
+
+    async def delete_message(self, chat_id: str, message_id: str) -> Chat:
+        """Delete a message: one of the person's goes with Oracle's reply to it. Where the
+        message has other versions, only the one shown goes, and the version before it is shown
+        again. Returns the chat (``light_chat``)."""
+        def change(chat: Chat) -> bool:
+            _require_editable(chat)
+            msgs = chat["messages"]
+            i = _message_index(chat, message_id)
+            if has_versions(msgs[i]):
+                head = msgs[i]
+                versions = list(head["alts"])
+                shown = head["alt"]
+                del versions[shown]
+                k = max(0, shown - 1)
+                if len(versions) == 1:
+                    msgs[i:] = versions[0]
+                else:
+                    _show_version(msgs, i, versions, k)
+                return True
+            end = i + 1
+            if msgs[i].get("role") == "user":
+                while end < len(msgs) and msgs[end].get("role") == "assistant":
+                    end += 1
+            del msgs[i:end]
+            return True
+
+        return await self._change_messages(chat_id, change, touch=True)
+
+    async def show_version(self, chat_id: str, message_id: str, version: int) -> Chat:
+        """Show version ``version`` (from 0) of the place in the chat where ``message_id`` is."""
+        def change(chat: Chat) -> bool:
+            _require_editable(chat)
+            msgs = chat["messages"]
+            i = _message_index(chat, message_id)
+            head = msgs[i]
+            if not has_versions(head) or isinstance(version, bool) or not isinstance(version, int) \
+                    or not 0 <= version < len(head["alts"]):
+                raise UserError("That version doesn't exist any more.", 404)
+            if version == head["alt"]:
+                return False
+            _show_version(msgs, i, _versions_here(msgs, i), version)
+            return True
+
+        return await self._change_messages(chat_id, change, touch=False)
+
+    async def react(self, chat_id: str, message_id: str, reaction: Optional[dict]) -> Message:
+        """Give a reply a thumbs up or down (``reaction``: value "up" or "down", with reasons and a
+        note), or take it back (None). Returns the reply. ``on_feedback(chat_id, text)`` is told
+        about a new one."""
+        _require_id(chat_id)
+        clean = clean_reaction(reaction) if reaction is not None else None
+        if reaction is not None and clean is None:
+            raise UserError("“value” must be “up” or “down”.", 400)
+        chat = await self._store._attach_async(chat_id)
+        try:
+            i = _message_index(chat, message_id, role="assistant")
+            msg = chat["messages"][i]
+            if msg.get("pending"):
+                raise UserError("Wait until Oracle has finished this reply.", 409)
+            old = msg.get("reaction")
+            if clean is None:
+                msg.pop("reaction", None)
+            else:
+                clean["at"] = now_iso()
+                msg["reaction"] = clean  # type: ignore[typeddict-unknown-key]
+            try:
+                await self._store._save_checked_async(chat)
+            except OSError as exc:
+                if old is None:
+                    msg.pop("reaction", None)
+                else:
+                    msg["reaction"] = old  # type: ignore[typeddict-unknown-key]
+                raise _disk_error("save this chat", exc) from exc
+            result = light_message(copy.deepcopy(msg))
+        finally:
+            self._store._detach(chat_id)
+        if clean is not None and self._on_feedback is not None:
+            said = reaction_text(clean)
+            if clean["value"] == "down" or clean.get("note"):
+                try:
+                    self._on_feedback(chat_id, said)
+                except Exception:  # noqa: BLE001
+                    log.exception("on_feedback failed for chat %s", chat_id)
+        return result
+
+    async def _change_messages(self, chat_id: str, change: Callable[[Chat], bool], *, touch: bool) -> Chat:
+        """Change the messages of a chat with no reply being written, and save. ``touch``: the
+        chat moves up the list (its ``updatedAt`` changes) — for a change of what was said."""
+        self._check_open()
+        _require_id(chat_id)
+        self._check_free(chat_id)
+        self._begin_start(chat_id)
+        try:
+            chat = await self._store._attach_async(chat_id)
+            try:
+                old = list(chat["messages"])
+                old_updated = chat["updatedAt"]
+                if change(chat):
+                    chat["updatedAt"] = now_iso() if touch else _later(old_updated)
+                    try:
+                        await self._store._save_checked_async(chat)
+                    except OSError as exc:
+                        chat["messages"][:] = old
+                        chat["updatedAt"] = old_updated
+                        self._store._refresh_summary(chat)
+                        raise _disk_error("save this chat", exc) from exc
+                result = copy.deepcopy(chat)
+            finally:
+                self._store._detach(chat_id)
+        finally:
+            self._end_start(chat_id)
+        result["generating"] = False
+        return light_chat(result)
 
     async def stop(self, chat_id: str) -> None:
         """Stop the reply being written in this chat, keeping what was written
@@ -2555,6 +2983,9 @@ class ChatManager:
         if self._screen_armed(gen):
             gen.notice(council_mod.NOTICE_SCREEN)
             return None
+        if _said_aloud(gen.chat, upto):  # (Oracle 2.2's voice conversations take turns quickly)
+            gen.notice(council_mod.NOTICE_SPOKEN)
+            return None
 
         async def fit(plan: RunPlan, model_id: str) -> list[dict]:
             return await fit_history(gen.chat, upto, plan, old_pictures=self._can_see(model_id),
@@ -2787,7 +3218,7 @@ class ChatManager:
                 except Exception:  # noqa: BLE001
                     log.exception("Sending the next waiting message of chat %s failed", gen.chat_id)
             event: StreamEvent = {"type": "error" if error else "done", "messageId": msg["id"],
-                                  "message": copy.deepcopy(msg)}
+                                  "message": light_message(copy.deepcopy(msg))}
             if gen.chat.get("queue"):
                 event["queue"] = chat_queue(gen.chat)
             if error:
@@ -2851,7 +3282,7 @@ class ChatManager:
         if chat["messages"] and chat["messages"][-1].get("role") == "assistant":
             last = chat["messages"][-1]
             event["messageId"] = last["id"]
-            event["message"] = last
+            event["message"] = light_message(last)
         return event
 
     async def _stream(self, chat_id: str) -> AsyncIterator[StreamEvent]:

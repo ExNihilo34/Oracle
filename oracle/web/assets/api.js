@@ -34,8 +34,9 @@ function friendlyStatus(status) {
   return 'Something went wrong. Please try again.';
 }
 
-async function request(method, path, body, { signal } = {}) {
-  const opts = { method, credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal };
+async function request(method, path, body, { signal, binary = false } = {}) {
+  const accept = binary ? 'audio/wav, application/json' : 'application/json';
+  const opts = { method, credentials: 'same-origin', cache: 'no-store', headers: { Accept: accept }, signal };
   if (method !== 'GET') {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body ?? {});
@@ -48,6 +49,14 @@ async function request(method, path, body, { signal } = {}) {
     throw new ApiError(NETWORK_ERROR, 0);
   }
   const type = res.headers.get('Content-Type') || '';
+  if (binary && res.ok) {
+    try {
+      return await res.arrayBuffer();
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw err;
+      throw new ApiError(NETWORK_ERROR, 0);
+    }
+  }
   let data = null;
   try {
     data = type.includes('application/json') ? await res.json() : await res.text();
@@ -69,6 +78,8 @@ export const api = {
   put: (path, body, opts) => request('PUT', path, body, opts),
   patch: (path, body, opts) => request('PATCH', path, body, opts),
   del: (path, opts) => request('DELETE', path, undefined, opts),
+  /** POST JSON and get the answer's bytes (an ArrayBuffer), e.g. Oracle's voice from /api/speech. */
+  audio: (path, body, opts) => request('POST', path, body, { ...opts, binary: true }),
 };
 
 /**
