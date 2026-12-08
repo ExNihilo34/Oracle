@@ -169,6 +169,12 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
+            if let update = app.status?.appUpdate, !update.summary.isEmpty {
+                Text(update.summary)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.vertical, 2)
+            }
         } header: {
             SettingsHeader(title: "About")
         }

@@ -177,6 +177,12 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
 VERSION = "2.2.0"
+PREVIEW_NEXT_VERSION = "2.3.0"  # the newer release the preview's update check "finds"
+PREVIEW_NOTES = """## Oracle 2.3.0
+
+- **Something new:** what the next version brings.
+- Fixes and polish.
+"""
 PAIR_FIXED = "ABCDEFGH"
 VIEW_COOKIE = "oracle_preview_as"  # "device" or "pc": see the module docstring
 # What the fake voice typing "hears": three words per second of loud audio, in this order.
@@ -224,6 +230,7 @@ PC_ONLY_SETTINGS = {
     "remoteMode": "Remote access",
     "requireLoginOnPC": "“Require pairing on this PC”",
     "startAtLogin": "“Start with Windows”",
+    "appUpdates": "How Oracle updates itself",
     "webSearch": "Web search",
     "webSearchDefault": "“Web search in new chats”",
     "searxngUrl": "The address of your own search service",
@@ -234,6 +241,8 @@ PC_ONLY_SETTINGS = {
     "screenKeepDays": "How long screenshots are kept",
     "voiceDevice": "Where voice typing runs",
 }
+MSG_PC_ONLY_APP_UPDATE = ("Installing an Oracle update restarts Oracle, so it can only be started on the PC "
+                          "itself. With automatic updates on, Oracle installs it by itself when it isn't busy.")
 MSG_PC_ONLY_CODES = ("For your security, pairing codes can only be made on the PC itself: "
                      "open Oracle there, then Settings → Connect iPhone.")
 MSG_PC_ONLY_DEVICES = ("For your security, other devices can only be renamed or removed on the PC itself. "
@@ -1711,6 +1720,7 @@ class Fake(ScreenFake, ThreadFake):
             "engineBackend": "auto",
             "enginePath": "",
             "checkUpdates": True,
+            "appUpdates": "auto",
             "digitalRain": True,
             "rainStrength": "quiet",
             "sendWithEnter": True,
@@ -1761,7 +1771,8 @@ class Fake(ScreenFake, ThreadFake):
         self.file_texts: dict[tuple[str, str], str] = {}
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
-        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "voice", "talk", "messages"]  # see /__preview/features
+        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
+                         "talk", "messages"]  # see /__preview/features
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
         # "hear" FAKE_DICTATION, three words per second of loud audio (see /api/dictation).
         self.voice: dict[str, Any] = {"state": "missing", "downloadMB": 1227}
@@ -1773,6 +1784,9 @@ class Fake(ScreenFake, ThreadFake):
         self.speech_task: asyncio.Task | None = None
         self.spoken: list[dict[str, Any]] = []  # what /api/speech was asked to say (newest last)
         self.reactions: list[dict[str, Any]] = []  # thumbs given (GET /__preview/reactions)
+        # Oracle's own updates (oracle/selfupdate.py): a newer version is out.
+        self.app_update: dict[str, Any] = {"state": "available", "current": VERSION, "latest": PREVIEW_NEXT_VERSION,
+                                           "canInstall": True, "checkedAt": "2026-12-09T03:00:00Z"}
         # Artifacts and memory are the PC's own stores (oracle.artifacts, oracle.memory) in a
         # folder that lasts as long as this preview.
         from oracle.artifacts import ArtifactStore
@@ -2314,7 +2328,7 @@ class Fake(ScreenFake, ThreadFake):
 
     def status(self) -> dict[str, Any]:
         return {
-            "app": {"name": "Oracle", "version": VERSION, "os": "win32"},
+            "app": {"name": "Oracle", "version": self.app_update.get("current", VERSION), "os": "win32"},
             "engine": dict(self.engine),
             "server": ({"state": "starting"} if self.server_starting else
                        {"state": "error", "message": self.server_error} if self.server_error else
@@ -2330,6 +2344,8 @@ class Fake(ScreenFake, ThreadFake):
             **({"screen": self.screen_status()} if "screen" in self.features else {}),
             **({"voice": self.voice_status()} if "voice" in self.features else {}),
             **({"speech": self.speech_status()} if "talk" in self.features else {}),
+            **({"appUpdate": {**self.app_update, "mode": self.settings.get("appUpdates", "auto")}}
+               if "appUpdate" in self.features else {}),
         }
 
     def speech_status(self) -> dict[str, Any]:
@@ -2349,6 +2365,27 @@ class Fake(ScreenFake, ThreadFake):
                 "model": {"fast": "Fast", "balanced": "Balanced", "best": "Best"}[quality], "device": device,
                 "language": self.settings.get("voiceLanguage") or "auto", "running": bool(self.dictations),
                 "sessions": len(self.dictations), **self.voice}
+
+    async def install_app_update(self, rollback: bool = False) -> None:
+        """Download (with progress), "install" and "restart": the new version then runs."""
+        u = self.app_update
+        target = u.get("updatedFrom", VERSION) if rollback else u.get("latest", PREVIEW_NEXT_VERSION)
+        if not rollback:
+            for i in range(1, 11):
+                u.update(state="downloading", progress=i / 10)
+                self.emit()
+                await asyncio.sleep(0.15)
+        u.pop("progress", None)
+        u.update(state="installing", latest=target)
+        self.emit()
+        await asyncio.sleep(2.0)
+        was = u["current"]
+        self.app_update = {"state": "current", "current": target, "canInstall": True, "checkedAt": u.get("checkedAt", ""),
+                           "updatedFrom": was, "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                           "updateKind": "rollback" if rollback else "update"}
+        if rollback:
+            self.app_update.update(state="available", latest=was, skipped=True)
+        self.emit()
 
     # ---- remote access: something else is already shared on the Tailscale address --------------
 
@@ -4447,6 +4484,49 @@ def create_app(fake: Fake) -> web.Application:
         backend = str((await body(request)).get("backend", "auto"))
         asyncio.ensure_future(fake.install_engine(backend))
         return web.json_response({}, status=202)
+
+    @routes.get("/api/app-update")
+    async def app_update(_r):
+        u = fake.app_update
+        out = {**u, "mode": fake.settings.get("appUpdates", "auto"),
+               "releasesUrl": "https://github.com/ExNihilo34/Oracle/releases"}
+        if u.get("latest"):
+            out.update(notes=PREVIEW_NOTES.replace("2.2.0", u["latest"]), size=62_000_000,
+                       url=f"https://github.com/ExNihilo34/Oracle/releases/tag/v{u['latest']}")
+        return web.json_response(out)
+
+    @routes.post("/api/app-update/check")
+    async def app_update_check(r):
+        fake.app_update["checkedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        fake.emit()
+        return await app_update(r)
+
+    @routes.post("/api/app-update/install")
+    async def app_update_install(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_APP_UPDATE)) is not None:
+            return refused
+        if not fake.app_update.get("latest"):
+            return err("There's no update to install.", 409)
+        asyncio.ensure_future(fake.install_app_update())
+        return web.json_response({"ok": True}, status=202)
+
+    @routes.post("/api/app-update/rollback")
+    async def app_update_rollback(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_APP_UPDATE)) is not None:
+            return refused
+        frm = fake.app_update.get("updatedFrom")
+        if not frm:
+            return err("Oracle doesn't know which version to go back to.", 409)
+        asyncio.ensure_future(fake.install_app_update(rollback=True))
+        return web.json_response({"ok": True, "version": frm}, status=202)
+
+    @routes.post("/api/app-update/skip")
+    async def app_update_skip(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_APP_UPDATE)) is not None:
+            return refused
+        fake.app_update["skipped"] = True
+        fake.emit()
+        return await app_update(request)
 
     @routes.post("/api/server/restart")
     async def server_restart(_r):

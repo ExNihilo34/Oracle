@@ -18,6 +18,8 @@ import { mountOnboarding } from './ui/onboarding.js';
 import { initScreenUI } from './ui/screenbar.js';
 import { coverShown, rememberAppWindow } from './ui/screenstate.js';
 import { mountArtifactPanel } from './ui/artifacts.js';
+import { initUpdateNotices } from './ui/updates.js';
+import { toast } from './ui/toasts.js';
 
 const appEl = document.getElementById('app');
 const skeleton = [...appEl.childNodes].map((n) => n.cloneNode(true));
@@ -548,6 +550,12 @@ function buildShell() {
     initModelWatch();
     initDownloadWatch();
     initScreenUI({ openModelPicker });
+    initUpdateNotices({
+      on, state, toast, navigate, storage,
+      // Oracle was updated while this page was open: load the new page at once, unless that would
+      // throw away a dialog or words being typed.
+      canReloadNow: () => !dialogOpen() && ![...document.querySelectorAll('textarea')].some((t) => t.value.trim()),
+    });
     initDrawerGestures(sidebar.el, scrim);
     on('sidebarCollapsed drawerOpen', syncSidebar);
     on('drawerOpen', () => {

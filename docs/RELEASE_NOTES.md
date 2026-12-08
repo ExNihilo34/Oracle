@@ -102,8 +102,7 @@ For apps that use Oracle's API
 * Artifacts, a project chat that starts threads, and a memory Oracle keeps up to date itself.
 * iPhone: add Oracle to the Home Screen, or build the native app in `ios/` with Xcode.
 * Access from anywhere through Tailscale. Every new device is paired with a short-lived code
-  shown on the PC (valid for 10 minutes; it works up to three times, so the same code also
-  connects the Home Screen app).
+  shown on the PC.
 * Use Oracle from other apps (editors, scripts) with an API key from Settings → Connect iPhone →
   Create an API key. It works with Oracle's OpenAI-compatible API only.
 

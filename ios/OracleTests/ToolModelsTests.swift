@@ -272,6 +272,22 @@ final class ToolModelsTests: XCTestCase {
         XCTAssertNil(bad.screen)
     }
 
+    // MARK: Oracle's own updates (2.1.1)
+
+    func testAppUpdateIsDecodedAndSaidPlainly() throws {
+        let json = #"{"appUpdate": {"state": "ready", "current": "2.1.1", "latest": "2.2.0", "mode": "auto", "canInstall": true}}"#
+        let status = try JSON.decode(OracleStatus.self, from: Data(json.utf8))
+        XCTAssertEqual(status.appUpdate?.latest, "2.2.0")
+        XCTAssertTrue(status.appUpdate?.summary.contains("installs it by itself") ?? false)
+        var ask = status.appUpdate ?? AppUpdateStatus()
+        ask.mode = "ask"
+        XCTAssertTrue(ask.summary.contains("Settings → About"))
+        let older = try JSON.decode(OracleStatus.self, from: Data(#"{"features": []}"#.utf8))
+        XCTAssertNil(older.appUpdate)
+        let current = try JSON.decode(OracleStatus.self, from: Data(#"{"appUpdate": {"state": "current"}}"#.utf8))
+        XCTAssertEqual(current.appUpdate?.summary, "")
+    }
+
     // MARK: The queue and thinking
 
     func testChatWithQueueAndEffort() throws {

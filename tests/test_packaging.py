@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 import oracle
-from oracle import config, engine, remote, schema, winsys
+from oracle import config, engine, remote, schema, selfupdate, winsys
 from oracle.config import Paths
 from tests.test_engine import B12939, release
 
@@ -365,9 +365,11 @@ def test_ci_permissions_are_read_only_except_for_the_release():
 
 def test_e2e_passes_the_github_token_on_to_oracle(monkeypatch, tmp_path):
     assert e2e.TOKEN_ENV == engine.GITHUB_TOKEN_ENV
-    assert e2e.oracle_env({"PATH": "/bin", e2e.TOKEN_ENV: "  ghp_x\n"}) == {"PATH": "/bin", e2e.TOKEN_ENV: "ghp_x"}
-    assert e2e.oracle_env({"PATH": "/bin", e2e.TOKEN_ENV: "  "}) == {"PATH": "/bin"}
-    assert e2e.oracle_env({"PATH": "/bin"}) == {"PATH": "/bin"}
+    off = {e2e.SELF_UPDATE_OFF_ENV: "1"}  # the Oracle being checked never updates itself meanwhile
+    assert e2e.SELF_UPDATE_OFF_ENV == selfupdate.DISABLE_ENV and e2e.TOKEN_ENV == selfupdate.GITHUB_TOKEN_ENV
+    assert e2e.oracle_env({"PATH": "/bin", e2e.TOKEN_ENV: "  ghp_x\n"}) == {"PATH": "/bin", e2e.TOKEN_ENV: "ghp_x", **off}
+    assert e2e.oracle_env({"PATH": "/bin", e2e.TOKEN_ENV: "  "}) == {"PATH": "/bin", **off}
+    assert e2e.oracle_env({"PATH": "/bin"}) == {"PATH": "/bin", **off}
 
     started: dict[str, Any] = {}
     monkeypatch.setenv(e2e.TOKEN_ENV, "ghp_y")
@@ -529,8 +531,11 @@ def test_installer_check_knows_where_setup_puts_things():
     assert [_iss_entry(ln)["Name"] for ln in _iss_section("InstallDelete")] == ["{app}\\_internal"]
     assert _iss_entry(_iss_section("Files")[0])["DestDir"] == "{app}"
     # "Open Oracle now" must not run after a silent install: the check would wait for it forever.
+    # The only entries that do run then are Oracle's own self-update restarts, which run only when
+    # Oracle started Setup with /RELAUNCH= (oracle/selfupdate.py); the check doesn't pass it.
     run = [_iss_entry(ln) for ln in _iss_section("Run")]
-    assert all("skipifsilent" in e["Flags"].split() for e in run)
+    assert all("skipifsilent" in e["Flags"].split() or e.get("Check", "").startswith("RelaunchWanted(")
+               for e in run)
     assert e2e.setup_command(Path("Setup.exe"), Path("out") / "install.log") == [
         "Setup.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={Path('out') / 'install.log'}"]
 
@@ -567,7 +572,10 @@ class FakeWindows:
         monkeypatch.setattr(e2e, "start_oracle", lambda exe, home, port: self.popen([exe, "--home", str(home)]))
         monkeypatch.setattr(e2e, "Client", lambda port: self)
         monkeypatch.setattr(e2e, "check_web_app", lambda c: {"files": 29})
-        monkeypatch.setattr(e2e.time, "sleep", lambda s: None)
+        # A clock that moves only when the check waits, so a wait that never ends ends at once.
+        clock = [1000.0]
+        monkeypatch.setattr(e2e.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+        monkeypatch.setattr(e2e.time, "monotonic", lambda: clock[0])
 
     class Proc:
         def __init__(self) -> None:
@@ -603,6 +611,10 @@ class FakeWindows:
         return self.procs[-1]
 
     def run(self, cmd: list[str], timeout: float | None = None) -> Any:
+        if Path(cmd[0]) == self.app / "Oracle.exe" and cmd[1:] == ["--quit"]:
+            self.events.append("quit")
+            self.stop_all()
+            return subprocess.CompletedProcess(cmd, 0)
         assert cmd[1:4] == ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"] and cmd[4].startswith("/LOG=")
         if Path(cmd[0]) == self.setup:
             self.events.append("setup" + (" over a running Oracle" if self.running() else ""))
@@ -613,6 +625,9 @@ class FakeWindows:
                 (self.app / f).write_bytes(b"x")
             self.shortcut.parent.mkdir(parents=True, exist_ok=True)
             self.shortcut.write_bytes(b"x")
+            if "/RELAUNCH=tray" in cmd and self.broken != "no relaunch":  # installer.iss [Run]
+                self.events.append("setup starts Oracle again")
+                self.procs.append(self.Proc())
             return subprocess.CompletedProcess(cmd, 3 if self.broken == "setup fails" else 0)
         assert Path(cmd[0]) == self.app / "unins000.exe"
         self.events.append("uninstall" + (" while Oracle runs" if self.running() else ""))
@@ -638,10 +653,11 @@ def test_installer_check_installs_upgrades_over_a_running_oracle_and_uninstalls(
     out = e2e.check_installer(str(pc.setup), str(tmp_path / "logs"), platform="win32")
     assert out.get("error") is None and out["ok"] is True
     assert pc.events == ["setup", "start in a separate data folder", "start", "setup over a running Oracle",
+                         "start", "setup over a running Oracle", "setup starts Oracle again", "quit",
                          "start", "uninstall while Oracle runs"]
     assert [s["step"] for s in out["steps"]] == [
         "installed", "installed copy serves the web app", "start with Windows registered",
-        "installed over a running Oracle", "uninstalled"]
+        "installed over a running Oracle", "self-update restarted Oracle", "uninstalled"]
     assert out["steps"][1] == {"step": "installed copy serves the web app", "files": 29, "version": "1.2.3"}
     assert not pc.running() and pc.data.is_dir()
 
@@ -650,6 +666,7 @@ def test_installer_check_installs_upgrades_over_a_running_oracle_and_uninstalls(
     ("setup fails", "Setup ended with exit code 3 (see install.log)"),
     ("no run value", "\"start with Windows\" isn't registered for the installed Oracle"),
     ("setup leaves Oracle running", "the running Oracle was not closed"),
+    ("no relaunch", "waiting for Setup to start Oracle again after a self-update"),
     ("shortcut left", "the uninstaller left behind: the Start menu shortcut"),
     ("run value left", "the uninstaller left behind: the start-with-Windows entry"),
     ("data removed", "chats and settings must be kept"),
