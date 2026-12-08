@@ -5,6 +5,8 @@ struct ChatScreen: View {
     @Environment(AppModel.self) private var app
     var onOpenSidebar: (() -> Void)?
     @FocusState private var composerFocused: Bool
+    /// A voice conversation in the chat on screen (it ends when another chat opens).
+    @State private var talk = TalkController()
 
     var body: some View {
         let controller = app.chat
@@ -13,7 +15,13 @@ struct ChatScreen: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.bg)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                ComposerBar(controller: controller, focus: $composerFocused)
+                ComposerBar(controller: controller, focus: $composerFocused, talk: talk)
+            }
+            .onChange(of: controller.viewID) { _, _ in
+                talk.end()
+            }
+            .onDisappear {
+                talk.end()
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {

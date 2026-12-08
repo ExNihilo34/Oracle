@@ -7,16 +7,24 @@ struct ComposerBar: View {
     @Environment(AppModel.self) private var app
     let controller: ChatController
     var focus: FocusState<Bool>.Binding
+    /// A voice conversation: while it runs, its panel takes the message box's place.
+    let talk: TalkController
 
     var body: some View {
         VStack(spacing: Theme.Space.xs) {
-            if app.hasQueue && !controller.queue.isEmpty {
+            if app.hasQueue && !controller.queue.isEmpty && !talk.active {
                 QueueRows(controller: controller)
                     .transition(.opacity)
             }
-            ComposerBox(controller: controller, focus: focus)
-            ComposerNote(controller: controller)
+            if talk.active {
+                TalkPanel(talk: talk)
+                    .transition(.opacity)
+            } else {
+                ComposerBox(controller: controller, focus: focus, talk: talk)
+                ComposerNote(controller: controller)
+            }
         }
+        .animation(Theme.Motion.menu, value: talk.active)
         .padding(.horizontal, Theme.Space.sm)
         .padding(.top, Theme.Space.xs)
         .padding(.bottom, Theme.Space.xs)
@@ -41,6 +49,7 @@ private struct ComposerBox: View {
     @Environment(AppModel.self) private var app
     @Bindable var controller: ChatController
     var focus: FocusState<Bool>.Binding
+    let talk: TalkController
     @State private var pickerItems: [PhotosPickerItem] = []
     /// The "+" sheet (PCs with tools), and what opens once it has closed.
     @State private var showTools = false
@@ -50,6 +59,9 @@ private struct ComposerBox: View {
     @State private var dictation = DictationController()
     @State private var draftBefore = ""
     @State private var showVoiceSetup = false
+    /// Voice conversations: the downloads the setup question offers.
+    @State private var talkParts: [TalkRules.Part] = []
+    @State private var showTalkSetup = false
 
     private var placeholder: String {
         if controller.isEmpty && !controller.projectId.isEmpty && app.hasProjects {
@@ -126,6 +138,15 @@ private struct ComposerBox: View {
         } message: {
             Text(VoiceText.setupMessage(app.status?.voice?.downloadMB ?? 0))
         }
+        .alert(TalkRules.Words.setupTitle, isPresented: $showTalkSetup) {
+            Button(TalkRules.Words.setupConfirm) {
+                let parts = talkParts
+                Task { @MainActor in await app.installTalk(parts) }
+            }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text(talkSetupMessage)
+        }
         .onDisappear { dictation.cancel() }
     }
 
@@ -152,9 +173,66 @@ private struct ComposerBox: View {
                 QueueButton(controller: controller)
                     .layoutPriority(1)
             }
-            SendButton(controller: controller)
-                .layoutPriority(1)
+            if talkOffered {
+                // Like the Claude app: with nothing typed, the conversation button is in Send's place.
+                TalkButton(tap: talkTapped)
+                    .layoutPriority(1)
+            } else {
+                SendButton(controller: controller)
+                    .layoutPriority(1)
+            }
         }
+    }
+
+    // MARK: Voice conversations
+
+    /// The sound-wave button shows: the PC has voice conversations, nothing is typed, and no reply is
+    /// being written (Stop is there then).
+    private var talkOffered: Bool {
+        TalkRules.talkShown(features: app.features, voice: app.status?.voice, speech: app.status?.speech)
+            && !controller.hasDraft && !controller.isGenerating && !controller.isSending
+    }
+
+    private func talkTapped() {
+        let status = app.status
+        switch TalkRules.talkAction(features: app.features, voice: status?.voice, speech: status?.speech) {
+        case "talk":
+            if !app.hasModel {
+                app.showModelPicker = true
+                return
+            }
+            if app.screenActive {
+                app.showToast(ScreenBanner.composerLine, icon: "display")
+                return
+            }
+            focus.wrappedValue = false
+            Haptics.send()
+            Task { @MainActor in await talk.start(app: app, chat: controller) }
+        case "setup":
+            talkParts = TalkRules.missingParts(voice: status?.voice, speech: status?.speech)
+            showTalkSetup = true
+        case "wait":
+            app.showToast(TalkRules.Words.installing(TalkRules.installProgress(voice: status?.voice, speech: status?.speech)), icon: "arrow.down.circle")
+        case "off":
+            app.showToast(TalkRules.Words.off, icon: "waveform")
+        default:
+            let why = [status?.speech?.message ?? "", status?.voice?.message ?? ""].first { !$0.isEmpty } ?? TalkRules.Words.unavailable
+            app.showToast(why, icon: "waveform", isError: true)
+        }
+    }
+
+    /// "To talk with Oracle, your PC downloads …" (after what went wrong last time, if it failed).
+    private var talkSetupMessage: String {
+        let status = app.status
+        var failed: [String] = []
+        if let voice = status?.voice, voice.state == "failed", !voice.message.isEmpty {
+            failed.append(voice.message)
+        }
+        if let speech = status?.speech, speech.state == "failed", !speech.message.isEmpty {
+            failed.append(speech.message)
+        }
+        let words = TalkRules.Words.setupMessage(TalkRules.partsText(talkParts))
+        return failed.isEmpty ? words : failed.joined(separator: " ") + " " + words
     }
 
     // MARK: Voice typing

@@ -10,6 +10,10 @@ enum Features {
     static let effort = "effort"
     static let queue = "queue"
     static let voice = "voice"
+    /// Voice conversations and Oracle's voice (Oracle 2.2).
+    static let talk = "talk"
+    /// Message actions: edit and send again, versions, thumbs up or down, delete (Oracle 2.2).
+    static let messages = "messages"
 
     static func has(_ feature: String, in status: OracleStatus?) -> Bool {
         status?.features.contains(feature) ?? false

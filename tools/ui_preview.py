@@ -1761,7 +1761,7 @@ class Fake(ScreenFake, ThreadFake):
         self.file_texts: dict[tuple[str, str], str] = {}
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
-        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "voice", "talk"]  # see /__preview/features
+        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "voice", "talk", "messages"]  # see /__preview/features
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
         # "hear" FAKE_DICTATION, three words per second of loud audio (see /api/dictation).
         self.voice: dict[str, Any] = {"state": "missing", "downloadMB": 1227}

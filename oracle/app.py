@@ -555,7 +555,7 @@ class App:
         """Status.features: the parts of the toolkit this Oracle really has. Clients show
         Projects, the tools menu and the screen-control banner only for a name listed here."""
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
-        return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory", "threads", "voice", "talk"]
+        return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory", "threads", "voice", "talk", "messages"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 

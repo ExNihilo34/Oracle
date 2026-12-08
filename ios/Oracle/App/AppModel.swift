@@ -109,6 +109,10 @@ final class AppModel {
     private(set) var webSearchMaster: Bool? = nil
     /// The PC's "on in new chats" setting for web search.
     private(set) var webSearchDefault = false
+    /// Voice conversations (Settings → Voice on the PC): "hands-free" (a pause ends a turn) or
+    /// "push" (hold the circle while talking), and whether talking over Oracle stops it.
+    private(set) var talkMode = "hands-free"
+    private(set) var talkInterrupt = true
 
     /// Projects: the list, the open project and the uploads (PCs that list "projects").
     let projects: ProjectsModel
@@ -707,6 +711,34 @@ final class AppModel {
             UserDefaults.standard.set(name, forKey: Keys.userName)
             webSearchMaster = settings.webSearch
             webSearchDefault = settings.webSearchDefault
+            talkMode = settings.talkMode
+            talkInterrupt = settings.talkInterrupt
+        }
+    }
+
+    // MARK: Oracle's voice (2.2)
+
+    /// Starts the one-time download of Oracle's voice on the PC ("Read aloud").
+    func installSpeech() async {
+        guard let api else { return }
+        do {
+            try await api.call("POST", "/api/speech/install")
+            showToast(TalkRules.Words.readInstalling(0), icon: "arrow.down.circle")
+        } catch {
+            report(error)
+        }
+    }
+
+    /// Starts the downloads a voice conversation still needs (voice typing, Oracle's voice).
+    func installTalk(_ parts: [TalkRules.Part]) async {
+        guard let api else { return }
+        do {
+            for part in parts {
+                try await api.call("POST", part.what == "voice" ? "/api/voice/install" : "/api/speech/install")
+            }
+            showToast(TalkRules.Words.installing(0), icon: "arrow.down.circle")
+        } catch {
+            report(error)
         }
     }
 
@@ -720,6 +752,8 @@ final class AppModel {
     var hasScreen: Bool { Features.has(Features.screen, in: status) }
     var hasEffort: Bool { Features.has(Features.effort, in: status) }
     var hasQueue: Bool { Features.has(Features.queue, in: status) }
+    var hasTalk: Bool { Features.has(Features.talk, in: status) }
+    var hasMessageActions: Bool { Features.has(Features.messages, in: status) }
 
     /// Oracle is controlling the PC right now: the banner with Stop shows, and sending waits.
     var screenActive: Bool { Features.screenRunning(status) }

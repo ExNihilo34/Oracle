@@ -351,7 +351,8 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
         retryEffort = c.value(.retryEffort, default: "")
         via = c.value(.via, default: "")
         versionCount = max(0, c.value(.versionCount, default: 0))
-        version = max(0, c.value(.version, default: 0))
+        // (The newest when the number is missing.)
+        version = max(0, c.value(.version, default: versionCount - 1))
         reaction = c.maybe(.reaction)
         spoken = c.value(.spoken, default: false)
     }
@@ -642,6 +643,18 @@ struct SendResponse: Decodable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         message = c.maybe(.message)
         assistantId = c.value(.assistantId, default: "")
+    }
+}
+
+/// The answer of PUT /api/chats/{id}/messages/{message}/reaction: the reply with its reaction.
+struct ReactionAnswer: Decodable {
+    var message: ChatMessage?
+
+    enum CodingKeys: String, CodingKey { case message }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        message = c.maybe(.message)
     }
 }
 

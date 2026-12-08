@@ -103,7 +103,7 @@ class RemoteStatus(TypedDict, total=False):
 # What a PC's Oracle can do, as listed in Status.features. Clients show Projects, the tools menu
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
-FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "voice", "talk")
+FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "voice", "talk", "messages")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting

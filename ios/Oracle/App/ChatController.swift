@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 import UIKit
@@ -28,6 +29,33 @@ final class ChatController {
     private(set) var queue: [QueuedMessage] = []
     /// The web switch of a chat that isn't made yet (nil: the PC's "on in new chats" setting).
     private(set) var draftWeb: Bool? = nil
+    /// "" for an ordinary chat; "project-chat" or "thread" for a project's own chats, where
+    /// Oracle works by itself (messages can't be edited or deleted there).
+    private(set) var kind = ""
+
+    /// The person's message of the latest turn (its id): the conversation keeps it at the top of
+    /// the screen while its reply is written below it, and doesn't follow the reply's end
+    /// (ConversationView). `turnCount` changes with every new turn; `turnStart` says where it
+    /// started.
+    private(set) var turnAnchor: String? = nil
+    private(set) var turnCount = 0
+    private(set) var turnStart = TurnStart.here
+
+    enum TurnStart: Equatable {
+        /// Sent from this screen (a message, Retry, an edit, a voice conversation): the screen goes to it.
+        case here
+        /// A waiting message went out by itself, or another device sent one: the screen goes to
+        /// it only when it shows the end of the chat.
+        case elsewhere
+        /// The chat was opened while its reply is being written: shown at once.
+        case opened
+    }
+
+    /// A message is being read aloud (its id), and the speaker that reads it.
+    private(set) var readingId: String? = nil
+    @ObservationIgnored private var reader: Speaker? = nil
+    /// Learns about every change to the replies on screen (a voice conversation says them).
+    @ObservationIgnored var onReply: ((ChatMessage, Bool) -> Void)? = nil
 
     var draft = ""
     var attachments: [ImageAttachment] = []
@@ -61,6 +89,8 @@ final class ChatController {
     @ObservationIgnored private var saidSteps: [String: String] = [:]
     /// A waiting message went out as the reply finished: load the chat again to follow its reply.
     @ObservationIgnored private var followNext = false
+    /// The next load brings a turn that started away from send(): how the screen treats it.
+    @ObservationIgnored private var turnOnLoad: TurnStart? = nil
     @ObservationIgnored private var loadWhenShown = false
     /// Loads of the chat on their way.
     @ObservationIgnored private var fetching = 0
@@ -165,16 +195,6 @@ final class ChatController {
         return allowed
     }
 
-    /// Changes whenever the visible end of the conversation grows (used for auto-scroll).
-    var tailLength: Int {
-        guard let last = messages.last else { return 0 }
-        // (Steps count too: a step line that appears also grows the end.)
-        if let typed, typed.id == last.id {
-            return typed.content.utf8.count + typed.reasoning.utf8.count + messages.count + last.steps.count
-        }
-        return last.content.utf8.count + last.reasoning.utf8.count + messages.count + last.steps.count
-    }
-
     var lastAssistantId: String? {
         guard let last = messages.last, !last.isUser else { return nil }
         return last.id
@@ -225,15 +245,42 @@ final class ChatController {
 
     private func apply(_ chat: Chat) {
         showAll()
+        let shown = Set(messages.map(\.id))
+        let opening = messages.isEmpty
         title = chat.title
         starred = chat.starred
         projectId = chat.projectId
+        kind = chat.kind
         tools = chat.tools
         effort = chat.effort
         queue = chat.queue
         stepGates = [:]
         messages = chat.messages.filter { $0.role != "system" }
         isGenerating = chat.generating || messages.contains(where: { $0.pending })
+        // A reply is being written to a message of the person's this screen didn't have yet: a
+        // turn that started away from send() (or the chat was just opened while it's written).
+        let asked = turnOnLoad
+        turnOnLoad = nil
+        if isGenerating, let last = messages.last(where: { $0.isUser }), !shown.contains(last.id) {
+            startTurn(at: last.id, opening ? .opened : (asked ?? .elsewhere))
+        } else if let anchor = turnAnchor, !messages.contains(where: { $0.id == anchor }) {
+            turnAnchor = nil
+        }
+        onReplies()
+    }
+
+    /// A turn starts: its message goes to the top of the screen and its reply grows below it.
+    private func startTurn(at messageId: String, _ start: TurnStart = .here) {
+        turnAnchor = messageId
+        turnStart = start
+        turnCount += 1
+    }
+
+    /// The anchored message got the id the PC gave it.
+    private func renameAnchor(_ old: String, to new: String) {
+        if turnAnchor == old {
+            turnAnchor = new
+        }
     }
 
     /// Keeps the title, star and project in sync with the chat list.
@@ -293,6 +340,8 @@ final class ChatController {
         isDetached = true
         loadWhenShown = false
         followNext = false
+        onReply = nil
+        stopReading()
         showAll()
         streamTask?.cancel()
         streamTask = nil
@@ -301,7 +350,7 @@ final class ChatController {
     // MARK: Sending
 
     func send() async {
-        guard canSend, let app, let api = app.api else { return }
+        guard canSend else { return }
         if isGenerating {
             // A reply is being written: the message waits in the chat's queue on the PC.
             await queueDraft()
@@ -309,16 +358,36 @@ final class ChatController {
         }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let pickedImages = attachments
-        let images = pickedImages.map { $0.dataURL }
         let savedDraft = draft
-
-        isSending = true
         draft = ""
         attachments = []
+        let sent = await deliver(text: text, images: pickedImages, spoken: false)
+        if !sent && draft.isEmpty {
+            draft = savedDraft
+            attachments = pickedImages
+        }
+    }
+
+    /// Something said in a voice conversation: sent as a message marked "spoken" (the PC asks for
+    /// a short answer that sounds natural read aloud). `onAssistant` learns the id of its reply
+    /// before the reply starts. Returns true when the message reached the PC.
+    func sendSpoken(_ text: String, onAssistant: @escaping (String) -> Void) async -> Bool {
+        guard !isSending, app?.screenActive != true else { return false }
+        return await deliver(text: text, images: [], spoken: true, onAssistant: onAssistant)
+    }
+
+    /// Sends a message (making the chat first when there is none). Returns true when it reached the PC.
+    private func deliver(text: String, images pickedImages: [ImageAttachment], spoken: Bool,
+                         onAssistant: ((String) -> Void)? = nil) async -> Bool {
+        guard let app, let api = app.api else { return false }
+        let images = pickedImages.map { $0.dataURL }
+        isSending = true
         Haptics.send()
 
-        let local = ChatMessage.localUser(text: text, images: images)
+        var local = ChatMessage.localUser(text: text, images: images)
+        local.spoken = spoken
         messages.append(local)
+        startTurn(at: local.id)
 
         var createdHere = false
         do {
@@ -344,20 +413,25 @@ final class ChatController {
             guard let chatId else { throw APIError.invalidResponse }
             let response = try await api.send(
                 SendResponse.self, "POST", "/api/chats/\(chatId)/send",
-                body: SendRequest(content: text, images: images, effort: effortField)
+                body: SendRequest(content: text, images: images, effort: effortField, spoken: spoken && app.hasTalk ? true : nil)
             )
             if let saved = response.message, let index = messages.firstIndex(where: { $0.id == local.id }) {
                 messages[index] = saved
+                renameAnchor(local.id, to: saved.id)
             }
             if !response.assistantId.isEmpty && !messages.contains(where: { $0.id == response.assistantId }) {
                 messages.append(ChatMessage.pendingAssistant(id: response.assistantId, modelName: app.currentModelName))
             }
+            onAssistant?(response.assistantId)
             replyCount += 1
             isSending = false
             startStream()
             Task { await app.refreshChats() }
         } catch {
             messages.removeAll { $0.id == local.id }
+            if turnAnchor == local.id {
+                turnAnchor = nil
+            }
             if createdHere, let orphan = chatId {
                 // The chat was made for this message only: go back to the greeting and remove
                 // the empty chat, instead of leaving a blank screen and an empty "New chat".
@@ -373,17 +447,19 @@ final class ChatController {
                 // another device sent one): follow it, so the box offers to queue this message.
                 reloadAfterSend = true
             }
-            if draft.isEmpty {
-                draft = savedDraft
-                attachments = pickedImages
-            }
             isSending = false
             app.report(error)
+            if reloadAfterSend {
+                reloadAfterSend = false
+                Task { await load() }
+            }
+            return false
         }
         if reloadAfterSend {
             reloadAfterSend = false
             Task { await load() }
         }
+        return true
     }
 
     func stop() async {
@@ -402,7 +478,9 @@ final class ChatController {
     /// Writes the last reply again. `force: "web_search"` makes its first step a web search
     /// ("Search the web for this"); `effort` is the thinking level for it ("Retry with Low
     /// thinking"), else the chat's own.
-    func retry(force: String? = nil, effort level: String? = nil) async {
+    /// `reply`: an older reply to write again (Oracle 2.2): it and what came after it are kept as an
+    /// earlier version. nil: the last reply.
+    func retry(force: String? = nil, effort level: String? = nil, reply: ChatMessage? = nil) async {
         guard let chatId, let app, let api = app.api, !isGenerating, !isSending else { return }
         var body = RegenerateRequest()
         if let force, app.hasTools {
@@ -411,6 +489,17 @@ final class ChatController {
         if app.hasEffort {
             body.effort = level.map { Effort.level($0) } ?? Effort.level(effort)
         }
+        // The replies at the end are written again as one; an older reply makes way with what came after it.
+        var at = messages.count
+        while at > 0 && !messages[at - 1].isUser {
+            at -= 1
+        }
+        if let reply, let index = messages.firstIndex(where: { $0.id == reply.id }), index < at {
+            at = index
+            body.messageId = reply.id
+        }
+        isSending = true
+        defer { isSending = false }
         do {
             let response = try await api.send(RegenerateResponse.self, "POST", "/api/chats/\(chatId)/regenerate", body: body)
             if app.hasEffort, let level, Effort.isLevel(level) {
@@ -418,14 +507,24 @@ final class ChatController {
                 effort = level == "auto" ? "" : level
             }
             showAll()
-            if let last = messages.last, !last.isUser {
-                messages.removeLast()
-            }
+            let removed = Array(messages[min(at, messages.count)...])
+            messages.removeSubrange(min(at, messages.count)...)
             if !response.assistantId.isEmpty {
-                messages.append(ChatMessage.pendingAssistant(id: response.assistantId, modelName: app.currentModelName))
+                var placeholder = ChatMessage.pendingAssistant(id: response.assistantId, modelName: app.currentModelName)
+                // The versions it will have (the PC says for sure as the reply starts).
+                if let first = removed.first, removed.contains(where: { !$0.content.isEmpty }) {
+                    let count = min(10, max(first.versionCount, 1) + 1)
+                    placeholder.versionCount = count
+                    placeholder.version = count - 1
+                }
+                messages.append(placeholder)
+            }
+            if let asked = messages.last(where: { $0.isUser }) {
+                startTurn(at: asked.id)
             }
             replyCount += 1
             Haptics.send()
+            isSending = false
             startStream()
         } catch {
             app.report(error)
@@ -511,6 +610,7 @@ final class ChatController {
                 // The reply had just finished: the message went out at once.
                 replyCount += 1
                 reloadAfterSend = false
+                turnOnLoad = .here
                 await load()
                 return
             }
@@ -550,6 +650,7 @@ final class ChatController {
         queue.removeAll { $0.id == item.id }
         replyCount += 1
         Haptics.send()
+        turnOnLoad = .here
         await load()
     }
 
@@ -586,7 +687,201 @@ final class ChatController {
 
     func copy(_ message: ChatMessage) {
         UIPasteboard.general.string = message.content
-        app?.showToast("Copied", icon: "doc.on.doc")
+        app?.showToast(MessageRules.Words.copied, icon: "doc.on.doc")
+    }
+
+    // MARK: Message actions (Oracle 2.2)
+
+    /// What a message offers right now (nothing that changes the chat while a reply is written).
+    func actions(for message: ChatMessage) -> MessageRules.Actions {
+        guard app?.hasMessageActions == true else {
+            // An older PC: copy, and Retry of the last reply, as before.
+            var out = MessageRules.Actions()
+            out.copy = !message.content.isEmpty && (!message.isUser || MessageRules.ownMessage(message))
+            out.retry = !message.isUser && !message.pending && message.id == lastAssistantId
+            return out
+        }
+        let live = isGenerating || isSending
+        return MessageRules.actions(for: message, chatId: chatId, kind: kind, live: live, newest: message.id == lastAssistantId)
+    }
+
+    /// Your message with new words, sent again. The earlier version is kept (‹ 1/2 ›). Returns
+    /// true when the PC took it.
+    func edit(_ message: ChatMessage, to newText: String) async -> Bool {
+        guard let chatId, let app, let api = app.api, !isGenerating, !isSending else { return false }
+        let text = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !message.images.isEmpty else {
+            app.showToast(MessageRules.Words.emptyEdit, icon: "exclamationmark.circle", isError: true)
+            return false
+        }
+        guard let index = messages.firstIndex(where: { $0.id == message.id }) else { return true }
+        let before = messages
+        let count = min(10, max(message.versionCount, 1) + 1)
+        var local = ChatMessage.localUser(text: text, images: message.images)
+        local.versionCount = count
+        local.version = count - 1
+        showAll()
+        messages.removeSubrange(index...)
+        messages.append(local)
+        messages.append(ChatMessage.pendingAssistant(id: "pending-" + UUID().uuidString, modelName: app.currentModelName))
+        startTurn(at: local.id)
+        isSending = true
+        isGenerating = true
+        Haptics.send()
+        do {
+            let response = try await api.send(
+                SendResponse.self, "POST", "/api/chats/\(chatId)/messages/\(message.id)/edit",
+                body: EditRequest(content: text, effort: effortField)
+            )
+            if let saved = response.message, let i = messages.firstIndex(where: { $0.id == local.id }) {
+                messages[i] = saved
+                renameAnchor(local.id, to: saved.id)
+            }
+            if !response.assistantId.isEmpty, let i = messages.lastIndex(where: { $0.pending && !$0.isUser }) {
+                messages[i].id = response.assistantId
+            }
+            replyCount += 1
+            isSending = false
+            startStream()
+            Task { await app.refreshChats() }
+            return true
+        } catch {
+            messages = before
+            isSending = false
+            isGenerating = false
+            app.report(error)
+            if (error as? APIError)?.statusCode == 404 || (error as? APIError)?.statusCode == 409 {
+                await load()
+            }
+            return false
+        }
+    }
+
+    /// Deletes a message: one of yours goes with the reply after it; at a message with versions,
+    /// only the version on screen goes (the one before it is shown).
+    func delete(_ message: ChatMessage) async {
+        guard let chatId, let app, let api = app.api, !isGenerating, !isSending else { return }
+        let before = messages
+        messages = MessageRules.without(message, in: messages)
+        do {
+            let chat = try await api.send(Chat.self, "DELETE", "/api/chats/\(chatId)/messages/\(message.id)", body: EmptyBody())
+            if self.chatId == chatId {
+                apply(chat)
+            }
+            app.showToast(MessageRules.Words.deleted, icon: "trash")
+            Task { await app.refreshChats() }
+        } catch {
+            if self.chatId == chatId {
+                messages = before
+            }
+            app.report(error)
+            if (error as? APIError)?.statusCode == 404 {
+                await load()
+            }
+        }
+    }
+
+    /// Shows another version of the chat from `message` on (`index` from 0).
+    func showVersion(_ message: ChatMessage, _ index: Int) async {
+        guard let chatId, let app, let api = app.api, !isGenerating, !isSending,
+              let versions = MessageRules.versions(message), (0..<versions.count).contains(index), index != versions.index
+        else { return }
+        Haptics.selection()
+        do {
+            let chat = try await api.send(Chat.self, "POST", "/api/chats/\(chatId)/messages/\(message.id)/version", body: VersionRequest(version: index))
+            if self.chatId == chatId {
+                apply(chat)
+                UIAccessibility.post(notification: .announcement, argument: MessageRules.Versions(count: versions.count, index: index).label)
+            }
+        } catch {
+            app.report(error)
+            if (error as? APIError)?.statusCode == 404 {
+                await load()
+            }
+        }
+    }
+
+    /// Saves your thumbs up or down on a reply (value "" takes it back). Returns true when saved.
+    @discardableResult
+    func react(_ message: ChatMessage, value: String, reasons: [String] = [], note: String = "") async -> Bool {
+        guard let chatId, let app, let api = app.api else { return false }
+        let body = MessageRules.reactionBody(value: value, reasons: reasons, note: note)
+        let previous = messages.first(where: { $0.id == message.id })?.reaction
+        setReaction(message.id, body.value.map { Reaction(value: $0, reasons: body.reasons ?? [], note: body.note ?? "") })
+        do {
+            let answer = try await api.send(ReactionAnswer.self, "PUT", "/api/chats/\(chatId)/messages/\(message.id)/reaction", body: body)
+            if self.chatId == chatId, let saved = answer.message {
+                setReaction(message.id, saved.reaction)
+            }
+            return true
+        } catch {
+            if self.chatId == chatId {
+                setReaction(message.id, previous)
+            }
+            app.report(error)
+            return false
+        }
+    }
+
+    private func setReaction(_ id: String, _ reaction: Reaction?) {
+        if let index = messages.firstIndex(where: { $0.id == id }) {
+            messages[index].reaction = reaction
+        }
+    }
+
+    // MARK: Read aloud
+
+    /// Reads a reply aloud in Oracle's voice (tap again to stop).
+    func readAloud(_ message: ChatMessage) {
+        if readingId == message.id {
+            stopReading()
+            return
+        }
+        stopReading()
+        guard let app, let api = app.api else { return }
+        let list = TalkRules.sentences(message.content, done: true)
+        guard !list.isEmpty else {
+            app.showToast(TalkRules.Words.nothingToRead, icon: "speaker.slash")
+            return
+        }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio)
+        try? session.setActive(true)
+        let speaker = Speaker(api: api)
+        let id = message.id
+        speaker.onState = { [weak self] state in
+            guard let self, state == .idle, self.readingId == id else { return }
+            self.stopReading()
+        }
+        speaker.onError = { [weak app] text, fatal in
+            if fatal {
+                app?.showToast(text, icon: "exclamationmark.circle", isError: true)
+            }
+        }
+        reader = speaker
+        readingId = id
+        let language = TalkRules.scriptLanguage(message.content)
+        for sentence in list {
+            speaker.say(sentence, language: language)
+        }
+        speaker.end()
+    }
+
+    func stopReading() {
+        let speaker = reader
+        reader = nil
+        readingId = nil
+        speaker?.onState = nil
+        speaker?.close()
+        if speaker != nil {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    /// Tells a voice conversation about the reply it waits for (every piece, and its end).
+    private func onReplies() {
+        guard let onReply, let last = messages.last, !last.isUser else { return }
+        onReply(last, !last.pending)
     }
 
     // MARK: Streaming
@@ -659,6 +954,7 @@ final class ChatController {
             if !event.content.isEmpty {
                 messages[index].content += event.content
                 streamedText = true
+                onReply?(messages[index], false) // (a voice conversation says each sentence as soon as it is complete)
             }
             if !event.reasoning.isEmpty {
                 messages[index].reasoning += event.reasoning
@@ -696,6 +992,8 @@ final class ChatController {
             } else {
                 finishPending(id: event.messageId, error: "")
             }
+            isGenerating = false
+            onReplies()
             return true
         case "error":
             queue = event.queue
@@ -706,6 +1004,8 @@ final class ChatController {
                 let text = event.error.isEmpty ? "Something went wrong while writing the reply." : event.error
                 finishPending(id: event.messageId, error: text)
             }
+            isGenerating = false
+            onReplies()
             return true
         case "idle":
             // No reply is being written (any more). It ended before this connection was made:
@@ -718,6 +1018,7 @@ final class ChatController {
                 placeFromNewConnection(message)
             }
             finishPending(id: "", error: "")
+            onReplies()
             return true
         default:
             return false
@@ -739,6 +1040,7 @@ final class ChatController {
             // A waiting message went out as this reply finished: follow its reply once this one
             // is on screen in full.
             followNext = false
+            turnOnLoad = .elsewhere
             if typed == nil {
                 Task { await load() }
             } else {
