@@ -876,6 +876,16 @@ rename to `engine_dir/<tag>-<backend>/`. On failure keep the old install and rai
 `UserError` with a plain-English reason. `progress(done, total, message)` messages such as
 "Downloading llama.cpp (CUDA build) 120 / 235 MB".
 
+## oracle/selfupdate.py  (2.1.1)
+
+`AppUpdater(data_dir, logs_dir, *, current, repo, api_base, session_factory, can_install, on_change,
+launcher, trusted_hosts)`: Oracle's own updates from its GitHub releases. `check()` (never raises;
+problems go to the status), `download(rel)`, `install(relaunch="window"|"tray")`, `rollback()`,
+`skip(v)` / `unskip(v)`, `startup()` (reads `update.json` after Setup), `status(mode)` (Status.appUpdate)
+and `info(mode)` (plus the release notes). `can_install_here()` is true only for an installed
+Oracle.exe (Setup's `unins*.exe` beside it). The policy (when to look and install) is in
+`App._app_update_round`. Design and the recipe for other apps: [SELF_UPDATE.md](SELF_UPDATE.md).
+
 ## oracle/gguf.py
 ```python
 @dataclass class GGUFMeta:

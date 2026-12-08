@@ -129,6 +129,7 @@ PC_ONLY_SETTINGS = {
     "remoteMode": "Remote access",
     "requireLoginOnPC": "“Require pairing on this PC”",
     "startAtLogin": "“Start with Windows”",
+    "appUpdates": "How Oracle updates itself",
     # What leaves the PC (web search), and what may act on it (screen control).
     "webSearch": "Web search",
     "webSearchDefault": "“Web search in new chats”",
@@ -153,6 +154,8 @@ MSG_REMOTE_RESOLVE = ("“resolve” must be “replace” (with the “target�
                       "(without a target), and “mode” must be “tailscale”.")
 REMOTE_TARGET_MAX = 300  # characters of a "replace" target (the status never shows more than 200)
 MSG_PC_ONLY_ENGINE = "For your security, llama.cpp can only be installed or updated on the PC itself."
+MSG_PC_ONLY_APP_UPDATE = ("Installing an Oracle update restarts Oracle, so it can only be started on the PC "
+                          "itself. With automatic updates on, Oracle installs it by itself when it isn't busy.")
 MSG_PC_ONLY_FOLDERS = ("For your security, model folders can only be added on the PC itself. "
                        "You can remove folders here.")
 MSG_FOLDERS_TYPE = "Model folders must be a list of folder paths."
@@ -1398,6 +1401,34 @@ class _Api:
         await self.backend.install_engine(choice)
         return _ok(202)
 
+    # -- Oracle's own updates ----------------------------------------------
+
+    async def app_update(self, request: web.Request) -> web.Response:
+        return json_response(self.backend.app_update())
+
+    async def check_app_update(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.check_app_update())
+
+    async def install_app_update(self, request: web.Request) -> web.Response:
+        # Installing restarts Oracle: only the person at the PC decides when (paired devices see
+        # that an update is there, and automatic updates wait until Oracle has nothing to do).
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_APP_UPDATE)
+        await self.backend.install_app_update()
+        return _ok(202)
+
+    async def rollback_app_update(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_APP_UPDATE)
+        version = await self.backend.rollback_app_update()
+        return json_response({"ok": True, "version": version}, status=202)
+
+    async def skip_app_update(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_APP_UPDATE)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        version = body.get("version")
+        if not isinstance(version, str) or len(version) > 20:
+            raise UserError("Say which version to skip.", 400)
+        return json_response(self.backend.skip_app_update(version))
+
     async def restart_server(self, request: web.Request) -> web.Response:
         await self.backend.restart_server()
         return _ok(202)
@@ -1817,6 +1848,11 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_get("/api/engine", api.engine)
     r.add_post("/api/engine/install", api.install_engine)
     r.add_post("/api/server/restart", api.restart_server)
+    r.add_get("/api/app-update", api.app_update)
+    r.add_post("/api/app-update/check", api.check_app_update)
+    r.add_post("/api/app-update/install", api.install_app_update)
+    r.add_post("/api/app-update/rollback", api.rollback_app_update)
+    r.add_post("/api/app-update/skip", api.skip_app_update)
     r.add_get("/api/remote", api.remote)
     r.add_post("/api/remote", api.set_remote)
 

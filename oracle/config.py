@@ -161,7 +161,10 @@ def default_settings() -> dict[str, Any]:
         "idleUnloadMinutes": 0,
         "engineBackend": "auto",
         "enginePath": "",
-        "checkUpdates": True,
+        "checkUpdates": True,  # look for a newer llama.cpp once a day
+        # Oracle's own updates from its GitHub releases: "auto" (download, and install when Oracle
+        # has nothing to do), "ask" (download, install when asked) or "off" (don't look).
+        "appUpdates": "auto",
         "digitalRain": True,  # the background animation (falling glyphs) is shown at all
         "rainStrength": "quiet",  # how strong: "quiet" (barely there) or "full"
         "sendWithEnter": True,
@@ -208,6 +211,7 @@ CHOICES = _CHOICES = {
     "engineBackend": ("auto", "cuda", "vulkan", "cpu", "hip", "sycl", "custom"),
     "screenConfirm": ("each",),
     "rainStrength": ("quiet", "full"),
+    "appUpdates": ("auto", "ask", "off"),
 }
 
 
