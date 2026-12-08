@@ -1,7 +1,8 @@
 // Toasts: short messages at the bottom centre of the main column. In a conversation they sit just
 // above the composer (and follow it when it grows); on the new-chat screen, where the composer is in
 // the middle of the page, they sit at the bottom of the window so they never cover the greeting.
-// While a dialog is open they move to the bottom centre of the window, clear of the dialog.
+// While a dialog is open they move to the bottom centre of the window, clear of the dialog, and
+// above a sheet that came up from the bottom.
 import { h, icon, isPhone } from './dom.js';
 
 let box = null;
@@ -28,6 +29,10 @@ function place() {
     const d = dock.getBoundingClientRect();
     if (d.height > 0) box.style.bottom = `${Math.max(16, overlay.bottom - d.top + 8)}px`;
   }
+  // A sheet from the bottom (on a phone) keeps its buttons clear: the toast sits just above it.
+  // (Its height, not its box on screen: it may still be sliding up.)
+  const sheet = root.querySelector(':scope > .sheet');
+  if (sheet && sheet.offsetHeight > 0 && sheet.offsetHeight < overlay.height - 120) box.style.bottom = `${sheet.offsetHeight + 8}px`;
   watchDock(dock);
 }
 

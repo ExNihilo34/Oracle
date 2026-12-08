@@ -33,6 +33,15 @@ export const T = Object.freeze({
   stopReading: 'Stop reading',
   voiceMissing: 'Oracle’s voice needs a one-time download first. Start it from Settings → Voice.',
   notHeard: 'Oracle didn’t catch that. Try again.',
+  tapHint: 'Tap the circle to interrupt.',
+  holdInterrupt: 'Hold the button to interrupt and talk.',
+  holdLonger: 'Hold the button down the whole time you talk.',
+  sendNow: 'Send now',
+  unavailable: 'Voice conversations aren’t available on this PC.',
+  readSetupTitle: 'Hear replies read aloud?',
+  readSetupMessage: (mb) => `Oracle’s voice is a one-time download to your PC${mb ? ` of about ${mb} MB` : ''}. It speaks on your PC; nothing leaves it.`,
+  readInstalling: (p) => `Getting Oracle’s voice ready… ${Math.round((p || 0) * 100)}%`,
+  nothingToRead: 'There is nothing to read aloud in this reply.',
 });
 
 /** Does this PC have voice conversations at all, and is the button wanted? */
@@ -56,6 +65,24 @@ export function talkAction(status) {
   if (s.state === 'unavailable' || v.state === 'unavailable') return 'unavailable';
   if (s.state === 'ready' && v.state === 'ready') return 'talk';
   if (s.state === 'installing' || v.state === 'installing') return 'wait';
+  return 'setup';
+}
+
+/** Is "Read aloud" offered on replies (Oracle's voice is there, or can be downloaded)? */
+export function readAloudShown(status) {
+  if (!Array.isArray(status?.features) || !status.features.includes('talk')) return false;
+  const s = status.speech;
+  return !!s && s.enabled !== false && s.state !== 'unavailable';
+}
+
+/** What "Read aloud" does: "speak", "setup", "wait", "off" or "unavailable". */
+export function speechAction(status) {
+  if (!Array.isArray(status?.features) || !status.features.includes('talk') || !status.speech) return 'unavailable';
+  const s = status.speech;
+  if (s.enabled === false) return 'off';
+  if (s.state === 'unavailable') return 'unavailable';
+  if (s.state === 'ready') return 'speak';
+  if (s.state === 'installing') return 'wait';
   return 'setup';
 }
 
@@ -167,6 +194,25 @@ export function sentences(text, done = false) {
   }
   if (done && !open) push(src.length);
   return out;
+}
+
+/**
+ * The language of a reply when its letters say it ("zh", "el", "ru", ...), for reading it aloud
+ * with the right voice; "" (English, or the voice chosen in Settings) for Latin letters.
+ */
+export function scriptLanguage(text) {
+  const src = String(text || '').slice(0, 2000);
+  const count = (re) => (src.match(re) || []).length;
+  const letters = count(/\p{L}/gu);
+  if (!letters) return '';
+  const share = (n) => n / letters >= 0.3;
+  if (share(count(/[\u3040-\u30ff]/g))) return ''; // Japanese: no voice for it yet
+  if (share(count(/\p{Script=Han}/gu))) return 'zh';
+  if (share(count(/\p{Script=Greek}/gu))) return 'el';
+  if (share(count(/\p{Script=Arabic}/gu))) return 'ar';
+  if (share(count(/\p{Script=Devanagari}/gu))) return 'hi';
+  if (share(count(/\p{Script=Cyrillic}/gu))) return /[іїєґІЇЄҐ]/.test(src) ? 'uk' : 'ru';
+  return '';
 }
 
 // ---- hearing turns ------------------------------------------------------------------------------

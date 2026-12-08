@@ -3,7 +3,9 @@
 // Send / Stop, and the status line under it (model loading, no model, load failure). Files that
 // are not pictures go to onFiles (a project's files; on a chat, the "Files go into projects" dialog).
 // The microphone (Oracle 2.2, ui/dictation.js) turns speech into text in the box: while someone
-// speaks, the bar shows Cancel, a level meter with the time, Keep (✓) and Send.
+// speaks, the bar shows Cancel, a level meter with the time, Keep (✓) and Send. While the box is
+// empty, the sound-wave button in Send's place starts a voice conversation (onTalk, ui/talk.js),
+// as in the Claude app.
 import { h, icon, iconButton, progressBar, setProgress, coarsePointer, kbd, pct } from './dom.js';
 import { state, on } from './store.js';
 import { toast } from './toasts.js';
@@ -16,6 +18,7 @@ import { effortButton } from './effortpicker.js';
 import { chatLevel } from './effort.js';
 import { screenRunning, T as SCREEN_T } from './screenstate.js';
 import { canQueue } from './queuestate.js';
+import { T as TALK_T, talkShown, installProgress } from './talkstate.js';
 
 const MAX_IMAGES = 8;
 const WAVE_BARS = 32;
@@ -69,7 +72,7 @@ const isImage = (f) => !!f && typeof f.type === 'string' && f.type.startsWith('i
  * busy(): true while a message is on its way and another can't be sent yet (see chat.js).
  * onFiles(files): files that are not pictures were dropped or pasted (left out: they are ignored).
  */
-export function createComposer({ onSend, onStop, openModelPicker, busy = () => false, placeholder = 'How can I help you today?', onFiles = null, onQueue = null }) {
+export function createComposer({ onSend, onStop, openModelPicker, busy = () => false, placeholder = 'How can I help you today?', onFiles = null, onQueue = null, onTalk = null }) {
   let attachments = []; // {id, data, el}
   let dragDepth = 0;
 
@@ -103,7 +106,10 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   const dictSend = h('button', { type: 'button', class: 'send-btn dict-send', 'aria-label': 'Send message', 'data-tip': 'Send message' }, icon('arrowUp', 18));
   const dictBar = h('div', { class: 'dictation-bar', hidden: true, role: 'group', 'aria-label': 'Dictation' },
     dictCancel, h('div', { class: 'dict-mid' }, h('span', { class: 'dict-dot', 'aria-hidden': 'true' }), wave, dictLabel, dictTime), dictDone, dictSend);
-  const bar = h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, effort.el, modelBtn, micBtn, queueBtn, sendBtn);
+  // Voice conversations: in Send's place while the box is empty.
+  const talkRing = h('span', { class: 'mic-ring', hidden: true });
+  const talkBtn = h('button', { type: 'button', class: 'talk-start', hidden: true, 'aria-label': TALK_T.talk, 'data-tip': TALK_T.talkTip }, icon('waveform', 18), talkRing);
+  const bar = h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, effort.el, modelBtn, micBtn, queueBtn, sendBtn, talkBtn);
   const form = h('form', { class: 'composer', novalidate: true, 'aria-label': 'Message' },
     thumbs, textarea, bar, dictBar);
   const statusEl = h('div', { class: 'composer-status', 'aria-live': 'polite' });
@@ -126,6 +132,11 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   }
 
   function updateButtons() {
+    // An empty box offers a voice conversation where Send would be.
+    const talk = !!onTalk && !generating() && !dict && talkShown(state.status)
+      && !textarea.value.trim().length && !attachments.length;
+    talkBtn.hidden = !talk;
+    sendBtn.hidden = talk;
     if (generating()) {
       sendBtn.type = 'button';
       sendBtn.classList.add('is-stop');
@@ -399,6 +410,29 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     }
   }
 
+  let talkWas = '';
+  function renderTalk() {
+    const st = state.status || {};
+    const installing = [st.voice, st.speech].some((x) => x && x.state === 'installing');
+    talkBtn.classList.toggle('is-installing', installing);
+    if (installing) {
+      const r = 8;
+      const c = 2 * Math.PI * r;
+      const p = installProgress(st);
+      talkRing.hidden = false;
+      talkRing.innerHTML = `<svg class="ring-progress" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle class="track" cx="10" cy="10" r="${r}" fill="none" stroke-width="2"/><circle class="bar" cx="10" cy="10" r="${r}" fill="none" stroke-width="2" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${(c * (1 - p)).toFixed(2)}"/></svg>`;
+      talkBtn.dataset.tip = TALK_T.installing(p);
+    } else {
+      talkRing.hidden = true;
+      talkRing.textContent = '';
+      talkBtn.dataset.tip = TALK_T.talkTip;
+    }
+    // Both downloads finished while this page was open: say so once (only the composer on screen).
+    const now = installing ? 'installing' : st.voice?.state === 'ready' && st.speech?.state === 'ready' ? 'ready' : '';
+    if (talkWas === 'installing' && now === 'ready' && onTalk && form.isConnected && talkShown(st)) toast(TALK_T.ready, { kind: 'success' });
+    talkWas = now;
+  }
+
   async function setupVoice() {
     const v = state.status?.voice || {};
     const ok = await confirmDialog({
@@ -560,6 +594,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   }
 
   micBtn.addEventListener('click', () => startDictation());
+  talkBtn.addEventListener('click', () => onTalk?.());
   dictCancel.addEventListener('click', () => cancelDictation());
   dictDone.addEventListener('click', () => finishDictation(false));
   dictSend.addEventListener('click', () => finishDictation(true));
@@ -612,10 +647,11 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     window.addEventListener('dragend', hide);
   }
 
-  on('status', () => { renderModel(); renderMic(); });
+  on('status', () => { renderModel(); renderMic(); renderTalk(); });
   on('chat connection settings draftTools', () => { updateButtons(); renderStatus(); });
   renderModel();
   renderMic();
+  renderTalk();
 
   return {
     el: form,
@@ -650,7 +686,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
       autosize();
       updateButtons();
     },
-    update() { renderModel(); renderMic(); autosize(); },
+    update() { renderModel(); renderMic(); renderTalk(); autosize(); },
     /** Voice typing: start (or, while listening, keep the text). */
     dictate() { if (dict) finishDictation(false); else startDictation(); },
     dictating: () => !!dict,

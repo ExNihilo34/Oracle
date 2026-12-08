@@ -28,7 +28,7 @@
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
 // (setup, elsewhere, app, behaviour, reveal, conflict, problems, paired, phone, tools, projects,
-// effort, queue, v21, voice, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// effort, queue, v21, voice, actions, talk, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
 // ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
 // and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px;
 // ORACLE_EFFORT_DESKTOP and ORACLE_EFFORT_PHONE for the thinking part; ORACLE_SCREEN_DESKTOP and
@@ -155,12 +155,15 @@ function watchConsole(page, prefix) {
 }
 
 const composer = (page) => page.locator('.composer-input');
+// Send in the message box (the dictation bar has a Send of its own; an empty box shows the
+// sound-wave button of voice conversations in its place).
+const SEND = '.composer .send-btn[type="submit"]';
 const lastAssistant = (page) => page.locator('.msg-assistant').last();
 
 async function sendMessage(page, text) {
   await composer(page).click();
   await composer(page).fill(text);
-  await page.locator('.send-btn').click();
+  await page.locator(SEND).click();
 }
 
 async function waitReplyDone(page, timeout = 20000) {
@@ -1341,12 +1344,12 @@ async function desktopBehaviour(browser, base) {
     await page.route('**/api/chats/*/send', (route) => route.fulfill({
       status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Oracle couldn’t send that just now.' }),
     }), { times: 1 });
-    await page.locator('.send-btn').click();
+    await page.locator(SEND).click();
     await page.locator('.toast.error', { hasText: 'couldn’t send that' }).waitFor();
     assert(await composer(page).inputValue() === 'hello, what is in this picture?', 'the text did not come back after the failed send');
     assert(await page.locator('.attachment img').count() === 1, 'the picture did not come back after the failed send');
     con.allow.pop();
-    await page.locator('.send-btn').click();
+    await page.locator(SEND).click();
     await page.locator('.msg-user .msg-images img').last().waitFor();
     await waitReplyDone(page);
     assert(await page.locator('.attachment').count() === 0, 'the picture is still in the message box after sending');
@@ -1988,27 +1991,56 @@ async function replyReveal(browser, base) {
     assert(squeeze(await lastAssistant(page).locator('.thinking-body').textContent()) === squeeze(reply.reasoning), 'the thinking on screen is not what the PC has');
   });
 
-  await step(page, P, 'scrolling up while a reply is written is left alone; "Jump to latest" follows again', async () => {
+  await step(page, P, 'a reply grows below its message and the page stays put; "Jump to latest" goes to its end once', async () => {
     await page.setViewportSize({ width: 1440, height: 520 });
     await newChat();
-    await sendMessage(page, 'Give me a long answer about mountains');
-    await page.waitForURL(/#\/chat\//);
     const scroller = page.locator('.scroller');
-    const gap = () => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
-    await page.waitForFunction(() => { const el = document.querySelector('.scroller'); return el.scrollHeight - el.clientHeight > 260; }, null, { timeout: 20000 });
-    assert(await gap() < 2, 'the view did not follow the reply');
-    await scroller.hover();
-    await page.mouse.wheel(0, -200);
+    // top: the page's position; mine: where the person's last message starts on the page;
+    // below: how much of the conversation is under the page's bottom edge (blank space not counted).
+    const where = () => page.evaluate(() => {
+      const el = document.querySelector('.scroller');
+      const mine = [...document.querySelectorAll('.msg-user')].pop();
+      return {
+        top: Math.round(el.scrollTop),
+        mine: mine ? Math.round(mine.getBoundingClientRect().top - el.getBoundingClientRect().top) : null,
+        below: Math.round(el.querySelector('.end-space').offsetTop - el.scrollTop - el.clientHeight),
+      };
+    });
+    const grown = (px) => scroller.evaluate((el) => el.querySelector('.end-space').offsetTop).then((end) =>
+      page.waitForFunction(([e, n]) => document.querySelector('.scroller .end-space').offsetTop > e + n, [end, px], { timeout: 8000 }));
+    // A first, short turn: the message is at the top already, and the page doesn't move.
+    await sendMessage(page, 'Hello there');
+    await page.waitForURL(/#\/chat\//);
+    await waitReplyDone(page);
+    const first = await where();
+    assert(first.top === 0 && first.mine >= 0 && first.mine <= 24, `the first message is not at the top (${JSON.stringify(first)})`);
+    assert(await page.locator('.jump-btn').isHidden(), '"Jump to latest" shows under a short reply');
+    // The next message goes to the top of the page, and its reply grows below it while the page stays put.
+    await sendMessage(page, 'Give me a long answer about mountains');
+    await until(async () => { const w = await where(); return w.top > 0 && w.mine >= 0 && w.mine <= 24; }, 'the message to move to the top of the page');
+    await page.waitForTimeout(400); // (the move is a smooth scroll)
+    const placed = await where();
+    await page.waitForFunction(() => { const el = document.querySelector('.scroller'); return el.querySelector('.end-space').offsetTop - el.scrollTop - el.clientHeight > 240; }, null, { timeout: 20000 });
+    const later = await where();
+    assert(Math.abs(later.top - placed.top) < 2 && Math.abs(later.mine - placed.mine) < 2, `the page moved while the reply was written (${JSON.stringify([placed, later])})`);
     await page.locator('.jump-btn:not([hidden])').waitFor();
-    const top = await scroller.evaluate((el) => el.scrollTop);
-    const height = await scroller.evaluate((el) => el.scrollHeight);
-    await page.waitForFunction((h) => document.querySelector('.scroller').scrollHeight > h + 40, height, { timeout: 8000 });
-    assert(Math.abs(await scroller.evaluate((el) => el.scrollTop) - top) < 2, 'the view moved while the reader had scrolled up');
+    // Reading on while it is written: the page stays where the reader puts it.
+    await scroller.hover();
+    await page.mouse.wheel(0, 160);
+    await until(async () => (await where()).top > later.top + 100, 'the wheel to move the page');
+    await page.waitForTimeout(300); // (the wheel's smooth scrolling ends)
+    const read = await where();
+    await grown(60);
+    assert(Math.abs((await where()).top - read.top) < 2, 'the page moved while the reader was reading');
+    // "Jump to latest" goes to the end of what is written by then; the page doesn't follow after it.
+    const endAt = await scroller.evaluate((el) => el.querySelector('.end-space').offsetTop - el.clientHeight);
     await page.locator('.jump-btn').click();
-    await until(async () => await gap() < 2, 'the view to reach the latest text');
-    const height2 = await scroller.evaluate((el) => el.scrollHeight);
-    await page.waitForFunction((h) => document.querySelector('.scroller').scrollHeight > h + 40, height2, { timeout: 8000 });
-    assert(await gap() < 2, 'the view stopped following the reply');
+    await until(async () => (await where()).top >= endAt - 2, 'the page to reach the end');
+    await page.waitForTimeout(800);
+    const jumped = await where();
+    await grown(60);
+    assert(Math.abs((await where()).top - jumped.top) < 2, 'the page followed the reply after "Jump to latest"');
+    await page.locator('.jump-btn:not([hidden])').waitFor(); // (there is more below again)
     await page.locator('.send-btn.is-stop').click();
     await page.waitForFunction(() => !document.querySelector('.send-btn.is-stop'));
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -2620,7 +2652,7 @@ async function phone(browser, base, P = 'phone') {
   await step(page2, P, 'chat', async () => {
     await composer(page2).tap();
     await composer(page2).fill('Show me some markdown on my phone');
-    await page2.locator('.send-btn').tap();
+    await page2.locator(SEND).tap();
     await page2.waitForURL(/#\/chat\//);
     await waitReplyDone(page2);
     await page2.waitForTimeout(300);
@@ -2637,7 +2669,11 @@ async function phone(browser, base, P = 'phone') {
       const size = await hitSize(page2, selector);
       if (!size || size.w < w - 0.5 || size.h < h - 0.5) small.push(`${name} ${size ? `${size.w}x${size.h}` : 'not found'}`);
     };
-    await check('Send', '.send-btn');
+    // An empty box shows the voice conversation button in Send's place; typed words bring Send back.
+    if (await page2.locator('.composer .talk-start').isVisible()) await check('Talk with Oracle', '.composer .talk-start');
+    await composer(page2).fill('x');
+    await check('Send', SEND);
+    await composer(page2).fill('');
     await check('Add images', '.attach-btn');
     await check('model button', '.composer .model-btn', { w: 0 });
     await check('Copy reply', '.msg-assistant:last-of-type .msg-actions .icon-btn');
@@ -2953,7 +2989,7 @@ async function tools(browser, base, P) {
           const rect = (sel) => document.querySelector(sel).getBoundingClientRect();
           const visible = (sel) => { const e = document.querySelector(sel); return !!e && !e.hidden && e.getBoundingClientRect().width > 0; };
           const box = rect('.composer');
-          const send = rect('.composer .send-btn');
+          const send = rect('.composer .send-btn[type="submit"]:not([hidden]), .composer .talk-start:not([hidden])');
           const chev = rect('.composer .model-btn .icon');
           return { box: box.right, send: send.right, chev: chev.right, sendLeft: send.left, pill: visible('.tool-pill.is-icon'), effort: visible('.composer .effort-btn'), cut: name.scrollWidth > name.clientWidth };
         });
@@ -3499,7 +3535,7 @@ async function screenPaired(browser, base, P) {
     assert(await screenCover(page).isVisible() === false, 'the cover shows on another device');
     // A new message waits until the run has finished.
     await composer(page).fill('Are you done yet?');
-    assert(await page.locator('.send-btn').isDisabled() || await page.locator('.send-btn').getAttribute('aria-disabled') === 'true', 'Send can be used during a run');
+    assert(await page.locator(SEND).isDisabled() || await page.locator(SEND).getAttribute('aria-disabled') === 'true', 'Send can be used during a run');
     await page.getByText(SCREEN.sendLocked).waitFor();
     await shot(page, P, 'banner-send');
     await composer(page).fill('');
@@ -4897,16 +4933,458 @@ async function voicePart(base, P) {
       assert(/Quality/.test(text) && /Language/.test(text), 'quality or language is missing');
       // Where it runs and removing it are for the PC only.
       assert(/Runs on/.test(text) === !phone, `"Runs on" ${phone ? 'shows on a paired device' : 'is missing on the PC'}`);
-      assert((await page.locator('.settings-page .btn-danger', { hasText: 'Remove' }).count() > 0) === !phone, 'Remove shows on the wrong device');
+      assert((await page.locator('.settings-page .btn-danger[aria-label="Remove voice typing"]').count() > 0) === !phone, 'Remove shows on the wrong device');
       await shot(page, S, 'settings');
       // Switching the microphone off hides it in the message box.
-      await page.locator('.settings-page [role="switch"]').first().click();
+      await page.locator('.settings-page').getByRole('switch', { name: 'Microphone in the message box' }).click();
       await until(async () => (await voiceNow()).enabled === false, 'the setting to be saved');
       await page.goto(phone ? `${base}/#/` : `${base}/?as=pc#/`);
       await composer(page).waitFor();
       await page.waitForTimeout(500);
       assert(await mic.isHidden(), 'the microphone still shows when switched off');
       await fetch(`${base}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ voice: true }) });
+    });
+
+    assert(!con.errors.length, `console errors: ${con.errors.join(' | ')}`);
+    await ctx.close();
+  } finally {
+    await browser.close();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Oracle 2.2: message actions (Copy, Edit with versions, Retry, thumbs up and down, Delete, Read aloud)
+// ---------------------------------------------------------------------------------------------
+
+async function actionsPart(browser, base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = effortSizes();
+  const ctx = await browser.newContext({ ...(phone ? sizes.phone : sizes.desktop), permissions: ['clipboard-read', 'clipboard-write'] });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const S = `${P}-actions`;
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const chatIdNow = () => page.evaluate(() => (/#\/chat\/([^/]+)/.exec(location.hash) || [])[1] || '');
+  const pcChat = async () => (await fetch(`${base}/api/chats/${await chatIdNow()}`)).json();
+  const reactions = async () => (await fetch(`${base}/__preview/reactions`)).json();
+  const spoken = async () => (await fetch(`${base}/__preview/spoken`)).json();
+  const reply = () => lastAssistant(page);
+  const userMsg = (i = 0) => page.locator('.msg-user').nth(i);
+  const labels = (loc) => loc.evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.getAttribute('aria-label')));
+  // A mouse shows the actions of a message of yours on hover; a finger taps the message.
+  const showUserActions = async (loc) => {
+    if (phone) {
+      if (!(await loc.evaluate((el) => el.classList.contains('show-actions')))) await loc.locator('.bubble').tap();
+    } else {
+      await loc.hover();
+    }
+  };
+  const alert = page.locator('.dialog[role="alertdialog"]');
+
+  await selectModel(base, GEMMA);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+
+  await step(page, P, 'actions: a reply has Copy, Read aloud, thumbs, Retry and Delete; your message Copy, Edit and Delete', async () => {
+    await sendMessage(page, 'Say hello briefly');
+    await waitReplyDone(page);
+    await page.waitForTimeout(300);
+    const theirs = await labels(reply().locator('.msg-actions button'));
+    for (const want of ['Copy reply', 'Read aloud', 'Good reply', 'Bad reply', 'Retry', 'Delete reply']) assert(theirs.includes(want), `the reply has no "${want}": ${theirs.join(', ')}`);
+    await showUserActions(userMsg());
+    const mine = await labels(userMsg().locator('.msg-actions button'));
+    assert(mine.join('|') === 'Copy message|Edit your message|Delete message', `your message: ${mine.join(', ')}`);
+    if (phone) {
+      for (const sel of ['.msg-user .msg-actions .icon-btn', '.msg-assistant .read-btn', '.msg-assistant .react-up', '.msg-assistant .react-down']) {
+        const hit = await hitSize(page, sel);
+        assert(hit && hit.w >= 43.5 && hit.h >= 43.5, `${sel} is ${hit ? `${hit.w}x${hit.h}` : 'missing'} to a finger`);
+      }
+    }
+    await shot(page, S, 'reply');
+  });
+
+  await step(page, P, 'actions: Copy puts the text on the clipboard', async () => {
+    const btn = reply().getByRole('button', { name: 'Copy reply' });
+    await tap(btn);
+    await until(async () => (await btn.getAttribute('data-tip')) === 'Copied', 'the check mark');
+    if (!phone) {
+      const text = await page.evaluate(() => navigator.clipboard.readText());
+      const want = (await pcChat()).messages.at(-1).content;
+      assert(text === want, `the clipboard has: ${text.slice(0, 80)}`);
+    }
+  });
+
+  await step(page, P, 'actions: 👎 asks what went wrong, and Oracle keeps the answer', async () => {
+    const before = (await reactions()).length;
+    await tap(reply().locator('.react-down'));
+    const panel = page.locator('.feedback');
+    await panel.waitFor();
+    const text = await page.locator(phone ? '.sheet' : '.popover.feedback-pop').innerText();
+    assert(/What went wrong\?/.test(text) && /Oracle learns from this/.test(text), `the panel says: ${text}`);
+    await shot(page, S, 'thumbs-down');
+    const chip = panel.getByRole('button', { name: 'Too long' });
+    await tap(chip);
+    assert(await chip.getAttribute('aria-pressed') === 'true', 'the reason is not marked');
+    await panel.locator('.fb-note').fill('Two sentences at most, please.');
+    await tap(panel.locator('.btn-primary'));
+    await panel.waitFor({ state: 'hidden' });
+    await page.locator('.toast', { hasText: 'Oracle will keep that in mind' }).first().waitFor();
+    await until(async () => (await reactions()).length === before + 1, 'the 👎 to reach the PC');
+    const all = await reactions();
+    const r = all.at(-1);
+    assert(r.value === 'down' && r.reasons?.join() === 'Too long' && r.note === 'Two sentences at most, please.', `the PC got ${JSON.stringify(r)}`);
+    await until(async () => (await reply().locator('.react-down').getAttribute('aria-pressed')) === 'true', 'the thumb to show as given');
+  });
+
+  await step(page, P, 'actions: the same thumb takes it back; 👍 is saved at once and a note is optional', async () => {
+    await tap(reply().locator('.react-down'));
+    await until(async () => !(await pcChat()).messages.at(-1).reaction, 'the thumb to be taken back on the PC');
+    await until(async () => (await reply().locator('.react-down').getAttribute('aria-pressed')) === 'false', 'the thumb to go');
+    await tap(reply().locator('.react-up'));
+    await page.locator('.feedback').waitFor();
+    await until(async () => (await pcChat()).messages.at(-1).reaction?.value === 'up', 'the 👍 to be saved before any note');
+    await shot(page, S, 'thumbs-up');
+    await tap(page.locator('.feedback').getByRole('button', { name: 'Skip' }));
+    await page.locator('.feedback').waitFor({ state: 'hidden' });
+    await until(async () => (await reply().locator('.react-up').getAttribute('aria-pressed')) === 'true', 'the 👍 to show');
+  });
+
+  await step(page, P, 'actions: edit your message and send it again; the arrows go back to the first version', async () => {
+    await showUserActions(userMsg());
+    await tap(userMsg().getByRole('button', { name: 'Edit your message' }));
+    const box = page.locator('.msg-edit-input');
+    await box.waitFor();
+    assert(await box.inputValue() === 'Say hello briefly', `the editor starts with: ${await box.inputValue()}`);
+    await shot(page, S, 'editing');
+    // Escape gives up without a change.
+    await box.press('Escape');
+    await page.locator('.msg-edit').waitFor({ state: 'hidden' });
+    assert(await userMsg().locator('.bubble').innerText() === 'Say hello briefly', 'Escape changed the message');
+    await showUserActions(userMsg());
+    await tap(userMsg().getByRole('button', { name: 'Edit your message' }));
+    await box.waitFor();
+    await box.fill('Say hello in French');
+    await tap(page.locator('.msg-edit').getByRole('button', { name: 'Send' }));
+    await page.locator('.msg-edit').waitFor({ state: 'hidden' });
+    await waitReplyDone(page);
+    const nav = () => userMsg().locator('.msg-versions');
+    await nav().waitFor();
+    assert((await nav().innerText()).includes('2 / 2'), `the arrows say ${await nav().innerText()}`);
+    assert(await userMsg().locator('.bubble').innerText() === 'Say hello in French', 'the edited text is not shown');
+    assert(await reply().locator('.react-up').getAttribute('aria-pressed') === 'false', 'the new reply has the old 👍');
+    await shot(page, S, 'versions');
+    await tap(nav().getByRole('button', { name: 'Previous version' }));
+    await until(async () => (await userMsg().locator('.bubble').innerText()) === 'Say hello briefly', 'the first version to come back');
+    assert((await nav().innerText()).includes('1 / 2'), `the arrows say ${await nav().innerText()}`);
+    await until(async () => (await reply().locator('.react-up').getAttribute('aria-pressed')) === 'true', 'the first reply to come back with its 👍');
+    await tap(nav().getByRole('button', { name: 'Next version' }));
+    await until(async () => (await userMsg().locator('.bubble').innerText()) === 'Say hello in French', 'the second version to come back');
+  });
+
+  await step(page, P, 'actions: Retry keeps the earlier reply as a version', async () => {
+    await tap(reply().getByRole('button', { name: 'Retry' }));
+    await page.locator('.send-btn.is-stop').waitFor().catch(() => {});
+    await waitReplyDone(page);
+    const nav = () => reply().locator('.msg-versions');
+    await nav().waitFor();
+    assert((await nav().innerText()).includes('2 / 2'), `the reply's arrows say ${await nav().innerText()}`);
+    await tap(nav().getByRole('button', { name: 'Previous version' }));
+    await until(async () => (await nav().innerText()).includes('1 / 2'), 'the earlier reply to come back');
+    const pc = await pcChat();
+    assert(pc.messages.at(-1).versionCount === 2 && pc.messages.at(-1).version === 0, `the PC shows ${pc.messages.at(-1).version} of ${pc.messages.at(-1).versionCount}`);
+  });
+
+  await step(page, P, 'actions: Delete asks first; your message goes with its reply', async () => {
+    await sendMessage(page, 'One more question');
+    await waitReplyDone(page);
+    const count = await page.locator('.msg-user').count();
+    const last = userMsg(count - 1);
+    await showUserActions(last);
+    await tap(last.getByRole('button', { name: 'Delete message' }));
+    await alert.waitFor();
+    const text = await alert.innerText();
+    assert(text.includes('Delete this message?') && text.includes('Your message and Oracle’s reply to it are deleted'), `the question: ${text}`);
+    await shot(page, S, 'delete-question');
+    await alert.getByRole('button', { name: 'Delete' }).click();
+    await until(async () => (await page.locator('.msg-user').count()) === count - 1, 'the message to go');
+    const pc = await pcChat();
+    assert(!pc.messages.some((m) => m.content === 'One more question'), 'the PC still has the message');
+    assert(pc.messages.length === 2, `the PC has ${pc.messages.length} messages left`);
+  });
+
+  await step(page, P, 'actions: Read aloud asks once to download Oracle’s voice, then reads the reply', async () => {
+    await tap(reply().getByRole('button', { name: 'Read aloud' }));
+    await alert.waitFor();
+    const text = await alert.innerText();
+    assert(/Hear replies read aloud\?/.test(text) && /334 MB/.test(text), `the question: ${text}`);
+    await alert.getByRole('button', { name: 'Download' }).click();
+    await until(async () => (await (await fetch(`${base}/api/status`)).json()).speech.state === 'ready', 'Oracle’s voice to download', 8000);
+    const before = (await spoken()).length;
+    await tap(reply().getByRole('button', { name: 'Read aloud' }));
+    await until(async () => (await spoken()).length > before, 'the reply to be said');
+    const said = (await spoken()).slice(before);
+    const content = (await pcChat()).messages.at(-1).content;
+    assert(said.every((s) => content.includes(s.text)), `Oracle said: ${JSON.stringify(said)}`);
+    // While it reads, the button stops it.
+    await until(async () => (await reply().locator('.read-btn').getAttribute('aria-pressed')) === 'false', 'the reading to end', 8000);
+  });
+
+  await step(page, P, 'actions: in a thread Oracle works in by itself, replies can be copied and rated but not changed', async () => {
+    const list = await (await fetch(`${base}/api/chats`)).json();
+    const thread = list.find((c) => c.kind === 'thread' && c.title === 'Plan the attic insulation');
+    assert(thread, 'the preview has no thread');
+    await page.goto(`${base}/${phone ? '' : '?as=pc'}#/chat/${thread.id}`);
+    await lastAssistant(page).waitFor();
+    await page.waitForTimeout(400);
+    const theirs = await labels(lastAssistant(page).locator('.msg-actions button'));
+    assert(theirs.includes('Good reply') && theirs.includes('Copy reply') && !theirs.includes('Delete reply'), `a thread's reply: ${theirs.join(', ')}`);
+    assert(await page.locator('.msg-user .msg-actions').count() === 0, 'the task Oracle was given has actions');
+  });
+
+  assert(!con.errors.length, `console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Oracle 2.2: voice conversations, with a microphone the test makes talk
+// ---------------------------------------------------------------------------------------------
+
+/** (Page script.) getUserMedia gives a 220 Hz tone that window.__voice(true|false) turns on and off. */
+function fakeMicrophone() {
+  const md = navigator.mediaDevices;
+  if (!md) return;
+  md.getUserMedia = async () => {
+    const ac = new AudioContext();
+    const osc = ac.createOscillator();
+    osc.frequency.value = 220;
+    const gain = ac.createGain();
+    gain.gain.value = 0;
+    const out = ac.createMediaStreamDestination();
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start();
+    window.__voice = (on) => { gain.gain.value = on ? 0.5 : 0; };
+    return out.stream;
+  };
+}
+
+/** (Page script.) Every state of the conversation panel, in order: window.__talkStates. */
+function recordTalkStates() {
+  window.__talkStates = [];
+  const note = () => {
+    const el = document.querySelector('.talk');
+    const s = !el || el.hidden ? 'closed' : el.dataset.state || '';
+    if (window.__talkStates[window.__talkStates.length - 1] !== s) window.__talkStates.push(s);
+  };
+  new MutationObserver(note).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-state', 'hidden'] });
+}
+
+/** Do the states go through ``order`` (other states may come between)? */
+function wentThrough(states, order) {
+  let at = 0;
+  for (const s of states) if (s === order[at]) at += 1;
+  return at === order.length;
+}
+
+async function talkPart(base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = effortSizes();
+  // A browser of its own: the test talks to Oracle, it doesn't press anything first for sound.
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  try {
+    const ctx = await browser.newContext({ ...(phone ? sizes.phone : sizes.desktop), permissions: ['microphone'] });
+    ctx.setDefaultTimeout(10000);
+    await ctx.addInitScript(fakeMicrophone);
+    const page = await ctx.newPage();
+    const con = watchConsole(page, P);
+    const S = `${P}-talk`;
+    const tap = (loc) => (phone ? loc.tap() : loc.click());
+    const talkBtn = page.locator('.composer .talk-start');
+    const panel = page.locator('.talk');
+    const chatIdNow = () => page.evaluate(() => (/#\/chat\/([^/]+)/.exec(location.hash) || [])[1] || '');
+    const pcChat = async () => (await fetch(`${base}/api/chats/${await chatIdNow()}`)).json();
+    const status = async () => (await fetch(`${base}/api/status`)).json();
+    const spoken = async () => (await fetch(`${base}/__preview/spoken`)).json();
+    const states = () => page.evaluate(() => window.__talkStates.slice());
+    const resetStates = () => page.evaluate(() => { window.__talkStates = []; });
+    const say = async (ms) => {
+      await page.evaluate(() => window.__voice(true));
+      await page.waitForTimeout(ms);
+      await page.evaluate(() => window.__voice(false));
+    };
+    const phaseNow = () => panel.getAttribute('data-state');
+    const waitPhase = (want, timeout = 10000) => until(async () => (await phaseNow()) === want, `the conversation to be "${want}"`, timeout);
+    const spokenMessages = async () => (await pcChat()).messages.filter((m) => m.role === 'user' && m.spoken === true);
+
+    await selectModel(base, GEMMA);
+    await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+    await composer(page).waitFor({ timeout: 10000 });
+    await page.waitForTimeout(500);
+    const tip = page.getByRole('button', { name: 'Dismiss tip' });
+    if (await tip.count()) await tip.click();
+    await page.evaluate(recordTalkStates);
+
+    await step(page, P, 'talk: the sound-wave button takes Send’s place and asks once to download what it needs', async () => {
+      await talkBtn.waitFor();
+      assert(await page.locator(SEND).isHidden(), 'Send shows with an empty box');
+      await composer(page).fill('typed');
+      assert(await talkBtn.isHidden() && await page.locator(SEND).isVisible(), 'typed words do not bring Send back');
+      await composer(page).fill('');
+      await talkBtn.waitFor();
+      const st = await status();
+      assert(st.voice.state === 'missing' && st.speech.state === 'missing', 'the preview did not start without voices');
+      await tap(talkBtn);
+      const dlg = page.locator('.dialog[role="alertdialog"]');
+      await dlg.waitFor();
+      const text = await dlg.innerText();
+      assert(/Set up voice conversations\?/.test(text) && /voice typing \(about 1\.2 GB\) and Oracle’s voice \(about 334 MB\)/.test(text), `setup question: ${text}`);
+      await shot(page, S, 'setup-question');
+      await dlg.getByRole('button', { name: 'Download' }).click();
+      await page.locator('.composer .talk-start.is-installing .mic-ring:not([hidden])').waitFor();
+      await shot(page, S, 'installing');
+      // A press while it downloads only says how far it got.
+      await tap(talkBtn);
+      await page.locator('.toast', { hasText: 'Getting voice conversations ready' }).first().waitFor();
+      await until(async () => { const s = await status(); return s.voice.state === 'ready' && s.speech.state === 'ready'; }, 'both downloads to finish', 12000);
+      await page.locator('.toast', { hasText: 'Voice conversations are ready' }).first().waitFor();
+    });
+
+    await step(page, P, 'talk: hands-free: talk, pause, and Oracle answers aloud, then listens again', async () => {
+      await resetStates();
+      const before = (await spoken()).length;
+      await tap(talkBtn);
+      await waitPhase('listening');
+      assert(await composer(page).isHidden(), 'the message box still shows');
+      assert((await panel.innerText()).includes('Talk whenever you like'), `the panel says: ${await panel.innerText()}`);
+      if (phone) {
+        for (const sel of ['.talk .talk-mute', '.talk .talk-end', '.talk .talk-orb']) {
+          const hit = await hitSize(page, sel);
+          assert(hit && hit.w >= 43.5 && hit.h >= 43.5, `${sel} is ${hit ? `${hit.w}x${hit.h}` : 'missing'} to a finger`);
+        }
+      }
+      await shot(page, S, 'listening');
+      await say(1600);
+      await until(async () => (await states()).includes('speaking'), 'Oracle to start speaking', 15000);
+      await shot(page, S, 'speaking');
+      await waitPhase('listening', 40000);
+      const seen = await states();
+      assert(wentThrough(seen, ['listening', 'hearing', 'writing', 'thinking', 'speaking', 'listening']), `the conversation went ${seen.join(' → ')}`);
+      const mine = await spokenMessages();
+      assert(mine.length === 1 && /^Remind me to water/.test(mine[0].content), `the spoken message: ${JSON.stringify(mine)}`);
+      const said = (await spoken()).slice(before);
+      const answer = (await pcChat()).messages.at(-1).content;
+      assert(said.length >= 3 && said.every((s) => answer.includes(s.text) && s.language === 'en'), `Oracle said: ${JSON.stringify(said.slice(0, 3))}`);
+      assert(!said.some((s) => /def greet|```/.test(s.text)), 'code was read aloud');
+    });
+
+    await step(page, P, 'talk: talking while Oracle speaks stops it and starts your turn', async () => {
+      await resetStates();
+      // Each sentence takes a while to say, so there is time to talk over the reply.
+      await postJSON(base, '/__preview/delay?what=speech&seconds=0.6');
+      const asked = (await spokenMessages()).length;
+      await say(1600);
+      await waitPhase('speaking', 20000);
+      const before = (await spoken()).length;
+      await page.waitForTimeout(400);
+      await say(1200); // over Oracle's voice
+      const seen = await states();
+      assert(wentThrough(seen, ['speaking', 'hearing']), `Oracle was not interrupted: ${seen.join(' → ')}`);
+      const cut = (await spoken()).length - before;
+      assert(cut <= 5, `Oracle went on asking for sentences (${cut}) after it was interrupted`);
+      await postJSON(base, '/__preview/delay?what=speech&seconds=0');
+      await until(async () => (await spokenMessages()).length === asked + 2, 'the words said over Oracle to be sent', 10000);
+      await waitPhase('listening', 40000);
+    });
+
+    await step(page, P, 'talk: the microphone can be paused', async () => {
+      const mute = panel.locator('.talk-mute');
+      await tap(mute);
+      await waitPhase('paused');
+      assert(await mute.getAttribute('aria-pressed') === 'true', 'the button does not show the pause');
+      assert((await panel.innerText()).includes('The microphone is off'), `the panel says: ${await panel.innerText()}`);
+      const asked = (await spokenMessages()).length;
+      await say(1200);
+      await page.waitForTimeout(1800);
+      assert((await spokenMessages()).length === asked, 'a paused microphone still heard words');
+      await shot(page, S, 'paused');
+      await tap(mute);
+      await waitPhase('listening');
+    });
+
+    await step(page, P, 'talk: Esc (or ✕) ends the conversation and the message box comes back', async () => {
+      if (phone) await tap(panel.locator('.talk-end'));
+      else await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'hidden' });
+      await composer(page).waitFor();
+      assert(await talkBtn.isVisible(), 'the sound-wave button is gone');
+    });
+
+    await step(page, P, 'talk: hold to talk', async () => {
+      // Settings → Voice → Taking turns.
+      await page.evaluate(() => { location.hash = '#/settings/voice'; });
+      await page.locator('.settings-page h1', { hasText: 'Voice' }).waitFor();
+      await tap(page.locator('.settings-page [role="radiogroup"][aria-label="Taking turns"]').getByRole('radio', { name: 'Hold to talk' }));
+      await until(async () => (await (await fetch(`${base}/api/settings`)).json()).talkMode === 'push', 'the setting to be saved');
+      if (phone) await tap(page.locator('.settings').getByRole('button', { name: 'Done' }));
+      else await page.keyboard.press('Escape');
+      await page.locator('.settings').waitFor({ state: 'hidden' });
+      await composer(page).waitFor();
+      await resetStates();
+      const asked = (await spokenMessages()).length;
+      await tap(talkBtn);
+      await waitPhase('listening');
+      assert((await panel.innerText()).includes('Hold the button'), `the panel says: ${await panel.innerText()}`);
+      // Talking without holding the button is not a turn.
+      await say(1000);
+      await page.waitForTimeout(1600);
+      assert((await spokenMessages()).length === asked, 'words were sent without holding the button');
+      const orb = panel.locator('.talk-orb');
+      const box = await orb.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.evaluate(() => window.__voice(true));
+      await page.waitForTimeout(1200);
+      await page.evaluate(() => window.__voice(false));
+      await page.mouse.up();
+      await until(async () => (await spokenMessages()).length === asked + 1, 'the held turn to be sent', 10000);
+      await waitPhase('listening', 40000);
+      if (!phone) {
+        // Space works like the button.
+        await page.keyboard.down('Space');
+        await page.evaluate(() => window.__voice(true));
+        await page.waitForTimeout(1000);
+        await page.evaluate(() => window.__voice(false));
+        await page.keyboard.up('Space');
+        await until(async () => (await spokenMessages()).length === asked + 2, 'the turn held with Space to be sent', 10000);
+        await waitPhase('listening', 40000);
+      }
+      await shot(page, S, 'hold');
+      if (phone) await tap(panel.locator('.talk-end'));
+      else await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'hidden' });
+    });
+
+    await step(page, P, 'talk: Settings → Voice: Oracle’s voices, a sample of each, speed and turns', async () => {
+      await page.goto(`${base}/${phone ? '' : '?as=pc'}#/settings/voice`);
+      await page.locator('.settings-page h1', { hasText: 'Voice' }).waitFor();
+      const text = await pageText(page);
+      for (const want of ['Voice conversations', 'Taking turns', 'Interrupt by talking', 'Oracle’s voice', 'Speed', 'Voice typing']) assert(text.includes(want), `"${want}" is missing`);
+      assert((await page.locator('.settings-page .btn-danger', { hasText: 'Remove' }).count() === 2) === !phone, 'Remove shows on the wrong device');
+      const before = (await spoken()).length;
+      const emma = page.getByRole('radio', { name: /Emma/ });
+      await tap(emma);
+      assert(await emma.getAttribute('aria-checked') === 'true', 'the voice is not chosen');
+      await until(async () => (await (await fetch(`${base}/api/settings`)).json()).speakVoice === 'bf_emma', 'the voice to be saved');
+      await until(async () => (await spoken()).length > before, 'a sample of the voice');
+      const sample = (await spoken()).at(-1);
+      assert(sample.voice === 'bf_emma' && /This is how I sound/.test(sample.text), `the sample: ${JSON.stringify(sample)}`);
+      await shot(page, S, 'settings');
+      await page.locator('.settings-page [role="radiogroup"][aria-label="Speed"]').getByRole('radio', { name: 'Natural' }).click();
+      await until(async () => (await (await fetch(`${base}/api/settings`)).json()).speakSpeed === 'natural', 'the speed to be saved');
     });
 
     assert(!con.errors.length, `console errors: ${con.errors.join(' | ')}`);
@@ -5011,6 +5489,16 @@ async function main() {
       log('Voice typing (desktop and paired phone): the microphone, its download, a dictation, Settings → Voice');
       await voicePart(await preview([]), 'desktop');
       await voicePart(await preview([]), 'phone');
+    }
+    if (wanted('actions')) {
+      log('Message actions (desktop and paired phone): Copy, Edit and its versions, Retry, thumbs up and down, Delete, Read aloud');
+      await actionsPart(browser, await preview([]), 'desktop');
+      await actionsPart(browser, await preview([]), 'phone');
+    }
+    if (wanted('talk')) {
+      log('Voice conversations (desktop and paired phone): the download, hands-free turns, interrupting, pause, hold to talk, Settings → Voice');
+      await talkPart(await preview([]), 'desktop');
+      await talkPart(await preview([]), 'phone');
     }
     if (wanted('screen')) {
       log('Screen control (the PC\'s app window and a paired device, desktop and phone): Settings, the switch, a run');

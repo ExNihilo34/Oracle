@@ -8,9 +8,11 @@ const AHEAD = 2; // sentences asked for before they are needed
 let playing = null; // the Speaker that is playing now
 
 /**
- * onState("speaking" | "idle"), onLevel(0..1) about 20 times a second while it plays,
- * onError(message) when a sentence couldn't be said (the rest still is, unless it's the voice
- * itself that is missing: then it stops).
+ * onState("speaking") when its voice starts to be heard, onState("idle") when it has nothing
+ * more to say (also after stop(), and when nothing could be said); onLevel(0..1) about 60 times a
+ * second while it speaks; onError(message, fatal) when a sentence couldn't be said. The rest is
+ * still said, unless the error is fatal: the voice is missing or switched off, or has no voice
+ * for the language (409, 422). Then it stops.
  */
 export class Speaker {
   constructor({ onState = () => {}, onLevel = () => {}, onError = () => {} } = {}) {
@@ -20,7 +22,8 @@ export class Speaker {
     this.queue = []; // {text, opts, data: Promise<AudioBuffer|null>}
     this.source = null;
     this.ended = true; // no more sentences will come
-    this.active = false;
+    this.active = false; // a sentence is being fetched or played
+    this.heard = false; // its voice has been heard since it was last idle
     this.gen = 0;
     this.meter = 0;
     this.aborts = new Set();
@@ -75,7 +78,7 @@ export class Speaker {
       try { this.source.onended = null; this.source.stop(); } catch { /* already */ }
       this.source = null;
     }
-    if (this.active) this.setIdle();
+    if (this.active || this.heard) this.setIdle();
   }
 
   close() {
@@ -88,6 +91,7 @@ export class Speaker {
 
   setIdle() {
     this.active = false;
+    this.heard = false;
     cancelAnimationFrame(this.meter);
     this.onLevel(0);
     if (playing === this) playing = null;
@@ -117,9 +121,11 @@ export class Speaker {
     } catch (err) {
       if (err && err.name === 'AbortError') return null;
       if (gen === this.gen) {
-        this.onError(err?.message || String(err));
-        // The voice itself is missing or off (409): nothing else can be said either.
-        if (err && err.status === 409) this.stop();
+        // The voice itself is missing or off (409), or has no voice for the language (422):
+        // nothing else can be said either.
+        const fatal = !!err && (err.status === 409 || err.status === 422);
+        if (fatal) this.stop();
+        this.onError(err?.message || String(err), fatal);
       }
       return null;
     } finally {
@@ -139,8 +145,6 @@ export class Speaker {
       this.active = true;
       if (playing && playing !== this) playing.stop();
       playing = this;
-      this.onState('speaking');
-      this.watchLevel();
     }
     if (!item.data) item.data = this.fetch(item);
     const buffer = await item.data;
@@ -156,13 +160,23 @@ export class Speaker {
       if (this.source === src) this.source = null;
       this.next(gen);
     };
-    try { src.start(); } catch { this.next(gen); }
+    try {
+      src.start();
+    } catch {
+      this.next(gen);
+      return;
+    }
+    if (!this.heard) {
+      this.heard = true;
+      this.onState('speaking');
+      this.watchLevel();
+    }
   }
 
   watchLevel() {
     const data = new Uint8Array(this.analyser ? this.analyser.fftSize : 0);
     const tick = () => {
-      if (!this.active) return;
+      if (!this.heard) return;
       if (this.analyser) {
         this.analyser.getByteTimeDomainData(data);
         let sum = 0;

@@ -319,7 +319,7 @@ def test_the_preview_uses_the_real_words_for_web_search():
 
 async def test_status_lists_tools_and_what_each_model_can_do(pc):
     st = await (await pc.get("/api/status")).json()
-    assert [f for f in st["features"] if f != "screen"] == ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "voice"]
+    assert [f for f in st["features"] if f != "screen"] == ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "voice", "talk"]
     assert st["model"]["tools"] is True and st["model"]["contextSize"] > 0
     models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
     assert models["llama-3.3-8b-instruct-Q8_0"]["tools"] is False
@@ -859,3 +859,110 @@ async def test_voice_typing_in_the_preview(pc):
     out = await (await pc.post(f"/api/dictation/{did}/audio", json={"seq": 2, "audio": "", "final": True})).json()
     assert out["partial"] == "" and out["text"].startswith("Remind me")
     assert (await pc.post(f"/api/dictation/{did}/audio", json={"seq": 3, "audio": ""})).status == 404
+
+
+async def _wait_state(client: TestClient, part: str, want: str) -> dict:
+    import asyncio
+    st: dict = {}
+    for _ in range(100):
+        st = (await (await client.get("/api/status")).json())[part]
+        if st["state"] == want:
+            break
+        await asyncio.sleep(0.1)
+    return st
+
+
+async def test_oracles_voice_in_the_preview(pc, device):
+    """Voice conversations and Read aloud (Oracle 2.2): the download, the PC's sentences, a WAV."""
+    from oracle.gateway.server import MSG_PC_ONLY_SPEECH, MSG_SPEAK
+    from oracle.schema import SPEAK_VOICE_IDS
+    from oracle.speech import MSG_NO_LANGUAGE, MSG_NOT_READY, MSG_OFF
+
+    st = (await (await pc.get("/api/status")).json())["speech"]
+    assert (st["state"], st["downloadMB"], st["voice"], st["speed"]) == ("missing", 334, "af_heart", "unhurried")
+    assert [v["id"] for v in st["voices"]] == list(SPEAK_VOICE_IDS)
+    r = await pc.post("/api/speech", json={"text": "Hello."})
+    assert (r.status, (await r.json())["error"]) == (409, MSG_NOT_READY)
+    assert (await pc.post("/api/speech/install", json={})).status == 202
+    assert (await _wait_state(pc, "speech", "ready"))["state"] == "ready"
+    r = await pc.post("/api/speech", json={"text": "Hello there.", "voice": "bf_emma", "language": "en"})
+    assert r.status == 200 and r.content_type == "audio/wav" and (await r.read())[:4] == b"RIFF"
+    r = await pc.post("/api/speech", json={"text": "Bonjour", "language": "xx"})
+    assert (r.status, (await r.json())["error"]) == (422, MSG_NO_LANGUAGE)
+    for bad in ({}, {"text": "  "}, {"text": "x" * 4001}, {"text": "Hi", "voice": 3}):
+        r = await pc.post("/api/speech", json=bad)
+        assert (r.status, (await r.json())["error"]) == (400, MSG_SPEAK), bad
+    said = await (await pc.get("/__preview/spoken")).json()
+    assert said[-1] == {"text": "Hello there.", "voice": "bf_emma", "language": "en", "speed": ""}
+    # Removing the voice is for the PC itself; switched off, nothing is said.
+    r = await device.delete("/api/speech")
+    assert (r.status, (await r.json())["error"]) == (403, MSG_PC_ONLY_SPEECH)
+    await pc.put("/api/settings", json={"talk": False})
+    r = await pc.post("/api/speech", json={"text": "Hello."})
+    assert (r.status, (await r.json())["error"]) == (409, MSG_OFF)
+    assert (await (await pc.get("/api/status")).json())["speech"]["enabled"] is False
+    assert (await pc.delete("/api/speech")).status == 200
+    assert (await (await pc.get("/api/status")).json())["speech"]["state"] == "missing"
+
+
+async def _settled(client: TestClient, cid: str) -> dict:
+    """The chat once no reply is being written in it."""
+    import asyncio
+    for _ in range(200):
+        chat = await (await client.get(f"/api/chats/{cid}")).json()
+        if not any(m.get("pending") for m in chat["messages"]):
+            return chat
+        await asyncio.sleep(0.05)
+    raise AssertionError("the reply did not finish")
+
+
+async def _send_and_wait(client: TestClient, cid: str, text: str) -> dict:
+    sent = await (await client.post(f"/api/chats/{cid}/send", json={"content": text})).json()
+    return {"sent": sent, "chat": await _settled(client, cid)}
+
+
+async def test_message_actions_in_the_preview(pc):
+    """Edit keeps versions (the arrows switch them), a reaction is kept and recorded, delete takes
+    a message with its reply, and Oracle's own project chats can't be changed."""
+    from oracle.chats import MESSAGE_NOT_FOUND
+
+    cid = (await (await pc.post("/api/chats", json={})).json())["id"]
+    first = await _send_and_wait(pc, cid, "Hello there")
+    user_id = first["sent"]["message"]["id"]
+    reply_id = first["sent"]["assistantId"]
+
+    r = await pc.put(f"/api/chats/{cid}/messages/{reply_id}/reaction",
+                     json={"value": "down", "reasons": ["Too long", "made up"], "note": "  Shorter,  please. "})
+    reaction = (await r.json())["message"]["reaction"]
+    assert reaction["value"] == "down" and reaction["reasons"] == ["Too long"] and reaction["note"] == "Shorter, please."
+    assert (await (await pc.get("/__preview/reactions")).json())[-1]["messageId"] == reply_id
+    r = await pc.put(f"/api/chats/{cid}/messages/{reply_id}/reaction", json={"value": "sideways"})
+    assert r.status == 400
+
+    edited = await (await pc.post(f"/api/chats/{cid}/messages/{user_id}/edit", json={"content": "Hello again"})).json()
+    assert edited["message"]["id"] != user_id and (edited["message"]["versionCount"], edited["message"]["version"]) == (2, 1)
+    chat = await _settled(pc, cid)
+    assert [m["content"] for m in chat["messages"] if m["role"] == "user"] == ["Hello again"]
+    head = chat["messages"][0]["id"]
+    back = await (await pc.post(f"/api/chats/{cid}/messages/{head}/version", json={"version": 0})).json()
+    assert [m["content"] for m in back["messages"] if m["role"] == "user"] == ["Hello there"]
+    assert back["messages"][1]["reaction"]["value"] == "down"  # the earlier reply keeps its thumb
+
+    after = await (await pc.delete(f"/api/chats/{cid}/messages/{back['messages'][0]['id']}")).json()
+    assert [m["content"] for m in after["messages"] if m["role"] == "user"] == ["Hello again"]
+    r = await pc.delete(f"/api/chats/{cid}/messages/nope")
+    assert (r.status, (await r.json())["error"]) == (404, MESSAGE_NOT_FOUND)
+
+
+async def test_a_paired_device_reacts_edits_and_deletes_too(device):
+    cid = (await (await device.post("/api/chats", json={})).json())["id"]
+    first = await _send_and_wait(device, cid, "Hello there")
+    reply_id = first["sent"]["assistantId"]
+    r = await device.put(f"/api/chats/{cid}/messages/{reply_id}/reaction", json={"value": "up", "note": "Nice and short"})
+    assert r.status == 200 and (await r.json())["message"]["reaction"]["value"] == "up"
+    r = await device.post(f"/api/chats/{cid}/messages/{first['sent']['message']['id']}/edit", json={"content": "Hi"})
+    assert r.status == 200
+    await _settled(device, cid)
+    chat = (await _send_and_wait(device, cid, "And another"))["chat"]
+    after = await (await device.delete(f"/api/chats/{cid}/messages/{chat['messages'][-1]['id']}")).json()
+    assert [m["content"] for m in after["messages"] if m["role"] == "user"] == ["Hi", "And another"]

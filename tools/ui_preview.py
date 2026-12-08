@@ -85,7 +85,15 @@ change request during a run is answered 423, except the four ways out. A message
 device switches the chat off and its reply says why. Another device never gets screenshots or the
 typed text (oracle.gateway's own redaction).
 
-Dev-only helpers for tests (all POST):
+Voice (Oracle 2.2): voice typing (Status.voice, POST /api/dictation...: it "hears" FAKE_DICTATION,
+three words per second of loud audio) and Oracle's voice (Status.speech, POST /api/speech answers a
+soft tone as long as the sentence, and remembers what was said: GET /__preview/spoken) start
+"missing" and download in about two seconds; --voice ready starts with both. A message can be marked
+"spoken". Message actions: edit (a new version), regenerate any reply (messageId), switch versions,
+delete and react work as on the PC (oracle.chats does the versions); GET /__preview/reactions lists
+the thumbs given.
+
+Dev-only helpers for tests (all POST, except the two GETs above):
 
     /__preview/drop-events?seconds=N    close every /api/events stream and refuse new ones for N
                                         seconds (the "Reconnecting…" banner)
@@ -95,8 +103,9 @@ Dev-only helpers for tests (all POST):
     /__preview/delay?what=W&seconds=N   answer W late from now on: send (POST …/send), chat (GET
                                         /api/chats/{id}), create (POST /api/chats), projects (GET
                                         /api/projects and /api/projects/{id}), upload (the body of
-                                        a file upload arrives over N seconds) or diagnose ("Save a
-                                        test report" runs N seconds instead of 1.2); 0 turns it off
+                                        a file upload arrives over N seconds), diagnose ("Save a
+                                        test report" runs N seconds instead of 1.2) or speech (each
+                                        sentence Oracle says, POST /api/speech); 0 turns it off
     /__preview/features?list=L          Status.features from now on: a comma list of tools,
                                         projects and effort (?list=tools is an Oracle without
                                         projects or the Thinking button)
@@ -175,6 +184,25 @@ FAKE_DICTATION = ("Remind me to water the plants tomorrow morning and then call 
                   "Saturday because the party starts at noon and everyone is bringing something to share")
 
 
+def tone_wav(seconds: float, rate: int = 24000) -> bytes:
+    """A soft 220 Hz tone, as the WAV Oracle's voice would be (the preview has no voice)."""
+    import array
+    import io
+    import wave
+
+    n = max(1, int(seconds * rate))
+    a = array.array("h", (int(1800 * math.sin(2 * math.pi * 220 * i / rate)) for i in range(n)))
+    if sys.byteorder != "little":
+        a.byteswap()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(a.tobytes())
+    return buf.getvalue()
+
+
 def loud_seconds(pcm: bytes) -> float:
     """Seconds of 16-bit audio louder than a whisper (frames of 30 ms)."""
     import array
@@ -230,7 +258,7 @@ MSG_INSTALL_FAILED = ("Installing llama.cpp failed. Check your internet connecti
 MSG_VC_MISSING = ("llama.cpp needs the Microsoft Visual C++ Redistributable, which isn't installed on this "
                   "PC. Download it from https://aka.ms/vc14/vc_redist.x64.exe, install it, then try again.")
 CLASSIC_URL = "http://127.0.0.1:8485/"  # llama.cpp's own chat page, as the real gateway serves it
-DELAYS = ("send", "chat", "create", "projects", "upload", "diagnose")
+DELAYS = ("send", "chat", "create", "projects", "upload", "diagnose", "speech")
 MSG_PC_ONLY_FILES = ("For your security, the folders of the PC can only be looked through on the PC itself. "
                      "Open Oracle there to choose a folder with your models.")
 MSG_FOLDER_PATH = "Type the full path of a folder, for example D:\\AI\\Models."
@@ -1701,6 +1729,11 @@ class Fake(ScreenFake, ThreadFake):
             "voiceQuality": "auto",
             "voiceLanguage": "auto",
             "voiceDevice": "auto",
+            "talk": True,
+            "speakVoice": "af_heart",
+            "speakSpeed": "unhurried",
+            "talkMode": "hands-free",
+            "talkInterrupt": True,
         }
         # Settings revisions, as in oracle.app: GET /api/settings carries "revision", and a PUT from an
         # older one applies only the fields that page changed.
@@ -1728,12 +1761,18 @@ class Fake(ScreenFake, ThreadFake):
         self.file_texts: dict[tuple[str, str], str] = {}
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
-        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "voice"]  # see /__preview/features
+        self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "voice", "talk"]  # see /__preview/features
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
         # "hear" FAKE_DICTATION, three words per second of loud audio (see /api/dictation).
         self.voice: dict[str, Any] = {"state": "missing", "downloadMB": 1227}
         self.dictations: dict[str, dict[str, Any]] = {}
         self.voice_task: asyncio.Task | None = None
+        # Oracle's voice (voice conversations, Read aloud): "missing" until its (fake) download;
+        # --voice ready skips that too. /api/speech answers with a soft tone, 0.12 s a word.
+        self.speech: dict[str, Any] = {"state": "missing", "downloadMB": 334}
+        self.speech_task: asyncio.Task | None = None
+        self.spoken: list[dict[str, Any]] = []  # what /api/speech was asked to say (newest last)
+        self.reactions: list[dict[str, Any]] = []  # thumbs given (GET /__preview/reactions)
         # Artifacts and memory are the PC's own stores (oracle.artifacts, oracle.memory) in a
         # folder that lasts as long as this preview.
         from oracle.artifacts import ArtifactStore
@@ -2290,7 +2329,17 @@ class Fake(ScreenFake, ThreadFake):
             **({"threads": self.threads_status()} if "threads" in self.features else {}),
             **({"screen": self.screen_status()} if "screen" in self.features else {}),
             **({"voice": self.voice_status()} if "voice" in self.features else {}),
+            **({"speech": self.speech_status()} if "talk" in self.features else {}),
         }
+
+    def speech_status(self) -> dict[str, Any]:
+        from oracle.speech import SPEAK_VOICES
+
+        return {"enabled": self.settings.get("talk") is not False, "voice": self.settings.get("speakVoice") or "af_heart",
+                "speed": self.settings.get("speakSpeed") or "unhurried", "running": self.speech.get("state") == "ready",
+                "voices": [{"id": v.id, "name": v.name, "description": v.description, "accent": v.accent, "gender": v.gender}
+                           for v in SPEAK_VOICES],
+                "languages": ["en", "zh"], **self.speech}
 
     def voice_status(self) -> dict[str, Any]:
         quality = self.settings.get("voiceQuality") or "auto"
@@ -2504,6 +2553,9 @@ class Fake(ScreenFake, ThreadFake):
             c.pop("kind", None)
             c.pop("thread", None)
         c["tools"] = self.screen_tools(cid, c.get("tools") or {})
+        from oracle.chats import light_chat
+
+        c = light_chat(c)
         return c if pc else public_chat(c)
 
     def publish(self, cid: str, event: dict[str, Any]) -> None:
@@ -2511,7 +2563,9 @@ class Fake(ScreenFake, ThreadFake):
             with contextlib.suppress(asyncio.QueueFull):
                 q.put_nowait(event)
 
-    def start_reply(self, cid: str, force: str = "", effort: str | None = None) -> str:
+    def start_reply(self, cid: str, force: str = "", effort: str | None = None, versions: list | None = None) -> str:
+        from oracle import chats as chats_mod
+
         c = self.chats[cid]
         cur = self.models.get(self.current, {})
         msg = {"id": mid(), "role": "assistant", "content": "", "reasoning": "", "modelId": self.current,
@@ -2519,6 +2573,8 @@ class Fake(ScreenFake, ThreadFake):
         if effort is not None:  # as the PC: the level becomes the chat's own ("auto" is not stored)
             set_level(c, effort)
         set_level(msg, c.get("effort", "auto"))
+        if versions:  # a retried reply keeps the ones before it (the PC's own code: oracle.chats)
+            msg = chats_mod._with_versions(msg, [*versions, None])
         c["messages"].append(msg)
         c["updatedAt"] = now_iso()
         task = asyncio.ensure_future(self.generate(cid, msg, force))
@@ -3327,6 +3383,9 @@ def create_app(fake: Fake) -> web.Application:
         if images and not fake.models.get(fake.current, {}).get("vision"):
             return err("This model can't see images. Pick a model that supports images.")
         force = data.get("force", "")
+        spoken = data.get("spoken", False)
+        if not isinstance(spoken, bool):
+            return err("“spoken” must be true or false.")
         problem = force_problem(c, force) or effort_problem(data)
         if problem:
             return problem
@@ -3338,6 +3397,8 @@ def create_app(fake: Fake) -> web.Application:
         msg = {"id": mid(), "role": "user", "content": content, "createdAt": now_iso()}
         if images:
             msg["images"] = images[:8]
+        if spoken:
+            msg["spoken"] = True
         fake.thread_person_writes(c)
         c["messages"].append(msg)
         if c["id"] in fake.screen_armed and fake.settings.get("screenControl") is True:
@@ -3367,9 +3428,147 @@ def create_app(fake: Fake) -> web.Application:
         problem = force_problem(c, force) or effort_problem(data)
         if problem:
             return problem
-        if c["messages"] and c["messages"][-1]["role"] == "assistant":
-            c["messages"].pop()
-        return web.json_response({"assistantId": fake.start_reply(c["id"], force, data.get("effort"))})
+        from oracle import chats as chats_mod
+
+        msgs = c["messages"]
+        cut = len(msgs)
+        while cut and msgs[cut - 1]["role"] == "assistant":
+            cut -= 1
+        message_id = data.get("messageId", "")
+        if message_id:
+            at = next((i for i, m in enumerate(msgs) if m["id"] == message_id and m["role"] == "assistant"), -1)
+            if at < 0:
+                return err(chats_mod.MESSAGE_NOT_FOUND, 404)
+            if at < cut and c.get("kind"):
+                return err(chats_mod.NOT_EDITABLE, 409)
+            cut = at
+        versions = None
+        if cut < len(msgs):
+            if any((m.get("content") or "").strip() for m in msgs[cut:]):
+                versions = chats_mod._versions_here(msgs, cut)
+            elif chats_mod.has_versions(msgs[cut]):
+                versions = [v for k, v in enumerate(msgs[cut]["alts"]) if k != msgs[cut]["alt"]]
+        del msgs[cut:]
+        return web.json_response({"assistantId": fake.start_reply(c["id"], force, data.get("effort"), versions)})
+
+    # Message actions (Oracle 2.2), with the PC's own code for versions (oracle.chats).
+    def message_at(c: dict[str, Any], message_id: str, role: str | None = None) -> int:
+        return next((i for i, m in enumerate(c["messages"]) if m["id"] == message_id and (role is None or m["role"] == role)), -1)
+
+    @routes.post("/api/chats/{id}/messages/{message}/edit")
+    async def message_edit(request):
+        from oracle import chats as chats_mod
+
+        c = get_chat(request)
+        if not c:
+            return err("This chat was deleted.", 404)
+        if c["id"] in fake.tasks:
+            return err("Oracle is still writing a reply in this chat.", 409)
+        if c.get("kind"):
+            return err(chats_mod.NOT_EDITABLE, 409)
+        data = await body(request)
+        content = data.get("content")
+        if not isinstance(content, str):
+            return err("The message must be text.")
+        problem = effort_problem(data)
+        if problem:
+            return problem
+        msgs = c["messages"]
+        i = message_at(c, request.match_info["message"], "user")
+        if i < 0:
+            return err(chats_mod.MESSAGE_NOT_FOUND, 404)
+        if not content.strip() and not msgs[i].get("images"):
+            return err("Type a message first.")
+        await late("send")
+        user = {"id": mid(), "role": "user", "content": content, "createdAt": now_iso()}
+        if msgs[i].get("images"):
+            user["images"] = list(msgs[i]["images"])
+        user = chats_mod._with_versions(user, [*chats_mod._versions_here(msgs, i), None])
+        msgs[i:] = [user]
+        aid = fake.start_reply(c["id"], "", data.get("effort"))
+        return web.json_response({"message": chats_mod.light_message(copy.deepcopy(user)), "assistantId": aid})
+
+    @routes.delete("/api/chats/{id}/messages/{message}")
+    async def message_delete(request):
+        from oracle import chats as chats_mod
+
+        c = get_chat(request)
+        if not c:
+            return err("This chat was deleted.", 404)
+        if c["id"] in fake.tasks:
+            return err("Oracle is still writing a reply in this chat.", 409)
+        if c.get("kind"):
+            return err(chats_mod.NOT_EDITABLE, 409)
+        msgs = c["messages"]
+        i = message_at(c, request.match_info["message"])
+        if i < 0:
+            return err(chats_mod.MESSAGE_NOT_FOUND, 404)
+        if chats_mod.has_versions(msgs[i]):
+            versions = list(msgs[i]["alts"])
+            shown = msgs[i]["alt"]
+            del versions[shown]
+            if len(versions) == 1:
+                msgs[i:] = versions[0]
+            else:
+                chats_mod._show_version(msgs, i, versions, max(0, shown - 1))
+        else:
+            end = i + 1
+            if msgs[i]["role"] == "user":
+                while end < len(msgs) and msgs[end]["role"] == "assistant":
+                    end += 1
+            del msgs[i:end]
+        c["updatedAt"] = now_iso()
+        return web.json_response(fake.chat_public(c["id"], from_pc(request)))
+
+    @routes.post("/api/chats/{id}/messages/{message}/version")
+    async def message_version(request):
+        from oracle import chats as chats_mod
+
+        c = get_chat(request)
+        if not c:
+            return err("This chat was deleted.", 404)
+        if c["id"] in fake.tasks:
+            return err("Oracle is still writing a reply in this chat.", 409)
+        if c.get("kind"):
+            return err(chats_mod.NOT_EDITABLE, 409)
+        version = (await body(request)).get("version")
+        msgs = c["messages"]
+        i = message_at(c, request.match_info["message"])
+        if i < 0:
+            return err(chats_mod.MESSAGE_NOT_FOUND, 404)
+        if (not chats_mod.has_versions(msgs[i]) or isinstance(version, bool) or not isinstance(version, int)
+                or not 0 <= version < len(msgs[i]["alts"])):
+            return err("That version doesn't exist any more.", 404)
+        if version != msgs[i]["alt"]:
+            chats_mod._show_version(msgs, i, chats_mod._versions_here(msgs, i), version)
+        return web.json_response(fake.chat_public(c["id"], from_pc(request)))
+
+    @routes.put("/api/chats/{id}/messages/{message}/reaction")
+    async def message_reaction(request):
+        from oracle import chats as chats_mod
+        from oracle.gateway.server import public_message
+
+        c = get_chat(request)
+        if not c:
+            return err("This chat was deleted.", 404)
+        data = await body(request)
+        i = message_at(c, request.match_info["message"], "assistant")
+        if i < 0:
+            return err(chats_mod.MESSAGE_NOT_FOUND, 404)
+        msg = c["messages"][i]
+        if msg.get("pending"):
+            return err("Wait until Oracle has finished this reply.", 409)
+        value = data.get("value")
+        if value in ("", None):
+            msg.pop("reaction", None)
+        else:
+            clean = chats_mod.clean_reaction(data)
+            if clean is None:
+                return err("“value” must be “up”, “down” or empty.")
+            msg["reaction"] = {**clean, "at": now_iso()}
+            fake.reactions.append({"chatId": c["id"], "messageId": msg["id"], **msg["reaction"]})
+        out = chats_mod.light_message(copy.deepcopy(msg))
+        return web.json_response({"message": out if from_pc(request) else public_message(out)})
 
     @routes.post("/api/chats/{id}/stop")
     async def chat_stop(request):
@@ -3473,7 +3672,10 @@ def create_app(fake: Fake) -> web.Application:
 
         pc = from_pc(request)
 
+        from oracle.chats import light_event
+
         async def send(ev: dict[str, Any]) -> None:
+            ev = light_event(ev)
             await resp.write(f"data: {json.dumps(ev if pc else public_event(ev))}\n\n".encode())
 
         cid = c["id"]
@@ -4060,6 +4262,85 @@ def create_app(fake: Fake) -> web.Application:
             fake.emit()
         return web.json_response({"ok": True})
 
+    # ---- Oracle's voice (voice conversations, Read aloud) ------------------------------------
+
+    @routes.post("/api/speech")
+    async def speech_say(request):
+        from oracle.gateway.server import MSG_SPEAK
+        from oracle.speech import MSG_NO_LANGUAGE, MSG_NOT_READY, MSG_OFF, SPOKEN_LANGUAGES
+
+        data = await body(request)
+        text = data.get("text")
+        opts = {k: data.get(k, "") for k in ("voice", "language", "speed")}
+        if (not isinstance(text, str) or not text.strip() or len(text) > 4000
+                or not all(isinstance(v, str) and len(v) <= 40 for v in opts.values())):
+            return err(MSG_SPEAK)
+        if fake.settings.get("talk") is False:
+            return err(MSG_OFF, 409)
+        if fake.speech.get("state") != "ready":
+            return err(MSG_NOT_READY, 409)
+        lang = opts["language"].lower()[:2]
+        if lang and lang not in SPOKEN_LANGUAGES:
+            return err(MSG_NO_LANGUAGE, 422)
+        fake.spoken.append({"text": text, **opts})
+        del fake.spoken[:-200]
+        await asyncio.sleep(fake.delays.get("speech") or 0.05)  # the PC needs a moment to say it
+        seconds = 0.12 * max(1, len(text.split()))
+        return web.Response(body=tone_wav(seconds), content_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    @routes.post("/api/speech/warm")
+    async def speech_warm(_r):
+        return web.json_response({"ok": True})
+
+    @routes.post("/api/speech/install")
+    async def speech_install(_r):
+        if fake.speech.get("state") == "installing":
+            return web.json_response({"ok": True}, status=202)
+
+        async def run() -> None:
+            for i in range(1, 9):
+                await asyncio.sleep(0.2)
+                fake.speech = {"state": "installing", "progress": i / 8,
+                               "message": f"Downloading Oracle's voice… {i * 42} / 334 MB"}
+                fake.emit()
+            fake.speech = {"state": "ready"}
+            fake.emit()
+
+        fake.speech = {"state": "installing", "progress": 0.0, "message": "Getting Oracle's voice ready…"}
+        fake.speech_task = asyncio.ensure_future(run())
+        fake.emit()
+        return web.json_response({"ok": True}, status=202)
+
+    @routes.post("/api/speech/install/cancel")
+    async def speech_install_cancel(_r):
+        if fake.speech_task is not None:
+            fake.speech_task.cancel()
+        if fake.speech.get("state") == "installing":
+            fake.speech = {"state": "missing", "downloadMB": 334}
+            fake.emit()
+        return web.json_response({"ok": True})
+
+    @routes.delete("/api/speech")
+    async def speech_remove(request):
+        from oracle.gateway.server import MSG_PC_ONLY_SPEECH
+
+        refused = pc_only(request, MSG_PC_ONLY_SPEECH)
+        if refused:
+            return refused
+        fake.speech = {"state": "missing", "downloadMB": 334}
+        fake.emit()
+        return web.json_response({"ok": True})
+
+    @routes.get("/__preview/reactions")
+    async def reactions_list(_r):
+        """The thumbs up and down given, oldest first (the smoke test reads it)."""
+        return web.json_response(fake.reactions)
+
+    @routes.get("/__preview/spoken")
+    async def spoken_list(_r):
+        """What /api/speech was asked to say, oldest first (the smoke test reads it)."""
+        return web.json_response(fake.spoken)
+
     # ---- web search ------------------------------------------------------------------------
 
     @routes.get("/api/web/status")
@@ -4140,7 +4421,7 @@ def create_app(fake: Fake) -> web.Application:
             fake.stop_screen("setting")
             fake.screen_armed.clear()
         fake.settings.update(changed)
-        if "screenControl" in changed or any(k.startswith("voice") for k in changed):
+        if "screenControl" in changed or any(k.startswith(("voice", "speak", "talk")) for k in changed):
             fake.emit()
         if "modelFolders" in changed:  # as in Oracle: new folders are read at once
             fake.rescan_soon()
@@ -4267,7 +4548,7 @@ def main() -> None:
     ap.add_argument("--remote-conflict", choices=REMOTE_CONFLICTS, default="",
                     help="Tailscale mode with something else already shared on the PC's Tailscale address")
     ap.add_argument("--voice", choices=("missing", "ready"), default="missing",
-                    help="voice typing starts without its download (default) or ready to use")
+                    help="voice typing and Oracle's voice start without their downloads (default) or ready to use")
     ap.add_argument("--export-fixtures", metavar="DIR", default="",
                     help="write the JSON of the tool scenarios (and damaged variants) for the iPhone tests, then exit")
     args = ap.parse_args()
@@ -4278,6 +4559,7 @@ def main() -> None:
     fake = Fake(first_run=args.first_run, unauth=args.unauth, remote=args.remote)
     if args.voice == "ready":
         fake.voice = {"state": "ready"}
+        fake.speech = {"state": "ready"}
     if args.remote_conflict:
         fake.set_remote_conflict(args.remote_conflict)
     hint = "  (pairing code ABCD-EFGH)" if args.unauth or args.remote else ""

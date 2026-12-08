@@ -5,7 +5,7 @@
 import { api, ApiError } from '../api.js';
 import { Resampler, level, pcmBase64, micError, RATE } from './voicestate.js';
 
-const SEND_MS = 900; // how often audio goes to the PC
+export const SEND_MS = 900; // how often audio goes to the PC
 const MAX_SECONDS = 30 * 60 - 10; // the PC takes 30 minutes; stop just before
 const RETRIES = 3;
 
@@ -16,6 +16,46 @@ export function micSupported() {
 
 export function micSecure() {
   return window.isSecureContext !== false;
+}
+
+/** The microphone's audio, as it comes: getUserMedia with the settings that suit speech. */
+export function askMic() {
+  return navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+    .catch((err) => { throw new Error(micError(err)); });
+}
+
+/**
+ * Hand the samples of ``stream`` to take(Float32Array) in pieces of about 40 ms (an audio
+ * worklet where the browser has one). ready(sampleRate) is called first. Returns {ctx, nodes}
+ * for stopCapture: close the context and disconnect the nodes.
+ */
+export async function openCapture(stream, take, ready = () => {}) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new Ctx();
+  if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
+  ready(ctx.sampleRate);
+  const src = ctx.createMediaStreamSource(stream);
+  let node = null;
+  if (ctx.audioWorklet && window.AudioWorkletNode) {
+    try {
+      await ctx.audioWorklet.addModule('/assets/ui/micworklet.js');
+      node = new AudioWorkletNode(ctx, 'oracle-mic');
+      node.port.onmessage = (e) => take(e.data);
+    } catch {
+      node = null;
+    }
+  }
+  if (!node) {
+    node = ctx.createScriptProcessor(4096, 1, 1);
+    node.onaudioprocess = (e) => take(e.inputBuffer.getChannelData(0).slice(0));
+  }
+  // Nothing is heard: the node feeds a silent gain (some browsers only run nodes that lead somewhere).
+  const mute = ctx.createGain();
+  mute.gain.value = 0;
+  src.connect(node);
+  node.connect(mute);
+  mute.connect(ctx.destination);
+  return { ctx, nodes: [src, node, mute] };
 }
 
 /**
@@ -33,6 +73,7 @@ export class Dictation {
     this.samples = 0;
     this.text = '';
     this.partial = '';
+    this.language = ''; // what the PC heard ("en", "es", ...), once it knows
     this.closed = false;
     this.sending = null;
     this.timer = 0;
@@ -48,11 +89,7 @@ export class Dictation {
     this.onState('starting');
     let opened;
     try {
-      const [stream, session] = await Promise.all([
-        navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
-          .catch((err) => { throw new Error(micError(err)); }),
-        (opened = api.post('/api/dictation', {})),
-      ]);
+      const [stream, session] = await Promise.all([askMic(), (opened = api.post('/api/dictation', {}))]);
       this.stream = stream;
       this.id = session.id;
     } catch (err) {
@@ -67,48 +104,24 @@ export class Dictation {
       return;
     }
     await this.capture();
+    if (this.closed) { this.stopCapture(); return; } // (cancelled while the microphone started)
     this.onState('listening');
     this.timer = setInterval(() => this.tick(), SEND_MS);
   }
 
   async capture() {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    const ctx = new Ctx();
-    this.ctx = ctx;
-    if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
-    const src = ctx.createMediaStreamSource(this.stream);
-    const resampler = new Resampler(ctx.sampleRate);
-    const take = (floats) => {
+    const { ctx, nodes } = await openCapture(this.stream, (floats) => {
       if (this.closed) return;
       this.onLevel(level(floats));
-      const pcm = resampler.push(floats);
+      const pcm = this.resampler.push(floats);
       if (pcm.length) {
         this.pending.push(pcm);
         this.samples += pcm.length;
       }
       if (this.seconds >= MAX_SECONDS) this.onLimit();
-    };
-    let node = null;
-    if (ctx.audioWorklet && window.AudioWorkletNode) {
-      try {
-        await ctx.audioWorklet.addModule('/assets/ui/micworklet.js');
-        node = new AudioWorkletNode(ctx, 'oracle-mic');
-        node.port.onmessage = (e) => take(e.data);
-      } catch {
-        node = null;
-      }
-    }
-    if (!node) {
-      node = ctx.createScriptProcessor(4096, 1, 1);
-      node.onaudioprocess = (e) => take(e.inputBuffer.getChannelData(0).slice(0));
-    }
-    // Nothing is heard: the node feeds a silent gain (some browsers only run nodes that lead somewhere).
-    const mute = ctx.createGain();
-    mute.gain.value = 0;
-    src.connect(node);
-    node.connect(mute);
-    mute.connect(ctx.destination);
-    this.nodes = [src, node, mute];
+    }, (rate) => { this.resampler = new Resampler(rate); });
+    this.ctx = ctx;
+    this.nodes = nodes;
   }
 
   stopCapture() {
@@ -145,6 +158,7 @@ export class Dictation {
         const r = await api.post(`/api/dictation/${this.id}/audio`, body);
         this.text = r.text || '';
         this.partial = r.partial || '';
+        if (typeof r.language === 'string' && r.language) this.language = r.language;
         if (!this.closed || final) this.onText(this.text, this.partial);
         return r;
       } catch (err) {

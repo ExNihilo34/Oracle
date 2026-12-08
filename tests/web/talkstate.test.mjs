@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  T, talkShown, talkAction, missingParts, partsText, installProgress, withoutCode, sentences, TurnDetector, orbScale,
+  T, talkShown, talkAction, readAloudShown, speechAction, missingParts, partsText, installProgress, withoutCode, sentences, scriptLanguage,
+  TurnDetector, orbScale,
 } from '../../oracle/web/assets/ui/talkstate.js';
 
 const st = (voice, speech, features = ['voice', 'talk']) => ({ features, voice, speech });
@@ -125,4 +126,36 @@ test('orbScale', () => {
   assert.equal(orbScale(0), 1);
   assert.equal(orbScale(2), orbScale(1));
   assert.ok(orbScale(0.5) > 1 && orbScale(0.5) < orbScale(1));
+});
+
+test('Read aloud needs only Oracle’s voice', () => {
+  const missing = { enabled: true, state: 'missing', downloadMB: 334 };
+  assert.equal(speechAction(st(null, ready)), 'speak');
+  assert.equal(speechAction(st(null, missing)), 'setup');
+  assert.equal(speechAction(st(null, { enabled: true, state: 'failed' })), 'setup');
+  assert.equal(speechAction(st(null, { enabled: true, state: 'installing' })), 'wait');
+  assert.equal(speechAction(st(null, { enabled: false, state: 'ready' })), 'off');
+  assert.equal(speechAction(st(null, { enabled: true, state: 'unavailable' })), 'unavailable');
+  assert.equal(speechAction(st(null, ready, ['voice'])), 'unavailable'); // an older PC
+  assert.equal(speechAction({}), 'unavailable');
+  assert.equal(readAloudShown(st(null, missing)), true);
+  assert.equal(readAloudShown(st({ enabled: false, state: 'ready' }, ready)), true); // voice typing off: still reads
+  assert.equal(readAloudShown(st(null, { enabled: false, state: 'ready' })), false);
+  assert.equal(readAloudShown(st(null, { enabled: true, state: 'unavailable' })), false);
+  assert.equal(readAloudShown(st(null, ready, ['voice'])), false);
+});
+
+test('a reply’s letters pick the voice for its language', () => {
+  assert.equal(scriptLanguage('Hello there, how are you?'), '');
+  assert.equal(scriptLanguage('¿Dónde está la biblioteca?'), ''); // Latin letters: the chosen voice
+  assert.equal(scriptLanguage('你好，我是 Oracle。今天想聊什么？'), 'zh');
+  assert.equal(scriptLanguage('こんにちは、元気ですか'), ''); // Japanese: no voice yet
+  assert.equal(scriptLanguage('Καλημέρα, τι κάνεις;'), 'el');
+  assert.equal(scriptLanguage('مرحبا كيف حالك'), 'ar');
+  assert.equal(scriptLanguage('नमस्ते, आप कैसे हैं?'), 'hi');
+  assert.equal(scriptLanguage('Привет, как дела?'), 'ru');
+  assert.equal(scriptLanguage('Привіт, як справи? Їжак і ґанок.'), 'uk');
+  assert.equal(scriptLanguage('The word 你好 means hello in Chinese, and it is said often.'), '');
+  assert.equal(scriptLanguage(''), '');
+  assert.equal(scriptLanguage('12345 !!!'), '');
 });

@@ -1,12 +1,14 @@
 // Main column: top bar, conversation (streaming, markdown, thinking, actions), new-chat empty state
-// with the greeting decode, and the composer dock.
+// with the greeting decode, and the composer dock. Oracle 2.2: message actions (copy, edit, retry,
+// versions, thumbs up and down, read aloud, delete; ui/msgstate.js) and voice conversations (the
+// panel of ui/talk.js takes the place of the message box while one is going on).
 import { api, readSSE } from '../api.js';
 import { renderMarkdown, renderMarkdownBlocks, normalizeMarkdown } from '../markdown.js';
 import { PACE, newReveal, feedReveal, revealStep, revealAll, gateAt, gateOpen } from './typewriter.js';
 import { startRain, rainLevel } from '../rain.js';
-import { h, icon, mark, iconButton, clear, fmtNumber, greetingFor, kbd, copyText, announce, isIOS, isStandalone, isPhone, reducedMotion, storage } from './dom.js';
+import { h, icon, mark, iconButton, clear, fmtNumber, greetingFor, kbd, copyText, announce, isIOS, isStandalone, isPhone, reducedMotion, storage, coarsePointer } from './dom.js';
 import { state, set, on, notify, navigate } from './store.js';
-import { openMenu } from './overlay.js';
+import { openMenu, openPopover, confirmDialog } from './overlay.js';
 import { toast } from './toasts.js';
 import { createComposer, modelInfo } from './composer.js';
 import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workLabel, summaryParts, stepLine, sourceList,
@@ -22,6 +24,11 @@ import { mountArtifactPanel } from './artifacts.js';
 import { parseArtifacts, titleKey, kindOf } from './artifactparse.js';
 import { kindOf as chatKind, oracleNote, canRegenerate, stateOf as threadState, T as THREAD_T } from './threadstate.js';
 import { createThreadBar, noteEl, onThreadChange } from './threads.js';
+import { T as MSG_T, REASONS, MAX_NOTE, actionsFor, versionsOf, versionText, versionLabel, reactionOf, reactionBody, deleteText, withoutMessage } from './msgstate.js';
+import { T as TALK_T, sentences, scriptLanguage, readAloudShown, speechAction } from './talkstate.js';
+import { Speaker } from './speaker.js';
+import { createTalk } from './talk.js';
+import { screenRunning, T as SCREEN_T } from './screenstate.js';
 
 const SUGGESTIONS = [
   { icon: 'book', label: 'Explain a concept', text: 'Explain this concept in simple terms: ' },
@@ -122,7 +129,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
 
   // ---- thread ----------------------------------------------------------------------------
   const thread = h('div', { class: 'thread', role: 'log', 'aria-label': 'Conversation' });
-  const scroller = h('div', { class: 'scroller scroll' }, thread);
+  // Room under the conversation that lets a turn's message stay at the top of the page while its
+  // reply is shorter than the page (see "where the page is" below).
+  const endSpace = h('div', { class: 'end-space', 'aria-hidden': 'true' });
+  const scroller = h('div', { class: 'scroller scroll' }, thread, endSpace);
 
   // ---- empty state -----------------------------------------------------------------------
   const greetingFinal = h('span', { class: 'greeting-final' });
@@ -137,11 +147,24 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const foot = h('div', { class: 'empty-foot' });
 
   // ---- composer dock ---------------------------------------------------------------------
-  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending, onFiles: (files) => filesOnChat(files), onQueue: queueMessage });
+  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending, onFiles: (files) => filesOnChat(files), onQueue: queueMessage, onTalk: startTalk });
   // Messages waiting to be sent after the reply (docs/API.md, "Waiting messages"), above the box.
   const queueRows = createQueue({ onSendNow: sendQueuedNow, onEdit: editQueued, onRemove: removeQueued, onLeave: () => composer.focus() });
+  // A voice conversation (ui/talk.js): while one is going on, its panel takes the message box's place.
+  const talk = createTalk({
+    send: (text, onAssistant) => sendSpoken(text, onAssistant),
+    stopReply: () => stop(),
+    generating: () => !!state.chat?.generating || sending,
+    onStart: () => { composer.el.hidden = true; dock.classList.add('is-talking'); },
+    onEnd: () => {
+      composer.el.hidden = false;
+      dock.classList.remove('is-talking');
+      composer.update();
+      composer.focus();
+    },
+  });
   const jumpBtn = h('button', { type: 'button', class: 'jump-btn', 'aria-label': 'Scroll to the latest message', 'data-tip': 'Jump to latest', hidden: true }, icon('arrowDown', 16));
-  const dock = h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, jumpBtn, queueRows.el, composer.el, composer.statusEl));
+  const dock = h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, jumpBtn, queueRows.el, composer.el, talk.el, composer.statusEl));
 
   // The background animation (rain.js): behind the new-chat screen and in the margins of a
   // conversation; app.css keeps it out from behind the text.
@@ -165,7 +188,6 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   // ---- state for rendering ---------------------------------------------------------------
   const nodes = new Map(); // message id -> node
   const expanded = new Set(); // message ids with thinking expanded
-  let stick = true;
   let renderLimit = Infinity;
   let frame = 0;
   let frameAsked = 0; // when the frame that is on its way was asked for
@@ -339,35 +361,106 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     jumpBtn.hidden = true;
   }
 
-  // ---- thread rendering ------------------------------------------------------------------
-  function isAtBottom() {
-    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+  // ---- where the page is ------------------------------------------------------------------
+  // The page doesn't follow the end of a reply while it is written, so the reply can be read from
+  // its start while the rest is still coming. A turn (a message sent, a retry, an edit, a waiting
+  // message that goes out) starts with the person's message moved to the top of the page; the
+  // reply grows below it and the page stays where it is. Under a reply that is shorter than the
+  // page, blank space keeps the message where it was put; it shrinks as the reply grows. Opening
+  // a chat shows its end (or, while a reply is being written, the turn being written). "Jump to
+  // latest" shows when the end is out of view, and goes there once.
+  const END_PX = 48; // within this of the end, the end counts as in view
+  const ANCHOR_GAP = 16; // above the turn's message
+  let anchor = null; // the turn's message (its element) that the page keeps room for, or null
+  let spaceH = 0;
+  let landing = null; // a chat was just opened: 'end' or 'turn', until it has been drawn in full
+  let jumpingUntil = 0; // "Jump to latest" is on its way there: the button stays away meanwhile
+
+  /** Where an element starts in the conversation (pixels from its top). */
+  function topOf(el) {
+    return el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop + scroller.scrollTop;
   }
 
-  function scrollToBottom(smooth = false) {
-    scroller.scrollTo({ top: scroller.scrollHeight, behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
+  /** Where the conversation's text ends (the blank space under it not counted). */
+  function contentEnd() {
+    return endSpace.offsetTop;
   }
 
-  // While the reader's own scrolling upwards is under way (a wheel, a finger, the scrollbar, the
-  // keyboard: a few pixels per frame), the page doesn't pull back to the end between two of its
-  // steps: a reply that is typed out is drawn on every frame. Where the scrolling ends decides, as
-  // ever: within 48 px of the end the page follows the reply again. (At the very end the position
-  // also goes down when the reply gets shorter; that is not the reader.)
-  let lastTop = 0;
-  let handsOffUntil = 0;
+  /** The page position that shows the turn at its top: its message, or for a long message, the
+   *  last part of it with the reply starting in the upper half. */
+  function anchorTop() {
+    let want = topOf(anchor) - ANCHOR_GAP;
+    const reply = anchor.nextElementSibling;
+    if (reply) want = Math.max(want, topOf(reply) - Math.round(scroller.clientHeight * 0.4));
+    return Math.max(0, Math.round(want));
+  }
+
+  /** Size the blank space under the conversation for the anchored turn. Returns the turn's page position (or null). */
+  function fitSpace() {
+    let top = null;
+    let need = 0;
+    if (anchor && !anchor.isConnected) anchor = null; // (deleted, or written again)
+    if (anchor && scroller.clientHeight > 0) {
+      top = anchorTop();
+      need = Math.max(0, Math.ceil(top + scroller.clientHeight - contentEnd()));
+    }
+    if (need !== spaceH) {
+      spaceH = need;
+      endSpace.style.height = need ? `${need}px` : '';
+    }
+    return top;
+  }
+
+  /** A turn starts: its message goes to the top of the page and its reply grows below it. */
+  function anchorTurn(el, smooth = true) {
+    if (!el || !el.isConnected) return;
+    anchor = el;
+    const top = fitSpace();
+    if (top !== null) scroller.scrollTo({ top, behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
+    updateJump();
+  }
+
+  /** Let go of the anchored turn (another chat, a new chat). */
+  function dropAnchor() {
+    anchor = null;
+    landing = null;
+    fitSpace();
+  }
+
+  function atEnd() {
+    return contentEnd() - scroller.scrollTop - scroller.clientHeight < END_PX;
+  }
+
+  function scrollToEnd(smooth = false) {
+    scroller.scrollTo({ top: Math.max(0, contentEnd() - scroller.clientHeight), behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
+  }
+
+  function updateJump() {
+    jumpBtn.hidden = !state.chat?.messages?.length || main.classList.contains('is-empty') || performance.now() < jumpingUntil || atEnd();
+  }
+
+  /** A chat was just opened: show its end, or the turn that is being written in it. */
+  function land() {
+    if (landing === 'turn' && !anchor) {
+      const lastUser = [...thread.children].reverse().find((el) => el.classList.contains('msg-user'));
+      if (lastUser) anchor = lastUser;
+    }
+    if (landing === 'turn' && anchor) anchorTurn(anchor, false);
+    else scrollToEnd();
+  }
+
   scroller.addEventListener('scroll', () => {
-    const top = scroller.scrollTop;
-    if (top < lastTop - 1 && scroller.scrollHeight - top - scroller.clientHeight >= 1) handsOffUntil = performance.now() + 250;
-    lastTop = top;
-    stick = isAtBottom();
-    jumpBtn.hidden = stick || !state.chat?.messages?.length;
+    updateJump();
     topbar.classList.toggle('has-divider', scroller.scrollTop > 4);
   }, { passive: true });
   jumpBtn.addEventListener('click', () => {
-    stick = true;
-    scrollToBottom(true);
+    jumpingUntil = performance.now() + 700;
     jumpBtn.hidden = true;
+    scrollToEnd(true);
+    setTimeout(updateJump, 720);
   });
+  // A taller or shorter window: the blank space is sized again so the turn keeps its place.
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => { if (anchor) fitSpace(); updateJump(); }).observe(scroller);
 
   /** Draw on the next frame: at most once per frame, however many events ask for it. */
   function scheduleRender() {
@@ -464,7 +557,6 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       if (thread.firstChild) { nodes.clear(); clear(thread); }
       return;
     }
-    const wasBottom = stick;
     const all = (chat.messages || []).filter((m) => m.role === 'user' || m.role === 'assistant');
     const msgs = Number.isFinite(renderLimit) ? all.slice(-renderLimit) : all;
     const lastAssistant = [...all].reverse().find((m) => m.role === 'assistant');
@@ -496,20 +588,38 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       if (el === ref) { ref = ref.nextSibling; continue; }
       thread.insertBefore(el, ref);
     }
-    if (wasBottom && performance.now() >= handsOffUntil) scrollToBottom();
+    // The page stays where it is (see "where the page is"): only the blank space under the
+    // conversation changes, and the jump button with the end.
+    fitSpace();
+    if (landing) land();
+    updateJump();
     if (Number.isFinite(renderLimit)) {
       renderLimit = Infinity;
       requestAnimationFrame(() => renderThread());
+    } else {
+      landing = null;
     }
   }
 
   function userNode(m) {
     const el = h('div', { class: 'msg msg-user', 'data-id': m.id });
-    return { el, role: 'user', sig: '' };
+    // Touch screens: a tap on a message of the person's shows its actions (a mouse shows them on hover).
+    el.addEventListener('click', (e) => {
+      if (!coarsePointer() || e.target.closest('button, a, textarea, .msg-edit')) return;
+      el.classList.toggle('show-actions');
+    });
+    return { el, role: 'user', sig: '', msg: m };
   }
 
   function updateUser(node, m) {
-    const sig = `${m.content}|${(m.images || []).length}|${m.via || ''}`;
+    const chat = state.chat;
+    const busy = !!chat?.generating || sending;
+    const acts = actionsFor(chat, m, { live: busy });
+    const v = versionsOf(m);
+    const editingThis = !!editing && editing.id === m.id;
+    const sig = [m.content, (m.images || []).length, m.via || '', editingThis ? 'edit' : '', versionText(v),
+      acts.copy, acts.edit, acts.delete, acts.versions, busy].join('|');
+    node.msg = m;
     if (node.sig === sig) return;
     node.sig = sig;
     node.el.dataset.id = m.id;
@@ -527,7 +637,45 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       });
       node.el.appendChild(imgs);
     }
+    if (editingThis) {
+      node.el.appendChild(editing.el);
+      return;
+    }
     if (m.content) node.el.appendChild(h('div', { class: 'bubble' }, m.content));
+    // Actions: versions, Copy, Edit, Delete (under the message; on hover, or a tap on a phone).
+    const row = h('div', { class: `msg-actions msg-user-actions${acts.versions ? ' has-versions' : ''}` });
+    if (acts.versions) row.appendChild(versionNav(m, busy));
+    if (acts.copy) row.appendChild(copyButton(() => node.msg.content || '', 'Copy message'));
+    if (acts.edit) row.appendChild(iconButton('pencil', MSG_T.editLabel, { size: 16, tip: MSG_T.edit, onClick: () => startEdit(node.msg) }));
+    if (acts.delete) row.appendChild(iconButton('trash', 'Delete message', { size: 16, tip: MSG_T.delete, onClick: () => deleteMsg(node.msg) }));
+    if (row.firstChild) node.el.appendChild(row);
+  }
+
+  /** A Copy button that shows a check for a moment once the text is on the clipboard. */
+  function copyButton(text, label = 'Copy') {
+    const btn = iconButton('copy', label, { size: 16, tip: MSG_T.copy });
+    btn.addEventListener('click', async () => {
+      const ok = await copyText(text());
+      if (!ok) { toast(MSG_T.copyFailed, { kind: 'error' }); return; }
+      btn.replaceChildren(icon('check', 16));
+      btn.dataset.tip = MSG_T.copied;
+      announce(MSG_T.copied);
+      setTimeout(() => { btn.replaceChildren(icon('copy', 16)); btn.dataset.tip = MSG_T.copy; }, 1500);
+    });
+    return btn;
+  }
+
+  /** ‹ 2 / 3 ›: the versions of an edited message or a retried reply. */
+  function versionNav(m, busy) {
+    const v = versionsOf(m);
+    const prev = iconButton('chevronLeft', MSG_T.previous, { size: 16, cls: 'ver-btn', attrs: { 'data-focus-key': 'ver-prev' } });
+    const next = iconButton('chevronRight', MSG_T.next, { size: 16, cls: 'ver-btn', attrs: { 'data-focus-key': 'ver-next' } });
+    prev.disabled = busy || v.index <= 0;
+    next.disabled = busy || v.index >= v.count - 1;
+    prev.addEventListener('click', () => showVersion(m, v.index - 1, 'ver-prev'));
+    next.addEventListener('click', () => showVersion(m, v.index + 1, 'ver-next'));
+    return h('div', { class: 'msg-versions', role: 'group', 'aria-label': versionLabel(v) },
+      prev, h('span', { class: 'ver-label tnum', 'aria-hidden': 'true' }, versionText(v)), next);
   }
 
   function assistantNode(m) {
@@ -544,15 +692,20 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const sources = h('div', { class: 'msg-sources', hidden: true });
     const notes = h('div', { hidden: true });
     const notice = h('div', { hidden: true });
-    const copyBtn = iconButton('copy', 'Copy reply', { size: 16, tip: 'Copy' });
+    const versions = h('div', { class: 'msg-versions-slot', hidden: true });
+    const copyBtn = copyButton(() => node.msg.content || '', 'Copy reply');
+    const readBtn = iconButton('speaker', MSG_T.readAloud, { size: 16, tip: MSG_T.readAloud, cls: 'read-btn', attrs: { 'aria-pressed': 'false' } });
+    const upBtn = iconButton('thumbUp', MSG_T.good, { size: 16, tip: MSG_T.good, cls: 'react-btn react-up', attrs: { 'aria-pressed': 'false' } });
+    const downBtn = iconButton('thumbDown', MSG_T.bad, { size: 16, tip: MSG_T.bad, cls: 'react-btn react-down', attrs: { 'aria-pressed': 'false' } });
     const retryBtn = iconButton('retry', 'Retry', { size: 16, tip: 'Retry' });
+    const delBtn = iconButton('trash', 'Delete reply', { size: 16, tip: MSG_T.delete });
     const searchBtn = h('button', { type: 'button', class: 'msg-search', hidden: true }, icon('globe', 16), 'Search the web for this');
     const stats = h('span', { class: 'msg-stats' });
-    const actions = h('div', { class: 'msg-actions', hidden: true }, copyBtn, retryBtn, searchBtn, stats);
+    const actions = h('div', { class: 'msg-actions', hidden: true }, versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, stats);
     const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, thinking, body, sources, notes, notice, actions);
     const node = {
       el, role: 'assistant', modelEl, thinking, thinkToggle, thinkIcon, thinkLabel, thinkBody, workBody, body, dot, sources, notes, notice, actions,
-      copyBtn, retryBtn, searchBtn, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
+      versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
     };
     thinkToggle.addEventListener('click', () => {
       const id = node.msg.id;
@@ -561,15 +714,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.last.expanded = null;
       updateAssistant(node, node.msg, node.opts);
     });
-    copyBtn.addEventListener('click', async () => {
-      const ok = await copyText(node.msg.content || '');
-      if (ok) {
-        copyBtn.replaceChildren(icon('check', 16));
-        copyBtn.dataset.tip = 'Copied';
-        setTimeout(() => { copyBtn.replaceChildren(icon('copy', 16)); copyBtn.dataset.tip = 'Copy'; }, 1500);
-      } else toast("Couldn't copy. Select the text and copy it instead.", { kind: 'error' });
-    });
-    retryBtn.addEventListener('click', () => regenerate());
+    readBtn.addEventListener('click', () => readAloud(node.msg));
+    upBtn.addEventListener('click', () => react(node, 'up'));
+    downBtn.addEventListener('click', () => react(node, 'down'));
+    retryBtn.addEventListener('click', () => regenerate({ message: node.msg }));
+    delBtn.addEventListener('click', () => deleteMsg(node.msg));
     searchBtn.addEventListener('click', () => regenerate({ force: 'web_search' }));
     return node;
   }
@@ -962,11 +1111,44 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const showActions = !live && !!(m.content || m.error);
     node.actions.hidden = !showActions;
     if (showActions) {
-      node.copyBtn.hidden = !m.content;
+      const chat = state.chat;
+      const busy = !!opts.generating || sending;
+      const acts = actionsFor(chat, m, { live: busy, newest: !!opts.isLast });
+      node.copyBtn.hidden = !acts.copy;
       // A failed reply already offers Retry in its notice: one Retry is enough.
-      const noticeHasRetry = !!err && err !== 'Stopped';
-      const newest = !!opts.isLast && !opts.generating && canRegenerate(state.chat);
-      node.retryBtn.hidden = !newest || noticeHasRetry;
+      const noticeHasRetry = !!err && err !== 'Stopped' && !!opts.isLast;
+      const newest = !!opts.isLast && !opts.generating && canRegenerate(chat);
+      node.retryBtn.hidden = !acts.retry || (opts.isLast ? !newest : false) || noticeHasRetry;
+      const retryTip = opts.isLast ? MSG_T.retry : MSG_T.retryOlder;
+      if (node.retryBtn.dataset.tip !== retryTip) node.retryBtn.dataset.tip = retryTip;
+      node.delBtn.hidden = !acts.delete;
+      node.readBtn.hidden = !acts.copy || !readAloudShown(state.status);
+      const reading = !!readingId && readingId === m.id;
+      if (L.reading !== reading) {
+        L.reading = reading;
+        node.readBtn.replaceChildren(icon(reading ? 'stop' : 'speaker', 16));
+        node.readBtn.setAttribute('aria-pressed', String(reading));
+        node.readBtn.setAttribute('aria-label', reading ? MSG_T.stopReading : MSG_T.readAloud);
+        node.readBtn.dataset.tip = reading ? MSG_T.stopReading : MSG_T.readAloud;
+      }
+      node.upBtn.hidden = !acts.react;
+      node.downBtn.hidden = !acts.react;
+      const r = reactionOf(m);
+      const rKey = r ? r.value : '';
+      if (L.reaction !== rKey) {
+        L.reaction = rKey;
+        node.upBtn.classList.toggle('is-on', rKey === 'up');
+        node.downBtn.classList.toggle('is-on', rKey === 'down');
+        node.upBtn.setAttribute('aria-pressed', String(rKey === 'up'));
+        node.downBtn.setAttribute('aria-pressed', String(rKey === 'down'));
+      }
+      const v = acts.versions ? versionsOf(m) : null;
+      const vKey = v ? `${versionText(v)}|${busy ? 1 : 0}` : '';
+      if (L.versions !== vKey) {
+        L.versions = vKey;
+        node.versions.hidden = !v;
+        node.versions.replaceChildren(...(v ? [versionNav(m, busy)] : []));
+      }
       // Small models often answer "I can't browse" with the tool in front of them: one click
       // writes the reply again with a web search as its first step.
       node.searchBtn.hidden = !(newest && !err && m.content && !stepsOf(m).length && webState().on);
@@ -1173,6 +1355,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           const g = new Map();
           for (const st of stepsOf(ev.message)) g.set(st.id, gateAt((ev.message.content || '').length, (ev.message.reasoning || '').length));
           gates.set(ev.message.id, g);
+          talk.reply(findMsg(ev.message.id), false);
         }
         endTyping(); // what the PC has so far is shown at once; what arrives after it is typed out
         chat.generating = true;
@@ -1196,6 +1379,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           if (m._thinkStart && !m._thinkEnd) m._thinkEnd = Date.now();
           m.content = (m.content || '') + ev.content;
           if (t) feedReveal(t.content, now);
+          talk.reply(m, false); // (a voice conversation says each sentence as soon as it is complete)
         }
         m.pending = true;
         scheduleRender();
@@ -1232,6 +1416,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           const m = findMsg(ev.messageId) || chat.messages.find((x) => x.pending);
           if (m) { m.pending = false; if (ev.type === 'error') m.error = ev.error || 'Something went wrong while writing the reply.'; }
         }
+        const ended = findMsg(ev.message?.id || ev.messageId);
+        if (ended) talk.reply(ended, true);
         // The letters still on their way follow quickly (typewriter.js, FINISH_MS), then the reply
         // gets its final look. At once when it was stopped, or when the final text isn't what is
         // on screen with more at its end.
@@ -1257,6 +1443,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         if (chat.generating || chat.messages.some((m) => m.pending)) {
           chat.generating = false;
           reloadChat(chatId);
+        } else {
+          feedTalk();
         }
         return true;
       default:
@@ -1321,15 +1509,40 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     })();
   }
 
-  async function reloadChat(chatId) {
+  /**
+   * Load the open chat again from the PC. turn: a message of the person's went out from this page
+   * (a waiting one: "Send now", or the reply had just finished); its turn gets the top of the page.
+   */
+  async function reloadChat(chatId, { turn = false } = {}) {
     try {
       const chat = await api.get(`/api/chats/${encodeURIComponent(chatId)}`);
       if (state.chat?.id !== chatId || sending) return;
       chat.messages = chat.messages || [];
+      const started = newTurn(state.chat, chat, turn);
       set({ chat });
-      scheduleRender();
+      if (started) {
+        renderThread();
+        anchorTurn(nodes.get(started)?.el);
+      } else {
+        scheduleRender();
+      }
       if (chat.generating) connectStream(chatId);
+      else feedTalk();
     } catch { /* keep what we have */ }
+  }
+
+  /**
+   * The id of the person's message whose reply the PC has started writing in ``fresh`` (the chat
+   * as the PC has it now) and the page didn't have yet, when its turn should get the top of the
+   * page: always when the person sent it here (turn), else when the reader is at the end (a
+   * waiting message went out by itself, a message from another device). Else null.
+   */
+  function newTurn(shown, fresh, turn) {
+    if (!fresh.generating) return null;
+    const last = [...fresh.messages].reverse().find((m) => m.role === 'user');
+    if (!last) return null;
+    if ((shown?.messages || []).some((m) => m.id === last.id)) return null;
+    return turn || atEnd() ? last.id : null;
   }
 
   async function openChat(id, force = false) {
@@ -1342,11 +1555,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }
     stopStream();
     endTyping();
+    leaveChat();
     instant = false;
     nodes.clear();
     gates.clear();
     clear(thread);
-    stick = true;
     if (artPanel.source() && artPanel.source().chatId !== id) artPanel.close({ restore: false });
     set({ chat: null, chatStatus: 'loading', chatError: '' });
     renderMode();
@@ -1357,9 +1570,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         if (state.route.name !== 'chat' || state.route.id !== id) return;
         chat.messages = chat.messages || [];
         renderLimit = chat.messages.length > 40 ? 24 : Infinity;
+        landing = chat.generating ? 'turn' : 'end';
         set({ chat, chatStatus: 'ready' });
         renderThread();
-        scrollToBottom();
         if (chat.generating) connectStream(id);
         composer.focus();
       } catch (err) {
@@ -1373,9 +1586,18 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (opening === load) opening = null;
   }
 
+  /** Another chat (or none) is shown: what belonged to the open one ends with it. */
+  function leaveChat() {
+    talk.end();
+    if (readingId) stopReading();
+    editing = null;
+    dropAnchor();
+  }
+
   function openNew() {
     stopStream();
     endTyping();
+    leaveChat();
     instant = false;
     nodes.clear();
     gates.clear();
@@ -1399,6 +1621,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!state.chat && state.chatStatus === 'idle') return;
     stopStream();
     endTyping();
+    leaveChat();
     instant = false;
     nodes.clear();
     gates.clear();
@@ -1414,11 +1637,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   function adoptChat(created, payload) {
     stopStream();
     endTyping();
+    leaveChat();
     instant = false;
     nodes.clear();
     gates.clear();
     clear(thread);
-    stick = true;
     const chat = { ...created, messages: Array.isArray(created.messages) ? created.messages : [] };
     set({ chat, chatStatus: 'ready', chatError: '', route: { name: 'chat', id: chat.id } });
     renderMode();
@@ -1435,12 +1658,16 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     resetDraftEffort(); // (the level chosen on the project's page went with the first message)
   }
 
-  async function send({ content, images, effort = chatLevel() }) {
-    if (sending) { composer.restore(content, images); return; }
+  /**
+   * Send a message (making the chat first on the new-chat screen). spoken: said in a voice
+   * conversation; onAssistant(id) learns the id of its reply before the reply starts. Resolves
+   * true when the message reached the PC.
+   */
+  async function send({ content, images, effort = chatLevel(), spoken = false, onAssistant = null }) {
+    if (sending) { composer.restore(content, images); return false; }
     sending = true;
     pendingStop = false;
     instant = false;
-    stick = true;
     let chat = null;
     let userMsg = null;
     let placeholder = null;
@@ -1465,7 +1692,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         // The chat is still opening (a slow connection): the message belongs in it, not in a new chat.
         notify('chat');
         await opening;
-        if (!state.chat) { giveBack(''); return; } // it couldn't be opened; the page says why
+        if (!state.chat) { giveBack(''); return false; } // it couldn't be opened; the page says why
       }
       chat = state.chat;
       const creating = !chat;
@@ -1474,14 +1701,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         chat = { id: '', title: '', starred: false, messages: [], _draft: true };
         set({ chat, chatStatus: 'ready' });
       }
-      userMsg = { id: localId('u'), role: 'user', content, images, createdAt: new Date().toISOString(), _local: true };
+      userMsg = { id: localId('u'), role: 'user', content, images, createdAt: new Date().toISOString(), _local: true, ...(spoken ? { spoken: true } : {}) };
       placeholder = { id: localId('a'), role: 'assistant', content: '', reasoning: '', pending: true, _local: true, modelName: modelInfo().name };
       chat.messages.push(userMsg, placeholder);
       chat.generating = true;
       notify('chat');
       renderMode();
       renderThread();
-      scrollToBottom();
+      anchorTurn(nodes.get(userMsg.id)?.el);
       if (creating) {
         let created;
         try {
@@ -1491,9 +1718,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(tools ? { tools } : {}) });
         } catch (err) {
           giveBack(err.message);
-          return;
+          return false;
         }
-        if (state.chat !== chat) { composer.restore(content, images); return; } // the owner moved on meanwhile
+        if (state.chat !== chat) { composer.restore(content, images); return false; } // the owner moved on meanwhile
         Object.assign(chat, created, { messages: chat.messages, generating: true });
         delete chat._draft;
         resetDraftTools();
@@ -1503,9 +1730,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       }
       let res;
       try {
-        res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/send`, { content, images, ...effortBody(effort) });
+        res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/send`, { content, images, ...effortBody(effort), ...(spoken ? { spoken: true } : {}) });
       } catch (err) {
-        if (state.chat !== chat) return;
+        if (state.chat !== chat) return false;
         const busy = err.status === 409; // the PC is already writing a reply in this chat
         giveBack(err.message);
         if (busy) {
@@ -1513,9 +1740,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           sending = false;
           connectStream(chat.id);
         }
-        return;
+        return false;
       }
-      if (state.chat !== chat) return;
+      if (state.chat !== chat) return false;
       adoptLevel(chat, effort); // (the PC keeps the level as the chat's own)
       // Adopt the server ids.
       const ui = chat.messages.indexOf(userMsg);
@@ -1530,10 +1757,12 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         placeholder.id = res.assistantId;
         delete placeholder._local;
       }
+      onAssistant?.(placeholder.id);
       refreshOwn();
       sending = false;
       connectStream(chat.id);
       if (pendingStop) stop();
+      return true;
     } finally {
       sending = false;
       pendingStop = false;
@@ -1559,7 +1788,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       if (state.chat !== chat) return;
       chat.queue = queueOf(res);
       renderQueue();
-      if (res.sent) reloadChat(chat.id); // (the reply had just finished: it went out at once)
+      if (res.sent) reloadChat(chat.id, { turn: true }); // (the reply had just finished: it went out at once)
       else announce(QUEUE_T.queued);
     } catch (err) {
       if (state.chat === chat) composer.restore(content, images);
@@ -1588,8 +1817,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     instant = false;
     chat.queue = queueOf(chat).filter((q) => q.id !== item.id);
     renderQueue(); // (the row goes at once, and the keyboard with it to the message box)
-    stick = true;
-    reloadChat(chat.id);
+    reloadChat(chat.id, { turn: true });
   }
 
   async function editQueued(item, content) {
@@ -1645,20 +1873,35 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }, 2000);
   }
 
-  /** Write the last reply again. force: 'web_search' makes its first step a web search; effort: its thinking level (else the chat's). */
-  async function regenerate({ force = '', effort = '' } = {}) {
+  /**
+   * Write a reply again: the last one, or ``message`` (an older reply: it and what came after it
+   * make way, and are kept as an earlier version). force: 'web_search' makes its first step a web
+   * search; effort: its thinking level (else the chat's).
+   */
+  async function regenerate({ force = '', effort = '', message = null } = {}) {
     const chat = state.chat;
     if (!chat || chat.generating || sending) return;
     if (!modelInfo().usable) {
       openModelPicker(composer.modelBtn, { placement: 'top-end' });
       return;
     }
-    const last = chat.messages[chat.messages.length - 1];
-    const removed = last && last.role === 'assistant' ? chat.messages.pop() : null;
+    const msgs = chat.messages;
+    let at = msgs.length;
+    while (at > 0 && msgs[at - 1].role === 'assistant') at -= 1; // (the replies at the end: the PC writes them again as one)
+    let older = false;
+    if (message) {
+      const i = msgs.findIndex((x) => x.id === message.id);
+      if (i < 0) return;
+      if (i < at) { at = i; older = true; }
+    }
+    const removed = msgs.slice(at);
     const placeholder = { id: localId('a'), role: 'assistant', content: '', reasoning: '', pending: true, _local: true };
-    chat.messages.push(placeholder);
+    // The versions it will have (the PC says for sure as the reply starts).
+    const v0 = versionsOf(removed[0]);
+    const count = removed.some((x) => x.content) ? Math.min(10, (v0 ? v0.count : 1) + 1) : (v0 ? v0.count : 0);
+    if (count >= 2) Object.assign(placeholder, { versionCount: count, version: count - 1 });
+    msgs.splice(at, removed.length, placeholder);
     chat.generating = true;
-    stick = true;
     sending = true;
     pendingStop = false;
     instant = false;
@@ -1667,9 +1910,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     notify('chat');
     renderThread();
     if (hadFocus) composer.focus();
+    const asked = at > 0 && msgs[at - 1].role === 'user' ? nodes.get(msgs[at - 1].id) : null;
+    anchorTurn(asked?.el);
     try {
       const level = effort || chatLevel(chat);
-      const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/regenerate`, { ...(force ? { force } : {}), ...effortBody(level) });
+      const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/regenerate`, {
+        ...(force ? { force } : {}), ...effortBody(level), ...(older ? { messageId: message.id } : {}),
+      });
       if (state.chat !== chat) return;
       adoptLevel(chat, level);
       if (res.assistantId) {
@@ -1683,8 +1930,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       if (pendingStop) stop();
     } catch (err) {
       if (state.chat !== chat) return;
-      chat.messages = chat.messages.filter((m) => m !== placeholder);
-      if (removed) chat.messages.push(removed);
+      const i = chat.messages.indexOf(placeholder);
+      if (i >= 0) chat.messages.splice(i, 1, ...removed);
       chat.generating = false;
       renderThread();
       toast(err.message, { kind: 'error' });
@@ -1693,6 +1940,373 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       pendingStop = false;
       notify('chat');
     }
+  }
+
+  // ---- message actions (ui/msgstate.js) ------------------------------------------------------
+
+  /** The PC answered a change with the whole chat: show it (it is this page's own doing). */
+  function adoptFresh(fresh) {
+    fresh.messages = fresh.messages || [];
+    set({ chat: fresh });
+    renderThread();
+    refreshOwn();
+  }
+
+  /** The chat can't be changed while a reply is being written in it. */
+  function changeable(chat) {
+    if (!chat || !chat.id || chat._draft) return false;
+    if (chat.generating || sending) { toast(MSG_T.busy); return false; }
+    return true;
+  }
+
+  // Editing a message of the person's: at most one at a time, in place of its bubble.
+  let editing = null; // {id, el, input}
+
+  function startEdit(m) {
+    const chat = state.chat;
+    if (!changeable(chat)) return;
+    if (editing) closeEdit();
+    const input = h('textarea', { class: 'msg-edit-input', rows: '1', 'aria-label': MSG_T.editLabel, spellcheck: 'true', autocomplete: 'off' });
+    input.value = m.content || '';
+    const cancelBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, MSG_T.cancel);
+    const sendBtn = h('button', { type: 'button', class: 'btn btn-primary btn-sm', 'data-kbd': kbd('enter') }, MSG_T.send);
+    const el = h('div', { class: 'msg-edit' }, input,
+      h('div', { class: 'msg-edit-bar' }, h('span', { class: 'msg-edit-hint' }, MSG_T.editHint), cancelBtn, sendBtn));
+    const size = () => {
+      input.style.height = 'auto';
+      input.style.height = `${Math.min(input.scrollHeight, Math.round(window.innerHeight * 0.5))}px`;
+    };
+    const sync = () => { sendBtn.disabled = !input.value.trim() && !(m.images || []).length; };
+    const submit = () => { if (!sendBtn.disabled) editMessage(m, input.value); };
+    input.addEventListener('input', () => { size(); sync(); });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeEdit(true);
+        return;
+      }
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      const withEnter = state.settings?.sendWithEnter !== false;
+      if (e.ctrlKey || e.metaKey || (withEnter && !e.shiftKey && !coarsePointer())) {
+        e.preventDefault();
+        submit();
+      }
+    });
+    cancelBtn.addEventListener('click', () => closeEdit(true));
+    sendBtn.addEventListener('click', submit);
+    editing = { id: m.id, el, input };
+    sync();
+    renderThread();
+    requestAnimationFrame(() => {
+      size();
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(input.value.length, input.value.length);
+      el.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    });
+  }
+
+  function closeEdit(refocus = false) {
+    const was = editing;
+    editing = null;
+    if (!was) return;
+    renderThread();
+    if (refocus) {
+      // Back to the Edit button of the message (or the message box).
+      const btn = thread.querySelector(`.msg[data-id="${CSS.escape(was.id)}"] [aria-label="${MSG_T.editLabel}"]`);
+      if (btn) btn.focus({ preventScroll: true });
+      else composer.focus();
+    }
+  }
+
+  /** Send an edited message: it is answered again, and the version before stays (‹ 1 / 2 ›). */
+  async function editMessage(m, content) {
+    const chat = state.chat;
+    if (!changeable(chat)) return;
+    if (!modelInfo().usable) {
+      openModelPicker(composer.modelBtn, { placement: 'top-end' });
+      return;
+    }
+    const text = String(content || '').replace(/\s+$/, '');
+    if (!text.trim() && !(m.images || []).length) { toast(MSG_T.emptyEdit); return; }
+    const i = chat.messages.findIndex((x) => x.id === m.id);
+    if (i < 0) { closeEdit(); return; }
+    const removed = chat.messages.slice(i);
+    const v = versionsOf(m);
+    const count = Math.min(10, (v ? v.count : 1) + 1);
+    const userMsg = { id: localId('u'), role: 'user', content: text, images: m.images, createdAt: new Date().toISOString(), _local: true, versionCount: count, version: count - 1 };
+    const placeholder = { id: localId('a'), role: 'assistant', content: '', reasoning: '', pending: true, _local: true, modelName: modelInfo().name };
+    editing = null;
+    chat.messages.splice(i, removed.length, userMsg, placeholder);
+    chat.generating = true;
+    sending = true;
+    pendingStop = false;
+    instant = false;
+    notify('chat');
+    renderThread();
+    anchorTurn(nodes.get(userMsg.id)?.el);
+    composer.focus();
+    try {
+      const level = chatLevel(chat);
+      const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/messages/${encodeURIComponent(m.id)}/edit`, { content: text, ...effortBody(level) });
+      if (state.chat !== chat) return;
+      adoptLevel(chat, level);
+      const ui = chat.messages.indexOf(userMsg);
+      if (ui >= 0 && res.message) {
+        const node = nodes.get(userMsg.id);
+        if (node) { nodes.delete(userMsg.id); nodes.set(res.message.id, node); }
+        chat.messages[ui] = res.message;
+      }
+      if (res.assistantId) {
+        const node = nodes.get(placeholder.id);
+        if (node) { nodes.delete(placeholder.id); nodes.set(res.assistantId, node); }
+        placeholder.id = res.assistantId;
+        delete placeholder._local;
+      }
+      refreshOwn();
+      sending = false;
+      connectStream(chat.id);
+      if (pendingStop) stop();
+    } catch (err) {
+      if (state.chat !== chat) return;
+      const at = chat.messages.indexOf(userMsg);
+      if (at >= 0) chat.messages.splice(at, chat.messages.length - at, ...removed);
+      chat.generating = false;
+      sending = false;
+      renderThread();
+      toast(err.message, { kind: 'error' });
+      // What was written comes back in the editor, so nothing is lost.
+      const back = chat.messages.find((x) => x.id === m.id);
+      if (back && err.status !== 404) {
+        startEdit(back);
+        if (editing) { editing.input.value = text; editing.input.dispatchEvent(new Event('input')); }
+      }
+    } finally {
+      sending = false;
+      pendingStop = false;
+      notify('chat');
+    }
+  }
+
+  async function deleteMsg(m) {
+    const chat = state.chat;
+    if (!changeable(chat)) return;
+    const ok = await confirmDialog({ title: MSG_T.deleteTitle, message: deleteText(chat, m), confirm: MSG_T.delete, danger: true });
+    if (!ok || state.chat !== chat || !changeable(chat)) return;
+    if (readingId === m.id) stopReading();
+    const before = chat.messages;
+    chat.messages = withoutMessage(before, m);
+    renderThread();
+    try {
+      const fresh = await api.del(`/api/chats/${encodeURIComponent(chat.id)}/messages/${encodeURIComponent(m.id)}`);
+      if (state.chat !== chat) return;
+      adoptFresh(fresh);
+      announce(MSG_T.deleted);
+      composer.focus();
+    } catch (err) {
+      if (state.chat === chat) { chat.messages = before; renderThread(); }
+      toast(err.message, { kind: 'error' });
+      if (err.status === 404 && state.chat === chat) reloadChat(chat.id);
+    }
+  }
+
+  /** Show another version of the place where ``m`` is (‹ and ›). focusKey: the arrow to keep the keyboard on. */
+  async function showVersion(m, version, focusKey = '') {
+    const chat = state.chat;
+    if (!changeable(chat)) return;
+    const at = chat.messages.findIndex((x) => x.id === m.id);
+    try {
+      const fresh = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/messages/${encodeURIComponent(m.id)}/version`, { version });
+      if (state.chat !== chat) return;
+      if (readingId) stopReading();
+      adoptFresh(fresh);
+      const shown = fresh.messages[at];
+      const v = versionsOf(shown);
+      if (v) announce(versionLabel(v));
+      if (shown && focusKey) {
+        const btn = thread.querySelector(`.msg[data-id="${CSS.escape(shown.id)}"] [data-focus-key="${focusKey}"]`);
+        if (btn && !btn.disabled) btn.focus({ preventScroll: true });
+        else thread.querySelector(`.msg[data-id="${CSS.escape(shown.id)}"] .ver-btn:not(:disabled)`)?.focus({ preventScroll: true });
+      }
+    } catch (err) {
+      toast(err.message, { kind: 'error' });
+      if (err.status === 404 && state.chat === chat) reloadChat(chat.id);
+    }
+  }
+
+  // ---- thumbs up and down --------------------------------------------------------------------
+
+  /** Save the reaction of reply ``m`` (null takes it back). Shown at once; put back if the PC refuses. */
+  async function saveReaction(m, body) {
+    const chat = state.chat;
+    if (!chat || !chat.id) return false;
+    const prev = m.reaction;
+    if (body && body.value) m.reaction = { ...body, at: new Date().toISOString() };
+    else delete m.reaction;
+    scheduleRender();
+    try {
+      const res = await api.put(`/api/chats/${encodeURIComponent(chat.id)}/messages/${encodeURIComponent(m.id)}/reaction`, body || { value: null });
+      const cur = state.chat === chat ? findMsg(m.id) : null;
+      if (cur) {
+        if (res?.message?.reaction) cur.reaction = res.message.reaction;
+        else delete cur.reaction;
+      }
+      refreshOwn();
+      scheduleRender();
+      return true;
+    } catch (err) {
+      const cur = state.chat === chat ? findMsg(m.id) : null;
+      if (cur) {
+        if (prev) cur.reaction = prev;
+        else delete cur.reaction;
+        scheduleRender();
+      }
+      toast(err.message, { kind: 'error' });
+      return false;
+    }
+  }
+
+  /**
+   * A thumb was pressed. The one that is on already takes the reaction back. A thumbs up counts at
+   * once and offers a note; a thumbs down asks what went wrong first (Skip saves it without).
+   */
+  async function react(node, value) {
+    const m = node.msg;
+    if (!m || m.pending) return;
+    const cur = reactionOf(m);
+    if (cur && cur.value === value) {
+      await saveReaction(m, null);
+      announce(MSG_T.undoReaction);
+      return;
+    }
+    const anchor = value === 'up' ? node.upBtn : node.downBtn;
+    if (value === 'up') {
+      if (!(await saveReaction(m, reactionBody('up')))) return;
+      announce(MSG_T.good);
+    }
+    openFeedback(anchor, m, value);
+  }
+
+  function openFeedback(anchor, m, value) {
+    const down = value === 'down';
+    const picked = new Set();
+    const chips = down ? REASONS.map((reason) => {
+      const chip = h('button', { type: 'button', class: 'fb-chip', 'aria-pressed': 'false' }, reason);
+      chip.addEventListener('click', () => {
+        if (picked.has(reason)) picked.delete(reason);
+        else picked.add(reason);
+        chip.setAttribute('aria-pressed', String(picked.has(reason)));
+        sync();
+      });
+      return chip;
+    }) : [];
+    const note = h('textarea', { class: 'textarea fb-note', rows: '3', maxlength: String(MAX_NOTE), 'aria-label': down ? MSG_T.downPlaceholder : MSG_T.upPlaceholder, placeholder: down ? MSG_T.downPlaceholder : MSG_T.upPlaceholder });
+    const skipBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, MSG_T.skip);
+    const saveBtn = h('button', { type: 'button', class: 'btn btn-primary btn-sm' }, down ? MSG_T.sendFeedback : MSG_T.save);
+    const titleId = `fb-${Math.random().toString(36).slice(2, 8)}`;
+    const panel = h('div', { class: 'feedback' },
+      h('div', { class: 'fb-title', id: titleId }, down ? MSG_T.downTitle : MSG_T.upTitle),
+      down ? h('div', { class: 'fb-chips', role: 'group', 'aria-label': 'Reasons' }, chips) : null,
+      note,
+      h('div', { class: 'fb-foot' }, h('span', { class: 'fb-learns' }, icon('lock', 12), MSG_T.learns), skipBtn, saveBtn));
+    let done = false;
+    const sync = () => { saveBtn.disabled = !down && !note.value.trim(); };
+    const finish = async (body) => {
+      if (done) return;
+      done = true;
+      pop.close();
+      if (!body) return;
+      if (await saveReaction(m, body)) {
+        if (body.value === 'down' || body.note) toast(MSG_T.thanks, { kind: 'success' });
+      }
+    };
+    note.addEventListener('input', sync);
+    note.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveBtn.click(); }
+    });
+    // Skip: a thumbs down is still saved, without words; a thumbs up already was.
+    skipBtn.addEventListener('click', () => finish(down ? reactionBody('down') : null));
+    saveBtn.addEventListener('click', () => finish(reactionBody(value, [...picked], note.value)));
+    const pop = openPopover(anchor, panel, { placement: 'bottom-start', width: 380, title: down ? MSG_T.downTitle : MSG_T.upTitle, label: down ? MSG_T.downTitle : MSG_T.upTitle, className: 'feedback-pop', onClose: () => { done = true; } });
+    pop.pop.setAttribute('aria-labelledby', titleId);
+    sync();
+    requestAnimationFrame(() => (down ? chips[0] : note)?.focus({ preventScroll: true }));
+  }
+
+  // ---- read aloud --------------------------------------------------------------------------
+
+  let readingId = ''; // the reply being read aloud
+  const reader = new Speaker({
+    onState: (st) => { if (st === 'idle' && readingId) { readingId = ''; scheduleRender(); } },
+    onError: (message, fatal) => { toast(message, { kind: fatal ? 'warning' : 'error' }); },
+  });
+
+  function stopReading() {
+    readingId = '';
+    reader.stop();
+    scheduleRender();
+  }
+
+  async function readAloud(m) {
+    if (readingId === m.id) { stopReading(); return; }
+    const status = state.status;
+    const action = speechAction(status);
+    if (action === 'off') { toast(TALK_T.off); return; }
+    if (action === 'unavailable') { toast(status?.speech?.message || TALK_T.unavailable, { kind: 'warning' }); return; }
+    if (action === 'wait') { toast(TALK_T.readInstalling(status?.speech?.progress)); return; }
+    if (action === 'setup') {
+      const s = status?.speech || {};
+      const ok = await confirmDialog({ title: TALK_T.readSetupTitle, message: `${s.state === 'failed' && s.message ? `${s.message} ` : ''}${TALK_T.readSetupMessage(s.downloadMB)}`, confirm: TALK_T.setupConfirm });
+      if (!ok) return;
+      try {
+        await api.post('/api/speech/install', {});
+        toast(TALK_T.readInstalling(0));
+      } catch (err) {
+        toast(err.message, { kind: 'error' });
+      }
+      return;
+    }
+    const list = sentences(m.content || '', true);
+    if (!list.length) { toast(TALK_T.nothingToRead); return; }
+    reader.stop();
+    reader.unlock(); // (inside the press: phones allow sound only after one)
+    readingId = m.id;
+    const language = scriptLanguage(m.content);
+    for (const sentence of list) reader.say(sentence, { language });
+    reader.end();
+    scheduleRender();
+  }
+
+  // ---- voice conversations -----------------------------------------------------------------
+
+  /** The conversation button in the message box. */
+  function startTalk() {
+    if (talk.active) return;
+    if (!modelInfo().usable) {
+      openModelPicker(composer.modelBtn, { placement: 'top-end' });
+      return;
+    }
+    if (screenRunning()) { toast(SCREEN_T.sendLocked); return; }
+    if (readingId) stopReading();
+    talk.press();
+  }
+
+  /** A turn of the conversation, sent as a spoken message. */
+  async function sendSpoken(text, onAssistant) {
+    if (!modelInfo().usable) {
+      toast(TALK_T.noModel, { kind: 'warning' });
+      return false;
+    }
+    return send({ content: text, images: [], spoken: true, onAssistant });
+  }
+
+  /** The reply the conversation waits for, as the open chat has it now (after a reload, an idle stream). */
+  function feedTalk() {
+    const id = talk.replyId;
+    if (!id || !state.chat) return;
+    const m = findMsg(id);
+    if (m) talk.reply(m, !m.pending && !state.chat.generating);
+    else if (!state.chat.generating) talk.reply({ id, content: '' }, true); // (deleted on another device)
   }
 
   /** Load the open chat again when the PC has something this page doesn't show (written from another device). */
@@ -1704,8 +2318,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       if (!cur || cur.id !== fresh.id || cur.generating || sending) return;
       fresh.messages = fresh.messages || [];
       if (!fresh.generating && fresh.updatedAt === cur.updatedAt && fresh.messages.length === cur.messages.length) return;
+      const started = newTurn(cur, fresh, false);
       set({ chat: fresh });
       renderThread();
+      if (started) anchorTurn(nodes.get(started)?.el);
       if (fresh.generating) connectStream(fresh.id);
     }).catch(() => {});
   }
