@@ -10,7 +10,7 @@ import { h, icon, iconButton, clear, kbd, timeAgo, coarsePointer, announce, usin
 import { state, set, on, notify, navigate } from './store.js';
 import { openMenu, openModal, confirmDialog, choiceDialog, promptDialog } from './overlay.js';
 import { toast } from './toasts.js';
-import { createComposer } from './composer.js';
+import { createComposer, modelInfo } from './composer.js';
 import { newChatTools, resetDraftTools } from './toolsmenu.js';
 import { setFileSourceOpener } from './steps.js';
 import { chatTitle, refreshChats, hideChats } from './chatops.js';
@@ -26,6 +26,9 @@ import { openMemory } from './memory.js';
 import { memorySupported } from './memorystate.js';
 import { artifactPanel } from './artifacts.js';
 import { artifactIcon, describeArtifact } from './artifactparse.js';
+import { setUpTalk } from './talk.js';
+import { talkAction } from './talkstate.js';
+import { screenRunning, T as SCREEN_T } from './screenstate.js';
 
 const enc = encodeURIComponent;
 const LIB_ICONS = { page: 'globe', image: 'image', doc: 'fileText', code: 'code' };
@@ -385,7 +388,7 @@ function download(projectId, f) {
 // The two pages
 // ---------------------------------------------------------------------------------------------
 
-export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker, newChat, startChat }) {
+export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker, newChat, startChat, readyTalk = null, talkChat = null }) {
   // ---- top bar (the same controls as on a chat) ------------------------------------------
   const menuBtn = iconButton('menu', 'Open chats', { cls: 'only-phone', onClick: () => openDrawer() });
   const expandBtn = iconButton('sidebar', 'Open sidebar', { cls: 'only-desktop', kbd: kbd('mod', 'B'), onClick: () => toggleSidebar() });
@@ -513,6 +516,7 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
     busy: () => starting,
     placeholder: T.placeholder,
     onFiles: (files) => { if (projectId) queueUploads(projectId, files); },
+    onTalk: talkChat ? () => talkHere() : null,
   });
   const back = h('a', { class: 'proj-back', href: '#/projects' }, icon('chevronLeft', 16), 'Projects');
   const head = h('div', { class: 'proj-head' });
@@ -561,6 +565,13 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
   let renaming = false;
   let filesSheet = null;
 
+  /** The chat a message typed here goes into: the project chat, or a new chat in the project. */
+  function makeChat(p) {
+    if (useProjectChat()) return projectChat(p.id);
+    const tools = newChatTools();
+    return api.post('/api/chats', { title: '', systemPrompt: '', projectId: p.id, ...(tools ? { tools } : {}) });
+  }
+
   async function start(payload) {
     const p = state.project;
     if (!p || starting) { composer.restore(payload.content, payload.images); return; }
@@ -568,12 +579,7 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
     composer.update();
     let created;
     try {
-      if (useProjectChat()) {
-        created = await projectChat(p.id);
-      } else {
-        const tools = newChatTools();
-        created = await api.post('/api/chats', { title: '', systemPrompt: '', projectId: p.id, ...(tools ? { tools } : {}) });
-      }
+      created = await makeChat(p);
     } catch (err) {
       composer.restore(payload.content, payload.images);
       if (err.status === 404) showGone();
@@ -585,6 +591,40 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
     }
     resetDraftTools();
     startChat(created, payload);
+  }
+
+  /**
+   * The sound-wave button: a voice conversation where a message typed here would go. In the
+   * project chat it starts once the chat column shows it (found, or made the first time); for a
+   * new chat it starts at once on the new-chat screen, and the chat is made in the project when
+   * the person first speaks.
+   */
+  async function talkHere() {
+    const p = state.project;
+    if (!p || starting) return;
+    if (!modelInfo().usable) {
+      openModelPicker(composer.modelBtn, { placement: 'top-end' });
+      return;
+    }
+    if (screenRunning()) { toast(SCREEN_T.sendLocked); return; }
+    if (talkAction(state.status) !== 'talk') { setUpTalk(state.status); return; }
+    readyTalk?.(); // (inside the press: phones allow sound only after one)
+    if (!useProjectChat()) { talkChat(null, p.id); return; }
+    starting = true;
+    composer.update();
+    let created;
+    try {
+      created = await projectChat(p.id);
+    } catch (err) {
+      if (err.status === 404) showGone();
+      else toast(err.message, { kind: 'error' });
+      return;
+    } finally {
+      starting = false;
+      composer.update();
+    }
+    if (mode !== 'project' || projectId !== p.id) return; // the person went elsewhere meanwhile
+    talkChat(created, p.id);
   }
 
   function nameEditor(p) {

@@ -101,6 +101,32 @@ class Mic {
 }
 
 /**
+ * A press of a conversation button while Oracle can't talk yet (talkAction is not "talk"): say
+ * why, or ask once and download what is missing. (The button on a project's page uses it too.)
+ */
+export async function setUpTalk(status = state.status) {
+  const action = talkAction(status);
+  if (action === 'talk') return;
+  if (action === 'off') { toast(T.off); return; }
+  if (action === 'unavailable') { toast(status?.speech?.message || status?.voice?.message || T.unavailable, { kind: 'warning' }); return; }
+  if (action === 'wait') { toast(T.installing(installProgress(status))); return; }
+  const parts = missingParts(status);
+  const failed = [status?.voice, status?.speech].filter((x) => x && x.state === 'failed' && x.message).map((x) => x.message);
+  const ok = await confirmDialog({
+    title: T.setupTitle,
+    message: `${failed.length ? `${failed.join(' ')} ` : ''}${T.setupMessage(partsText(parts))}`,
+    confirm: T.setupConfirm,
+  });
+  if (!ok) return;
+  try {
+    for (const p of parts) await api.post(p.what === 'voice' ? '/api/voice/install' : '/api/speech/install', {});
+    toast(T.installing(0));
+  } catch (err) {
+    toast(err.message, { kind: 'error' });
+  }
+}
+
+/**
  * The conversation and its panel.
  * send(text, onAssistant): send a spoken message in the open chat (made when there is none);
  *   onAssistant(id) is told the id of its reply before the reply starts. Resolves true when sent.
@@ -542,26 +568,8 @@ export function createTalk({ send, stopReply, generating, onStart = () => {}, on
 
   /** The conversation button: talk, or first set up what is missing (or say why it can't). */
   async function press() {
-    const status = state.status;
-    const action = talkAction(status);
-    if (action === 'talk') { await start(); return; }
-    if (action === 'off') { toast(T.off); return; }
-    if (action === 'unavailable') { toast(status?.speech?.message || status?.voice?.message || T.unavailable, { kind: 'warning' }); return; }
-    if (action === 'wait') { toast(T.installing(installProgress(status))); return; }
-    const parts = missingParts(status);
-    const failed = [status?.voice, status?.speech].filter((x) => x && x.state === 'failed' && x.message).map((x) => x.message);
-    const ok = await confirmDialog({
-      title: T.setupTitle,
-      message: `${failed.length ? `${failed.join(' ')} ` : ''}${T.setupMessage(partsText(parts))}`,
-      confirm: T.setupConfirm,
-    });
-    if (!ok) return;
-    try {
-      for (const p of parts) await api.post(p.what === 'voice' ? '/api/voice/install' : '/api/speech/install', {});
-      toast(T.installing(0));
-    } catch (err) {
-      toast(err.message, { kind: 'error' });
-    }
+    if (talkAction(state.status) === 'talk') { await start(); return; }
+    await setUpTalk();
   }
 
   return {
@@ -570,6 +578,8 @@ export function createTalk({ send, stopReply, generating, onStart = () => {}, on
     start,
     end,
     reply: onReply,
+    /** Inside the press of a conversation button that starts it a moment later (a project's page): phones allow sound only after one. */
+    unlock: () => speaker.unlock(),
     get active() { return active; },
     /** The id of the reply being said, if any (chat.js hands over its end after a reload). */
     get replyId() { return reply?.id || ''; },

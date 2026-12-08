@@ -16,7 +16,7 @@ import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workL
 import { webState, newChatTools, resetDraftTools } from './toolsmenu.js';
 import { effortBody, effortSupported, chatLevel, adoptLevel, resetDraftEffort, retryLabel, isLevel } from './effort.js';
 import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './chatops.js';
-import { projectsSupported, projectName } from './projectops.js';
+import { projectsSupported, projectName, loadProjects } from './projectops.js';
 import { openMoveDialog, filesOnChat } from './projects.js';
 import { createQueue } from './queue.js';
 import { queueOf, T as QUEUE_T } from './queuestate.js';
@@ -207,6 +207,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   let pendingStop = false;
   let opening = null; // the chat being loaded by openChat (a promise), null when none is
   let ownUntil = 0; // until then, news about the open chat in the chat list is this page's own doing
+  // The new chat on the new-chat screen is made in this project (its id): a voice conversation
+  // started on the project's page, for a new chat there (talkNew). '' for an ordinary new chat.
+  let newIn = '';
+  let askedFor = ''; // the project the top bar asked the list for (see renderTopbar)
 
   // The conversation's scrollbar gutters (one on each side) narrow its text column; the composer
   // below has no scrollbar, so it gets the same amount as padding and both share their edges.
@@ -225,12 +229,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     newBtnDesktop.hidden = !collapsed;
     topMark.hidden = !collapsed;
     const own = inChat ? chatKind(chat) : '';
+    // (A new chat that will be made in a project: "Project / New chat", nothing to rename yet.)
+    const drafting = !inChat && !!newIn;
     if (!renaming) {
-      titleBtn.hidden = !inChat;
+      titleBtn.hidden = !inChat && !drafting;
       titleMenuBtn.hidden = !inChat || own === 'project-chat';
-      titleText.textContent = inChat ? chatTitle(chat) : '';
-      titleBtn.disabled = own === 'project-chat';
-      if (own === 'project-chat') titleBtn.removeAttribute('data-tip');
+      titleText.textContent = inChat ? chatTitle(chat) : drafting ? 'New chat' : '';
+      titleBtn.disabled = own === 'project-chat' || drafting;
+      if (own === 'project-chat' || drafting) titleBtn.removeAttribute('data-tip');
       else titleBtn.dataset.tip = 'Rename';
     }
     threadBar.render(inChat ? chat : null);
@@ -238,7 +244,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const words = own === 'project-chat' ? THREAD_T.placeholder
       : own === 'thread' ? (threadState(chat) === 'waiting' ? 'Type your answer' : 'Write to this thread') : 'How can I help you today?';
     if (box && box.placeholder !== words) box.placeholder = words;
-    const project = inChat && chat.projectId && projectsSupported() ? state.projects.find((p) => p.id === chat.projectId) : null;
+    const projectId = inChat ? chat.projectId : drafting ? newIn : '';
+    const project = projectId && projectsSupported() ? state.projects.find((p) => p.id === projectId) : null;
+    if (projectId && !project && projectsSupported() && askedFor !== projectId) {
+      // (A project made since the list was fetched, on another device, or the page was opened at
+      // its address: the list is asked for again, once, and the name shows when it is there.)
+      askedFor = projectId;
+      loadProjects();
+    }
     crumb.hidden = !project || renaming;
     topbar.classList.toggle('in-project', !!project);
     if (project) {
@@ -1591,18 +1604,22 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     talk.end();
     if (readingId) stopReading();
     editing = null;
+    newIn = '';
     dropAnchor();
   }
 
-  function openNew() {
+  /** The new-chat screen. keepDraft: the switches and level chosen for the new chat stay (they were chosen on a project's page for it). */
+  function openNew({ keepDraft = false } = {}) {
     stopStream();
     endTyping();
     leaveChat();
     instant = false;
     nodes.clear();
     gates.clear();
-    resetDraftTools();
-    resetDraftEffort(); // (a new chat starts at Auto)
+    if (!keepDraft) {
+      resetDraftTools();
+      resetDraftEffort(); // (a new chat starts at Auto)
+    }
     clear(thread);
     if (artPanel.source()) artPanel.close({ restore: false });
     set({ chat: null, chatStatus: 'idle', chatError: '' });
@@ -1618,7 +1635,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
 
   /** A project's page is shown instead: let go of the open chat (its reply goes on on the PC). */
   function park() {
-    if (!state.chat && state.chatStatus === 'idle') return;
+    if (!state.chat && state.chatStatus === 'idle') {
+      leaveChat(); // (a voice conversation on the new-chat screen ends too: its microphone is let go)
+      return;
+    }
     stopStream();
     endTyping();
     leaveChat();
@@ -1632,9 +1652,12 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
 
   /**
    * The first message of a chat started on a project's page: the page made the chat (created, in
-   * the project); it opens here and the message is sent as in any chat.
+   * the project); it opens here and the message is sent as in any chat. With no message (payload
+   * null) the chat opens for a voice conversation (talkIn), at its end as openChat would show it.
    */
   function adoptChat(created, payload) {
+    // (The level chosen on the project's page goes with the first message, or with what is said.)
+    const level = chatLevel(null);
     stopStream();
     endTyping();
     leaveChat();
@@ -1643,19 +1666,47 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     gates.clear();
     clear(thread);
     const chat = { ...created, messages: Array.isArray(created.messages) ? created.messages : [] };
+    if (!payload) adoptLevel(chat, level);
     set({ chat, chatStatus: 'ready', chatError: '', route: { name: 'chat', id: chat.id } });
     renderMode();
     navigate(`#/chat/${encodeURIComponent(chat.id)}`);
     refreshChats();
-    if (chat.generating) {
-      // (The project chat is answering a thread's report: the message waits its turn.)
-      connectStream(chat.id);
+    if (chat.generating || !payload) {
+      // (The project chat may be answering a thread's report: a message waits its turn.)
+      renderLimit = chat.messages.length > 40 ? 24 : Infinity;
+      landing = chat.generating ? 'turn' : 'end';
+      if (chat.generating) connectStream(chat.id);
       renderThread();
-      queueMessage(payload);
+      if (payload) queueMessage(payload);
     } else {
       send(payload);
     }
-    resetDraftEffort(); // (the level chosen on the project's page went with the first message)
+    resetDraftEffort();
+  }
+
+  // ---- a voice conversation started on a project's page (ui/projects.js) --------------------
+
+  /** Inside the press of its button: the conversation starts a moment later, and phones allow sound only after a press. */
+  function readyTalk() {
+    talk.unlock();
+  }
+
+  /** In the project chat (or another chat the page made or found for it): it opens here and the conversation starts. */
+  function talkIn(created) {
+    adoptChat(created, null);
+    talk.start();
+  }
+
+  /**
+   * In a new chat of the project: the new-chat screen, with the switches and level chosen on the
+   * project's page; the chat is made in the project when the person first speaks (or sends), so
+   * a conversation ended before that leaves no empty chat behind.
+   */
+  function talkNew(projectId) {
+    openNew({ keepDraft: true });
+    newIn = projectId;
+    renderTopbar();
+    talk.start();
   }
 
   /**
@@ -1715,7 +1766,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           // A switch changed in the menu before the chat existed goes with it; otherwise the PC
           // applies "On in new chats" (it does so only for an app that sends "tools").
           const tools = newChatTools();
-          created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(tools ? { tools } : {}) });
+          created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(newIn ? { projectId: newIn } : {}), ...(tools ? { tools } : {}) });
         } catch (err) {
           giveBack(err.message);
           return false;
@@ -1723,6 +1774,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         if (state.chat !== chat) { composer.restore(content, images); return false; } // the owner moved on meanwhile
         Object.assign(chat, created, { messages: chat.messages, generating: true });
         delete chat._draft;
+        newIn = '';
         resetDraftTools();
         resetDraftEffort();
         notify('chat');
@@ -2414,6 +2466,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     newChat,
     park,
     adoptChat,
+    readyTalk,
+    talkIn,
+    talkNew,
     stop,
     resume,
     get generating() { return !!state.chat?.generating; },

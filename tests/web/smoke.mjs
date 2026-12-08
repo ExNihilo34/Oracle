@@ -5236,10 +5236,15 @@ async function actionsPart(browser, base, P) {
 // Oracle 2.2: voice conversations, with a microphone the test makes talk
 // ---------------------------------------------------------------------------------------------
 
-/** (Page script.) getUserMedia gives a 220 Hz tone that window.__voice(true|false) turns on and off. */
+/**
+ * (Page script.) getUserMedia gives a 220 Hz tone that window.__voice(true|false) turns on and off.
+ * window.__micOn(): is a microphone it gave still open?
+ */
 function fakeMicrophone() {
   const md = navigator.mediaDevices;
   if (!md) return;
+  const given = [];
+  window.__micOn = () => given.some((s) => s.getTracks().some((t) => t.readyState === 'live'));
   md.getUserMedia = async () => {
     const ac = new AudioContext();
     const osc = ac.createOscillator();
@@ -5251,6 +5256,7 @@ function fakeMicrophone() {
     gain.connect(out);
     osc.start();
     window.__voice = (on) => { gain.gain.value = on ? 0.5 : 0; };
+    given.push(out.stream);
     return out.stream;
   };
 }
@@ -5404,6 +5410,68 @@ async function talkPart(base, P) {
       await panel.waitFor({ state: 'hidden' });
       await composer(page).waitFor();
       assert(await talkBtn.isVisible(), 'the sound-wave button is gone');
+    });
+
+    await step(page, P, 'talk: on a project’s page: in the project chat, or in a new chat made only once you speak', async () => {
+      const proj = await postJSON(base, '/api/projects', { name: `Garden ${P}` });
+      const projTalk = page.locator('.proj-composer .talk-start');
+      const inProject = async () => (await (await fetch(`${base}/api/chats`)).json()).filter((c) => c.projectId === proj.id);
+      const topText = async () => {
+        await page.locator('.topbar-crumb').waitFor(); // (the page was opened at the project's address: the name comes with the list)
+        return `${await page.locator('.topbar-project').innerText()} / ${await page.locator('.topbar-title').innerText()}`;
+      };
+      const micOn = () => page.evaluate(() => window.__micOn());
+      const hash = () => page.evaluate(() => location.hash);
+      const endTalk = async () => {
+        if (phone) await tap(panel.locator('.talk-end'));
+        else await page.keyboard.press('Escape');
+        await panel.waitFor({ state: 'hidden' });
+      };
+      await page.evaluate((id) => { location.hash = `#/project/${id}`; }, proj.id);
+      await projTalk.waitFor();
+      // The project chat (made the first time): it opens and the conversation goes on there.
+      await tap(projTalk);
+      await waitPhase('listening');
+      const pc = await pcChat();
+      assert(pc.kind === 'project-chat' && pc.projectId === proj.id, `the conversation is in ${JSON.stringify({ kind: pc.kind, projectId: pc.projectId })}`);
+      assert(await topText() === `Garden ${P} / Project chat`, `the top bar says ${await topText()}`);
+      await shot(page, S, 'project-chat');
+      await say(1600);
+      await until(async () => (await spokenMessages()).length === 1, 'the spoken message in the project chat', 15000);
+      await waitPhase('listening', 40000);
+      await page.goBack();
+      await projTalk.waitFor();
+      await until(async () => !(await micOn()), 'the microphone to be let go on the project’s page');
+      // A new chat of the project: the new-chat screen, and nothing is made until something is said.
+      await tap(page.locator('.proj-target').getByRole('radio', { name: 'New chat' }));
+      const before = (await inProject()).length;
+      await tap(projTalk);
+      await waitPhase('listening');
+      assert(await hash() === '#/new' && await topText() === `Garden ${P} / New chat`, `${await hash()}, the top bar says ${await topText()}`);
+      await shot(page, S, 'project-new-chat');
+      await endTalk();
+      assert((await inProject()).length === before, 'a chat was made with nothing said');
+      // Started again there and left for Projects before a word: it ends, microphone and all.
+      await tap(talkBtn);
+      await waitPhase('listening');
+      await page.evaluate(() => { location.hash = '#/projects'; });
+      await page.locator('.proj-list').waitFor();
+      await until(async () => !(await micOn()), 'the microphone to be let go on the Projects page');
+      // Now said: the chat is made in the project.
+      await page.evaluate((id) => { location.hash = `#/project/${id}`; }, proj.id);
+      await projTalk.waitFor();
+      await tap(projTalk);
+      await waitPhase('listening');
+      await say(1600);
+      await until(async () => /^#\/chat\//.test(await hash()), 'the new chat to be made', 15000);
+      await waitPhase('listening', 40000);
+      const made = await pcChat();
+      assert(made.projectId === proj.id && made.kind !== 'project-chat' && made.messages.some((m) => m.spoken === true),
+        `the new chat: ${JSON.stringify({ projectId: made.projectId, kind: made.kind, messages: made.messages.length })}`);
+      assert((await inProject()).length === before + 1, 'more than one chat was made');
+      assert((await topText()).startsWith(`Garden ${P} / `), `the top bar says ${await topText()}`);
+      await endTalk();
+      await composer(page).waitFor();
     });
 
     await step(page, P, 'talk: hold to talk', async () => {
