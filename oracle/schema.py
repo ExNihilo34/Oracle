@@ -382,6 +382,23 @@ class MessageStats(TypedDict, total=False):
     steps: int  # model calls in this reply (absent or 1 = a plain reply)
 
 
+# Message actions (Oracle 2.2): what a thumbs down can say was wrong (Reaction.reasons).
+FEEDBACK_REASONS = ("Not true", "Didn't do what I asked", "Too long", "Too short", "Should have searched the web",
+                    "Hard to follow", "Other")
+MAX_FEEDBACK_NOTE = 500
+MAX_VERSIONS = 10  # versions kept at one place in a chat; the oldest goes first
+
+
+class Reaction(TypedDict, total=False):
+    """The person's thumbs up or down on a reply (Message.reaction). Oracle learns from it: the
+    next reply in the chat sees it, and so does Oracle's memory when it updates itself."""
+
+    value: str  # "up" | "down"
+    reasons: list[str]  # down only: some of FEEDBACK_REASONS
+    note: str  # what they wrote (at most MAX_FEEDBACK_NOTE characters)
+    at: str  # when
+
+
 class Message(TypedDict, total=False):
     id: str
     role: Literal["user", "assistant", "system"]
@@ -404,6 +421,10 @@ class Message(TypedDict, total=False):
     retryEffort: str  # assistant: the level its "used all its room for thinking" error suggests trying
     artifacts: list[ArtifactRef]  # assistant: the artifacts in this reply's text, in order (Oracle 2.1)
     spoken: bool  # user messages: said aloud in a voice conversation (Oracle 2.2); absent = typed
+    # Message actions (Oracle 2.2). In the API (never stored like this):
+    versionCount: int  # this message has other versions (an edited message, a retried reply): 2 or more
+    version: int  # which of them is shown, from 0 (the oldest)
+    reaction: Reaction  # assistant: the person's thumbs up or down
 
 
 # ---------------------------------------------------------------------------
@@ -914,7 +935,20 @@ class Backend(Protocol):
         level, else one of EFFORTS, which also becomes the chat's level. ``spoken``: the message
         was said in a voice conversation (the reply is written to be heard)."""
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
-                         effort: Optional[str] = None) -> str: ...
+                         effort: Optional[str] = None, message_id: str = "") -> str:
+        """Write a reply again: the last one, or ``message_id`` (any reply: the chat branches
+        there). What was there before is kept as another version."""
+    # Message actions (Oracle 2.2)
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, from_pc: bool = False,
+                           via: str = "", force: str = "", effort: Optional[str] = None) -> tuple[Message, str]:
+        """Change one of the person's messages and answer it again (the old one, and all that
+        followed it, stays as another version). Returns what send_message returns."""
+    async def delete_message(self, chat_id: str, message_id: str) -> Chat:
+        """Delete a message (the person's goes with Oracle's reply to it); where it has other
+        versions, only the one shown. Returns the chat."""
+    async def show_version(self, chat_id: str, message_id: str, version: int) -> Chat: ...
+    async def react(self, chat_id: str, message_id: str, reaction: Optional[dict]) -> Message:
+        """A thumbs up or down on a reply (Reaction), or None to take it back. Returns the reply."""
     async def stop_generation(self, chat_id: str) -> None: ...
     def stream_chat(self, chat_id: str) -> AsyncIterator[StreamEvent]: ...
 

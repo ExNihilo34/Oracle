@@ -324,7 +324,8 @@ class App:
             sees_pictures=self._model_vision, tools=self.toolkit, control_tags=self._control_tags,
             load_epoch=lambda: self.caps.epoch, effort=self._effort, sender=self._send_queued,
             blocked=lambda: bool(self.screen.active_chat()),
-            sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done)
+            sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done,
+            on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text))
         # Oracle 2.1: project threads (chats of a project that work by themselves, one at a
         # time) and the keeper that updates the memory after a reply, when the PC is quiet.
         self.threads = threads_mod.ThreadRunner(
@@ -2161,7 +2162,7 @@ class App:
     async def get_chat(self, chat_id: str) -> Chat:
         chat = await self.chat_store.get_async(chat_id)
         chat["generating"] = self.chat_manager.generating(chat_id)
-        return self._with_screen(self._hide_gone_project(chat))
+        return chats_mod.light_chat(self._with_screen(self._hide_gone_project(chat)))
 
     async def update_chat(self, chat_id: str, title: Optional[str] = None,
                           system_prompt: Optional[str] = None, starred: Optional[bool] = None, *,
@@ -2183,7 +2184,7 @@ class App:
             self._screen_switch(chat_id, screen)
         if project_id is None and self._project_gone(chat.get("projectId")):
             chat = await self.chat_store.update_async(chat_id, project_id="")
-        return self._with_screen(self._hide_gone_project(chat))
+        return chats_mod.light_chat(self._with_screen(self._hide_gone_project(chat)))
 
     async def delete_chat(self, chat_id: str) -> None:
         if self.screen.active_chat() == chat_id:
@@ -2227,14 +2228,40 @@ class App:
         return sent
 
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
-                         effort: Optional[str] = None) -> str:
+                         effort: Optional[str] = None, message_id: str = "") -> str:
         await self._check_force(chat_id, force)
         if not from_pc:
             self._owe_notice(chat_id)
-        started = await self.chat_manager.regenerate(chat_id, from_pc=from_pc, force=force, effort=effort)
+        started = await self.chat_manager.regenerate(chat_id, from_pc=from_pc, force=force, effort=effort,
+                                                     message_id=message_id)
         if not from_pc:
             self._device_wrote([chat_id], "")
         return started
+
+    # message actions (Oracle 2.2): edit and send again, delete, versions, thumbs up or down
+
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, from_pc: bool = False,
+                           via: str = "", force: str = "", effort: Optional[str] = None) -> tuple[Message, str]:
+        await self._check_force(chat_id, force)
+        if not from_pc:
+            self._owe_notice(chat_id)
+        await self.threads.person_writes(chat_id)
+        sent = await self.chat_manager.edit_message(chat_id, message_id, content, from_pc=from_pc, via=via,
+                                                    force=force, effort=effort)
+        if not from_pc:
+            self._device_wrote([chat_id], via)
+        return sent
+
+    async def delete_message(self, chat_id: str, message_id: str) -> Chat:
+        chat = await self.chat_manager.delete_message(chat_id, message_id)
+        return self._with_screen(self._hide_gone_project(chat))
+
+    async def show_version(self, chat_id: str, message_id: str, version: int) -> Chat:
+        chat = await self.chat_manager.show_version(chat_id, message_id, version)
+        return self._with_screen(self._hide_gone_project(chat))
+
+    async def react(self, chat_id: str, message_id: str, reaction: Optional[dict]) -> Message:
+        return await self.chat_manager.react(chat_id, message_id, reaction)
 
     # the queue: messages typed while a reply is being written (oracle.chats, queue_add)
 
@@ -2344,7 +2371,7 @@ class App:
     async def project_chat(self, project_id: str, *, by: str = "pc") -> Chat:
         chat = await self.threads.project_chat(project_id)
         chat["generating"] = self.chat_manager.generating(chat["id"])
-        return self._with_screen(chat)
+        return chats_mod.light_chat(self._with_screen(chat))
 
     async def start_thread(self, project_id: str, title: str, task: str, *, by: str = "pc") -> Chat:
         return await self.threads.start_thread(project_id, title, task, by=by or "pc")
@@ -2353,7 +2380,7 @@ class App:
         if action == "answer" and by != "pc":
             self._owe_notice(chat_id)
         chat = await self.threads.action(chat_id, action, answer=answer, by=by or "pc")
-        return self._with_screen(self._hide_gone_project(chat))
+        return chats_mod.light_chat(self._with_screen(self._hide_gone_project(chat)))
 
     async def _knowledge(self, project_id: str) -> dict:
         """Project.knowledge: how the project's files reach the selected model, worked out as for

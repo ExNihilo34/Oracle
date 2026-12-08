@@ -542,6 +542,17 @@ def _chat_id(request: web.Request) -> str:
     return chat_id
 
 
+_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MSG_MESSAGE_GONE = "That message isn't in this chat any more. It may have been changed on another device."
+
+
+def _message_id(request: web.Request) -> str:
+    message_id = request.match_info.get("message", "")
+    if not _MESSAGE_ID_RE.match(message_id):
+        raise UserError(MSG_MESSAGE_GONE, 404)
+    return message_id
+
+
 def _queued_id(request: web.Request) -> str:
     item_id = request.match_info.get("item", "")
     if not _CHAT_ID_RE.match(item_id):
@@ -1248,9 +1259,52 @@ class _Api:
         body = await read_json_object(request, MAX_JSON_BODY)  # optional: older apps send none, or {}
         force = _force(body)
         effort = _effort(body)
+        message_id = body.get("messageId", "")
+        if not isinstance(message_id, str) or (message_id and not _MESSAGE_ID_RE.match(message_id)):
+            raise UserError(MSG_MESSAGE_GONE, 404)
         assistant_id = await self.backend.regenerate(chat_id, from_pc=request[AUTH_RESULT].from_pc, force=force,
-                                                     effort=effort)
+                                                     effort=effort, **({"message_id": message_id} if message_id else {}))
         return json_response({"assistantId": assistant_id})
+
+    # -- message actions (Oracle 2.2): edit and send again, delete, versions, thumbs ----------
+
+    async def edit_message(self, request: web.Request) -> web.Response:
+        chat_id, message_id = _chat_id(request), _message_id(request)
+        body = await read_json_object(request, MAX_SEND_BODY)
+        content = body.get("content")
+        if not isinstance(content, str):
+            raise UserError("“content” must be text.", 400)
+        force = _force(body)
+        effort = _effort(body)
+        r: AuthResult = request[AUTH_RESULT]
+        message, assistant_id = await self.backend.edit_message(
+            chat_id, message_id, content, from_pc=r.from_pc, via=_caller(r), force=force, effort=effort)
+        return json_response({"message": message, "assistantId": assistant_id})
+
+    async def delete_message(self, request: web.Request) -> web.Response:
+        chat_id, message_id = _chat_id(request), _message_id(request)
+        return self._chat(request, await self.backend.delete_message(chat_id, message_id))
+
+    async def show_version(self, request: web.Request) -> web.Response:
+        chat_id, message_id = _chat_id(request), _message_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        version = body.get("version")
+        if isinstance(version, bool) or not isinstance(version, int) or not 0 <= version < 1000:
+            raise UserError("“version” must be a whole number from 0.", 400)
+        return self._chat(request, await self.backend.show_version(chat_id, message_id, version))
+
+    async def react(self, request: web.Request) -> web.Response:
+        chat_id, message_id = _chat_id(request), _message_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        value = body.get("value")
+        reasons = body.get("reasons", [])
+        note = body.get("note", "")
+        if value not in ("up", "down", "", None) or not isinstance(reasons, list) or len(reasons) > 20 \
+                or not all(isinstance(x, str) for x in reasons) or not isinstance(note, str) or len(note) > 4000:
+            raise UserError("“value” must be “up”, “down” or empty; “reasons” a list; “note” text.", 400)
+        reaction = {"value": value, "reasons": reasons, "note": note} if value else None
+        message = await self.backend.react(chat_id, message_id, reaction)
+        return json_response({"message": public_message(message) if not request[AUTH_RESULT].from_pc else message})
 
     async def stop(self, request: web.Request) -> web.Response:
         await self.backend.stop_generation(_chat_id(request))
@@ -1863,6 +1917,10 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_delete("/api/chats/{id}", api.delete_chat)
     r.add_post("/api/chats/{id}/send", api.send)
     r.add_post("/api/chats/{id}/regenerate", api.regenerate)
+    r.add_post("/api/chats/{id}/messages/{message}/edit", api.edit_message)
+    r.add_delete("/api/chats/{id}/messages/{message}", api.delete_message)
+    r.add_post("/api/chats/{id}/messages/{message}/version", api.show_version)
+    r.add_put("/api/chats/{id}/messages/{message}/reaction", api.react)
     r.add_post("/api/chats/{id}/stop", api.stop, name=ROUTE_CHAT_STOP)
     r.add_post("/api/chats/{id}/queue", api.queue_message)
     r.add_patch("/api/chats/{id}/queue/{item}", api.edit_queued)

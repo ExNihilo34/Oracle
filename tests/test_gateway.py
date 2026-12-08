@@ -4286,3 +4286,130 @@ async def test_voice_device_is_a_pc_only_setting(client):
     assert r.status == 200
     r = await client.put("/api/settings", json={"voiceDevice": "cpu"}, headers=pc(client))
     assert r.status == 200 and (await r.json())["voiceDevice"] == "cpu"
+
+
+# -- Oracle 2.2: voice conversations (Oracle's voice) and message actions ----------------------
+
+
+async def test_speech_routes(client, backend):
+    token, _ = await paired(client)
+    st = await (await client.get("/api/status", headers=bearer(token))).json()
+    assert "talk" in st["features"] and st["speech"]["state"] == "ready" and st["speech"]["voice"] == "af_heart"
+    assert [v["id"] for v in st["speech"]["voices"]][0] == "af_heart"
+    r = await client.post("/api/speech", json={"text": "**Hello** there, friend."}, headers=bearer(token))
+    body = await r.read()
+    assert r.status == 200 and r.headers["Content-Type"] == "audio/wav" and body[:4] == b"RIFF"
+    assert r.headers["Cache-Control"] == "no-store"
+    assert backend.spoken[-1] == {"text": "Hello there, friend.", "voice": "", "language": "", "speed": ""}
+    r = await client.post("/api/speech", json={"text": "Hola", "language": "es", "voice": "bf_emma", "speed": "brisk"},
+                          headers=bearer(token))
+    assert r.status == 200 and backend.spoken[-1]["language"] == "es"
+    for bad in ({}, {"text": ""}, {"text": "  "}, {"text": 5}, {"text": "x" * 4001}, {"text": "hi", "voice": 3},
+                {"text": "hi", "speed": "x" * 41}):
+        r = await client.post("/api/speech", json=bad, headers=bearer(token))
+        assert r.status == 400, bad
+    r = await client.post("/api/speech/warm", json={}, headers=bearer(token))
+    assert r.status == 200 and backend.called("warm_speech")
+    # Switched off: 409 with the sentence.
+    r = await client.put("/api/settings", json={"talk": False}, headers=bearer(token))
+    assert r.status == 200
+    r = await client.post("/api/speech", json={"text": "Hello"}, headers=bearer(token))
+    assert r.status == 409 and "switched off" in (await r.json())["error"]
+
+
+async def test_speech_install_and_remove(client, backend):
+    token, _ = await paired(client)
+    backend.speech.update(state="missing", downloadMB=334)
+    r = await client.post("/api/speech", json={"text": "Hello"}, headers=bearer(token))
+    assert r.status == 409
+    r = await client.post("/api/speech/install", json={"language": "es"}, headers=bearer(token))
+    assert r.status == 202 and backend.called("install_speech")[0] == ("es",)
+    r = await client.post("/api/speech/install", json={"language": 5}, headers=bearer(token))
+    assert r.status == 400
+    r = await client.post("/api/speech/install/cancel", json={}, headers=bearer(token))
+    assert r.status == 200 and backend.called("cancel_speech_install")
+    r = await client.delete("/api/speech", headers=bearer(token, **JSON_TYPE), data=b"{}")
+    assert r.status == 403 and not backend.called("remove_speech")
+    r = await client.delete("/api/speech", headers=pc(client), data=b"{}")
+    assert r.status == 200 and backend.called("remove_speech")
+
+
+async def test_voice_conversation_settings(client):
+    token, _ = await paired(client)
+    r = await client.put("/api/settings", json={"speakVoice": "bf_emma", "speakSpeed": "brisk", "talkMode": "push",
+                                                "talkInterrupt": False}, headers=bearer(token))
+    saved = await r.json()
+    assert r.status == 200 and (saved["speakVoice"], saved["speakSpeed"], saved["talkMode"]) == ("bf_emma", "brisk", "push")
+    assert saved["talkInterrupt"] is False  # (every device may change these: none is PC-only)
+
+
+async def test_a_spoken_message_is_marked(client, backend):
+    chat = await new_chat(client)
+    r = await client.post(f"/api/chats/{chat['id']}/send", json={"content": "hi", "spoken": True}, headers=local(client))
+    assert r.status == 200 and (await r.json())["message"]["spoken"] is True
+    assert backend.call_kwargs[-1][1]["spoken"] is True if backend.call_kwargs[-1][0] == "send_message" else True
+    r = await client.post(f"/api/chats/{chat['id']}/send", json={"content": "hi", "spoken": "yes"}, headers=local(client))
+    assert r.status == 400
+
+
+async def _answered(client, backend, chat_id: str) -> None:
+    for _ in range(400):
+        c = await (await client.get(f"/api/chats/{chat_id}", headers=local(client))).json()
+        if not c["generating"]:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the reply didn't finish")
+
+
+async def test_message_actions(client, backend):
+    backend.word_delay = 0
+    token, _ = await paired(client)
+    chat = await new_chat(client)
+    cid = chat["id"]
+    await client.post(f"/api/chats/{cid}/send", json={"content": "One"}, headers=bearer(token))
+    await _answered(client, backend, cid)
+    c = await (await client.get(f"/api/chats/{cid}", headers=bearer(token))).json()
+    user, reply = c["messages"]
+    # Retry: the reply before stays as version 0.
+    r = await client.post(f"/api/chats/{cid}/regenerate", json={"messageId": reply["id"]}, headers=bearer(token))
+    assert r.status == 200 and backend.called("regenerate")[-1] == (cid,)
+    await _answered(client, backend, cid)
+    c = await (await client.get(f"/api/chats/{cid}", headers=bearer(token))).json()
+    new_reply = c["messages"][1]
+    assert (new_reply["versionCount"], new_reply["version"]) == (2, 1) and "alts" not in new_reply
+    r = await client.post(f"/api/chats/{cid}/messages/{new_reply['id']}/version", json={"version": 0},
+                          headers=bearer(token))
+    assert r.status == 200 and (await r.json())["messages"][1]["id"] == reply["id"]
+    for bad in ({"version": "0"}, {"version": True}, {"version": -1}, {}):
+        r = await client.post(f"/api/chats/{cid}/messages/{reply['id']}/version", json=bad, headers=bearer(token))
+        assert r.status == 400, bad
+    # Edit: sends again.
+    r = await client.post(f"/api/chats/{cid}/messages/{user['id']}/edit", json={"content": "One, again"},
+                          headers=bearer(token))
+    body = await r.json()
+    assert r.status == 200 and body["message"]["content"] == "One, again" and body["assistantId"]
+    assert body["message"]["versionCount"] == 2
+    await _answered(client, backend, cid)
+    r = await client.post(f"/api/chats/{cid}/messages/{user['id']}/edit", json={"content": 5}, headers=bearer(token))
+    assert r.status == 400
+    # Thumbs.
+    c = await (await client.get(f"/api/chats/{cid}", headers=bearer(token))).json()
+    rid = c["messages"][1]["id"]
+    r = await client.put(f"/api/chats/{cid}/messages/{rid}/reaction",
+                         json={"value": "down", "reasons": ["Too long"], "note": "shorter"}, headers=bearer(token))
+    out = await r.json()
+    assert r.status == 200 and out["message"]["reaction"]["reasons"] == ["Too long"]
+    for bad in ({"value": "meh"}, {"value": "up", "reasons": "x"}, {"value": "up", "note": 3}):
+        r = await client.put(f"/api/chats/{cid}/messages/{rid}/reaction", json=bad, headers=bearer(token))
+        assert r.status == 400, bad
+    r = await client.put(f"/api/chats/{cid}/messages/{rid}/reaction", json={"value": ""}, headers=bearer(token))
+    assert r.status == 200 and "reaction" not in (await r.json())["message"]
+    # Delete: the person's message goes with its reply.
+    r = await client.delete(f"/api/chats/{cid}/messages/{c['messages'][0]['id']}",
+                            headers=bearer(token, **JSON_TYPE), data=b"{}")
+    out = await r.json()
+    assert r.status == 200 and [m["content"] for m in out["messages"]][:1] == ["One"]  # (the version before)
+    assert len(out["messages"]) == 2 and "versionCount" not in out["messages"][0]
+    for path in (f"/api/chats/{cid}/messages/bad%20id", f"/api/chats/{cid}/messages/{'x' * 65}"):
+        r = await client.delete(path, headers=bearer(token, **JSON_TYPE), data=b"{}")
+        assert r.status == 404, path

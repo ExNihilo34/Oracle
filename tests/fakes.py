@@ -40,6 +40,7 @@ from collections.abc import AsyncIterator
 
 from aiohttp import web
 
+from oracle import chats as chats_mod
 from oracle.config import default_settings, normalize
 from oracle.schema import (
     FEATURES, MAX_PROJECT_FILES, MAX_PROJECTS, MSG_FILE_GONE, MSG_LOCKED_DEVICE, MSG_LOCKED_PC, MSG_PROJECT_GONE,
@@ -394,7 +395,7 @@ class FakeBackend:
         out = copy.deepcopy(chat)
         out["generating"] = chat["id"] in self._tasks
         out["tools"] = {**out.get("tools", {"web": False}), "screen": chat["id"] in self.armed}
-        return out
+        return chats_mod.light_chat(out)
 
     def _set_chat_extras(self, chat: dict[str, Any], project_id: Optional[str], tools: Optional[dict],
                          by: str) -> None:
@@ -485,22 +486,122 @@ class FakeBackend:
         return copy.deepcopy(user), assistant_id
 
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
-                         effort: Optional[str] = None) -> str:
-        self._call("regenerate", chat_id, from_pc=from_pc, force=force, **_given(effort=effort))
+                         effort: Optional[str] = None, message_id: str = "") -> str:
+        self._call("regenerate", chat_id, from_pc=from_pc, force=force, **_given(effort=effort),
+                   **({"message_id": message_id} if message_id else {}))
         chat = self._chat(chat_id)
         if chat_id in self._tasks:
             raise UserError("Oracle is still writing a reply in this chat.", 409)
         self._check_force(chat, force)
         _set_effort(chat, effort)
-        if chat["messages"] and chat["messages"][-1]["role"] == "assistant":
-            chat["messages"].pop()
-        return self._start_reply(chat)
+        msgs = chat["messages"]
+        cut = len(msgs)
+        while cut and msgs[cut - 1]["role"] == "assistant":
+            cut -= 1
+        if message_id:
+            cut = self._message_at(chat, message_id, "assistant")
+        versions = None
+        if cut < len(msgs):
+            if any((m.get("content") or "").strip() for m in msgs[cut:]):
+                versions = chats_mod._versions_here(msgs, cut)
+            elif chats_mod.has_versions(msgs[cut]):
+                versions = [v for k, v in enumerate(msgs[cut]["alts"]) if k != msgs[cut]["alt"]]
+        del msgs[cut:]
+        return self._start_reply(chat, versions)
 
-    def _start_reply(self, chat: dict[str, Any]) -> str:
+    def _message_at(self, chat: dict[str, Any], message_id: str, role: Optional[str] = None) -> int:
+        for i, m in enumerate(chat["messages"]):
+            if m.get("id") == message_id and (role is None or m.get("role") == role):
+                return i
+        raise NotFound(chats_mod.MESSAGE_NOT_FOUND)
+
+    # message actions (the PC's own code for versions: oracle.chats)
+
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, from_pc: bool = False,
+                           via: str = "", force: str = "", effort: Optional[str] = None) -> tuple[dict[str, Any], str]:
+        self._call("edit_message", chat_id, message_id, content, from_pc=from_pc, via=via, force=force,
+                   **_given(effort=effort))
+        chat = self._chat(chat_id)
+        if chat_id in self._tasks:
+            raise UserError("Oracle is still writing a reply in this chat.", 409)
+        if chat.get("kind"):
+            raise UserError(chats_mod.NOT_EDITABLE, 409)
+        self._check_force(chat, force)
+        msgs = chat["messages"]
+        i = self._message_at(chat, message_id, "user")
+        if not content.strip() and not msgs[i].get("images"):
+            raise UserError("Type a message first.", 400)
+        user = {"id": uuid.uuid4().hex[:12], "role": "user", "content": content, "createdAt": _now()}
+        if msgs[i].get("images"):
+            user["images"] = list(msgs[i]["images"])
+        if via:
+            user["via"] = via
+        user = chats_mod._with_versions(user, [*chats_mod._versions_here(msgs, i), None])
+        msgs[i:] = [user]
+        _set_effort(chat, effort)
+        assistant_id = self._start_reply(chat)
+        return chats_mod.light_message(copy.deepcopy(user)), assistant_id
+
+    async def delete_message(self, chat_id: str, message_id: str) -> dict[str, Any]:
+        self._call("delete_message", chat_id, message_id)
+        chat = self._chat(chat_id)
+        if chat_id in self._tasks:
+            raise UserError("Oracle is still writing a reply in this chat.", 409)
+        if chat.get("kind"):
+            raise UserError(chats_mod.NOT_EDITABLE, 409)
+        msgs = chat["messages"]
+        i = self._message_at(chat, message_id)
+        if chats_mod.has_versions(msgs[i]):
+            versions = list(msgs[i]["alts"])
+            shown = msgs[i]["alt"]
+            del versions[shown]
+            if len(versions) == 1:
+                msgs[i:] = versions[0]
+            else:
+                chats_mod._show_version(msgs, i, versions, max(0, shown - 1))
+        else:
+            end = i + 1
+            if msgs[i]["role"] == "user":
+                while end < len(msgs) and msgs[end]["role"] == "assistant":
+                    end += 1
+            del msgs[i:end]
+        chat["updatedAt"] = _now()
+        return self._chat_out(chat)
+
+    async def show_version(self, chat_id: str, message_id: str, version: int) -> dict[str, Any]:
+        self._call("show_version", chat_id, message_id, version)
+        chat = self._chat(chat_id)
+        if chat_id in self._tasks:
+            raise UserError("Oracle is still writing a reply in this chat.", 409)
+        msgs = chat["messages"]
+        i = self._message_at(chat, message_id)
+        if not chats_mod.has_versions(msgs[i]) or not 0 <= version < len(msgs[i]["alts"]):
+            raise UserError("That version doesn't exist any more.", 404)
+        if version != msgs[i]["alt"]:
+            chats_mod._show_version(msgs, i, chats_mod._versions_here(msgs, i), version)
+            chat["updatedAt"] = _now()
+        return self._chat_out(chat)
+
+    async def react(self, chat_id: str, message_id: str, reaction: Optional[dict]) -> dict[str, Any]:
+        self._call("react", chat_id, message_id, reaction)
+        chat = self._chat(chat_id)
+        msg = chat["messages"][self._message_at(chat, message_id, "assistant")]
+        if reaction is None:
+            msg.pop("reaction", None)
+        else:
+            clean = chats_mod.clean_reaction(reaction)
+            if clean is None:
+                raise UserError("“value” must be “up” or “down”.", 400)
+            msg["reaction"] = {**clean, "at": _now()}
+        return chats_mod.light_message(copy.deepcopy(msg))
+
+    def _start_reply(self, chat: dict[str, Any], versions: Optional[list] = None) -> str:
         cur = self._current() or {}
         msg = {"id": uuid.uuid4().hex[:12], "role": "assistant", "content": "", "reasoning": "",
                "modelId": cur.get("id", ""), "modelName": cur.get("name", ""), "createdAt": _now(),
                "pending": True}
+        if versions:
+            msg = chats_mod._with_versions(msg, [*versions, None])
         chat["messages"].append(msg)
         chat["updatedAt"] = _now()
         self._tasks[chat["id"]] = asyncio.ensure_future(self._generate(chat["id"], msg))
@@ -508,7 +609,7 @@ class FakeBackend:
 
     def _emit(self, chat_id: str, event: dict[str, Any]) -> None:
         for q in list(self._chat_subs.get(chat_id, ())):
-            q.put_nowait(copy.deepcopy(event))
+            q.put_nowait(chats_mod.light_event(copy.deepcopy(event)))
 
     async def _generate(self, chat_id: str, msg: dict[str, Any]) -> None:
         try:
@@ -611,7 +712,8 @@ class FakeBackend:
         self._chat_subs.setdefault(chat_id, set()).add(q)
         try:
             pending = next(m for m in reversed(chat["messages"]) if m.get("pending"))
-            yield {"type": "snapshot", "messageId": pending["id"], "message": copy.deepcopy(pending)}
+            yield {"type": "snapshot", "messageId": pending["id"],
+                   "message": chats_mod.light_message(copy.deepcopy(pending))}
             while True:
                 event = await q.get()
                 if event["type"] == "_end":
