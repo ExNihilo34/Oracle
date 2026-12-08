@@ -4200,3 +4200,89 @@ async def test_thread_requests_are_checked_before_the_backend(client, backend):
     # Changing something from another site's page in the PC's browser is refused like everything else.
     r = await client.post(threads, json={"task": "x"}, headers={"Origin": "https://evil.example", **JSON_TYPE})
     assert r.status == 403
+
+
+# -- voice typing (2.2) -------------------------------------------------------------------------
+
+
+def _loud_pcm(seconds: float) -> bytes:
+    import math
+    import struct
+    n = int(16000 * seconds)
+    return b"".join(struct.pack("<h", int(8000 * math.sin(i / 8))) for i in range(n))
+
+
+async def test_dictation_routes(client, backend):
+    import base64
+    token, device = await paired(client)
+    st = await (await client.get("/api/status", headers=bearer(token))).json()
+    assert "voice" in st["features"] and st["voice"]["state"] == "ready"
+    r = await client.post("/api/dictation", json={}, headers=bearer(token))
+    assert r.status == 201
+    did = (await r.json())["id"]
+    assert backend.called("dictation_open")[0][0] == device["id"]
+    audio = base64.b64encode(_loud_pcm(1.0)).decode()
+    r = await client.post(f"/api/dictation/{did}/audio", json={"seq": 1, "audio": audio}, headers=bearer(token))
+    body = await r.json()
+    assert r.status == 200 and set(body) == {"id", "text", "partial", "seconds", "language"}
+    assert body["seconds"] == 1.0 and (body["text"] or body["partial"])
+    # Another device (here: the PC's own page) can't add to it or end it.
+    r = await client.post(f"/api/dictation/{did}/audio", json={"seq": 2, "audio": audio}, headers=pc(client))
+    assert r.status == 404
+    r = await client.delete(f"/api/dictation/{did}", headers=pc(client))
+    assert r.status == 200 and did in backend.dictations
+    # Bad pieces.
+    for bad in ({"seq": 0, "audio": audio}, {"seq": True, "audio": audio}, {"seq": 2, "audio": "!!"},
+                {"seq": 2, "audio": 5}, {"seq": 2, "audio": audio, "final": "yes"}, {"audio": audio}):
+        r = await client.post(f"/api/dictation/{did}/audio", json=bad, headers=bearer(token))
+        assert r.status == 400, bad
+    for bad_id in ("nothex", "A" * 24, "0" * 23):
+        r = await client.post(f"/api/dictation/{bad_id}/audio", json={"seq": 2, "audio": ""}, headers=bearer(token))
+        assert r.status == 404, bad_id
+    # Audio must be JSON like every other change (the CSRF rule).
+    r = await client.post(f"/api/dictation/{did}/audio", data=_loud_pcm(0.1),
+                          headers=bearer(token, **{"Content-Type": "audio/wav"}))
+    assert r.status == 415
+    r = await client.post(f"/api/dictation/{did}/audio", json={"seq": 2, "audio": audio, "final": True},
+                          headers=bearer(token))
+    final = await r.json()
+    assert final["partial"] == "" and final["text"] and did not in backend.dictations
+    r = await client.post("/api/dictation", json={}, headers=bearer(token))
+    did2 = (await r.json())["id"]
+    r = await client.delete(f"/api/dictation/{did2}", headers=bearer(token))
+    assert r.status == 200 and did2 not in backend.dictations
+
+
+async def test_dictation_body_limit(client):
+    token, _ = await paired(client)
+    did = (await (await client.post("/api/dictation", json={}, headers=bearer(token))).json())["id"]
+    huge = "A" * 1_300_000
+    r = await client.post(f"/api/dictation/{did}/audio", json={"seq": 1, "audio": huge}, headers=bearer(token))
+    assert r.status == 413
+
+
+async def test_voice_install_and_remove(client, backend):
+    token, _ = await paired(client)
+    backend.voice.update(state="missing", downloadMB=1227)
+    r = await client.post("/api/dictation", json={}, headers=bearer(token))
+    assert r.status == 409
+    # Anyone who may use Oracle may start the download (the microphone button offers it).
+    r = await client.post("/api/voice/install", json={}, headers=bearer(token))
+    assert r.status == 202 and len(backend.called("install_voice")) == 1
+    r = await client.post("/api/voice/install/cancel", json={}, headers=bearer(token))
+    assert r.status == 200
+    # Removing it is for the PC only.
+    r = await client.delete("/api/voice", headers=bearer(token, **JSON_TYPE), data=b"{}")
+    assert r.status == 403 and not backend.called("remove_voice")
+    r = await client.delete("/api/voice", headers=pc(client), data=b"{}")
+    assert r.status == 200 and len(backend.called("remove_voice")) == 1
+
+
+async def test_voice_device_is_a_pc_only_setting(client):
+    token, _ = await paired(client)
+    r = await client.put("/api/settings", json={"voiceDevice": "cpu"}, headers=bearer(token))
+    assert r.status == 403
+    r = await client.put("/api/settings", json={"voiceQuality": "fast", "voiceLanguage": "de"}, headers=bearer(token))
+    assert r.status == 200
+    r = await client.put("/api/settings", json={"voiceDevice": "cpu"}, headers=pc(client))
+    assert r.status == 200 and (await r.json())["voiceDevice"] == "cpu"

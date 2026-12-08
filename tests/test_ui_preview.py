@@ -319,7 +319,7 @@ def test_the_preview_uses_the_real_words_for_web_search():
 
 async def test_status_lists_tools_and_what_each_model_can_do(pc):
     st = await (await pc.get("/api/status")).json()
-    assert [f for f in st["features"] if f != "screen"] == ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads"]
+    assert [f for f in st["features"] if f != "screen"] == ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "voice"]
     assert st["model"]["tools"] is True and st["model"]["contextSize"] > 0
     models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
     assert models["llama-3.3-8b-instruct-Q8_0"]["tools"] is False
@@ -833,3 +833,29 @@ async def test_another_device_never_starts_a_run_and_sees_no_typed_text(device, 
     await device.post("/__preview/screen", json={"hold": False})
     done = await _reply(device, cid)
     assert all("shot" not in s for s in done["steps"])
+
+
+async def test_voice_typing_in_the_preview(pc):
+    import asyncio
+    import base64
+    import math
+    import struct
+    st = (await (await pc.get("/api/status")).json())["voice"]
+    assert st["state"] == "missing" and st["downloadMB"] == 1227
+    r = await pc.post("/api/dictation", json={})
+    assert r.status == 409
+    assert (await pc.post("/api/voice/install", json={})).status == 202
+    for _ in range(100):
+        st = (await (await pc.get("/api/status")).json())["voice"]
+        if st["state"] == "ready":
+            break
+        await asyncio.sleep(0.1)
+    assert st["state"] == "ready"
+    did = (await (await pc.post("/api/dictation", json={})).json())["id"]
+    loud = b"".join(struct.pack("<h", int(8000 * math.sin(i / 6))) for i in range(16000))
+    body = {"seq": 1, "audio": base64.b64encode(loud).decode()}
+    out = await (await pc.post(f"/api/dictation/{did}/audio", json=body)).json()
+    assert out["seconds"] == 1.0 and (out["text"] + out["partial"]).startswith("Remind me")
+    out = await (await pc.post(f"/api/dictation/{did}/audio", json={"seq": 2, "audio": "", "final": True})).json()
+    assert out["partial"] == "" and out["text"].startswith("Remind me")
+    assert (await pc.post(f"/api/dictation/{did}/audio", json={"seq": 3, "audio": ""})).status == 404

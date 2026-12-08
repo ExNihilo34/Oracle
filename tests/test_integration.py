@@ -883,3 +883,53 @@ async def test_an_artifact_in_a_reply_is_kept_with_its_versions(oracle_app, monk
         await c.json("DELETE", f"/api/chats/{chat['id']}")
         assert (await c.json("GET", "/api/artifacts"))["artifacts"] == []
         await c.json("GET", f"/api/artifacts/{aid}", expect=404)
+
+
+async def test_voice_typing_through_the_whole_app(tmp_path, monkeypatch):
+    """Oracle 2.2: a dictation from the web app's point of view, with tools/mockwhisper.py in place
+    of whisper.cpp (it "hears" tone bursts as the words w0, w1, ...). The model file is put in
+    place by hand: the download itself is tested in tests/test_voice.py."""
+    import base64
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    import mockwhisper
+
+    from oracle import voice
+    from oracle.app import App
+
+    monkeypatch.setenv("ORACLE_TEST_WHISPER", str(ROOT / "tools" / "mockwhisper.py"))
+    monkeypatch.delenv(voice.TEST_MODEL_ENV, raising=False)
+    paths = Paths.at(tmp_path / "home")
+    port = _free_port()
+    app = App(paths, headless=True, port=port, server_path_override=str(MOCK))
+    await app.start()
+    try:
+        async with aiohttp.ClientSession() as s:
+            c = Http(s, port)
+            await c.json("PUT", "/api/settings", {"voiceDevice": "cpu", "voiceQuality": "fast", "voiceLanguage": "en"})
+            st = await c.status()
+            assert "voice" in st["features"] and st["voice"]["state"] == "missing"
+            await c.json("POST", "/api/dictation", expect=409)
+            (paths.voice_dir / "models").mkdir(parents=True, exist_ok=True)
+            (paths.voice_dir / "models" / voice.model_for("fast", "en").name).write_bytes(b"model")
+            assert (await c.status())["voice"]["state"] == "ready"
+
+            words = list(range(30))
+            pcm = mockwhisper.speech(words, pauses={12: 0.6}, gap_s=0.15)
+            d = await c.json("POST", "/api/dictation", expect=201)
+            seq, live = 0, []
+            for i in range(0, len(pcm), 32000):
+                seq += 1
+                out = await c.json("POST", f"/api/dictation/{d['id']}/audio",
+                                   {"seq": seq, "audio": base64.b64encode(pcm[i:i + 32000]).decode()})
+                live.append(out["text"] + out["partial"])
+            final = await c.json("POST", f"/api/dictation/{d['id']}/audio", {"seq": seq + 1, "audio": "", "final": True})
+            assert [int(w.strip(".")[1:]) for w in final["text"].split()] == words
+            assert any(live)
+            st = await c.status()
+            assert st["voice"]["running"] is True and st["voice"]["sessions"] == 0
+            async with s.get(f"{c.base}/api/logs?source=voice") as r:
+                assert "whisper.cpp is ready" in await r.text()
+    finally:
+        await asyncio.wait_for(app.stop(), 30)
+    assert app.voice._server is None

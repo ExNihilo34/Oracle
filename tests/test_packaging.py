@@ -376,6 +376,9 @@ def test_e2e_passes_the_github_token_on_to_oracle(monkeypatch, tmp_path):
     started["stdout"].close()
     assert started["env"][e2e.TOKEN_ENV] == "ghp_y"
     assert started["cmd"][-5:] == ["--home", str(tmp_path), "--port", "1234", "--verbose"]
+    # The voice check (2.2) downloads Whisper's tiny model.
+    from oracle import voice
+    assert started["env"][e2e.VOICE_TINY_ENV] == "1" and e2e.VOICE_TINY_ENV == voice.TEST_MODEL_ENV
 
 
 # ---------------------------------------------------------------------------

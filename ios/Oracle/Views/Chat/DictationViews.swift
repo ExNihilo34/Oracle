@@ -49,7 +49,7 @@ struct DictationBar: View {
 
             HStack(spacing: Theme.Space.xs) {
                 Circle()
-                    .fill(dictation.phase == .listening ? Theme.danger : Theme.textTertiary)
+                    .fill(dictation.phase == .listening ? Theme.accent : Theme.textTertiary)
                     .frame(width: 8, height: 8)
                     .accessibilityHidden(true)
                 wave

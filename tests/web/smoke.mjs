@@ -28,7 +28,7 @@
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
 // (setup, elsewhere, app, behaviour, reveal, conflict, problems, paired, phone, tools, projects,
-// effort, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// effort, queue, v21, voice, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
 // ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
 // and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px;
 // ORACLE_EFFORT_DESKTOP and ORACLE_EFFORT_PHONE for the thinking part; ORACLE_SCREEN_DESKTOP and
@@ -4769,6 +4769,153 @@ async function queuePart(browser, base, P) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Voice typing (2.2): the microphone in the message box, its one-time download, a dictation with
+// Chromium's fake microphone (a steady beep the preview "hears" as words), Settings → Voice
+// ---------------------------------------------------------------------------------------------
+
+async function voicePart(base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = effortSizes();
+  // A browser of its own: Chromium's fake microphone, allowed without asking.
+  const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+  try {
+    const ctx = await browser.newContext({ ...(phone ? sizes.phone : sizes.desktop), permissions: ['microphone'] });
+    ctx.setDefaultTimeout(10000);
+    const page = await ctx.newPage();
+    const con = watchConsole(page, P);
+    const S = `${P}-voice`;
+    const tap = (loc) => (phone ? loc.tap() : loc.click());
+    const mic = page.locator('.composer .mic-btn');
+    const voiceNow = async () => (await (await fetch(`${base}/api/status`)).json()).voice;
+    // A step that failed half way may leave a dictation open: end it so the next step can type.
+    const noDictation = async () => {
+      if (await page.locator('.composer .dictation-bar').isVisible()) {
+        await page.locator('.dict-cancel').click();
+        await page.locator('.composer .dictation-bar').waitFor({ state: 'hidden' });
+      }
+    };
+
+    await selectModel(base, GEMMA);
+    await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+    await composer(page).waitFor({ timeout: 10000 });
+    await page.waitForTimeout(500);
+    const tip = page.getByRole('button', { name: 'Dismiss tip' });
+    if (await tip.count()) await tip.click();
+
+    await step(page, P, 'voice: the microphone asks once, then downloads with a ring of progress', async () => {
+      await mic.waitFor();
+      assert((await voiceNow()).state === 'missing', 'the preview did not start without voice typing');
+      await tap(mic);
+      const dlg = page.locator('.dialog[role="alertdialog"]');
+      await dlg.waitFor();
+      const text = await dlg.innerText();
+      assert(/Set up voice typing\?/.test(text) && /about 1\.2 GB/.test(text) && /never leaves it/.test(text), `setup question: ${text}`);
+      await shot(page, S, 'setup-question');
+      await dlg.getByRole('button', { name: 'Download' }).click();
+      await page.locator('.composer .mic-btn.is-installing .mic-ring:not([hidden])').waitFor();
+      await shot(page, S, 'installing');
+      // A press while it downloads only says how far it got.
+      await tap(mic);
+      await page.locator('.toast', { hasText: 'Getting voice typing ready' }).first().waitFor();
+      await until(async () => (await voiceNow()).state === 'ready', 'the download to finish', 8000);
+      await page.locator('.toast', { hasText: 'Voice typing is ready' }).first().waitFor();
+      assert(await mic.evaluate((el) => !el.classList.contains('is-installing')), 'the progress ring stays');
+    });
+
+    await step(page, P, 'voice: words appear while talking, between what was typed', async () => {
+      await composer(page).click();
+      await composer(page).fill('Note: ');
+      await tap(mic);
+      await page.locator('.composer.is-dictating .dictation-bar').waitFor();
+      assert(await page.locator('.composer .composer-bar').isHidden(), 'the buttons stay beside the dictation bar');
+      assert(await composer(page).evaluate((el) => el.readOnly), 'the message box can be typed in while dictating');
+      await until(async () => /^Note: Remind me/.test(await composer(page).inputValue()), 'live words in the message box', 8000);
+      const live = await composer(page).inputValue();
+      await until(async () => (await composer(page).inputValue()).length > live.length, 'the text to grow', 8000);
+      const later = await composer(page).inputValue();
+      assert(/^0:0[1-9]/.test(await page.locator('.dict-time').innerText()), 'the clock does not run');
+      await shot(page, S, 'dictating');
+      await tap(page.locator('.dict-done'));
+      await page.locator('.composer .dictation-bar').waitFor({ state: 'hidden' });
+      const kept = await composer(page).inputValue();
+      assert(kept.startsWith('Note: Remind me to') && kept.length >= later.length, `text after ✓: "${kept}"`);
+      assert(!(await composer(page).evaluate((el) => el.readOnly)), 'the message box stays read-only');
+      assert((await voiceNow()).sessions === 0, 'the dictation was not closed on the PC');
+      await shot(page, S, 'kept');
+    });
+
+    await step(page, P, 'voice: ✕ puts back what was there', async () => {
+      await noDictation();
+      await composer(page).fill('Keep this');
+      await tap(mic);
+      await until(async () => (await composer(page).inputValue()).length > 'Keep this'.length, 'live words', 8000);
+      await tap(page.locator('.dict-cancel'));
+      await page.locator('.composer .dictation-bar').waitFor({ state: 'hidden' });
+      assert(await composer(page).inputValue() === 'Keep this', `after ✕: "${await composer(page).inputValue()}"`);
+      await until(async () => (await voiceNow()).sessions === 0, 'the dictation to end on the PC');
+    });
+
+    await step(page, P, 'voice: the arrow keeps the words and sends them', async () => {
+      await noDictation();
+      await composer(page).fill('');
+      await tap(mic);
+      await until(async () => (await composer(page).inputValue()).split(' ').length >= 3, 'three words', 8000);
+      const before = await page.locator('.msg-user').count();
+      await tap(page.locator('.dict-send'));
+      await until(async () => (await page.locator('.msg-user').count()) > before, 'the message to be sent', 8000);
+      assert(/^Remind me/.test(await page.locator('.msg-user').last().innerText()), 'the spoken words were not sent');
+      await waitReplyDone(page);
+      assert(await composer(page).inputValue() === '', 'the message box is not empty after sending');
+    });
+
+    if (!phone) {
+      await step(page, P, 'voice: Escape cancels and Enter keeps', async () => {
+      await noDictation();
+        await composer(page).fill('Hi');
+        await mic.click();
+        await page.locator('.composer .dictation-bar').waitFor();
+        await page.waitForTimeout(800);
+        await page.keyboard.press('Escape');
+        await page.locator('.composer .dictation-bar').waitFor({ state: 'hidden' });
+        assert(await composer(page).inputValue() === 'Hi', 'Escape did not cancel');
+        await mic.click();
+        await until(async () => (await composer(page).inputValue()).length > 3, 'live words', 8000);
+        await page.keyboard.press('Enter');
+        await page.locator('.composer .dictation-bar').waitFor({ state: 'hidden' });
+        assert(/^Hi Remind/.test(await composer(page).inputValue()), `Enter did not keep: ${await composer(page).inputValue()}`);
+        await composer(page).fill('');
+      });
+    }
+
+    await step(page, P, 'voice: Settings → Voice', async () => {
+      await noDictation();
+      await page.goto(`${base}/#/settings/voice`);
+      await page.locator('.settings-page h1', { hasText: 'Voice' }).waitFor();
+      const text = await pageText(page);
+      assert(/Ready/.test(text) && /never leaves it/.test(text), `page: ${text.slice(0, 300)}`);
+      assert(/Quality/.test(text) && /Language/.test(text), 'quality or language is missing');
+      // Where it runs and removing it are for the PC only.
+      assert(/Runs on/.test(text) === !phone, `"Runs on" ${phone ? 'shows on a paired device' : 'is missing on the PC'}`);
+      assert((await page.locator('.settings-page .btn-danger', { hasText: 'Remove' }).count() > 0) === !phone, 'Remove shows on the wrong device');
+      await shot(page, S, 'settings');
+      // Switching the microphone off hides it in the message box.
+      await page.locator('.settings-page [role="switch"]').first().click();
+      await until(async () => (await voiceNow()).enabled === false, 'the setting to be saved');
+      await page.goto(phone ? `${base}/#/` : `${base}/?as=pc#/`);
+      await composer(page).waitFor();
+      await page.waitForTimeout(500);
+      assert(await mic.isHidden(), 'the microphone still shows when switched off');
+      await fetch(`${base}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ voice: true }) });
+    });
+
+    assert(!con.errors.length, `console errors: ${con.errors.join(' | ')}`);
+    await ctx.close();
+  } finally {
+    await browser.close();
+  }
+}
+
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
   for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real|screen)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
@@ -4859,6 +5006,11 @@ async function main() {
       log('Queue (desktop and paired phone): messages typed while a reply is written, Send now');
       await queuePart(browser, await preview([]), 'desktop');
       await queuePart(browser, await preview([]), 'phone');
+    }
+    if (wanted('voice')) {
+      log('Voice typing (desktop and paired phone): the microphone, its download, a dictation, Settings → Voice');
+      await voicePart(await preview([]), 'desktop');
+      await voicePart(await preview([]), 'phone');
     }
     if (wanted('screen')) {
       log('Screen control (the PC\'s app window and a paired device, desktop and phone): Settings, the switch, a run');

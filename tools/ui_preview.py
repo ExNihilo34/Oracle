@@ -4140,7 +4140,7 @@ def create_app(fake: Fake) -> web.Application:
             fake.stop_screen("setting")
             fake.screen_armed.clear()
         fake.settings.update(changed)
-        if "screenControl" in changed:
+        if "screenControl" in changed or any(k.startswith("voice") for k in changed):
             fake.emit()
         if "modelFolders" in changed:  # as in Oracle: new folders are read at once
             fake.rescan_soon()

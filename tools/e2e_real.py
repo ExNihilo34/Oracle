@@ -33,8 +33,12 @@ Steps:
     Host header is refused (403, DNS-rebinding protection)
  8. create an API key the way Settings → Connect iPhone → "Create an API key" does, check that
     it works for /v1 (and GET /api/models) but not for the rest of /api, then sign it out
+ 5b. voice typing (check_voice): download whisper.cpp's CPU build and Whisper's tiny English
+    model through the API, then dictate real speech (Windows' speech synthesizer, or whisper.cpp's
+    own sample recording) in one-second pieces and check the words that come back
  9. restart Oracle and time "launch → first word of a reply" (the 60-second promise); each
-    time Oracle is stopped, nothing it started from its data folder (llama-server) may stay running
+    time Oracle is stopped, nothing it started from its data folder (llama-server, whisper-server)
+    may stay running
 
 Prints a JSON summary and exits non-zero on failure.
 
@@ -87,6 +91,14 @@ STARTUP_BUDGET_S = 60.0
 GITHUB_API = "https://api.github.com"
 TOKEN_ENV = "ORACLE_GITHUB_TOKEN"  # CI: Oracle's release lookup authenticates with it
 TEST_TOOLS_ENV = "ORACLE_TEST_TOOLS"  # source tree only: the test tool get_code (oracle/toolkit.py)
+VOICE_TINY_ENV = "ORACLE_VOICE_TINY"  # voice typing downloads Whisper's tiny English model (oracle/voice.py)
+# What the voice check says (Windows' own speech synthesizer reads it, three times with pauses, so
+# the dictation is long enough to be cut at pauses like long speech is), and the words it must hear.
+VOICE_SENTENCE = "The quick brown fox jumps over the lazy dog. Please remind me to water the plants tomorrow morning."
+VOICE_WORDS = ("quick", "brown", "fox", "lazy", "dog", "remind", "water", "plants", "tomorrow", "morning")
+# When the PC can't speak (no speech synthesizer), a recording from whisper.cpp's own samples.
+VOICE_SAMPLE_URL = "https://raw.githubusercontent.com/ggml-org/whisper.cpp/master/samples/jfk.wav"
+VOICE_SAMPLE_WORDS = ("fellow", "americans", "country", "ask", "what", "you")
 TEST_CODE = "ZX-417"  # what get_code returns
 FEATURES = ("tools", "projects", "screen", "effort", "queue")
 PROJECT_NOTES = "The roof offer is 12,400 euros. The roof tiles are red."
@@ -98,7 +110,8 @@ RATE_LIMIT_FALLBACK_WAIT_S = 60.0  # when GitHub doesn't say when (secondary lim
 # Any of the proxy headers makes a request "not from this PC" (tailscale serve adds this one).
 REMOTE_LOOKING = {"X-Forwarded-For": "100.101.102.103"}
 # The web app: fetched besides everything the page itself refers to.
-WEB_FILES = ("/assets/app.js", "/assets/app.css", "/manifest.webmanifest", "/sw.js")
+WEB_FILES = ("/assets/app.js", "/assets/app.css", "/manifest.webmanifest", "/sw.js",
+             "/assets/ui/micworklet.js")  # (voice typing loads it as an audio worklet, not an import)
 WEB_TYPES = {".js": "javascript", ".css": "text/css", ".webmanifest": "json", ".png": "image/png",
              ".svg": "image/svg", ".ico": "image/"}
 WEB_MAX_FILES = 300
@@ -216,6 +229,7 @@ def start_oracle(exe: Optional[str], home: Path, port: int) -> subprocess.Popen:
     """Oracle, headless, on this data folder and port. From the source tree it runs in toolkit
     test mode (ORACLE_TEST_TOOLS=1: the test tool get_code; a built Oracle.exe ignores it)."""
     env = oracle_env()
+    env[VOICE_TINY_ENV] = "1"  # the voice check downloads a 32 MB model, not 574 MB
     if exe:
         cmd = [exe]
     else:
@@ -701,6 +715,94 @@ def check_queue(c: Client) -> dict:
     return {"lined up": msgs[3]["content"][:60], "sent now": reply["content"][:60]}
 
 
+def speak_to_wav(text: str, path: Path, repeat: int = 3) -> bool:
+    """Windows' speech synthesizer says ``text`` ``repeat`` times into a 16 kHz mono 16-bit WAV
+    file. False where it can't (not Windows, or no voice installed)."""
+    if sys.platform != "win32":
+        return False
+    script = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, "
+        "[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); "
+        f"$s.SetOutputToWaveFile('{path}', $f); $s.Rate = 0; "
+        "$p = New-Object System.Speech.Synthesis.PromptBuilder; "
+        + "".join(f"$p.AppendText('{text}'); $p.AppendBreak([TimeSpan]::FromMilliseconds(900)); " for _ in range(repeat))
+        + "$s.Speak($p); $s.Dispose()")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                           capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and path.is_file() and path.stat().st_size > 16000 * 2
+
+
+def check_voice(c: Client, home: Path) -> dict:
+    """Voice typing (2.2) with the real whisper.cpp: the microphone's one-time download (the CPU
+    build and Whisper's tiny English model, see VOICE_TINY_ENV), then a dictation of real speech
+    sent in one-second pieces as the apps do, which must come back as the words that were said."""
+    if "voice" not in (c.ok("GET", "/api/status").get("features") or []):
+        raise Fail("Status lists no feature 'voice'")
+    c.ok("PUT", "/api/settings", {"voiceDevice": "cpu", "voiceLanguage": "en", "voiceQuality": "fast"})
+    voice = c.ok("GET", "/api/status").get("voice") or {}
+    if voice.get("state") not in ("missing", "ready"):
+        raise Fail(f"voice typing before its download: {_short(voice)}")
+    t = time.monotonic()
+    code, out = c.req("POST", "/api/voice/install", {})
+    if code != 202:
+        raise Fail(f"POST /api/voice/install -> {code}: {out}")
+
+    def installed():
+        v = c.ok("GET", "/api/status").get("voice") or {}
+        if v.get("state") == "failed":
+            raise Fail(f"the voice download failed: {v.get('message')}")
+        return v if v.get("state") == "ready" else None
+
+    wait_until(installed, 900, "voice typing's download", 2)
+    install_s = round(time.monotonic() - t, 1)
+
+    wav = home / "e2e-voice.wav"
+    if speak_to_wav(VOICE_SENTENCE, wav):
+        source, words = "speech synthesizer", VOICE_WORDS
+    else:
+        with urllib.request.urlopen(VOICE_SAMPLE_URL, timeout=60) as resp:
+            wav.write_bytes(resp.read())
+        source, words = "whisper.cpp sample", VOICE_SAMPLE_WORDS
+    import wave
+    with wave.open(str(wav), "rb") as w:
+        if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (16000, 1, 2):
+            raise Fail(f"the recording is {w.getframerate()} Hz, {w.getnchannels()} channels, {w.getsampwidth() * 8} bit")
+        pcm = w.readframes(w.getnframes())
+    seconds = len(pcm) / 32000
+
+    t = time.monotonic()
+    d = c.ok("POST", "/api/dictation", {})
+    live: list[str] = []
+    seq = 0
+    step_bytes = 32000
+    for i in range(0, len(pcm), step_bytes):
+        seq += 1
+        out = c.ok("POST", f"/api/dictation/{d['id']}/audio",
+                   {"seq": seq, "audio": base64.b64encode(pcm[i:i + step_bytes]).decode()}, timeout=300)
+        live.append(f"{out.get('text', '')} | {out.get('partial', '')}")
+    final = c.ok("POST", f"/api/dictation/{d['id']}/audio", {"seq": seq + 1, "audio": "", "final": True},
+                 timeout=300)
+    took = round(time.monotonic() - t, 1)
+    text = (final.get("text") or "").strip()
+    heard = [w for w in words if w in text.lower()]
+    if len(heard) < len(words) * 0.7:
+        raise Fail(f"voice typing wrote {text!r} for the {source}; heard only {heard}")
+    if not any(x.strip(" |") for x in live):
+        raise Fail("no text came back while the recording was being sent")
+    if source == "speech synthesizer" and text.lower().count("fox") > 4:
+        raise Fail(f"voice typing wrote words twice: {text!r}")
+    status = c.ok("GET", "/api/status").get("voice") or {}
+    if not status.get("running") or status.get("sessions"):
+        raise Fail(f"after the dictation: {_short(status)}")
+    return {"downloadSeconds": install_s, "source": source, "audioSeconds": round(seconds, 1),
+            "dictationSeconds": took, "text": text[:300]}
+
+
 def check_features(c: Client, step, *, model_id: str, source: bool) -> None:
     """Step 5 of run(): the 2.0 features with the real model. ``source``: Oracle runs from the
     source tree (in toolkit test mode). The first of TINY_MODELS must use tools and think."""
@@ -1141,6 +1243,7 @@ def run(args: argparse.Namespace) -> dict:
 
         # 5. the 2.0 features: test report, tool loop, thinking level, projects, queue
         check_features(c, step, model_id=model_id, source=not args.exe)
+        step("2.2 voice typing", **check_voice(c, home))
 
         # 6. OpenAI passthrough, as another program on this PC uses it (no Origin header, no key)
         check_openai(Client(port, origin=False))
