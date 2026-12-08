@@ -796,6 +796,7 @@ def export_fixtures(folder: Path) -> list[Path]:
     fake = Fake(first_run=False, unauth=False)
     house = fake.projects["9f2c4e1ab07d4c11"]
     project_chat = next(c for c in fake.chats.values() if c.get("projectId") == house["id"])
+    council_chat, council_events = council_fixtures()
     files = {
         "project.json": fake.project_public(house["id"]),
         "project_no_model.json": {**fake.project_public(house["id"]), "knowledge": {"tokens": 3120, "exact": False}},
@@ -805,6 +806,8 @@ def export_fixtures(folder: Path) -> list[Path]:
         "search_events.json": stream,
         "search_reply_damaged.json": damaged,
         "search_reply_steps_string.json": {**copy.deepcopy(reply), "steps": "s1,s2", "sources": {"n": 1}},
+        "council_chat.json": council_chat,
+        "council_events.json": council_events,
     }
     written = []
     for name, data in files.items():
@@ -812,6 +815,67 @@ def export_fixtures(folder: Path) -> list[Path]:
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         written.append(path)
     return written
+
+
+def council_fixtures() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """--export-fixtures (Oracle 2.3): a chat with two replies written by a council (the real
+    oracle.council with the preview's models): a Triumvirate's, and a Magi's whose critical
+    proposal two judges denied; and the stream of the Magi's reply, as the phone gets it."""
+
+    async def run() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        fake = Fake(first_run=False, unauth=False)
+        fake.council_pace = 0.0
+        cid = "c0c11c1a2b3c4d5e"
+        created = "2026-12-08T10:00:00.000Z"
+        fake.chats[cid] = {"id": cid, "title": "Backing up photos", "systemPrompt": "", "createdAt": created,
+                           "updatedAt": created, "messages": [], "generating": False, "starred": False,
+                           "tools": {"web": False, "webBy": "pc"}}
+        events: list[dict[str, Any]] = []
+        for n, (style, text) in enumerate((("triumvirate", "How should I back up my photos?"),
+                                            ("magi", "Should I delete the originals now? critical deny"))):
+            fake.chats[cid]["messages"].append({"id": f"m{n}u1a2b3c4d5", "role": "user", "content": text,
+                                                "createdAt": created, "via": "device"})
+            queue: asyncio.Queue = asyncio.Queue()
+            fake.chat_subs.setdefault(cid, set()).add(queue)
+            fake.start_reply(cid, council=style)
+            seen: list[dict[str, Any]] = []
+            while True:
+                event = await asyncio.wait_for(queue.get(), 60)
+                seen.append(copy.deepcopy(event))
+                if event.get("type") in ("done", "error"):
+                    break
+            fake.chat_subs[cid].discard(queue)
+            events = seen  # (the last reply's: the Magi's)
+        chat = fake.chat_public(cid, False)
+        # The same ids, times and durations on every export (the replies' ids are random, times
+        # are now, and how long a turn took is measured): a turn took 9 ms a token, its step as
+        # long as its turn, the seats as long as all their turns, and the answer 40 tokens a second.
+        ids = {m["id"]: f"m{n}a1b2c3d4e5" for n, m in enumerate(chat["messages"]) if m["role"] == "assistant"}
+        took = {(m["id"], t["id"]): 9 * t.get("tokens", 0) for m in chat["messages"]
+                for t in (m.get("council") or {}).get("turns", [])}
+
+        def steady(value: Any, mid: str = "") -> Any:
+            if isinstance(value, dict):
+                mid = value["id"] if "role" in value else value.get("messageId", mid)
+                out = {k: created if k in ("createdAt", "updatedAt") else steady(v, mid) for k, v in value.items()}
+                if "tokensPerSecond" in out:
+                    out["tokensPerSecond"] = 40.0
+                    out["durationMs"] = 25 * value.get("completionTokens", 0)
+                if "ms" in out:
+                    if "tokens" in value:
+                        out["ms"] = 9 * value["tokens"]
+                    elif isinstance(value.get("turns"), list):
+                        out["ms"] = sum(9 * t.get("tokens", 0) for t in value["turns"])
+                    elif (mid, value.get("id")) in took:
+                        out["ms"] = took[(mid, value["id"])]
+                return out
+            if isinstance(value, list):
+                return [steady(v, mid) for v in value]
+            return ids.get(value, value) if isinstance(value, str) else value
+
+        return steady(json.loads(json.dumps(chat))), steady(json.loads(json.dumps(events)))
+
+    return asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1671,6 +1735,9 @@ COUNCIL_SEAT_TEXT = {
 
 That's it: three copies, two kinds of storage, one far away.""",
 }
+COUNCIL_SEAT_LINKS = ("\n\nSee [the 3-2-1 guide](https://example.org/321) and "
+                      "[this backup tool](https://example.net/backup-tool).")
+
 COUNCIL_REVISED = COUNCIL_ANSWER + """
 
 Two things the others got right that I missed: **sync is not backup** (pick a cloud service with version history), and **unplug the drive** after each backup so ransomware can't reach it."""
@@ -1743,7 +1810,9 @@ class _PreviewHooks:
         self.fake = fake
         self.prompt = prompt.lower()
         self.loaded_now: list[str] = [fake.current] if fake.current else []
-        self.delay = 0.06 if "slow council" in self.prompt else 0.012
+        # (--export-fixtures sets council_pace 0: the events don't depend on the pace)
+        pace = getattr(fake, "council_pace", None)
+        self.delay = pace if pace is not None else 0.06 if "slow council" in self.prompt else 0.012
 
     def hold(self, model_id: str) -> Any:
         @contextlib.asynccontextmanager
@@ -1769,6 +1838,8 @@ class _PreviewHooks:
             role = next((r for r, words in cm.ROLES.items() if words[1] and words[1] in system), "analyst")
             if "council fail" in p and name == "Skeptic":
                 raise RuntimeError("The model stopped unexpectedly.")
+            if "with links" in p:  # (one address the person typed, one the seat made up)
+                return COUNCIL_SEAT_TEXT.get(role, COUNCIL_ANSWER) + COUNCIL_SEAT_LINKS
             return COUNCIL_SEAT_TEXT.get(role, COUNCIL_ANSWER)
         if task == "critique":
             return COUNCIL_CRITIQUE
@@ -1895,7 +1966,7 @@ class CouncilFake:
     Keywords in the message: "strict" is the Triumvirate's default (its first review finds a major
     issue; "lenient" passes at once), "deny" makes Casper vote against, "critical" raises the stakes
     (with "deny": Balthasar too, so the Magi stop it), "council fail" makes the Skeptic's model fail,
-    "slow council" makes every seat slow."""
+    "slow council" makes every seat slow, "with links" puts two links in every seat's answer."""
 
     def council_init(self) -> None:
         from oracle import council as cm

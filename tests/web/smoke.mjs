@@ -4971,6 +4971,24 @@ async function councilPart(browser, base, P) {
     assert(await card().evaluate((e) => e.hidden), 'an ordinary reply shows a council');
   });
 
+  await step(page, P, 'council: a seat\'s link stays a link only to an address the chat holds', async () => {
+    // (The PC checks a finished reply's links, never a seat's: the page holds them to the rule.)
+    await pick('merge');
+    await sendMessage(page, 'Which backup tool? with links https://example.org/321');
+    await waitReplyDone(page, 60000);
+    await openCard();
+    const first = card().locator('.council-turn').first();
+    await tap(first.locator('.council-turn-head'));
+    const body = first.locator('.council-turn-body');
+    await body.waitFor();
+    assert(await body.locator('a[href="https://example.org/321"]').count() === 1, 'the address the person typed is not a link');
+    assert(await body.locator('a[href*="example.net"]').count() === 0, 'a made-up address is a link');
+    const shown = await body.innerText();
+    assert(shown.includes('this backup tool (https://example.net/backup-tool)'), `the made-up link reads: ${shown}`);
+    assert(await body.locator('code', { hasText: 'https://example.net/backup-tool' }).count() === 1, 'the address is not shown as code');
+    await pick('off');
+  });
+
   await step(page, P, 'council: Settings → Council: seats added and removed, a model per seat, own words', async () => {
     // The way there: the menu's link, at the style the chat has (Off: the first style).
     await openMenu();

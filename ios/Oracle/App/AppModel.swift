@@ -109,6 +109,12 @@ final class AppModel {
     private(set) var webSearchMaster: Bool? = nil
     /// The PC's "on in new chats" setting for web search.
     private(set) var webSearchDefault = false
+    /// The PC's Council button switch (nil: not known; Oracle 2.3).
+    private(set) var councilSwitch: Bool? = nil
+    /// The council style new chats start with (Settings → Council on the PC).
+    private(set) var councilDefault = "off"
+    /// Who sits in each style's seats (nil: not known).
+    private(set) var councilLineups: CouncilLineups? = nil
 
     /// Projects: the list, the open project and the uploads (PCs that list "projects").
     let projects: ProjectsModel
@@ -172,6 +178,8 @@ final class AppModel {
         guard phase == .main, api != nil else { return }
         startEvents()
         Task { await refreshChats() }
+        // (Settings changed on the PC meanwhile: the Council button, the style of new chats.)
+        Task { await loadSettings() }
         chat.resume()
     }
 
@@ -230,7 +238,8 @@ final class AppModel {
         if decoded.features.contains("projects") && !(previous?.features.contains("projects") ?? false) {
             Task { await projects.refreshList() }
         }
-        if decoded.features.contains("tools") && !(previous?.features.contains("tools") ?? false) {
+        let gained = { (feature: String) in decoded.features.contains(feature) && !(previous?.features.contains(feature) ?? false) }
+        if gained(Features.tools) || gained(Features.council) {
             Task { await loadSettings() }
         }
         if Features.screenRunning(previous) && !Features.screenRunning(decoded) {
@@ -335,6 +344,9 @@ final class AppModel {
         currentModelId = ""
         webSearchMaster = nil
         webSearchDefault = false
+        councilSwitch = nil
+        councilDefault = "off"
+        councilLineups = nil
         showSettings = false
         showModelPicker = false
         renaming = nil
@@ -697,8 +709,9 @@ final class AppModel {
         }
     }
 
-    /// Reads the settings the app shows (it changes none): the name for the greeting, and the
-    /// web search switches for the tools sheet.
+    /// Reads the settings the app shows (it changes none): the name for the greeting, the web
+    /// search switches for the tools sheet, and the council's (the button, the style of new chats,
+    /// who sits in each style's seats).
     func loadSettings() async {
         guard let api else { return }
         if let settings = try? await api.get(OracleSettings.self, "/api/settings") {
@@ -707,6 +720,9 @@ final class AppModel {
             UserDefaults.standard.set(name, forKey: Keys.userName)
             webSearchMaster = settings.webSearch
             webSearchDefault = settings.webSearchDefault
+            councilSwitch = settings.council
+            councilDefault = settings.councilDefault
+            councilLineups = settings.councilLineups
         }
     }
 
@@ -720,6 +736,8 @@ final class AppModel {
     var hasScreen: Bool { Features.has(Features.screen, in: status) }
     var hasEffort: Bool { Features.has(Features.effort, in: status) }
     var hasQueue: Bool { Features.has(Features.queue, in: status) }
+    /// The PC has the council (Oracle 2.3) and its Council button isn't switched off.
+    var hasCouncil: Bool { Features.has(Features.council, in: status) && councilSwitch != false }
 
     /// Oracle is controlling the PC right now: the banner with Stop shows, and sending waits.
     var screenActive: Bool { Features.screenRunning(status) }

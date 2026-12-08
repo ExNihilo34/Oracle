@@ -599,7 +599,7 @@ class Chat(TypedDict, total=False):
     tools: ChatTools  # absent = web search off
     systemPromptBy: str  # who last changed systemPrompt: "pc" or a device id; absent = not known
     effort: str  # the chat's thinking level ("off", "low", "medium", "high"); absent = "auto"
-    council: str  # the chat's council style ("merge", "review", "debate", "route"); absent = "off" (Oracle 2.3)
+    council: str  # the chat's council style (one of oracle.council.STORED_STYLES); absent = "off" (Oracle 2.3)
     queue: list[QueuedMessage]  # messages waiting to be sent after the reply (oldest first); absent = none
     kind: str  # one of CHAT_KINDS; absent = an ordinary chat (Oracle 2.1)
     thread: ThreadInfo  # kind "thread" only
@@ -615,7 +615,7 @@ class QueuedMessage(TypedDict, total=False):
     via: str  # where it was typed: "pc" or a device id
     createdAt: str  # ISO 8601
     effort: str  # the thinking level it goes out with ("auto" ... "high"); absent = the chat's
-    council: str  # the council style it goes out with ("off" ... "route"); absent = the chat's
+    council: str  # the council style it goes out with (one of oracle.council.STYLES); absent = the chat's
 
 
 MAX_QUEUE = 10  # messages waiting in one chat

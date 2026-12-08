@@ -81,6 +81,10 @@ private struct ComposerBox: View {
                     WebSearchPill(controller: controller)
                         .layoutPriority(1)
                 }
+                if app.hasCouncil {
+                    CouncilButton(controller: controller)
+                        .layoutPriority(1)
+                }
                 if app.hasEffort {
                     EffortButton(controller: controller)
                         .layoutPriority(1)

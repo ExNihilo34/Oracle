@@ -826,8 +826,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.modelEl.textContent = m.modelName || '';
     }
     // The council's row (a reply written by a council); its steps are left out of the work row.
+    // What the seats wrote is never checked by the PC, so it follows the live link rule.
     const record = recordOf(m);
-    node.council.update(m);
+    node.council.update(m, record ? linkRule(node, m) : null);
     const deliberating = councilLive(m, record);
     // Thinking, or for a reply that used tools the work row that takes its place
     const allSteps = shownSteps(m);

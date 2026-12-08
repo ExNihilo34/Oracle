@@ -27,9 +27,14 @@ struct ToolStep: Decodable, Equatable, Identifiable {
     var ask = ""
     /// A screen step whose action was carried out.
     var acted = false
+    /// A council step (kind "council", Oracle 2.3): the kind of work ("draft", "review", "vote"),
+    /// or "summary", "tally" and "route" for the steps that sum the council up.
+    var stage = ""
+    /// A council step: the seat that did the work (1-based; 0 is the chair).
+    var seat: Int?
 
     init(id: String, kind: String = "", status: String = "done", title: String = "", detail: String = "",
-         result: String = "", error: String = "", at: Int? = nil) {
+         result: String = "", error: String = "", at: Int? = nil, stage: String = "", seat: Int? = nil) {
         self.id = id
         self.kind = kind
         self.status = status
@@ -38,9 +43,11 @@ struct ToolStep: Decodable, Equatable, Identifiable {
         self.result = result
         self.error = error
         self.at = at
+        self.stage = stage
+        self.seat = seat
     }
 
-    enum CodingKeys: String, CodingKey { case id, kind, tool, status, title, detail, result, error, ms, at, ask, acted }
+    enum CodingKeys: String, CodingKey { case id, kind, tool, status, title, detail, result, error, ms, at, ask, acted, stage, seat }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -60,6 +67,8 @@ struct ToolStep: Decodable, Equatable, Identifiable {
         at = c.maybe(.at)
         ask = c.value(.ask, default: "")
         acted = c.value(.acted, default: false)
+        stage = c.value(.stage, default: "")
+        seat = c.maybe(.seat)
     }
 
     /// The status as it is drawn: an unknown one counts as finished.
@@ -81,6 +90,8 @@ struct ToolStep: Decodable, Equatable, Identifiable {
             return "folder"
         case "screen":
             return "display"
+        case "council":
+            return "person.3"
         default:
             return "wrench.and.screwdriver"
         }
@@ -170,6 +181,8 @@ struct QueuedMessage: Decodable, Equatable, Identifiable {
     var via = ""
     var createdAt: Date?
     var effort = ""
+    /// The council style it goes out with ("" = the chat's).
+    var council = ""
 
     init(id: String, content: String, images: [String] = []) {
         self.id = id
@@ -177,7 +190,7 @@ struct QueuedMessage: Decodable, Equatable, Identifiable {
         self.images = images
     }
 
-    enum CodingKeys: String, CodingKey { case id, content, images, via, createdAt, effort }
+    enum CodingKeys: String, CodingKey { case id, content, images, via, createdAt, effort, council }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -191,6 +204,7 @@ struct QueuedMessage: Decodable, Equatable, Identifiable {
         via = c.value(.via, default: "")
         createdAt = c.date(.createdAt)
         effort = c.value(.effort, default: "")
+        council = c.value(.council, default: "")
     }
 }
 
@@ -456,6 +470,8 @@ struct ChatToolsPatch: Encodable, Equatable {
 struct RegenerateRequest: Encodable {
     var force: String?
     var effort: String?
+    /// The council style for the new reply (only to a PC that lists "council").
+    var council: String?
 }
 
 struct QueueEditRequest: Encodable {

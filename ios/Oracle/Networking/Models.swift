@@ -307,12 +307,14 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
     /// Who sent a user message: "" or "pc" or a device id for the person; "oracle:task",
     /// "oracle:go-on", "oracle:report", "oracle:note" for what Oracle sent itself (Oracle 2.1).
     var via = ""
+    /// A reply written by a council (Oracle 2.3): who sat, every turn and what each seat wrote.
+    var council: CouncilRecord?
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, images, reasoning, modelId, modelName, createdAt, stats, pending, error, truncated
-        case steps, sources, notices, stepsSummary, effort, retryEffort, via
+        case steps, sources, notices, stepsSummary, effort, retryEffort, via, council
     }
 
     init(from decoder: Decoder) throws {
@@ -336,6 +338,9 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
         effort = c.value(.effort, default: "")
         retryEffort = c.value(.retryEffort, default: "")
         via = c.value(.via, default: "")
+        if role == "assistant" {
+            council = c.maybe(.council)
+        }
     }
 
     var isUser: Bool { role == "user" }
@@ -398,10 +403,12 @@ struct Chat: Decodable, Equatable, Identifiable {
     var kind = ""
     /// A thread's state ("" when the chat is not a thread).
     var threadState = ""
+    /// The chat's council style ("" = Off; Oracle 2.3).
+    var council = ""
 
     enum CodingKeys: String, CodingKey {
         case id, title, systemPrompt, createdAt, updatedAt, messages, generating, starred
-        case projectId, tools, effort, queue, kind, thread
+        case projectId, tools, effort, queue, kind, thread, council
     }
 
     init(from decoder: Decoder) throws {
@@ -421,6 +428,8 @@ struct Chat: Decodable, Equatable, Identifiable {
         kind = c.value(.kind, default: "")
         let info: ThreadRecord? = c.maybe(.thread)
         threadState = info?.state ?? ""
+        let style: String = c.value(.council, default: "")
+        council = Council.storedStyles.contains(style) ? style : ""
     }
 }
 
@@ -520,7 +529,8 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
     }
 }
 
-/// One event of GET /api/chats/{id}/stream. type: snapshot | delta | step | queue | done | error | idle.
+/// One event of GET /api/chats/{id}/stream. type: snapshot | delta | step | queue | council |
+/// councilText | done | error | idle.
 struct StreamEvent: Decodable {
     var type = ""
     var messageId = ""
@@ -537,8 +547,17 @@ struct StreamEvent: Decodable {
     var queue: [QueuedMessage] = []
     /// "done": the waiting message that went out next (follow its reply).
     var next: NextReply?
+    /// "council": the reply's whole council record (a turn began or ended, a vote was counted).
+    var council: CouncilRecord?
+    /// "councilText": more of what a seat is writing: `add` follows the first `at` characters
+    /// (Unicode scalars) of the turn's text.
+    var turnId = ""
+    var at: Int?
+    var add = ""
 
-    enum CodingKeys: String, CodingKey { case type, messageId, content, reasoning, message, error, step, sources, queue, next }
+    enum CodingKeys: String, CodingKey {
+        case type, messageId, content, reasoning, message, error, step, sources, queue, next, council, turnId, at, add
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -552,6 +571,10 @@ struct StreamEvent: Decodable {
         sources = c.list(.sources)
         queue = c.list(.queue)
         next = c.maybe(.next)
+        council = c.maybe(.council)
+        turnId = c.value(.turnId, default: "")
+        at = c.maybe(.at)
+        add = c.value(.add, default: "")
     }
 }
 
@@ -622,14 +645,23 @@ struct OracleSettings: Decodable {
     var webSearch: Bool?
     /// New chats start with web search switched on.
     var webSearchDefault = false
+    /// The Council button (Oracle 2.3): false when it is switched off on the PC.
+    var council: Bool?
+    /// The council style new chats start with ("off" and unknown values: Off).
+    var councilDefault = "off"
+    /// Who sits in each style's seats (nil when the PC has none).
+    var councilLineups: CouncilLineups?
 
-    enum CodingKeys: String, CodingKey { case userName, webSearch, webSearchDefault }
+    enum CodingKeys: String, CodingKey { case userName, webSearch, webSearchDefault, council, councilDefault, councilLineups }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         userName = c.value(.userName, default: "")
         webSearch = c.maybe(.webSearch)
         webSearchDefault = c.value(.webSearchDefault, default: false)
+        council = c.maybe(.council)
+        councilDefault = Council.style(c.value(.councilDefault, default: "off"))
+        councilLineups = c.maybe(.councilLineups)
     }
 }
 
@@ -661,11 +693,13 @@ struct NewChatRequest: Encodable {
     var tools: ChatToolsPatch? = nil
 }
 
-/// POST /api/chats/{id}/send and /queue. `effort` only to a PC that lists "effort".
+/// POST /api/chats/{id}/send and /queue. `effort` only to a PC that lists "effort", `council`
+/// only to one that lists "council" (and shows the Council button).
 struct SendRequest: Encodable {
     let content: String
     let images: [String]
     var effort: String? = nil
+    var council: String? = nil
 }
 
 /// PATCH /api/chats/{id}: absent keys are left as they are; `projectId: ""` takes the chat out of
@@ -676,6 +710,7 @@ struct ChatPatch: Encodable {
     var projectId: String? = nil
     var tools: ChatToolsPatch? = nil
     var effort: String? = nil
+    var council: String? = nil
 }
 
 struct ModelIDRequest: Encodable {

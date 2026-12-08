@@ -4,8 +4,9 @@ import XCTest
 
 /// The JSON fixtures in OracleTests/Fixtures. Most are exported from the PC side with
 /// `tools/ui_preview.py --export-fixtures <dir>` (the search reply, its stream, the damaged
-/// variants, the projects); `status_*.json`, `chat_queue.json`, `queue_events.json` and
-/// `queue_response.json` are written by hand after docs/API.md (see docs/dev/IOS.md).
+/// variants, the projects, the council chat and the stream of its Magi reply);
+/// `status_*.json`, `chat_queue.json`, `queue_events.json` and `queue_response.json` are written
+/// by hand after docs/API.md (see docs/dev/IOS.md).
 enum Fixture {
     private final class Token {}
 

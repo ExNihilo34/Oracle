@@ -110,14 +110,20 @@ struct AssistantMessage: View {
     private var message: ChatMessage { row.message }
 
     var body: some View {
+        // (A reply written by a council: the council has a row of its own, above the work row,
+        // which then shows only the final answer's own steps.)
+        let work = Council.workMessage(message)
         VStack(alignment: .leading, spacing: Theme.Space.sm) {
             if row.showModelLabel {
                 Text(message.modelName)
                     .font(.caption)
                     .foregroundStyle(Theme.textTertiary)
             }
-            if !message.steps.isEmpty {
-                WorkRowView(message: message, writing: row.writing, expanded: $workOpen)
+            if message.council != nil {
+                CouncilCardView(message: message, controller: controller)
+            }
+            if !work.steps.isEmpty {
+                WorkRowView(message: work, writing: row.writing, expanded: $workOpen)
             } else if !message.reasoning.isEmpty {
                 ThinkingView(message: message)
             }
@@ -197,7 +203,7 @@ struct AssistantMessage: View {
         MessageActions(
             message: message,
             isLast: row.isLast && (message.error.isEmpty || message.wasStopped),
-            offersSearch: row.isLast && message.error.isEmpty && !message.content.isEmpty && message.steps.isEmpty,
+            offersSearch: row.isLast && message.error.isEmpty && !message.content.isEmpty && Council.nonCouncilSteps(message.steps).isEmpty,
             controller: controller
         )
     }

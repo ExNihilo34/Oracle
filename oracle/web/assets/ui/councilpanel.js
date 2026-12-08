@@ -5,10 +5,14 @@
 // is shown as it comes (a "councilText" event); a turn being written is open by itself while the
 // row is open, and closes again when it's done unless it was opened by hand.
 //
-// Built for ui/chat.js: councilCard() returns {el, update(m)}. Outside strings (seat names, model
-// names, what the seats wrote) only go into text nodes or through markdown.js.
+// Built for ui/chat.js: councilCard() returns {el, update(m, allowed)}. Outside strings (seat
+// names, model names, what the seats wrote) only go into text nodes or through markdown.js. The PC
+// checks the links of a finished reply, never what a seat wrote, so a seat's text always follows
+// the live link rule (`allowed`, from chat.js): a link to an address the chat doesn't hold is
+// shown as "label (address)".
 import { renderMarkdown } from '../markdown.js';
 import { h, icon, copyText } from './dom.js';
+import { decorate } from './steps.js';
 import { toast } from './toasts.js';
 import {
   recordOf, turnsOf, turnTitle, turnMeta, turnActive, turnMarkdown, councilLabel, councilLive, magiTiles, magiResult,
@@ -33,8 +37,9 @@ export function councilCard() {
   const foot = h('p', { class: 'council-foot-line', hidden: true });
   const body = h('div', { class: 'council-body', hidden: true }, lead, list, foot);
   const el = h('div', { class: 'council', hidden: true }, toggle, body);
-  const rows = new Map(); // turn id -> {el, head, title, meta, dot, text, sig, md}
+  const rows = new Map(); // turn id -> {el, head, title, meta, dot, text, sig, md, links}
   let msg = null;
+  let links = null; // the live link rule's addresses for what the seats wrote (null: no rule)
   let last = {};
 
   toggle.addEventListener('click', () => {
@@ -60,7 +65,7 @@ export function councilCard() {
     const text = h('div', { class: 'council-turn-body md' });
     const copy = h('button', { type: 'button', class: 'btn btn-ghost btn-sm council-copy' }, icon('copy', 14), 'Copy');
     const panel = h('div', { class: 'council-turn-panel', hidden: true }, text, h('div', { class: 'council-turn-actions' }, copy));
-    const row = { el: h('li', { class: 'council-turn', 'data-turn': turn.id }, head, panel), head, title, meta, dot, text, panel, copy, sig: '', md: null, turn };
+    const row = { el: h('li', { class: 'council-turn', 'data-turn': turn.id }, head, panel), head, title, meta, dot, text, panel, copy, sig: '', md: null, links: null, turn };
     head.addEventListener('click', () => {
       const key = `${msg.id}:${row.turn.id}`;
       const open = head.getAttribute('aria-expanded') === 'true';
@@ -89,7 +94,7 @@ export function councilCard() {
     }
     if (turn.cut) metaBits.push('ran out of room');
     const sig = `${status}|${titleText}|${metaBits.join('|')}|${open ? 1 : 0}|${turn.thinking ? 1 : 0}|${text.length}`;
-    if (row.sig === sig) return;
+    if (row.sig === sig && row.links === links) return;
     row.sig = sig;
     row.el.dataset.status = status;
     row.el.dataset.kind = turn.kind;
@@ -109,10 +114,12 @@ export function councilCard() {
       if (!text) {
         row.md = null;
         row.text.replaceChildren(h('p', { class: 'council-waiting' }, turn.thinking ? 'Thinking…' : turn.status === 'waiting' ? 'Waiting for its turn…' : 'Writing…'));
-      } else if (row.md !== text) {
+      } else if (row.md !== text || row.links !== links) {
         row.md = text;
+        row.links = links;
         try {
           row.text.innerHTML = renderMarkdown(turnMarkdown(text, turn.kind));
+          if (links) decorate(row.text, { allowed: links });
           row.text.classList.remove('is-plain');
         } catch {
           row.text.textContent = text;
@@ -170,8 +177,9 @@ export function councilCard() {
     return line ? `${line.slice(0, 1).toUpperCase()}${line.slice(1)}.` : '';
   }
 
-  function update(m) {
+  function update(m, allowed = links) {
     msg = m;
+    links = allowed instanceof Set ? allowed : null;
     const record = recordOf(m);
     el.hidden = !record;
     if (!record) return;
