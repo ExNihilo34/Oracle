@@ -365,7 +365,8 @@ Several of your models can answer one message together, like a small panel of ex
   of memory; on a graphics card with 8 GB keep them off and at 1.
 * **Good to know**: a council takes several times as long as one reply. The PC runs one model at
   a time, so seats on different models take turns and every switch loads a model; seats that
-  share a model are quickest. A seat whose model was deleted sits out (in the Triumvirate and
+  share a model are quickest. Picking another model or **Unload model** while the council works
+  waits until its reply is finished. A seat whose model was deleted sits out (in the Triumvirate and
   the Magi the chat's model takes its place). **Stop** stops the council too, and what the seats
   wrote stays readable. Screen control replies never use the council, and neither do the answers
   in a voice conversation, which need to come quickly (the chat keeps its style for typed

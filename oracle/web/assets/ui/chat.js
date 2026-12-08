@@ -1685,8 +1685,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
    * null) the chat opens for a voice conversation (talkIn), at its end as openChat would show it.
    */
   function adoptChat(created, payload) {
-    // (The level chosen on the project's page goes with the first message, or with what is said.)
+    // (The level and council style chosen on the project's page go with the first message, or with what is said.)
     const level = chatLevel(null);
+    const style = chatStyle(null);
     stopStream();
     endTyping();
     leaveChat();
@@ -1695,7 +1696,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     gates.clear();
     clear(thread);
     const chat = { ...created, messages: Array.isArray(created.messages) ? created.messages : [] };
-    if (!payload) adoptLevel(chat, level);
+    if (!payload) {
+      adoptLevel(chat, level);
+      if (councilBody(style).council) adoptStyle(chat, style);
+    }
     set({ chat, chatStatus: 'ready', chatError: '', route: { name: 'chat', id: chat.id } });
     renderMode();
     navigate(`#/chat/${encodeURIComponent(chat.id)}`);

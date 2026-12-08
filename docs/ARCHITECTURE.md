@@ -324,7 +324,10 @@ size a prompt. A chat keeps its style (`Chat.council`, set by the Council button
   Each style keeps its own lineup (`councilLineups`), edited in Settings → Council.
 * **One model at a time.** Seats are grouped by model: the loaded model goes first and the
   final answer's model last, so seats that share a model never cause a switch. "Run seats at
-  the same time" lets a computer with a lot of memory keep up to three models loaded.
+  the same time" lets a computer with a lot of memory keep up to three models loaded. From the
+  moment the council convenes, the reply counts as using the model (2.2.1's rule): a model
+  switch, Unload or llama.cpp restart asked for meanwhile waits until the whole reply is
+  finished, while the seats' own loads go ahead.
 * **Robust by design.** A seat that fails, writes nothing or whose model is gone sits out and
   the others go on; the reply says so. Stop ends the council at once and keeps what was
   written. Votes, verdicts and stakes are read from plain words, so any model can take part.

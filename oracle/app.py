@@ -1115,11 +1115,15 @@ class App:
 
     def _model_busy(self) -> str:
         """Why the model mustn't be switched, unloaded or restarted right now ("" when it may):
-        a reply is using it ("reply", also a Council run, which happens inside a reply), screen
-        control is running ("screen"), or another app's request through /v1 is being answered
-        ("api"). llama.cpp itself never sleeps (Unload after idle) while it answers a request."""
+        a reply is using it ("reply", also a Council run, which happens inside a reply and
+        counts from the moment the council convenes), the council holds a model ("council"),
+        screen control is running ("screen"), or another app's request through /v1 is being
+        answered ("api"). llama.cpp itself never sleeps (Unload after idle) while it answers a
+        request. (The council's own loads, _bring_up, never ask: they would wait for themselves.)"""
         if self.chat_manager.answering():
             return "reply"
+        if self._holds:
+            return "council"
         if self.screen.locked():
             return "screen"
         if gateway_proxy.requests_in_flight():

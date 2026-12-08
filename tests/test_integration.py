@@ -1037,6 +1037,48 @@ async def test_the_triumvirate_and_the_magi_follow_their_steps(oracle_app, monke
         assert "council" not in got["message"] and "council" not in await c.json("GET", f"/api/chats/{chat['id']}")
 
 
+async def test_a_model_switch_waits_until_the_council_has_answered(oracle_app, monkeypatch):
+    # Oracle 2.2.1 keeps the model in place while a reply uses it. A reply with a council uses
+    # models from the moment the council convenes (its seats load their own), so a switch asked
+    # for meanwhile waits for the whole reply, and the seats' loads don't wait for themselves.
+    monkeypatch.setenv("MOCKLLAMA_SPEED", "2")
+    app, port = oracle_app
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        await _wait(lambda: _server_running(c), 30, "the mock llama-server to run")
+        await _downloaded(c, SECOND_MODEL)
+        await _download_and_load(c, TOOLS_MODEL)
+        merge = {"seats": [{"name": "Second", "role": "skeptic", "model": SECOND_MODEL},
+                           {"name": "Mine", "role": "teacher", "model": ""}], "chair": ""}
+        await c.json("PUT", "/api/settings", {"councilLineups": {"merge": merge}})
+        chat = await c.json("POST", "/api/chats", {})
+        loads = (await _mock_stats(app))["loads"]
+        await c.json("POST", f"/api/chats/{chat['id']}/send", {"content": "Tell me about bees", "council": "merge"})
+
+        async def seat_at_work():  # (the seat with the other model: the council is still deliberating)
+            return SECOND_MODEL in app._holds
+
+        await _wait(seat_at_work, 30, "the seat with the second model to start", interval=0.02)
+        assert app._model_busy() == "reply"
+        got = await c.json("POST", "/api/models/select", {"id": MOCK_CACHE_MODEL}, expect=202)
+        assert "as soon as the reply" in got["notice"]
+        events = await _follow(c, chat["id"], timeout=60)
+        final = events[-1]["message"]
+        assert events[-1]["type"] == "done" and not final.get("error"), final
+        assert [t["status"] for t in final["council"]["turns"]] == ["done", "done"]
+        assert final["modelId"] == TOOLS_MODEL
+
+        async def switched():
+            st = await c.status()
+            return st["model"]["id"] == MOCK_CACHE_MODEL and st["model"]["state"] == "loaded"
+
+        await _wait(switched, 30, "the switch once the reply was finished")
+        assert app.config.get()["lastModelId"] == MOCK_CACHE_MODEL and not app._holds
+        # The second model, the chat's model again for the final answer, then the switch: nothing
+        # was loaded in between (a switch in the middle would have cost two more loads).
+        assert (await _mock_stats(app))["loads"] - loads == 3
+
+
 async def test_voice_typing_through_the_whole_app(tmp_path, monkeypatch):
     """Oracle 2.2: a dictation from the web app's point of view, with tools/mockwhisper.py in place
     of whisper.cpp (it "hears" tone bursts as the words w0, w1, ...). The model file is put in

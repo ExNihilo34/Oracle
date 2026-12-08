@@ -2561,7 +2561,8 @@ class ChatManager:
         """True while a reply is using the model: it is past waiting for the model to load and
         not finished yet (between two steps too, e.g. while a web search runs). Switching or
         unloading the model now would cut the reply short. (A reply still waiting for the model
-        doesn't count: it waits for whichever model is picked.)"""
+        doesn't count: it waits for whichever model is picked. A reply with a council counts
+        from the moment the council convenes: its seats load their own models.)"""
         return any(g.answering for g in self._gens.values())
 
     async def shutdown(self) -> None:
@@ -2927,7 +2928,7 @@ class ChatManager:
                 if not model_id:
                     raise UserError(NO_MODEL)
                 loading = False
-                gen.answering = True
+                gen.answering = True  # (a council's reply is answering already, see _deliberate)
                 gen.active_model = model_id
                 msg["modelId"], msg["modelName"] = model_id, model_name  # the model that actually answers
                 plan = RunPlan()
@@ -3003,6 +3004,9 @@ class ChatManager:
         delib = desk.begin(setup, gen, chat=gen.chat, fit=fit, effort=gen.effort, from_pc=gen.from_pc,
                            chat_model=chat_model, chat_model_name=chat_name)
         gen.delib = delib
+        # From here on the seats load and use their models: a model switch, Unload or restart
+        # asked for meanwhile waits until the whole reply is finished (see answering).
+        gen.answering = True
         gen.council_changed()
         started = time.monotonic()
         await delib.run()

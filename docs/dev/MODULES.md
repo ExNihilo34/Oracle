@@ -1445,7 +1445,11 @@ ordinary way; `_hand_over_notes` puts the seats' notes in front of the person's 
 `_Generation` is the council's `Sink`: `council_changed` saves the record as `Message.council` and
 sends a `council` event; `council_text` gathers a turn's new text and sends `councilText` events at
 most every `UPDATE_SECONDS`. Stop cancels the seats; the record keeps what they wrote. Each version
-of a reply keeps its own `council` (versions store whole messages).
+of a reply keeps its own `council` (versions store whole messages). A reply with a council counts
+as `answering()` from the moment the council convenes (an ordinary reply: once its model is
+ready), so `App._model_busy()` holds back a switch, Unload or restart for the whole reply; it
+also says `"council"` while `App._holds` holds a model. The council's own loads (`_bring_up`)
+never ask `_model_busy()`.
 
 ## oracle/remote.py
 ```python
