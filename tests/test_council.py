@@ -553,7 +553,7 @@ BUILD = "ANSWER:\nCopy the photos to one drive.\nASSUMPTIONS:\n- Windows 11.\nCO
 
 def tri_lineup(models: tuple[str, str, str] = ("m1", "m2", "m3"), fix: int = 2, delta: int = 2) -> dict:
     return {"seats": [{"id": f"t{i}", "name": c.FIXED_NAMES[r], "role": r, "model": m, "instructions": ""}
-                      for i, (r, m) in enumerate(zip(c.TRI_ROLES, models))], "fixRounds": fix, "deltaRounds": delta}
+                      for i, (r, m) in enumerate(zip(c.TRI_ROLES, models, strict=True))], "fixRounds": fix, "deltaRounds": delta}
 
 
 async def test_the_triumvirate_builds_reviews_fixes_and_optimizes() -> None:
@@ -576,7 +576,7 @@ async def test_the_triumvirate_builds_reviews_fixes_and_optimizes() -> None:
     assert tri["tier"] == 1 and tri["fixRounds"] == 1 and tri["deltaRounds"] == 1
     assert tri["optimized"] is True and tri["setAside"] is False and tri["open"] == []
     assert tri["questions"] == ["How many photos are there?"] and tri["state"] == "done"
-    assert delib.final_model == "m1" and delib.final_role.startswith("In the Triumvirate you are Builder, the Builder.")
+    assert delib.final_model == "m1" and delib.final_role.startswith("In the Triumvirate you are the Builder.")
     review = run.turns("review")[0]
     assert review["verdict"] == {"blockers": 0, "majors": 1, "minors": 1}
     assert run.sink.steps[review["id"]]["title"] == "Reviewer found 1 major"
@@ -700,7 +700,7 @@ async def test_whole_answers_get_twice_the_room() -> None:
 
 def magi_lineup(amend: bool = True, models: tuple[str, str, str] = ("", "", ""), chair: str = "") -> dict:
     return {"seats": [{"id": f"g{i}", "name": c.FIXED_NAMES[r], "role": r, "model": m, "instructions": ""}
-                      for i, (r, m) in enumerate(zip(c.MAGI_ROLES, models))], "chair": chair, "amend": amend}
+                      for i, (r, m) in enumerate(zip(c.MAGI_ROLES, models, strict=True))], "chair": chair, "amend": amend}
 
 
 def vote(word: str, stakes: str = "ROUTINE", reasons: str = "Fine.") -> str:

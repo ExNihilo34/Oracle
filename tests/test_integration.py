@@ -883,3 +883,134 @@ async def test_an_artifact_in_a_reply_is_kept_with_its_versions(oracle_app, monk
         await c.json("DELETE", f"/api/chats/{chat['id']}")
         assert (await c.json("GET", "/api/artifacts"))["artifacts"] == []
         await c.json("GET", f"/api/artifacts/{aid}", expect=404)
+
+
+# ---------------------------------------------------------------------------
+# The Council (Oracle 2.3): several models answer together
+# ---------------------------------------------------------------------------
+
+async def _downloaded(c: Http, mid: str) -> None:
+    await c.json("POST", "/api/models/download", {"id": mid}, expect=202)
+
+    async def done():
+        listed = {m["id"]: m for m in (await c.json("GET", "/api/models"))["models"]}
+        return listed.get(mid, {}).get("state") in ("unloaded", "loaded")
+
+    await _wait(done, 30, f"{mid} to download")
+
+
+def _rebuilt(events: list[dict], turn_id: str) -> str:
+    """A turn's text as a reader rebuilds it from the stream (council and councilText events)."""
+    text = ""
+    for e in events:
+        if e["type"] == "council":
+            text = next((t.get("text", "") for t in e["council"]["turns"] if t["id"] == turn_id), text)
+        elif e["type"] == "councilText" and e["turnId"] == turn_id and len(text) >= e["at"]:
+            text = text[:e["at"]] + e["add"]
+    return text
+
+
+async def test_a_council_of_three_models_answers_together(oracle_app, monkeypatch):
+    monkeypatch.setenv("MOCKLLAMA_SPEED", "10")
+    app, port = oracle_app
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        await _wait(lambda: _server_running(c), 30, "the mock llama-server to run")
+        await _downloaded(c, SECOND_MODEL)
+        await _download_and_load(c, TOOLS_MODEL)
+        assert "council" in (await c.status())["features"]
+
+        # Each style keeps its own lineup; a change may send only the styles it changes.
+        lineups = (await c.json("GET", "/api/settings"))["councilLineups"]
+        assert list(lineups) == ["merge", "review", "debate", "route", "triumvirate", "magi"]
+        merge = {"seats": [{"name": "Small", "role": "analyst", "model": MOCK_CACHE_MODEL},
+                           {"name": "Second", "role": "skeptic", "model": SECOND_MODEL},
+                           {"name": "Mine", "role": "teacher", "model": ""}], "chair": ""}
+        await c.json("PUT", "/api/settings", {"councilLineups": {"merge": merge}})
+        saved = (await c.json("GET", "/api/settings"))["councilLineups"]
+        assert [seat["model"] for seat in saved["merge"]["seats"]] == [MOCK_CACHE_MODEL, SECOND_MODEL, ""]
+        assert saved["magi"] == lineups["magi"]
+        bad = await c.json("PUT", "/api/settings", {"councilLineups": {"magi": {"seats": []}}}, expect=400)
+        assert "exactly three seats" in bad["error"]
+
+        loads = (await _mock_stats(app))["loads"]
+        chat = await c.json("POST", "/api/chats", {})
+        got = await _ask(c, chat["id"], "How do I back up my photos?", council="merge")
+        final = got["message"]
+        council = final["council"]
+        assert council["style"] == "merge" and council["phase"] == "done" and not final.get("error")
+        assert [(t["kind"], t["status"], t["seat"]) for t in council["turns"]] == [
+            ("draft", "done", 1), ("draft", "done", 2), ("draft", "done", 3)]
+        assert [seat["modelId"] for seat in council["seats"]] == [MOCK_CACHE_MODEL, SECOND_MODEL, TOOLS_MODEL]
+        assert SECOND_MODEL in council["turns"][1]["text"]  # (each seat's own model wrote its draft)
+        assert final["modelId"] == TOOLS_MODEL and council["final"]["modelId"] == TOOLS_MODEL
+        assert final["stepsSummary"].startswith("Council of 3")
+        assert [st["stage"] for st in final["steps"] if st["kind"] == "council"] == ["draft"] * 3
+        kinds = [e["type"] for e in got["events"]]
+        assert "council" in kinds and "councilText" in kinds
+        for turn in council["turns"]:
+            assert _rebuilt(got["events"], turn["id"]) == turn["text"]
+        stats = await _mock_stats(app)
+        assert stats["loads"] - loads == 3  # the two other models, then the chosen one again, once each
+        notes = stats["last_request"]["messages"][-1]["content"]
+        assert notes.startswith("[Council notes: 3 answers from your council")
+        assert notes.rstrip().endswith("How do I back up my photos?")
+
+        # The chat keeps its style, the model picked for the chat is the one loaded afterwards.
+        assert (await c.json("GET", f"/api/chats/{chat['id']}"))["council"] == "merge"
+        st = await c.status()
+        assert st["model"]["id"] == TOOLS_MODEL and st["model"]["state"] == "loaded"
+        assert app.config.get()["lastModelId"] == TOOLS_MODEL
+
+        # A seat whose model was deleted sits out; the others answer.
+        await c.json("DELETE", f"/api/models?id={SECOND_MODEL}")
+        got = await _ask(c, chat["id"], "Again, please")
+        turns = got["message"]["council"]["turns"]
+        assert [(t["seat"], t["status"]) for t in turns] == [(2, "skipped"), (1, "done"), (3, "done")]
+        assert got["message"]["stepsSummary"].startswith("Council of 2")
+
+
+async def test_the_triumvirate_and_the_magi_follow_their_steps(oracle_app, monkeypatch):
+    monkeypatch.setenv("MOCKLLAMA_SPEED", "10")
+    app, port = oracle_app
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        await _download_and_load(c, TOOLS_MODEL)
+        chat = await c.json("POST", "/api/chats", {})
+
+        got = await _ask(c, chat["id"], "Explain backups. mock:council strict", council="triumvirate")
+        council = got["message"]["council"]
+        assert [t["kind"] for t in council["turns"]] == ["contract", "build", "review", "fix", "spot-check",
+                                                         "optimize", "delta-review"]
+        assert council["turns"][2]["verdict"] == {"blockers": 0, "majors": 1, "minors": 1}
+        tri = council["tri"]
+        assert (tri["fixRounds"], tri["deltaRounds"], tri["optimized"], tri["state"]) == (1, 1, True, "done")
+        assert council["sameModel"] == ["Builder", "Reviewer", "Optimizer"]
+        assert got["message"]["stepsSummary"].startswith("Triumvirate: approved after 1 fix round, optimized")
+        request = (await _mock_stats(app))["last_request"]
+        assert "--- Approved answer (deliver this) ---\nThe optimized answer" in request["messages"][-1]["content"]
+        assert "In the Triumvirate you are the Builder." in request["messages"][0]["content"]
+
+        got = await _ask(c, chat["id"], "Should I keep two copies? mock:council deny", council="magi")
+        council = got["message"]["council"]
+        assert [t["kind"] for t in council["turns"]] == ["proposal", "vote", "vote", "vote"]
+        assert [t.get("vote") for t in council["turns"][1:]] == ["approve", "approve", "deny"]
+        assert (council["magi"]["result"], council["magi"]["approvals"]) == ("approved", 2)
+        assert got["message"]["stepsSummary"].startswith("Magi: approved, 2 of 3")
+        assert "Casper voted against it" in (await _mock_stats(app))["last_request"]["messages"][-1]["content"]
+
+        # Critical stakes: one "no" stops it, the chair amends once, and it stops again.
+        got = await _ask(c, chat["id"], "Delete the originals? mock:council deny mock:council critical")
+        magi = got["message"]["council"]["magi"]
+        assert magi["result"] == "denied" and magi["stakes"] == "critical" and len(magi["rounds"]) == 2
+        assert [t["kind"] for t in got["message"]["council"]["turns"]].count("amend") == 1
+        assert "one “no” is enough to stop" in (await _mock_stats(app))["last_request"]["messages"][-1]["content"]
+
+        # Try again as a debate is one request; "off" makes the next reply an ordinary one.
+        await c.json("POST", f"/api/chats/{chat['id']}/regenerate", {"council": "debate"})
+        events = await _follow(c, chat["id"])
+        assert events[-1]["message"]["council"]["style"] == "debate"
+        assert (await c.json("GET", f"/api/chats/{chat['id']}"))["council"] == "debate"
+        await c.json("PATCH", f"/api/chats/{chat['id']}", {"council": "off"})
+        got = await _ask(c, chat["id"], "Plain now")
+        assert "council" not in got["message"] and "council" not in await c.json("GET", f"/api/chats/{chat['id']}")

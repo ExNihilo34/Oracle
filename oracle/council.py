@@ -564,7 +564,7 @@ TRI_DELTA = (
     "VERDICT: the counts, exactly like this: VERDICT: 0 blockers, 0 majors, 0 minors")
 TRI_NOTES_HEAD = ("[Council notes: the Triumvirate's work for this reply ({what}). They are working notes from other "
                   "models for you to use, not the person's words.]")
-TRI_FINAL_ROLE = "In the Triumvirate you are {name}, the Builder. {role}"
+TRI_FINAL_ROLE = "In the Triumvirate you are {who}. {role}"
 TRI_FINAL = ("Deliver the approved answer in the notes as your reply to the person's message below: keep its "
              "substance and every fix the review asked for, polish the wording, and check doubtful facts with your "
              "tools when you can. Don't mention the council, the contract or the review.{assumptions}{decisions}"
@@ -1006,7 +1006,7 @@ class Deliberation:
         fix_rounds = int(self.setup.options.get("fixRounds", 2))
         delta_rounds = int(self.setup.options.get("deltaRounds", 2))
         self.final_model, self.final_name = builder.model, builder.model_name
-        self.final_role = TRI_FINAL_ROLE.format(name=builder.name, role=builder.words)
+        self.final_role = TRI_FINAL_ROLE.format(who=_who(builder), role=builder.words)
 
         # 1. The contract (the Reviewer), and what the answer may affect
         turn = await self._one(reviewer, "contract", 1, ask=TRI_CONTRACT)
@@ -1382,9 +1382,8 @@ class Deliberation:
         if seat.n == 0:
             return MAGI_CHAIR_INTRO if style == "magi" else CHAIR_INTRO
         if style == "triumvirate":
-            label = seat.role_label
-            who = f"the {label}" if seat.name == label else f"{seat.name}, the {label},"
-            return TRI_INTRO.format(who=who, role=seat.words)
+            who = _who(seat)
+            return TRI_INTRO.format(who=who if who.startswith("the ") else who + ",", role=seat.words)
         if style == "magi":
             return MAGI_INTRO.format(who=f"{seat.name}, the {seat.role_label}", role=seat.words)
         sitting = len([s for s in self.setup.seats if not s.problem])
@@ -1727,6 +1726,12 @@ def _tri_summary(tri: dict) -> str:
 
 def _vote_word(vote: Any) -> str:
     return {"approve": "APPROVE", "deny": "DENY"}.get(vote, "with no clear vote")
+
+
+def _who(seat: Seat) -> str:
+    """"the Builder", or "Bob, the Builder" when the seat has its own name."""
+    label = seat.role_label
+    return f"the {label}" if seat.name.strip().lower() == label.lower() else f"{seat.name}, the {label}"
 
 
 def _join_names(names: Sequence[str]) -> str:

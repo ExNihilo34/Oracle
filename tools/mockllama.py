@@ -515,7 +515,7 @@ class MockRouter:
         self.stats: dict[str, int] = {k: 0 for k in (
             "chat_started", "chat_completed", "chat_cancelled", "chat_errors", "loads", "unloads",
             "downloads", "tool_calls_emitted", "tool_results_seen", "requests_with_tools", "tokenize_calls",
-            "count_calls", "wakes", "prefills", "budget_cuts")}
+            "count_calls", "wakes", "prefills", "budget_cuts", "council_turns")}
         self.last_request: dict[str, Any] | None = None  # the body of the newest chat request
         self.no_count = False  # POST /mock/no-count: the input_tokens route answers 404
         self.enforce_context = os.environ.get("MOCKLLAMA_ENFORCE_CONTEXT", "").strip().lower() in ("1", "true", "yes")
@@ -1184,8 +1184,15 @@ class MockRouter:
                 reply = Reply(content="The tool said: " + " ".join(results[-1].split())[:200])
             else:
                 think = decided if decided is not None else "think" in all_text.lower()
-                reasoning, content = compose_reply(last_user, m.id, think=think)
-                reply = Reply(reasoning=reasoning, content=content)
+                system = messages[0].get("content") if messages and messages[0].get("role") == "system" else ""
+                task = council_task(system if isinstance(system, str) else "")
+                if task:
+                    self.stats["council_turns"] += 1
+                    reasoning = "Weighing it up." if think else ""
+                    reply = Reply(reasoning=reasoning, content=council_reply(task, system, last_user, m.id))
+                else:
+                    reasoning, content = compose_reply(last_user, m.id, think=think)
+                    reply = Reply(reasoning=reasoning, content=content)
             if thinking and "mock:ponder" in script.lower():
                 reply.reasoning = PONDER_TEXT
         if not thinking:
@@ -1770,6 +1777,65 @@ def _json_type(value: Any) -> str:
     if isinstance(value, dict):
         return "object"
     return "null"
+
+
+# What the seats of Oracle's council (oracle.council) are asked, by a phrase of each task, and
+# what the mock writes. "mock:council strict" in the person's message makes every first review
+# find a major point; "mock:council deny" makes Casper vote no; "mock:council critical" makes
+# the judges call the stakes critical.
+COUNCIL_TASKS: tuple[tuple[str, str], ...] = (
+    ("SIDE-EFFECT TIER:", "contract"),
+    ("CONTRACT CONCERNS:", "build"),
+    ("COVERAGE:", "review"),
+    ("RESOLUTIONS:", "fix"),
+    ("Check whether each earlier", "spot-check"),
+    ("Revise your version", "optimize-again"),
+    ("DEBUG LOG:", "optimize"),
+    ("Review only the changes", "delta-review"),
+    ("Write the reply you propose", "proposal"),
+    ("Vote on the proposed reply", "vote"),
+    ("Write an amended reply", "amend"),
+)
+
+
+def council_task(system: str) -> str:
+    """The council task a request's system message asks for ("" = none)."""
+    return next((task for phrase, task in COUNCIL_TASKS if phrase in system), "")
+
+
+def council_reply(task: str, system: str, person: str, model_id: str) -> str:
+    """What a council seat "writes" for its task (see COUNCIL_TASKS)."""
+    p = person.lower()
+    approve = "VERDICT: 0 blockers, 0 majors, 0 minors"
+    if task == "contract":
+        return ("GOAL: Answer the person's question well.\nCHECKS:\n1. The answer is correct.\n2. It is clear.\n"
+                "OUT OF SCOPE: None\nQUESTIONS: None\nSIDE-EFFECT TIER: " + ("2" if "mock:council critical" in p
+                                                                             else "0"))
+    if task == "build":
+        return (f"ANSWER:\nThe Builder's answer, from {model_id}.\nASSUMPTIONS:\n- The person wants a short "
+                "answer.\nCONTRACT CONCERNS: None")
+    if task == "review":
+        if "mock:council strict" in p:
+            return ("FINDINGS:\n[MAJOR] Say it more clearly.\n[MINOR] Add an example.\nCOVERAGE: 1 PASS, 2 FAIL\n"
+                    "VERDICT: 0 blockers, 1 major, 1 minor")
+        return "FINDINGS: None\nCOVERAGE: 1 PASS, 2 PASS\n" + approve
+    if task == "fix":
+        return f"RESOLUTIONS:\n- Said it more clearly.\nREVISED ANSWER:\nThe fixed answer, from {model_id}."
+    if task in ("spot-check", "delta-review"):
+        return "FINDINGS: None\n" + approve
+    if task in ("optimize", "optimize-again"):
+        return (f"DEBUG LOG: None\nIMPROVEMENTS:\n- Tighter wording.\nREVISED ANSWER:\nThe optimized answer, from "
+                f"{model_id}.")
+    if task == "proposal":
+        return f"The proposed reply, from {model_id}."
+    if task == "amend":
+        return f"The amended reply, from {model_id}."
+    if task == "vote":
+        no = "mock:council deny" in p and "You are Casper" in system
+        stakes = "CRITICAL" if "mock:council critical" in p else "ROUTINE"
+        return (f"REASONS: {'It misses what matters.' if no else 'It is sound.'}\nCONDITIONS: None\n"
+                f"STAKES: {stakes}\nVOTE: {'DENY' if no else 'APPROVE'}")
+    return ""
 
 
 def compose_reply(prompt: str, model_id: str, *, think: bool) -> tuple[str, str]:
