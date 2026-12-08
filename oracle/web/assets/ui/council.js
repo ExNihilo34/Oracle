@@ -81,7 +81,7 @@ export const FIXED_ROLES = Object.freeze({
 export const FIXED_ROLE_WORDS = Object.freeze({
   builder: { label: 'Builder', help: 'Writes the answer to meet the contract, fixes what the review finds, and delivers it' },
   reviewer: { label: 'Reviewer', help: 'Writes the contract, then judges the work against it (findings only, never rewrites)' },
-  optimizer: { label: 'Optimizer', help: 'Fresh eyes once the answer passed review: finds remaining errors and makes it clearer' },
+  optimizer: { label: 'Optimizer', help: 'Fresh eyes after the review: finds remaining errors and makes it clearer' },
   scientist: { label: 'Scientist', help: 'Judges by evidence and logic' },
   protector: { label: 'Protector', help: 'Judges by safety and care for the people affected' },
   intuitive: { label: 'Intuitive', help: 'Judges by practical sense and what the person truly wants' },

@@ -32,8 +32,8 @@ TASKS = {
     "fix": "The Reviewer found problems in your answer",
     "spot-check": "The Builder revised the answer",
     "optimize-again": "The Reviewer checked your changes",
-    "optimize": "has passed review. Look at it with fresh eyes",
-    "delta-review": "The Optimizer changed the approved answer",
+    "optimize": ". Look at it with fresh eyes. Debug it",
+    "delta-review": "Review only the changes",
     "proposal": "Write the reply you propose",
     "vote": "Vote on the proposed reply",
     "amend": "The judges did not approve your proposed reply",
@@ -620,7 +620,14 @@ async def test_the_triumvirate_escalates_what_the_fixes_never_settle() -> None:
     assert tri["fixRounds"] == 2 and tri["open"] == ["[BLOCKER] Still no warning."]
     assert tri["optimized"] is False and tri["setAside"] is False and tri["deltaRounds"] == 0
     assert "treat any missing warning" in hooks.calls[2][2][0]["content"]  # (tier 2 checks in the review)
+    # The Optimizer is told the truth: the answer didn't pass, and here is what is still open.
+    optimize = hooks.calls[7][2]
+    assert c.TRI_UNSETTLED in optimize[0]["content"] and c.TRI_PASSED not in optimize[0]["content"]
+    assert "--- The answer ---\nStill deletes the originals." in optimize[-1]["content"]
+    assert "--- Open issues the review could not settle ---\n- [BLOCKER] Still no warning." in optimize[-1]["content"]
     notes = delib.notes(16384)
+    assert "--- Answer (deliver this) ---\nStill deletes the originals." in notes and "Approved answer" not in notes
+    assert "Deliver the answer in the notes" in notes and "the answer the review approved" not in notes
     assert "--- Open issues the review could not settle ---\n- [BLOCKER] Still no warning." in notes
     assert c.TRI_FINAL_DECISIONS in notes and c.TRI_FINAL_TIER[2] in notes
     assert [s for s in run.sink.steps.values() if s.get("stage") == "summary"][0]["title"] \

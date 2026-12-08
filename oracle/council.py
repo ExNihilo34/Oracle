@@ -156,7 +156,7 @@ TRI_ROLES: dict[str, tuple[str, str]] = {
     "reviewer": ("Reviewer", "You write the contract and judge the work against it. You report findings only (you "
                              "never rewrite the answer yourself), each with its severity and how to fix it, and you "
                              "end every review with a verdict. Be strict but fair: flag real problems, not taste."),
-    "optimizer": ("Optimizer", "You come in with fresh eyes once the answer has passed review: you hunt for the "
+    "optimizer": ("Optimizer", "You come in with fresh eyes after the review: you hunt for the "
                                "errors the others missed and make the answer clearer, tighter and more useful, "
                                "without changing what it must do."),
 }
@@ -541,7 +541,7 @@ TRI_SPOT_CHECK = (
     "None).\n"
     "VERDICT: the counts, exactly like this: VERDICT: 0 blockers, 0 majors, 1 minor")
 TRI_OPTIMIZE = (
-    "The answer that comes after the person's message has passed review. Look at it with fresh eyes. Debug it: "
+    "The answer that comes after the person's message {state}. Look at it with fresh eyes. Debug it: "
     "find any error that remains (a wrong fact, a step that fails, a mistake in code or numbers). Optimize it: "
     "make it clearer, shorter where it rambles, better organized and more useful, without changing what it "
     "must do. Use these headings, in capitals, each at the start of a line:\n"
@@ -549,14 +549,17 @@ TRI_OPTIMIZE = (
     "IMPROVEMENTS: each improvement you made (or None).\n"
     "REVISED ANSWER: your complete improved answer, written to the person, or the single word Unchanged if it "
     "can't be made better.")
+TRI_PASSED = "has passed review"
+TRI_UNSETTLED = ("has been reviewed, but the review could not settle every issue (the open issues come after the "
+                 "answer): fix them if you can")
 TRI_OPTIMIZE_AGAIN = (
     "The Reviewer checked your changes and found problems (they come after the person's message, with the "
-    "approved answer and your version). Revise your version to fix them, or give up the changes that can't be "
+    "{which} and your version). Revise your version to fix them, or give up the changes that can't be "
     "fixed. Use these headings, in capitals, each at the start of a line:\n"
     "IMPROVEMENTS: the improvements you kept.\n"
-    "REVISED ANSWER: your complete improved answer, or the single word Unchanged to keep the approved answer.")
+    "REVISED ANSWER: your complete improved answer, or the single word Unchanged to keep the {which}.")
 TRI_DELTA = (
-    "The Optimizer changed the approved answer. Review only the changes, which come after the person's message "
+    "The Optimizer changed the {which}. Review only the changes, which come after the person's message "
     "(a diff: lines starting with - were removed, lines starting with + were added){against}: do they keep "
     "everything the answer must do, and add no error? Report findings only. Use these headings, in capitals, "
     "each at the start of a line:\n"
@@ -565,7 +568,7 @@ TRI_DELTA = (
 TRI_NOTES_HEAD = ("[Council notes: the Triumvirate's work for this reply ({what}). They are working notes from other "
                   "models for you to use, not the person's words.]")
 TRI_FINAL_ROLE = "In the Triumvirate you are {who}. {role}"
-TRI_FINAL = ("Deliver the approved answer in the notes as your reply to the person's message below: keep its "
+TRI_FINAL = ("Deliver the {which} in the notes as your reply to the person's message below: keep its "
              "substance and every fix the review asked for, polish the wording, and check doubtful facts with your "
              "tools when you can. Don't mention the council, the contract or the review.{assumptions}{decisions}"
              "{tier}")
@@ -1065,17 +1068,21 @@ class Deliberation:
         minors = _findings_of(findings, ("minor",)) if found is not None else []
         unread_review = findings if found is None else ""  # (a review without a verdict Oracle could read)
 
-        # 4. Debug and optimize with fresh eyes, then review only the changes
+        # 4. Debug and optimize with fresh eyes, then review only the changes (an answer the
+        # fixes couldn't settle goes to the Optimizer with its open issues: fresh eyes may)
         approved = answer
-        turn = await self._one(optimizer, "optimize", 1, ask=TRI_OPTIMIZE,
-                               parts=[*base, ("The approved answer", approved)])
+        which = "answer" if open_issues else "approved answer"
+        unsettled = [("Open issues the review could not settle", _bullets(open_issues))] if open_issues else []
+        turn = await self._one(optimizer, "optimize", 1,
+                               ask=TRI_OPTIMIZE.format(state=TRI_UNSETTLED if open_issues else TRI_PASSED),
+                               parts=[*base, (f"The {which}", approved), *unsettled])
         revised = _optimized(turn["text"]) if turn else None
         if turn is not None and revised is not None and _differs(revised, approved):
             improvements = sections(turn["text"], OPTIMIZE_HEADS, body="REVISED ANSWER").get("IMPROVEMENTS", "")
             passed = False
             for d in range(1, delta_rounds + 1):
                 tri["deltaRounds"] = d
-                delta = await self._one(reviewer, "delta-review", d, ask=TRI_DELTA.format(against=against),
+                delta = await self._one(reviewer, "delta-review", d, ask=TRI_DELTA.format(which=which, against=against),
                                         parts=[*base, ("The Optimizer's changes", _diff(approved, revised)),
                                                ("The Optimizer's list of improvements", improvements)])
                 if delta is None:
@@ -1086,8 +1093,8 @@ class Deliberation:
                     break
                 if verdict_ is None or d == delta_rounds:
                     break
-                again = await self._one(optimizer, "optimize", d + 1, ask=TRI_OPTIMIZE_AGAIN,
-                                        parts=[*base, ("The approved answer", approved), ("Your version", revised),
+                again = await self._one(optimizer, "optimize", d + 1, ask=TRI_OPTIMIZE_AGAIN.format(which=which),
+                                        parts=[*base, (f"The {which}", approved), ("Your version", revised),
                                                ("The Reviewer's findings on your changes", delta["text"])])
                 newer = _optimized(again["text"]) if again else None
                 if newer is None or not _differs(newer, approved):
@@ -1114,7 +1121,7 @@ class Deliberation:
         parts: list[tuple[str, str]] = []
         if res["contract"]:
             parts.append(("Contract (by the Reviewer)", res["contract"]))
-        parts.append(("Approved answer (deliver this)", res["answer"]))
+        parts.append(("Answer (deliver this)" if res["open"] else "Approved answer (deliver this)", res["answer"]))
         if res["assumptions"]:
             parts.append(("The Builder's assumptions", res["assumptions"]))
         if res["open"]:
@@ -1127,11 +1134,14 @@ class Deliberation:
             parts.append(("Minor points from the review (polish them if it's easy)", _bullets(res["minors"])))
         if res["review"]:
             parts.append(("The last review (fix what is right in it)", res["review"]))
-        what = "a contract and the answer the review approved" if res["contract"] else "the answer the review approved"
+        answer = "the answer, with issues the review could not settle" if res["open"] \
+            else "the answer the review approved"
+        what = f"a contract and {answer}" if res["contract"] else answer
         if tri.get("optimized"):
             what += ", improved by the Optimizer"
         decisions = bool(res["open"] or res["questions"] or res["concerns"])
-        final = TRI_FINAL.format(assumptions=TRI_FINAL_ASSUMPTIONS if res["assumptions"] else "",
+        final = TRI_FINAL.format(which="answer" if res["open"] else "approved answer",
+                                 assumptions=TRI_FINAL_ASSUMPTIONS if res["assumptions"] else "",
                                  decisions=TRI_FINAL_DECISIONS if decisions else "",
                                  tier=TRI_FINAL_TIER.get(res["tier"], ""))
         return "\n\n".join([TRI_NOTES_HEAD.format(what=what), *_fit_parts(parts, room, tags), NOTES_END, final,
