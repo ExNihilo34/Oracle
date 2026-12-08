@@ -543,6 +543,22 @@ function buildShell() {
         shell.projects.leave();
         main.adoptChat(created, payload);
       },
+      // A voice conversation started there: in the project chat (created), which opens as above,
+      // or on the new-chat screen for a new chat in the project (made when the person speaks).
+      readyTalk: () => main.readyTalk(),
+      talkChat: (created, projectId) => {
+        showView(main);
+        shell.projects.leave();
+        if (created) {
+          main.talkIn(created);
+          return;
+        }
+        // (The address changes without a route of its own: that would end the conversation.)
+        history.pushState(history.state, '', '#/new');
+        lastBaseHash = '#/new';
+        set({ route: { name: 'new' } });
+        main.talkNew(projectId);
+      },
     });
     const scrim = h('div', { class: 'drawer-scrim', 'aria-hidden': 'true' });
     scrim.addEventListener('click', closeDrawer);

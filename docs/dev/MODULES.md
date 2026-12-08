@@ -1717,7 +1717,12 @@ conversations without a page: what the conversation button does, `sentences` cut
 still being written into what can be said, `TurnDetector` hears when the person starts and stops
 talking, `orbScale`; `tests/web/talkstate.test.mjs`), `assets/ui/speaker.js` (`Speaker`: says
 sentences one after another, the next one made while one plays; Read aloud and conversations) and
-`assets/ui/talk.js` (`createTalk`: the panel with the orb that takes the message box's place).
+`assets/ui/talk.js` (`createTalk`: the panel with the orb that takes the message box's place;
+`unlock()` wakes its sound from a press that starts the conversation a moment later; `setUpTalk`
+says why a press can't talk yet, or asks once and downloads what is missing). A project's page
+(2.2.1) starts one through `app.js`: `main.readyTalk()` inside the press, then `main.talkIn(chat)`
+(the project chat, opened by `adoptChat(chat, null)`) or `main.talkNew(projectId)` (the new-chat
+screen with `newIn` set: the first send makes the chat in that project).
 `assets/ui/msgstate.js` (message actions without a page: `actionsFor(message, chat)`, the reasons of
 a thumbs down, version labels, the bodies of the calls; `tests/web/msgstate.test.mjs`); `ui/chat.js`
 draws the actions, the feedback box and the edit box, and keeps the page steady while a reply is

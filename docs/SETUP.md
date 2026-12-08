@@ -292,6 +292,9 @@ there and it stops working at once.
   * The **microphone** button in the panel pauses listening; **✕** ends the conversation.
   * **Hold to talk**: in **Settings → Voice**, set **Taking turns** to **Hold to talk**, then hold
     the circle (or the space bar on the PC) for as long as you talk.
+  * **In a project** (2.2.1): the box on a project's page has the button too. With **Project chat**
+    chosen above the box, the conversation happens in the project chat; with **New chat**, in a
+    new chat of the project, which is only made once you say something.
   * On the iPhone, the screen stays on during a conversation; a phone call, or leaving the app,
     ends it.
 * **Read aloud**: the speaker button under a reply reads it in Oracle's voice; press it again to
