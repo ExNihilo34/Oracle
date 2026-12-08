@@ -67,12 +67,16 @@ async def test_the_feature_checks_pass_against_oracle(make_app, tmp_path: Path, 
             await r.cleanup()
     names = [name for name, _ in steps]
     assert names == ["2.0 features listed", "test report", "tool loop", "thinking level", "project", "queue",
-                     "2.1 memory, artifacts and threads"], steps
+                     "2.1 memory, artifacts and threads", "2.3 council"], steps
     info = dict(steps)
     assert info["2.0 features listed"]["tools"] is True and info["2.0 features listed"]["contextSize"] > 0
     assert info["test report"]["results"]["Tool call"].startswith("Pass")
     assert info["tool loop"]["reply"].startswith("The tool said:") and e2e.TEST_CODE in info["tool loop"]["reply"]
     assert info["thinking level"]["reasoningChars"] > 0
+    council = info["2.3 council"]
+    assert council["magi"] == "approved" and council["votes"] == ["approve"] * 3 and len(council["draftTokens"]) == 2
+    settings = app.config.get()["settings"]
+    assert settings["councilLength"] == "short" and settings["councilLineups"]["magi"]["amend"] is False
     assert not list((tmp_path / "Desktop").iterdir())  # the report was deleted again
 
 

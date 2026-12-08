@@ -26,7 +26,10 @@ Steps:
     file added to a project is read and a chat in the project answers from it; a message lined
     up while a reply is written goes out by itself afterwards, and "Send now" stops the reply
     and sends at once. What the model can't do (no tools, no thinking) is skipped, except for
-    the first of TINY_MODELS, which must do all of it.
+    the first of TINY_MODELS, which must do all of it. Then what 2.1 adds (memory, artifacts,
+    a project's own chat, a thread that works by itself) and what 2.3 adds: the Council (a
+    Merge council of two seats on the model writes drafts and the model answers from them;
+    the Magi's chair proposes, the three judges vote and the reply tells the outcome)
  6. check the OpenAI-compatible passthrough (/v1/models, /v1/chat/completions) the way another
     program on this PC uses it: no Origin header, no key
  7. check that a request that looks remote is refused without pairing (401) and that a foreign
@@ -92,6 +95,8 @@ FEATURES = ("tools", "projects", "screen", "effort", "queue")
 PROJECT_NOTES = "The roof offer is 12,400 euros. The roof tiles are red."
 PROJECT_QUESTION = "What colour are the roof tiles?"  # (the answer, "red", is only in the file)
 LONG_PROMPT = "Count from 1 to 150, with each number on a line of its own."  # (seconds on a CPU)
+COUNCIL_QUESTION = "What is one simple way to keep family photos safe? Answer in two sentences."
+MAGI_QUESTION = "Should I keep a second copy of my photos on an external drive? Answer in two sentences."
 REPORT_SECONDS = 45 * 60  # "Save a test report": up to 10 minutes per check (oracle/diagnose.py)
 RATE_LIMIT_MAX_WAIT_S = 20 * 60  # longest wait for GitHub's API limit to reset (then fail)
 RATE_LIMIT_FALLBACK_WAIT_S = 60.0  # when GitHub doesn't say when (secondary limits)
@@ -701,6 +706,91 @@ def check_queue(c: Client) -> dict:
     return {"lined up": msgs[3]["content"][:60], "sent now": reply["content"][:60]}
 
 
+def check_council(c: Client) -> dict:
+    """What Oracle 2.3 adds, with the real engine: the Council. A Merge council of two seats,
+    both on the chat's model (the one loaded, so no other model loads): each seat writes its
+    draft as llama.cpp streams it, and the model writes the reply from the drafts. Then the
+    Magi: the chair proposes a reply, the three judges vote on it, and the reply tells the
+    outcome. Seats are kept short and the Magi vote once (no amended proposal): a tiny model on
+    a CPU takes long enough. What a tiny model writes and how it votes is not judged (a reply
+    with a seat that wrote nothing is asked again once); that every step runs and the reply
+    keeps its council is. tests/test_integration.py follows each style's steps with the mock."""
+    features = c.ok("GET", "/api/status").get("features") or []
+    if "council" not in features:
+        raise Fail(f"Status lists no feature 'council': {features}")
+    lineups = c.ok("GET", "/api/settings").get("councilLineups") or {}
+    magi = dict(lineups.get("magi") or {})
+    if [seat.get("role") for seat in magi.get("seats") or []] != ["scientist", "protector", "intuitive"]:
+        raise Fail(f"the Magi's lineup: {_short(lineups.get('magi'))}")
+    magi["amend"] = False
+    merge = {"seats": [{"name": "Analyst", "role": "analyst", "model": ""},
+                       {"name": "Skeptic", "role": "skeptic", "model": ""}], "chair": ""}
+    c.ok("PUT", "/api/settings", {"councilLength": "short", "councilLineups": {"merge": merge, "magi": magi}})
+    model_id = (c.ok("GET", "/api/status").get("model") or {}).get("id")
+
+    def council_of(message: dict, style: str) -> dict:
+        record = message.get("council")
+        if not isinstance(record, dict) or record.get("style") != style or record.get("phase") != "done":
+            raise Fail(f"the reply's council: {_short(record, 1500)}")
+        if message.get("error"):
+            raise Fail(f"the council's reply ended with an error: {_short(message, 1500)}")
+        if (record.get("final") or {}).get("modelId") != model_id:
+            raise Fail(f"the council's reply wasn't written by {model_id}: {_short(record.get('final'))}")
+        return record
+
+    def merged(message: dict) -> str:
+        record = council_of(message, "merge")
+        turns = record.get("turns") or []
+        if [(t.get("kind"), t.get("seat")) for t in turns] != [("draft", 1), ("draft", 2)]:
+            raise Fail(f"the Merge council's turns: {_short(turns, 1500)}")
+        if [seat.get("modelId") for seat in record.get("seats") or []] != [model_id, model_id]:
+            raise Fail(f"the seats aren't on the chat's model: {_short(record.get('seats'))}")
+        silent = [t.get("seat") for t in turns if t.get("status") != "done"]
+        if silent:  # (a tiny model's doing: it wrote nothing)
+            return f"seat {silent} wrote no draft: {_short(turns)}"
+        if not (message.get("content") or "").strip():
+            return "the reply from the drafts is empty"
+        if not str(message.get("stepsSummary") or "").startswith("Council of 2"):
+            raise Fail(f"the reply's summary: {message.get('stepsSummary')!r}")
+        return ""
+
+    def voted(message: dict) -> str:
+        record = council_of(message, "magi")
+        turns = record.get("turns") or []
+        if not turns or (turns[0].get("kind"), turns[0].get("seat")) != ("proposal", 0):
+            raise Fail(f"the Magi's turns: {_short(turns, 1500)}")
+        if turns[0].get("status") != "done":
+            return f"the chair wrote no proposal: {_short(turns[0])}"
+        if [(t.get("kind"), t.get("seat")) for t in turns[1:]] != [("vote", 1), ("vote", 2), ("vote", 3)]:
+            raise Fail(f"the Magi's turns: {_short(turns, 1500)}")
+        state = record.get("magi") or {}
+        if state.get("result") not in ("approved", "denied", "none") or len(state.get("rounds") or []) != 1:
+            raise Fail(f"the Magi's count: {_short(state, 1000)}")
+        if not (message.get("content") or "").strip():
+            return "the reply after the vote is empty"
+        if not str(message.get("stepsSummary") or "").startswith("Magi: "):
+            raise Fail(f"the reply's summary: {message.get('stepsSummary')!r}")
+        return ""
+
+    t = time.monotonic()
+    chat_id = new_chat(c)
+    message = _answer(c, chat_id, {"content": COUNCIL_QUESTION, "council": "merge"}, merged, "Merge council")
+    merge_s = round(time.monotonic() - t, 1)
+    chat = c.ok("GET", f"/api/chats/{chat_id}")
+    saved = (chat.get("messages") or [{}])[-1]
+    if chat.get("council") != "merge" or (saved.get("council") or {}).get("turns") != message["council"]["turns"]:
+        raise Fail(f"the chat didn't keep its council: {_short(chat, 2000)}")
+    drafts = [turn.get("tokens") for turn in message["council"]["turns"]]
+
+    t = time.monotonic()
+    chat_id = new_chat(c)
+    message = _answer(c, chat_id, {"content": MAGI_QUESTION, "council": "magi"}, voted, "Magi")
+    state = message["council"]["magi"]
+    return {"mergeSeconds": merge_s, "draftTokens": drafts, "magiSeconds": round(time.monotonic() - t, 1),
+            "magi": state["result"], "votes": [turn.get("vote") for turn in message["council"]["turns"][1:]],
+            "stakes": state.get("stakes"), "reply": message["content"][:80]}
+
+
 def check_features(c: Client, step, *, model_id: str, source: bool) -> None:
     """Step 5 of run(): the 2.0 features with the real model. ``source``: Oracle runs from the
     source tree (in toolkit test mode). The first of TINY_MODELS must use tools and think."""
@@ -725,6 +815,7 @@ def check_features(c: Client, step, *, model_id: str, source: bool) -> None:
     step("project", **check_project(c))
     step("queue", **check_queue(c))
     step("2.1 memory, artifacts and threads", **check_v21(c))
+    step("2.3 council", **check_council(c))
 
 
 def _expect(code: int, allowed: tuple[int, ...], what: str) -> None:

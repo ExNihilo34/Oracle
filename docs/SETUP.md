@@ -243,6 +243,53 @@ there and it stops working at once.
 * **Background animation**: the falling green glyphs are back around the chat, never behind
   text. **Settings → General → Background animation**: **Off**, **Quiet** or **Full**.
 
+### 5a-3. The Council (new in 2.3)
+
+Several of your models can answer one message together, like a small panel of experts.
+
+* **Turn it on for a chat**: the **Council** button in the message box (next to **Thinking**)
+  opens a menu of styles. The chat keeps the style you pick until you change it; **Off** goes
+  back to one model. **Settings → Council → New chats start with** sets the style of new chats.
+* **The styles**:
+  * **Merge**: every seat answers, then the chair combines the best of the answers.
+  * **Review**: seat 1 writes a draft, the other seats point out what is wrong or missing, and
+    seat 1 writes the improved reply.
+  * **Debate**: every seat answers, reads the others' answers, and improves its own (one to
+    three **Rounds**); the chair combines them.
+  * **Route**: the chair picks the one seat best suited to your question, and that seat answers.
+  * **Triumvirate**: a **Builder**, a **Reviewer** and an **Optimizer** work like a careful
+    engineering team. The Reviewer first writes down what a good answer must do and how hard
+    acting on it would be to undo. The Builder builds the answer, the Reviewer checks it and
+    the Builder fixes what it found (two **Fix rounds** at most, unless you change it), then
+    the Optimizer improves it with fresh eyes and the Reviewer checks only the changes (changes
+    that don't pass are set aside). The reply ends with the assumptions made, anything that
+    needs your decision and, when acting on it is hard to undo, a checklist. Oracle can't run
+    programs, so every check is careful reasoning, not a test run.
+  * **Magi**: the chair proposes a reply and three judges vote on it: **Melchior** (a
+    scientist: evidence and logic), **Balthasar** (a protector: safety and care) and **Casper**
+    (an intuitive: practical sense). Two of three approvals carry it, but when a judge says the
+    stakes are critical (hard or impossible to undo) all three must approve. A proposal that
+    fails is amended once and voted on again (**Amend once when denied**). The reply tells you
+    the outcome and who disagreed.
+* **Watch it work**: a card above the reply shows each seat as it works. Open it to read every
+  draft, review and vote; the Magi show their three votes and the Triumvirate its outcome.
+* **Seats and models** (**Settings → Council**): pick a style to see its lineup. For Merge,
+  Review, Debate and Route, **Add a seat** (up to eight) or remove one, name it, give it a role
+  (Analyst, Creative, Skeptic, Expert, Teacher, or your own words) and choose its model from the
+  dropdown. **The chat's model** means whichever model the chat uses. The Triumvirate and the
+  Magi have three set seats, each with its own model dropdown, and their options are there too
+  (**Fix rounds** and **Change reviews**; **Amend once when denied**). Oracle warns you when two
+  of the Triumvirate's seats share a model, since fresh eyes work best.
+* **Answer length** sets how much each seat may write (the final reply isn't limited by it).
+  **Run seats at the same time** and **Models loaded at once** are for a computer with plenty
+  of memory; on a graphics card with 8 GB keep them off and at 1.
+* **Good to know**: a council takes several times as long as one reply. The PC runs one model at
+  a time, so seats on different models take turns and every switch loads a model; seats that
+  share a model are quickest. A seat whose model was deleted sits out (in the Triumvirate and
+  the Magi the chat's model takes its place). **Stop** stops the council too, and what the seats
+  wrote stays readable. Screen control replies never use the council. **Settings → Council →
+  Council button** hides the button and switches the council off everywhere.
+
 ### 5b. Screen control (on the PC only)
 
 The model can use the mouse and keyboard for short, simple jobs: open a program, change a setting
