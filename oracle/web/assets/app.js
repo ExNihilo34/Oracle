@@ -16,6 +16,7 @@ import { initDownloadWatch } from './ui/downloads.js';
 import { mountPairing } from './ui/pairing.js';
 import { mountOnboarding } from './ui/onboarding.js';
 import { initScreenUI } from './ui/screenbar.js';
+import { initFolderUI } from './ui/workfolders.js';
 import { coverShown, rememberAppWindow } from './ui/screenstate.js';
 import { mountArtifactPanel } from './ui/artifacts.js';
 import { initUpdateNotices } from './ui/updates.js';
@@ -566,6 +567,7 @@ function buildShell() {
     initModelWatch();
     initDownloadWatch();
     initScreenUI({ openModelPicker });
+    initFolderUI();
     initUpdateNotices({
       on, state, toast, navigate, storage,
       // Oracle was updated while this page was open: load the new page at once, unless that would

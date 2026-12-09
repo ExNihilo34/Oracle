@@ -408,4 +408,20 @@ final class ToolModelsTests: XCTestCase {
         XCTAssertEqual(listed.kind, "project-chat")
         XCTAssertFalse(listed.isPlain)
     }
+
+    // MARK: Folder steps (Oracle 2.4)
+
+    func testAFolderStepKeepsItsChangeAndDiff() throws {
+        let json = """
+        {"id": "s3", "kind": "folder", "tool": "edit_file", "status": "done", "title": "Changed a file",
+         "detail": "Notes/Shopping list.txt", "change": "a1b2c3d4e5f6", "diff": "--- a\\n+++ a\\n", "undone": true}
+        """
+        let step = try JSONDecoder().decode(ToolStep.self, from: Data(json.utf8))
+        XCTAssertEqual(step.change, "a1b2c3d4e5f6")
+        XCTAssertEqual(step.diff, "--- a\n+++ a\n")
+        XCTAssertTrue(step.undone)
+        let old = try JSONDecoder().decode(ToolStep.self, from: Data(#"{"id": "s1", "kind": "folder", "undone": "yes"}"#.utf8))
+        XCTAssertFalse(old.undone)
+        XCTAssertEqual(old.change, "")
+    }
 }

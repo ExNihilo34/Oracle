@@ -165,6 +165,7 @@ class Status(_StatusBase, total=False):
     screen: ScreenStatus  # absent = this PC has no screen control
     threads: ThreadsStatus  # what the project threads are doing (Oracle 2.1)
     memory: dict  # {"version": int, "learning": bool}: version changes when Oracle's memory changes
+    workFolders: dict  # {"version": int}: changes when the folders Oracle may work in change (Oracle 2.4)
     voice: VoiceStatus  # voice typing (Oracle 2.2)
     speech: SpeechStatus  # Oracle's own voice, for voice conversations (Oracle 2.2)
     appUpdate: AppUpdateStatus  # Oracle's own updates (Oracle 2.1.1)

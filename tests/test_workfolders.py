@@ -192,7 +192,7 @@ def test_text_files_keep_their_encoding_and_line_endings(data: bytes, encoding: 
 
 def test_a_new_character_makes_an_old_code_page_file_utf8():
     found = wf.decode_bytes("caf\xe9\n".encode("cp1252"))
-    assert wf.encode_text("café ✓\n", found) == "café ✓\n".encode("utf-8")
+    assert wf.encode_text("café ✓\n", found) == "café ✓\n".encode()
 
 
 def test_binary_is_not_text():

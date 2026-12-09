@@ -1932,6 +1932,24 @@ ul, ol { margin: 0; padding: 0; }
 .step-error, .step-ask { padding: 0 0 var(--s1) calc(16px + var(--s2)); font-size: var(--fs-13); line-height: 1.45; }
 .step-error { color: var(--warning); }
 .step-ask { color: var(--text-secondary); }
+.step-diff-box, .step-diff, .step-actions, .step-undo, .step-undone { margin-left: calc(16px + var(--s2)); }
+.step-diff-box { margin-bottom: var(--s1); font-size: var(--fs-13); color: var(--text-secondary); }
+.step-diff-box > summary { cursor: pointer; min-height: 28px; display: flex; align-items: center; width: max-content; border-radius: var(--r-sm); }
+.step-diff-box > summary:focus-visible { box-shadow: var(--focus-ring); }
+.step-diff-box > .step-diff { margin-left: 0; }
+.step-diff {
+  margin-top: var(--s1); margin-bottom: var(--s2); padding: var(--s2) var(--s3); max-height: 320px; overflow: auto;
+  background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-md);
+  font-family: var(--font-mono); font-size: var(--fs-12); line-height: 1.5; white-space: pre; tab-size: 4;
+}
+.step-diff > span { display: block; min-height: 1.5em; }
+.step-diff .d-add { color: var(--accent); background: var(--accent-subtle); }
+.step-diff .d-del { color: var(--danger); background: rgba(240, 122, 114, 0.1); }
+.step-diff .d-hunk, .step-diff .d-file { color: var(--text-tertiary); }
+.step-diff .d-same { color: var(--text-secondary); }
+.step-actions { display: flex; flex-wrap: wrap; gap: var(--s2); padding-bottom: var(--s2); }
+.step-undo { margin-bottom: var(--s2); }
+.step-undone { display: inline-block; margin-bottom: var(--s2); font-size: var(--fs-12); color: var(--text-tertiary); }
 .step-sources { list-style: none; margin: var(--s2) 0 0; padding: var(--s2) 0 0; display: flex; flex-direction: column; gap: 2px; box-shadow: inset 0 1px 0 var(--border); }
 .step-sources:focus-visible { box-shadow: var(--focus-ring); border-radius: var(--r-sm); }
 .src-item {
@@ -3241,4 +3259,36 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 .group-body > .voice-list + .row { box-shadow: inset 0 1px 0 var(--border); }
 @media (max-width: 899px) {
   .voice-play { width: 44px; height: 44px; }
+}
+
+/* ---- Folders Oracle may work in (Settings → Folders, project box; ui/workfolders.js) ---- */
+.wf-name { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.wf-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-icon { flex: none; color: var(--text-tertiary); }
+.wf-path { font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); overflow-wrap: anywhere; }
+p.wf-path { margin: 0 0 var(--s3); }
+.wf-missing { display: flex; align-items: center; gap: var(--s1); color: var(--warning); }
+.wf-added { color: var(--text-tertiary); }
+.wf-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s1); }
+.wf-remove { color: var(--danger); }
+.wf-choices { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s4); }
+.wf-choice {
+  display: flex; align-items: flex-start; gap: var(--s3); width: 100%; padding: var(--s3); text-align: left;
+  background: transparent; border: 1px solid var(--border); border-radius: var(--r-md); color: var(--text); cursor: pointer;
+  transition: border-color var(--t-hover) var(--ease), background-color var(--t-hover) var(--ease);
+}
+.wf-choice:focus-visible { box-shadow: var(--focus-ring); }
+.wf-choice[aria-checked="true"] { border-color: var(--accent); background: var(--accent-subtle); }
+.wf-radio { flex: none; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--border-strong); }
+.wf-choice[aria-checked="true"] .wf-radio { box-shadow: inset 0 0 0 4.5px var(--accent); }
+.wf-choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wf-choice-label { font-size: var(--fs-14); font-weight: 500; }
+.wf-choice-help { font-size: var(--fs-13); color: var(--text-secondary); line-height: 1.45; }
+.wf-proj-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); }
+.wf-proj-list li { display: flex; align-items: center; gap: var(--s2); min-width: 0; font-size: var(--fs-13); color: var(--text); }
+.wf-proj-list li > span:first-of-type { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-proj-access { flex: none; font-size: var(--fs-12); color: var(--text-tertiary); }
+@media (hover: hover) {
+  .wf-choice:hover { background: var(--hover); }
+  .wf-choice[aria-checked="true"]:hover { background: var(--accent-subtle); }
 }

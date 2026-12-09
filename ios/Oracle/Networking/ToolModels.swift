@@ -32,6 +32,11 @@ struct ToolStep: Decodable, Equatable, Identifiable {
     var stage = ""
     /// A council step: the seat that did the work (1-based; 0 is the chair).
     var seat: Int?
+    /// A folder step (kind "folder", Oracle 2.4): the change as a unified diff (shown before the
+    /// OK and after the change), the id of the kept old version (Undo), and whether it was undone.
+    var diff = ""
+    var change = ""
+    var undone = false
 
     init(id: String, kind: String = "", status: String = "done", title: String = "", detail: String = "",
          result: String = "", error: String = "", at: Int? = nil, stage: String = "", seat: Int? = nil) {
@@ -47,7 +52,9 @@ struct ToolStep: Decodable, Equatable, Identifiable {
         self.seat = seat
     }
 
-    enum CodingKeys: String, CodingKey { case id, kind, tool, status, title, detail, result, error, ms, at, ask, acted, stage, seat }
+    enum CodingKeys: String, CodingKey {
+        case id, kind, tool, status, title, detail, result, error, ms, at, ask, acted, stage, seat, diff, change, undone
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -69,6 +76,9 @@ struct ToolStep: Decodable, Equatable, Identifiable {
         acted = c.value(.acted, default: false)
         stage = c.value(.stage, default: "")
         seat = c.maybe(.seat)
+        diff = c.value(.diff, default: "")
+        change = c.value(.change, default: "")
+        undone = c.value(.undone, default: false)
     }
 
     /// The status as it is drawn: an unknown one counts as finished.
@@ -86,7 +96,7 @@ struct ToolStep: Decodable, Equatable, Identifiable {
             return "magnifyingglass"
         case "page":
             return "doc.text"
-        case "files":
+        case "files", "folder":
             return "folder"
         case "screen":
             return "display"

@@ -656,6 +656,7 @@ class App:
             "features": self._features(),
             "screen": self._screen_status(cfg),
             "memory": {"version": self._memory_rev, "learning": self.keeper.learning},
+            "workFolders": {"version": self.folder_store.version},
             "threads": self.threads.status(),
             "voice": self.voice.status(),
             "speech": self.speech.status(),

@@ -2148,7 +2148,206 @@ class CouncilFake:
         return True
 
 
-class Fake(ScreenFake, ThreadFake, CouncilFake):
+# ---------------------------------------------------------------------------------------------
+# Folders Oracle may work in (Oracle 2.4)
+# ---------------------------------------------------------------------------------------------
+
+FOLDER_DIFF = """--- Notes/Shopping list.txt
++++ Notes/Shopping list.txt
+@@ -1,3 +1,4 @@
+ Milk
+-Bread
++Sourdough bread
+ Eggs
++Coffee beans
+"""
+FOLDER_REPLY = "I changed **Shopping list.txt** in Notes: the bread is now sourdough and coffee beans are on the list."
+FOLDER_DENIED_REPLY = "All right, I left **Shopping list.txt** as it was. Tell me what you'd like instead."
+
+
+class FolderFake:
+    """Folders Oracle may work in: Settings → Folders, a chat's and a project's folders, and a
+    reply that reads a file, then asks before it changes it (Allow / Allow all / Don't allow)."""
+
+    def init_folders(self) -> None:
+        self.work_folders: list[dict[str, Any]] = []
+        self.work_folders_version = 0
+        self.folder_answers: dict[tuple[str, str], asyncio.Future] = {}
+        self.folder_changes: dict[str, dict[str, Any]] = {}
+
+    def folders_changed(self) -> None:
+        self.work_folders_version += 1
+        self.emit()
+
+    def work_folder_ids(self, raw: Any) -> list[str]:
+        known = {f["id"] for f in self.work_folders}
+        return [x for x in dict.fromkeys(raw if isinstance(raw, list) else []) if x in known]
+
+    def chat_folders_on(self, c: dict[str, Any]) -> list[dict[str, Any]]:
+        mine = set(c.get("folders") or [])
+        pid = c.get("projectId")
+        return [f for f in self.work_folders if f["id"] in mine or (pid and pid in f["projects"])]
+
+    def add_work_folder(self, path: str, access: str, name: str = "") -> tuple[dict[str, Any], int]:
+        from oracle import workfolders as real
+
+        path = path.strip().rstrip("\\") or path
+        if re.fullmatch(r"[A-Za-z]:\\?", path.strip()):
+            return {"error": "A whole drive is too much to share. Choose a folder on it."}, 400
+        if any(f["path"].lower() == path.lower() for f in self.work_folders):
+            return {"error": "This folder is already in the list."}, 409
+        if len(self.work_folders) >= real.MAX_FOLDERS:
+            return {"error": f"Oracle can work in at most {real.MAX_FOLDERS} folders."}, 400
+        if access not in ("read", "edit"):
+            return {"error": "“access” must be “read” or “edit”."}, 400
+        folder = {"id": uuid.uuid4().hex[:12], "name": name or path.rsplit("\\", 1)[-1] or path, "path": path,
+                  "access": access, "addedAt": now_iso(), "projects": [], "exists": True}
+        self.work_folders.append(folder)
+        self.folders_changed()
+        return folder, 201
+
+    async def folder_reply(self, c: dict[str, Any], msg: dict[str, Any]) -> None:
+        """Look in the folder, read the list, then ask before changing it; the answer decides."""
+        cid = c["id"]
+        on = self.chat_folders_on(c)
+        root = on[0]["name"]
+        steps: dict[str, dict[str, Any]] = {}
+
+        def step(s: dict[str, Any]) -> None:
+            s = {"kind": "folder", "at": len(msg.get("reasoning", "")), **s}
+            if s["id"] in steps:
+                s["at"] = steps[s["id"]]["at"]
+            steps[s["id"]] = s
+            ev = {"type": "step", "messageId": msg["id"], "step": s}
+            apply_event(msg, ev)
+            self.publish(cid, ev)
+
+        async def say(text: str) -> None:
+            for chunk in re.findall(r"\S+\s*", text):
+                await asyncio.sleep(0.02)
+                msg["content"] += chunk
+                self.publish(cid, {"type": "delta", "messageId": msg["id"], "content": chunk})
+
+        t0 = time.monotonic()
+        step({"id": "s1", "tool": "list_folder", "status": "running", "title": "Looking in a folder", "detail": f"{root}/"})
+        await asyncio.sleep(0.3)
+        step({"id": "s1", "tool": "list_folder", "status": "done", "title": "Looked in a folder", "detail": f"{root}/",
+              "result": "3 items"})
+        where = f"{root}/Shopping list.txt"
+        step({"id": "s2", "tool": "open_file", "status": "running", "title": "Reading a file", "detail": where})
+        await asyncio.sleep(0.3)
+        step({"id": "s2", "tool": "open_file", "status": "done", "title": "Read a file", "detail": where, "result": "3 lines"})
+        allowed = True
+        if on[0]["access"] == "edit":
+            base = {"id": "s3", "tool": "edit_file", "title": "Changing a file", "detail": where}
+            step({**base, "status": "running"})
+            if self.settings.get("folderAsk", "changes") == "changes":
+                fut = asyncio.get_running_loop().create_future()
+                self.folder_answers[(cid, "s3")] = fut
+                step({**base, "status": "waiting", "ask": f"Change {where}?", "diff": FOLDER_DIFF})
+                try:
+                    answer = await asyncio.wait_for(fut, 600)
+                except asyncio.TimeoutError:
+                    answer = "timeout"
+                finally:
+                    self.folder_answers.pop((cid, "s3"), None)
+                allowed = answer in ("allow", "allow-all")
+            if allowed:
+                change = uuid.uuid4().hex[:12]
+                self.folder_changes[change] = {"chatId": cid, "kind": "change", "shown": where}
+                step({**base, "status": "done", "title": "Changed a file", "change": change, "diff": FOLDER_DIFF,
+                      "result": "+2 −1"})
+            else:
+                step({**base, "status": "refused", "title": "Didn't change the file", "error": "You said no."})
+        await say(FOLDER_REPLY if allowed and on[0]["access"] == "edit" else FOLDER_DENIED_REPLY)
+        from oracle.tools import prompt as real_prompt
+
+        msg["steps"] = list(steps.values())
+        msg["stepsSummary"] = real_prompt.steps_summary(msg["steps"], 0)
+        msg["stats"] = {"promptTokens": 2400, "completionTokens": 60, "tokensPerSecond": 36.0,
+                        "durationMs": int((time.monotonic() - t0) * 1000), "steps": len(steps) + 1}
+        msg["pending"] = False
+        if not msg.get("reasoning"):
+            msg.pop("reasoning", None)
+        c["updatedAt"] = now_iso()
+
+
+def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_only: Any, body: Any) -> None:
+    """/api/workfolders..., POST /api/chats/{id}/steps/{step}/answer."""
+    from oracle.gateway.server import MSG_PC_ONLY_WORK_FOLDERS
+
+    def find(request) -> dict[str, Any] | None:
+        return next((f for f in fake.work_folders if f["id"] == request.match_info["folder"]), None)
+
+    @routes.get("/api/workfolders")
+    async def work_folders(_r):
+        return web.json_response(copy.deepcopy(fake.work_folders))
+
+    @routes.post("/api/workfolders")
+    async def add_work_folder(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_WORK_FOLDERS)) is not None:
+            return refused
+        data = await body(request)
+        out, status = fake.add_work_folder(str(data.get("path") or ""), data.get("access", "read"), str(data.get("name") or ""))
+        return web.json_response(out, status=status)
+
+    @routes.patch("/api/workfolders/{folder}")
+    async def update_work_folder(request):
+        from oracle.app import MSG_PC_ONLY_FOLDER_EDIT
+
+        f = find(request)
+        if f is None:
+            return err("Oracle doesn't have this folder any more.", 404)
+        data = await body(request)
+        access = data.get("access")
+        if access is not None and access not in ("read", "edit"):
+            return err("“access” must be “read” or “edit”.")
+        if access == "edit" and f["access"] != "edit" and not from_pc(request):
+            return err(MSG_PC_ONLY_FOLDER_EDIT, 403)
+        if access:
+            f["access"] = access
+        if isinstance(data.get("name"), str) and data["name"].strip():
+            f["name"] = data["name"].strip()[:60]
+        fake.folders_changed()
+        return web.json_response(copy.deepcopy(f))
+
+    @routes.delete("/api/workfolders/{folder}")
+    async def remove_work_folder(request):
+        f = find(request)
+        if f is not None:
+            fake.work_folders.remove(f)
+            for c in fake.chats.values():
+                if f["id"] in (c.get("folders") or []):
+                    c["folders"] = [x for x in c["folders"] if x != f["id"]]
+            fake.folders_changed()
+        return web.json_response({"ok": True})
+
+    @routes.post("/api/workfolders/changes/{change}/undo")
+    async def undo_change(request):
+        info = fake.folder_changes.pop(request.match_info["change"], None)
+        if info is None:
+            return err("Oracle doesn't have this change any more (changes are kept for 7 days).", 404)
+        c = fake.chats.get(info["chatId"])
+        for m in (c or {}).get("messages", []):
+            for st in m.get("steps") or []:
+                if st.get("change") == request.match_info["change"]:
+                    st["undone"] = True
+        return web.json_response({"ok": True, "change": info})
+
+    @routes.post("/api/chats/{id}/steps/{step}/answer")
+    async def answer_step(request):
+        data = await body(request)
+        answer = data.get("answer")
+        if answer not in ("allow", "allow-all", "deny"):
+            return err("“answer” must be “allow”, “allow-all” or “deny”.")
+        fut = fake.folder_answers.get((request.match_info["id"], request.match_info["step"]))
+        if fut is None or fut.done():
+            return err("This question isn't waiting for an answer any more.", 409)
+        fut.set_result(answer)
+        return web.json_response({"ok": True})
+
+
+class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake):
     def __init__(self, *, first_run: bool, unauth: bool, remote: bool = False) -> None:
         self.remote_view = remote  # every browser is another device unless its page said ?as=pc
         self.tokens: dict[str, str] = {}  # token -> device id
@@ -2237,7 +2436,8 @@ class Fake(ScreenFake, ThreadFake, CouncilFake):
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
-                         "talk", "messages", "council"]  # see /__preview/features
+                         "talk", "messages", "council", "folders"]  # see /__preview/features
+        self.init_folders()
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
         # "hear" FAKE_DICTATION, three words per second of loud audio (see /api/dictation).
         self.voice: dict[str, Any] = {"state": "missing", "downloadMB": 1227}
@@ -2607,7 +2807,8 @@ class Fake(ScreenFake, ThreadFake, CouncilFake):
                 "instructionsBy": p["instructionsBy"], "files": files, "knowledge": self.knowledge(p),
                 "chatId": self.project_chat_id(pid), "threads": self.thread_summaries(pid),
                 "artifacts": len(self.artifact_store.list(ids)) if ids else 0,
-                "memoryNotes": len(self.memory_store.notes(pid))}
+                "memoryNotes": len(self.memory_store.notes(pid)),
+                **({"folders": linked} if (linked := [f["id"] for f in self.work_folders if pid in f["projects"]]) else {})}
 
     def add_file(self, pid: str, name: str, data: bytes, by: str) -> tuple[int, dict[str, Any]]:
         """POST /api/projects/{id}/files after the body arrived: (status, ProjectFile or {"error"})."""
@@ -2806,6 +3007,7 @@ class Fake(ScreenFake, ThreadFake, CouncilFake):
             "firstRun": self.first_run(),
             "features": list(self.features),
             **({"memory": {"version": self.memory_rev, "learning": False}} if "memory" in self.features else {}),
+            **({"workFolders": {"version": self.work_folders_version}} if "folders" in self.features else {}),
             **({"threads": self.threads_status()} if "threads" in self.features else {}),
             **({"screen": self.screen_status()} if "screen" in self.features else {}),
             **({"voice": self.voice_status()} if "voice" in self.features else {}),
@@ -3156,6 +3358,11 @@ class Fake(ScreenFake, ThreadFake, CouncilFake):
 
                 msg["notices"] = [council_mod.NOTICE_SPOKEN]
             elif style != "off" and await self.council_reply(cid, msg, style, prompt):
+                return
+            if "folder" in prompt and "folders" in self.features and self.chat_folders_on(c):
+                await self.folder_reply(c, msg)
+                self.seal(cid, msg)
+                self.finish_done(cid, msg)
                 return
             t0 = time.monotonic()
             thinking_ms = 0
@@ -3828,6 +4035,8 @@ def create_app(fake: Fake) -> web.Application:
         if tools.get("screen") is True:
             fake.screen_armed.add(cid)
             fake.emit()
+        if isinstance(data.get("folders"), list) and (chosen := fake.work_folder_ids(data["folders"])):
+            fake.chats[cid]["folders"] = chosen
         return web.json_response(fake.chat_public(cid, from_pc(request)))
 
     @routes.get("/api/chats/{id}")
@@ -3883,6 +4092,8 @@ def create_app(fake: Fake) -> web.Application:
             from oracle import council as council_mod
 
             council_mod.set_style(c, data["council"])
+        if isinstance(data.get("folders"), list):
+            c["folders"] = fake.work_folder_ids(data["folders"])
         return web.json_response(fake.chat_public(c["id"], from_pc(request)))
 
     @routes.delete("/api/chats/{id}")
@@ -4367,6 +4578,14 @@ def create_app(fake: Fake) -> web.Application:
             p["instructionsBy"] = caller(request)
         if isinstance(data.get("starred"), bool):
             p["starred"] = data["starred"]
+        if isinstance(data.get("folders"), list):
+            want = set(fake.work_folder_ids(data["folders"]))
+            for f in fake.work_folders:
+                if f["id"] in want and p["id"] not in f["projects"]:
+                    f["projects"].append(p["id"])
+                elif f["id"] not in want and p["id"] in f["projects"]:
+                    f["projects"].remove(p["id"])
+            fake.folders_changed()
         if any(v is not None for v in values.values()):
             p["updatedAt"] = now_iso()
         return web.json_response(fake.project_public(p["id"]))
@@ -4687,7 +4906,7 @@ def create_app(fake: Fake) -> web.Application:
     @routes.post("/__preview/features")
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
-        known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council")
+        known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council", "folders")
         fake.features = [f for f in request.query.get("list", "").split(",") if f in known]
         fake.emit()
         return web.json_response({"features": fake.features})
@@ -5110,6 +5329,7 @@ def create_app(fake: Fake) -> web.Application:
     app = web.Application(middlewares=[middleware], client_max_size=64 * 1024**2)
     app.on_response_prepare.append(security_headers)
     add_screen_routes(routes, fake, from_pc=from_pc, pc_only=pc_only, body=body)
+    add_folder_routes(routes, fake, from_pc=from_pc, pc_only=pc_only, body=body)
     app.add_routes(routes)
     return app
 
