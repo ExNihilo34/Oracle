@@ -10,6 +10,7 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 connectionSection
+                phoneSection
                 modelsSection
                 pcSection
                 aboutSection
@@ -77,6 +78,44 @@ struct SettingsView: View {
             SettingsHeader(title: "Connection")
         }
         .listRowBackground(Theme.surface)
+    }
+
+    /// Offline mode: the models on this iPhone and who answers.
+    private var phoneSection: some View {
+        Section {
+            NavigationLink {
+                PhoneModelsView(showsDone: false)
+            } label: {
+                HStack(spacing: Theme.Space.sm) {
+                    Image(systemName: "iphone")
+                        .font(.body.weight(Theme.iconWeight))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Offline mode")
+                            .foregroundStyle(Theme.text)
+                        Text(phoneSummary)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textTertiary)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            SettingsHeader(title: PhoneRules.Words.place)
+        }
+        .listRowBackground(Theme.surface)
+    }
+
+    private var phoneSummary: String {
+        if let model = app.phone.activeModel {
+            return "\(model.name) · \(app.phone.mode.title)"
+        }
+        if app.phone.isDownloading {
+            return "Downloading a model…"
+        }
+        return "Keep chatting when your PC is out of reach"
     }
 
     private var modelsSection: some View {

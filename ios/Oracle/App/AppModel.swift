@@ -13,6 +13,8 @@ enum ConnectionState: Equatable {
 struct ChatRef: Identifiable, Equatable {
     let id: String
     let title: String
+    /// A chat kept on this iPhone (offline mode), not on the PC.
+    var onPhone = false
 }
 
 /// A project file whose text is shown (the "View text" screen).
@@ -126,6 +128,26 @@ final class AppModel {
     /// The chat on screen (a new, empty chat until the first message is sent).
     private(set) var chat: ChatController
 
+    // MARK: On this iPhone (offline mode)
+
+    /// Which chat is on screen: one on the PC (`chat`) or one on this iPhone (`phone.chat`).
+    enum Surface: Equatable {
+        case pc
+        case phone
+    }
+
+    /// The models, downloads and chats that run on this iPhone.
+    let phone: PhoneBrain
+    private(set) var surface: Surface = .pc
+    /// Since when the PC can't be reached (nil while it can).
+    private(set) var pcOutSince: Date? = nil
+    /// Oracle moved to this iPhone by itself because the PC was out of reach.
+    private(set) var autoSwitched = false
+    /// The "On this iPhone" sheet (models, downloads, who answers).
+    var showPhoneModels = false
+    /// The first-start choice of a model for this iPhone (shown once).
+    var showPhoneIntro = false
+
     // MARK: Presentation
 
     var showSettings = false
@@ -147,10 +169,14 @@ final class AppModel {
     @ObservationIgnored private var eventsTask: Task<Void, Never>? = nil
     @ObservationIgnored private var pollTask: Task<Void, Never>? = nil
     @ObservationIgnored private var toastTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var watchTask: Task<Void, Never>? = nil
+    /// The automatic switch happens once per time the PC goes out of reach.
+    @ObservationIgnored private var switchedThisOutage = false
 
     init() {
         chat = ChatController()
         projects = ProjectsModel()
+        phone = PhoneBrain()
         let defaults = UserDefaults.standard
         serverAddress = defaults.string(forKey: Keys.server) ?? ""
         deviceName = defaults.string(forKey: Keys.deviceName) ?? ""
@@ -162,6 +188,10 @@ final class AppModel {
         }
         chat.app = self
         projects.app = self
+        phone.app = self
+        if phone.mode == .phone && phone.hasModel {
+            surface = .phone
+        }
     }
 
     // MARK: Lifecycle
@@ -170,7 +200,12 @@ final class AppModel {
     func start() {
         guard phase == .main, api != nil, !started else { return }
         started = true
+        if connection != .online && pcOutSince == nil {
+            pcOutSince = Date()
+        }
+        startWatching()
         startEvents()
+        offerPhoneModelOnce()
         startPolling()
         Task { await refreshChats() }
         Task { await loadModels() }
@@ -230,6 +265,21 @@ final class AppModel {
         if connection != .reconnecting {
             connection = .reconnecting
         }
+        if pcOutSince == nil {
+            pcOutSince = Date()
+        }
+    }
+
+    /// Checks every two seconds whether Oracle should move to this iPhone (offline mode).
+    private func startWatching() {
+        watchTask?.cancel()
+        watchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if Task.isCancelled { return }
+                self?.considerPhone()
+            }
+        }
     }
 
     /// Takes one status event. Returns false for a payload the app can't read.
@@ -251,6 +301,10 @@ final class AppModel {
             chat.screenRunEnded()
         }
         connection = .online
+        if pcOutSince != nil {
+            pcOutSince = nil
+            pcReturned()
+        }
         // The PC decides which model is current. An empty id means none is chosen any more
         // (the current one was deleted on the PC), so it must clear the choice here too.
         currentModelId = decoded.model.id
@@ -331,6 +385,13 @@ final class AppModel {
     private func tearDown() {
         eventsTask?.cancel()
         eventsTask = nil
+        watchTask?.cancel()
+        watchTask = nil
+        pcOutSince = nil
+        switchedThisOutage = false
+        autoSwitched = false
+        surface = .pc
+        showPhoneModels = false
         pollTask?.cancel()
         pollTask = nil
         chat.detach()
@@ -404,7 +465,7 @@ final class AppModel {
 
     /// A sheet covers the main screen (it shows the toast itself meanwhile).
     var sheetShown: Bool {
-        showSettings || showModelPicker || showProjects || moving != nil || viewingFile != nil
+        showSettings || showModelPicker || showProjects || moving != nil || viewingFile != nil || showPhoneModels || showPhoneIntro
     }
 
     func dismissToast() {
@@ -441,6 +502,7 @@ final class AppModel {
 
     /// A new, empty chat; with a project id, one that will be made in that project.
     func newChat(inProject projectId: String = "") {
+        surface = .pc
         if chat.isEmpty && chat.projectId == projectId { return }
         chat.detach()
         let fresh = ChatController(projectId: projectId)
@@ -449,6 +511,7 @@ final class AppModel {
     }
 
     func openChat(_ id: String) {
+        surface = .pc
         if chat.chatId == id {
             chat.reloadIfIdle()
             return
@@ -502,6 +565,10 @@ final class AppModel {
 
     func rename(_ ref: ChatRef, to newTitle: String) {
         let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ref.onPhone {
+            phone.rename(ref.id, to: title)
+            return
+        }
         guard !title.isEmpty, title != ref.title, let api else { return }
         Task {
             do {
@@ -517,6 +584,10 @@ final class AppModel {
     }
 
     func delete(_ ref: ChatRef) {
+        if ref.onPhone {
+            phone.delete(ref.id)
+            return
+        }
         guard let api else { return }
         Task {
             do {
@@ -533,6 +604,117 @@ final class AppModel {
             } catch {
                 report(error)
             }
+        }
+    }
+
+    // MARK: On this iPhone (offline mode)
+
+    /// The PC answers events now.
+    var pcOnline: Bool { connection == .online }
+
+    /// Whether a new chat started now runs on this iPhone.
+    var newChatsOnPhone: Bool {
+        guard phone.hasModel else { return false }
+        switch phone.mode {
+        case .phone:
+            return true
+        case .automatic:
+            return !pcOnline
+        case .pc:
+            return !pcOnline && surface == .phone
+        }
+    }
+
+    /// "New chat" in the chat list and on the iPhone chat's screen.
+    func startNewChat() {
+        if newChatsOnPhone {
+            phone.newChat()
+            surface = .phone
+        } else {
+            newChat()
+        }
+    }
+
+    func openPhoneChat(_ id: String) {
+        phone.open(id)
+        surface = .phone
+    }
+
+    /// Answer on this iPhone now (a new chat, with what was typed). Without a model on the
+    /// iPhone, the sheet to get one opens instead.
+    func usePhone() {
+        guard phone.hasModel else {
+            showPhoneModels = true
+            return
+        }
+        let carried = surface == .pc ? chat.draft : ""
+        if surface == .pc {
+            chat.draft = ""
+        }
+        phone.newChat(draft: carried)
+        surface = .phone
+    }
+
+    /// Back to the PC with a new chat (what was typed on the iPhone comes along).
+    func usePC() {
+        let carried = phone.isEmpty ? phone.draft : ""
+        if phone.isEmpty {
+            phone.draft = ""
+        }
+        autoSwitched = false
+        newChat()
+        if !carried.isEmpty {
+            chat.draft = carried
+        }
+    }
+
+    /// Moves to this iPhone by itself when the PC has been out of reach for a few seconds, the
+    /// person is on a new chat (nothing on screen is taken away), and offline mode allows it.
+    func considerPhone() {
+        guard phase == .main, surface == .pc, !switchedThisOutage, phone.mode == .automatic else { return }
+        let outFor = pcOutSince.map { Date().timeIntervalSince($0) }
+        guard PhoneRules.usePhone(mode: phone.mode, pcOutFor: outFor, hasModel: phone.hasModel) else { return }
+        guard chat.isEmpty, !chat.isSending, !chat.isGenerating else { return }
+        switchedThisOutage = true
+        usePhone()
+        autoSwitched = true
+        showToast(PhoneRules.Words.pcOut, icon: "iphone")
+    }
+
+    /// The PC answers again. A new, empty chat on the iPhone goes back to the PC by itself; a
+    /// conversation on the iPhone stays, and its banner offers the PC.
+    private func pcReturned() {
+        switchedThisOutage = false
+        guard surface == .phone, autoSwitched, phone.mode == .automatic else { return }
+        if phone.isEmpty && !phone.isGenerating {
+            usePC()
+            showToast(PhoneRules.Words.pcBack, icon: "desktopcomputer")
+        }
+    }
+
+    /// On the first start with offline mode, offer a choice of model for this iPhone (once).
+    private func offerPhoneModelOnce() {
+        let key = "phoneIntroOffered"
+        guard !UserDefaults.standard.bool(forKey: key), !phone.hasModel, !phone.isDownloading else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        Task { @MainActor [weak self] in
+            // After the main screen has appeared.
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            self?.showPhoneIntro = true
+        }
+    }
+
+    /// The person changed who answers (Settings → On this iPhone).
+    func phoneModeChanged() {
+        if phone.mode == .phone && phone.hasModel && surface == .pc && chat.isEmpty {
+            usePhone()
+        }
+    }
+
+    /// A model finished downloading: when the PC is out of reach, start using it.
+    func phoneModelArrived() {
+        if surface == .pc && !pcOnline && chat.isEmpty && phone.mode != .pc {
+            usePhone()
         }
     }
 

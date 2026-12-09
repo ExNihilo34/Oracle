@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		4F0A00000000000000000030 /* LlamaCpp in Frameworks */ = {isa = PBXBuildFile; productRef = 4F0A00000000000000000032 /* LlamaCpp */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		4F0A0000000000000000001A /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -40,6 +44,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4F0A00000000000000000030 /* LlamaCpp in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -92,6 +97,7 @@
 			);
 			name = Oracle;
 			packageProductDependencies = (
+				4F0A00000000000000000032 /* LlamaCpp */,
 			);
 			productName = Oracle;
 			productReference = 4F0A00000000000000000005 /* Oracle.app */;
@@ -148,6 +154,9 @@
 			);
 			mainGroup = 4F0A00000000000000000002;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				4F0A00000000000000000031 /* XCLocalSwiftPackageReference "Packages/LlamaCpp" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 4F0A00000000000000000003 /* Products */;
 			projectDirPath = "";
@@ -472,6 +481,20 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		4F0A00000000000000000031 /* XCLocalSwiftPackageReference "Packages/LlamaCpp" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/LlamaCpp;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		4F0A00000000000000000032 /* LlamaCpp */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = LlamaCpp;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 4F0A00000000000000000001 /* Project object */;
 }
