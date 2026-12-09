@@ -97,6 +97,20 @@ def tap(xml: str, *, text: str | None = None, desc: str | None = None) -> None:
     adb("shell", "input", "tap", str(point[0]), str(point[1]))
 
 
+def tap_until(words: str, *, text: str | None = None, desc: str | None = None, tries: int = 3) -> str:
+    """Taps something and waits for what it should show; taps again when a slow emulator missed it."""
+    for attempt in range(tries):
+        time.sleep(1.5)  # let a sliding panel come to rest first
+        tap(screen(), text=text, desc=desc)
+        try:
+            return wait_for(words, 10 if attempt < tries - 1 else 20)
+        except SystemExit:
+            if attempt == tries - 1:
+                raise
+            print(f"Tapping {text or desc!r} showed nothing yet; trying again.", flush=True)
+    raise AssertionError("unreachable")
+
+
 def main() -> None:
     apk, out = sys.argv[1], Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
@@ -127,13 +141,9 @@ def main() -> None:
     time.sleep(8)
     shot(out, "3-reply")
 
-    xml = screen()
-    tap(xml, desc="Chats")
-    xml = wait_for("Settings", 20)
-    time.sleep(1)
+    tap_until('content-desc="Settings"', desc="Chats")
     shot(out, "4-chats")
-    tap(xml, desc="Settings")
-    wait_for("CONNECTION", 20)
+    tap_until("CONNECTION", desc="Settings")
     time.sleep(1)
     shot(out, "5-settings")
     for _ in range(4):
@@ -144,11 +154,8 @@ def main() -> None:
     adb("shell", "input", "keyevent", "4")  # Back
     time.sleep(2)
 
-    xml = screen()
-    tap(xml, desc="Chats")
-    xml = wait_for('text="Projects"', 20)
-    tap(xml, text="Projects")
-    wait_for("New project", 20)
+    tap_until('text="Projects"', desc="Chats")
+    tap_until("New project", text="Projects")
     time.sleep(2)
     shot(out, "7-projects")
     adb("shell", "input", "keyevent", "4")
