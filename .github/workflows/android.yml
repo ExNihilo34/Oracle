@@ -82,12 +82,15 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
-      - uses: android-actions/setup-android@v3
-
+      # The runner image comes with the Android SDK (ANDROID_HOME); add what this app needs.
       - name: Install the Android SDK parts
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+        run: |
+          sdk="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -n 1)/sdkmanager"
+          echo "sdkmanager: $sdk"
+          yes | "$sdk" --licenses > /dev/null || true
+          "$sdk" --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
       - uses: gradle/actions/setup-gradle@v5
 
