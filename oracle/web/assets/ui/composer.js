@@ -16,6 +16,8 @@ import { T as VOICE_T, voiceShown, micAction, micProblem, composeText, spokenTex
 import { hasTools, openToolsMenu, toolPills, TOOLS_TIP } from './toolsmenu.js';
 import { effortButton } from './effortpicker.js';
 import { chatLevel } from './effort.js';
+import { councilButton } from './councilpicker.js';
+import { chatStyle } from './council.js';
 import { screenRunning, T as SCREEN_T } from './screenstate.js';
 import { canQueue } from './queuestate.js';
 import { T as TALK_T, talkShown, installProgress } from './talkstate.js';
@@ -89,6 +91,8 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   const pills = toolPills();
   // Thinking: Auto / Off / Low / Medium / High for this chat (ui/effortpicker.js), left of the model button.
   const effort = effortButton({ openModelPicker: () => openModelPicker(modelBtn, { placement: 'top-end' }) });
+  // Council: Off or one of the six styles for this chat (ui/councilpicker.js), left of Thinking.
+  const council = councilButton();
   // While a reply is being written, a typed message can wait in the queue (ui/queue.js): this
   // button appears beside Stop, and Enter does the same.
   const queueBtn = h('button', { type: 'button', class: 'queue-btn', hidden: true, 'aria-label': 'Send when the reply finishes', 'data-tip': 'Send when the reply finishes', 'data-kbd': kbd('enter') }, icon('arrowUp', 18));
@@ -109,7 +113,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   // Voice conversations: in Send's place while the box is empty.
   const talkRing = h('span', { class: 'mic-ring', hidden: true });
   const talkBtn = h('button', { type: 'button', class: 'talk-start', hidden: true, 'aria-label': TALK_T.talk, 'data-tip': TALK_T.talkTip }, icon('waveform', 18), talkRing);
-  const bar = h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, effort.el, modelBtn, micBtn, queueBtn, sendBtn, talkBtn);
+  const bar = h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, council.el, effort.el, modelBtn, micBtn, queueBtn, sendBtn, talkBtn);
   const form = h('form', { class: 'composer', novalidate: true, 'aria-label': 'Message' },
     thumbs, textarea, bar, dictBar);
   const statusEl = h('div', { class: 'composer-status', 'aria-live': 'polite' });
@@ -231,7 +235,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     if (generating()) {
       if (!queueing() || !canSend()) return;
       const content = textarea.value.replace(/\s+$/, '');
-      onQueue({ content, images: attachments.map((a) => a.data), effort: chatLevel() });
+      onQueue({ content, images: attachments.map((a) => a.data), effort: chatLevel(), council: chatStyle() });
       clearDraft();
       return;
     }
@@ -242,7 +246,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     if (!canSend()) return;
     const content = textarea.value.replace(/\s+$/, '');
     const images = attachments.map((a) => a.data);
-    onSend({ content, images, effort: chatLevel() });
+    onSend({ content, images, effort: chatLevel(), council: chatStyle() });
     clearDraft();
   }
 

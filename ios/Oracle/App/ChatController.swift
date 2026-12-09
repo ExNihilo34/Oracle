@@ -25,6 +25,10 @@ final class ChatController {
     private(set) var tools = ChatTools()
     /// The chat's thinking level as the PC stores it ("" = Auto); for a new chat, the one chosen.
     private(set) var effort = ""
+    /// The chat's council style as the PC stores it ("" = Off; Oracle 2.3).
+    private(set) var council = ""
+    /// The council style of a chat that isn't made yet (nil: the PC's style for new chats).
+    private(set) var draftCouncil: String? = nil
     /// Messages waiting to be sent when the reply finishes, oldest first (kept on the PC).
     private(set) var queue: [QueuedMessage] = []
     /// The web switch of a chat that isn't made yet (nil: the PC's "on in new chats" setting).
@@ -154,6 +158,21 @@ final class ChatController {
         app?.hasEffort == true ? Effort.level(effort) : nil
     }
 
+    /// The council style the Council button shows: the chat's own, or for a chat that isn't made
+    /// yet the one chosen for it (else the PC's style for new chats).
+    var shownCouncil: String {
+        if chatId == nil {
+            return Council.style(draftCouncil ?? app?.councilDefault ?? "off")
+        }
+        return Council.style(council)
+    }
+
+    /// The `council` field for send, queue and regenerate: only to a PC that lists "council" and
+    /// shows the Council button.
+    private var councilField: String? {
+        app?.hasCouncil == true ? shownCouncil : nil
+    }
+
     /// The messages as they are on screen: of a reply that is being written out letter by letter,
     /// the part shown so far, and only the steps whose earlier text is on screen. It counts as
     /// still being written until all of it is there (so its sources, notices and actions wait).
@@ -173,9 +192,10 @@ final class ChatController {
     }
 
     /// Answer text has come after the last step on screen (the work row then stops saying
-    /// "Thinking…"). `message` is the message as it is on screen.
+    /// "Thinking…"). `message` is the message as it is on screen. (The council's steps have a row
+    /// of their own: they don't count.)
     func answerFollowsSteps(_ message: ChatMessage) -> Bool {
-        guard let last = message.steps.last, let gate = stepGates[message.id]?[last.id] else {
+        guard let last = Council.nonCouncilSteps(message.steps).last, let gate = stepGates[message.id]?[last.id] else {
             return !message.content.isEmpty
         }
         return message.content.utf8.count > gate.content
@@ -184,7 +204,19 @@ final class ChatController {
     /// The addresses a reply being written may link to (the live link rule), or nil when the rule
     /// doesn't apply to it.
     func allowedLinks(for message: ChatMessage) -> Set<String>? {
-        guard message.pending, !message.isUser, LinkRule.applies(projectId: projectId, messages: messages) else { return nil }
+        guard message.pending, !message.isUser else { return nil }
+        return chatLinks()
+    }
+
+    /// The addresses what a council's seats wrote may link to, or nil when the rule doesn't apply
+    /// to this chat. The PC checks the links of a finished reply, never a seat's text, so the live
+    /// link rule holds for it whether the reply is done or not.
+    func councilLinks() -> Set<String>? {
+        chatLinks()
+    }
+
+    private func chatLinks() -> Set<String>? {
+        guard LinkRule.applies(projectId: projectId, messages: messages) else { return nil }
         let sourceCount = messages.reduce(0) { $0 + $1.sources.count }
         let key = "\(messages.count)|\(sourceCount)|\(messages.last(where: { $0.isUser })?.id ?? "")"
         if let linkCache, linkCache.key == key {
@@ -253,6 +285,7 @@ final class ChatController {
         kind = chat.kind
         tools = chat.tools
         effort = chat.effort
+        council = chat.council
         queue = chat.queue
         stepGates = [:]
         messages = chat.messages.filter { $0.role != "system" }
@@ -381,6 +414,8 @@ final class ChatController {
                          onAssistant: ((String) -> Void)? = nil) async -> Bool {
         guard let app, let api = app.api else { return false }
         let images = pickedImages.map { $0.dataURL }
+        // (Read before the chat is made: a new chat's style is the one its button shows now.)
+        let style = councilField
         isSending = true
         Haptics.send()
 
@@ -413,8 +448,14 @@ final class ChatController {
             guard let chatId else { throw APIError.invalidResponse }
             let response = try await api.send(
                 SendResponse.self, "POST", "/api/chats/\(chatId)/send",
-                body: SendRequest(content: text, images: images, effort: effortField, spoken: spoken && app.hasTalk ? true : nil)
+                body: SendRequest(content: text, images: images, effort: effortField,
+                                  spoken: spoken && app.hasTalk ? true : nil, council: style)
             )
+            if let style {
+                // The PC keeps the style as the chat's own.
+                council = style == "off" ? "" : style
+                draftCouncil = nil
+            }
             if let saved = response.message, let index = messages.firstIndex(where: { $0.id == local.id }) {
                 messages[index] = saved
                 renameAnchor(local.id, to: saved.id)
@@ -489,6 +530,7 @@ final class ChatController {
         if app.hasEffort {
             body.effort = level.map { Effort.level($0) } ?? Effort.level(effort)
         }
+        body.council = councilField
         // The replies at the end are written again as one; an older reply makes way with what came after it.
         var at = messages.count
         while at > 0 && !messages[at - 1].isUser {
@@ -586,6 +628,30 @@ final class ChatController {
         }
     }
 
+    /// Chooses the council style of this chat (or of the chat about to be made).
+    func setCouncil(_ style: String) async {
+        guard Council.isStyle(style), let app else { return }
+        guard let chatId else {
+            draftCouncil = style
+            return
+        }
+        guard let api = app.api else { return }
+        let previous = council
+        council = style == "off" ? "" : style
+        Haptics.selection()
+        do {
+            let updated = try await api.send(Chat.self, "PATCH", "/api/chats/\(chatId)", body: ChatPatch(council: style))
+            if self.chatId == chatId {
+                council = updated.council
+            }
+        } catch {
+            if self.chatId == chatId {
+                council = previous
+            }
+            app.report(error)
+        }
+    }
+
     // MARK: Waiting messages (the queue)
 
     /// Puts the draft in the chat's queue on the PC while a reply is being written.
@@ -602,7 +668,7 @@ final class ChatController {
         do {
             let response = try await api.send(
                 QueueResponse.self, "POST", "/api/chats/\(chatId)/queue",
-                body: SendRequest(content: text, images: images, effort: effortField)
+                body: SendRequest(content: text, images: images, effort: effortField, council: councilField)
             )
             isSending = false
             queue = response.queue
@@ -884,6 +950,12 @@ final class ChatController {
         onReply(last, !last.pending)
     }
 
+    /// Copies a piece of text (what a council seat wrote).
+    func copyText(_ text: String) {
+        UIPasteboard.general.string = text
+        app?.showToast("Copied", icon: "doc.on.doc")
+    }
+
     // MARK: Streaming
 
     /// Follows GET /api/chats/{id}/stream until the reply is done. Reconnects with backoff after
@@ -980,6 +1052,23 @@ final class ChatController {
             return false
         case "queue":
             queue = event.queue
+            return false
+        case "council":
+            // The council's whole record (Oracle 2.3): a turn began or ended, a vote was counted.
+            guard let record = event.council else { return false }
+            let index = streamingIndex(for: event.messageId)
+            messages[index].council = record
+            messages[index].pending = true
+            isGenerating = true
+            return false
+        case "councilText":
+            // More of what a seat is writing.
+            guard let at = event.at, !event.messageId.isEmpty,
+                  let index = messages.firstIndex(where: { $0.id == event.messageId }),
+                  var record = messages[index].council else { return false }
+            if Council.applyText(&record, turnId: event.turnId, at: at, add: event.add) {
+                messages[index].council = record
+            }
             return false
         case "done":
             queue = event.queue

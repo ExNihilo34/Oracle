@@ -81,6 +81,8 @@ const ICONS = {
   chat: P('M5.5 5.5h13a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H12l-4.5 3.5V17h-2a2 2 0 0 1-2-2V7.5a2 2 0 0 1 2-2z'),
   pause: P('M9 6.5v11M15 6.5v11'),
   play: P('M8.5 6.2v11.6a.6.6 0 0 0 .9.5l9.2-5.8a.6.6 0 0 0 0-1L9.4 5.7a.6.6 0 0 0-.9.5z'),
+  // Three seats around one table (the Council, ui/councilpicker.js).
+  council: C(12, 5.75, 2.25) + C(5.75, 16.75, 2.25) + C(18.25, 16.75, 2.25) + P('M10.4 8.6 7.35 13.9M13.6 8.6l3.05 5.3M9 16.75h6'),
   mic: R(9, 3, 6, 11.5, 3) + P('M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M9 21h6'),
   micOff: R(9, 3, 6, 11.5, 3) + P('M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M9 21h6') + P('M4 4l16 16'),
   // Voice conversations (Oracle 2.2): a sound wave.

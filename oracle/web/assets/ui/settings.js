@@ -1,6 +1,7 @@
 // Settings: a centred dialog with a left nav on desktop; a full-screen sheet with a grouped list on
-// phones. Pages: General, Models (installed, per-model settings, folders, Download), Tools (web
-// search, and screen control from ui/screenbar.js; only with "tools" in Status.features), Memory
+// phones. Pages: General, Models (installed, per-model settings, folders, Download), Council (the
+// seats of each council style, ui/councilsettings.js; only with "council" in Status.features), Tools
+// (web search, and screen control from ui/screenbar.js; only with "tools" in Status.features), Memory
 // (only with "memory" there; the notes open in ui/memory.js), Connect iPhone (called Devices on
 // other devices), Remote access, llama.cpp, Logs, About.
 //
@@ -19,6 +20,7 @@ import { openFolderPicker } from './folderpicker.js';
 import { screenSettings } from './screenbar.js';
 import { openMemory, loadMemory } from './memory.js';
 import { T as MEMORY_T, memoryLine, recentOf } from './memorystate.js';
+import { councilPage } from './councilsettings.js';
 import { fmtMB } from './voicestate.js';
 import { Speaker } from './speaker.js';
 import { renderMarkdown } from '../markdown.js';
@@ -31,6 +33,7 @@ const VC_REDIST_URL = 'https://aka.ms/vc14/vc_redist.x64.exe';
 export const TABS = [
   { id: 'general', label: 'General', icon: 'sliders' },
   { id: 'models', label: 'Models', icon: 'cube' },
+  { id: 'council', label: 'Council', icon: 'council', feature: 'council' },
   { id: 'tools', label: 'Tools', icon: 'tool', feature: 'tools' },
   { id: 'memory', label: 'Memory', icon: 'bookmark', feature: 'memory' },
   { id: 'voice', label: 'Voice', icon: 'mic', feature: 'voice' },
@@ -1696,7 +1699,19 @@ function reportButton() {
   return btn;
 }
 
-const PAGES = { general: generalPage, models: modelsPage, tools: toolsPage, memory: memoryPage, voice: voicePage, iphone: iphonePage, remote: remotePage, engine: enginePage, logs: logsPage, about: aboutPage };
+const PAGES = {
+  general: generalPage,
+  models: modelsPage,
+  council: (ctx, sub) => councilPage(ctx, sub, { row, group, pageHead, selectControl, saveSettings, settingSwitch }),
+  tools: toolsPage,
+  memory: memoryPage,
+  voice: voicePage,
+  iphone: iphonePage,
+  remote: remotePage,
+  engine: enginePage,
+  logs: logsPage,
+  about: aboutPage,
+};
 
 /** A tab that needs a part of Oracle this PC doesn't have (Status.features) is left out. */
 const tabShown = (t) => !t.feature || (Array.isArray(state.status?.features) && state.status.features.includes(t.feature));

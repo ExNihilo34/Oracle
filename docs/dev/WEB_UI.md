@@ -835,6 +835,73 @@ versions, the reaction body, what a delete takes away).
   reasons, delete, a thread's limits) and part `reveal` (the message stays put while a long reply
   is written; the jump button).
 
+## Oracle 2.3: the Council
+
+Shown only when `Status.features` lists `"council"` and the setting `council` (the Council
+button) isn't off. Contract: docs/API.md, "The council". Words, rules and the calls to the PC in
+`ui/council.js` (no DOM, `tests/web/council.test.mjs`); the button and its menu in
+`ui/councilpicker.js`, the council of a reply in `ui/councilpanel.js`, Settings → Council in
+`ui/councilsettings.js`. The iPhone app has the same words and rules in `App/Council.swift`.
+
+* **Button**: right before the Thinking button, ghost, 32 px high, the 16 px `council` icon (three
+  people); with a style on, the style's word beside it (`Triumvirate`) and the `is-set` look
+  (accent icon). Spoken `Council: Triumvirate. Change`, or `Council: Off. Let several models
+  answer together`; tooltip the same. On a phone the icon alone, its tap area 44 px at every
+  width (`::before` insets, see the composer rules in `app.css`).
+* **Menu**: a popover above the button on the PC, the bottom sheet on a phone (title `Council`).
+  One `menuitemradio` row per style with a one-line help (`Every seat answers; the chair
+  combines`, `Contract, build, review, fix, optimize`, `Three judges vote on the reply`…), a check
+  at the chosen one; under them who sits in the chosen style's seats (`3 seats: Analyst, Creative
+  and Skeptic.`), the footnote `For this chat. A council takes longer than one model: each seat
+  writes first.` and the link `Seats and models` (Settings → Council at the chosen style). The
+  whole menu fits on the new-chat screen without scrolling; no help line is cut off.
+* **Whose style**: the open chat's (`PATCH` `{"council":…}`, changed at once and put back with a
+  toast when the PC refuses). On the new-chat screen it waits in `state.draftCouncil` (until then
+  `councilDefault`) and goes with the first send. Send, regenerate and a queued message carry the
+  style the button shows (`councilBody`).
+* **The council of a reply** (`.council`, above the work row): a toggle row with the `council`
+  icon, the label and the style as a badge (left out when the label names it). While the seats
+  work the label is the turn being written (`Melchior is voting…`, shimmering, `.is-live`);
+  afterwards the PC's phrase (`Council of 3`, `Chose Skeptic`, `Magi: approved, 2 of 3`,
+  `Triumvirate: approved after 1 fix round, optimized`). The council's steps and its part of the
+  summary are left out of the work row. Opened (kept open per message while the page lives):
+  * the Magi: three tiles (`.magi-tile`: name, role and model, `Approve` / `Deny` with an icon,
+    the stakes the judge named; `is-approve` accent, `is-deny` danger), then the result and what
+    it needed (`Denied, 1 of 3 approved · Critical stakes: all 3 must approve.`);
+  * the Triumvirate: the outcome when the row doesn't say it, the tier badge with its words
+    (`Tier 1 · Changes you can undo`), `Open issues`, `Questions for you`, and an info line when
+    roles shared a model;
+  * every turn (`ol.council-turns`): a status dot (pulsing while written, an outline while
+    waiting or sat out, warning colour when it didn't work), the title (the PC's step title, else
+    `Seat: Work`), the model, tokens and time, and why it didn't work. A turn opens to what the
+    seat wrote, through `markdown.js` after `turnMarkdown` (a form's headings in bold sentence
+    case, `[MAJOR]` as `Major:`), with Copy (the text as written). The turn being written opens by
+    itself while the row is open, unless closed by hand. The PC never checks a seat's links, so
+    they follow the live link rule (`decorate` with the chat's allowed addresses): a link to an
+    address the chat doesn't hold reads `label (address)` with the address as code;
+  * a foot line: `Final answer by Gemma 4 12B, the council took 7 s.`
+  `councilText` events add text in place (code points, as the PC counts); a `council` event
+  replaces the record. Nothing redraws unless its own signature changed.
+* **Settings → Council** (`#/settings/council/<style>`): the Council button switch, `New chats
+  start with`, then one style at a time (a segmented control on the PC, a dropdown on a phone):
+  its seats as cards (name, role with its help line, a model dropdown with `The chat's model`
+  first and only the models llama.cpp can use, a gone model flagged, own words for a custom
+  role, with the warning `Tell this seat how to work…` shown as it is typed and `aria-invalid`
+  on the box), `Add a seat` and Remove in Merge, Review, Debate and Route (1 to 8 seats; the
+  next role nobody has), the three fixed roles of the Triumvirate and the Magi, the chair's model,
+  the style's options (Debate rounds; Triumvirate fix rounds and change reviews, with a warning
+  when two roles share a model; Magi's `Amend once when denied`), then how the seats run
+  (answer length, `Run seats at the same time`, models loaded at once, with a line about the
+  PC's memory). Every change is saved at once (typed text after 0.7 s); the PC's 400 sentence
+  shows when it can't keep one and the page goes back to what the PC has.
+* **Smoke test**: part `council` (`ORACLE_SMOKE_ONLY=council`) on a desktop and a phone: the button
+  and menu (keyboard and tap sizes), the Triumvirate live and finished, a turn opened, the Magi
+  outvoted and stopped, Off, a Retry with a council (each version shows its own council), a seat's
+  links, Settings → Council (seats added and removed, models, custom words, the Triumvirate's
+  roles), the style of new chats and the button switched off, and an older PC without the button.
+  `tools/ui_preview.py` runs the real `oracle/council.py` with scripted seats; words in the message
+  steer it (`strict`/`lenient`, `deny`, `critical`, `council fail`, `slow council`, `with links`).
+
 ## Quality bar (check before calling it done)
 
 Review screenshots of every screen at 1440 × 900 and on an iPhone 15 Pro viewport and fix anything

@@ -104,7 +104,7 @@ class RemoteStatus(TypedDict, total=False):
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
 FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk",
-            "messages")
+            "messages", "council")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -376,7 +376,8 @@ class Step(TypedDict, total=False):
 
     id: str  # "s1", "s2", ... within one message
     kind: str  # "search" | "page" | "files" | "screen" | "thread" | "thread-info" | "memory" | "checklist"
-    #            (picks the icon; unknown = generic)
+    #            | "council" (a seat's turn, Oracle 2.3: also "seat" and "stage"; picks the icon;
+    #            unknown = generic)
     tool: str  # the tool's name
     status: str  # "running" | "waiting" | "done" | "error" | "refused" | "stopped"
     title: str  # "Searching the web" / "Searched the web"
@@ -443,6 +444,81 @@ class Message(TypedDict, total=False):
     versionCount: int  # this message has other versions (an edited message, a retried reply): 2 or more
     version: int  # which of them is shown, from 0 (the oldest)
     reaction: Reaction  # assistant: the person's thumbs up or down
+    council: CouncilRecord  # assistant: what the council did for this reply (Oracle 2.3); absent = no council
+
+
+# ---------------------------------------------------------------------------
+# The Council (Oracle 2.3, oracle.council): several models answer together.
+# ---------------------------------------------------------------------------
+
+
+class CouncilSeat(TypedDict, total=False):
+    """A seat of a lineup (CouncilLineup.seats)."""
+
+    id: str  # stable, [A-Za-z0-9_-]{1,40}
+    name: str  # at most 40 characters
+    role: str  # Merge, Review, Debate, Route: "analyst" | "creative" | "skeptic" | "expert" | "teacher" |
+    #            "custom"; Triumvirate: "builder" | "reviewer" | "optimizer"; Magi: "scientist" |
+    #            "protector" | "intuitive"
+    model: str  # a model id; "" = the chat's own model
+    instructions: str  # the seat's own words (needed for "custom"; at most 600 characters)
+
+
+class CouncilLineup(TypedDict, total=False):
+    """One style's lineup (the setting councilLineups holds one for each style but "off")."""
+
+    seats: list[CouncilSeat]  # Merge, Review, Debate, Route: 1 to 8; Triumvirate, Magi: exactly 3, one per role
+    chair: str  # Merge, Debate, Route, Magi: the model of the chair ("" = the chat's own model)
+    rounds: int  # Debate: rounds of reading the others and improving (1 to 3, default 1)
+    fixRounds: int  # Triumvirate: rounds of fixing and spot-checking (1 to 3, default 2)
+    deltaRounds: int  # Triumvirate: rounds of reviewing the Optimizer's changes (1 to 3, default 2)
+    amend: bool  # Magi: a proposal that fails is amended once and voted on again (default True)
+
+
+class CouncilTurn(TypedDict, total=False):
+    """One piece of the council's work (CouncilRecord.turns)."""
+
+    id: str  # "c1", "c2", ... (also the id of its step)
+    kind: str  # one of oracle.council.KINDS: "draft" | "critique" | "revision" | "route" | "contract" |
+    #            "build" | "review" | "fix" | "spot-check" | "optimize" | "delta-review" | "proposal" |
+    #            "vote" | "amend"
+    round: int  # 1, 2, ... (a debate's revisions, the Triumvirate's fix rounds, the Magi's second vote)
+    seat: int  # CouncilRecord.seats[].n; 0 = the chair (the Magi's proposals); route: the seat chosen
+    status: str  # "waiting" | "running" | "done" | "error" | "stopped" | "skipped"
+    text: str  # what the seat wrote (at most 20,000 characters); route: the chosen seat's name
+    thinking: bool  # running, and the model is still thinking (no text yet)
+    cut: bool  # the seat ran out of room part-way
+    tokens: int  # tokens the seat wrote
+    verdict: dict  # review, spot-check, delta-review: {"blockers", "majors", "minors"} (absent: unreadable)
+    vote: str  # vote: "approve" | "deny" (absent: no clear vote)
+    stakes: str  # vote: "routine" | "consequential" | "critical" (absent: not said)
+    unchanged: bool  # optimize: the Optimizer changed nothing
+    error: str  # why it didn't work (status error, skipped, stopped)
+    ms: int
+
+
+class CouncilRecord(TypedDict, total=False):
+    """Message.council: the council of one reply, as it worked (sent whole in "council" events;
+    "councilText" events add the text of a turn being written)."""
+
+    style: str  # one of oracle.council.STORED_STYLES
+    seats: list[dict]  # {"n", "id", "name", "role", "roleLabel", "modelId", "modelName", "problem"?, "standIn"?}
+    chair: dict  # {"modelId", "modelName"}: the chair (Review: seat 1; Triumvirate: the Builder)
+    final: dict  # {"modelId", "modelName"}: the model that wrote the answer (set when the seats are done)
+    turns: list[CouncilTurn]
+    phase: str  # "seats" | "final" | "done"
+    routedTo: int  # route: the seat that answered
+    sideBySide: bool  # the seats ran at the same time
+    sameModel: list[str]  # Triumvirate: the names of the seats that share a model with another
+    # Triumvirate: {"tier": 0-2, "fixRounds", "deltaRounds", "optimized", "setAside", "open": [str],
+    # "questions": [str], "state": "working" | "done" | "no-answer" | "unseated" | "stopped"}
+    tri: dict
+    # Magi: {"result": "pending" | "approved" | "denied" | "none", "round", "approvals", "denials",
+    # "of", "stakes", "required", "rounds": [{"round", "approvals", "denials", "of", "stakes",
+    # "required", "result"}]}
+    magi: dict
+    ms: int  # how long the seats worked
+    error: str  # the reply's error, when it ended with one
 
 
 # ---------------------------------------------------------------------------
@@ -611,6 +687,7 @@ class Chat(TypedDict, total=False):
     tools: ChatTools  # absent = web search off
     systemPromptBy: str  # who last changed systemPrompt: "pc" or a device id; absent = not known
     effort: str  # the chat's thinking level ("off", "low", "medium", "high"); absent = "auto"
+    council: str  # the chat's council style (one of oracle.council.STORED_STYLES); absent = "off" (Oracle 2.3)
     queue: list[QueuedMessage]  # messages waiting to be sent after the reply (oldest first); absent = none
     kind: str  # one of CHAT_KINDS; absent = an ordinary chat (Oracle 2.1)
     thread: ThreadInfo  # kind "thread" only
@@ -626,6 +703,7 @@ class QueuedMessage(TypedDict, total=False):
     via: str  # where it was typed: "pc" or a device id
     createdAt: str  # ISO 8601
     effort: str  # the thinking level it goes out with ("auto" ... "high"); absent = the chat's
+    council: str  # the council style it goes out with (one of oracle.council.STYLES); absent = the chat's
 
 
 MAX_QUEUE = 10  # messages waiting in one chat
@@ -645,7 +723,8 @@ class ChatSummary(TypedDict, total=False):
 
 
 class StreamEvent(TypedDict, total=False):
-    """One event of GET /api/chats/{id}/stream. type: snapshot|delta|step|done|error|idle|queue"""
+    """One event of GET /api/chats/{id}/stream.
+    type: snapshot|delta|step|done|error|idle|queue|council|councilText"""
 
     type: str
     messageId: str
@@ -657,6 +736,10 @@ class StreamEvent(TypedDict, total=False):
     sources: list[Source]  # step: the sources this step added (optional)
     queue: list[QueuedMessage]  # queue (and snapshot/idle/done/error): the chat's waiting messages
     next: dict  # done: {"messageId", "assistantId"} of the queued message that was sent next
+    council: CouncilRecord  # council: the reply's whole council record (Oracle 2.3)
+    turnId: str  # councilText: the turn (CouncilTurn.id) a seat is writing
+    at: int  # councilText: ``add`` follows the first ``at`` characters of the turn's text
+    add: str  # councilText: the new text (a reader whose text is shorter than ``at`` waits for "council")
 
 
 # ---------------------------------------------------------------------------
@@ -841,6 +924,13 @@ class Settings(TypedDict, total=False):
     screenMaxActions: int  # a screen run stops after this many actions (5 to 30, default 15)
     screenMaxMinutes: int  # ... and after this many minutes (2 to 30, default 10)
     screenKeepDays: int  # how long screenshots of screen runs are kept: 0 (until the run ends), 1 or 7
+    # The Council (Oracle 2.3)
+    council: bool  # the Council button in the message box (default True)
+    councilLineups: dict[str, CouncilLineup]  # style -> its lineup (a PUT may send only some styles)
+    councilDefault: str  # the style new chats start with (one of oracle.council.STYLES, default "off")
+    councilLength: str  # how long a seat's answer may be: "short" | "normal" | "long"
+    councilSideBySide: bool  # run seats at the same time (default False)
+    councilModelsAtOnce: int  # models llama.cpp may keep loaded together, 1 to 3 (default 1)
     # Changes whenever the settings change (on any device, the tray icon or Oracle itself).
     # GET returns it; a PUT of the whole object sends back the revision it loaded, and then
     # only the fields that page changed are applied (an unknown revision gets 409).
@@ -942,19 +1032,22 @@ class Backend(Protocol):
                           system_prompt: Optional[str] = None,
                           starred: Optional[bool] = None, *, project_id: Optional[str] = None,
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
-                          effort: Optional[str] = None) -> Chat:
+                          effort: Optional[str] = None, council: Optional[str] = None) -> Chat:
         """``project_id``: None = leave as it is, "" = no project. ``effort``: None = leave as it
-        is, else one of EFFORTS ("auto" removes the chat's level)."""
+        is, else one of EFFORTS ("auto" removes the chat's level). ``council``: likewise, one of
+        oracle.council.STYLES ("off" removes the chat's style)."""
     async def delete_chat(self, chat_id: str) -> None: ...
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                            from_pc: bool = False, via: str = "", force: str = "",
-                           effort: Optional[str] = None, spoken: bool = False) -> tuple[Message, str]:
+                           effort: Optional[str] = None, spoken: bool = False,
+                           council: Optional[str] = None) -> tuple[Message, str]:
         """``force``: "" or "web_search" (the reply's first step must be a search; 409 with a
         plain sentence when that isn't possible in this chat). ``effort``: None = the chat's own
         level, else one of EFFORTS, which also becomes the chat's level. ``spoken``: the message
-        was said in a voice conversation (the reply is written to be heard)."""
+        was said in a voice conversation (the reply is written to be heard). ``council``: like
+        ``effort``, the council style (Oracle 2.3)."""
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
-                         effort: Optional[str] = None, message_id: str = "") -> str:
+                         effort: Optional[str] = None, message_id: str = "", council: Optional[str] = None) -> str:
         """Write a reply again: the last one, or ``message_id`` (any reply: the chat branches
         there). What was there before is kept as another version."""
     # Message actions (Oracle 2.2)
@@ -973,7 +1066,8 @@ class Backend(Protocol):
 
     # The queue: messages typed while a reply is being written (see ChatManager.queue_add).
     async def queue_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
-                            from_pc: bool = False, via: str = "", effort: Optional[str] = None
+                            from_pc: bool = False, via: str = "", effort: Optional[str] = None,
+                            council: Optional[str] = None
                             ) -> tuple[list[QueuedMessage], Optional[tuple[Message, str]]]:
         """Line up a message: ``(queue, None)``, or ``(queue, (message, assistantId))`` when it
         was sent at once because no reply was being written and nothing else waited."""

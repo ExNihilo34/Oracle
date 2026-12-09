@@ -128,7 +128,8 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
   (see [Waiting messages](#waiting-messages-the-queue)). Oracle 2.2 adds `"voice"` (the
   microphone, [Voice typing](#voice-typing-22)), `"talk"` (voice conversations and Read aloud,
   [Oracle's voice](#oracles-voice-and-voice-conversations-22)) and `"messages"` (edit, delete,
-  versions and reactions, [Message actions](#message-actions-22)).
+  versions and reactions, [Message actions](#message-actions-22)). Oracle 2.3 adds `"council"`
+  (the Council button and a reply's council, [The council](#the-council-23)).
 * `model.tools`: present once the loaded model was asked whether it can use tools; absent = not
   known yet (leave the switches usable; the PC decides when a message is sent).
   `model.contextSize`: the real context size of the loaded model.
@@ -152,7 +153,7 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/models` | `{"current":"<id>","models":[]Model}` sorted: current first, then by name. Each model has `tools` (true or false) once Oracle has seen it loaded; absent = never loaded, not known. `thinking` (true or false) likewise: whether it can think before it answers. |
-| POST | `/api/models/select` | `{"id":"..."}` → 202. Unloads the old model, loads this one, remembers it. While a reply (or screen control, or a `/v1` request) is using the model, the switch waits until it is finished; the answer then carries `"notice"`, a sentence for the person. |
+| POST | `/api/models/select` | `{"id":"..."}` → 202. Unloads the old model, loads this one, remembers it. While a reply (also a council at work, 2.3; or screen control, or a `/v1` request) is using the model, the switch waits until it is finished; the answer then carries `"notice"`, a sentence for the person. |
 | POST | `/api/models/unload` | → 202. Frees GPU memory (e.g. before gaming). Like select, it waits for a reply in progress and then answers with `"notice"`. |
 | POST | `/api/models/settings` | `{"id":"...","settings":ModelSettings}` → `Model`. Reloads the model if it is loaded (once no reply is using it). |
 | POST | `/api/models/rescan` | → 202 |
@@ -834,6 +835,136 @@ note, so it can do better at once, or keep doing what was liked); a reply writte
 thumbs down is told what was wrong. Oracle's memory also looks at it like something the person
 said, once things are quiet, and keeps what lasts (when Settings → Memory → "Learn from chats" is
 on). It stays on the PC like the rest of the chat.
+
+## The council (2.3)
+
+Several local models work on a reply together before it is written. Listed in
+`Status.features` as `"council"`; a PC without it ignores the key and every reply is written by
+one model. The style belongs to a chat, like its [thinking level](#thinking). How the seats work
+is in `oracle/council.py`; what follows is what a client sees.
+
+The styles (`“council” must be one of: off, merge, review, debate, route, triumvirate, magi.` for
+anything else, 400):
+
+| Style | What happens |
+|---|---|
+| `off` | One model answers (never stored: a chat without `council` has none). |
+| `merge` | Every seat answers; the chair combines the answers. |
+| `review` | Seat 1 drafts, every other seat critiques the draft, seat 1 writes the final answer. |
+| `debate` | Every seat answers, reads the others' answers and improves its own (1 to 3 rounds); the chair combines. |
+| `route` | The chair picks the seat that suits the question; that seat answers. |
+| `triumvirate` | A Builder, a Reviewer and an Optimizer: contract, build, review, fix (with spot checks), optimize, review of the changes. |
+| `magi` | The chair proposes a reply; three judges vote. 2 of 3 carry it, 3 of 3 when a judge calls the stakes critical; a denied proposal is amended once and voted on again. |
+
+| Where | Key | Meaning | Absent means |
+|---|---|---|---|
+| `Chat` | `council` | The chat's style (`"off"` is never stored). | Off. |
+| `PATCH /api/chats/{id}` | `council` | Sets the chat's style (`"off"` clears it). | Unchanged. |
+| `send` / `regenerate` / `queue` body | `council` | The style for this reply, and the chat's style from now on. | The chat's style. |
+| `QueuedMessage` | `council` | The style it goes out with. | The chat's style. |
+| `Message` (assistant) | `council` | What the council did for this reply (below). | One model wrote it. |
+| `POST /api/chats` | (none) | A new chat starts with the setting `councilDefault`, unless the setting `council` is off. | |
+
+A thread starts with the style of the chat that started it (or of its project's chat). A reply
+that controls the screen is written by one model, with the notice
+`The council sits out while Oracle controls the screen.` So is the answer to a message said in a
+voice conversation (`"spoken": true`), which has to come quickly: its notice is
+`The council sits out in voice conversations, so the answer comes right away.` The chat keeps its
+style either way. With the setting `council` off, no reply convenes a council, whatever its chat's
+style; the chats keep their styles for later.
+
+With [message actions](#message-actions-22): Retry (`regenerate`, an older reply's too) convenes
+the style it carries, else the chat's; a message edited and sent again is answered with the chat's
+style. Every version of a reply keeps its own `council`, so `‹ 1/2 ›` shows each version's council.
+
+Settings (`GET`/`PUT /api/settings`; any paired device may change them, like the other chat
+settings):
+
+| Key | Type | Meaning |
+|---|---|---|
+| `council` | bool, default `true` | The Council button in the message box. `false`: no button, and no reply convenes a council. |
+| `councilDefault` | style, default `"off"` | The style new chats start with. |
+| `councilLineups` | `{style: CouncilLineup}` | Who sits in each style's seats (every style but `off`). A `PUT` may send only some styles. |
+| `councilLength` | `"short"` \| `"normal"` \| `"long"` | How long a seat's answer may be (768, 1536 or 3072 tokens). |
+| `councilSideBySide` | bool, default `false` | Seats that share a model run at the same time. |
+| `councilModelsAtOnce` | 1 to 3, default 1 | Models llama.cpp may keep loaded together while the Council is on (seats of different models then run together too). |
+
+`CouncilLineup`: `seats` (Merge, Review, Debate, Route: 1 to 8; Triumvirate and Magi: exactly 3,
+one per role), each `{"id", "name", "role", "model", "instructions"}`. `role`: `analyst`,
+`creative`, `skeptic`, `expert`, `teacher` or `custom` (which needs `instructions`, at most 600
+characters); the Triumvirate's `builder`, `reviewer`, `optimizer`; the Magi's `scientist`
+(Melchior), `protector` (Balthasar), `intuitive` (Casper). `model`: a model id, `""` = the chat's
+own model. `chair` (Merge, Debate, Route, Magi): the chair's model, `""` = the chat's. Options:
+`rounds` (Debate, 1 to 3), `fixRounds` and `deltaRounds` (Triumvirate, 1 to 3), `amend` (Magi).
+A lineup that breaks a rule gets 400 with a plain sentence, for example `Tell the seat “Doctor”
+how to work: a custom role needs its own instructions.` or `A Merge council has 1 to 8 seats.`
+
+### The council of a reply
+
+```json
+"council": {
+  "style": "magi", "phase": "done", "ms": 4698,
+  "seats": [{"n": 1, "id": "magi-scientist", "name": "Melchior", "role": "scientist", "roleLabel": "Scientist",
+             "modelId": "gemma-4-12b-it-Q4_K_M", "modelName": "Gemma 4 12B"}, "..."],
+  "chair": {"modelId": "gemma-4-12b-it-Q4_K_M", "modelName": "Gemma 4 12B"},
+  "final": {"modelId": "gemma-4-12b-it-Q4_K_M", "modelName": "Gemma 4 12B"},
+  "turns": [
+    {"id": "c1", "kind": "proposal", "round": 1, "seat": 0, "status": "done", "text": "...", "tokens": 129, "ms": 1161},
+    {"id": "c2", "kind": "vote", "round": 1, "seat": 1, "status": "done", "text": "REASONS: ...\nVOTE: APPROVE",
+     "vote": "approve", "stakes": "critical", "tokens": 34, "ms": 306}, "..."],
+  "magi": {"result": "denied", "round": 2, "approvals": 1, "denials": 2, "of": 3, "stakes": "critical", "required": 3,
+           "rounds": [{"round": 1, "approvals": 1, "denials": 2, "of": 3, "stakes": "critical", "required": 3, "result": "denied"}, "..."]}
+}
+```
+
+* `phase`: `seats` (the seats are at work), `final` (the answer is being written), `done`.
+* `seats`: as they sat for this reply, `n` from 1. `problem`: why a seat sat this reply out (its
+  model isn't installed, it can't look at the message's pictures). `standIn: true`: the chat's
+  model took a Triumvirate or Magi seat whose own model couldn't sit.
+* `turns`: every piece of work, in order. `kind`: `draft`, `critique`, `revision`, `route`,
+  `contract`, `build`, `review`, `fix`, `spot-check`, `optimize`, `delta-review`, `proposal`,
+  `vote`, `amend`. `seat`: a seat's `n`; `0` = the chair. `status`: `waiting`, `running`, `done`,
+  `error`, `stopped`, `skipped`. `text`: what the seat wrote (at most 20,000 characters).
+  `thinking: true` while its model thinks before writing, `cut: true` when it ran out of room
+  part-way. A review's `verdict` is `{"blockers", "majors", "minors"}`; a vote has `vote`
+  (`approve` or `deny`) and `stakes` (`routine`, `consequential`, `critical`). `error`: a plain
+  sentence.
+* `routedTo` (Route): the seat that answered. `sideBySide`: seats ran at the same time.
+* `tri` (Triumvirate): `{"tier": 0-2, "fixRounds", "deltaRounds", "optimized", "setAside",
+  "open": [], "questions": [], "state"}`; `tier` is how hard acting on the answer is to undo,
+  `open` the issues still open after the last fix round, `questions` those for the person, `state`
+  `working`, `done`, `no-answer`, `unseated` or `stopped`. `sameModel`: the roles that shared a
+  model with another.
+* `magi`: the latest count, and every round's. `result`: `pending`, `approved`, `denied` or
+  `none` (no judge cast a vote Oracle could read).
+
+The council's work is also in the reply's `steps`, one step per turn with `kind: "council"`, the
+turn's `id`, `stage` (the turn's kind) and `seat`, plus steps that sum it up: `stage` `summary`
+(Triumvirate), `tally` (Magi, one per count) and `route`. `stepsSummary` starts with the
+council's part: `Council of 3`, `Chose Skeptic`, `Triumvirate: approved after 1 fix round,
+optimized`, `Magi: denied on the amended reply, 1 of 3 (critical: all must approve)`. An app that
+shows the council in a row of its own leaves those steps, and that part of the summary, out of
+the work row.
+
+Two stream events, sent while the seats work:
+
+```json
+{"type": "council", "messageId": "m3a...", "council": { ...the whole record... }}
+{"type": "councilText", "messageId": "m3a...", "turnId": "c2", "at": 14, "add": " the originals"}
+```
+
+`council` comes when a turn starts or ends and when votes are counted: replace the reply's record.
+`councilText` comes at most every 0.25 s while a seat writes: `add` follows the first `at`
+characters of that turn's text, counted in Unicode code points (an emoji is one; in JavaScript
+use `Array.from(text)`, in Swift `unicodeScalars`). Text the reader has already (a `council`
+event came in between) is not added twice; a reader whose text is shorter than `at` missed an
+event and waits for the next `council`. `snapshot`, `done` and `error` carry the whole record.
+The PC checks the links of a finished reply, never what a seat wrote, so a seat's text follows the
+live link rule of a reply being written (see [Tools in a chat](#tools-in-a-chat)): a link to an
+address the chat doesn't hold is shown as `label (address)`.
+
+An older app (no `"council"` in what it knows) shows the final answer as any reply, and the
+council's steps as generic steps of its work row.
 
 ## Screen control and the test report
 

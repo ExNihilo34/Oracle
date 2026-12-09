@@ -48,6 +48,11 @@ Everything runs on your own computer: nothing you type is sent to an AI company.
   thumbs up or down (with what was wrong, if you like) teaches Oracle what you prefer.
 * **Read while it writes.** Your message moves to the top of the screen and the reply grows below
   it; the page stays still, so you can read from the start while the rest is written.
+* **A council of models (2.3).** Let several of your models answer together: they draft, review
+  or vote, and you can read every step while they work. Pick how the council meets with the
+  **Council** button: Merge, Review, Debate, Route, the **Triumvirate** (a builder, a reviewer
+  and an optimizer) or the **Magi** (three judges vote on the reply). Choose which model sits in
+  each seat, and add or remove seats, in **Settings → Council**.
 
 ## Install (Windows 10 or 11)
 
@@ -146,6 +151,7 @@ are listed under **Paired devices**, where you can remove one at any time.
 | Get another answer | **Retry** (↻) under any reply. The earlier answer stays: **‹ ›** |
 | Tell Oracle what was good or wrong | 👍 or 👎 under a reply. 👎 asks what went wrong (pick a reason, add a note if you like); Oracle takes it into account from the next reply on |
 | Remove a message | The **trash can** (on the iPhone: press and hold → **Delete**). Your message goes with Oracle's reply to it |
+| Let several models answer together | The **Council** button in the message box: pick a style for this chat. **Settings → Council** sets each style's seats and models |
 | Give the model your files and instructions | **Projects** in the sidebar → **New project**, then add files (PDF, Word, text and more) and start a chat in it |
 | Let the model use the mouse and keyboard (PC only) | First **Settings → Tools → Screen control**: **Check this PC**, **Test this model**, then switch it on. Then **+** → **Screen control** in a chat |
 | Quit Oracle | Right-click the tray icon (bottom-right of the screen) → **Quit Oracle** |
@@ -197,6 +203,27 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-3-voice-typing-new-in-22).
   once; the round arrow at the bottom jumps to the end when you want it.
 
 Step by step: [docs/SETUP.md](docs/SETUP.md#5a-4-voice-conversations-and-message-actions-new-in-22).
+
+### The Council (2.3)
+
+* **How it works.** The models in the council's seats work on your message first, each in its
+  own role, without tools. Then one model writes the reply from their work, the usual way: web
+  search, Projects, memory and artifacts all still work. A card above the reply shows every
+  seat's draft, review or vote as it is written.
+* **Styles.** **Merge** (every seat answers, the chair combines), **Review** (one drafts, the
+  others critique, the first revises), **Debate** (seats read each other's answers and improve
+  their own), **Route** (the chair picks the best seat for the question), the **Triumvirate**
+  (agree on what a good answer needs, build it, review and fix it, then improve it with fresh
+  eyes) and the **Magi** (three judges with different values vote; a majority carries it, but
+  all three must agree when the stakes are high).
+* **Seats and models.** Each style keeps its own lineup in **Settings → Council**: add or
+  remove seats (one to eight for the first four styles), give each a role, and choose its model
+  from a dropdown, or leave it on the chat's model. One model can sit in several seats.
+* **Time.** A council takes several times as long as one reply. Your PC runs one model at a
+  time, so seats on different models take turns and each switch loads a model; seats that
+  share a model are quickest.
+
+Step by step: [docs/SETUP.md](docs/SETUP.md#5a-5-the-council-new-in-23).
 
 ### Tools, said honestly
 

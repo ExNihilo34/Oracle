@@ -15,6 +15,8 @@ import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workL
   sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon } from './steps.js';
 import { webState, newChatTools, resetDraftTools } from './toolsmenu.js';
 import { effortBody, effortSupported, chatLevel, adoptLevel, resetDraftEffort, retryLabel, isLevel } from './effort.js';
+import { councilBody, chatStyle, adoptStyle, resetDraftCouncil, recordOf, applyCouncilText, councilLive, withoutCouncil, nonCouncilSteps } from './council.js';
+import { councilCard } from './councilpanel.js';
 import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './chatops.js';
 import { projectsSupported, projectName, loadProjects } from './projectops.js';
 import { openMoveDialog, filesOnChat } from './projects.js';
@@ -716,9 +718,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const searchBtn = h('button', { type: 'button', class: 'msg-search', hidden: true }, icon('globe', 16), 'Search the web for this');
     const stats = h('span', { class: 'msg-stats' });
     const actions = h('div', { class: 'msg-actions', hidden: true }, versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, stats);
-    const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, thinking, body, sources, notes, notice, actions);
+    // A reply written by a council (ui/councilpanel.js): its own row above the work row.
+    const council = councilCard();
+    const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, council.el, thinking, body, sources, notes, notice, actions);
     const node = {
-      el, role: 'assistant', modelEl, thinking, thinkToggle, thinkIcon, thinkLabel, thinkBody, workBody, body, dot, sources, notes, notice, actions,
+      el, role: 'assistant', modelEl, council, thinking, thinkToggle, thinkIcon, thinkLabel, thinkBody, workBody, body, dot, sources, notes, notice, actions,
       versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
     };
     thinkToggle.addEventListener('click', () => {
@@ -984,10 +988,16 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.modelEl.hidden = !opts.showModel;
       node.modelEl.textContent = m.modelName || '';
     }
+    // The council's row (a reply written by a council); its steps are left out of the work row.
+    // What the seats wrote is never checked by the PC, so it follows the live link rule.
+    const record = recordOf(m);
+    node.council.update(m, record ? linkRule(node, m) : null);
+    const deliberating = councilLive(m, record);
     // Thinking, or for a reply that used tools the work row that takes its place
-    const steps = shownSteps(m);
+    const allSteps = shownSteps(m);
+    const steps = record ? nonCouncilSteps(allSteps) : allSteps;
     const tools = steps.length > 0;
-    announceSteps(node, m, steps);
+    announceSteps(node, m, allSteps);
     const hasThinking = !!m.reasoning && /\S/.test(m.reasoning);
     node.thinking.hidden = !hasThinking && !tools;
     if (hasThinking || tools) {
@@ -995,7 +1005,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       if (tools) {
         const gate = gates.get(m.id)?.get(steps[steps.length - 1].id);
         const writing = gate ? content.length > gate.content : !!content;
-        label = workLabel(m, { live, steps, writing, thinkingMs: thinkMs(m) });
+        label = workLabel(record ? { ...m, stepsSummary: withoutCouncil(m.stepsSummary, m.steps) } : m, { live, steps, writing, thinkingMs: thinkMs(m) });
       } else label = thinkingText(m);
       const labelKey = `${tools ? 1 : 0}|${label.live ? 1 : 0}|${label.text}|${tools ? rowKind(steps) : ''}`;
       if (L.thinkText !== labelKey) {
@@ -1025,7 +1035,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const srcs = sourcesOf(m);
     const srcKey = srcs.map((x) => `${x.n}:${x.url || x.fileId || ''}`).join(' ');
     const waiting = live && !content;
-    const waitKey = waiting ? `${hasThinking || tools ? 1 : 0}|${hasThinking || tools ? '' : modelInfo().state}` : '';
+    const waitKey = waiting ? `${hasThinking || tools || deliberating ? 1 : 0}|${hasThinking || tools || deliberating ? '' : modelInfo().state}` : '';
     if (!live && (node.unlinked || (L.srcKey !== undefined && L.srcKey !== srcKey))) {
       // Finished: what the PC wrote is shown as it is (a link held back while it streamed comes
       // back if the PC kept it), and citations follow the reply's final sources.
@@ -1043,7 +1053,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         node.body.classList.remove('is-plain');
         node.body.replaceChildren(h('div', { class: 'msg-pending-dots' }, h('span', { class: 'stream-dot' }),
           loading && !hasThinking ? h('span', { class: 'msg-waiting' }, `Waiting for ${modelInfo().name} to finish loading…`) : null));
-        node.body.hidden = hasThinking || tools;
+        node.body.hidden = hasThinking || tools || deliberating;
       }
     } else if (L.wait || L.body !== content || L.live !== live) {
       if (L.wait) node.body.replaceChildren(); // the waiting dots
@@ -1165,7 +1175,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       }
       // Small models often answer "I can't browse" with the tool in front of them: one click
       // writes the reply again with a web search as its first step.
-      node.searchBtn.hidden = !(newest && !err && m.content && !stepsOf(m).length && webState().on);
+      node.searchBtn.hidden = !(newest && !err && m.content && !nonCouncilSteps(stepsOf(m)).length && webState().on);
       const s = m.stats;
       const bits = [];
       if (s && s.tokensPerSecond) bits.push(`${s.tokensPerSecond >= 10 ? Math.round(s.tokensPerSecond) : s.tokensPerSecond.toFixed(1)} tok/s`);
@@ -1401,6 +1411,25 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       case 'queue':
         streamQueue(chat, queueOf(ev));
         return false;
+      case 'council': {
+        // The council's whole record (Oracle 2.3): it changed shape (a turn began or ended).
+        if (!ev.council || typeof ev.council !== 'object' || typeof ev.messageId !== 'string') return false;
+        let m = findMsg(ev.messageId);
+        if (!m) {
+          upsertMessage({ id: ev.messageId, role: 'assistant', content: '', reasoning: '', pending: true });
+          m = findMsg(ev.messageId);
+        }
+        m.council = ev.council;
+        m.pending = true;
+        scheduleRender();
+        return false;
+      }
+      case 'councilText': {
+        // More of the text a seat is writing.
+        const m = typeof ev.messageId === 'string' ? findMsg(ev.messageId) : null;
+        if (m && applyCouncilText(recordOf(m), ev)) scheduleRender();
+        return false;
+      }
       case 'step': {
         if (!ev.step || typeof ev.step !== 'object' || typeof ev.messageId !== 'string') return false;
         let m = findMsg(ev.messageId);
@@ -1607,7 +1636,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     dropAnchor();
   }
 
-  /** The new-chat screen. keepDraft: the switches and level chosen for the new chat stay (they were chosen on a project's page for it). */
+  /** The new-chat screen. keepDraft: the switches, level and council style chosen for the new chat stay (they were chosen on a project's page for it). */
   function openNew({ keepDraft = false } = {}) {
     stopStream();
     endTyping();
@@ -1618,6 +1647,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!keepDraft) {
       resetDraftTools();
       resetDraftEffort(); // (a new chat starts at Auto)
+      resetDraftCouncil(); // (and with the council style of Settings → Council)
     }
     clear(thread);
     if (artPanel.source()) artPanel.close({ restore: false });
@@ -1655,8 +1685,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
    * null) the chat opens for a voice conversation (talkIn), at its end as openChat would show it.
    */
   function adoptChat(created, payload) {
-    // (The level chosen on the project's page goes with the first message, or with what is said.)
+    // (The level and council style chosen on the project's page go with the first message, or with what is said.)
     const level = chatLevel(null);
+    const style = chatStyle(null);
     stopStream();
     endTyping();
     leaveChat();
@@ -1665,7 +1696,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     gates.clear();
     clear(thread);
     const chat = { ...created, messages: Array.isArray(created.messages) ? created.messages : [] };
-    if (!payload) adoptLevel(chat, level);
+    if (!payload) {
+      adoptLevel(chat, level);
+      if (councilBody(style).council) adoptStyle(chat, style);
+    }
     set({ chat, chatStatus: 'ready', chatError: '', route: { name: 'chat', id: chat.id } });
     renderMode();
     navigate(`#/chat/${encodeURIComponent(chat.id)}`);
@@ -1680,7 +1714,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     } else {
       send(payload);
     }
-    resetDraftEffort();
+    resetDraftEffort(); // (the level chosen on the project's page went with the first message)
+    resetDraftCouncil(); // (and so did the council style)
   }
 
   // ---- a voice conversation started on a project's page (ui/projects.js) --------------------
@@ -1697,9 +1732,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   }
 
   /**
-   * In a new chat of the project: the new-chat screen, with the switches and level chosen on the
-   * project's page; the chat is made in the project when the person first speaks (or sends), so
-   * a conversation ended before that leaves no empty chat behind.
+   * In a new chat of the project: the new-chat screen, with the switches, level and council style
+   * chosen on the project's page; the chat is made in the project when the person first speaks
+   * (or sends), so a conversation ended before that leaves no empty chat behind.
    */
   function talkNew(projectId) {
     openNew({ keepDraft: true });
@@ -1709,11 +1744,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   }
 
   /**
-   * Send a message (making the chat first on the new-chat screen). spoken: said in a voice
-   * conversation; onAssistant(id) learns the id of its reply before the reply starts. Resolves
-   * true when the message reached the PC.
+   * Send a message (making the chat first on the new-chat screen). council: its council style
+   * (else the chat's); spoken: said in a voice conversation; onAssistant(id) learns the id of its
+   * reply before the reply starts. Resolves true when the message reached the PC.
    */
-  async function send({ content, images, effort = chatLevel(), spoken = false, onAssistant = null }) {
+  async function send({ content, images, effort = chatLevel(), council = chatStyle(), spoken = false, onAssistant = null }) {
     if (sending) { composer.restore(content, images); return false; }
     sending = true;
     pendingStop = false;
@@ -1776,12 +1811,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         newIn = '';
         resetDraftTools();
         resetDraftEffort();
+        resetDraftCouncil();
         notify('chat');
         navigate(`#/chat/${chat.id}`);
       }
       let res;
       try {
-        res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/send`, { content, images, ...effortBody(effort), ...(spoken ? { spoken: true } : {}) });
+        res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/send`, { content, images, ...effortBody(effort), ...councilBody(council), ...(spoken ? { spoken: true } : {}) });
       } catch (err) {
         if (state.chat !== chat) return false;
         const busy = err.status === 409; // the PC is already writing a reply in this chat
@@ -1795,6 +1831,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       }
       if (state.chat !== chat) return false;
       adoptLevel(chat, effort); // (the PC keeps the level as the chat's own)
+      if (councilBody(council).council) adoptStyle(chat, council); // (and the council style)
       // Adopt the server ids.
       const ui = chat.messages.indexOf(userMsg);
       if (ui >= 0 && res.message) {
@@ -1847,11 +1884,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const queuePath = (chat, item = null) => `/api/chats/${encodeURIComponent(chat.id)}/queue${item ? `/${encodeURIComponent(item.id)}` : ''}`;
 
   /** A message sent while a reply is being written waits in the chat's queue on the PC. */
-  async function queueMessage({ content, images, effort = chatLevel() }) {
+  async function queueMessage({ content, images, effort = chatLevel(), council = chatStyle() }) {
     const chat = state.chat;
     if (!chat || !chat.id) { composer.restore(content, images); return; }
     try {
-      const res = await api.post(queuePath(chat), { content, images, ...effortBody(effort) });
+      const res = await api.post(queuePath(chat), { content, images, ...effortBody(effort), ...councilBody(council) });
       if (state.chat !== chat) return;
       ownQueue(chat, queueOf(res));
       if (res.sent) reloadChat(chat.id, { turn: true }); // (the reply had just finished: it went out at once)
@@ -1941,9 +1978,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   /**
    * Write a reply again: the last one, or ``message`` (an older reply: it and what came after it
    * make way, and are kept as an earlier version). force: 'web_search' makes its first step a web
-   * search; effort: its thinking level (else the chat's).
+   * search; effort: its thinking level (else the chat's); council: its council style (else the
+   * chat's).
    */
-  async function regenerate({ force = '', effort = '', message = null } = {}) {
+  async function regenerate({ force = '', effort = '', council = '', message = null } = {}) {
     const chat = state.chat;
     if (!chat || chat.generating || sending) return;
     if (!modelInfo().usable) {
@@ -1979,11 +2017,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     anchorTurn(asked?.el);
     try {
       const level = effort || chatLevel(chat);
+      const style = council || chatStyle(chat);
       const res = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/regenerate`, {
-        ...(force ? { force } : {}), ...effortBody(level), ...(older ? { messageId: message.id } : {}),
+        ...(force ? { force } : {}), ...effortBody(level), ...councilBody(style), ...(older ? { messageId: message.id } : {}),
       });
       if (state.chat !== chat) return;
       adoptLevel(chat, level);
+      if (councilBody(style).council) adoptStyle(chat, style);
       if (res.assistantId) {
         const node = nodes.get(placeholder.id);
         if (node) { nodes.delete(placeholder.id); nodes.set(res.assistantId, node); }

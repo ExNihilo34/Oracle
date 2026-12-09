@@ -1,0 +1,6286 @@
+[
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c1",
+      "kind": "council",
+      "tool": "council",
+      "title": "The chair is waiting for a turn",
+      "status": "running",
+      "stage": "proposal",
+      "detail": "Gemma 4 12B",
+      "seat": 0,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "waiting",
+          "text": "",
+          "seat": 0
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c1",
+      "kind": "council",
+      "tool": "council",
+      "title": "The chair is proposing a reply",
+      "status": "running",
+      "stage": "proposal",
+      "detail": "Gemma 4 12B",
+      "seat": 0,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "running",
+          "text": "",
+          "seat": 0
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 0,
+    "add": "**Use "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 6,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 10,
+    "add": "3-2-1 "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 16,
+    "add": "rule:** "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 24,
+    "add": "keep "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 29,
+    "add": "three "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 35,
+    "add": "copies "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 42,
+    "add": "of "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 45,
+    "add": "your "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 50,
+    "add": "photos, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 58,
+    "add": "on "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 61,
+    "add": "two "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 65,
+    "add": "different "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 75,
+    "add": "kinds "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 81,
+    "add": "of "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 84,
+    "add": "storage, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 93,
+    "add": "with "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 98,
+    "add": "one "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 102,
+    "add": "copy "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 107,
+    "add": "away "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 112,
+    "add": "from "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 117,
+    "add": "home.\n\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 124,
+    "add": "1. "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 127,
+    "add": "**Your "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 134,
+    "add": "PC** "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 139,
+    "add": "holds "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 145,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 149,
+    "add": "working "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 157,
+    "add": "copy.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 163,
+    "add": "2. "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 166,
+    "add": "**An "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 171,
+    "add": "external "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 180,
+    "add": "drive**: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 189,
+    "add": "let "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 193,
+    "add": "Windows "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 201,
+    "add": "*File "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 207,
+    "add": "History* "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 216,
+    "add": "copy "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 221,
+    "add": "your "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 226,
+    "add": "Pictures "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 235,
+    "add": "folder "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 242,
+    "add": "to "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 245,
+    "add": "it "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 248,
+    "add": "every "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 254,
+    "add": "hour. "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 260,
+    "add": "Unplug "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 267,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 271,
+    "add": "drive "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 277,
+    "add": "when "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 282,
+    "add": "you're "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 289,
+    "add": "not "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 293,
+    "add": "using "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 299,
+    "add": "it.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 303,
+    "add": "3. "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 306,
+    "add": "**A "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 310,
+    "add": "cloud "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 316,
+    "add": "service** "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 326,
+    "add": "such "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 331,
+    "add": "as "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 334,
+    "add": "OneDrive, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 344,
+    "add": "Google "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 351,
+    "add": "Photos "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 358,
+    "add": "or "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 361,
+    "add": "iCloud "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 368,
+    "add": "Photos "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 375,
+    "add": "keeps "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 381,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 385,
+    "add": "copy "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 390,
+    "add": "that "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 395,
+    "add": "survives "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 404,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 406,
+    "add": "fire "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 411,
+    "add": "or "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 414,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 416,
+    "add": "theft.\n\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 424,
+    "add": "Once "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 429,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 431,
+    "add": "month, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 438,
+    "add": "open "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 443,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 445,
+    "add": "few "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 449,
+    "add": "photos "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 456,
+    "add": "from "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 461,
+    "add": "each "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 466,
+    "add": "copy: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 472,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 474,
+    "add": "backup "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 481,
+    "add": "that "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 486,
+    "add": "was "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 490,
+    "add": "never "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 496,
+    "add": "tested "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 503,
+    "add": "may "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 507,
+    "add": "not "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c1",
+    "at": 511,
+    "add": "work."
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c1",
+      "kind": "council",
+      "tool": "council",
+      "title": "The chair proposed a reply",
+      "status": "done",
+      "stage": "proposal",
+      "detail": "Gemma 4 12B",
+      "seat": 0,
+      "ms": 1161,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c2",
+      "kind": "council",
+      "tool": "council",
+      "title": "Melchior is waiting for a turn",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 1,
+      "at": 0
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c3",
+      "kind": "council",
+      "tool": "council",
+      "title": "Balthasar is waiting for a turn",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 2,
+      "at": 0
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c4",
+      "kind": "council",
+      "tool": "council",
+      "title": "Casper is waiting for a turn",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 3,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "waiting",
+          "text": "",
+          "seat": 1
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "waiting",
+          "text": "",
+          "seat": 2
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "waiting",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c2",
+      "kind": "council",
+      "tool": "council",
+      "title": "Melchior is voting",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 1,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "running",
+          "text": "",
+          "seat": 1
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "waiting",
+          "text": "",
+          "seat": 2
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "waiting",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 0,
+    "add": "REASONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 9,
+    "add": "The "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 13,
+    "add": "3-2-1 "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 19,
+    "add": "rule "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 24,
+    "add": "is "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 27,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 31,
+    "add": "established "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 43,
+    "add": "standard, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 53,
+    "add": "and "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 57,
+    "add": "each "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 62,
+    "add": "step "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 67,
+    "add": "is "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 70,
+    "add": "correct "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 78,
+    "add": "and "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 82,
+    "add": "feasible.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 92,
+    "add": "CONDITIONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 104,
+    "add": "None\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 109,
+    "add": "STAKES: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 117,
+    "add": "CRITICAL\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 126,
+    "add": "VOTE: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c2",
+    "at": 132,
+    "add": "APPROVE"
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c2",
+      "kind": "council",
+      "tool": "council",
+      "title": "Melchior voted to approve",
+      "status": "done",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 1,
+      "ms": 306,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "waiting",
+          "text": "",
+          "seat": 2
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "waiting",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c3",
+      "kind": "council",
+      "tool": "council",
+      "title": "Balthasar is voting",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 2,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "running",
+          "text": "",
+          "seat": 2
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "waiting",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 0,
+    "add": "REASONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 9,
+    "add": "Deleting "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 18,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 22,
+    "add": "originals "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 32,
+    "add": "can't "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 38,
+    "add": "be "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 41,
+    "add": "undone, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 49,
+    "add": "and "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 53,
+    "add": "nothing "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 61,
+    "add": "checks "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 68,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 72,
+    "add": "copy "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 77,
+    "add": "first.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 84,
+    "add": "CONDITIONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 96,
+    "add": "Remind "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 103,
+    "add": "them "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 108,
+    "add": "to "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 111,
+    "add": "keep "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 116,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 120,
+    "add": "cloud "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 126,
+    "add": "account's "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 136,
+    "add": "recovery "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 145,
+    "add": "codes "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 151,
+    "add": "somewhere "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 161,
+    "add": "safe.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 167,
+    "add": "STAKES: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 175,
+    "add": "CRITICAL\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 184,
+    "add": "VOTE: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c3",
+    "at": 190,
+    "add": "DENY"
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c3",
+      "kind": "council",
+      "tool": "council",
+      "title": "Balthasar voted to deny",
+      "status": "done",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 2,
+      "ms": 432,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "waiting",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c4",
+      "kind": "council",
+      "tool": "council",
+      "title": "Casper is voting",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 3,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "running",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 0,
+    "add": "REASONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 9,
+    "add": "Sound, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 16,
+    "add": "but "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 20,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 22,
+    "add": "lot "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 26,
+    "add": "for "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 30,
+    "add": "someone "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 38,
+    "add": "who "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 42,
+    "add": "just "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 47,
+    "add": "wants "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 53,
+    "add": "it "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 56,
+    "add": "done. "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 62,
+    "add": "One "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 66,
+    "add": "automatic "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 76,
+    "add": "cloud "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 82,
+    "add": "backup "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 89,
+    "add": "today "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 95,
+    "add": "would "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 101,
+    "add": "get "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 105,
+    "add": "them "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 110,
+    "add": "most "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 115,
+    "add": "of "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 118,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 122,
+    "add": "way.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 127,
+    "add": "CONDITIONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 139,
+    "add": "Lead "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 144,
+    "add": "with "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 149,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 153,
+    "add": "simplest "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 162,
+    "add": "first "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 168,
+    "add": "step.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 174,
+    "add": "STAKES: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 182,
+    "add": "CRITICAL\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 191,
+    "add": "VOTE: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c4",
+    "at": 197,
+    "add": "DENY"
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c4",
+      "kind": "council",
+      "tool": "council",
+      "title": "Casper voted to deny",
+      "status": "done",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 3,
+      "ms": 450,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "pending",
+        "rounds": []
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "tally1",
+      "kind": "council",
+      "tool": "council",
+      "title": "Denied, 1 of 3 (critical: all must approve)",
+      "status": "done",
+      "stage": "tally",
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c5",
+      "kind": "council",
+      "tool": "council",
+      "title": "The chair is waiting for a turn",
+      "status": "running",
+      "stage": "amend",
+      "detail": "Gemma 4 12B",
+      "seat": 0,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "waiting",
+          "text": "",
+          "seat": 0
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c5",
+      "kind": "council",
+      "tool": "council",
+      "title": "The chair is amending the proposal",
+      "status": "running",
+      "stage": "amend",
+      "detail": "Gemma 4 12B",
+      "seat": 0,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "running",
+          "text": "",
+          "seat": 0
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 0,
+    "add": "**Use "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 6,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 10,
+    "add": "3-2-1 "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 16,
+    "add": "rule:** "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 24,
+    "add": "keep "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 29,
+    "add": "three "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 35,
+    "add": "copies "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 42,
+    "add": "of "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 45,
+    "add": "your "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 50,
+    "add": "photos, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 58,
+    "add": "on "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 61,
+    "add": "two "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 65,
+    "add": "different "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 75,
+    "add": "kinds "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 81,
+    "add": "of "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 84,
+    "add": "storage, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 93,
+    "add": "with "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 98,
+    "add": "one "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 102,
+    "add": "copy "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 107,
+    "add": "away "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 112,
+    "add": "from "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 117,
+    "add": "home.\n\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 124,
+    "add": "1. "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 127,
+    "add": "**Your "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 134,
+    "add": "PC** "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 139,
+    "add": "holds "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 145,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 149,
+    "add": "working "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 157,
+    "add": "copy.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 163,
+    "add": "2. "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 166,
+    "add": "**An "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 171,
+    "add": "external "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 180,
+    "add": "drive**: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 189,
+    "add": "let "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 193,
+    "add": "Windows "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 201,
+    "add": "*File "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 207,
+    "add": "History* "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 216,
+    "add": "copy "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 221,
+    "add": "your "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 226,
+    "add": "Pictures "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 235,
+    "add": "folder "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 242,
+    "add": "to "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 245,
+    "add": "it "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 248,
+    "add": "every "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 254,
+    "add": "hour. "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 260,
+    "add": "Unplug "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 267,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 271,
+    "add": "drive "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 277,
+    "add": "when "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 282,
+    "add": "you're "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 289,
+    "add": "not "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 293,
+    "add": "using "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 299,
+    "add": "it.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 303,
+    "add": "3. "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 306,
+    "add": "**A "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 310,
+    "add": "cloud "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 316,
+    "add": "service** "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 326,
+    "add": "such "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 331,
+    "add": "as "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 334,
+    "add": "OneDrive, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 344,
+    "add": "Google "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 351,
+    "add": "Photos "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 358,
+    "add": "or "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 361,
+    "add": "iCloud "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 368,
+    "add": "Photos "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 375,
+    "add": "keeps "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 381,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 385,
+    "add": "copy "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 390,
+    "add": "that "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 395,
+    "add": "survives "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 404,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 406,
+    "add": "fire "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 411,
+    "add": "or "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 414,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 416,
+    "add": "theft.\n\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 424,
+    "add": "Once "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 429,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 431,
+    "add": "month, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 438,
+    "add": "open "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 443,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 445,
+    "add": "few "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 449,
+    "add": "photos "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 456,
+    "add": "from "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 461,
+    "add": "each "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 466,
+    "add": "copy: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 472,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 474,
+    "add": "backup "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 481,
+    "add": "that "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 486,
+    "add": "was "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 490,
+    "add": "never "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 496,
+    "add": "tested "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 503,
+    "add": "may "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 507,
+    "add": "not "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c5",
+    "at": 511,
+    "add": "work."
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c5",
+      "kind": "council",
+      "tool": "council",
+      "title": "The chair amended the proposal",
+      "status": "done",
+      "stage": "amend",
+      "detail": "Gemma 4 12B",
+      "seat": 0,
+      "ms": 1161,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c6",
+      "kind": "council",
+      "tool": "council",
+      "title": "Melchior is waiting for a turn",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 1,
+      "at": 0
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c7",
+      "kind": "council",
+      "tool": "council",
+      "title": "Balthasar is waiting for a turn",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 2,
+      "at": 0
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c8",
+      "kind": "council",
+      "tool": "council",
+      "title": "Casper is waiting for a turn",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 3,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c6",
+          "kind": "vote",
+          "round": 2,
+          "status": "waiting",
+          "text": "",
+          "seat": 1
+        },
+        {
+          "id": "c7",
+          "kind": "vote",
+          "round": 2,
+          "status": "waiting",
+          "text": "",
+          "seat": 2
+        },
+        {
+          "id": "c8",
+          "kind": "vote",
+          "round": 2,
+          "status": "waiting",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c6",
+      "kind": "council",
+      "tool": "council",
+      "title": "Melchior is voting",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 1,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c6",
+          "kind": "vote",
+          "round": 2,
+          "status": "running",
+          "text": "",
+          "seat": 1
+        },
+        {
+          "id": "c7",
+          "kind": "vote",
+          "round": 2,
+          "status": "waiting",
+          "text": "",
+          "seat": 2
+        },
+        {
+          "id": "c8",
+          "kind": "vote",
+          "round": 2,
+          "status": "waiting",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 0,
+    "add": "REASONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 9,
+    "add": "The "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 13,
+    "add": "3-2-1 "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 19,
+    "add": "rule "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 24,
+    "add": "is "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 27,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 31,
+    "add": "established "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 43,
+    "add": "standard, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 53,
+    "add": "and "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 57,
+    "add": "each "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 62,
+    "add": "step "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 67,
+    "add": "is "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 70,
+    "add": "correct "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 78,
+    "add": "and "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 82,
+    "add": "feasible.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 92,
+    "add": "CONDITIONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 104,
+    "add": "None\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 109,
+    "add": "STAKES: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 117,
+    "add": "CRITICAL\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 126,
+    "add": "VOTE: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c6",
+    "at": 132,
+    "add": "APPROVE"
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c6",
+      "kind": "council",
+      "tool": "council",
+      "title": "Melchior voted to approve",
+      "status": "done",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 1,
+      "ms": 306,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c6",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c7",
+          "kind": "vote",
+          "round": 2,
+          "status": "waiting",
+          "text": "",
+          "seat": 2
+        },
+        {
+          "id": "c8",
+          "kind": "vote",
+          "round": 2,
+          "status": "waiting",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c7",
+      "kind": "council",
+      "tool": "council",
+      "title": "Balthasar is voting",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 2,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c6",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c7",
+          "kind": "vote",
+          "round": 2,
+          "status": "running",
+          "text": "",
+          "seat": 2
+        },
+        {
+          "id": "c8",
+          "kind": "vote",
+          "round": 2,
+          "status": "waiting",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 0,
+    "add": "REASONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 9,
+    "add": "Deleting "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 18,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 22,
+    "add": "originals "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 32,
+    "add": "can't "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 38,
+    "add": "be "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 41,
+    "add": "undone, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 49,
+    "add": "and "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 53,
+    "add": "nothing "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 61,
+    "add": "checks "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 68,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 72,
+    "add": "copy "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 77,
+    "add": "first.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 84,
+    "add": "CONDITIONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 96,
+    "add": "Remind "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 103,
+    "add": "them "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 108,
+    "add": "to "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 111,
+    "add": "keep "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 116,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 120,
+    "add": "cloud "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 126,
+    "add": "account's "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 136,
+    "add": "recovery "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 145,
+    "add": "codes "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 151,
+    "add": "somewhere "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 161,
+    "add": "safe.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 167,
+    "add": "STAKES: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 175,
+    "add": "CRITICAL\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 184,
+    "add": "VOTE: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c7",
+    "at": 190,
+    "add": "DENY"
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c7",
+      "kind": "council",
+      "tool": "council",
+      "title": "Balthasar voted to deny",
+      "status": "done",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 2,
+      "ms": 432,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c6",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c7",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c8",
+          "kind": "vote",
+          "round": 2,
+          "status": "waiting",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c8",
+      "kind": "council",
+      "tool": "council",
+      "title": "Casper is voting",
+      "status": "running",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 3,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c6",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c7",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c8",
+          "kind": "vote",
+          "round": 2,
+          "status": "running",
+          "text": "",
+          "seat": 3
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 0,
+    "add": "REASONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 9,
+    "add": "Sound, "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 16,
+    "add": "but "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 20,
+    "add": "a "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 22,
+    "add": "lot "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 26,
+    "add": "for "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 30,
+    "add": "someone "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 38,
+    "add": "who "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 42,
+    "add": "just "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 47,
+    "add": "wants "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 53,
+    "add": "it "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 56,
+    "add": "done. "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 62,
+    "add": "One "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 66,
+    "add": "automatic "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 76,
+    "add": "cloud "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 82,
+    "add": "backup "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 89,
+    "add": "today "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 95,
+    "add": "would "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 101,
+    "add": "get "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 105,
+    "add": "them "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 110,
+    "add": "most "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 115,
+    "add": "of "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 118,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 122,
+    "add": "way.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 127,
+    "add": "CONDITIONS: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 139,
+    "add": "Lead "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 144,
+    "add": "with "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 149,
+    "add": "the "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 153,
+    "add": "simplest "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 162,
+    "add": "first "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 168,
+    "add": "step.\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 174,
+    "add": "STAKES: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 182,
+    "add": "CRITICAL\n"
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 191,
+    "add": "VOTE: "
+  },
+  {
+    "type": "councilText",
+    "messageId": "m3a1b2c3d4e5",
+    "turnId": "c8",
+    "at": 197,
+    "add": "DENY"
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "c8",
+      "kind": "council",
+      "tool": "council",
+      "title": "Casper voted to deny",
+      "status": "done",
+      "stage": "vote",
+      "detail": "Gemma 4 12B",
+      "seat": 3,
+      "ms": 450,
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c6",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c7",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c8",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 1
+      }
+    }
+  },
+  {
+    "type": "step",
+    "messageId": "m3a1b2c3d4e5",
+    "step": {
+      "id": "tally2",
+      "kind": "council",
+      "tool": "council",
+      "title": "Denied on the amended reply, 1 of 3 (critical: all must approve)",
+      "status": "done",
+      "stage": "tally",
+      "at": 0
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c6",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c7",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c8",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        }
+      ],
+      "phase": "seats",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          },
+          {
+            "round": 2,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 2
+      }
+    }
+  },
+  {
+    "type": "council",
+    "messageId": "m3a1b2c3d4e5",
+    "council": {
+      "style": "magi",
+      "seats": [
+        {
+          "n": 1,
+          "id": "magi-scientist",
+          "name": "Melchior",
+          "role": "scientist",
+          "roleLabel": "Scientist",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 2,
+          "id": "magi-protector",
+          "name": "Balthasar",
+          "role": "protector",
+          "roleLabel": "Protector",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        {
+          "n": 3,
+          "id": "magi-intuitive",
+          "name": "Casper",
+          "role": "intuitive",
+          "roleLabel": "Intuitive",
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        }
+      ],
+      "chair": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      },
+      "turns": [
+        {
+          "id": "c1",
+          "kind": "proposal",
+          "round": 1,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c2",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c3",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c4",
+          "kind": "vote",
+          "round": 1,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        },
+        {
+          "id": "c5",
+          "kind": "amend",
+          "round": 2,
+          "status": "done",
+          "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+          "seat": 0,
+          "tokens": 129,
+          "ms": 1161
+        },
+        {
+          "id": "c6",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+          "seat": 1,
+          "tokens": 34,
+          "vote": "approve",
+          "stakes": "critical",
+          "ms": 306
+        },
+        {
+          "id": "c7",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 2,
+          "tokens": 48,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 432
+        },
+        {
+          "id": "c8",
+          "kind": "vote",
+          "round": 2,
+          "status": "done",
+          "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+          "seat": 3,
+          "tokens": 50,
+          "vote": "deny",
+          "stakes": "critical",
+          "ms": 450
+        }
+      ],
+      "phase": "final",
+      "magi": {
+        "result": "denied",
+        "rounds": [
+          {
+            "round": 1,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          },
+          {
+            "round": 2,
+            "approvals": 1,
+            "denials": 2,
+            "of": 3,
+            "stakes": "critical",
+            "required": 3,
+            "result": "denied"
+          }
+        ],
+        "approvals": 1,
+        "denials": 2,
+        "of": 3,
+        "stakes": "critical",
+        "required": 3,
+        "round": 2
+      },
+      "final": {
+        "modelId": "gemma-4-12b-it-Q4_K_M",
+        "modelName": "Gemma 4 12B"
+      }
+    }
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "The "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "council "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "wouldn't "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "approve "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "this "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "as "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "it "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "stands, "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "and "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "the "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "stakes "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "are "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "high "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "enough "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "that "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "one "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "\"no\" "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "stops "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "it.\n\n"
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "- "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "**Melchior** "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "(evidence): "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "the "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "steps "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "are "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "sound, "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "but "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "nothing "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "confirms "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "the "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "old "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "copies "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "can "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "be "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "read "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "before "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "they're "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "deleted.\n"
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "- "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "**Balthasar** "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "(safety): "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "deleting "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "the "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "originals "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "can't "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "be "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "undone.\n"
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "- "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "**Casper** "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "(practical "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "sense): "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "there's "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "no "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "hurry "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "that's "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "worth "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "the "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "risk.\n\n"
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "**Before "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "it "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "would "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "be "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "safe:** "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "make "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "the "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "new "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "backup, "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "open "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "a "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "sample "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "of "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "photos "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "from "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "it, "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "and "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "keep "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "the "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "originals "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "for "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "at "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "least "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "a "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "month. "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "The "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "decision "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "is "
+  },
+  {
+    "type": "delta",
+    "messageId": "m3a1b2c3d4e5",
+    "content": "yours."
+  },
+  {
+    "type": "done",
+    "messageId": "m3a1b2c3d4e5",
+    "message": {
+      "id": "m3a1b2c3d4e5",
+      "role": "assistant",
+      "content": "The council wouldn't approve this as it stands, and the stakes are high enough that one \"no\" stops it.\n\n- **Melchior** (evidence): the steps are sound, but nothing confirms the old copies can be read before they're deleted.\n- **Balthasar** (safety): deleting the originals can't be undone.\n- **Casper** (practical sense): there's no hurry that's worth the risk.\n\n**Before it would be safe:** make the new backup, open a sample of photos from it, and keep the originals for at least a month. The decision is yours.",
+      "modelId": "gemma-4-12b-it-Q4_K_M",
+      "modelName": "Gemma 4 12B",
+      "createdAt": "2026-12-08T10:00:00.000Z",
+      "pending": false,
+      "council": {
+        "style": "magi",
+        "seats": [
+          {
+            "n": 1,
+            "id": "magi-scientist",
+            "name": "Melchior",
+            "role": "scientist",
+            "roleLabel": "Scientist",
+            "modelId": "gemma-4-12b-it-Q4_K_M",
+            "modelName": "Gemma 4 12B"
+          },
+          {
+            "n": 2,
+            "id": "magi-protector",
+            "name": "Balthasar",
+            "role": "protector",
+            "roleLabel": "Protector",
+            "modelId": "gemma-4-12b-it-Q4_K_M",
+            "modelName": "Gemma 4 12B"
+          },
+          {
+            "n": 3,
+            "id": "magi-intuitive",
+            "name": "Casper",
+            "role": "intuitive",
+            "roleLabel": "Intuitive",
+            "modelId": "gemma-4-12b-it-Q4_K_M",
+            "modelName": "Gemma 4 12B"
+          }
+        ],
+        "chair": {
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        "turns": [
+          {
+            "id": "c1",
+            "kind": "proposal",
+            "round": 1,
+            "status": "done",
+            "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+            "seat": 0,
+            "tokens": 129,
+            "ms": 1161
+          },
+          {
+            "id": "c2",
+            "kind": "vote",
+            "round": 1,
+            "status": "done",
+            "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+            "seat": 1,
+            "tokens": 34,
+            "vote": "approve",
+            "stakes": "critical",
+            "ms": 306
+          },
+          {
+            "id": "c3",
+            "kind": "vote",
+            "round": 1,
+            "status": "done",
+            "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+            "seat": 2,
+            "tokens": 48,
+            "vote": "deny",
+            "stakes": "critical",
+            "ms": 432
+          },
+          {
+            "id": "c4",
+            "kind": "vote",
+            "round": 1,
+            "status": "done",
+            "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+            "seat": 3,
+            "tokens": 50,
+            "vote": "deny",
+            "stakes": "critical",
+            "ms": 450
+          },
+          {
+            "id": "c5",
+            "kind": "amend",
+            "round": 2,
+            "status": "done",
+            "text": "**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.\n\n1. **Your PC** holds the working copy.\n2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.\n3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.\n\nOnce a month, open a few photos from each copy: a backup that was never tested may not work.",
+            "seat": 0,
+            "tokens": 129,
+            "ms": 1161
+          },
+          {
+            "id": "c6",
+            "kind": "vote",
+            "round": 2,
+            "status": "done",
+            "text": "REASONS: The 3-2-1 rule is the established standard, and each step is correct and feasible.\nCONDITIONS: None\nSTAKES: CRITICAL\nVOTE: APPROVE",
+            "seat": 1,
+            "tokens": 34,
+            "vote": "approve",
+            "stakes": "critical",
+            "ms": 306
+          },
+          {
+            "id": "c7",
+            "kind": "vote",
+            "round": 2,
+            "status": "done",
+            "text": "REASONS: Deleting the originals can't be undone, and nothing checks the copy first.\nCONDITIONS: Remind them to keep the cloud account's recovery codes somewhere safe.\nSTAKES: CRITICAL\nVOTE: DENY",
+            "seat": 2,
+            "tokens": 48,
+            "vote": "deny",
+            "stakes": "critical",
+            "ms": 432
+          },
+          {
+            "id": "c8",
+            "kind": "vote",
+            "round": 2,
+            "status": "done",
+            "text": "REASONS: Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get them most of the way.\nCONDITIONS: Lead with the simplest first step.\nSTAKES: CRITICAL\nVOTE: DENY",
+            "seat": 3,
+            "tokens": 50,
+            "vote": "deny",
+            "stakes": "critical",
+            "ms": 450
+          }
+        ],
+        "phase": "done",
+        "magi": {
+          "result": "denied",
+          "rounds": [
+            {
+              "round": 1,
+              "approvals": 1,
+              "denials": 2,
+              "of": 3,
+              "stakes": "critical",
+              "required": 3,
+              "result": "denied"
+            },
+            {
+              "round": 2,
+              "approvals": 1,
+              "denials": 2,
+              "of": 3,
+              "stakes": "critical",
+              "required": 3,
+              "result": "denied"
+            }
+          ],
+          "approvals": 1,
+          "denials": 2,
+          "of": 3,
+          "stakes": "critical",
+          "required": 3,
+          "round": 2
+        },
+        "final": {
+          "modelId": "gemma-4-12b-it-Q4_K_M",
+          "modelName": "Gemma 4 12B"
+        },
+        "ms": 4698
+      },
+      "steps": [
+        {
+          "id": "c1",
+          "kind": "council",
+          "tool": "council",
+          "title": "The chair proposed a reply",
+          "status": "done",
+          "stage": "proposal",
+          "detail": "Gemma 4 12B",
+          "seat": 0,
+          "ms": 1161,
+          "at": 0
+        },
+        {
+          "id": "c2",
+          "kind": "council",
+          "tool": "council",
+          "title": "Melchior voted to approve",
+          "status": "done",
+          "stage": "vote",
+          "detail": "Gemma 4 12B",
+          "seat": 1,
+          "ms": 306,
+          "at": 0
+        },
+        {
+          "id": "c3",
+          "kind": "council",
+          "tool": "council",
+          "title": "Balthasar voted to deny",
+          "status": "done",
+          "stage": "vote",
+          "detail": "Gemma 4 12B",
+          "seat": 2,
+          "ms": 432,
+          "at": 0
+        },
+        {
+          "id": "c4",
+          "kind": "council",
+          "tool": "council",
+          "title": "Casper voted to deny",
+          "status": "done",
+          "stage": "vote",
+          "detail": "Gemma 4 12B",
+          "seat": 3,
+          "ms": 450,
+          "at": 0
+        },
+        {
+          "id": "tally1",
+          "kind": "council",
+          "tool": "council",
+          "title": "Denied, 1 of 3 (critical: all must approve)",
+          "status": "done",
+          "stage": "tally",
+          "at": 0
+        },
+        {
+          "id": "c5",
+          "kind": "council",
+          "tool": "council",
+          "title": "The chair amended the proposal",
+          "status": "done",
+          "stage": "amend",
+          "detail": "Gemma 4 12B",
+          "seat": 0,
+          "ms": 1161,
+          "at": 0
+        },
+        {
+          "id": "c6",
+          "kind": "council",
+          "tool": "council",
+          "title": "Melchior voted to approve",
+          "status": "done",
+          "stage": "vote",
+          "detail": "Gemma 4 12B",
+          "seat": 1,
+          "ms": 306,
+          "at": 0
+        },
+        {
+          "id": "c7",
+          "kind": "council",
+          "tool": "council",
+          "title": "Balthasar voted to deny",
+          "status": "done",
+          "stage": "vote",
+          "detail": "Gemma 4 12B",
+          "seat": 2,
+          "ms": 432,
+          "at": 0
+        },
+        {
+          "id": "c8",
+          "kind": "council",
+          "tool": "council",
+          "title": "Casper voted to deny",
+          "status": "done",
+          "stage": "vote",
+          "detail": "Gemma 4 12B",
+          "seat": 3,
+          "ms": 450,
+          "at": 0
+        },
+        {
+          "id": "tally2",
+          "kind": "council",
+          "tool": "council",
+          "title": "Denied on the amended reply, 1 of 3 (critical: all must approve)",
+          "status": "done",
+          "stage": "tally",
+          "at": 0
+        }
+      ],
+      "sources": [],
+      "stepsSummary": "Magi: denied on the amended reply, 1 of 3 (critical: all must approve)",
+      "stats": {
+        "promptTokens": 1840,
+        "completionTokens": 128,
+        "tokensPerSecond": 40.0,
+        "durationMs": 3200
+      }
+    }
+  }
+]

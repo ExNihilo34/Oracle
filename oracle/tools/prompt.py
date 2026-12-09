@@ -849,6 +849,24 @@ _WORK_PHRASES = (
 )
 
 
+def council_phrase(steps: Sequence[Step]) -> str:
+    """The council's part of the summary (Oracle 2.3): the Magi's count ("Approved, 2 of 3"),
+    the Triumvirate's outcome ("Triumvirate: approved, optimized"), the route's "Chose Analyst",
+    or "Council of 3" (seats that added something); "" without a council."""
+    council = [s for s in steps if isinstance(s, dict) and s.get("kind") == "council"]
+    if not council:
+        return ""
+    for stage in ("tally", "summary", "route"):
+        found = [s for s in council if s.get("stage") == stage and s.get("status") == "done"
+                 and isinstance(s.get("title"), str)]
+        if found:
+            title = found[-1]["title"]
+            return f"Magi: {title[:1].lower()}{title[1:]}" if stage == "tally" else title
+    seats = {s.get("seat") for s in council if s.get("status") == "done" and isinstance(s.get("seat"), int)
+             and s["seat"] > 0}
+    return "" if not seats else ("Council of 1" if len(seats) == 1 else f"Council of {len(seats)}")
+
+
 def steps_summary(steps: Sequence[Step], thinking_ms: int) -> str:
     """The collapsed work row of a finished reply, for example
     ``Thought for 12 s · Searched the web · Read 2 pages``. "" when there is nothing to say.
@@ -858,9 +876,12 @@ def steps_summary(steps: Sequence[Step], thinking_ms: int) -> str:
     the checklist, memory) that ended ``done``. When every web search of the reply failed,
     ``Web search didn't work`` stands in the place of ``Searched the web``."""
     parts: list[str] = []
+    steps = [s for s in steps if isinstance(s, dict)]
+    phrase = council_phrase(steps)
+    if phrase:
+        parts.append(phrase)
     if isinstance(thinking_ms, (int, float)) and not isinstance(thinking_ms, bool) and thinking_ms > 0:
         parts.append(f"Thought for {max(1, math.floor(thinking_ms / 1000 + 0.5))} s")
-    steps = [s for s in steps if isinstance(s, dict)]
     found, failed = _searches(steps)
     if found:
         parts.append("Searched the web" if found == 1 else f"Searched the web {found} times")

@@ -14,6 +14,8 @@ enum Features {
     static let talk = "talk"
     /// Message actions: edit and send again, versions, thumbs up or down, delete (Oracle 2.2).
     static let messages = "messages"
+    /// The Council: several models work on a reply together (Oracle 2.3).
+    static let council = "council"
 
     static func has(_ feature: String, in status: OracleStatus?) -> Bool {
         status?.features.contains(feature) ?? false

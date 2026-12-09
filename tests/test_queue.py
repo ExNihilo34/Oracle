@@ -184,13 +184,16 @@ async def test_stop_keeps_the_queue_waiting(store, make_manager):
     # While nothing runs, a new message joins the line instead of jumping it.
     queue, sent = await mgr.queue_add(cid, "third")
     assert sent is None and [q["content"] for q in queue] == ["second", "third"]
-    # The next reply that finishes well sends the oldest one.
+    # The next reply that finishes well sends the oldest one, and so on. (Followed reply by reply:
+    # between two replies the next message is being handed over, which reads the chat first,
+    # and on a slow disk the chat looks idle for that moment.)
     comp.hold = False
     await mgr.regenerate(cid)
-    await until_idle(mgr, cid)
-    await asyncio.sleep(0.05)
+    started = [await asyncio.wait_for(comp.started.get(), 5) for _ in range(3)]
+    assert started == ["first", "second", "third"]
     await until_idle(mgr, cid)
     assert comp.calls == ["first", "first", "second", "third"]
+    assert "queue" not in store.get(cid)
 
 
 async def test_send_now_stops_the_reply_and_sends_that_message(store, make_manager):

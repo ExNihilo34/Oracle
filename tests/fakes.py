@@ -135,6 +135,16 @@ def _given(**kwargs: Any) -> dict[str, Any]:
     return {k: v for k, v in kwargs.items() if v is not None}
 
 
+def _set_council(chat: dict[str, Any], council: Optional[str]) -> None:
+    """Chat.council as the PC keeps it: "off" is not stored; None leaves it as it is."""
+    if council is None:
+        return
+    if council == "off":
+        chat.pop("council", None)
+    else:
+        chat["council"] = council
+
+
 def _set_effort(chat: dict[str, Any], effort: Optional[str]) -> None:
     """Chat.effort as the PC keeps it: "auto" is not stored; None leaves it as it is."""
     if effort is None:
@@ -434,12 +444,13 @@ class FakeBackend:
     async def update_chat(self, chat_id: str, title: Optional[str] = None, system_prompt: Optional[str] = None,
                           starred: Optional[bool] = None, *, project_id: Optional[str] = None,
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
-                          effort: Optional[str] = None) -> dict[str, Any]:
+                          effort: Optional[str] = None, council: Optional[str] = None) -> dict[str, Any]:
         self._call("update_chat", chat_id, title, system_prompt, starred, project_id=project_id, tools=tools,
-                   from_pc=from_pc, by=by, **_given(effort=effort))
+                   from_pc=from_pc, by=by, **_given(effort=effort, council=council))
         chat = self._chat(chat_id)
         self._set_chat_extras(chat, project_id, tools, by)
         _set_effort(chat, effort)
+        _set_council(chat, council)
         if title is not None:
             chat["title"] = title
         if system_prompt is not None:
@@ -462,9 +473,10 @@ class FakeBackend:
 
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                            from_pc: bool = False, via: str = "", force: str = "",
-                           effort: Optional[str] = None, spoken: bool = False) -> tuple[dict[str, Any], str]:
+                           effort: Optional[str] = None, spoken: bool = False, council: Optional[str] = None
+                           ) -> tuple[dict[str, Any], str]:
         self._call("send_message", chat_id, content, images, from_pc=from_pc, via=via, force=force,
-                   **_given(effort=effort), **({"spoken": True} if spoken else {}))
+                   **_given(effort=effort, council=council), **({"spoken": True} if spoken else {}))
         chat = self._chat(chat_id)
         if chat_id in self._tasks:
             raise UserError("Oracle is still writing a reply in this chat.", 409)
@@ -482,18 +494,20 @@ class FakeBackend:
         if not chat["title"]:
             chat["title"] = content.strip().splitlines()[0][:60] if content.strip() else "Image"
         _set_effort(chat, effort)
+        _set_council(chat, council)
         assistant_id = self._start_reply(chat)
         return copy.deepcopy(user), assistant_id
 
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
-                         effort: Optional[str] = None, message_id: str = "") -> str:
-        self._call("regenerate", chat_id, from_pc=from_pc, force=force, **_given(effort=effort),
+                         effort: Optional[str] = None, message_id: str = "", council: Optional[str] = None) -> str:
+        self._call("regenerate", chat_id, from_pc=from_pc, force=force, **_given(effort=effort, council=council),
                    **({"message_id": message_id} if message_id else {}))
         chat = self._chat(chat_id)
         if chat_id in self._tasks:
             raise UserError("Oracle is still writing a reply in this chat.", 409)
         self._check_force(chat, force)
         _set_effort(chat, effort)
+        _set_council(chat, council)
         msgs = chat["messages"]
         cut = len(msgs)
         while cut and msgs[cut - 1]["role"] == "assistant":
@@ -650,13 +664,16 @@ class FakeBackend:
     # the queue (a simple model of ChatManager's: no automatic send in the fake)
 
     async def queue_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
-                            from_pc: bool = False, via: str = "", effort: Optional[str] = None
+                            from_pc: bool = False, via: str = "", effort: Optional[str] = None,
+                            council: Optional[str] = None
                             ) -> tuple[list[dict[str, Any]], Optional[tuple[dict[str, Any], str]]]:
-        self._call("queue_message", chat_id, content, images, from_pc=from_pc, via=via, **_given(effort=effort))
+        self._call("queue_message", chat_id, content, images, from_pc=from_pc, via=via,
+                   **_given(effort=effort, council=council))
         chat = self._chat(chat_id)
         queue = chat.setdefault("queue", [])
         if chat_id not in self._tasks and not queue:
-            sent = await self.send_message(chat_id, content, images, from_pc=from_pc, via=via, effort=effort)
+            sent = await self.send_message(chat_id, content, images, from_pc=from_pc, via=via, effort=effort,
+                                           council=council)
             return copy.deepcopy(queue), sent
         if len(queue) >= 10:
             raise UserError("You can line up to 10 messages.", 409)
@@ -667,6 +684,8 @@ class FakeBackend:
             item["via"] = via
         if effort is not None:
             item["effort"] = effort
+        if council is not None:
+            item["council"] = council
         queue.append(item)
         return copy.deepcopy(queue), None
 

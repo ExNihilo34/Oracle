@@ -13,6 +13,12 @@ Oracle is a Python app for Windows that makes llama.cpp feel like a polished cha
 * **Tools (2.0)**: web search with sources, Projects (files + instructions), screen control on
   the PC (off by default, asks before every action), a Thinking level per chat, and messages that
   wait their turn while a reply is written. All local and free: no accounts, no keys.
+* **Artifacts, memory and threads (2.1)**: a reply can make an artifact (a page, a document, code
+  with a live preview); Oracle keeps a memory of its own and one per project; a project has a
+  chat of its own that starts threads, which work by themselves.
+* **The Council (2.3)**: several local models answer one message together, convened in one of
+  six styles (Merge, Review, Debate, Route, the Triumvirate and the Magi), chosen per chat with
+  the Council button. Every seat's work can be read while it is written.
 * **Look and feel**: professional, modern and understated: a calm dark theme with a quiet
   phosphor-green accent as the Matrix nod (design tokens in docs/dev/WEB_UI.md), and a chat layout
   modeled on the Claude app (sidebar of chats, centered composer, model picker in the composer,
@@ -27,8 +33,9 @@ Oracle is a Python app for Windows that makes llama.cpp feel like a polished cha
                                                                ▼
                     ┌──────────────────── Oracle (Python, asyncio + aiohttp) ─────────────────┐
                     │ gateway: auth, pairing, /api/*, /v1/* proxy, web app (oracle/web)       │
-                    │ chats: history on the PC + background generation, resumable streams    │
-                    │ toolkit + tools/: the tool loop (web search, project files, screen)    │
+                    │ chats: history on the PC + background generation, resumable streams     │
+                    │ council: several models answer together (styles, seats, the votes)      │
+                    │ toolkit + tools/: the tool loop (web search, project files, screen)     │
                     │ projects + extract: project files, read in a child process              │
                     │ websearch + netguard: search services, public-internet-only fetching    │
                     │ screen + winscreen: screen control (PC only, asks before each action)   │
@@ -293,6 +300,41 @@ The apps keep the page steady while a reply is written: the person's message is 
 of the screen and blank space below a short reply keeps it there, so the reply can be read from its
 start; the page never follows the end of the reply.
 
+## The Council (2.3)
+
+`oracle/council.py` holds the rules and the deliberation; `ChatManager` runs it inside the
+reply being written, and `App` (`_CouncilHooks`) lends it the ways to load a model, ask it and
+size a prompt. A chat keeps its style (`Chat.council`, set by the Council button, by
+`councilDefault` for new chats, and inherited by a project's threads from their project chat).
+
+* **Two parts to a reply.** First the seats deliberate: each seat (a model, or "the chat's
+  model", and a role) works on the newest message without tools, and what it writes is kept on
+  the reply (`Message.council`) and streamed as it is written (`council` and `councilText`
+  events). Then one model writes the reply the ordinary way, with the seats' work put in front
+  of the person's message as working notes, so web search, project knowledge, memory,
+  artifacts, threads, the thinking level and the queue all work as in any reply. A screen
+  control reply skips the council, and so does the answer in a voice conversation, which has to
+  come quickly. Retry and an edited message convene the chat's council again; each version of a
+  reply keeps the council that wrote it.
+* **Styles.** Merge, Review, Debate and Route take one to eight seats of free roles; the
+  Triumvirate (Builder, Reviewer, Optimizer: contract, build, findings-only review and fixes,
+  fresh-eyes optimization, a review of only the changes, each loop bounded) and the Magi (the
+  chair proposes; a scientist, a protector and an intuitive vote; a majority carries it, all
+  three when a judge calls the stakes critical; one amended proposal) have three set seats.
+  Each style keeps its own lineup (`councilLineups`), edited in Settings → Council.
+* **One model at a time.** Seats are grouped by model: the loaded model goes first and the
+  final answer's model last, so seats that share a model never cause a switch. "Run seats at
+  the same time" lets a computer with a lot of memory keep up to three models loaded. From the
+  moment the council convenes, the reply counts as using the model (2.2.1's rule): a model
+  switch, Unload or llama.cpp restart asked for meanwhile waits until the whole reply is
+  finished, while the seats' own loads go ahead.
+* **Robust by design.** A seat that fails, writes nothing or whose model is gone sits out and
+  the others go on; the reply says so. Stop ends the council at once and keeps what was
+  written. Votes, verdicts and stakes are read from plain words, so any model can take part.
+* **Links.** The PC checks a finished reply's links, never a seat's text: the web app and the
+  iPhone app show a seat's link as a link only when its address appears in the chat or its
+  sources, the same live rule as a reply being written.
+
 ## Modules
 
 | Module | Job |
@@ -315,6 +357,7 @@ start; the page never follows the end of the reply.
 | `oracle/threads.py` | The project chat's and the threads' tools; the runner that makes threads work by themselves. |
 | `oracle/voice.py` | Voice typing: downloading whisper.cpp and its model, running `whisper-server`, dictations of any length. |
 | `oracle/speech.py` | Oracle's voice: downloading Kokoro and Piper voices, the `--speak-worker` helper process, cleaning text to be said. |
+| `oracle/council.py` | The Council: styles, roles, lineups, the words sent to each seat, the deliberation and its record. |
 | `oracle/remote.py` | Tailscale status / `serve`, LAN addresses. |
 | `oracle/gateway/` | aiohttp server: auth, pairing, API, proxies, static web app. |
 | `oracle/winsys.py`, `oracle/tray.py` | Start at login, window opening, single instance, tray icon. |
@@ -323,6 +366,6 @@ start; the page never follows the end of the reply.
 | `oracle/web/` | The web app (plain HTML/CSS/JS, no build step). |
 | `tools/mockllama.py` | Fake llama-server router for tests and UI work. |
 | `tools/mockwhisper.py` | Fake whisper-server for tests and UI work (it "hears" tone bursts as numbered words). |
-| `tools/e2e_real.py` | What CI runs against the real thing: a real llama.cpp build and model (chat, the test report, the tool loop, a Thinking level, a project, the queue, 2.1's memory, artifacts and a thread, and 2.2's voice typing with real speech), llama.cpp's live release list (a download for every graphics card), the built Oracle.exe and the installer (install, upgrade, uninstall). |
+| `tools/e2e_real.py` | What CI runs against the real thing: a real llama.cpp build and model (chat, the test report, the tool loop, a Thinking level, a project, the queue, 2.1's memory, artifacts and a thread, 2.2's voice typing with real speech, and 2.3's Merge council and Magi vote), llama.cpp's live release list (a download for every graphics card), the built Oracle.exe and the installer (install, upgrade, uninstall). |
 | `packaging/` | PyInstaller spec, Inno Setup installer, icons. |
 | `ios/` | Native SwiftUI iPhone app (Xcode project). |

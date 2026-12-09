@@ -18,6 +18,7 @@ from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from oracle import APP_ID
+from oracle import council as council_mod
 from oracle.schema import SPEAK_SPEEDS, SPEAK_VOICE_IDS, TALK_MODES, VOICE_DEVICES, VOICE_LANGUAGES, VOICE_QUALITIES
 
 log = logging.getLogger(__name__)
@@ -31,7 +32,7 @@ LEGACY_ENV_HOME = "ORACLE_HOME"
 MAX_IDLE_UNLOAD_MINUTES = 7 * 24 * 60  # a week; llama.cpp reads --sleep-idle-seconds as a 32-bit int
 MAX_SEARXNG_URL = 300  # characters of the setting searxngUrl
 # Whole-number settings with a range: key -> (lowest, highest).
-INT_RANGES = {"screenMaxActions": (5, 30), "screenMaxMinutes": (2, 30)}
+INT_RANGES = {"screenMaxActions": (5, 30), "screenMaxMinutes": (2, 30), "councilModelsAtOnce": (1, 3)}
 SCREEN_KEEP_DAYS = (0, 1, 7)  # the values of the setting screenKeepDays
 
 
@@ -196,6 +197,15 @@ def default_settings() -> dict[str, Any]:
         "screenMaxActions": 15,
         "screenMaxMinutes": 10,
         "screenKeepDays": 1,  # how long screenshots of screen runs are kept: 0 (until the run ends), 1 or 7
+        # The Council (Oracle 2.3, oracle.council): several models answer together.
+        "council": True,  # the Council button in the message box (each chat starts with its style "off")
+        # Each style's lineup: its seats (a model, "" = the chat's own, and a role each), the chair
+        # where the style has one, and the style's options (see oracle.council.clean_lineup).
+        "councilLineups": council_mod.default_lineups(),
+        "councilDefault": "off",  # the style new chats start with
+        "councilLength": "normal",  # how long a seat's answer may be: "short", "normal" or "long"
+        "councilSideBySide": False,  # run seats at the same time (needs a computer with plenty of memory)
+        "councilModelsAtOnce": 1,  # models llama.cpp may keep loaded together (1 to 3)
     }
 
 
@@ -234,6 +244,8 @@ CHOICES = _CHOICES = {
     "speakSpeed": SPEAK_SPEEDS,
     "talkMode": TALK_MODES,
     "appUpdates": ("auto", "ask", "off"),
+    "councilDefault": council_mod.STYLES,
+    "councilLength": tuple(council_mod.LENGTHS),
 }
 
 
@@ -291,6 +303,7 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     if s["screenKeepDays"] not in SCREEN_KEEP_DAYS:
         s["screenKeepDays"] = d["screenKeepDays"]
     s["searxngUrl"] = clean_searxng_url(s["searxngUrl"]) or ""
+    s["councilLineups"] = council_mod.clean_lineups(s["councilLineups"])
     s["modelFolders"] = [str(f) for f in s["modelFolders"] if isinstance(f, str) and f.strip()]
     # Per-model settings: an object of objects (an entry of any other kind is dropped).
     models = out["models"] if isinstance(out["models"], dict) else {}

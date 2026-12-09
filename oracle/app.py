@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 from oracle import APP_NAME, __version__
 from oracle import artifacts as artifacts_mod
 from oracle import chats as chats_mod
+from oracle import council as council_mod
 from oracle import diagnose as diagnose_mod
 from oracle import engine as engine_mod
 from oracle import hardware as hardware_mod
@@ -106,6 +107,22 @@ SWITCH_WAIT_SECONDS = 45.0
 _RUNNING = ("loaded", "loading", "sleeping")
 # How long stop() waits for cancelled background tasks to end (each time it waits).
 STOP_TASKS_SECONDS = 5.0
+# How often something that waits for the council to let go of a model looks again (it is also
+# woken as soon as a model is let go).
+HOLD_POLL_SECONDS = 2.0
+MSG_COUNCIL_UNLOADED = "The model was unloaded before the council could use it."
+MSG_COUNCIL_CANT_LOAD = ("{model} couldn't be loaded. It may need more memory than this computer has free. Try a "
+                         "smaller model for this seat, or see Settings → Logs.")
+MSG_COUNCIL_GONE = "{model} isn't on this computer any more. Pick another model in Settings → Council."
+
+
+def _models_max(settings: dict) -> int:
+    """How many models llama.cpp may keep loaded together (``--models-max``): the setting
+    councilModelsAtOnce while the Council is on, else 1."""
+    n = settings.get("councilModelsAtOnce")
+    if settings.get("council") is False or isinstance(n, bool) or not isinstance(n, int):
+        return 1
+    return max(1, min(3, n))
 
 MSG_DOWNLOAD_INTERRUPTED = ("The download stopped because llama.cpp restarted. Download it again to continue "
                             "where it stopped.")
@@ -139,6 +156,9 @@ _SETTING_LABELS = {
     "searxngUrl": "The address of your own search service", "screenControl": "Screen control",
     "screenMaxActions": "Actions per screen run", "screenMaxMinutes": "Minutes per screen run",
     "screenKeepDays": "How long screenshots are kept",
+    "council": "Council", "councilLineups": "The council's seats",
+    "councilDefault": "The council style of new chats", "councilLength": "How long a seat's answer may be",
+    "councilSideBySide": "Run seats at the same time", "councilModelsAtOnce": "Models loaded at once",
 }
 MSG_SCREEN_CONFIRM = "Oracle 2.0 asks before every action."
 MSG_SEARXNG_URL = (f"The address of your own search service must start with http:// or https:// and have no "
@@ -224,6 +244,47 @@ class _Subscription:
         self._app._subs.discard(self)
 
 
+class _CouncilHooks:
+    """What the council needs from the app (``oracle.council.Hooks``)."""
+
+    def __init__(self, app: App) -> None:
+        self.app = app
+
+    def hold(self, model_id: str) -> contextlib.AbstractAsyncContextManager[None]:
+        return self.app._hold_model(model_id)
+
+    async def ensure(self, model_id: str) -> None:
+        await self.app._bring_up(model_id)
+
+    async def complete(self, model_id: str, messages: list[dict], on_delta: Callable[[str, str], None],
+                       extra: dict) -> dict:
+        return await self.app._complete(model_id, messages, on_delta, extra=extra)
+
+    async def plan(self, chat: dict, model_id: str, from_pc: bool) -> Any:
+        return await self.app.toolkit.plan(chat, from_pc=from_pc, model_id=model_id, seat=True)
+
+    async def effort(self, model_id: str, level: str) -> dict:
+        found = await self.app._effort(model_id, level)
+        return dict(found[0]) if found else {}
+
+    def can_see(self, model_id: str) -> bool:
+        return self.app._model_vision(model_id)
+
+    def model_name(self, model_id: str) -> str:
+        return self.app._model_name(model_id)
+
+    def known(self, model_id: str) -> bool:
+        return any(mid == model_id for mid, _name in self.app._model_names())
+
+    def loaded(self) -> list[str]:
+        selected = self.app.config.get()["lastModelId"]
+        running = [mid for mid, rm in self.app._router_models.items() if rm.status in ("loaded", "sleeping")]
+        return sorted(running, key=lambda mid: mid != selected)
+
+    def tags(self, model_id: str) -> tuple[str, ...]:
+        return self.app._control_tags(model_id)
+
+
 class App:
     """The running Oracle instance. Create it, ``await start()``, and
     ``await stop()`` on exit."""
@@ -285,6 +346,9 @@ class App:
         self._dismissed: dict[str, float] = {}  # model id -> when a model Oracle unloaded was seen to be gone
         self._load_sent: dict[str, float] = {}  # model id -> when llama.cpp last accepted Oracle's load of it
         self._load_lock = asyncio.Lock()  # one model switch at a time (see _load)
+        # Oracle 2.3: models the council is using (model id -> how many of its turns use it). No
+        # switch unloads a held model, and a load that needs its room waits until it is let go.
+        self._holds: dict[str, int] = {}
         self._loading_target = ""  # the model a switch is bringing up; shown as loading meanwhile
         self._unload_gen = 0  # counts the user's "Unload" presses
         self._download_sent: dict[str, float] = {}  # model id -> when the router accepted the download
@@ -349,7 +413,8 @@ class App:
             load_epoch=lambda: self.caps.epoch, effort=self._effort, sender=self._send_queued,
             blocked=lambda: bool(self.screen.active_chat()),
             sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done,
-            on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text))
+            on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text),
+            council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]))
         # Oracle 2.1: project threads (chats of a project that work by themselves, one at a
         # time) and the keeper that updates the memory after a reply, when the PC is quiet.
         self.threads = threads_mod.ThreadRunner(
@@ -586,8 +651,8 @@ class App:
         """Status.features: the parts of the toolkit this Oracle really has. Clients show
         Projects, the tools menu and the screen-control banner only for a name listed here."""
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
-        return [name for name, part in parts if part is not None] + ["effort", "queue", "artifacts", "memory", "threads",
-                                                                              "appUpdate", "voice", "talk", "messages"]
+        return [name for name, part in parts if part is not None] + [
+            "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -1050,11 +1115,15 @@ class App:
 
     def _model_busy(self) -> str:
         """Why the model mustn't be switched, unloaded or restarted right now ("" when it may):
-        a reply is using it ("reply", also a Council run, which happens inside a reply), screen
-        control is running ("screen"), or another app's request through /v1 is being answered
-        ("api"). llama.cpp itself never sleeps (Unload after idle) while it answers a request."""
+        a reply is using it ("reply", also a Council run, which happens inside a reply and
+        counts from the moment the council convenes), the council holds a model ("council"),
+        screen control is running ("screen"), or another app's request through /v1 is being
+        answered ("api"). llama.cpp itself never sleeps (Unload after idle) while it answers a
+        request. (The council's own loads, _bring_up, never ask: they would wait for themselves.)"""
         if self.chat_manager.answering():
             return "reply"
+        if self._holds:
+            return "council"
         if self.screen.locked():
             return "screen"
         if gateway_proxy.requests_in_flight():
@@ -1233,7 +1302,7 @@ class App:
             cfg = self.config.get()
             idle = cfg["settings"]["idleUnloadMinutes"] * 60
             self.supervisor = llamasrv.Supervisor(
-                path, str(self.paths.preset), str(self.paths.key), models_max=1,
+                path, str(self.paths.preset), str(self.paths.key), models_max=_models_max(cfg["settings"]),
                 sleep_idle_seconds=idle, log=self.server_log, on_state=self._on_server_state)
             try:
                 await self.supervisor.start()
@@ -1811,67 +1880,87 @@ class App:
             return (not self._stopping and gen == self._unload_gen
                     and self.config.get()["lastModelId"] == model_id)
 
-        async with self._load_lock:
-            rm = self._router_models.get(model_id)
-            if not wanted() or self._router_client() is None:
-                if self.config.get()["lastModelId"] == model_id and self._router_client() is not None:
-                    return  # (Unload was pressed, or a newer request for this model is waiting its turn)
-                if self._loading_target == model_id:
-                    self._loading_target = ""
-                if rm is not None and rm.status == "loading" and not await self._refresh_router_models():
-                    rm.status = "unloaded"
-                    self._model_changed.set()
-                    self._emit()
+        while True:
+            # A model the council holds keeps its place: the switch waits until it is let go
+            # (without holding the switch lock, which the council needs to let go of it).
+            while wanted() and self._holds_block(model_id):
+                await self._wait_change(HOLD_POLL_SECONDS)
+            async with self._load_lock:
+                if wanted() and self._holds_block(model_id):
+                    continue  # (the council took the room meanwhile)
+                await self._load_locked(model_id, gen, wanted)
                 return
-            others = any(mid != model_id and r.status in _RUNNING for mid, r in self._router_models.items())
-            started = rm is not None and (rm.status in ("loaded", "sleeping")
-                                          or (rm.status == "loading" and self._loading_target != model_id))
-            if started and not others and not self._oracle_unloads:
-                return  # it is the running model already (llama.cpp wakes a sleeping one by itself)
-            self._loading_target = model_id
+
+    async def _load_locked(self, model_id: str, gen: int, wanted: Callable[[], bool]) -> None:
+        """The work of _load, under the switch lock."""
+        rm = self._router_models.get(model_id)
+        if not wanted() or self._router_client() is None:
+            if self.config.get()["lastModelId"] == model_id and self._router_client() is not None:
+                return  # (Unload was pressed, or a newer request for this model is waiting its turn)
+            if self._loading_target == model_id:
+                self._loading_target = ""
+            if rm is not None and rm.status == "loading" and not await self._refresh_router_models():
+                rm.status = "unloaded"
+                self._model_changed.set()
+                self._emit()
+            return
+        keep = frozenset(self._holds) - {model_id}
+        others = any(mid != model_id and r.status in _RUNNING and mid not in keep
+                     for mid, r in self._router_models.items())
+        started = rm is not None and (rm.status in ("loaded", "sleeping")
+                                      or (rm.status == "loading" and self._loading_target != model_id))
+        if started and not others and not self._oracle_unloads:
+            return  # it is the running model already (llama.cpp wakes a sleeping one by itself)
+        self._loading_target = model_id
+        if rm is not None:
+            if rm.status != "loading":
+                rm.load_progress = 0.0
+            rm.status = "loading"
+            rm.failed, rm.exit_code = False, None
+        self._model_changed.set()
+        self._emit()
+        accepted, error = False, None
+        try:
+            accepted, error = await self._switch_to(model_id, wanted, gen, keep=keep, room=self._room())
+        finally:
+            if self._loading_target == model_id:
+                self._loading_target = ""
+        rm = self._router_models.get(model_id)
+        if error is not None:
+            log.warning("load failed: %s", error.message)
             if rm is not None:
-                if rm.status != "loading":
-                    rm.load_progress = 0.0
-                rm.status = "loading"
-                rm.failed, rm.exit_code = False, None
+                rm.status = "unloaded"
+                # (503: llama.cpp is restarting or busy. The model itself isn't the problem.)
+                rm.failed = error.status != 503
             self._model_changed.set()
             self._emit()
-            accepted, error = False, None
-            try:
-                accepted, error = await self._switch_to(model_id, wanted, gen)
-            finally:
-                if self._loading_target == model_id:
-                    self._loading_target = ""
+        elif not accepted and not await self._refresh_router_models():
+            # (Given up, or the model was running already: show what llama.cpp reports. Here it
+            # couldn't be asked.)
             rm = self._router_models.get(model_id)
-            if error is not None:
-                log.warning("load failed: %s", error.message)
-                if rm is not None:
-                    rm.status = "unloaded"
-                    # (503: llama.cpp is restarting or busy. The model itself isn't the problem.)
-                    rm.failed = error.status != 503
-                self._model_changed.set()
-                self._emit()
-            elif not accepted and not await self._refresh_router_models():
-                # (Given up, or the model was running already: show what llama.cpp reports. Here it
-                # couldn't be asked.)
-                rm = self._router_models.get(model_id)
-                if rm is not None and rm.status == "loading":
-                    rm.status = "unloaded"
-                self._model_changed.set()
-                self._emit()
+            if rm is not None and rm.status == "loading":
+                rm.status = "unloaded"
+            self._model_changed.set()
+            self._emit()
 
-    async def _switch_to(self, model_id: str, wanted: Callable[[], bool],
-                         gen: int) -> tuple[bool, Optional[UserError]]:
-        """The work of _load: (llama.cpp accepted the load, the error if it refused for good)."""
+    async def _switch_to(self, model_id: str, wanted: Callable[[], bool], gen: int, *,
+                         keep: frozenset[str] = frozenset(), room: int = 1) -> tuple[bool, Optional[UserError]]:
+        """The work of _load: (llama.cpp accepted the load, the error if it refused for good).
+
+        ``room``: how many models llama.cpp may run together (``--models-max``); as many running
+        models are unloaded as the new one needs room for (with 1: all of them), never one in
+        ``keep`` (models the council is using), and the selected model last."""
         deadline = time.monotonic() + SWITCH_WAIT_SECONDS
         delay = 0.2
         while True:
             client = self._router_client()
             if client is None or not wanted():
                 return False, None
-            for mid, rm in list(self._router_models.items()):
-                if mid != model_id and rm.status in _RUNNING:
-                    await self._ask_unload(client, mid)
+            others = [mid for mid, rm in list(self._router_models.items()) if mid != model_id and rm.status in _RUNNING]
+            selected = self.config.get()["lastModelId"]
+            spare = sorted((mid for mid in others if mid not in keep), key=lambda mid: mid == selected)
+            for mid in spare[:max(0, len(others) + 1 - max(1, room))]:
+                await self._ask_unload(client, mid)
             gone = await self._wait_unloaded(min(deadline, time.monotonic() + UNLOAD_WAIT_SECONDS))
             client = self._router_client()
             if client is None or not wanted():
@@ -1921,6 +2010,116 @@ class App:
         await self._refresh_router_models()
         return ""
 
+    # -- the council's models (Oracle 2.3, oracle.council) ------------------------------------
+
+    def _room(self) -> int:
+        """How many models the running llama.cpp may keep loaded together."""
+        sup = self.supervisor
+        n = getattr(sup, "models_max", 1) if sup is not None else 1
+        return max(1, n) if isinstance(n, int) and not isinstance(n, bool) else 1
+
+    def _holds_block(self, model_id: str) -> bool:
+        """Loading ``model_id`` now would need the room of a model the council holds."""
+        held = [mid for mid in self._holds if mid != model_id]
+        return bool(held) and len(held) + 1 > self._room()
+
+    async def _wait_change(self, seconds: float) -> None:
+        """Wait until a model changes state or the council lets go of one (or ``seconds``)."""
+        self._model_changed.clear()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._model_changed.wait(), seconds)
+
+    def _let_go(self, model_id: str) -> None:
+        n = self._holds.get(model_id, 0) - 1
+        if n > 0:
+            self._holds[model_id] = n
+        else:
+            self._holds.pop(model_id, None)
+        self._model_changed.set()  # (wakes the loads that waited for the room)
+
+    @contextlib.asynccontextmanager
+    async def _hold_model(self, model_id: str) -> AsyncIterator[None]:
+        """``oracle.council.Hooks.hold``: load ``model_id`` for the council and keep it loaded
+        until the block ends. Raises UserError when it can't be loaded."""
+        await self._bring_up(model_id, hold=True)
+        try:
+            yield
+        finally:
+            self._let_go(model_id)
+
+    async def _bring_up(self, model_id: str, *, hold: bool = False) -> None:
+        """Load ``model_id`` for the council and wait until it is ready. Unloads only models that
+        neither the council nor a reply being written uses, as few as the room needs; while
+        there is no room, it waits. ``hold``: the model is held from the moment its load is
+        under way (see _hold_model; on an error it isn't held)."""
+        if not model_id:
+            raise UserError(chats_mod.NO_MODEL)
+        if not self._server_path():
+            raise UserError("llama.cpp isn't installed yet. Open Settings → llama.cpp to install it.")
+        name = self._model_name(model_id)
+        gen = self._unload_gen
+        deadline = time.monotonic() + LOAD_WAIT_SECONDS
+        held = asked = False
+
+        def wanted() -> bool:
+            return not self._stopping and gen == self._unload_gen
+
+        try:
+            while True:
+                if self._stopping:
+                    raise UserError(chats_mod.CLOSING, 503)
+                if gen != self._unload_gen:
+                    raise UserError(MSG_COUNCIL_UNLOADED)
+                if time.monotonic() > deadline:
+                    raise UserError("The model is taking too long to load. Try again, or pick a smaller model.")
+                sup = self.supervisor
+                if sup is not None and sup.state == "error":
+                    raise UserError(_brief(sup.message) or "llama.cpp has stopped. Try Settings → llama.cpp → Restart.")
+                client = self._router_client()
+                if sup is None or sup.state != "running" or client is None:
+                    await self._wait_change(HOLD_POLL_SECONDS)
+                    continue
+                rm = self._router_models.get(model_id)
+                if rm is None:
+                    await self._refresh_router_models(reload=True)
+                    rm = self._router_models.get(model_id)
+                    if rm is None:
+                        raise UserError(MSG_COUNCIL_GONE.format(model=name))
+                if rm.status in ("loaded", "sleeping"):
+                    if hold and not held:
+                        self._holds[model_id] = self._holds.get(model_id, 0) + 1
+                        held = True
+                    return  # (the router wakes a sleeping model on the request)
+                if asked and rm.failed and rm.status != "loading":
+                    raise UserError(MSG_COUNCIL_CANT_LOAD.format(model=name))
+                if rm.status != "loading" or not asked:
+                    async with self._load_lock:
+                        rm = self._router_models.get(model_id)
+                        if rm is not None and rm.status not in ("loaded", "sleeping"):
+                            running = {mid for mid, r in self._router_models.items() if r.status in _RUNNING}
+                            in_use = (set(self._holds) | (self.chat_manager.models_in_use() & running)) - {model_id}
+                            if len(in_use) + 1 <= self._room():
+                                if hold and not held:
+                                    self._holds[model_id] = self._holds.get(model_id, 0) + 1
+                                    held = True
+                                if rm.status != "loading":
+                                    rm.failed, rm.exit_code = False, None
+                                    accepted, error = await self._switch_to(
+                                        model_id, wanted, gen, keep=frozenset(in_use), room=self._room())
+                                    if error is not None:
+                                        raise error
+                                    if accepted and rm.status not in ("loaded", "sleeping"):
+                                        rm.status, rm.load_progress = "loading", 0.0
+                                        self._emit()
+                                asked = True
+                await self._wait_change(HOLD_POLL_SECONDS)
+                if not self._sse_connected:
+                    await self._refresh_router_models()
+        except BaseException:
+            if held:
+                self._let_go(model_id)
+            raise
+
     async def _ensure_loaded(self) -> None:
         """Called by the chat manager before generating: wait until the selected model (read
         again on every pass, since the user may pick another one meanwhile) is ready."""
@@ -1942,6 +2141,12 @@ class App:
             rm = self._router_models.get(mid)
             if rm and rm.status in ("loaded", "sleeping"):
                 return  # (the router wakes a sleeping model on the request)
+            if self._holds_block(mid):
+                # The council is using the room this model needs: wait until it lets go (that time
+                # doesn't count against the wait for the load itself).
+                await self._wait_change(HOLD_POLL_SECONDS)
+                deadline = max(deadline, time.monotonic() + LOAD_WAIT_SECONDS)
+                continue
             n = kicks.get(mid, 0)
             if rm and rm.failed and n and rm.status not in ("loading", "loaded"):
                 raise UserError(f"{self._model_name(mid)} couldn't be loaded. It may need more memory than "
@@ -2351,7 +2556,7 @@ class App:
         """A new chat. With a ``tools`` object that has no web switch it gets the setting
         webSearchDefault, as switched on at the PC (that setting can only be changed there).
         Without ``tools`` at all (an app from before 2.0, which can't show or switch web search)
-        web search stays off."""
+        web search stays off. It starts with the council style of councilDefault (Oracle 2.3)."""
         switches = self._check_chat_extras(project_id, tools)
         screen = tools.get("screen") if isinstance(tools, dict) else None
         if screen is True:
@@ -2363,6 +2568,10 @@ class App:
                                       tools=switches, by=by)
         if switches is None and isinstance(tools, dict) and self.config.get()["settings"].get("webSearchDefault") is True:
             chat = await self.chat_store.update_async(chat["id"], tools={"web": True}, by="pc")
+        settings = self.config.get()["settings"]
+        if settings.get("council") is not False and settings.get("councilDefault") in council_mod.STORED_STYLES:
+            # (Oracle 2.3: a new chat starts with the council style of the setting councilDefault)
+            chat = await self.chat_store.update_async(chat["id"], council=settings["councilDefault"])
         if screen is True:
             self._screen_switch(chat["id"], True)
         return self._with_screen(chat)
@@ -2375,8 +2584,10 @@ class App:
     async def update_chat(self, chat_id: str, title: Optional[str] = None,
                           system_prompt: Optional[str] = None, starred: Optional[bool] = None, *,
                           project_id: Optional[str] = None, tools: Optional[dict] = None,
-                          from_pc: bool = False, by: str = "", effort: Optional[str] = None) -> Chat:
-        """Change a chat; ``None`` leaves a field as it is (``effort``: its thinking level). A
+                          from_pc: bool = False, by: str = "", effort: Optional[str] = None,
+                          council: Optional[str] = None) -> Chat:
+        """Change a chat; ``None`` leaves a field as it is (``effort``: its thinking level,
+        ``council``: its council style). A
         projectId whose project is gone is cleared with this save. A change of the system prompt, the project or the web switch
         from a device switches screen control off for the chat."""
         switches = self._check_chat_extras(project_id, tools)
@@ -2385,7 +2596,7 @@ class App:
             self._screen_problem(await self.chat_store.get_async(chat_id), from_pc=from_pc)
         chat = await self.chat_store.update_async(chat_id, title=title, system_prompt=system_prompt,
                                                   starred=starred, project_id=project_id, tools=switches, by=by,
-                                                  effort=effort)
+                                                  effort=effort, council=council)
         if not from_pc and (system_prompt is not None or project_id is not None or tools is not None):
             self._device_wrote([chat_id], by)
         if isinstance(screen, bool) and (from_pc or not screen):
@@ -2418,7 +2629,8 @@ class App:
 
     async def send_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
                            from_pc: bool = False, via: str = "", force: str = "",
-                           effort: Optional[str] = None, spoken: bool = False) -> tuple[Message, str]:
+                           effort: Optional[str] = None, spoken: bool = False,
+                           council: Optional[str] = None) -> tuple[Message, str]:
         await self._check_force(chat_id, force)
         if images and not self._model_vision(self.config.get()["lastModelId"]):
             raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
@@ -2427,7 +2639,7 @@ class App:
         await self.threads.person_writes(chat_id)  # (a thread that waited for an answer goes on)
         try:
             sent = await self.chat_manager.send(chat_id, content, images or [], from_pc=from_pc, via=via,
-                                                force=force, effort=effort, spoken=spoken)
+                                                force=force, effort=effort, spoken=spoken, council=council)
         except BaseException:
             await self.threads.person_gave_up(chat_id)
             raise
@@ -2436,12 +2648,12 @@ class App:
         return sent
 
     async def regenerate(self, chat_id: str, *, from_pc: bool = False, force: str = "",
-                         effort: Optional[str] = None, message_id: str = "") -> str:
+                         effort: Optional[str] = None, message_id: str = "", council: Optional[str] = None) -> str:
         await self._check_force(chat_id, force)
         if not from_pc:
             self._owe_notice(chat_id)
         started = await self.chat_manager.regenerate(chat_id, from_pc=from_pc, force=force, effort=effort,
-                                                     message_id=message_id)
+                                                     message_id=message_id, council=council)
         if not from_pc:
             self._device_wrote([chat_id], "")
         return started
@@ -2474,11 +2686,12 @@ class App:
     # the queue: messages typed while a reply is being written (oracle.chats, queue_add)
 
     async def queue_message(self, chat_id: str, content: str, images: Optional[list[str]] = None, *,
-                            from_pc: bool = False, via: str = "", effort: Optional[str] = None
-                            ) -> tuple[list, Optional[tuple[Message, str]]]:
+                            from_pc: bool = False, via: str = "", effort: Optional[str] = None,
+                            council: Optional[str] = None) -> tuple[list, Optional[tuple[Message, str]]]:
         if images and not self._model_vision(self.config.get()["lastModelId"]):
             raise UserError("The current model can't look at pictures. Pick a model marked 'vision'.")
-        result = await self.chat_manager.queue_add(chat_id, content, images or [], via=via, effort=effort)
+        result = await self.chat_manager.queue_add(chat_id, content, images or [], via=via, effort=effort,
+                                                   council=council)
         if not from_pc:
             self._device_wrote([chat_id], via)
         return result
@@ -2506,7 +2719,8 @@ class App:
         been sent by whoever typed it, with every check of a send."""
         via = item.get("via") if isinstance(item.get("via"), str) else ""
         return await self.send_message(chat_id, item.get("content") or "", item.get("images") or None,
-                                       from_pc=via == "pc", via=via, effort=item.get("effort"))
+                                       from_pc=via == "pc", via=via, effort=item.get("effort"),
+                                       council=item.get("council"))
 
     async def stop_generation(self, chat_id: str) -> None:
         if self.screen.active_chat() == chat_id:
@@ -2731,10 +2945,11 @@ class App:
         return mid if rm is not None and _router_state(rm) == "loaded" else ""
 
     def _keeper_free(self) -> bool:
-        """Nothing else needs the model: no reply, no thread at work or in line, no screen run."""
+        """Nothing else needs the model: no reply, no thread at work or in line, no screen run,
+        no council at work."""
         threads = self.threads.status()
         return not (self.chat_manager.busy() or self.screen.active_chat() or self._diagnosing
-                    or threads["working"] or threads["queued"] or self._stopping)
+                    or threads["working"] or threads["queued"] or self._stopping or self._holds)
 
     async def _keeper_complete(self, model_id: str, messages: list[dict], extra: dict) -> str:
         fields = dict(extra)
@@ -3103,7 +3318,8 @@ class App:
             self.speech.settings_changed()
         if (new["idleUnloadMinutes"] != old["idleUnloadMinutes"]
                 or (new["engineBackend"] == "custom") != (old["engineBackend"] == "custom")
-                or new.get("enginePath") != old.get("enginePath")):
+                or new.get("enginePath") != old.get("enginePath")
+                or _models_max(new) != _models_max(old)):
             self._refresh_engine_status()
             if self._server_path():
                 self._after_work("restart", lambda: self._restart_server(load_last=True))
@@ -3169,6 +3385,9 @@ class App:
                 if not isinstance(v, str):
                     raise UserError("Your name must be text.")
                 v = v[:40]
+            elif key == "councilLineups":
+                # (a client may send only the styles it changes; the others keep their lineups)
+                v = council_mod.clean_lineups(v, strict=True, old=old.get("councilLineups"))
             elif key == "enginePath":
                 if not isinstance(v, str):
                     raise UserError("The llama.cpp program path must be text.")

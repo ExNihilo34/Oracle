@@ -686,6 +686,38 @@ long dictation comes back as every word once, in order. Silence answers "Thank y
 `no_speech_prob`. `--fail-gpu` exits like a CUDA out-of-memory start without `-ng`;
 `--load-seconds`, `--delay`; `MOCKWHISPER_LOG` logs every request.
 
+## oracle/council.py  (2.3)
+
+The Council: several models answer one message together. Its docstring describes the styles
+and how models take turns; docs/API.md ("The council (2.3)") has the record and the events.
+
+* **Rules.** `STYLES` (`"off"` first), `STORED_STYLES` (a chat without `council` is off),
+  `FLEX_STYLES` (Merge, Review, Debate, Route: 1 to 8 seats, roles `ROLES` or custom words) and
+  `FIXED_STYLES` (Triumvirate, Magi: three seats with `TRI_ROLES` / `MAGI_ROLES`), `CHAIR_STYLES`.
+  `check_style` (UserError for a client's unknown style), `chat_style` / `set_style`.
+  `default_lineups()`, `clean_lineups(raw, strict=, old=)` and `clean_lineup(style, raw, strict=)`:
+  the setting `councilLineups` (strict = a client's change: 400 with a plain sentence; not
+  strict = what was saved, repaired). Options per style: `OPTIONS` (Debate `rounds`, the
+  Triumvirate's `fixRounds` / `deltaRounds`) and `BOOL_OPTIONS` (the Magi's `amend`).
+* **`Desk(hooks, settings)`**, one per app: `enabled()`, `setup(style, chat, chat_model, name)`
+  (the reply's `Setup`, or None when the setting or the style is off; a seat whose model is gone
+  or can't see the message's pictures gets a `problem` and sits out, except in a fixed style,
+  where the chat's model stands in) and `begin(setup, sink, ...) -> Deliberation`.
+* **`Deliberation`**: `run()` (the seats' turns; Stop cancels it), `notes(n_ctx)` (what the final
+  model reads in front of the person's message, sized for its context), `finish(error)`,
+  `seats_helped()`, `record` (`Message.council`), `final_model`. Each turn is one request through
+  `Hooks.complete` with the seat's own system message (`*_INTRO`, the task text) and the
+  council's material between `MATERIAL_HEAD` and `MATERIAL_END`; seats never get tools.
+* **Reading plain words.** `verdict(text)` (a review's blockers, majors and minors),
+  `parse_vote(text)` (the last `VOTE:` line, else APPROVE / DENY near the end), `parse_stakes`,
+  `pick_seat` (the route's choice), `sections` (the Triumvirate's headed parts). Every reader
+  takes what a model writes as it comes (bold, bullets, other cases); what it can't read counts
+  as no verdict or no vote, never as a pass.
+* **Seams.** `Hooks` (the app: `hold`, `ensure`, `complete`, `plan`, `effort`, `can_see`,
+  `model_name`, `known`, `loaded`, `tags`) and `Sink` (the reply: `step`, `notice`,
+  `council_changed`, `council_text`). `clean_record` reads a stored record. Imports the standard
+  library, `schema` and `oracle.tools` (and `chats.NO_MODEL` late, as `chats` imports it).
+
 ## oracle/tools/files.py
 `SearchFilesTool(store, project_id, k=3)` (`search_files`) and `ReadFileTool(store, project_id)`
 (`read_file`), kind "files", specs as in design 2.6. Arguments are read leniently (`query`/`q`/
@@ -1222,6 +1254,13 @@ a boolean or a level the template rejects);
 `reasoning_budget_message` (counted in `/mock/stats` as `budget_cuts`). `mock:ponder` thinks
 `PONDER_TOKENS` words first, long enough for every Low budget.
 
+The council (2.3): a request whose system message holds one of the council's task phrases
+(`COUNCIL_TASKS`) is answered as that seat would, in the words Oracle reads (a contract, a build
+with assumptions, findings with a verdict, a proposal, a vote with its stakes), naming the model
+that wrote it; `/mock/stats` counts `council_turns`. In the person's message, `mock:council
+strict` makes every first review find a major point, `mock:council deny` makes Casper vote no and
+`mock:council critical` makes the judges call the stakes critical.
+
 ## oracle/chats.py
 ```python
 class ChatStore:
@@ -1393,6 +1432,24 @@ deleted or switched (`NOT_EDITABLE`, 409); reacting works everywhere. A thumbs d
 `MAX_FEEDBACK_NOTE`), told to `on_feedback`, and a retry of that reply gets `RETRY_GUIDE` with what
 the person said. `spoken` is kept on the person's message; when the newest one is spoken,
 `SPOKEN_GUIDE` asks the model for a short reply that sounds natural read aloud.
+
+The council (2.3, `oracle.council`): `ChatManager(..., council=Desk)`. `create`, `update`, `send`,
+`regenerate` and `queue_add` take `council=None | <one of council.STYLES>` (`check_style`); a style
+given with a send or regenerate becomes the chat's (`Chat.council`, put back when the save fails),
+and a waiting message keeps its own; `edit_message` answers with the chat's style. `_run` asks
+`_deliberate(gen, upto)` first: when the reply has a council (and screen control isn't armed in the
+chat: then `NOTICE_SCREEN`; and the person's newest message wasn't said in a voice conversation,
+`_said_aloud`: then `NOTICE_SPOKEN`), the seats work (`Desk.setup` / `begin`, `Deliberation.run`),
+and the final answer's model is loaded and held by `hooks.hold` while the reply is written the
+ordinary way; `_hand_over_notes` puts the seats' notes in front of the person's newest message.
+`_Generation` is the council's `Sink`: `council_changed` saves the record as `Message.council` and
+sends a `council` event; `council_text` gathers a turn's new text and sends `councilText` events at
+most every `UPDATE_SECONDS`. Stop cancels the seats; the record keeps what they wrote. Each version
+of a reply keeps its own `council` (versions store whole messages). A reply with a council counts
+as `answering()` from the moment the council convenes (an ordinary reply: once its model is
+ready), so `App._model_busy()` holds back a switch, Unload or restart for the whole reply; it
+also says `"council"` while `App._holds` holds a model. The council's own loads (`_bring_up`)
+never ask `_model_busy()`.
 
 ## oracle/remote.py
 ```python
@@ -1799,6 +1856,12 @@ said and GET `/__preview/reactions` the thumbs given), `features?list=L` (Status
 `screen` (a JSON body: `features`, `enabled`, `checked`, `model`, `available`, `check`, `test`,
 `hold`, `release`, `stop`; screen control with the real sentences of `oracle.screen`, a run that
 looks, opens Notepad, types and saves, and the gateway's 423 and redaction for other devices).
+The Council (2.3): a reply in a chat with a council style runs the real `oracle.council`
+deliberation with seats that "write" scripted text, so the web app's council card, the Magi's
+tiles and the Triumvirate's outcome can be seen and tested (the docstring lists the prompts that
+make a judge vote no, a seat fail or every seat write slowly). `--export-fixtures DIR` also
+writes `council_chat.json` and `council_events.json` for the iPhone app's tests, the same on
+every export.
 `tests/web/smoke.mjs`
 drives it with Playwright, and runs one part against the real `oracle.app.App` with
 `tools/mockllama.py`.

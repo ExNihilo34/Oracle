@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from oracle.gateway import server as server_mod
 from oracle.schema import MSG_SETTINGS_STALE
+from oracle.tools.prompt import council_phrase
 
 
 def _load() -> Any:
@@ -320,7 +321,7 @@ def test_the_preview_uses_the_real_words_for_web_search():
 async def test_status_lists_tools_and_what_each_model_can_do(pc):
     st = await (await pc.get("/api/status")).json()
     assert [f for f in st["features"] if f != "screen"] == ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads",
-                                                           "appUpdate", "voice", "talk", "messages"]
+                                                           "appUpdate", "voice", "talk", "messages", "council"]
     assert st["model"]["tools"] is True and st["model"]["contextSize"] > 0
     models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
     assert models["llama-3.3-8b-instruct-Q8_0"]["tools"] is False
@@ -640,6 +641,32 @@ def test_export_fixtures_writes_a_project(tmp_path):
     assert project["files"] and project["knowledge"]["mode"] == "full"
     chat = preview.json.loads((tmp_path / "fx" / "project_chat.json").read_text(encoding="utf-8"))
     assert chat["projectId"] == project["id"] and chat["messages"][-1]["sources"][0]["kind"] == "file"
+
+
+def test_export_fixtures_writes_two_council_replies_and_a_stream_the_same_every_time(tmp_path):
+    # (The iPhone app's tests read these; an export that changed by itself would churn them.)
+    preview.export_fixtures(tmp_path / "a")
+    preview.export_fixtures(tmp_path / "b")
+    for name in ("council_chat.json", "council_events.json"):
+        assert (tmp_path / "a" / name).read_bytes() == (tmp_path / "b" / name).read_bytes(), name
+    chat = preview.json.loads((tmp_path / "a" / "council_chat.json").read_text(encoding="utf-8"))
+    assert chat["council"] == "magi"
+    tri, magi = [m for m in chat["messages"] if m["role"] == "assistant"]
+    assert tri["council"]["style"] == "triumvirate" and tri["council"]["tri"]["state"] == "done"
+    assert tri["council"]["tri"]["fixRounds"] == 1 and tri["council"]["tri"]["questions"]
+    assert magi["council"]["style"] == "magi" and magi["council"]["magi"]["result"] == "denied"
+    assert magi["council"]["magi"]["round"] == 2 and magi["council"]["magi"]["stakes"] == "critical"
+    for reply in (tri, magi):
+        assert reply["council"]["phase"] == "done" and not reply["pending"]
+        assert reply["stepsSummary"] == council_phrase(reply["steps"])
+        turns = reply["council"]["turns"]
+        assert all(t["status"] == "done" and t["text"] and t["ms"] == 9 * t["tokens"] for t in turns)
+        assert reply["council"]["ms"] == sum(t["ms"] for t in turns)
+    events = preview.json.loads((tmp_path / "a" / "council_events.json").read_text(encoding="utf-8"))
+    assert events[0]["type"] == "council" and events[-1]["type"] == "done"
+    assert {ev["type"] for ev in events} == {"council", "councilText", "step", "delta", "done"}
+    assert {ev["messageId"] for ev in events} == {magi["id"]}
+    assert events[-1]["message"] == magi
 
 
 # -- Thinking (the effort picker) --------------------------------------------------------------

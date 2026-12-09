@@ -85,6 +85,18 @@ change request during a run is answered 423, except the four ways out. A message
 device switches the chat off and its reply says why. Another device never gets screenshots or the
 typed text (oracle.gateway's own redaction).
 
+The Council (Oracle 2.3; CouncilFake): Status lists "council". Chats keep a council style (PATCH,
+send, regenerate and queued messages take "council"; 400 with the PC's sentence for anything else),
+a new chat starts with the setting councilDefault, and the settings of Settings → Council are
+checked with the PC's own rules (oracle.council.clean_lineups). A reply in a chat with a style runs
+the real oracle.council deliberation, with seats that "write" scripted text about backing up
+photos, then streams the final answer; the "council" and "councilText" events and the reply's record
+are the PC's. Keywords: "lenient" (the Triumvirate's review passes at once; by default it finds a
+major issue first), "deny" (Casper votes against), "critical" (the stakes are critical: with "deny",
+Balthasar votes against too and the Magi stop it), "council fail" (the Skeptic's model fails) and
+"slow council" (every seat writes slowly: for reloading mid-council). A screen run goes without the
+council, with the PC's notice.
+
 Voice (Oracle 2.2): voice typing (Status.voice, POST /api/dictation...: it "hears" FAKE_DICTATION,
 three words per second of loud audio) and Oracle's voice (Status.speech, POST /api/speech answers a
 soft tone as long as the sentence, and remembers what was said: GET /__preview/spoken) start
@@ -110,8 +122,9 @@ Dev-only helpers for tests (all POST, except the two GETs above):
                                         after the PC's answer, as behind a long reply on a slow
                                         connection); 0 turns it off
     /__preview/features?list=L          Status.features from now on: a comma list of tools,
-                                        projects and effort (?list=tools is an Oracle without
-                                        projects or the Thinking button)
+                                        projects, effort, screen, queue, artifacts, memory, threads
+                                        and council (?list=tools is an Oracle without projects or
+                                        the Thinking button)
     /__preview/hostile-project          adds a starred project whose name, description, instructions
                                         and file name contain markup; answers {"id": ...}
     /__preview/stall-streams            every open reply stream goes silent without closing, like a
@@ -179,9 +192,9 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.2.1"
-PREVIEW_NEXT_VERSION = "2.3.0"  # the newer release the preview's update check "finds"
-PREVIEW_NOTES = """## Oracle 2.3.0
+VERSION = "2.3.0"
+PREVIEW_NEXT_VERSION = "2.4.0"  # the newer release the preview's update check "finds"
+PREVIEW_NOTES = """## Oracle 2.4.0
 
 - **Something new:** what the next version brings.
 - Fixes and polish.
@@ -845,6 +858,7 @@ def export_fixtures(folder: Path) -> list[Path]:
     fake = Fake(first_run=False, unauth=False)
     house = fake.projects["9f2c4e1ab07d4c11"]
     project_chat = next(c for c in fake.chats.values() if c.get("projectId") == house["id"])
+    council_chat, council_events = council_fixtures()
     files = {
         "project.json": fake.project_public(house["id"]),
         "project_no_model.json": {**fake.project_public(house["id"]), "knowledge": {"tokens": 3120, "exact": False}},
@@ -854,6 +868,8 @@ def export_fixtures(folder: Path) -> list[Path]:
         "search_events.json": stream,
         "search_reply_damaged.json": damaged,
         "search_reply_steps_string.json": {**copy.deepcopy(reply), "steps": "s1,s2", "sources": {"n": 1}},
+        "council_chat.json": council_chat,
+        "council_events.json": council_events,
     }
     written = []
     for name, data in files.items():
@@ -861,6 +877,67 @@ def export_fixtures(folder: Path) -> list[Path]:
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         written.append(path)
     return written
+
+
+def council_fixtures() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """--export-fixtures (Oracle 2.3): a chat with two replies written by a council (the real
+    oracle.council with the preview's models): a Triumvirate's, and a Magi's whose critical
+    proposal two judges denied; and the stream of the Magi's reply, as the phone gets it."""
+
+    async def run() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        fake = Fake(first_run=False, unauth=False)
+        fake.council_pace = 0.0
+        cid = "c0c11c1a2b3c4d5e"
+        created = "2026-12-08T10:00:00.000Z"
+        fake.chats[cid] = {"id": cid, "title": "Backing up photos", "systemPrompt": "", "createdAt": created,
+                           "updatedAt": created, "messages": [], "generating": False, "starred": False,
+                           "tools": {"web": False, "webBy": "pc"}}
+        events: list[dict[str, Any]] = []
+        for n, (style, text) in enumerate((("triumvirate", "How should I back up my photos?"),
+                                            ("magi", "Should I delete the originals now? critical deny"))):
+            fake.chats[cid]["messages"].append({"id": f"m{n}u1a2b3c4d5", "role": "user", "content": text,
+                                                "createdAt": created, "via": "device"})
+            queue: asyncio.Queue = asyncio.Queue()
+            fake.chat_subs.setdefault(cid, set()).add(queue)
+            fake.start_reply(cid, council=style)
+            seen: list[dict[str, Any]] = []
+            while True:
+                event = await asyncio.wait_for(queue.get(), 60)
+                seen.append(copy.deepcopy(event))
+                if event.get("type") in ("done", "error"):
+                    break
+            fake.chat_subs[cid].discard(queue)
+            events = seen  # (the last reply's: the Magi's)
+        chat = fake.chat_public(cid, False)
+        # The same ids, times and durations on every export (the replies' ids are random, times
+        # are now, and how long a turn took is measured): a turn took 9 ms a token, its step as
+        # long as its turn, the seats as long as all their turns, and the answer 40 tokens a second.
+        ids = {m["id"]: f"m{n}a1b2c3d4e5" for n, m in enumerate(chat["messages"]) if m["role"] == "assistant"}
+        took = {(m["id"], t["id"]): 9 * t.get("tokens", 0) for m in chat["messages"]
+                for t in (m.get("council") or {}).get("turns", [])}
+
+        def steady(value: Any, mid: str = "") -> Any:
+            if isinstance(value, dict):
+                mid = value["id"] if "role" in value else value.get("messageId", mid)
+                out = {k: created if k in ("createdAt", "updatedAt") else steady(v, mid) for k, v in value.items()}
+                if "tokensPerSecond" in out:
+                    out["tokensPerSecond"] = 40.0
+                    out["durationMs"] = 25 * value.get("completionTokens", 0)
+                if "ms" in out:
+                    if "tokens" in value:
+                        out["ms"] = 9 * value["tokens"]
+                    elif isinstance(value.get("turns"), list):
+                        out["ms"] = sum(9 * t.get("tokens", 0) for t in value["turns"])
+                    elif (mid, value.get("id")) in took:
+                        out["ms"] = took[(mid, value["id"])]
+                return out
+            if isinstance(value, list):
+                return [steady(v, mid) for v in value]
+            return ids.get(value, value) if isinstance(value, str) else value
+
+        return steady(json.loads(json.dumps(chat))), steady(json.loads(json.dumps(events)))
+
+    return asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1686,7 +1763,392 @@ class ThreadFake:
         parent["updatedAt"] = now_iso(-ago + dt.timedelta(minutes=41))
 
 
-class Fake(ScreenFake, ThreadFake):
+# ---------------------------------------------------------------------------------------------
+# The Council (Oracle 2.3, oracle/council.py): the real deliberation, with seats that "write"
+# scripted text
+# ---------------------------------------------------------------------------------------------
+
+COUNCIL_ANSWER = """**Use the 3-2-1 rule:** keep three copies of your photos, on two different kinds of storage, with one copy away from home.
+
+1. **Your PC** holds the working copy.
+2. **An external drive**: let Windows *File History* copy your Pictures folder to it every hour. Unplug the drive when you're not using it.
+3. **A cloud service** such as OneDrive, Google Photos or iCloud Photos keeps the copy that survives a fire or a theft.
+
+Once a month, open a few photos from each copy: a backup that was never tested may not work."""
+
+COUNCIL_SEAT_TEXT = {
+    "analyst": COUNCIL_ANSWER + "\n\nI'm not sure of today's cloud prices; check them before you choose a plan.",
+    "creative": """Think about which photos you'd grieve most, then go beyond the usual:
+
+- **Print a photo book** of each year's best 100 photos. Paper outlives file formats and dead drives.
+- **Swap drives with family**: keep a drive at a relative's home and theirs at yours. It's a free off-site copy.
+- **Name folders by year and event** (`2026-07 Lake trip`), so a restore is easy to check.""",
+    "skeptic": """The common failure isn't a missing backup: it's a backup that **silently stopped**.
+
+- **Sync is not backup.** Delete a photo on your phone and a synced cloud folder deletes it too. Use a service with version history or a trash that keeps files for 30 days or more.
+- **Ransomware** can lock a drive that stays plugged in: unplug it after each backup.
+- **One cloud account is one point of failure**: keep its recovery codes somewhere safe.""",
+    "expert": COUNCIL_ANSWER,
+    "teacher": """Think of it like keeping copies of an important key.
+
+1. One copy on your computer (the one you use).
+2. One on a small USB drive (Windows can fill it by itself with *File History*).
+3. One in the cloud, which is like leaving a key with a friend across town.
+
+That's it: three copies, two kinds of storage, one far away.""",
+}
+COUNCIL_SEAT_LINKS = ("\n\nSee [the 3-2-1 guide](https://example.org/321) and "
+                      "[this backup tool](https://example.net/backup-tool).")
+
+COUNCIL_REVISED = COUNCIL_ANSWER + """
+
+Two things the others got right that I missed: **sync is not backup** (pick a cloud service with version history), and **unplug the drive** after each backup so ransomware can't reach it."""
+COUNCIL_CRITIQUE = """The draft is right on the 3-2-1 rule. Two problems:
+
+1. **Sync isn't backup.** It suggests a synced cloud folder without saying that deleting a photo deletes it there too. Add: choose a service with version history.
+2. **The restore test is vague.** Say how: open a few photos straight from the drive and from the cloud website.
+
+Everything else is correct."""
+COUNCIL_CONTRACT = """GOAL: Explain how to back up photos so that no single failure loses them.
+CHECKS:
+1. Names three copies on two kinds of storage, one away from home.
+2. Says how to make the backup run by itself.
+3. Warns that sync is not backup.
+4. Gives a way to test a restore.
+OUT OF SCOPE: Recommending one paid service over another.
+QUESTIONS: About how many photos (or gigabytes) are there?
+SIDE-EFFECT TIER: {tier}"""
+COUNCIL_FINDINGS_STRICT = """FINDINGS:
+[MAJOR] Check 3 fails: the answer never says that sync is not backup. Add a sentence on version history.
+[MINOR] Name what to open for the restore test.
+COVERAGE: 1 PASS, 2 PASS, 3 FAIL, 4 PASS
+VERDICT: 0 blockers, 1 major, 1 minor"""
+COUNCIL_FINDINGS_PASS = """FINDINGS: None
+COVERAGE: 1 PASS, 2 PASS, 3 PASS, 4 PASS
+VERDICT: 0 blockers, 0 majors, 0 minors"""
+COUNCIL_VOTES = {
+    "Melchior": ("The 3-2-1 rule is the established standard, and each step is correct and feasible.", "None",
+                 "APPROVE"),
+    "Balthasar": ("Nothing here can hurt them, and it rightly protects the photos from a single failure.",
+                  "Remind them to keep the cloud account's recovery codes somewhere safe.", "APPROVE"),
+    "Casper": ("Sound, but a lot for someone who just wants it done. One automatic cloud backup today would get "
+               "them most of the way.", "Lead with the simplest first step.", "APPROVE"),
+}
+COUNCIL_FINAL = """Here's a simple way to make sure you never lose your photos: the **3-2-1 rule**.
+
+1. **Keep the photos on your PC** as you do now.
+2. **Add an external drive** and turn on *File History* (Settings → System → Storage → Advanced storage settings → Backup options). It copies your Pictures folder every hour. Unplug the drive when you're not using it, so ransomware can't reach it.
+3. **Add a cloud copy** with OneDrive, Google Photos or iCloud Photos. Pick one with **version history**: plain sync isn't a backup, because deleting a photo on one device deletes it everywhere.
+
+**Test it once a month:** open a few photos straight from the drive and from the cloud website."""
+COUNCIL_TRI_TAIL = """
+
+**Assumptions**
+- Your photos are on one Windows PC.
+- They take up less than 500 GB.
+
+**Needs your decision**
+- About how many photos (or gigabytes) do you have? That decides which cloud plan fits.
+
+**Before you use this**
+- [ ] Copy a few photos to the new drive and open them before you move everything.
+- [ ] Keep the originals until the first full backup is checked.
+- [ ] To undo: turn File History off and unplug the drive."""
+COUNCIL_MAGI_DISSENT = ("\n\n*One judge, Casper, would start simpler: turn on one automatic cloud backup today, and "
+                        "add the drive at the weekend.*")
+COUNCIL_HALTED = """The council wouldn't approve this as it stands, and the stakes are high enough that one "no" stops it.
+
+- **Melchior** (evidence): the steps are sound, but nothing confirms the old copies can be read before they're deleted.
+- **Balthasar** (safety): deleting the originals can't be undone.
+- **Casper** (practical sense): there's no hurry that's worth the risk.
+
+**Before it would be safe:** make the new backup, open a sample of photos from it, and keep the originals for at least a month. The decision is yours."""
+
+
+class _PreviewHooks:
+    """The app's side of a deliberation (oracle.council.Hooks): seats "write" scripted text."""
+
+    def __init__(self, fake: Any, prompt: str) -> None:
+        self.fake = fake
+        self.prompt = prompt.lower()
+        self.loaded_now: list[str] = [fake.current] if fake.current else []
+        # (--export-fixtures sets council_pace 0: the events don't depend on the pace)
+        pace = getattr(fake, "council_pace", None)
+        self.delay = pace if pace is not None else 0.06 if "slow council" in self.prompt else 0.012
+
+    def hold(self, model_id: str) -> Any:
+        @contextlib.asynccontextmanager
+        async def held():
+            if self.loaded_now[:1] != [model_id]:
+                await asyncio.sleep(0.25 if self.delay < 0.05 else 0.8)  # (another model loads)
+                self.loaded_now = [model_id]
+            yield
+        return held()
+
+    async def ensure(self, model_id: str) -> None:
+        return None
+
+    def text(self, task: str, system: str, model_id: str) -> str:
+        from oracle import council as cm
+
+        names = [n for n in re.findall(r"You are (?:the )?([A-Z][\w-]*)", system) if n != "Oracle"]
+        name = names[-1] if names else ""
+        p = self.prompt
+        if task == "route":
+            return "1"
+        if task == "draft":
+            role = next((r for r, words in cm.ROLES.items() if words[1] and words[1] in system), "analyst")
+            if "council fail" in p and name == "Skeptic":
+                raise RuntimeError("The model stopped unexpectedly.")
+            if "with links" in p:  # (one address the person typed, one the seat made up)
+                return COUNCIL_SEAT_TEXT.get(role, COUNCIL_ANSWER) + COUNCIL_SEAT_LINKS
+            return COUNCIL_SEAT_TEXT.get(role, COUNCIL_ANSWER)
+        if task == "critique":
+            return COUNCIL_CRITIQUE
+        if task == "revision":
+            return COUNCIL_REVISED
+        if task == "contract":
+            return COUNCIL_CONTRACT.format(tier="2" if "critical" in p else "1")
+        if task == "build":
+            return ("ANSWER:\n" + COUNCIL_ANSWER + "\nASSUMPTIONS:\n- Your photos are on one Windows PC.\n- They take "
+                    "up less than 500 GB.\nCONTRACT CONCERNS: None")
+        if task == "review":
+            return COUNCIL_FINDINGS_PASS if "lenient" in p else COUNCIL_FINDINGS_STRICT
+        if task == "fix":
+            return ("RESOLUTIONS:\n- [MAJOR] Added a paragraph: sync is not backup; choose version history.\n- [MINOR] "
+                    "Said what to open for the restore test.\nREVISED ANSWER:\n" + COUNCIL_REVISED)
+        if task in ("spot-check", "delta-review"):
+            return "FINDINGS: None\nVERDICT: 0 blockers, 0 majors, 0 minors"
+        if task in ("optimize", "optimize-again"):
+            return ("DEBUG LOG: None\nIMPROVEMENTS:\n- Steps in the order they're done.\n- A shorter first line.\n"
+                    "REVISED ANSWER:\n" + COUNCIL_FINAL)
+        if task in ("proposal", "amend"):
+            return COUNCIL_ANSWER
+        if task == "vote":
+            reasons, conditions, vote = COUNCIL_VOTES.get(name, COUNCIL_VOTES["Melchior"])
+            if "deny" in p and name == "Casper":
+                vote = "DENY"
+            if "critical" in p and "deny" in p and name == "Balthasar":
+                reasons, vote = "Deleting the originals can't be undone, and nothing checks the copy first.", "DENY"
+            stakes = "CRITICAL" if "critical" in p else "CONSEQUENTIAL"
+            return f"REASONS: {reasons}\nCONDITIONS: {conditions}\nSTAKES: {stakes}\nVOTE: {vote}"
+        return COUNCIL_ANSWER
+
+    async def complete(self, model_id: str, messages: list[dict], on_delta: Any, extra: dict) -> dict:
+        system = messages[0]["content"] if messages and messages[0].get("role") == "system" else ""
+        task = _council_task(system)
+        text = self.text(task, system, model_id)
+        for chunk in re.findall(r"\S+\s*|\n+", text):
+            await asyncio.sleep(self.delay)
+            on_delta(chunk, "")
+        return {"content": text, "finishReason": "stop", "stats": {"completionTokens": max(1, int(len(text) / 4))}}
+
+    async def plan(self, chat: dict, model_id: str, from_pc: bool) -> Any:
+        from oracle.tools import RunPlan
+
+        return RunPlan(n_ctx=16384, budget_ctx=16384, reserve=2048)
+
+    async def effort(self, model_id: str, level: str) -> dict:
+        return {}
+
+    def can_see(self, model_id: str) -> bool:
+        return bool(self.fake.models.get(model_id, {}).get("vision"))
+
+    def model_name(self, model_id: str) -> str:
+        return self.fake.models.get(model_id, {}).get("name") or model_id
+
+    def known(self, model_id: str) -> bool:
+        return model_id in self.fake.models
+
+    def loaded(self) -> list[str]:
+        return list(self.loaded_now)
+
+    def tags(self, model_id: str) -> tuple[str, ...]:
+        return ("<|im_end|>",)
+
+
+# The council task a seat's system message asks for (the same phrases as oracle/council.py).
+_COUNCIL_TASKS = (
+    ("You choose which member of a council", "route"),
+    ("Before anyone answers, write the contract", "contract"),
+    ("Write the answer to the person's newest message", "build"),
+    ("Review the Builder's answer", "review"),
+    ("The Reviewer found problems in your answer", "fix"),
+    ("The Builder revised the answer", "spot-check"),
+    ("The Reviewer checked your changes", "optimize-again"),
+    (". Look at it with fresh eyes. Debug it", "optimize"),
+    ("Review only the changes", "delta-review"),
+    ("Write the reply you propose", "proposal"),
+    ("Vote on the proposed reply", "vote"),
+    ("The judges did not approve your proposed reply", "amend"),
+    ("You have read the other members' answers", "revision"),
+    ("Review the draft reply", "critique"),
+    ("Write your own best answer", "draft"),
+)
+
+
+def _council_task(system: str) -> str:
+    return next((task for phrase, task in _COUNCIL_TASKS if phrase in system), "draft")
+
+
+class _PreviewSink:
+    """The reply being written (oracle.council.Sink): what the seats do goes to the readers."""
+
+    def __init__(self, fake: Any, cid: str, msg: dict[str, Any]) -> None:
+        self.fake, self.cid, self.msg = fake, cid, msg
+        self.delib: Any = None
+
+    def step(self, step: dict, sources: Any = ()) -> None:
+        step = {**step, "at": len(self.msg.get("reasoning") or "")}
+        ev = {"type": "step", "messageId": self.msg["id"], "step": step}
+        apply_event(self.msg, ev)
+        self.fake.publish(self.cid, ev)
+
+    def notice(self, text: str) -> None:
+        notices = self.msg.setdefault("notices", [])
+        if text not in notices:
+            notices.append(text)
+
+    def council_changed(self) -> None:
+        if self.delib is None:
+            return
+        self.msg["council"] = self.delib.record  # (a snapshot sends what was written so far)
+        self.fake.publish(self.cid, {"type": "council", "messageId": self.msg["id"],
+                                     "council": copy.deepcopy(self.delib.record)})
+
+    def council_text(self, turn_id: str, at: int, add: str) -> None:
+        self.fake.publish(self.cid, {"type": "councilText", "messageId": self.msg["id"], "turnId": turn_id,
+                                     "at": at, "add": add})
+
+
+class CouncilFake:
+    """Council mode: the chat's style (PATCH, send, regenerate and queued messages take "council"),
+    the settings of Settings → Council (checked as the PC checks them), and a reply written by the
+    real oracle.council deliberation whose seats "write" scripted text about backing up photos.
+    Keywords in the message: "strict" is the Triumvirate's default (its first review finds a major
+    issue; "lenient" passes at once), "deny" makes Casper vote against, "critical" raises the stakes
+    (with "deny": Balthasar too, so the Magi stop it), "council fail" makes the Skeptic's model fail,
+    "slow council" makes every seat slow, "with links" puts two links in every seat's answer."""
+
+    def council_init(self) -> None:
+        from oracle import council as cm
+
+        self.settings.update({"council": True, "councilLineups": cm.default_lineups(), "councilDefault": "off",
+                              "councilLength": "normal", "councilSideBySide": False, "councilModelsAtOnce": 1})
+
+    @staticmethod
+    def council_problem(data: dict[str, Any]) -> web.Response | None:
+        """400 with the PC's sentence for a "council" that isn't a style."""
+        from oracle import council as cm
+        from oracle.schema import UserError
+
+        if data.get("council") is None:
+            return None
+        try:
+            cm.check_style(data["council"])
+        except UserError as e:
+            return err(e.message)
+        return None
+
+    def council_settings_problem(self, changed: dict[str, Any]) -> web.Response | None:
+        """The council's settings checked as oracle.app checks them (400 with its sentence)."""
+        from oracle import council as cm
+        from oracle.app import _SETTING_LABELS as labels
+        from oracle.config import CHOICES, INT_RANGES
+        from oracle.schema import UserError
+
+        try:
+            for key, v in changed.items():
+                if key == "councilLineups":  # (the styles not sent keep their lineups)
+                    changed[key] = cm.clean_lineups(v, strict=True, old=self.settings.get("councilLineups"))
+                elif key in ("councilDefault", "councilLength") and v not in CHOICES[key]:
+                    raise UserError(f"{labels[key]} must be one of: {', '.join(CHOICES[key])}.")
+                elif key == "councilModelsAtOnce":
+                    lo, hi = INT_RANGES[key]
+                    if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+                        raise UserError(f"{labels[key]} must be a whole number from {lo} to {hi}.")
+                elif key in ("council", "councilSideBySide") and not isinstance(v, bool):
+                    raise UserError(f"{labels[key]} must be on or off (true or false).")
+        except UserError as e:
+            return err(e.message)
+        return None
+
+    def council_style(self, c: dict[str, Any]) -> str:
+        from oracle import council as cm
+
+        if "council" not in self.features or self.settings.get("council") is False:
+            return "off"
+        return cm.chat_style(c)
+
+    async def council_reply(self, cid: str, msg: dict[str, Any], style: str, prompt: str) -> bool:
+        """Let the council work, then write the final answer. False when there was no council (an
+        ordinary reply follows)."""
+        from oracle import council as cm
+        from oracle.tools import prompt as tp
+
+        c = self.chats[cid]
+        hooks = _PreviewHooks(self, prompt)
+        desk = cm.Desk(hooks, lambda: self.settings)
+        cur = self.models.get(self.current, {})
+        setup = desk.setup(style, c, self.current, cur.get("name", ""))
+        if setup is None:
+            return False
+        sink = _PreviewSink(self, cid, msg)
+
+        async def fit(plan: Any, model_id: str) -> list[dict]:
+            return [{"role": m["role"], "content": m.get("content", "")} for m in c["messages"]
+                    if m["role"] in ("user", "assistant") and m is not msg][-6:]
+
+        t0 = time.monotonic()
+        delib = desk.begin(setup, sink, chat=c, fit=fit, effort=c.get("effort", "auto"), from_pc=True,
+                           chat_model=self.current, chat_model_name=cur.get("name", ""))
+        sink.delib = delib
+        sink.council_changed()
+        try:
+            await delib.run()
+        except asyncio.CancelledError:
+            delib.finish("Stopped")
+            msg["council"] = copy.deepcopy(delib.record)
+            raise
+        delib.record["ms"] = int((time.monotonic() - t0) * 1000)
+        if not delib.seats_helped():
+            sink.notice(cm.NOTICE_ALONE.format(model=delib.final_name or delib.final_model))
+        final_id = delib.final_model or self.current
+        msg["modelId"], msg["modelName"] = final_id, self.models.get(final_id, {}).get("name", final_id)
+        text = COUNCIL_FINAL
+        if style == "triumvirate":
+            text += COUNCIL_TRI_TAIL
+        elif style == "magi":
+            magi = delib.record.get("magi") or {}
+            if magi.get("result") == "denied" and magi.get("stakes") == "critical":
+                text = COUNCIL_HALTED
+            elif magi.get("result") == "approved" and magi.get("denials"):
+                text += COUNCIL_MAGI_DISSENT
+        for chunk in re.findall(r"\S+\s*|\n+", text):
+            await asyncio.sleep(hooks.delay)
+            msg["content"] += chunk
+            self.publish(cid, {"type": "delta", "messageId": msg["id"], "content": chunk})
+        delib.finish()
+        msg["council"] = copy.deepcopy(delib.record)
+        steps = msg.get("steps") or []
+        summary = tp.steps_summary(steps, 0)
+        if summary:
+            msg["stepsSummary"] = summary
+        msg["stats"] = {"promptTokens": 1840, "completionTokens": int(len(text) / 4),
+                        "tokensPerSecond": round(random.uniform(38, 48), 1),
+                        "durationMs": int((time.monotonic() - t0) * 1000)}
+        msg["pending"] = False
+        if not msg.get("reasoning"):
+            msg.pop("reasoning", None)
+        if msg.get("notices"):
+            msg["notices"] = msg["notices"][:5]
+        self.seal(cid, msg)
+        c["updatedAt"] = now_iso()
+        self.finish_done(cid, msg)
+        return True
+
+
+class Fake(ScreenFake, ThreadFake, CouncilFake):
     def __init__(self, *, first_run: bool, unauth: bool, remote: bool = False) -> None:
         self.remote_view = remote  # every browser is another device unless its page said ?as=pc
         self.tokens: dict[str, str] = {}  # token -> device id
@@ -1775,7 +2237,7 @@ class Fake(ScreenFake, ThreadFake):
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
-                         "talk", "messages"]  # see /__preview/features
+                         "talk", "messages", "council"]  # see /__preview/features
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
         # "hear" FAKE_DICTATION, three words per second of loud audio (see /api/dictation).
         self.voice: dict[str, Any] = {"state": "missing", "downloadMB": 1227}
@@ -1802,6 +2264,7 @@ class Fake(ScreenFake, ThreadFake):
         self.memory_recent: dict[str, list[dict[str, Any]]] = {}
         self.screen_init()  # (screen control: see ScreenFake and /__preview/screen)
         self.threads_init()  # (project chat and threads: see ThreadFake)
+        self.council_init()  # (council mode: see CouncilFake)
         if first_run:
             self.engine: dict[str, Any] = {"state": "missing", "message": "llama.cpp isn't installed yet."}
         else:
@@ -2603,8 +3066,10 @@ class Fake(ScreenFake, ThreadFake):
             with contextlib.suppress(asyncio.QueueFull):
                 q.put_nowait(event)
 
-    def start_reply(self, cid: str, force: str = "", effort: str | None = None, versions: list | None = None) -> str:
+    def start_reply(self, cid: str, force: str = "", effort: str | None = None, council: str | None = None,
+                    versions: list | None = None) -> str:
         from oracle import chats as chats_mod
+        from oracle import council as council_mod
 
         c = self.chats[cid]
         cur = self.models.get(self.current, {})
@@ -2612,6 +3077,8 @@ class Fake(ScreenFake, ThreadFake):
                "modelName": cur.get("name", ""), "createdAt": now_iso(), "pending": True}
         if effort is not None:  # as the PC: the level becomes the chat's own ("auto" is not stored)
             set_level(c, effort)
+        if council is not None:  # (the council style too: "off" removes it)
+            council_mod.set_style(c, council)
         set_level(msg, c.get("effort", "auto"))
         if versions:  # a retried reply keeps the ones before it (the PC's own code: oracle.chats)
             msg = chats_mod._with_versions(msg, [*versions, None])
@@ -2638,7 +3105,8 @@ class Fake(ScreenFake, ThreadFake):
                 user["images"] = list(item["images"])
             c["messages"].append(user)
             # (the new reply's task starts at the next await, so "done" reaches the readers first)
-            event["next"] = {"messageId": user["id"], "assistantId": self.start_reply(cid, "", item.get("effort"))}
+            event["next"] = {"messageId": user["id"],
+                             "assistantId": self.start_reply(cid, "", item.get("effort"), item.get("council"))}
         self.publish(cid, with_queue(c, event))
 
     def publish_queue(self, cid: str) -> None:
@@ -2673,9 +3141,21 @@ class Fake(ScreenFake, ThreadFake):
             if not cur or cur["state"] != "loaded":
                 raise RuntimeError("No model is ready. Pick a model from the model button in the message box, then try again.")
             msg["modelId"], msg["modelName"] = cur["id"], cur["name"]
+            style = self.council_style(c)
             if cid in self.screen_pending:  # a message from the PC in a chat with screen control on
                 self.screen_pending.discard(cid)
+                if style != "off":  # (the council sits out, as on the PC)
+                    from oracle import council as council_mod
+
+                    msg["notices"] = [council_mod.NOTICE_SCREEN]
                 await self.screen_reply(c, msg)
+                return
+            spoken = next((m for m in reversed(c["messages"]) if m["role"] == "user"), {}).get("spoken") is True
+            if style != "off" and spoken:  # (a voice conversation: the council sits out, as on the PC)
+                from oracle import council as council_mod
+
+                msg["notices"] = [council_mod.NOTICE_SPOKEN]
+            elif style != "off" and await self.council_reply(cid, msg, style, prompt):
                 return
             t0 = time.monotonic()
             thinking_ms = 0
@@ -3341,6 +3821,10 @@ def create_app(fake: Fake) -> web.Application:
                            "starred": False, "tools": {"web": web_on, "webBy": "pc" if from_pc(request) else "device"}}
         if project_id:
             fake.chats[cid]["projectId"] = project_id
+        if "council" in fake.features and fake.settings.get("council") is not False:
+            from oracle import council as council_mod  # (Oracle 2.3: the style of councilDefault)
+
+            council_mod.set_style(fake.chats[cid], fake.settings.get("councilDefault") or "off")
         if tools.get("screen") is True:
             fake.screen_armed.add(cid)
             fake.emit()
@@ -3390,11 +3874,15 @@ def create_app(fake: Fake) -> web.Application:
         elif not from_pc(request) and ("systemPrompt" in data or isinstance(tools, dict)):
             dev = device_for(request)
             fake.screen_disarm(c["id"], f"Switched off: this chat was changed from {(dev or {}).get('name') or 'another device'}.")
-        problem = effort_problem(data)
+        problem = effort_problem(data) or fake.council_problem(data)
         if problem:
             return problem
         if data.get("effort") is not None:
             set_level(c, data["effort"])
+        if data.get("council") is not None:
+            from oracle import council as council_mod
+
+            council_mod.set_style(c, data["council"])
         return web.json_response(fake.chat_public(c["id"], from_pc(request)))
 
     @routes.delete("/api/chats/{id}")
@@ -3426,7 +3914,7 @@ def create_app(fake: Fake) -> web.Application:
         spoken = data.get("spoken", False)
         if not isinstance(spoken, bool):
             return err("“spoken” must be true or false.")
-        problem = force_problem(c, force) or effort_problem(data)
+        problem = force_problem(c, force) or effort_problem(data) or fake.council_problem(data)
         if problem:
             return problem
         await late("send")
@@ -3453,7 +3941,7 @@ def create_app(fake: Fake) -> web.Application:
         if not c["title"]:
             first = (content.strip().splitlines() or ["Image"])[0]
             c["title"] = first if len(first) <= 60 else first[:60].rsplit(" ", 1)[0] + "…"
-        aid = fake.start_reply(c["id"], force, data.get("effort"))
+        aid = fake.start_reply(c["id"], force, data.get("effort"), data.get("council"))
         return web.json_response({"message": msg, "assistantId": aid})
 
     @routes.post("/api/chats/{id}/regenerate")
@@ -3465,7 +3953,7 @@ def create_app(fake: Fake) -> web.Application:
             return err("Oracle is still writing a reply in this chat.", 409)
         data = await body(request)
         force = data.get("force", "")
-        problem = force_problem(c, force) or effort_problem(data)
+        problem = force_problem(c, force) or effort_problem(data) or fake.council_problem(data)
         if problem:
             return problem
         from oracle import chats as chats_mod
@@ -3489,7 +3977,8 @@ def create_app(fake: Fake) -> web.Application:
             elif chats_mod.has_versions(msgs[cut]):
                 versions = [v for k, v in enumerate(msgs[cut]["alts"]) if k != msgs[cut]["alt"]]
         del msgs[cut:]
-        return web.json_response({"assistantId": fake.start_reply(c["id"], force, data.get("effort"), versions)})
+        return web.json_response({"assistantId": fake.start_reply(c["id"], force, data.get("effort"), data.get("council"),
+                                                                  versions=versions)})
 
     # Message actions (Oracle 2.2), with the PC's own code for versions (oracle.chats).
     def message_at(c: dict[str, Any], message_id: str, role: str | None = None) -> int:
@@ -3636,7 +4125,7 @@ def create_app(fake: Fake) -> web.Application:
         images = [i for i in (data.get("images") or []) if isinstance(i, str) and i.startswith("data:image/")]
         if not content.strip() and not images:
             return err("Type a message or attach an image first.")
-        problem = effort_problem(data)
+        problem = effort_problem(data) or fake.council_problem(data)
         if problem:
             return problem
         queue = c.get("queue") or []
@@ -3650,6 +4139,8 @@ def create_app(fake: Fake) -> web.Application:
             item["images"] = images[:8]
         if isinstance(data.get("effort"), str):
             item["effort"] = data["effort"]
+        if isinstance(data.get("council"), str):
+            item["council"] = data["council"]
         c["queue"] = [*queue, item]
         fake.publish_queue(c["id"])
         return web.json_response(queue_out(c))
@@ -3696,7 +4187,7 @@ def create_app(fake: Fake) -> web.Application:
         if item.get("images"):
             msg["images"] = item["images"]
         c["messages"].append(msg)
-        aid = fake.start_reply(c["id"], "", item.get("effort"))
+        aid = fake.start_reply(c["id"], "", item.get("effort"), item.get("council"))
         return web.json_response({"message": msg, "assistantId": aid})
 
     @routes.get("/api/chats/{id}/stream")
@@ -4196,7 +4687,7 @@ def create_app(fake: Fake) -> web.Application:
     @routes.post("/__preview/features")
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
-        known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads")
+        known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council")
         fake.features = [f for f in request.query.get("list", "").split(",") if f in known]
         fake.emit()
         return web.json_response({"features": fake.features})
@@ -4457,6 +4948,8 @@ def create_app(fake: Fake) -> web.Application:
                     # A stale page listing a folder the PC removed meanwhile didn't add it: reload.
                     stale = loaded is not fake.settings and added <= {f.strip() for f in loaded["modelFolders"]}
                     return err(MSG_SETTINGS_STALE, 409) if stale else err(MSG_PC_ONLY_FOLDERS, 403)
+        if (problem := fake.council_settings_problem(changed)) is not None:
+            return problem
         if changed.get("screenControl") is True and not fake.settings.get("screenControl") and not fake.screen["checked"]:
             return err(MSG_CHECK_PC_FIRST, 409)  # (on the PC, Oracle then asks with a native question: Yes here)
         if changed.get("screenControl") is False and fake.settings.get("screenControl") is True:
