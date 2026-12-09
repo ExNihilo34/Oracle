@@ -167,12 +167,13 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: The real app on an emulator (Pixel, Android 15)
+      - name: The real app on an emulator (Pixel 7 size, Android 15)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
-          target: google_apis
+          # The plain image: no Google apps busy in the background (they stall a CI emulator).
+          target: default
           profile: pixel_7
           cores: 4
           ram-size: 4096M
