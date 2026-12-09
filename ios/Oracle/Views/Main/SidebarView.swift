@@ -16,6 +16,7 @@ struct SidebarView: View {
             if app.hasProjects {
                 projectsRow
             }
+            phoneSection
             listContent
         }
         .listStyle(.plain)
@@ -62,7 +63,85 @@ struct SidebarView: View {
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 4, leading: Theme.Space.xs, bottom: 4, trailing: Theme.Space.xs))
         .listRowSeparator(.hidden)
-        .listRowBackground(rowBackground(selected: app.chat.isEmpty))
+        .listRowBackground(rowBackground(selected: app.surface == .pc ? app.chat.isEmpty : app.phone.isEmpty))
+    }
+
+    /// The chats kept on this iPhone (offline mode), above the PC's chats.
+    @ViewBuilder
+    private var phoneSection: some View {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chats = app.phone.chats.filter { chat in
+            needle.isEmpty || chat.title.localizedCaseInsensitiveContains(needle) || chat.preview.localizedCaseInsensitiveContains(needle)
+        }
+        if !chats.isEmpty {
+            SectionLabel(title: PhoneRules.Words.place)
+            ForEach(chats) { chat in
+                phoneRow(chat)
+            }
+        }
+    }
+
+    private func phoneRow(_ chat: PhoneChat) -> some View {
+        let isCurrent = app.surface == .phone && app.phone.chat.id == chat.id
+        let ref = ChatRef(id: chat.id, title: chat.title, onPhone: true)
+        return Button {
+            app.openPhoneChat(chat.id)
+            didNavigate()
+        } label: {
+            HStack(spacing: Theme.Space.xs) {
+                Image(systemName: "iphone")
+                    .font(.caption.weight(Theme.iconWeight))
+                    .foregroundStyle(Theme.textTertiary)
+                    .accessibilityHidden(true)
+                Text(verbatim: chat.title)
+                    .font(.subheadline)
+                    .foregroundStyle(isCurrent ? Theme.text : Theme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: Theme.Space.xs)
+                if isCurrent && app.phone.isGenerating {
+                    PulsingDot(color: Theme.accent, size: 6)
+                        .accessibilityLabel("Writing a reply")
+                }
+            }
+            .padding(.horizontal, Theme.Space.sm)
+            .frame(minHeight: 40)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(Text(verbatim: "\(chat.title), on this iPhone"))
+            .accessibilityAddTraits(isCurrent ? [.isSelected, .isButton] : [.isButton])
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 1, leading: Theme.Space.xs, bottom: 1, trailing: Theme.Space.xs))
+        .listRowSeparator(.hidden)
+        .listRowBackground(rowBackground(selected: isCurrent))
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                app.deleting = ref
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            .tint(Theme.danger)
+            Button {
+                app.beginRename(ref)
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+            .tint(Theme.textTertiary)
+        }
+        .contextMenu {
+            Button {
+                app.beginRename(ref)
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+            Divider()
+            Button(role: .destructive) {
+                app.deleting = ref
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
     }
 
     /// Projects (PCs that list "projects"): opens the Projects sheet.
@@ -146,7 +225,7 @@ struct SidebarView: View {
     }
 
     private func chatRow(_ chat: ChatSummary) -> some View {
-        let isCurrent = app.chat.chatId == chat.id
+        let isCurrent = app.surface == .pc && app.chat.chatId == chat.id
         let ref = ChatRef(id: chat.id, title: chat.displayTitle)
         return Button {
             app.openChat(chat.id)
@@ -214,7 +293,7 @@ struct SidebarView: View {
     }
 
     private func startNewChat() {
-        app.newChat()
+        app.startNewChat()
         didNavigate()
     }
 

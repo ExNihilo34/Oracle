@@ -23,6 +23,22 @@ struct MainView: View {
             ModelPickerSheet()
                 .environment(app)
         }
+        .sheet(isPresented: $app.showPhoneModels) {
+            NavigationStack {
+                PhoneModelsView(showsDone: true)
+            }
+            .modifier(ToastHost())
+            .presentationBackground(Theme.bg)
+            .environment(app)
+        }
+        .sheet(isPresented: $app.showPhoneIntro) {
+            NavigationStack {
+                PhoneModelsView(showsDone: true, intro: true)
+            }
+            .modifier(ToastHost())
+            .presentationBackground(Theme.bg)
+            .environment(app)
+        }
         .sheet(isPresented: $app.showProjects) {
             ProjectsSheet()
                 .environment(app)
@@ -55,7 +71,11 @@ struct MainView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { ref in
-            Text("“\(ref.title)” will be deleted from your PC and all your devices.")
+            if ref.onPhone {
+                Text("“\(ref.title)” will be deleted from this iPhone.")
+            } else {
+                Text("“\(ref.title)” will be deleted from your PC and all your devices.")
+            }
         }
         // Sheets show the toast themselves (they cover this screen), so it is hidden here meanwhile.
         .modifier(ToastHost(topPadding: 52, isActive: !app.sheetShown))
@@ -83,6 +103,21 @@ struct MainView: View {
     }
 }
 
+/// The chat on screen: one on the PC, or one running on this iPhone (offline mode).
+private struct ChatSurface: View {
+    @Environment(AppModel.self) private var app
+    var onOpenSidebar: (() -> Void)?
+
+    var body: some View {
+        switch app.surface {
+        case .pc:
+            ChatScreen(onOpenSidebar: onOpenSidebar)
+        case .phone:
+            PhoneChatScreen(onOpenSidebar: onOpenSidebar)
+        }
+    }
+}
+
 // MARK: - iPad
 
 private struct SplitShell: View {
@@ -94,7 +129,7 @@ private struct SplitShell: View {
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
         } detail: {
             NavigationStack {
-                ChatScreen(onOpenSidebar: nil)
+                ChatSurface(onOpenSidebar: nil)
             }
         }
         .navigationSplitViewStyle(.balanced)
@@ -116,7 +151,7 @@ private struct DrawerShell: View {
             let shown = openAmount(width: width)
             ZStack(alignment: .leading) {
                 NavigationStack {
-                    ChatScreen(onOpenSidebar: openDrawer)
+                    ChatSurface(onOpenSidebar: openDrawer)
                 }
                 .offset(x: shown)
                 .accessibilityHidden(isOpen)
