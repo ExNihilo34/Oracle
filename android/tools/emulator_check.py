@@ -73,6 +73,11 @@ def wait_for(words: str, seconds: float = 30) -> str:
         xml = screen()
         if words in xml:
             return xml
+        if "isn&apos;t responding" in xml or "isn't responding" in xml:
+            # A slow emulator's own apps (the launcher) can stall just after booting: let them be.
+            point = find(xml, text="Wait")
+            if point:
+                adb("shell", "input", "tap", str(point[0]), str(point[1]))
         time.sleep(1.5)
     raise SystemExit(f'"{words}" never showed up. On screen:\n{words_on(xml)}\nThe stand-in said:\n{stand_in_log()}')
 
