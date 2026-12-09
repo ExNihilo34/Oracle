@@ -120,16 +120,31 @@ def main() -> None:
     time.sleep(1)
     shot(out, "4-chats")
     tap(xml, desc="Settings")
-    wait_for("Updates for this app".upper(), 20)
+    wait_for("CONNECTION", 20)
     time.sleep(1)
     shot(out, "5-settings")
+    for _ in range(4):
+        adb("shell", "input", "swipe", "540", "1800", "540", "600", "300")
+        time.sleep(1)
+    wait_for("UPDATES FOR THIS APP", 10)
+    shot(out, "6-settings-updates")
     adb("shell", "input", "keyevent", "4")  # Back
+    time.sleep(2)
+
+    xml = screen()
+    tap(xml, desc="Chats")
+    xml = wait_for('text="Projects"', 20)
+    tap(xml, text="Projects")
+    wait_for("New project", 20)
+    time.sleep(2)
+    shot(out, "7-projects")
+    adb("shell", "input", "keyevent", "4")
     time.sleep(2)
 
     problem = crashed()
     if problem:
         raise SystemExit("The app crashed:\n" + problem)
-    print("The app connected, sent a message and opened its screens without crashing.")
+    print("The app connected, sent a message and opened Settings and Projects without crashing.")
 
 
 if __name__ == "__main__":

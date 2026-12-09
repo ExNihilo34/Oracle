@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import com.exnihilo34.oracle.OracleApp
 import com.exnihilo34.oracle.core.Phase
@@ -79,8 +80,10 @@ fun OracleRoot(app: OracleApp, openUpdates: MutableStateFlow<Boolean>) {
             openUpdates.value = false
         }
     }
+    val covered = nav.stack.isNotEmpty() && phase == Phase.MAIN
     Box(Modifier.fillMaxSize().background(O.bg)) {
-        AnimatedContent(phase, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "phase") { shown ->
+        // A screen on top hides the chat from TalkBack too.
+        AnimatedContent(phase, modifier = if (covered) Modifier.clearAndSetSemantics {} else Modifier, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "phase") { shown ->
             when (shown) {
                 Phase.CONNECT -> ConnectScreen(app)
                 Phase.MAIN -> MainScreen(app, nav)
