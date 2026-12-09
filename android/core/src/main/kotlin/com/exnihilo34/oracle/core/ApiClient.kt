@@ -158,17 +158,10 @@ class ApiClient(val baseUrl: String, val token: String?, userAgent: String = "Or
         performBytes(request(method, path, body), if (long) longClient else client)
 
     private suspend fun performBytes(req: Request, using: OkHttpClient): ByteArray {
-        val call = using.newCall(req)
-        val response = call.await()
-        response.use { r ->
-            val data = try {
-                r.body?.bytes() ?: ByteArray(0)
-            } catch (e: IOException) {
-                throw map(e)
-            }
-            check(r.code, data)
-            return data
-        }
+        // The body is read inside OkHttp's background callback: Android forbids socket reads on the main thread.
+        val (code, data) = using.newCall(req).awaitBytes()
+        check(code, data)
+        return data
     }
 
     /** Opens an SSE endpoint and emits the payload of every `data:` line (lines end at LF only). */
@@ -226,14 +219,21 @@ class ApiClient(val baseUrl: String, val token: String?, userAgent: String = "Or
     }
 }
 
-private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
+/** Runs the call and reads the whole answer on OkHttp's own thread; returns the status and the body. */
+private suspend fun Call.awaitBytes(): Pair<Int, ByteArray> = suspendCancellableCoroutine { cont ->
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
             if (!cont.isCancelled) cont.resumeWithException(ApiClient.map(e))
         }
 
         override fun onResponse(call: Call, response: Response) {
-            cont.resume(response)
+            val result = try {
+                response.use { r -> r.code to (r.body?.bytes() ?: ByteArray(0)) }
+            } catch (e: IOException) {
+                if (!cont.isCancelled) cont.resumeWithException(ApiClient.map(e))
+                return
+            }
+            cont.resume(result)
         }
     })
     cont.invokeOnCancellation {
