@@ -18,6 +18,11 @@ settings:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
+# llama.cpp for offline mode (the official prebuilt XCFramework, see Packages/LlamaCpp).
+packages:
+  LlamaCpp:
+    path: Packages/LlamaCpp
+
 targets:
   Oracle:
     type: application
@@ -28,6 +33,8 @@ targets:
       # automatically. Oracle-Info.plist lives next to this file, outside the folder.
       - path: Oracle
         type: syncedFolder
+    dependencies:
+      - package: LlamaCpp
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.exnihilo34.oracle

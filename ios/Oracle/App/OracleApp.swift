@@ -1,7 +1,21 @@
 import SwiftUI
+import UIKit
+
+/// Hands iOS's "your background download finished" wake-up to the model downloads.
+final class OracleAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        guard identifier == PhoneDownloads.sessionId else {
+            completionHandler()
+            return
+        }
+        PhoneDownloads.backgroundCompletion = completionHandler
+    }
+}
 
 @main
 struct OracleApp: App {
+    @UIApplicationDelegateAdaptor(OracleAppDelegate.self) private var delegate
     @State private var model = AppModel()
 
     var body: some Scene {
