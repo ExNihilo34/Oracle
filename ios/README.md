@@ -83,6 +83,37 @@ If it says **"Can't reach your PC"**: check that the PC is on and awake (not asl
 is running on it, that Tailscale is on (on both devices), and that remote access is turned on in
 Oracle.
 
+## Offline mode: a model on the iPhone itself
+
+When the iPhone can't reach your PC (no Tailscale, PC asleep, no signal), Oracle can answer with
+a small model that runs **on the iPhone**, with no connection at all. It needs an iPhone with
+8 GB of memory: iPhone 15 Pro, 15 Pro Max, or any iPhone 16 or newer.
+
+1. Open **Settings → Offline mode** (or tap **Set up offline mode** in the "Reconnecting to your
+   PC…" banner).
+2. Tap **Download** next to **Qwen 3.5 4B** (2.7 GB, recommended) or **Qwen 3.5 2B** (1.3 GB,
+   about twice as fast, a little less smart). Downloads use Wi-Fi only and keep going while
+   Oracle is in the background.
+3. That's it. Under **Who answers**:
+   * **Automatic** (the default): your PC answers when the iPhone can reach it. When it has been
+     out of reach for a few seconds, a new chat opens on the iPhone by itself, keeping what you
+     had typed. When the PC is back, a banner offers **New chat on your PC**.
+   * **Always this iPhone**: every new chat runs on the iPhone.
+   * **Only my PC**: Oracle never switches by itself.
+
+You always see which one is answering: a chat on the iPhone says **On this iPhone · Qwen 3.5 4B**
+at the top, on every reply and under the message box. Its chats are listed under **On this
+iPhone** in the chat list and are kept on the iPhone only (your PC never sees them).
+
+**Think before answering** (in the same screen) makes the model reason first: slower, better at
+puzzles and maths. A model on an iPhone is much smaller than your PC's: good for quick
+questions, drafting and summaries; it can't search the web, read files or use projects, and long
+replies warm the phone. iPhones don't let apps use the graphics chip in the background, so a
+reply stops if you leave Oracle while it is being written.
+
+The model runs with [llama.cpp](https://github.com/ggml-org/llama.cpp) on the iPhone's graphics
+chip. Xcode downloads llama.cpp by itself (about 70 MB) the first time you open the project.
+
 ## The paid option ($99 per year)
 
 Apple's **Developer Program** costs **99 US dollars per year**. With it, installed from Xcode
@@ -105,8 +136,15 @@ Oracle now has its own icon on the Home Screen and opens full-screen like an app
 
 * Project: `Oracle.xcodeproj` (hand-written, Xcode 16+ format with synchronized `Oracle/` and
   `OracleTests/` folders, so new Swift files are picked up automatically). App target `Oracle`,
-  bundle id `com.exnihilo34.oracle`, iOS 17.0+, iPhone and iPad, Swift 5 language mode, no
-  third-party packages. Unit-test target `OracleTests`, hosted in the app.
+  bundle id `com.exnihilo34.oracle`, iOS 17.0+, iPhone and iPad, Swift 5 language mode. One
+  package: `Packages/LlamaCpp`, a local Swift package that wraps llama.cpp's official prebuilt
+  XCFramework (a binary target pinned by tag and checksum; `import llama`). To update it, change
+  the tag and checksum there; CI's "Check the llama.cpp download" step prints the right checksum.
+* Offline mode lives in `Oracle/OnDevice/` (`PhoneRules` = the pure rules OracleTests check,
+  `LlamaEngine` = llama.cpp on a serial queue, `PhoneDownloads` = background downloads,
+  `PhoneStore` = the iPhone's own chats, `PhoneBrain` = the state) and `Oracle/Views/Phone/`.
+  CI downloads a 1 MB model (`stories260K.gguf`) so `PhoneRulesTests` runs the engine for real
+  (`TEST_RUNNER_ORACLE_TINY_GGUF`); without it that test is skipped. Unit-test target `OracleTests`, hosted in the app.
 * `Oracle-Info.plist` (next to the project, outside the synchronized folder) only holds the App
   Transport Security exceptions for plain-HTTP fallback addresses (Tailscale `100.64.0.0/10`
   and home-network ranges); all other Info.plist keys come from `INFOPLIST_KEY_*` build settings.

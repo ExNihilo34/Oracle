@@ -275,13 +275,27 @@ private struct ConnectionBanner: View {
                 Text("Reconnecting to your PC…")
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
+                if app.phone.mode != .pc || app.phone.hasModel {
+                    // Offline mode: answer on this iPhone instead (or get a model for it).
+                    Button {
+                        app.usePhone()
+                    } label: {
+                        Text(app.phone.hasModel ? "Use this iPhone" : "Set up offline mode")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                            .frame(minHeight: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, Theme.Space.xxs)
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
             .background(Theme.surface)
             .overlay(alignment: .bottom) { Hairline() }
-            .transition(.move(edge: .top).combined(with: .opacity))
-            .accessibilityElement(children: .combine)
+            .transition(.move(edge: .top).containd(with: .opacity))
+            .accessibilityElement(children: .contain)
         }
     }
 }

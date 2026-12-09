@@ -81,6 +81,35 @@ jobs:
               ;;
           esac
 
+      # Offline mode runs llama.cpp on the iPhone: the official prebuilt XCFramework, which
+      # Xcode downloads through ios/Packages/LlamaCpp. Its checksum must match the download.
+      - name: Check the llama.cpp download (offline mode)
+        working-directory: ios
+        run: |
+          manifest=Packages/LlamaCpp/Package.swift
+          url="$(grep -o 'https://[^"]*xcframework.zip' "$manifest")"
+          want="$(grep -o 'checksum: "[0-9a-f]*"' "$manifest" | cut -d'"' -f2)"
+          curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/llama-xcframework.zip"
+          got="$(shasum -a 256 "$RUNNER_TEMP/llama-xcframework.zip" | cut -d' ' -f1)"
+          echo "url:      $url"
+          echo "manifest: $want"
+          echo "download: $got"
+          unzip -l "$RUNNER_TEMP/llama-xcframework.zip" | head -n 12
+          if [ "$want" != "$got" ]; then
+            echo "::error::$manifest has checksum $want, but the download's is $got."
+            exit 1
+          fi
+
+      # A tiny model (1 MB) so the unit tests run the offline-mode engine for real. Without it
+      # that one test is skipped.
+      - name: Get a tiny model for the engine test
+        id: tiny
+        continue-on-error: true
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/stories260K.gguf" \
+            https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
+          echo "path=$RUNNER_TEMP/stories260K.gguf" >> "$GITHUB_OUTPUT"
+
       - name: Check that the hand-written project loads
         id: load
         continue-on-error: true
@@ -160,6 +189,8 @@ jobs:
         working-directory: ios
         env:
           UDID: ${{ steps.simulator.outputs.udid }}
+          # xcodebuild hands TEST_RUNNER_* variables to the tests without the prefix.
+          TEST_RUNNER_ORACLE_TINY_GGUF: ${{ steps.tiny.outputs.path }}
         run: |
           set -o pipefail
           if [ -z "$UDID" ]; then
