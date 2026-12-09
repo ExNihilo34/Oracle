@@ -30,6 +30,12 @@ object TalkRules {
         const val READ_SETUP_TITLE = "Hear replies read aloud?"
         const val NOTHING_TO_READ = "There is nothing to read aloud in this reply."
         const val SPEECH_FAILED = "Oracle couldn't say that. Please try again."
+        const val HOLD_INTERRUPT = "Hold the circle to interrupt and talk."
+        const val HOLD_LONGER = "Hold the circle the whole time you talk."
+        const val UNMUTE = "Turn the microphone back on"
+        const val INTERRUPT = "Stop speaking"
+        const val SEND_NOW = "Send now"
+        const val MUTE = "Turn the microphone off"
 
         fun setupMessage(parts: String) =
             "To talk with Oracle, your PC downloads $parts once. Everything you say and everything Oracle says stays on your PC."

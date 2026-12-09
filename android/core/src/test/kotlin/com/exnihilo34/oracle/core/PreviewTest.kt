@@ -118,10 +118,49 @@ class PreviewTest {
     }
 
     @Test
+    fun voiceTypingWritesWhatWasSaid() = preview {
+        paired()
+        val dictation = Dictation(session, scope, LoudMicrophone())
+        var error = ""
+        dictation.start { error = it }
+        assertEquals("", error)
+        until("listening") { dictation.state.value.phase == DictationState.Phase.LISTENING }
+        until("words") { dictation.state.value.spoken.isNotEmpty() }
+        val text = dictation.finish()
+        assertTrue(text.isNotEmpty(), "heard nothing")
+        assertEquals(DictationState.Phase.IDLE, dictation.state.value.phase)
+    }
+
+    @Test
+    fun oraclesVoiceIsAWavFile() = preview {
+        paired()
+        val data = session.api!!.bytes("POST", "/api/speech", body("text" to "Hello there."), "audio/wav")
+        val pcm = Pcm.fromWav(data)
+        assertTrue(pcm.durationMs > 50)
+    }
+
+    @Test
     fun signOutGoesBackToConnect() = preview {
         paired()
         session.signOut()
         assertEquals(Phase.CONNECT, session.phase.value)
         assertEquals(null, session.api)
     }
+}
+
+/** A microphone that "talks": loud audio, as the fake PC hears three words a second of it. */
+class LoudMicrophone : Microphone {
+    @Volatile private var running = false
+    override suspend fun allowed() = true
+    override fun start(onSamples: (ShortArray, Int) -> Unit) {
+        running = true
+        Thread {
+            val buffer = ShortArray(1600) { (if (it % 2 == 0) 12000 else -12000).toShort() }
+            while (running) {
+                onSamples(buffer, buffer.size)
+                Thread.sleep(100)
+            }
+        }.start()
+    }
+    override fun stop() { running = false }
 }
