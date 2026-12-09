@@ -140,6 +140,8 @@ Oracle now has its own icon on the Home Screen and opens full-screen like an app
   package: `Packages/LlamaCpp`, a local Swift package that wraps llama.cpp's official prebuilt
   XCFramework (a binary target pinned by tag and checksum; `import llama`). To update it, change
   the tag and checksum there; CI's "Check the llama.cpp download" step prints the right checksum.
+  llama.cpp's prebuilt XCFramework has no iOS Simulator slice, so run the app on a real iPhone
+  (or a Mac "Designed for iPad" run). CI makes a Simulator slice for itself (see ios.yml).
 * Offline mode lives in `Oracle/OnDevice/` (`PhoneRules` = the pure rules OracleTests check,
   `LlamaEngine` = llama.cpp on a serial queue, `PhoneDownloads` = background downloads,
   `PhoneStore` = the iPhone's own chats, `PhoneBrain` = the state) and `Oracle/Views/Phone/`.

@@ -100,6 +100,41 @@ jobs:
             exit 1
           fi
 
+      # llama.cpp's prebuilt XCFramework has iPhone and Mac slices but none for the iOS
+      # Simulator, which this job builds and tests on. For CI only, the iPhone slice is re-marked
+      # as a Simulator one (same arm64 code; Apple-silicon runners run it) and the package is
+      # pointed at that local copy. What owners build for their iPhone is the official download.
+      - name: Add an iOS Simulator slice to llama.cpp (CI only)
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/llama-sim"
+          rm -rf "$work" && mkdir -p "$work/sim"
+          unzip -q "$RUNNER_TEMP/llama-xcframework.zip" -d "$work"
+          official="$(find "$work" -maxdepth 3 -name llama.xcframework -type d | head -n 1)"
+          ls "$official"
+          cp -R "$official/ios-arm64/llama.framework" "$work/sim/"
+          binary="$work/sim/llama.framework/llama"
+          lipo -info "$binary"
+          xcrun vtool -set-build-version 7 17.0 17.0 -replace -output "$binary.sim" "$binary"
+          mv "$binary.sim" "$binary"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleSupportedPlatforms:0 iPhoneSimulator" "$work/sim/llama.framework/Info.plist" || true
+          codesign --force --sign - "$work/sim/llama.framework"
+          xcodebuild -create-xcframework \
+            -framework "$official/ios-arm64/llama.framework" \
+            -framework "$work/sim/llama.framework" \
+            -output Packages/LlamaCpp/llama.xcframework
+          python3 - <<'PY'
+          import re, pathlib
+          manifest = pathlib.Path("Packages/LlamaCpp/Package.swift")
+          text = manifest.read_text()
+          text, n = re.subn(r'\.binaryTarget\(\s*name: "llama",\s*url: "[^"]+",\s*checksum: "[0-9a-f]+"\s*\)',
+                            '.binaryTarget(name: "llama", path: "llama.xcframework")', text)
+          assert n == 1, "Package.swift: the llama binary target was not found"
+          manifest.write_text(text)
+          PY
+          cat Packages/LlamaCpp/Package.swift | tail -n 8
+
       # A tiny model (1 MB) so the unit tests run the offline-mode engine for real. Without it
       # that one test is skipped.
       - name: Get a tiny model for the engine test
@@ -131,7 +166,24 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/dd-handwritten" \
             CODE_SIGNING_ALLOWED=NO \
+            EXCLUDED_ARCHS=x86_64 \
             build 2>&1 | tee "$RUNNER_TEMP/build-handwritten.log"
+
+      # What owners install: the app for a real iPhone (arm64, the official llama.cpp slice).
+      - name: Build for a real iPhone (no signing)
+        if: steps.handwritten.outcome == 'success'
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Oracle.xcodeproj \
+            -scheme Oracle \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd-device" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/build-device.log"
 
       - name: Pick a simulated iPhone for the tests
         id: simulator
@@ -205,6 +257,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/dd-handwritten" \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO \
+            EXCLUDED_ARCHS=x86_64 \
             test 2>&1 | tee "$RUNNER_TEMP/test-handwritten.log"
 
       # Diagnosis only: its result never makes the job pass.
@@ -227,6 +280,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/dd-xcodegen" \
             CODE_SIGNING_ALLOWED=NO \
+            EXCLUDED_ARCHS=x86_64 \
             build 2>&1 | tee "$RUNNER_TEMP/build-xcodegen.log"
 
       - name: Report what was built
