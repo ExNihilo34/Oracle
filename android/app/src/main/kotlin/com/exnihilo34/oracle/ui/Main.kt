@@ -35,6 +35,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,6 +90,15 @@ fun MainScreen(app: OracleApp, nav: Nav) {
     val chat by session.chat.collectAsState()
     var ask by remember { mutableStateOf<ChatAsk?>(null) }
     val wide = LocalConfiguration.current.screenWidthDp >= 840
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    // Opening the chats puts the keyboard away, so it never covers the bottom of the drawer.
+    LaunchedEffect(drawer.targetValue) {
+        if (drawer.targetValue == DrawerValue.Open) {
+            focus.clearFocus()
+            keyboard?.hide()
+        }
+    }
 
     val sidebar: @Composable () -> Unit = {
         Sidebar(app, onClose = { scope.launch { drawer.close() } }, onAsk = { ask = it }, nav = nav)
