@@ -31,7 +31,7 @@ def screen() -> str:
 def shot(out: Path, name: str) -> None:
     data = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=60).stdout
     (out / f"{name}.png").write_bytes(data)
-    print(f"screenshot {name}.png ({len(data)} bytes)")
+    print(f"{time.strftime('%H:%M:%S')} screenshot {name}.png ({len(data)} bytes)", flush=True)
 
 
 def crashed() -> str:
@@ -60,7 +60,10 @@ def words_on(xml: str) -> str:
 
 def stand_in_log() -> str:
     log = Path("preview.log")
-    return log.read_text(errors="replace")[-3000:] if log.exists() else ""
+    text = log.read_text(errors="replace")[-3000:] if log.exists() else ""
+    devices = adb("devices", check=False)
+    tail = adb("logcat", "-d", "-t", "120", check=False)
+    return f"{text}\nadb devices:\n{devices}\nLast lines of the phone's log:\n{tail}"
 
 
 def wait_for(words: str, seconds: float = 30) -> str:
