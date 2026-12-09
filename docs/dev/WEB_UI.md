@@ -357,7 +357,12 @@ Desktop (≥ 900 px):
   control of the same row; after Save or Cancel on the row's Edit; when the row went away (Remove,
   or it went out by itself) on the same control of the next row, else the one before; after
   `Send now`, and when no row is left, in the message box. On a phone the edit box is 16 px and
-  every button 44 px to a finger.
+  every button 44 px to a finger. The PC's answer to the page's own change shows at once; its
+  news on the reply's stream can come later (behind the reply's words), so until the stream has
+  caught up with that change (4 s at most, `ownQueueWait` / `streamQueueNews` in
+  `ui/queuestate.js`) older news is skipped: a row just added never blinks away, and an edit box
+  isn't closed by news from before it (2.2.1; the smoke test's queue part runs its first two steps
+  with `/__preview/delay?what=queue`).
 * **Unsaved model settings** ask "Save your changes?" (Save / Discard / Cancel) on every way out
   of the page: Done, the X, Esc, a click outside, another tab, Ctrl+Shift+O, and the browser's
   Back (the address is put back first, see `holdSettingsRoute` in `app.js`).
@@ -779,6 +784,14 @@ reply's script); `ui/speaker.js` plays sentences (fetching the next while one pl
 * **The button** (`.talk-start`, a 32 px accent circle with a sound wave) takes Send's place while
   the message box is empty and nothing is being written. The first press asks once (`Set up voice
   conversations?`, with what is missing and its size).
+* **On a project's page** (2.2.1) the box has the button too; the conversation goes where a typed
+  message would. **Project chat**: the chat column opens the project chat (found, or made the
+  first time) and the conversation starts there. **New chat**: the new-chat screen, its top bar
+  `Project / New chat`, with the switches and Thinking level chosen on the page; the chat is made
+  in the project when the person first speaks (or sends), so ending before that leaves no empty
+  chat. The press only wakes the sound (`readyTalk`: phones allow sound only after a press); the
+  conversation starts when the chat column shows. Leaving for Projects ends any conversation,
+  microphone included, also one on the new-chat screen before a word was said.
 * **The panel** (`.talk`) takes the message box's place: the microphone switch (danger tint when
   paused), the circle (`.talk-orb`: a ring while listening; filled and growing with the voice while
   the person talks or Oracle speaks; breathing while Oracle writes; grey while paused), the title
@@ -791,7 +804,9 @@ reply's script); `ui/speaker.js` plays sentences (fetching the next while one pl
   (the voices, each with a sample to hear, and `Speed`: Slow, Unhurried, Natural, Brisk).
 * **Smoke test**: part `talk` plays a whole conversation with the fake microphone and
   `tools/ui_preview.py`'s fake voice: the setup question, turns, the spoken reply, interrupting,
-  pausing, Hold to talk, Read aloud and Settings → Voice, on a desktop and a phone.
+  pausing, a project's page (project chat; a new chat made only once something is said; the
+  microphone let go on leaving), Hold to talk, Read aloud and Settings → Voice, on a desktop and a
+  phone.
 
 ## Oracle 2.2: message actions and a steady page
 

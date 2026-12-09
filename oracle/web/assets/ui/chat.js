@@ -16,10 +16,10 @@ import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workL
 import { webState, newChatTools, resetDraftTools } from './toolsmenu.js';
 import { effortBody, effortSupported, chatLevel, adoptLevel, resetDraftEffort, retryLabel, isLevel } from './effort.js';
 import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './chatops.js';
-import { projectsSupported, projectName } from './projectops.js';
+import { projectsSupported, projectName, loadProjects } from './projectops.js';
 import { openMoveDialog, filesOnChat } from './projects.js';
 import { createQueue } from './queue.js';
-import { queueOf, T as QUEUE_T } from './queuestate.js';
+import { queueOf, ownQueueWait, streamQueueNews, T as QUEUE_T } from './queuestate.js';
 import { mountArtifactPanel } from './artifacts.js';
 import { parseArtifacts, titleKey, kindOf } from './artifactparse.js';
 import { kindOf as chatKind, oracleNote, canRegenerate, stateOf as threadState, T as THREAD_T } from './threadstate.js';
@@ -207,6 +207,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   let pendingStop = false;
   let opening = null; // the chat being loaded by openChat (a promise), null when none is
   let ownUntil = 0; // until then, news about the open chat in the chat list is this page's own doing
+  // The new chat on the new-chat screen is made in this project (its id): a voice conversation
+  // started on the project's page, for a new chat there (talkNew). '' for an ordinary new chat.
+  let newIn = '';
+  let askedFor = ''; // the project the top bar asked the list for (see renderTopbar)
+  let queueWait = null; // the stream has yet to catch up with this page's own change of the queue (ownQueue)
 
   // The conversation's scrollbar gutters (one on each side) narrow its text column; the composer
   // below has no scrollbar, so it gets the same amount as padding and both share their edges.
@@ -225,12 +230,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     newBtnDesktop.hidden = !collapsed;
     topMark.hidden = !collapsed;
     const own = inChat ? chatKind(chat) : '';
+    // (A new chat that will be made in a project: "Project / New chat", nothing to rename yet.)
+    const drafting = !inChat && !!newIn;
     if (!renaming) {
-      titleBtn.hidden = !inChat;
+      titleBtn.hidden = !inChat && !drafting;
       titleMenuBtn.hidden = !inChat || own === 'project-chat';
-      titleText.textContent = inChat ? chatTitle(chat) : '';
-      titleBtn.disabled = own === 'project-chat';
-      if (own === 'project-chat') titleBtn.removeAttribute('data-tip');
+      titleText.textContent = inChat ? chatTitle(chat) : drafting ? 'New chat' : '';
+      titleBtn.disabled = own === 'project-chat' || drafting;
+      if (own === 'project-chat' || drafting) titleBtn.removeAttribute('data-tip');
       else titleBtn.dataset.tip = 'Rename';
     }
     threadBar.render(inChat ? chat : null);
@@ -238,7 +245,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const words = own === 'project-chat' ? THREAD_T.placeholder
       : own === 'thread' ? (threadState(chat) === 'waiting' ? 'Type your answer' : 'Write to this thread') : 'How can I help you today?';
     if (box && box.placeholder !== words) box.placeholder = words;
-    const project = inChat && chat.projectId && projectsSupported() ? state.projects.find((p) => p.id === chat.projectId) : null;
+    const projectId = inChat ? chat.projectId : drafting ? newIn : '';
+    const project = projectId && projectsSupported() ? state.projects.find((p) => p.id === projectId) : null;
+    if (projectId && !project && projectsSupported() && askedFor !== projectId) {
+      // (A project made since the list was fetched, on another device, or the page was opened at
+      // its address: the list is asked for again, once, and the name shows when it is there.)
+      askedFor = projectId;
+      loadProjects();
+    }
     crumb.hidden = !project || renaming;
     topbar.classList.toggle('in-project', !!project);
     if (project) {
@@ -1347,8 +1361,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!chat || chat.id !== chatId || !ev || typeof ev.type !== 'string') return false;
     switch (ev.type) {
       case 'snapshot':
-        chat.queue = queueOf(ev);
-        renderQueue();
+        streamQueue(chat, queueOf(ev));
         if (ev.message) {
           upsertMessage(ev.message);
           // Steps the PC already had are shown at once (a reload, a reconnect), each where it was.
@@ -1386,8 +1399,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         return false;
       }
       case 'queue':
-        chat.queue = queueOf(ev);
-        renderQueue();
+        streamQueue(chat, queueOf(ev));
         return false;
       case 'step': {
         if (!ev.step || typeof ev.step !== 'object' || typeof ev.messageId !== 'string') return false;
@@ -1425,7 +1437,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         if (!fin || !onScreen || fin.error === 'Stopped' || !(fin.content || '').startsWith(onScreen[0]) || !(fin.reasoning || '').startsWith(onScreen[1])) endTyping();
         instant = false;
         chat.generating = false;
-        chat.queue = queueOf(ev);
+        streamQueue(chat, queueOf(ev));
         scheduleRender();
         notify('chat');
         refreshOwn();
@@ -1438,8 +1450,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       case 'idle':
         endTyping();
         instant = false;
-        chat.queue = queueOf(ev);
-        renderQueue();
+        streamQueue(chat, queueOf(ev));
         if (chat.generating || chat.messages.some((m) => m.pending)) {
           chat.generating = false;
           reloadChat(chatId);
@@ -1591,18 +1602,23 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     talk.end();
     if (readingId) stopReading();
     editing = null;
+    newIn = '';
+    queueWait = null;
     dropAnchor();
   }
 
-  function openNew() {
+  /** The new-chat screen. keepDraft: the switches and level chosen for the new chat stay (they were chosen on a project's page for it). */
+  function openNew({ keepDraft = false } = {}) {
     stopStream();
     endTyping();
     leaveChat();
     instant = false;
     nodes.clear();
     gates.clear();
-    resetDraftTools();
-    resetDraftEffort(); // (a new chat starts at Auto)
+    if (!keepDraft) {
+      resetDraftTools();
+      resetDraftEffort(); // (a new chat starts at Auto)
+    }
     clear(thread);
     if (artPanel.source()) artPanel.close({ restore: false });
     set({ chat: null, chatStatus: 'idle', chatError: '' });
@@ -1618,7 +1634,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
 
   /** A project's page is shown instead: let go of the open chat (its reply goes on on the PC). */
   function park() {
-    if (!state.chat && state.chatStatus === 'idle') return;
+    if (!state.chat && state.chatStatus === 'idle') {
+      leaveChat(); // (a voice conversation on the new-chat screen ends too: its microphone is let go)
+      return;
+    }
     stopStream();
     endTyping();
     leaveChat();
@@ -1632,9 +1651,12 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
 
   /**
    * The first message of a chat started on a project's page: the page made the chat (created, in
-   * the project); it opens here and the message is sent as in any chat.
+   * the project); it opens here and the message is sent as in any chat. With no message (payload
+   * null) the chat opens for a voice conversation (talkIn), at its end as openChat would show it.
    */
   function adoptChat(created, payload) {
+    // (The level chosen on the project's page goes with the first message, or with what is said.)
+    const level = chatLevel(null);
     stopStream();
     endTyping();
     leaveChat();
@@ -1643,19 +1665,47 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     gates.clear();
     clear(thread);
     const chat = { ...created, messages: Array.isArray(created.messages) ? created.messages : [] };
+    if (!payload) adoptLevel(chat, level);
     set({ chat, chatStatus: 'ready', chatError: '', route: { name: 'chat', id: chat.id } });
     renderMode();
     navigate(`#/chat/${encodeURIComponent(chat.id)}`);
     refreshChats();
-    if (chat.generating) {
-      // (The project chat is answering a thread's report: the message waits its turn.)
-      connectStream(chat.id);
+    if (chat.generating || !payload) {
+      // (The project chat may be answering a thread's report: a message waits its turn.)
+      renderLimit = chat.messages.length > 40 ? 24 : Infinity;
+      landing = chat.generating ? 'turn' : 'end';
+      if (chat.generating) connectStream(chat.id);
       renderThread();
-      queueMessage(payload);
+      if (payload) queueMessage(payload);
     } else {
       send(payload);
     }
-    resetDraftEffort(); // (the level chosen on the project's page went with the first message)
+    resetDraftEffort();
+  }
+
+  // ---- a voice conversation started on a project's page (ui/projects.js) --------------------
+
+  /** Inside the press of its button: the conversation starts a moment later, and phones allow sound only after a press. */
+  function readyTalk() {
+    talk.unlock();
+  }
+
+  /** In the project chat (or another chat the page made or found for it): it opens here and the conversation starts. */
+  function talkIn(created) {
+    adoptChat(created, null);
+    talk.start();
+  }
+
+  /**
+   * In a new chat of the project: the new-chat screen, with the switches and level chosen on the
+   * project's page; the chat is made in the project when the person first speaks (or sends), so
+   * a conversation ended before that leaves no empty chat behind.
+   */
+  function talkNew(projectId) {
+    openNew({ keepDraft: true });
+    newIn = projectId;
+    renderTopbar();
+    talk.start();
   }
 
   /**
@@ -1715,7 +1765,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           // A switch changed in the menu before the chat existed goes with it; otherwise the PC
           // applies "On in new chats" (it does so only for an app that sends "tools").
           const tools = newChatTools();
-          created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(tools ? { tools } : {}) });
+          created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(newIn ? { projectId: newIn } : {}), ...(tools ? { tools } : {}) });
         } catch (err) {
           giveBack(err.message);
           return false;
@@ -1723,6 +1773,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         if (state.chat !== chat) { composer.restore(content, images); return false; } // the owner moved on meanwhile
         Object.assign(chat, created, { messages: chat.messages, generating: true });
         delete chat._draft;
+        newIn = '';
         resetDraftTools();
         resetDraftEffort();
         notify('chat');
@@ -1777,6 +1828,22 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     queueRows.render(chat && chat.id ? queueOf(chat) : [], !!chat?.generating);
   }
 
+  /** The PC's answer to this page's own change of the queue: shown at once (ui/queuestate.js, CATCH_UP_MS). */
+  function ownQueue(chat, queue) {
+    queueWait = ownQueueWait(queueOf(chat), queue, Date.now(), queueWait);
+    chat.queue = queue;
+    renderQueue();
+  }
+
+  /** News about the queue on the chat's stream: shown, unless it is older than the page's own change. */
+  function streamQueue(chat, queue) {
+    const news = streamQueueNews(queueWait, queue, Date.now());
+    queueWait = news.wait;
+    if (!news.apply) return;
+    chat.queue = queue;
+    renderQueue();
+  }
+
   const queuePath = (chat, item = null) => `/api/chats/${encodeURIComponent(chat.id)}/queue${item ? `/${encodeURIComponent(item.id)}` : ''}`;
 
   /** A message sent while a reply is being written waits in the chat's queue on the PC. */
@@ -1786,8 +1853,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     try {
       const res = await api.post(queuePath(chat), { content, images, ...effortBody(effort) });
       if (state.chat !== chat) return;
-      chat.queue = queueOf(res);
-      renderQueue();
+      ownQueue(chat, queueOf(res));
       if (res.sent) reloadChat(chat.id, { turn: true }); // (the reply had just finished: it went out at once)
       else announce(QUEUE_T.queued);
     } catch (err) {
@@ -1815,8 +1881,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }
     if (state.chat !== chat) return;
     instant = false;
-    chat.queue = queueOf(chat).filter((q) => q.id !== item.id);
-    renderQueue(); // (the row goes at once, and the keyboard with it to the message box)
+    ownQueue(chat, queueOf(chat).filter((q) => q.id !== item.id)); // (the row goes at once, and the keyboard with it to the message box)
     reloadChat(chat.id, { turn: true });
   }
 
@@ -1825,7 +1890,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!chat || !chat.id) return false;
     try {
       const res = await api.patch(queuePath(chat, item), { content });
-      if (state.chat === chat) { chat.queue = queueOf(res); renderQueue(); }
+      if (state.chat === chat) ownQueue(chat, queueOf(res));
       return true;
     } catch (err) {
       toast(err.message, { kind: 'error' });
@@ -1839,7 +1904,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!chat || !chat.id) return;
     try {
       const res = await api.del(queuePath(chat, item));
-      if (state.chat === chat) { chat.queue = queueOf(res); renderQueue(); }
+      if (state.chat === chat) ownQueue(chat, queueOf(res));
     } catch (err) {
       toast(err.message, { kind: 'error' });
     }
@@ -2414,6 +2479,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     newChat,
     park,
     adoptChat,
+    readyTalk,
+    talkIn,
+    talkNew,
     stop,
     resume,
     get generating() { return !!state.chat?.generating; },
