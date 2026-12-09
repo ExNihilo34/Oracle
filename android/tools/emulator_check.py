@@ -97,7 +97,7 @@ def main() -> None:
     shot(out, "1-connect")
     tap(xml, text="Connect")
 
-    xml = wait_for("How can I help you today?", 60)
+    xml = wait_for("Runs privately on your PC.", 60)
     time.sleep(2)
     shot(out, "2-new-chat")
 
