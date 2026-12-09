@@ -14,6 +14,7 @@ export const PC_ONLY_SETTINGS = Object.freeze([
   'webSearch', 'webSearchDefault', 'searxngUrl',
   'screenControl', 'screenConfirm', 'screenMaxActions', 'screenMaxMinutes', 'screenKeepDays',
   'voiceDevice',
+  'folderAsk',
 ]);
 
 /** The one line shown where a PC-only control would be. */

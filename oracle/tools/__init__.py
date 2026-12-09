@@ -89,6 +89,7 @@ class ToolContext:
     earlier_sources: list[list[Source]]  # the sources of earlier replies, newest reply first
     next_n: Callable[[], int]  # the next free source number in this reply
     update_step: Callable[..., None]  # update_step(status="waiting", ask="...") etc.
+    step_id: str = ""  # the id of the step this run reports to ("s3"); set by the loop
 
 
 class Tool(Protocol):

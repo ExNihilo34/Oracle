@@ -59,6 +59,8 @@ from oracle.tools import RunPlan, Tool, ToolContext, ToolResult, ToolSpec, clean
 from oracle.tools import loop as loop_mod
 from oracle.tools import prompt as texts
 from oracle.tools.files import ReadFileTool, SearchFilesTool
+from oracle.tools.folders import PER_TOOL as FOLDER_PER_TOOL
+from oracle.tools.folders import make_folder_tools
 from oracle.tools.web import PageError, PageReader, PageText, ReadPageTool, WebSearchTool
 
 log = logging.getLogger(__name__)
@@ -71,6 +73,10 @@ MSG_WEB_MASTER_OFF = "Web search is turned off in Settings → Tools."
 MSG_NO_TOOLS = "This model can't use tools."
 MSG_UPDATE_LLAMA = "Update llama.cpp to use tools: Settings → llama.cpp."
 NOTICE_WEB_SWITCHED = "Web search was switched on from {device}."
+NOTICE_FOLDERS_NO_TOOLS = "Your folders weren't used: this model can't use tools."
+NOTICE_FOLDERS_NO_ROOM = ("Your folders weren't used: there isn't enough context size left in this chat. Start a new "
+                          "chat, or load {model} with a larger context size.")
+FOLDER_MAX_ROUNDS = 24  # tool steps of a reply that works in folders (reading, then changing, takes many)
 ANOTHER_DEVICE = "another device"
 
 ASSUMED_CTX = 8_192  # the context size a reply with tools assumes while the real one is unknown
@@ -428,6 +434,9 @@ class Toolkit:
         self._today = today
         self.memory = memory  # the memory.MemoryStore (None: nothing is remembered)
         self.threads = threads  # the threads.ThreadRunner (None: no project threads)
+        # Oracle 2.4: folders(chat) -> the tools.folders.FolderKit of a reply in that chat, or None
+        # (no folders switched on). Set by the app; None: no folders at all.
+        self.folders: Callable[[Chat], Any] | None = None
         self._web_seen: dict[str, str] = {}  # chat id -> tools.webBy at its last reply
         # (project id, version, model id, file name) -> the file text after the control-token check
         self._checked: OrderedDict[tuple[str, int, str, str], str] = OrderedDict()
@@ -559,6 +568,19 @@ class Toolkit:
                 notices.append(texts.NOTICE_TOOLS_SKIPPED)
         web = bool(tools)
 
+        kit = None
+        if not seat and self.folders is not None:
+            try:
+                kit = self.folders(chat)
+            except Exception:  # noqa: BLE001 - the reply goes on without folders
+                log.exception("Preparing a reply's folders failed")
+        folder_list = list(kit.folders) if kit is not None else []
+        if folder_list:
+            if can_call:
+                tools += make_folder_tools(kit)
+            else:
+                notices.append(NOTICE_FOLDERS_NO_TOOLS)
+
         project = await self._project(chat, model_id=model_id, caps=caps, n_ctx=n_ctx, web_on=web)
         if project is not None:
             if project.error:
@@ -592,8 +614,9 @@ class Toolkit:
         user = _user_tokens(newest) + (texts.MESSAGE_TOKENS + est_tokens(prefix) if prefix else 0)
         budget = None
         system_text = block
+        folders_on = folder_list if any(t.spec.kind == "folder" for t in tools) else []
         if tools:
-            section = texts.tools_section(today=self._today(), web=web, screen=False)
+            section = texts.tools_section(today=self._today(), web=web, screen=False, folders=folders_on)
             system_text = "\n\n".join(part for part in (block, section) if part)
             budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(section, house),
                                                             [t.spec for t in tools]),
@@ -601,6 +624,9 @@ class Toolkit:
             if not budget.tools_fit:
                 if web:
                     notices.append(texts.NOTICE_NO_ROOM.format(model=self._name(model_id)))
+                if folders_on:
+                    notices.append(NOTICE_FOLDERS_NO_ROOM.format(model=self._name(model_id)))
+                    folders_on = []
                 tools, force_tool, max_rounds, budget = [], "", loop_mod.MAX_ROUNDS, None
                 if project is not None and project.tools:  # the passages stay, without the tools' lines
                     block = self._without_file_tools(project)
@@ -621,6 +647,10 @@ class Toolkit:
             plan.sources = list(project.sources)
         if tools:
             plan.per_tool = dict(loop_mod.PER_TOOL)
+            if folders_on:
+                plan.per_tool.update(FOLDER_PER_TOOL)
+                if not force_tool:
+                    plan.max_rounds = max(plan.max_rounds, FOLDER_MAX_ROUNDS)
             plan.step_extra = {"presence_penalty": 0}
             plan.verify = self._verifier(model_id)
             plan.refresh = self._refresher(model_id, n_ctx)

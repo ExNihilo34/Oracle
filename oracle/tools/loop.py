@@ -688,6 +688,7 @@ class _Run:
             more_room = left >= 2 * math.ceil(texts.part_chars(plan.budget_ctx) / 3)
         ctx = self.make_context(budget, more_room)
         ctx.update_step = self._update_step
+        ctx.step_id = str(step.get("id") or "")
         before = _by_number(ctx.reply_sources, copies=True)
         self.step = step
         started = self.clock()

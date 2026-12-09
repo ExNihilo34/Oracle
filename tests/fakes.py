@@ -161,6 +161,9 @@ class FakeBackend:
     def __init__(self, *, upstream: Optional[tuple[str, str]] = None, remote_urls: Optional[list[str]] = None,
                  settings: Optional[dict[str, Any]] = None, word_delay: float = 0.005):
         self.upstream_value = upstream
+        self.work_folder_list: list[dict[str, Any]] = []  # Oracle 2.4
+        self.waiting_steps: set[tuple[str, str]] = set()
+        self.changes: dict[str, dict[str, Any]] = {}
         self.remote_urls_value: list[str] = list(remote_urls or ["http://127.0.0.1:8484"])
         cfg = normalize({"settings": {**default_settings(), "modelFolders": ["/tmp/models"], **(settings or {})}})
         self._settings: dict[str, Any] = cfg["settings"]
@@ -423,8 +426,10 @@ class FakeBackend:
             (self.armed.add if tools["screen"] else self.armed.discard)(chat["id"])
 
     async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
-                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> dict[str, Any]:
-        self._call("create_chat", title, system_prompt, project_id=project_id, tools=tools, from_pc=from_pc, by=by)
+                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
+                          folders: Optional[list] = None) -> dict[str, Any]:
+        self._call("create_chat", title, system_prompt, project_id=project_id, tools=tools, from_pc=from_pc, by=by,
+                   **_given(folders=folders))
         chat_id = uuid.uuid4().hex[:16]
         now = _now()
         chat = {"id": chat_id, "title": title, "systemPrompt": system_prompt, "createdAt": now,
@@ -434,6 +439,7 @@ class FakeBackend:
         if system_prompt:
             chat["systemPromptBy"] = by
         self._set_chat_extras(chat, project_id or None, tools, by)
+        self._set_folders(chat, folders)
         self._chats[chat_id] = chat
         return self._chat_out(chat)
 
@@ -444,10 +450,12 @@ class FakeBackend:
     async def update_chat(self, chat_id: str, title: Optional[str] = None, system_prompt: Optional[str] = None,
                           starred: Optional[bool] = None, *, project_id: Optional[str] = None,
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
-                          effort: Optional[str] = None, council: Optional[str] = None) -> dict[str, Any]:
+                          effort: Optional[str] = None, council: Optional[str] = None,
+                          folders: Optional[list] = None) -> dict[str, Any]:
         self._call("update_chat", chat_id, title, system_prompt, starred, project_id=project_id, tools=tools,
-                   from_pc=from_pc, by=by, **_given(effort=effort, council=council))
+                   from_pc=from_pc, by=by, **_given(effort=effort, council=council, folders=folders))
         chat = self._chat(chat_id)
+        self._set_folders(chat, folders)
         self._set_chat_extras(chat, project_id, tools, by)
         _set_effort(chat, effort)
         _set_council(chat, council)
@@ -778,7 +786,8 @@ class FakeBackend:
     def _project_out(self, project: dict[str, Any]) -> dict[str, Any]:
         files = sorted(self._files[project["id"]].values(), key=lambda f: f["addedAt"], reverse=True)
         cur = self._current() or {}
-        return {**self._summary(project), "createdAt": project["createdAt"],
+        linked = [f["id"] for f in self.work_folder_list if project["id"] in f.get("projects", [])]
+        return {**self._summary(project), "createdAt": project["createdAt"], **({"folders": linked} if linked else {}),
                 "instructions": project["instructions"], "instructionsBy": project["instructionsBy"],
                 "files": copy.deepcopy(files),
                 "knowledge": {"mode": "full", "tokens": sum(f["textChars"] for f in files) // 4, "budget": 13107,
@@ -811,10 +820,19 @@ class FakeBackend:
 
     async def update_project(self, project_id: str, *, name: Optional[str] = None,
                              description: Optional[str] = None, instructions: Optional[str] = None,
-                             starred: Optional[bool] = None, by: str = "pc") -> dict[str, Any]:
+                             starred: Optional[bool] = None, by: str = "pc",
+                             folders: Optional[list] = None) -> dict[str, Any]:
         self._call("update_project", project_id, name=name, description=description, instructions=instructions,
-                   starred=starred, by=by)
+                   starred=starred, by=by, **_given(folders=folders))
         project = self._project(project_id)
+        if folders is not None:
+            ids = self._folder_ids(folders)
+            for folder in self.work_folder_list:
+                linked = folder.setdefault("projects", [])
+                if folder["id"] in ids and project_id not in linked:
+                    linked.append(project_id)
+                elif folder["id"] not in ids and project_id in linked:
+                    linked.remove(project_id)
         if name is not None:
             project["name"] = name.strip()
         if description is not None:
@@ -1043,6 +1061,70 @@ class FakeBackend:
         return self._chat_out(chat)
 
     # -- web search, screen control, the test report -----------------------
+
+    # -- folders the model may work in (Oracle 2.4) -----------------------------------
+
+    def _folder_ids(self, ids: list) -> list[str]:
+        known = {f["id"] for f in self.work_folder_list}
+        if any(i not in known for i in ids):
+            raise NotFound("That folder isn't in Oracle's list any more.")
+        return list(dict.fromkeys(ids))
+
+    def _set_folders(self, chat: dict[str, Any], folders: Optional[list]) -> None:
+        if folders is None:
+            return
+        ids = self._folder_ids(folders)
+        if ids:
+            chat["folders"] = ids
+        else:
+            chat.pop("folders", None)
+
+    async def work_folders(self) -> list[dict[str, Any]]:
+        self._call("work_folders")
+        return [dict(f) for f in self.work_folder_list]
+
+    async def add_work_folder(self, path: str, access: str = "read", name: str = "") -> dict[str, Any]:
+        self._call("add_work_folder", path, access, name)
+        if access not in ("read", "edit"):
+            raise UserError("“access” must be “read” or “edit”.", 400)
+        folder = {"id": uuid.uuid4().hex[:12], "name": name or path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1],
+                  "path": path, "access": access, "addedAt": _now(), "projects": [], "exists": True}
+        self.work_folder_list.append(folder)
+        return dict(folder)
+
+    async def update_work_folder(self, folder_id: str, *, access: Optional[str] = None, name: Optional[str] = None,
+                                 from_pc: bool = False) -> dict[str, Any]:
+        self._call("update_work_folder", folder_id, access=access, name=name, from_pc=from_pc)
+        folder = next((f for f in self.work_folder_list if f["id"] == folder_id), None)
+        if folder is None:
+            raise NotFound("That folder isn't in Oracle's list any more.")
+        if access == "edit" and folder["access"] != "edit" and not from_pc:
+            raise UserError("For your security, Oracle can only be allowed to change files on the PC itself.", 403)
+        if access is not None:
+            folder["access"] = access
+        if name is not None:
+            folder["name"] = name
+        return dict(folder)
+
+    async def remove_work_folder(self, folder_id: str) -> None:
+        self._call("remove_work_folder", folder_id)
+        before = len(self.work_folder_list)
+        self.work_folder_list[:] = [f for f in self.work_folder_list if f["id"] != folder_id]
+        if len(self.work_folder_list) == before:
+            raise NotFound("That folder isn't in Oracle's list any more.")
+
+    async def answer_step(self, chat_id: str, step_id: str, answer: str) -> None:
+        self._call("answer_step", chat_id, step_id, answer)
+        if (chat_id, step_id) not in self.waiting_steps:
+            raise UserError("This question isn't waiting for an answer any more.", 409)
+        self.waiting_steps.discard((chat_id, step_id))
+
+    async def undo_change(self, change_id: str) -> dict[str, Any]:
+        self._call("undo_change", change_id)
+        if change_id not in self.changes:
+            raise NotFound("Oracle doesn't have this change any more (changes are kept for 7 days).")
+        self.changes[change_id]["undone"] = True
+        return dict(self.changes[change_id])
 
     async def web_status(self) -> dict[str, Any]:
         self._call("web_status")
