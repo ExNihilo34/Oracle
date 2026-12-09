@@ -141,7 +141,7 @@ def main() -> None:
     time.sleep(8)
     shot(out, "3-reply")
 
-    tap_until('content-desc="Settings"', desc="Chats")
+    tap_until("Close navigation menu", desc="Chats")
     shot(out, "4-chats")
     tap_until("CONNECTION", desc="Settings")
     time.sleep(1)
@@ -154,7 +154,7 @@ def main() -> None:
     adb("shell", "input", "keyevent", "4")  # Back
     time.sleep(2)
 
-    tap_until('text="Projects"', desc="Chats")
+    tap_until("Close navigation menu", desc="Chats")
     tap_until("New project", text="Projects")
     time.sleep(2)
     shot(out, "7-projects")
