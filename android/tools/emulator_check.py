@@ -53,9 +53,15 @@ def find(xml: str, *, text: str | None = None, desc: str | None = None):
 
 
 def words_on(xml: str) -> str:
-    """The texts and labels on screen, one per line (for a failure's report)."""
-    found = re.findall(r'(?:text|content-desc)="([^"]+)"', xml)
-    return "\n".join(f"  {w}" for w in found)
+    """The texts and labels on screen with where they are, one per line (for a failure's report)."""
+    lines = []
+    for node in re.findall(r"<node [^>]*>", xml):
+        words = [w for w in re.findall(r'(?:text|content-desc)="([^"]+)"', node)]
+        if not words:
+            continue
+        bounds = re.search(r'bounds="([^"]+)"', node)
+        lines.append(f"  {' / '.join(words)}  {bounds.group(1) if bounds else ''}")
+    return "\n".join(lines)
 
 
 def stand_in_log() -> str:
@@ -94,6 +100,7 @@ def tap(xml: str, *, text: str | None = None, desc: str | None = None) -> None:
     point = find(xml, text=text, desc=desc)
     if point is None:
         raise SystemExit(f"Nothing to tap: text={text!r} desc={desc!r}. On screen:\n{words_on(xml)}")
+    print(f"{time.strftime('%H:%M:%S')} tap {text or desc!r} at {point[0]},{point[1]}", flush=True)
     adb("shell", "input", "tap", str(point[0]), str(point[1]))
 
 
@@ -147,7 +154,7 @@ def main() -> None:
 
     tap_until("Close navigation menu", desc="Chats")
     shot(out, "4-chats")
-    tap_until("CONNECTION", text="Alex")
+    tap_until("CONNECTION", desc="Settings")
     time.sleep(1)
     shot(out, "5-settings")
     for _ in range(4):
