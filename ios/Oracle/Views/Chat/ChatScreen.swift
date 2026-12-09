@@ -294,7 +294,7 @@ private struct ConnectionBanner: View {
             .padding(.vertical, 6)
             .background(Theme.surface)
             .overlay(alignment: .bottom) { Hairline() }
-            .transition(.move(edge: .top).containd(with: .opacity))
+            .transition(.move(edge: .top).combined(with: .opacity))
             .accessibilityElement(children: .contain)
         }
     }
