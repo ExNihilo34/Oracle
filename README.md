@@ -98,6 +98,14 @@ There is also a native iPhone app in [`ios/`](ios/README.md) for chatting, switc
 search, Projects and the Thinking level, built with Xcode on a Mac. It is free to install on your own phone (it needs re-installing every
 7 days with a free Apple account).
 
+## Use it on an Android phone (Google Pixel)
+
+There is a native Android app in [`android/`](android/README.md), made for Pixel phones (Android 10
+or newer): chats, Projects, voice typing and voice conversations, the Council, web search and the
+Thinking level. Download `Oracle-Android-vX.Y.Z.apk` from the newest **Oracle for Android** release
+on the [releases page](https://github.com/ExNihilo34/Oracle/releases) and open it on the phone;
+the steps are in [android/README.md](android/README.md). It keeps itself up to date from GitHub.
+
 ## Use Oracle from other apps
 
 Many apps can talk to an AI through the "OpenAI API": code editors, scripts, and chat apps that
