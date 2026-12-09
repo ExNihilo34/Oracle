@@ -52,6 +52,17 @@ def find(xml: str, *, text: str | None = None, desc: str | None = None):
     return None
 
 
+def words_on(xml: str) -> str:
+    """The texts and labels on screen, one per line (for a failure's report)."""
+    found = re.findall(r'(?:text|content-desc)="([^"]+)"', xml)
+    return "\n".join(f"  {w}" for w in found)
+
+
+def stand_in_log() -> str:
+    log = Path("preview.log")
+    return log.read_text(errors="replace")[-3000:] if log.exists() else ""
+
+
 def wait_for(words: str, seconds: float = 30) -> str:
     end = time.time() + seconds
     xml = ""
@@ -63,13 +74,13 @@ def wait_for(words: str, seconds: float = 30) -> str:
         if words in xml:
             return xml
         time.sleep(1.5)
-    raise SystemExit(f'"{words}" never showed up. Last screen:\n{xml[:4000]}')
+    raise SystemExit(f'"{words}" never showed up. On screen:\n{words_on(xml)}\nThe stand-in said:\n{stand_in_log()}')
 
 
 def tap(xml: str, *, text: str | None = None, desc: str | None = None) -> None:
     point = find(xml, text=text, desc=desc)
     if point is None:
-        raise SystemExit(f"Nothing to tap: text={text!r} desc={desc!r}\n{xml[:4000]}")
+        raise SystemExit(f"Nothing to tap: text={text!r} desc={desc!r}. On screen:\n{words_on(xml)}")
     adb("shell", "input", "tap", str(point[0]), str(point[1]))
 
 
