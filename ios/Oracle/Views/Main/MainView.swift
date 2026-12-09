@@ -31,6 +31,14 @@ struct MainView: View {
             .presentationBackground(Theme.bg)
             .environment(app)
         }
+        .sheet(isPresented: $app.showPhoneIntro) {
+            NavigationStack {
+                PhoneModelsView(showsDone: true, intro: true)
+            }
+            .modifier(ToastHost())
+            .presentationBackground(Theme.bg)
+            .environment(app)
+        }
         .sheet(isPresented: $app.showProjects) {
             ProjectsSheet()
                 .environment(app)

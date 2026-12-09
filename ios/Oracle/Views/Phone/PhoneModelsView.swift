@@ -7,25 +7,33 @@ struct PhoneModelsView: View {
     @Environment(\.dismiss) private var dismiss
     /// Shown as its own sheet (with Done), or pushed inside Settings.
     var showsDone = false
+    /// The first-start version: a choice of model first, "Not now" instead of Done.
+    var intro = false
     @State private var deleting: PhoneRules.CatalogModel? = nil
 
     var body: some View {
         let phone = app.phone
         List {
-            modeSection(phone)
-            modelsSection(phone)
+            if intro {
+                introSection(phone)
+                modelsSection(phone)
+                modeSection(phone)
+            } else {
+                modeSection(phone)
+                modelsSection(phone)
+            }
             thinkSection(phone)
             aboutSection
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(Theme.bg)
-        .navigationTitle("Offline mode")
+        .navigationTitle(intro ? "Welcome to offline mode" : "Offline mode")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if showsDone {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button(intro && !phone.hasModel && !phone.isDownloading ? "Not now" : "Done") { dismiss() }
                         .fontWeight(.semibold)
                 }
             }
@@ -83,12 +91,41 @@ struct PhoneModelsView: View {
         .listRowBackground(Theme.surface)
     }
 
+    // MARK: First start
+
+    private func introSection(_ phone: PhoneBrain) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: Theme.Space.sm) {
+                HStack(spacing: Theme.Space.sm) {
+                    LogoMark(size: 28)
+                    Text("Keep chatting with no connection")
+                        .font(.headline)
+                        .foregroundStyle(Theme.text)
+                }
+                Text("Oracle can run a small model on this iPhone, for when your PC is out of reach. Pick one below; you can change it any time in Settings → Offline mode.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Label {
+                    Text(verbatim: "This iPhone has \(PhoneRules.memoryText(phone.physicalMemory)) of memory. Recommended: \(phone.recommendedModel.name).")
+                } icon: {
+                    Image(systemName: "iphone")
+                        .foregroundStyle(Theme.accent)
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+            }
+            .padding(.vertical, Theme.Space.xxs)
+        }
+        .listRowBackground(Theme.surface)
+    }
+
     // MARK: Models
 
     private func modelsSection(_ phone: PhoneBrain) -> some View {
         Section {
             ForEach(PhoneRules.catalog) { model in
-                ModelRow(model: model, deleting: $deleting)
+                PhoneModelRow(model: model, deleting: $deleting)
             }
         } header: {
             Header(title: "Models on this iPhone")
@@ -137,8 +174,9 @@ struct PhoneModelsView: View {
     }
 }
 
-/// One model: its name and size, and Download / progress / Use / In use.
-private struct ModelRow: View {
+/// One model: its name and size, how it suits this iPhone, and Download / progress / Use /
+/// In use.
+struct PhoneModelRow: View {
     @Environment(AppModel.self) private var app
     let model: PhoneRules.CatalogModel
     @Binding var deleting: PhoneRules.CatalogModel?
@@ -152,7 +190,7 @@ private struct ModelRow: View {
                 Text(verbatim: model.name)
                     .font(.body.weight(.medium))
                     .foregroundStyle(Theme.text)
-                if model.recommended {
+                if phone.recommendedModel.id == model.id {
                     Text("Recommended")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Theme.accent)
@@ -169,6 +207,14 @@ private struct ModelRow: View {
                 .font(.footnote)
                 .foregroundStyle(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
+            let fit = phone.fit(model)
+            HStack(spacing: 5) {
+                StatusDot(color: fit == .good ? Theme.accent : (fit == .tight ? Theme.warning : Theme.danger), size: 6)
+                Text(fit.label)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .accessibilityElement(children: .combine)
             if let progress = phone.downloads[model.id] {
                 ProgressLine(value: progress.fraction, color: Theme.accent)
                     .padding(.top, Theme.Space.xxs)
@@ -213,12 +259,13 @@ private struct ModelRow: View {
                     .accessibilityLabel("Delete \(model.name)")
                 }
             } else {
-                Button("Download") {
+                Button(fit == .tooBig ? "Needs an iPhone with more memory" : "Download") {
                     phone.download(model)
                 }
                 .font(.subheadline.weight(.medium))
                 .buttonStyle(.bordered)
                 .tint(Theme.accent)
+                .disabled(fit == .tooBig)
                 if let error = phone.downloadErrors[model.id] {
                     ErrorLine(text: error)
                 }

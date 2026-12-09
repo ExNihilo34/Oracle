@@ -139,6 +139,8 @@ final class AppModel {
     private(set) var autoSwitched = false
     /// The "On this iPhone" sheet (models, downloads, who answers).
     var showPhoneModels = false
+    /// The first-start choice of a model for this iPhone (shown once).
+    var showPhoneIntro = false
 
     // MARK: Presentation
 
@@ -197,6 +199,7 @@ final class AppModel {
         }
         startWatching()
         startEvents()
+        offerPhoneModelOnce()
         startPolling()
         Task { await refreshChats() }
         Task { await loadModels() }
@@ -450,7 +453,7 @@ final class AppModel {
 
     /// A sheet covers the main screen (it shows the toast itself meanwhile).
     var sheetShown: Bool {
-        showSettings || showModelPicker || showProjects || moving != nil || viewingFile != nil || showPhoneModels
+        showSettings || showModelPicker || showProjects || moving != nil || viewingFile != nil || showPhoneModels || showPhoneIntro
     }
 
     func dismissToast() {
@@ -674,6 +677,18 @@ final class AppModel {
         if phone.isEmpty && !phone.isGenerating {
             usePC()
             showToast(PhoneRules.Words.pcBack, icon: "desktopcomputer")
+        }
+    }
+
+    /// On the first start with offline mode, offer a choice of model for this iPhone (once).
+    private func offerPhoneModelOnce() {
+        let key = "phoneIntroOffered"
+        guard !UserDefaults.standard.bool(forKey: key), !phone.hasModel, !phone.isDownloading else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        Task { @MainActor [weak self] in
+            // After the main screen has appeared.
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            self?.showPhoneIntro = true
         }
     }
 

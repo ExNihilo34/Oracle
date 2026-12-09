@@ -89,11 +89,18 @@ When the iPhone can't reach your PC (no Tailscale, PC asleep, no signal), Oracle
 a small model that runs **on the iPhone**, with no connection at all. It needs an iPhone with
 8 GB of memory: iPhone 15 Pro, 15 Pro Max, or any iPhone 16 or newer.
 
-1. Open **Settings → Offline mode** (or tap **Set up offline mode** in the "Reconnecting to your
+1. The first time the app starts with offline mode, it offers a choice of model. Later, open
+   **Settings → Offline mode** (or tap **Set up offline mode** in the "Reconnecting to your
    PC…" banner).
-2. Tap **Download** next to **Qwen 3.5 4B** (2.7 GB, recommended) or **Qwen 3.5 2B** (1.3 GB,
-   about twice as fast, a little less smart). Downloads use Wi-Fi only and keep going while
-   Oracle is in the background.
+2. Tap **Download** next to a model. Each one says how it suits *this* iPhone (from its memory:
+   runs well, tight fit, or too big), and the best fit is marked **Recommended**:
+   * **Qwen 3.5 4B** (2.7 GB): the smartest; recommended on 8 GB iPhones.
+   * **Qwen 3.5 2B** (1.3 GB): about twice as fast, a little less smart.
+   * **Qwen 3.5 0.8B** (0.8 GB): tiny and very fast, for simple questions.
+
+   Downloads use Wi-Fi only and keep going while Oracle is in the background. With more than
+   one downloaded, switch any time with the model name under the message box (it can also
+   start a download).
 3. That's it. Under **Who answers**:
    * **Automatic** (the default): your PC answers when the iPhone can reach it. When it has been
      out of reach for a few seconds, a new chat opens on the iPhone by itself, keeping what you

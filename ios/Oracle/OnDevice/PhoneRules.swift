@@ -55,6 +55,17 @@ enum PhoneRules {
             format: .chatml,
             recommended: false
         ),
+        CatalogModel(
+            id: "qwen3.5-0.8b-q8",
+            name: "Qwen 3.5 0.8B",
+            detail: "Tiny and very fast. Fine for simple questions and short drafts.",
+            file: "Qwen3.5-0.8B-Q8_0.gguf",
+            url: URL(string: "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q8_0.gguf")!,
+            bytes: 811_843_840,
+            contextTokens: 8192,
+            format: .chatml,
+            recommended: false
+        ),
     ]
 
     static func model(_ id: String) -> CatalogModel? {
@@ -63,6 +74,50 @@ enum PhoneRules {
 
     static var recommended: CatalogModel {
         catalog.first(where: { $0.recommended }) ?? catalog[0]
+    }
+
+    // MARK: Fit for this iPhone
+
+    /// How well a model suits an iPhone's memory.
+    enum Fit: Equatable {
+        /// Runs comfortably.
+        case good
+        /// May load, but long chats or other open apps can make iOS close Oracle.
+        case tight
+        /// Won't load on this iPhone.
+        case tooBig
+
+        var label: String {
+            switch self {
+            case .good: return "Runs well on this iPhone"
+            case .tight: return "Tight fit on this iPhone"
+            case .tooBig: return "Too big for this iPhone"
+            }
+        }
+    }
+
+    /// iOS lets one app use roughly half of an iPhone's memory.
+    static func usableMemory(physical: UInt64) -> Int64 {
+        Int64(physical / 2)
+    }
+
+    static func fit(_ model: CatalogModel, physicalMemory: UInt64) -> Fit {
+        let usable = usableMemory(physical: physicalMemory)
+        let needed = model.bytes + memoryHeadroom
+        if needed <= usable { return .good }
+        if Double(needed) <= Double(usable) * 1.2 { return .tight }
+        return .tooBig
+    }
+
+    /// The best model that runs well on this iPhone (the smallest one if none does).
+    static func recommended(physicalMemory: UInt64) -> CatalogModel {
+        catalog.first { fit($0, physicalMemory: physicalMemory) == .good } ?? catalog.last!
+    }
+
+    /// "8 GB" for an iPhone's memory (8,589,934,592 bytes is sold as 8 GB).
+    static func memoryText(_ physical: UInt64) -> String {
+        let gigabytes = Double(physical) / 1_073_741_824
+        return "\(Int(gigabytes.rounded())) GB"
     }
 
     /// The model the phone answers with: the chosen one when it is downloaded, else the best

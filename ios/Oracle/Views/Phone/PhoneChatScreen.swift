@@ -287,14 +287,14 @@ private struct PhoneEmptyView: View {
     }
 }
 
-/// No model on this iPhone yet: what offline mode is, and one button to get the recommended
-/// model.
+/// No model on this iPhone yet: what offline mode is, and every model with the one that suits
+/// this iPhone best marked.
 private struct PhoneSetupView: View {
     @Environment(AppModel.self) private var app
+    @State private var deleting: PhoneRules.CatalogModel? = nil
 
     var body: some View {
         let phone = app.phone
-        let model = PhoneRules.recommended
         ScrollView {
             VStack(spacing: Theme.Space.lg) {
                 LogoMark(size: 28)
@@ -306,32 +306,28 @@ private struct PhoneSetupView: View {
                     .font(.body)
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)
-                if let progress = phone.downloads[model.id] {
-                    VStack(spacing: Theme.Space.xs) {
-                        ProgressLine(value: progress.fraction, color: Theme.accent)
-                        Text(verbatim: "Downloading \(model.name) · \(Format.bytes(progress.received)) of \(Format.bytes(progress.total))")
-                            .font(Theme.Typeface.meta)
-                            .foregroundStyle(Theme.textTertiary)
-                            .monospacedDigit()
-                        Text("It keeps going if you leave Oracle. Wi-Fi only.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.textTertiary)
-                    }
-                    .frame(maxWidth: 360)
-                } else {
-                    Button {
-                        phone.download(model)
-                    } label: {
-                        Text(verbatim: "Download \(model.name) · \(Format.bytes(model.bytes))")
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .frame(maxWidth: 360)
-                    if let error = phone.downloadErrors[model.id] {
-                        ErrorLine(text: error)
-                            .frame(maxWidth: 360)
+                Text(verbatim: "This iPhone has \(PhoneRules.memoryText(phone.physicalMemory)) of memory. Recommended: \(phone.recommendedModel.name).")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textTertiary)
+                    .multilineTextAlignment(.center)
+                VStack(spacing: Theme.Space.sm) {
+                    ForEach(PhoneRules.catalog) { model in
+                        PhoneModelRow(model: model, deleting: $deleting)
+                            .padding(Theme.Space.md)
+                            .background(
+                                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                                    .fill(Theme.surface)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                                    .strokeBorder(phone.recommendedModel.id == model.id ? Theme.accent.opacity(0.5) : Theme.border, lineWidth: 1)
+                            )
                     }
                 }
-                Button("More choices") {
+                Text("Downloads use Wi-Fi only and keep going if you leave Oracle.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textTertiary)
+                Button("Offline mode settings") {
                     app.showPhoneModels = true
                 }
                 .font(.subheadline.weight(.medium))
@@ -607,14 +603,78 @@ private struct PhoneComposer: View {
             .padding(.horizontal, Theme.Space.md)
             .padding(.top, Theme.Space.xs)
             .padding(.bottom, Theme.Space.xs)
-            Text(verbatim: "\(phone.activeModel?.name ?? "") on this iPhone · small models can make mistakes")
-                .font(.caption2)
-                .foregroundStyle(Theme.textTertiary)
+            PhoneModelMenu()
                 .padding(.bottom, Theme.Space.xxs)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity)
         .background(Theme.bg)
+    }
+}
+
+/// Under the message box: the model answering on this iPhone. Tap to switch to another
+/// downloaded model, start a download, or manage models.
+private struct PhoneModelMenu: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let phone = app.phone
+        Menu {
+            Section("Models on this iPhone") {
+                ForEach(PhoneRules.catalog) { model in
+                    if phone.installed.contains(model.id) {
+                        Button {
+                            phone.choose(model.id)
+                            app.showToast("Now answering with \(model.name)", icon: "iphone")
+                        } label: {
+                            if phone.activeModel?.id == model.id {
+                                Label(model.name, systemImage: "checkmark")
+                            } else {
+                                Text(verbatim: model.name)
+                            }
+                        }
+                    } else if let progress = phone.downloads[model.id] {
+                        Button {
+                            app.showPhoneModels = true
+                        } label: {
+                            Label("\(model.name) · downloading \(Format.percent(progress.fraction))", systemImage: "arrow.down.circle")
+                        }
+                    } else {
+                        Button {
+                            phone.download(model)
+                            app.showToast("Downloading \(model.name) (Wi-Fi only)", icon: "arrow.down.circle")
+                        } label: {
+                            Label("Download \(model.name) · \(Format.bytes(model.bytes))", systemImage: "arrow.down.circle")
+                        }
+                    }
+                }
+            }
+            Button {
+                app.showPhoneModels = true
+            } label: {
+                Label("Manage models…", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "iphone")
+                    .font(.caption2.weight(Theme.iconWeight))
+                    .foregroundStyle(Theme.accent)
+                Text(verbatim: "\(phone.activeModel?.name ?? "") on this iPhone")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.textSecondary)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(Theme.iconWeight))
+                    .foregroundStyle(Theme.textTertiary)
+                Text("· small models can make mistakes")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .disabled(phone.isGenerating)
+        .accessibilityLabel(Text(verbatim: "Model: \(phone.activeModel?.name ?? "none"), on this iPhone"))
+        .accessibilityHint("Switch or download models")
     }
 }

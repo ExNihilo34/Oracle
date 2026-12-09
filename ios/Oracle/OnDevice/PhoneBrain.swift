@@ -62,7 +62,7 @@ final class PhoneBrain {
         let defaults = UserDefaults.standard
         mode = PhoneRules.Mode(rawValue: defaults.string(forKey: Keys.mode) ?? "") ?? .automatic
         think = defaults.bool(forKey: Keys.think)
-        chosenModelId = defaults.string(forKey: Keys.model) ?? PhoneRules.recommended.id
+        chosenModelId = defaults.string(forKey: Keys.model) ?? PhoneRules.recommended(physicalMemory: ProcessInfo.processInfo.physicalMemory).id
         installed = PhoneDownloads.installed()
         chats = store.loadAll()
         downloader.onEvent = { [weak self] event in
@@ -91,6 +91,18 @@ final class PhoneBrain {
     }
 
     var hasModel: Bool { activeModel != nil }
+
+    /// This iPhone's memory, which decides what is recommended.
+    var physicalMemory: UInt64 { ProcessInfo.processInfo.physicalMemory }
+
+    /// The best model for this iPhone.
+    var recommendedModel: PhoneRules.CatalogModel {
+        PhoneRules.recommended(physicalMemory: physicalMemory)
+    }
+
+    func fit(_ model: PhoneRules.CatalogModel) -> PhoneRules.Fit {
+        PhoneRules.fit(model, physicalMemory: physicalMemory)
+    }
 
     var isDownloading: Bool { !downloads.isEmpty }
 

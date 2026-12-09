@@ -244,3 +244,24 @@ private final class Collected: @unchecked Sendable {
         return value
     }
 }
+
+/// Recommendations from the iPhone's memory.
+final class PhoneFitTests: XCTestCase {
+    private let gb: UInt64 = 1_073_741_824
+
+    func testEightGigabyteIPhoneGetsTheFourBillionModel() {
+        XCTAssertEqual(PhoneRules.recommended(physicalMemory: 8 * gb).id, "qwen3.5-4b-q4km")
+        for model in PhoneRules.catalog {
+            XCTAssertEqual(PhoneRules.fit(model, physicalMemory: 8 * gb), .good, model.name)
+        }
+        XCTAssertEqual(PhoneRules.memoryText(8 * gb), "8 GB")
+    }
+
+    func testSmallerIPhonesGetSmallerModels() {
+        let big = PhoneRules.model("qwen3.5-4b-q4km")!
+        XCTAssertEqual(PhoneRules.fit(big, physicalMemory: 6 * gb), .tight)
+        XCTAssertEqual(PhoneRules.recommended(physicalMemory: 6 * gb).id, "qwen3.5-2b-q4km")
+        XCTAssertEqual(PhoneRules.fit(big, physicalMemory: 4 * gb), .tooBig)
+        XCTAssertEqual(PhoneRules.recommended(physicalMemory: 2 * gb).id, "qwen3.5-0.8b-q8")
+    }
+}
