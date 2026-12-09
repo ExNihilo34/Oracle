@@ -321,7 +321,7 @@ def test_the_preview_uses_the_real_words_for_web_search():
 async def test_status_lists_tools_and_what_each_model_can_do(pc):
     st = await (await pc.get("/api/status")).json()
     assert [f for f in st["features"] if f != "screen"] == ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads",
-                                                           "appUpdate", "voice", "talk", "messages", "council"]
+                                                           "appUpdate", "voice", "talk", "messages", "council", "folders"]
     assert st["model"]["tools"] is True and st["model"]["contextSize"] > 0
     models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
     assert models["llama-3.3-8b-instruct-Q8_0"]["tools"] is False
@@ -994,3 +994,43 @@ async def test_a_paired_device_reacts_edits_and_deletes_too(device):
     chat = (await _send_and_wait(device, cid, "And another"))["chat"]
     after = await (await device.delete(f"/api/chats/{cid}/messages/{chat['messages'][-1]['id']}")).json()
     assert [m["content"] for m in after["messages"] if m["role"] == "user"] == ["Hi", "And another"]
+
+
+# ---- Folders (Oracle 2.4) -------------------------------------------------------------------
+
+
+async def test_a_folder_change_waits_for_an_answer_and_can_be_undone(pc):
+    r = await pc.post("/api/workfolders", json={"path": "D:\\Notes", "access": "edit"})
+    assert r.status == 201
+    folder = await r.json()
+    assert (await pc.post("/api/workfolders", json={"path": "D:\\", "access": "read"})).status == 400
+    cid = await _chat(pc, folders=[folder["id"], "nope"])
+    assert (await (await pc.get(f"/api/chats/{cid}")).json())["folders"] == [folder["id"]]
+    assert (await pc.post(f"/api/chats/{cid}/send", json={"content": "tidy my folder"})).status == 200
+
+    async def asking():
+        chat = await (await pc.get(f"/api/chats/{cid}")).json()
+        steps = chat["messages"][-1].get("steps") or []
+        return next((s for s in steps if s.get("status") == "waiting"), None)
+
+    step = await _wait_for(asking, "the question")
+    assert step["kind"] == "folder" and step["diff"].startswith("---") and step["ask"]
+    url = f"/api/chats/{cid}/steps/{step['id']}/answer"
+    assert (await pc.post(url, json={"answer": "maybe"})).status == 400
+    assert (await pc.post(url, json={"answer": "allow"})).status == 200
+    assert (await pc.post(url, json={"answer": "allow"})).status == 409
+    reply = await _reply(pc, cid)
+    changed = reply["steps"][-1]
+    assert changed["status"] == "done" and changed["change"]
+    assert "Changed a file" in reply["stepsSummary"]
+    assert (await pc.post(f"/api/workfolders/changes/{changed['change']}/undo")).status == 200
+    assert (await pc.post(f"/api/workfolders/changes/{changed['change']}/undo")).status == 404
+    chat = await (await pc.get(f"/api/chats/{cid}")).json()
+    assert chat["messages"][-1]["steps"][-1]["undone"] is True
+
+
+async def test_a_paired_device_cannot_add_a_folder(device):
+    from oracle.gateway.server import MSG_PC_ONLY_WORK_FOLDERS
+
+    r = await device.post("/api/workfolders", json={"path": "D:\\Notes", "access": "read"})
+    assert r.status == 403 and (await r.json())["error"] == MSG_PC_ONLY_WORK_FOLDERS

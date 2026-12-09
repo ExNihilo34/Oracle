@@ -256,6 +256,7 @@ PC_ONLY_SETTINGS = {
     "screenMaxMinutes": "The limits of screen control",
     "screenKeepDays": "How long screenshots are kept",
     "voiceDevice": "Where voice typing runs",
+    "folderAsk": "What Oracle asks about before changing files",
 }
 MSG_PC_ONLY_APP_UPDATE = ("Installing an Oracle update restarts Oracle, so it can only be started on the PC "
                           "itself. With automatic updates on, Oracle installs it by itself when it isn't busy.")
@@ -2396,6 +2397,7 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake):
             "screenMaxActions": 15,
             "screenMaxMinutes": 10,
             "screenKeepDays": 1,
+            "folderAsk": "changes",
             "artifacts": True,
             "memory": True,
             "memoryAuto": True,

@@ -71,6 +71,9 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/diagnose` | the test report |
 | `PUT /api/settings` changing `voiceDevice` | where voice typing runs (graphics card or processor) |
 | `DELETE /api/voice` | removing voice typing's downloads |
+| `POST /api/workfolders` | folders the model may work in are added on the PC only |
+| `PATCH /api/workfolders/{id}` with `"access": "edit"` | `For your security, Oracle can only be allowed to change files on the PC itself. …` Lowering to `read`, renaming and `DELETE` are fine. |
+| `PUT /api/settings` changing `folderAsk` | when Oracle asks before it changes a file |
 
 The settings list is `PC_ONLY_SETTINGS` in `oracle/gateway/server.py`, and the web app keeps the
 same list in `assets/ui/access.js` (a test compares them).
@@ -835,6 +838,45 @@ note, so it can do better at once, or keep doing what was liked); a reply writte
 thumbs down is told what was wrong. Oracle's memory also looks at it like something the person
 said, once things are quiet, and keeps what lasts (when Settings → Memory → "Learn from chats" is
 on). It stays on the PC like the rest of the chat.
+
+## Folders the model may work in (2.4)
+
+Listed in `Status.features` as `"folders"`. The person shares folders on the PC with the model; in
+a chat where a folder is on, the model gets the tools `list_folder`, `find_in_folder`, `open_file`
+and, for a folder with `"access": "edit"`, `write_file`, `edit_file`, `move_file` and
+`delete_file`. Files never leave the PC except as text in the reply. How the tools work is in
+`oracle/tools/folders.py`; the list and the kept old versions are in `oracle/workfolders.py`.
+
+`GET /api/workfolders` → `[WorkFolder]`:
+
+```json
+{"id": "3f2a9c1b7d4e", "name": "Notes", "path": "D:\\Notes", "access": "read",
+ "addedAt": "2026-12-09T06:10:00Z", "projects": ["p-123"], "exists": true}
+```
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/workfolders` (PC only) | `{"path", "access": "read" \| "edit", "name"?}` | `201` WorkFolder. `400` for a drive, the whole user folder, Windows or Program Files, or Oracle's own folders; `409` for a folder already in the list or a 21st folder. |
+| `PATCH /api/workfolders/{id}` | `{"access"?, "name"?}` | WorkFolder. Raising to `edit` is PC only (403). |
+| `DELETE /api/workfolders/{id}` | | `{"ok": true}`. The folder is switched off everywhere; nothing on disk changes. |
+| `POST /api/workfolders/changes/{change}/undo` | | `{"ok": true, "change": {...}}`: the file is put back as it was before the change (kept 7 days, `404` after). The step gets `"undone": true`. `409` when the file was changed again since, or something else now has its name. |
+| `POST /api/chats/{id}/steps/{step}/answer` | `{"answer": "allow" \| "allow-all" \| "deny"}` | `{"ok": true}`, or `409` when that step isn't waiting any more. `allow-all` allows every other change of the same reply. |
+
+| Where | Key | Meaning | Absent means |
+|---|---|---|---|
+| `Chat` | `folders` | Ids of the folders switched on in this chat. | None. |
+| `POST` / `PATCH /api/chats…` | `folders` | Exactly these folders on (unknown ids are dropped). | Unchanged. |
+| `Project` | `folders` | Ids of the folders linked to the project: every chat and thread of it has them. | None. |
+| `PATCH /api/projects/{id}` | `folders` | Exactly these folders linked. | Unchanged. |
+| `Status` | `workFolders` | `{"version"}`: changes whenever the list changes; load it again then. | |
+| `Settings` | `folderAsk` | `"changes"` (ask before each change, move and delete) or `"deletes"` (only before deleting). PC only. | `"changes"` |
+
+**Folder steps.** Their `kind` is `"folder"` and `tool` the tool's name. Before a change the step
+is `"waiting"` with `ask` (the question) and `diff` (a unified diff of the change, at most 12,000
+characters); a client shows both with the three answers. With no answer in 10 minutes the change
+doesn't happen. A step that changed something has `change` (the id for Undo) and `diff`.
+`stepsSummary` adds `Looked in your folders`, `Changed 2 files`, `Moved a file`, `Deleted a file`.
+A folder is never used while screen control is on in the chat, or by council seats.
 
 ## The council (2.3)
 

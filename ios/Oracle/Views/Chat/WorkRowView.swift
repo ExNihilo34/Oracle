@@ -236,7 +236,7 @@ private struct StepLine: View {
         switch step.tool {
         case "delete_file": return "The file comes back where it was."
         case "move_file": return "The file goes back where it was."
-        default: return "The file goes back to how it was before this change. Anything changed in it since then is lost."
+        default: return "The file goes back to how it was before this change."
         }
     }
 

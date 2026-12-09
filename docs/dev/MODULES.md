@@ -726,6 +726,20 @@ passages `[n] name, where` and their sources (kind "file", read); an empty query
 `read_file` gives one part of `ctx.budget_chars` (`[n] name (part p of P)`), cut with `CUT_MARK`
 when the budget is smaller. Store calls run in a thread; a deleted project gives `MSG_PROJECT_GONE`.
 
+## oracle/workfolders.py and oracle/tools/folders.py  (2.4)
+The folders the person shares with the model on the PC, and the seven tools that work in them.
+`workfolders.py` needs no model: `folder_problem` (folders that may never be shared: drives, the
+whole user folder, Windows, Program Files, Oracle's own), `FolderStore` (folders.json: id, name,
+path, access read/edit, the projects that link it; `version` for Status.workFolders), `locate`
+(a path the model wrote, made certain to lie inside a folder of the reply; links that lead out are
+refused), text reading and writing that keeps a file's encoding and line ends, `History` (the old
+version of every change, 7 days, `undo`) and `Asks` (a change waiting for Allow / Allow all /
+Don't allow, 10 minutes). `tools/folders.py`: `FolderKit` (the folders of one reply) and
+`list_folder`, `find_in_folder`, `open_file` (documents through `extract` on a temp copy),
+`write_file`, `edit_file`, `move_file`, `delete_file`; a change is kept in `History` before it is
+made. The toolkit adds them for a chat with folders on (`App._folder_kit`), never with screen
+control or for council seats. The web app's part is `assets/ui/workfolders.js`.
+
 ## tools/websearch_probe.py
 `python tools/websearch_probe.py [--save FOLDER] [--searxng ADDRESS]`: `Search.probe` from the
 command line, one line per service and User-Agent (status, number of results, blocked or not), and

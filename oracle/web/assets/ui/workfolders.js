@@ -221,7 +221,7 @@ async function undoStep(step) {
     title: 'Undo this change?',
     message: step.tool === 'delete_file' ? 'The file comes back where it was.'
       : step.tool === 'move_file' ? 'The file goes back where it was.'
-        : 'The file goes back to how it was before this change. Anything changed in it since then is lost.',
+        : 'The file goes back to how it was before this change.',
     confirm: 'Undo',
   });
   if (!ok) return;
