@@ -128,14 +128,18 @@ def main() -> None:
     time.sleep(2)
     shot(out, "2-new-chat")
 
-    tap(xml, desc="Message")
-    time.sleep(1)
-    adb("shell", "input", "text", "Hello%sOracle")
-    time.sleep(1)
-    xml = screen()
-    adb("shell", "input", "keyevent", "111")  # hide the keyboard (Escape)
-    time.sleep(1)
-    xml = screen()
+    for _attempt in range(3):
+        time.sleep(1.5)
+        tap(screen(), desc="Message")
+        time.sleep(1.5)
+        adb("shell", "input", "text", "Hello%sOracle")
+        time.sleep(1.5)
+        adb("shell", "input", "keyevent", "111")  # hide the keyboard (Escape)
+        time.sleep(1)
+        xml = screen()
+        if 'content-desc="Send"' in xml:
+            break
+        print("The message didn't reach the box yet; trying again.", flush=True)
     tap(xml, desc="Send")
     wait_for("Hello Oracle", 30)
     time.sleep(8)
