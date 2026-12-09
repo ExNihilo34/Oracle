@@ -98,6 +98,16 @@ def wait_for(words: str, seconds: float = 30) -> str:
 
 def tap(xml: str, *, text: str | None = None, desc: str | None = None) -> None:
     point = find(xml, text=text, desc=desc)
+    for _ in range(5):
+        if point is not None or not ("isn&apos;t responding" in xml or "isn't responding" in xml):
+            break
+        # The emulator's own launcher stalled: let it be, then look again.
+        wait = find(xml, text="Wait")
+        if wait:
+            adb("shell", "input", "tap", str(wait[0]), str(wait[1]))
+        time.sleep(2)
+        xml = screen()
+        point = find(xml, text=text, desc=desc)
     if point is None:
         raise SystemExit(f"Nothing to tap: text={text!r} desc={desc!r}. On screen:\n{words_on(xml)}")
     print(f"{time.strftime('%H:%M:%S')} tap {text or desc!r} at {point[0]},{point[1]}", flush=True)
