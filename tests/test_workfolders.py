@@ -34,7 +34,7 @@ def _store(tmp_path: Path, **kw) -> wf.FolderStore:
 def place(tmp_path: Path) -> Path:
     root = tmp_path / "home" / "Notes"
     (root / "2026").mkdir(parents=True)
-    (root / "todo.txt").write_text("milk\nbread\neggs\n", encoding="utf-8")
+    (root / "todo.txt").write_bytes(b"milk\nbread\neggs\n")  # (bytes: the same size on Windows)
     (root / "2026" / "plan.md").write_text("# Plan\nVisit the coast in June.\n", encoding="utf-8")
     (tmp_path / "data").mkdir()
     return root
