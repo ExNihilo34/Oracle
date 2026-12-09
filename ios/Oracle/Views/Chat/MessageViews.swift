@@ -43,12 +43,6 @@ struct UserBubble: View {
 
     private var message: ChatMessage { row.message }
 
-    /// The id of the folder step of this reply that waits for an OK, or nil.
-    private func askingStep(_ work: ChatMessage) -> String? {
-        guard work.pending else { return nil }
-        return work.steps.first(where: { $0.kind == "folder" && $0.status == "waiting" })?.id
-    }
-
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             Spacer(minLength: 56)
@@ -298,6 +292,12 @@ struct AssistantMessage: View {
     @State private var askingReadSetup = false
 
     private var message: ChatMessage { row.message }
+
+    /// The id of the folder step of this reply that waits for an OK, or nil.
+    private func askingStep(_ work: ChatMessage) -> String? {
+        guard work.pending else { return nil }
+        return work.steps.first(where: { $0.kind == "folder" && $0.status == "waiting" })?.id
+    }
 
     var body: some View {
         // (A reply written by a council: the council has a row of its own, above the work row,
