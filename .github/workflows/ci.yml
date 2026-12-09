@@ -40,8 +40,6 @@ concurrency:
 jobs:
   linux:
     name: Tests (Linux)
-    # Android releases (tags android-v…) belong to android.yml.
-    if: github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'android-')
     runs-on: ubuntu-latest
     # The browser smoke test alone takes about a quarter of an hour on GitHub's runners since 2.1.
     timeout-minutes: 45

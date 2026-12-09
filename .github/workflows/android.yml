@@ -5,7 +5,8 @@
 # * A push to main whose android/VERSION has no release yet, or a manual run with "publish" on,
 #   then publishes the release "android-vX.Y.Z" with Oracle-Android-vX.Y.Z.apk and SHA256SUMS.txt.
 #   Android releases are never marked "Latest": that stays the Windows app's. The app on a phone
-#   finds them by their tag (android-v…), the Windows app ignores them.
+#   finds them by their tag (android-v…), the Windows app ignores them. The release is made with
+#   GITHUB_TOKEN, so it starts no other workflow (ci.yml never sees an android-v… release).
 name: Android app
 
 on:
