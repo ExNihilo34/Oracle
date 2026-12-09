@@ -62,7 +62,12 @@ def stand_in_log() -> str:
     log = Path("preview.log")
     text = log.read_text(errors="replace")[-3000:] if log.exists() else ""
     devices = adb("devices", check=False)
-    tail = adb("logcat", "-d", "-t", "120", check=False)
+    if "\tdevice" not in devices:
+        return f"{text}\nThe emulator itself has stopped (adb devices:\n{devices})"
+    try:
+        tail = adb("logcat", "-d", "-t", "120", check=False)
+    except subprocess.TimeoutExpired:
+        tail = "(no answer from the emulator)"
     return f"{text}\nadb devices:\n{devices}\nLast lines of the phone's log:\n{tail}"
 
 
