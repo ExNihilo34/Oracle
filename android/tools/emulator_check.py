@@ -65,7 +65,7 @@ def stand_in_log() -> str:
     if "\tdevice" not in devices:
         return f"{text}\nThe emulator itself has stopped (adb devices:\n{devices})"
     try:
-        tail = adb("logcat", "-d", "-t", "120", check=False)
+        tail = adb("logcat", "-d", "-s", "Oracle:W", "AndroidRuntime:E", check=False)[-6000:]
     except subprocess.TimeoutExpired:
         tail = "(no answer from the emulator)"
     return f"{text}\nadb devices:\n{devices}\nLast lines of the phone's log:\n{tail}"
@@ -143,7 +143,7 @@ def main() -> None:
 
     tap_until("Close navigation menu", desc="Chats")
     shot(out, "4-chats")
-    tap_until("CONNECTION", desc="Settings")
+    tap_until("CONNECTION", text="Alex")
     time.sleep(1)
     shot(out, "5-settings")
     for _ in range(4):

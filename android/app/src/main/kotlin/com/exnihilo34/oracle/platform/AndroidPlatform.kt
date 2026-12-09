@@ -14,6 +14,10 @@ class AndroidPlatform(private val context: Context) : Platform {
     /** Set by the activity: performs a haptic of a kind ("send", "success", "selection", ...). */
     var hapticHandler: ((String) -> Unit)? = null
 
+    override fun logError(e: Throwable) {
+        android.util.Log.w("Oracle", "Unexpected error", e)
+    }
+
     override fun nowMs(): Double = SystemClock.elapsedRealtimeNanos() / 1_000_000.0
 
     override fun typesOut(): Boolean {

@@ -287,6 +287,7 @@ class Session(
             handleUnauthorized()
             return null
         }
+        if (e !is ApiError) platform.logError(e)
         val message = (e as? ApiError)?.message ?: "Something went wrong. Please try again."
         if (toast) toast(message, error = true)
         return message

@@ -63,6 +63,8 @@ interface Platform {
     fun typesOut(): Boolean
     fun haptic(kind: String) {}
     fun announce(text: String) {}
+    /** Writes an unexpected error to the device's log (Android: logcat, tag "Oracle"). */
+    fun logError(e: Throwable) {}
 }
 
 /**
