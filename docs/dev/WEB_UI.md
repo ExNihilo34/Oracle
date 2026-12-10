@@ -555,8 +555,11 @@ Thinking button's classes (`.effort-btn`, `.effort-menu`).
 
 * **Button**: the `context` icon (two brackets around two lines) and the size: the real size
   while the model is loaded (`16K`), else the choice (`Auto`, `32K`; Max shows the model's
-  maximum). A choice other than Auto has an accent icon. Tip `Context: Auto (16K now)`. Below
-  480 px it is the icon alone, and so is Thinking, so the model name keeps room.
+  maximum). A choice other than Auto has an accent icon. Tip `Context: Auto (16K now)`. Its
+  own classes (`.context-btn`, `.context-menu`, `.context-row`, `.context-note`) share the
+  Thinking rules, so `.effort-*` selectors find only Thinking. Below 480 px there is no room next
+  to Send: the button is hidden and the "+" menu has a `Context size` row (help: the choice)
+  that opens the same menu as a bottom sheet.
 * **Menu**: heading `Context size · <model>`, then Auto, the fixed sizes below the model's
   maximum (8K to 256K; a size chosen in Settings that isn't one of them is listed too), and
   `Max (128K)`, each with a short help line; the footnote says it is for the model in every chat

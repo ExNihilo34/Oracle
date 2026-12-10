@@ -6,6 +6,7 @@ import { h, icon, keepFocus, isPhone, coarsePointer } from './dom.js';
 import { state, on } from './store.js';
 import { openPopover, closePopover, menuKeys } from './overlay.js';
 import { toast } from './toasts.js';
+import { addToolRow } from './toolsmenu.js';
 import {
   T, contextSupported, modelContext, buttonLabel, buttonTip, choices, checkedValue, setContext, changedLine,
   failedLine, choiceLabel, shortSize,
@@ -32,7 +33,7 @@ function watchReload() {
 /** The button for the composer bar. Returns {el, update()}. */
 export function contextButton() {
   const label = h('span', { class: 'context-btn-label' });
-  const el = h('button', { type: 'button', class: 'effort-btn context-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+  const el = h('button', { type: 'button', class: 'context-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
     icon('context', 16), label);
   let key = '';
 
@@ -60,7 +61,7 @@ export function contextButton() {
 /** Open the menu above the button. */
 export function openContextMenu(anchor) {
   const asSheet = isPhone() || coarsePointer();
-  const list = h('div', { class: 'menu effort-menu context-menu', role: 'menu', 'aria-label': T.title });
+  const list = h('div', { class: 'menu context-menu', role: 'menu', 'aria-label': T.title });
 
   function render() {
     const ctx = modelContext();
@@ -70,10 +71,10 @@ export function openContextMenu(anchor) {
     for (const c of choices(ctx)) {
       const checked = c.value === current;
       const row = h('button', {
-        type: 'button', class: 'menu-item effort-row', role: 'menuitemradio', 'aria-checked': String(checked),
+        type: 'button', class: 'menu-item context-row', role: 'menuitemradio', 'aria-checked': String(checked),
         'data-focus-key': `context-${c.value}`,
       }, h('span', { class: 'tool-text' }, h('span', { class: 'tool-label' }, c.label), h('span', { class: 'tool-help' }, c.help)),
-      checked ? icon('check', 16, 'menu-check') : h('span', { class: 'effort-check-space', 'aria-hidden': 'true' }));
+      checked ? icon('check', 16, 'menu-check') : h('span', { class: 'context-check-space', 'aria-hidden': 'true' }));
       row.addEventListener('click', async () => {
         closePopover();
         if (checked) return;
@@ -86,7 +87,7 @@ export function openContextMenu(anchor) {
       rows.push(row);
     }
     const busy = !!state.chat?.generating;
-    rows.push(h('div', { class: 'effort-note' }, busy ? T.footnoteBusy : T.footnote));
+    rows.push(h('div', { class: 'context-note' }, busy ? T.footnoteBusy : T.footnote));
     list.replaceChildren(...rows);
     pop?.reposition();
   }
@@ -96,7 +97,7 @@ export function openContextMenu(anchor) {
   const off = on('status chat', () => keepFocus(list, render));
   render();
   pop = openPopover(anchor, list, {
-    placement: 'top-end', width: 300, label: T.title, title: T.title, className: 'effort-pop', role: 'presentation',
+    placement: 'top-end', width: 300, label: T.title, title: T.title, className: 'context-pop', role: 'presentation',
     onClose: off,
   });
   requestAnimationFrame(() => {
@@ -106,3 +107,19 @@ export function openContextMenu(anchor) {
   return pop;
 }
 
+
+// On a phone (< 480 px) the message box has no room for the button: the "+" menu has a row
+// instead, which opens the same menu (as a bottom sheet).
+const NARROW = '(max-width: 479px)';
+addToolRow(({ close }) => {
+  const ctx = modelContext();
+  if (!contextSupported() || !ctx.id || typeof matchMedia !== 'function' || !matchMedia(NARROW).matches) return null;
+  const row = h('button', { type: 'button', class: 'menu-item', role: 'menuitem', 'data-focus-key': 'tool-context' },
+    icon('context', 18), h('span', { class: 'tool-text' }, h('span', { class: 'tool-label' }, T.title), h('span', { class: 'tool-help' }, buttonTip(ctx).replace(/^Context: /, ''))));
+  row.addEventListener('click', () => {
+    const anchor = document.querySelector('.composer .attach-btn') || row;
+    close();
+    openContextMenu(anchor);
+  });
+  return row;
+});
