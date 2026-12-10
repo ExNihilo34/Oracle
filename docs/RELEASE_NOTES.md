@@ -36,8 +36,7 @@ Context size in the message box
 * The same setting is still in **Settings → Models → (a model) → Context size**.
 
 On your phones
-* Home Screen app: the Context button too (its icon alone on a narrow phone; the size is in the
-  menu).
+* Home Screen app: the Context button too; on a phone it is **+ → Context size**.
 * Native iPhone app (build it again from this release with Xcode): the Context button in the
   message box.
 * Oracle for Android 1.1.0 (updates itself): **+ → For this model → Context size**.
