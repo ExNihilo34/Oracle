@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Oracle talks to the PC over Tailscale (https://…ts.net). Plain http is allowed only because a
+     PC on the home network may be given as an IP address (http://192.168.x.y:8484); the app itself
+     only uses http for IP addresses, .local names and localhost (ServerAddress). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system"/>
+        </trust-anchors>
+    </base-config>
+</network-security-config>

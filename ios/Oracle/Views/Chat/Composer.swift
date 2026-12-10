@@ -164,6 +164,10 @@ private struct ComposerBox: View {
                 CouncilButton(controller: controller)
                     .layoutPriority(1)
             }
+            if app.hasContext {
+                ContextButton()
+                    .layoutPriority(1)
+            }
             if app.hasEffort {
                 EffortButton(controller: controller)
                     .layoutPriority(1)

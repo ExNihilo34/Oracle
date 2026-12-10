@@ -602,9 +602,12 @@ async def test_supervisor_crash_is_detected_and_restarted(make_sup):
 
 
 async def test_supervisor_crash_loop_ends_in_error(make_sup):
-    sup, states = make_sup(env={"MOCKLLAMA_EXIT_AFTER": "0.45"})
+    # The mock crashes 1.2 s after it starts listening: the first start has to get through its
+    # health check and the check of who listens on the port before that (a busy Windows runner
+    # once took longer than the 0.45 s this test used to allow).
+    sup, states = make_sup(env={"MOCKLLAMA_EXIT_AFTER": "1.2"})
     await asyncio.wait_for(sup.start(), 5)
-    await eventually(lambda: sup.state == "error", timeout=4.5, what="error state")
+    await eventually(lambda: sup.state == "error", timeout=12, what="error state")
     assert sup.message == llamasrv.MSG_CRASH_LOOP
     assert "keeps stopping" in sup.message
     names = [s for s, _ in states]

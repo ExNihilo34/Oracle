@@ -65,6 +65,8 @@ class CurrentModel(TypedDict, total=False):
     vision: bool  # accepts images
     tools: bool  # its chat template can call tools; absent = not known yet (never loaded, or not asked)
     contextSize: int  # the real context size in tokens, once the model is loaded
+    contextSetting: int  # what the person chose (ModelSettings.contextSize): 0 = Auto, -1 = Max, >0 = exact
+    contextMax: int  # the most the model was trained for, in tokens; absent = not known
     thinking: bool  # it can think before it answers; absent = not known (never loaded, or not asked)
     effort: list[str]  # the levels the picker offers besides "auto" (some of EFFORTS); [] when it can't think
 
@@ -104,7 +106,7 @@ class RemoteStatus(TypedDict, total=False):
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
 FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk",
-            "messages", "council", "folders")
+            "messages", "council", "context", "folders")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -1029,6 +1031,9 @@ class Backend(Protocol):
     async def select_model(self, model_id: str) -> str: ...  # "" or a sentence: the switch waits for a reply
     async def unload_model(self) -> str: ...  # "" or a sentence: Unload waits for a reply
     async def set_model_settings(self, model_id: str, settings: ModelSettings) -> Model: ...
+    async def set_model_context(self, model_id: str, size: int) -> dict[str, Any]:
+        """Change only the context size of a model (the message box's Context button); its other
+        settings stay. {"model": Model, "notice": "" or a sentence when the reload waits for a reply}."""
     async def rescan_models(self) -> None: ...
     async def find_models(self) -> ModelSearch:
         """Look on this PC for folders with models Oracle doesn't read yet. Bounded in time; one

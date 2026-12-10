@@ -271,7 +271,8 @@ class FakeBackend:
             "engine": {"state": self._engine_state, "version": "b12939", "backend": "cpu", "path": "/fake/llama-server"},
             "server": {"state": "running" if self.upstream_value else "stopped", "message": ""},
             "model": {"id": cur.get("id", ""), "name": cur.get("name", ""), "state": cur.get("state", "unloaded"),
-                      "progress": cur.get("progress", 0.0), "vision": bool(cur.get("vision"))},
+                      "progress": cur.get("progress", 0.0), "vision": bool(cur.get("vision")),
+                      **self._context_fields(cur)},
             "downloads": copy.deepcopy(self._downloads),
             "remote": copy.deepcopy(self._remote),
             "hardware": {"text": "Mock CPU · 16 GB RAM"},
@@ -285,6 +286,20 @@ class FakeBackend:
                        "voice": self._settings.get("speakVoice") or "af_heart",
                        "speed": self._settings.get("speakSpeed") or "unhurried"},
         }
+
+    @staticmethod
+    def _context_fields(cur: dict[str, Any]) -> dict[str, Any]:
+        """Status.model's context fields: the choice, the most it takes, and (loaded) the real size."""
+        if not cur:
+            return {}
+        chosen = (cur.get("settings") or {}).get("contextSize") or 0
+        cmax = int(cur.get("contextMax") or 0)
+        out: dict[str, Any] = {"contextSetting": chosen}
+        if cmax:
+            out["contextMax"] = cmax
+        if cur.get("state") == "loaded":
+            out["contextSize"] = cmax if chosen == -1 and cmax else chosen if chosen > 0 else min(16384, cmax or 16384)
+        return out
 
     def status(self) -> dict[str, Any]:
         self._call("status")
@@ -335,6 +350,18 @@ class FakeBackend:
         m = self._model(model_id)
         m["settings"] = dict(settings)
         return copy.deepcopy(m)
+
+    async def set_model_context(self, model_id: str, size: int) -> dict[str, Any]:
+        self._call("set_model_context", model_id, size)
+        m = self._model(model_id)
+        settings = dict(m.get("settings") or {})
+        if size == 0:
+            settings.pop("contextSize", None)
+        else:
+            settings["contextSize"] = size
+        m["settings"] = settings
+        self.publish()
+        return {"model": copy.deepcopy(m), "notice": ""}
 
     async def rescan_models(self) -> None:
         self._call("rescan_models")

@@ -321,7 +321,7 @@ def test_the_preview_uses_the_real_words_for_web_search():
 async def test_status_lists_tools_and_what_each_model_can_do(pc):
     st = await (await pc.get("/api/status")).json()
     assert [f for f in st["features"] if f != "screen"] == ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads",
-                                                           "appUpdate", "voice", "talk", "messages", "council", "folders"]
+                                                           "appUpdate", "voice", "talk", "messages", "council", "context", "folders"]
     assert st["model"]["tools"] is True and st["model"]["contextSize"] > 0
     models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
     assert models["llama-3.3-8b-instruct-Q8_0"]["tools"] is False
@@ -1034,3 +1034,12 @@ async def test_a_paired_device_cannot_add_a_folder(device):
 
     r = await device.post("/api/workfolders", json={"path": "D:\\Notes", "access": "read"})
     assert r.status == 403 and (await r.json())["error"] == MSG_PC_ONLY_WORK_FOLDERS
+
+
+def test_the_preview_finds_a_newer_version_than_it_runs():
+    """The smoke test's "Oracle updates itself" needs a newer version to find: bump
+    PREVIEW_NEXT_VERSION past VERSION with every release."""
+    def parts(v: str) -> tuple[int, ...]:
+        return tuple(int(p) for p in v.split("."))
+
+    assert parts(preview.PREVIEW_NEXT_VERSION) > parts(preview.VERSION)

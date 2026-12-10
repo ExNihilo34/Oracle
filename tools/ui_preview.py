@@ -192,8 +192,8 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.3.0"
-PREVIEW_NEXT_VERSION = "2.4.0"  # the newer release the preview's update check "finds"
+VERSION = "2.4.0"
+PREVIEW_NEXT_VERSION = "2.5.0"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.4.0
 
 - **Something new:** what the next version brings.
@@ -2438,7 +2438,7 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake):
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
-                         "talk", "messages", "council", "folders"]  # see /__preview/features
+                         "talk", "messages", "council", "context", "folders"]  # see /__preview/features
         self.init_folders()
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
         # "hear" FAKE_DICTATION, three words per second of loud audio (see /api/dictation).
@@ -2984,7 +2984,12 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake):
         if m["state"] == "loaded":
             if "tools" in m:
                 out["tools"] = m["tools"]
-            out["contextSize"] = int(m.get("settings", {}).get("contextSize") or 16384)
+            chosen = m.get("settings", {}).get("contextSize") or 0
+            cmax = int(m.get("contextMax") or 0)
+            out["contextSize"] = cmax if chosen == -1 and cmax else int(chosen) if chosen and chosen > 0 else 16384
+        out["contextSetting"] = m.get("settings", {}).get("contextSize") or 0
+        if m.get("contextMax"):
+            out["contextMax"] = int(m["contextMax"])
         if "thinking" in m:  # (the picker in the message box; known from the last load too)
             out["thinking"] = m["thinking"]
             out["effort"] = list(m.get("_effort") or [])
@@ -3896,6 +3901,29 @@ def create_app(fake: Fake) -> web.Application:
         out = copy.deepcopy(m)
         out["current"] = m["id"] == fake.current
         return web.json_response(out)
+
+    @routes.post("/api/models/context")
+    async def model_context(request):
+        data = await body(request)
+        m = fake.models.get(str(data.get("id", "")))
+        if not m:
+            return err("Not found.", 404)
+        size = data.get("contextSize")
+        if not isinstance(size, int) or isinstance(size, bool) or not (size in (0, -1) or size >= 1024):
+            return err("The context size must be Auto, Max or a number of tokens from 1,024.", 400)
+        settings = dict(m.get("settings") or {})
+        if size == 0:
+            settings.pop("contextSize", None)
+        else:
+            settings["contextSize"] = size
+        m["settings"] = settings
+        notice = ""
+        if m["state"] == "loaded":
+            asyncio.ensure_future(fake.load(m["id"]))
+        fake.emit()
+        out = copy.deepcopy(m)
+        out["current"] = m["id"] == fake.current
+        return web.json_response({"model": out, "notice": notice})
 
     @routes.post("/api/models/rescan")
     async def rescan(_r):

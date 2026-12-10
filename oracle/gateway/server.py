@@ -1204,6 +1204,15 @@ class _Api:
         settings = clean_model_settings(body.get("settings"))
         return json_response(await self.backend.set_model_settings(model_id, settings))  # type: ignore[arg-type]
 
+    async def model_context(self, request: web.Request) -> web.Response:
+        """The Context button of the message box: {"id", "contextSize"} (0 Auto, -1 Max, tokens)."""
+        body = await read_json_object(request, MAX_JSON_BODY)
+        model_id = _check_id(body.get("id"))
+        size = body.get("contextSize")
+        if not isinstance(size, int) or isinstance(size, bool):
+            raise UserError("The context size must be a whole number.", 400)
+        return json_response(await self.backend.set_model_context(model_id, size))
+
     async def rescan(self, request: web.Request) -> web.Response:
         await self.backend.rescan_models()
         return _ok(202)
@@ -2032,6 +2041,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_post("/api/models/select", api.select_model)
     r.add_post("/api/models/unload", api.unload_model)
     r.add_post("/api/models/settings", api.model_settings)
+    r.add_post("/api/models/context", api.model_context)
     r.add_post("/api/models/rescan", api.rescan)
     r.add_post("/api/models/find", api.find_models)
     r.add_post("/api/models/find/cancel", api.cancel_find_models)

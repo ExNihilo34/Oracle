@@ -15,6 +15,7 @@ import { Dictation, micSupported, micSecure } from './dictation.js';
 import { T as VOICE_T, voiceShown, micAction, micProblem, composeText, spokenText, clock } from './voicestate.js';
 import { hasTools, openToolsMenu, toolPills, TOOLS_TIP } from './toolsmenu.js';
 import { effortButton } from './effortpicker.js';
+import { contextButton } from './contextpicker.js';
 import { chatLevel } from './effort.js';
 import { councilButton } from './councilpicker.js';
 import { chatStyle } from './council.js';
@@ -91,6 +92,8 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   const pills = toolPills();
   // Thinking: Auto / Off / Low / Medium / High for this chat (ui/effortpicker.js), left of the model button.
   const effort = effortButton({ openModelPicker: () => openModelPicker(modelBtn, { placement: 'top-end' }) });
+  // Context size of the model (Auto / 4K ... / Max; ui/contextpicker.js), left of Thinking.
+  const context = contextButton();
   // Council: Off or one of the six styles for this chat (ui/councilpicker.js), left of Thinking.
   const council = councilButton();
   // While a reply is being written, a typed message can wait in the queue (ui/queue.js): this
@@ -113,7 +116,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   // Voice conversations: in Send's place while the box is empty.
   const talkRing = h('span', { class: 'mic-ring', hidden: true });
   const talkBtn = h('button', { type: 'button', class: 'talk-start', hidden: true, 'aria-label': TALK_T.talk, 'data-tip': TALK_T.talkTip }, icon('waveform', 18), talkRing);
-  const bar = h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, council.el, effort.el, modelBtn, micBtn, queueBtn, sendBtn, talkBtn);
+  const bar = h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, council.el, context.el, effort.el, modelBtn, micBtn, queueBtn, sendBtn, talkBtn);
   const form = h('form', { class: 'composer', novalidate: true, 'aria-label': 'Message' },
     thumbs, textarea, bar, dictBar);
   const statusEl = h('div', { class: 'composer-status', 'aria-live': 'polite' });

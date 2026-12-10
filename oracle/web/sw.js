@@ -33,6 +33,8 @@ const SHELL = [
   '/assets/ui/screenstate.js',
   '/assets/ui/screenbar.js',
   '/assets/ui/effort.js',
+  '/assets/ui/context.js',
+  '/assets/ui/contextpicker.js',
   '/assets/ui/artifactparse.js',
   '/assets/ui/artifacts.js',
   '/assets/ui/threadstate.js',
