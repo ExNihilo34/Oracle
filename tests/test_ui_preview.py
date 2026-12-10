@@ -994,3 +994,12 @@ async def test_a_paired_device_reacts_edits_and_deletes_too(device):
     chat = (await _send_and_wait(device, cid, "And another"))["chat"]
     after = await (await device.delete(f"/api/chats/{cid}/messages/{chat['messages'][-1]['id']}")).json()
     assert [m["content"] for m in after["messages"] if m["role"] == "user"] == ["Hi", "And another"]
+
+
+def test_the_preview_finds_a_newer_version_than_it_runs():
+    """The smoke test's "Oracle updates itself" needs a newer version to find: bump
+    PREVIEW_NEXT_VERSION past VERSION with every release."""
+    def parts(v: str) -> tuple[int, ...]:
+        return tuple(int(p) for p in v.split("."))
+
+    assert parts(preview.PREVIEW_NEXT_VERSION) > parts(preview.VERSION)

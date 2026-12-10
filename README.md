@@ -330,7 +330,8 @@ agree:
 
 1. Set the new version in `oracle/__init__.py` (`__version__`) and in the other places that
    state it: `pyproject.toml`, `packaging/installer.iss`, `ios/project.yml`,
-   `ios/Oracle.xcodeproj/project.pbxproj` (twice) and `tools/ui_preview.py`.
+   `ios/Oracle.xcodeproj/project.pbxproj` (twice) and `tools/ui_preview.py` (`VERSION`, and
+   `PREVIEW_NEXT_VERSION` one step past it, the update the preview "finds").
 2. Rewrite `docs/RELEASE_NOTES.md` for the new version: its heading and the two file names. This
    file becomes the text of the release.
 3. Run `pytest -q` (it fails while any of those places still shows the old version), commit and
