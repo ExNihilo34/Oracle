@@ -2421,6 +2421,16 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
   .effort-btn::before { inset: -6px; }
   .effort-btn .effort-btn-label { display: none; }
 }
+/* ---- Context size: the button left of Thinking (ui/contextpicker.js), styled as .effort-btn ---- */
+.context-menu .menu-heading { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Phones: the icon alone (accent when a size is chosen; the size is in its name and the menu). */
+@media (max-width: 479px) {
+  .context-btn { width: 32px; padding: 0; justify-content: center; }
+  .context-btn .context-btn-label { display: none; }
+  /* With Context there too, Thinking is its icon alone as well, so the model name keeps room. */
+  .composer-bar:has(.context-btn:not([hidden])) .effort-btn { width: 32px; padding: 0; justify-content: center; }
+  .composer-bar:has(.context-btn:not([hidden])) .effort-btn .effort-btn-label { display: none; }
+}
 
 /* ------------------------------------------------------------------------------------------- */
 /* The Council (Oracle 2.3): the button and menu of the message box (ui/councilpicker.js), the    */

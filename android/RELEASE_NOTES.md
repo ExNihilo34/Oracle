@@ -1,4 +1,13 @@
-# Oracle for Android 1.0.0
+# Oracle for Android 1.1.0
+
+New in 1.1.0: **Context size**. Tap **+ → For this model → Context size** to choose how much of
+the chat the model on your PC can see at once (Auto, 8K to 256K, or Max). Bigger remembers more
+of a long chat or file but uses more of your PC's memory; changing it reloads the model. Needs
+Oracle 2.4 on your PC (with an older PC the row isn't shown). The app updates itself to this
+version.
+
+## About Oracle for Android
+
 
 The first version of Oracle for Android, made for Google Pixel phones (it works on any phone with
 Android 10 or newer). Everything runs on your PC, as always: the phone is a window onto it.
@@ -26,8 +35,8 @@ Android 10 or newer). Everything runs on your PC, as always: the phone is a wind
 ## Install it
 
 See [android/README.md](https://github.com/ExNihilo34/Oracle/blob/main/android/README.md).
-In short: download `Oracle-Android-v1.0.0.apk` below on the phone, open it, allow your browser to
+In short: download `Oracle-Android-v1.1.0.apk` below on the phone, open it, allow your browser to
 install apps when Android asks, then connect with the pairing code from Oracle on your PC
 (**Settings → Connect iPhone**; the same code works for Android).
 
-Your PC needs Oracle 2.2 or newer. The Council needs Oracle 2.3.
+Your PC needs Oracle 2.2 or newer. The Council needs Oracle 2.3, Context size Oracle 2.4.

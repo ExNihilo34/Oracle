@@ -502,6 +502,24 @@ class Session(
         }
     }
 
+    /** The Context size row: change the current model's context size (it reloads). */
+    suspend fun setContextSize(value: Int) {
+        val api = api ?: return
+        val model = status?.model ?: return
+        if (model.id.isEmpty()) return
+        try {
+            val res = api.sendObject("POST", "/api/models/context", body("id" to model.id, "contextSize" to value))
+            platform.haptic("selection")
+            val loaded = model.state in setOf("loaded", "loading", "sleeping")
+            toast(ContextSize.changed(value, model.contextMax, model.displayName, loaded, res.str("notice")))
+            loadModels()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            report(e)
+        }
+    }
+
     suspend fun unloadModel() {
         val api = api ?: return
         try {

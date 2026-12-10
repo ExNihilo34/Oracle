@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DataArray
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -92,6 +93,7 @@ import com.exnihilo34.oracle.core.AIModel
 import com.exnihilo34.oracle.core.ChatController
 import com.exnihilo34.oracle.core.Council
 import com.exnihilo34.oracle.core.DictationState
+import com.exnihilo34.oracle.core.ContextSize
 import com.exnihilo34.oracle.core.Effort
 import com.exnihilo34.oracle.core.Features
 import com.exnihilo34.oracle.core.Format
@@ -357,7 +359,7 @@ fun Composer(app: OracleApp, chat: ChatController, draft: Draft) {
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconAction(Icons.Outlined.Add, "Add pictures and tools") {
-                        if (session.has(Features.TOOLS) || session.has(Features.EFFORT) || session.councilShown) sheet = "tools" else addPhotos()
+                        if (session.has(Features.TOOLS) || session.has(Features.EFFORT) || session.has(Features.CONTEXT) || session.councilShown) sheet = "tools" else addPhotos()
                     }
                     Spacer(Modifier.weight(1f))
                     if (chat.webOn) {
@@ -392,6 +394,7 @@ fun Composer(app: OracleApp, chat: ChatController, draft: Draft) {
         "tools" -> ToolsSheet(app, chat, onDismiss = { sheet = null }, onPhotos = { sheet = null; addPhotos() }, onOpen = { sheet = it })
         "models" -> ModelSheet(app) { sheet = null }
         "effort" -> EffortSheet(app, chat) { sheet = null }
+        "context" -> ContextSheet(app) { sheet = null }
         "council" -> CouncilSheet(app, chat, settings.councilLineups) { sheet = null }
     }
     if (voiceSetup) {
@@ -639,6 +642,18 @@ private fun ToolsSheet(app: OracleApp, chat: ChatController, onDismiss: () -> Un
                 CardRow("Model", icon = Icons.Outlined.Memory, detail = session.currentModelName.ifEmpty { "Choose model" }, onClick = { onOpen("models") })
             }
         }
+        val model = session.status?.model
+        if (session.has(Features.CONTEXT) && model != null && model.id.isNotEmpty()) {
+            SectionHeading("For this model")
+            Card {
+                val live = if (model.state == "loaded" || model.state == "sleeping") model.contextSize else null
+                CardRow(
+                    ContextSize.TITLE, icon = Icons.Outlined.DataArray,
+                    detail = ContextSize.detail(model.contextSetting, model.contextMax, live),
+                    onClick = { onOpen("context") },
+                )
+            }
+        }
     }
 }
 
@@ -662,6 +677,24 @@ private fun EffortSheet(app: OracleApp, chat: ChatController, onDismiss: () -> U
         }
         Spacer(Modifier.height(8.dp))
         Text(Effort.FOOTNOTE, style = O.foot, color = O.textTertiary)
+    }
+}
+
+/** The context size of the current model (it reloads when it changes). */
+@Composable
+private fun ContextSheet(app: OracleApp, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val model = app.session.status?.model ?: return
+    val current = ContextSize.checked(model.contextSetting, model.contextMax)
+    OracleSheet(ContextSize.TITLE, onDismiss) {
+        ContextSize.rows(model.contextSetting, model.contextMax).forEach { row ->
+            ChoiceRow(row.label, row.help, chosen = row.value == current) {
+                onDismiss()
+                if (row.value != current) scope.launch { app.session.setContextSize(row.value) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(ContextSize.FOOTNOTE, style = O.foot, color = O.textTertiary)
     }
 }
 

@@ -1766,6 +1766,12 @@ control. The page is the app window when its address had `?w=app` (kept in `sess
 `assets/ui/effort.js` holds the thinking level of the open chat (words, the levels a model offers,
 `chatLevel`, `effortBody` for send and regenerate, `setLevel`; no DOM, `tests/web/effort.test.mjs`)
 and `assets/ui/effortpicker.js` the Thinking button of the message box and its menu.
+2.4: `assets/ui/context.js` (the context size of the current model: the sizes offered, the words,
+`setContext` → `POST /api/models/context`; no DOM, `tests/web/context.test.mjs`) and
+`assets/ui/contextpicker.js` (the Context button before Thinking and its menu). On the PC side
+`App.set_model_context` changes only `contextSize` of a model's settings and reuses
+`set_model_settings` (so the reload waits for a reply like any settings change); Status.model
+carries `contextSetting` and `contextMax`.
 2.2: `assets/ui/voicestate.js` (voice typing without a page: what the microphone button does,
 16 kHz audio for the PC, the spoken words put into the message box; `tests/web/voicestate.test.mjs`),
 `assets/ui/dictation.js` (one dictation: records, sends audio about once a second, `finish()` /

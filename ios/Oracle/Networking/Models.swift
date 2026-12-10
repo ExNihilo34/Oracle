@@ -72,6 +72,10 @@ struct CurrentModel: Decodable, Equatable {
     var tools: Bool?
     /// The real context size of the loaded model (Oracle 2.0).
     var contextSize: Int?
+    /// The chosen context size: 0 Auto, -1 Max, else tokens (the Context button).
+    var contextSetting = 0
+    /// The most context the model takes; 0 = not known.
+    var contextMax = 0
     /// Can think before it answers; nil = not known (every thinking level is offered).
     var thinking: Bool?
     /// The thinking levels offered besides "auto"; nil = not known (every level).
@@ -79,7 +83,7 @@ struct CurrentModel: Decodable, Equatable {
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case id, name, state, progress, message, vision, tools, contextSize, thinking, effort }
+    enum CodingKeys: String, CodingKey { case id, name, state, progress, message, vision, tools, contextSize, contextSetting, contextMax, thinking, effort }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -91,6 +95,8 @@ struct CurrentModel: Decodable, Equatable {
         vision = c.value(.vision, default: false)
         tools = c.maybe(.tools)
         contextSize = c.maybe(.contextSize)
+        contextSetting = ContextSize.setting(c.maybe(.contextSetting))
+        contextMax = Swift.max(0, c.value(.contextMax, default: 0))
         thinking = c.maybe(.thinking)
         effort = c.optionalList(.effort)
     }
@@ -851,6 +857,22 @@ struct ChatPatch: Encodable {
 
 struct ModelIDRequest: Encodable {
     let id: String
+}
+
+/// POST /api/models/context.
+struct ModelContextRequest: Encodable {
+    let id: String
+    let contextSize: Int
+}
+
+/// The answer of POST /api/models/context: only the sentence when the reload waits for a reply.
+struct ModelContextResponse: Decodable {
+    var notice = ""
+    enum CodingKeys: String, CodingKey { case notice }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        notice = c.value(.notice, default: "")
+    }
 }
 
 struct EmptyBody: Encodable {}

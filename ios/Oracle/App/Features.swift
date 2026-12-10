@@ -16,6 +16,8 @@ enum Features {
     static let messages = "messages"
     /// The Council: several models work on a reply together (Oracle 2.3).
     static let council = "council"
+    /// The Context button: the context size of the current model (Oracle 2.4).
+    static let context = "context"
 
     static func has(_ feature: String, in status: OracleStatus?) -> Bool {
         status?.features.contains(feature) ?? false
