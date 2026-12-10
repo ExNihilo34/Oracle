@@ -2300,6 +2300,35 @@ async def test_new_model_settings_reach_llama_cpp_after_the_reply(make_app, tmp_
         await wait_for(lambda: applied == ["alpha"], what="settings applied after the reply")
 
 
+async def test_the_context_button_changes_only_the_context(make_app, tmp_path: Path, monkeypatch) -> None:
+    ns = await make_app(router=True, local_models=three_models(tmp_path))
+    app = ns.app
+    async with watching(app):
+        await app.set_model_settings("alpha", {"temperature": 0.3})
+        await app.select_model("alpha")
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        st = app.status()["model"]
+        assert st["contextSetting"] == 0 and st["contextMax"] == 32768
+        res = await app.set_model_context("alpha", 16384)
+        assert res["notice"] == "" and res["model"]["settings"] == {"temperature": 0.3, "contextSize": 16384}
+        assert read_presets(app)["alpha"].get("c") == "16384"
+        assert app.status()["model"]["contextSetting"] == 16384
+        await loaded_in_oracle_and_llama(ns, "alpha")  # (loaded again with it)
+        assert (await app.set_model_context("alpha", -1))["model"]["settings"]["contextSize"] == -1
+        assert (await app.set_model_context("alpha", 0))["model"]["settings"] == {"temperature": 0.3}
+        for bad in (512, -2, True, 1.5, 65536):  # (65536: more than the model's 32768)
+            with pytest.raises(UserError):
+                await app.set_model_context("alpha", bad)  # type: ignore[arg-type]
+        with pytest.raises(NotFound):
+            await app.set_model_context("nope", 8192)
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        busy = answering(app, monkeypatch)
+        res = await app.set_model_context("alpha", 8192)
+        assert res["notice"] == app_mod.MSG_CONTEXT_AFTER_REPLY
+        assert ns.router.models["alpha"].status == "loaded"
+        busy["on"] = False
+
+
 async def test_a_model_in_use_is_not_deleted(make_app, monkeypatch) -> None:
     ns = await make_app(router=True)
     app = ns.app

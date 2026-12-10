@@ -129,10 +129,13 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
   microphone, [Voice typing](#voice-typing-22)), `"talk"` (voice conversations and Read aloud,
   [Oracle's voice](#oracles-voice-and-voice-conversations-22)) and `"messages"` (edit, delete,
   versions and reactions, [Message actions](#message-actions-22)). Oracle 2.3 adds `"council"`
-  (the Council button and a reply's council, [The council](#the-council-23)).
+  (the Council button and a reply's council, [The council](#the-council-23)). Oracle 2.4 adds
+  `"context"` (the Context button, [Context size](#context-size-24)).
 * `model.tools`: present once the loaded model was asked whether it can use tools; absent = not
   known yet (leave the switches usable; the PC decides when a message is sent).
-  `model.contextSize`: the real context size of the loaded model.
+  `model.contextSize`: the real context size of the loaded model. `model.contextSetting` (2.4):
+  the size chosen for the model (0 Auto, -1 Max, else tokens); `model.contextMax` (2.4): the most
+  the model takes, absent when not known.
   `model.thinking` / `model.effort`: whether the current model can think before it answers, and the
   levels it offers; see [Thinking](#thinking).
 * `screen` (absent when this PC has no screen control): `enabled` = the setting `screenControl`;
@@ -687,6 +690,27 @@ are dropped for that call.
 A reply that thought until it ran out of room ends with an `error` that says so, worded for the
 level (`… Try again with less thinking, or start a new chat.`), and `retryEffort` when a lower
 level can help.
+
+## Context size (2.4)
+
+How much of the chat the model can see at once. Listed in `Status.features` as `"context"`. The
+size belongs to the model (it is `contextSize` of its [settings](#models)), so it applies to
+every chat, and changing it reloads the model.
+
+```
+POST /api/models/context   {"id": "<model id>", "contextSize": 32768}
+-> 200 {"model": Model, "notice": ""}
+```
+
+* `contextSize`: `0` Auto (Oracle picks a size that fits the PC), `-1` the model's maximum, or a
+  number of tokens from 1024 (no more than `Status.model.contextMax` when that is known). Not a
+  whole number: 400. Out of range: 400 with a sentence. Unknown model: 404.
+* The model's other settings stay as they are (unlike `POST /api/models/settings`, which replaces
+  them all).
+* A loaded model loads again with the new size. While a reply uses it, the reload waits until the
+  reply is finished and `notice` is a sentence that says so (show it); otherwise `notice` is `""`.
+* Watch `Status.model`: `state` goes to `"loading"` and back to `"loaded"` with the new
+  `contextSize`, or to `"failed"` when the size needs more memory than is free.
 
 ## Voice typing (2.2)
 

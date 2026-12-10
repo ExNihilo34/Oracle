@@ -884,6 +884,22 @@ final class AppModel {
         }
     }
 
+    /// The Context button: change the current model's context size (it reloads).
+    func setContextSize(_ value: Int) async {
+        guard let api, let model = status?.model, !model.id.isEmpty else { return }
+        do {
+            let res = try await api.send(ModelContextResponse.self, "POST", "/api/models/context",
+                                         body: ModelContextRequest(id: model.id, contextSize: value))
+            Haptics.selection()
+            let loaded = ["loaded", "loading", "sleeping"].contains(model.state)
+            showToast(ContextSize.changed(value, max: model.contextMax, modelName: model.displayName, loaded: loaded, notice: res.notice),
+                      icon: "arrow.triangle.2.circlepath")
+            await loadModels()
+        } catch {
+            report(error)
+        }
+    }
+
     func unloadModel() async {
         guard let api else { return }
         do {
@@ -949,6 +965,7 @@ final class AppModel {
     var hasProjects: Bool { Features.has(Features.projects, in: status) && !projects.unavailable }
     var hasScreen: Bool { Features.has(Features.screen, in: status) }
     var hasEffort: Bool { Features.has(Features.effort, in: status) }
+    var hasContext: Bool { Features.has(Features.context, in: status) && !(status?.model.id ?? "").isEmpty }
     var hasQueue: Bool { Features.has(Features.queue, in: status) }
     var hasTalk: Bool { Features.has(Features.talk, in: status) }
     var hasMessageActions: Bool { Features.has(Features.messages, in: status) }

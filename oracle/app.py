@@ -134,6 +134,8 @@ MSG_ENGINE_RESTARTING = "llama.cpp is restarting. Try again in a moment."
 # Oracle never switches, unloads or restarts the model while it is answering (see _model_busy):
 # a change asked for meanwhile waits until the answer is finished.
 MSG_SWITCH_LATER = "Oracle will switch to {name} as soon as the reply it is writing is finished."
+MSG_CONTEXT_AFTER_REPLY = "The new context size applies as soon as the reply Oracle is writing is finished."
+MIN_CONTEXT = 1024  # the smallest context size the Context button accepts (tokens)
 MSG_UNLOAD_LATER = "Oracle will unload the model as soon as the reply it is writing is finished."
 MSG_DELETE_BUSY = "Oracle is still writing a reply with this model. Delete it once the reply is finished."
 BUSY_POLL_SECONDS = 0.5  # how often a change that waits for a reply looks again
@@ -652,7 +654,8 @@ class App:
         Projects, the tools menu and the screen-control banner only for a name listed here."""
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + [
-            "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council"]
+            "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
+            "context"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -857,6 +860,11 @@ class App:
             out["tools"] = caps.tools
             if caps.n_ctx > 0:
                 out["contextSize"] = caps.n_ctx
+        # (the Context button in the message box: what was chosen, and the most the model takes)
+        out["contextSetting"] = _context_setting(cfg["models"].get(mid, {}))
+        cmax = self._context_max(mid)
+        if cmax > 0:
+            out["contextMax"] = cmax
         thinking = self._known_thinking(mid)
         if thinking is not None:  # (the picker in the message box; from the last load when not loaded now)
             out["thinking"] = thinking.thinking is True
@@ -2219,6 +2227,39 @@ class App:
                 return await self._model_entry(model_id)
             await self._apply_model_settings(model_id)
         return await self._model_entry(model_id)
+
+    async def set_model_context(self, model_id: str, size: int) -> dict[str, Any]:
+        """The Context button of the message box: change the context size of ``model_id`` and
+        keep its other settings. ``size``: 0 = Auto, -1 = the model's maximum, else 1024 or more
+        tokens (no more than the model's maximum when that is known). A loaded model loads again
+        with it: now, or once the reply that uses it is finished (``notice`` says so)."""
+        if not isinstance(size, int) or isinstance(size, bool) or not (size in (0, -1) or MIN_CONTEXT <= size <= llamasrv.INT_MAX):
+            raise UserError(f"The context size must be Auto, Max or a number of tokens from {MIN_CONTEXT:,}.")
+        if not await self._known_model(model_id):
+            raise NotFound("That model isn't on this PC any more.")
+        cmax = self._context_max(model_id)
+        if cmax > 0 and size > cmax:
+            raise UserError(f"This model takes at most {cmax:,} tokens of context.")
+        settings: dict[str, Any] = dict(self.config.get()["models"].get(model_id, {}))
+        if size == 0:
+            settings.pop("contextSize", None)
+        else:
+            settings["contextSize"] = size
+        rm = self._router_models.get(model_id)
+        running = rm is not None and rm.status in _RUNNING
+        busy = bool(self._model_busy()) and running
+        same = _context_setting(self.config.get()["models"].get(model_id, {})) == size
+        model = await self.set_model_settings(model_id, settings)  # type: ignore[arg-type]
+        notice = MSG_CONTEXT_AFTER_REPLY if busy and not same else ""
+        return {"model": model, "notice": notice}
+
+    def _context_max(self, model_id: str) -> int:
+        """The most context the model was trained for, in tokens (0: not known)."""
+        for m in self._local:
+            if m.id == model_id and m.context_max > 0:
+                return int(m.context_max)
+        rm = self._router_models.get(model_id)
+        return int(rm.context_length) if rm is not None and rm.context_length > 0 else 0
 
     async def _apply_model_settings(self, model_id: str) -> None:
         """Let llama.cpp read the model list again after the settings of ``model_id`` changed."""
@@ -3614,6 +3655,14 @@ def _tag_num(tag: str) -> int:
 
 def _valid_hf_id(mid: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9][\w.-]*/[\w.-]+(:[\w.-]+)?", mid)) and len(mid) <= 200
+
+
+def _context_setting(settings: dict) -> int:
+    """A model's chosen context size: 0 = Auto, -1 = Max, else the tokens."""
+    v = settings.get("contextSize") if isinstance(settings, dict) else None
+    if isinstance(v, int) and not isinstance(v, bool) and (v == -1 or v > 0):
+        return v
+    return 0
 
 
 def _clean_model_settings(s: dict) -> ModelSettings:

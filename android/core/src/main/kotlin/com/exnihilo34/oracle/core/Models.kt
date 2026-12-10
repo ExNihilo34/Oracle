@@ -18,6 +18,10 @@ data class CurrentModel(
     /** Can use tools; null = not known yet (the PC decides when a message is sent). */
     val tools: Boolean? = null,
     val contextSize: Int? = null,
+    /** The chosen context size: 0 Auto, -1 Max, else tokens (the Context size row). */
+    val contextSetting: Int = 0,
+    /** The most context the model takes; 0 = not known. */
+    val contextMax: Int = 0,
     /** Can think before it answers; null = not known (every thinking level is offered). */
     val thinking: Boolean? = null,
     /** The thinking levels offered besides "auto"; null = not known (every level). */
@@ -29,7 +33,8 @@ data class CurrentModel(
         fun from(o: JsonObject?) = if (o == null) CurrentModel() else CurrentModel(
             id = o.str("id"), name = o.str("name"), state = o.str("state"), progress = o.double("progress"),
             message = o.str("message"), vision = o.bool("vision"), tools = o.boolOrNull("tools"),
-            contextSize = o.intOrNull("contextSize"), thinking = o.boolOrNull("thinking"),
+            contextSize = o.intOrNull("contextSize"), contextSetting = ContextSize.setting(o.intOrNull("contextSetting")),
+            contextMax = o.int("contextMax"), thinking = o.boolOrNull("thinking"),
             effort = o.listOrNull("effort") { (it as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { p -> p.isString }?.content },
         )
     }
@@ -188,6 +193,7 @@ object Features {
     const val THREADS = "threads"
     const val ARTIFACTS = "artifacts"
     const val COUNCIL = "council"
+    const val CONTEXT = "context"
 
     /** Oracle is controlling the PC right now (only on a PC that lists "screen"). */
     fun screenRunning(status: OracleStatus?): Boolean = status != null && status.has(SCREEN) && status.screen?.active == true
