@@ -52,6 +52,18 @@ def find(xml: str, *, text: str | None = None, desc: str | None = None):
     return None
 
 
+def keyboard_up(seconds: float) -> bool:
+    """Wait until the on-screen keyboard is shown (True), or ``seconds`` passed (False)."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if "mInputShown=true" in adb("shell", "dumpsys", "input_method", check=False):
+            time.sleep(0.5)  # (and the box has the focus)
+            return True
+        time.sleep(0.5)
+    print("The keyboard didn't come up; typing anyway.", flush=True)
+    return False
+
+
 def words_on(xml: str) -> str:
     """The texts and labels on screen with where they are, one per line (for a failure's report)."""
     lines = []
@@ -145,12 +157,24 @@ def main() -> None:
     time.sleep(2)
     shot(out, "2-new-chat")
 
-    for _attempt in range(3):
+    for _attempt in range(5):
         time.sleep(1.5)
         tap(screen(), desc="Message")
+        # Type only once the keyboard is up: text sent before the box has the input focus is
+        # dropped (on a slow emulator that can take several seconds after the tap).
+        keyboard_up(10)
+        # One letter at a time: a busy emulator drops keys of a whole word typed at once
+        # ("Hello Oracle" arrived as "Hcle").
+        for ch in "Hello Oracle":
+            adb("shell", "input", "text", "%s" if ch == " " else ch)
+            time.sleep(0.15)
         time.sleep(1.5)
-        adb("shell", "input", "text", "Hello%sOracle")
-        time.sleep(1.5)
+        xml = screen()
+        if 'text="Hello Oracle"' not in xml:
+            print("The box doesn't say \"Hello Oracle\" yet; clearing it and trying again.", flush=True)
+            adb("shell", "input", "keyevent", "123")  # to the end
+            adb("shell", "input", "keyevent", *(["67"] * 30))  # Delete
+            continue
         adb("shell", "input", "keyevent", "111")  # hide the keyboard (Escape)
         time.sleep(1)
         xml = screen()
