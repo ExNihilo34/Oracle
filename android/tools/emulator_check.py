@@ -163,8 +163,18 @@ def main() -> None:
         # Type only once the keyboard is up: text sent before the box has the input focus is
         # dropped (on a slow emulator that can take several seconds after the tap).
         keyboard_up(10)
-        adb("shell", "input", "text", "Hello%sOracle")
+        # One letter at a time: a busy emulator drops keys of a whole word typed at once
+        # ("Hello Oracle" arrived as "Hcle").
+        for ch in "Hello Oracle":
+            adb("shell", "input", "text", "%s" if ch == " " else ch)
+            time.sleep(0.15)
         time.sleep(1.5)
+        xml = screen()
+        if 'text="Hello Oracle"' not in xml:
+            print("The box doesn't say \"Hello Oracle\" yet; clearing it and trying again.", flush=True)
+            adb("shell", "input", "keyevent", "123")  # to the end
+            adb("shell", "input", "keyevent", *(["67"] * 30))  # Delete
+            continue
         adb("shell", "input", "keyevent", "111")  # hide the keyboard (Escape)
         time.sleep(1)
         xml = screen()
