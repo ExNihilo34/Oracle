@@ -584,6 +584,7 @@ def _make_tray(runner_ref: list[Runner]) -> Any:
 
 SPEAK_FLAG = "--speak-worker"  # the voice helper process (oracle.speech); keep in step with speech.WORKER_FLAG
 EXTRACT_FLAG = "--extract"  # the one-shot mode that reads one project file (oracle.extract)
+CODE_FLAG = "--run-code"  # the one-shot mode that runs a program for a model (oracle.coderun); as coderun.FLAG
 
 
 def run_extract(argv: list[str]) -> int:
@@ -601,10 +602,27 @@ def run_extract(argv: list[str]) -> int:
     return extract.main(argv)
 
 
+def run_code(argv: list[str]) -> int:
+    """``--run-code <program.py> <result.json> <working folder>``: run one program a model wrote
+    and the person allowed, in this process, and exit (see oracle.coderun). Like ``--extract``:
+    no log, no single-instance check, no window, and never a message box."""
+    try:
+        from oracle import winsys
+
+        winsys.quiet_error_boxes()
+    except Exception:  # noqa: BLE001
+        pass
+    from oracle import coderun
+
+    return coderun.leave(coderun.main(argv))
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == [EXTRACT_FLAG]:  # before argparse: the mode has arguments of its own
         return run_extract(raw)
+    if raw[:1] == [CODE_FLAG]:
+        return run_code(raw)
     if raw[:1] == [SPEAK_FLAG]:  # Oracle's voice runs in a child process of its own (oracle.speech)
         from oracle import speech
 

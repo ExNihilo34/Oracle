@@ -176,12 +176,13 @@ async def _confirm(kit: FolderKit, ctx: ToolContext, question: str, *, delete: b
         return None
     if kit.asks.allowed_all(ctx.run_id):
         return None
-    fields: dict[str, Any] = {"status": "waiting", "ask": question}
+    ask_id = wf.new_ask_id()
+    fields: dict[str, Any] = {"status": "waiting", "ask": question, "askId": ask_id}
     if diff:
         fields["diff"] = diff
     ctx.update_step(**fields)
     try:
-        answer = await kit.asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id)
+        answer = await kit.asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, ask_id=ask_id)
     finally:
         ctx.update_step(status="running")
     if answer == "allow":

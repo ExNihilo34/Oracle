@@ -33,6 +33,11 @@ Everything runs on your own computer: nothing you type is sent to an AI company.
   sources you can open), answer from your own files in **Projects**, and, on the PC only and when
   you switch it on, use the mouse and keyboard for short jobs, asking you before every single
   action. Everything stays free: no accounts, no keys, nothing to pay.
+* **It knows the time, finds your earlier chats, reminds you and can calculate (2.6).** In any
+  chat the model knows today's date and time, can search your earlier chats when you mention
+  one, saves what you ask it to remember, and sets **reminders** that show up in the chat and as
+  a Windows notification. If you switch it on, it can also **run a short Python program** on
+  your PC for exact sums, dates and data, showing you the program and asking before every run.
 * **You decide how hard it thinks.** The **Thinking** button in the message box offers Auto, Off,
   Low, Medium and High for models that can think before they answer.
 * **Type while it answers.** Messages you send while a reply is being written line up and go out

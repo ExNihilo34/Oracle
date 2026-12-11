@@ -45,7 +45,7 @@ import sys
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from oracle import artifacts as artifacts_mod
@@ -61,6 +61,7 @@ from oracle.tools import prompt as texts
 from oracle.tools.files import ReadFileTool, SearchFilesTool
 from oracle.tools.folders import PER_TOOL as FOLDER_PER_TOOL
 from oracle.tools.folders import make_folder_tools
+from oracle.tools.own import PER_TOOL as OWN_PER_TOOL
 from oracle.tools.web import PageError, PageReader, PageText, ReadPageTool, WebSearchTool
 
 log = logging.getLogger(__name__)
@@ -78,6 +79,16 @@ NOTICE_FOLDERS_NO_ROOM = ("Your folders weren't used: there isn't enough context
                           "chat, or load {model} with a larger context size.")
 FOLDER_MAX_ROUNDS = 24  # tool steps of a reply that works in folders (reading, then changing, takes many)
 ANOTHER_DEVICE = "another device"
+# Oracle's own tools (Oracle 2.6, oracle.tools.own): searching earlier chats, the memory, running
+# a program, reminders. They are offered in every ordinary chat, so they must cost a long chat
+# next to nothing: only a model with at least OWN_MIN_CTX tokens of context gets them, their
+# results share OWN_TOOL_TOKENS (and never more than a fifth of the context), and a reply that
+# has no other tool keeps the whole context.
+OWN_MIN_CTX = 12_000
+OWN_TOOL_TOKENS = 6_000
+OWN_TOOL_SHARE = 5  # the results get at most one part in this many of the context
+OWN_MAX_SECONDS = 3_600.0  # such a reply may write for as long as a reply without tools reasonably does
+OWN_STEP_MAX_TOKENS = 1_000_000  # ... and as much (the loop caps it at what the context has free)
 
 ASSUMED_CTX = 8_192  # the context size a reply with tools assumes while the real one is unknown
 FORCE_CHOICES = ("web_search",)
@@ -343,13 +354,18 @@ def _both(*parts: str) -> str:
     return "\n\n".join(part for part in parts if part)
 
 
-MEMORY_HEAD = (
+_MEMORY_INTRO = (
     "# What you remember\n"
     "These are notes from earlier conversations with the user. Oracle keeps them by itself. They can be out of "
     "date, and what the user says now always comes first. Use them when they help; do not bring them up "
-    "otherwise. When the user asks you to remember or forget something, just say that you will: Oracle updates "
-    "the notes after your reply."
+    "otherwise. "
 )
+MEMORY_HEAD = _MEMORY_INTRO + ("When the user asks you to remember or forget something, just say that you will: "
+                               "Oracle updates the notes after your reply.")
+# (Oracle 2.6) ... and when the reply has the ``remember`` tool:
+MEMORY_HEAD_TOOL = _MEMORY_INTRO + ("When the user asks you to remember something, call remember. When they ask you "
+                                    "to forget something, just say that you will: Oracle updates the notes after "
+                                    "your reply.")
 PROJECT_MEMORY_HEAD = (
     "# The project's memory\n"
     "What earlier chats and threads of this project found out and decided. It can be out of date. It is "
@@ -412,8 +428,9 @@ class Toolkit:
                  screen_stop: Callable[[str, str], None] = lambda _chat_id, _notice: None,
                  sampling_changed: Callable[[str], bool] = lambda _mid: False,
                  screen_owed: Callable[[str], str] = lambda _chat_id: "",
-                 today: Callable[[], date] = date.today,
-                 memory: Any = None, threads: Any = None) -> None:
+                 today: Callable[[], date] | None = None,
+                 memory: Any = None, threads: Any = None,
+                 now: Callable[[], datetime] | None = None) -> None:
         self._settings = settings
         self._caps = caps
         self._fetch_caps = fetch_caps
@@ -431,12 +448,23 @@ class Toolkit:
         self._screen_stop = screen_stop
         self._sampling_changed = sampling_changed
         self._screen_owed = screen_owed
-        self._today = today
+        self._today = today if today is not None else date.today
+        # The PC's local time (Oracle 2.6). A toolkit that was given a ``today`` of its own (a
+        # test) and no ``now`` tells that day at noon, so the two never disagree.
+        if now is not None:
+            self._now = now
+        elif today is None:
+            self._now = datetime.now
+        else:
+            self._now = lambda: datetime.combine(today(), datetime.min.time().replace(hour=12))
         self.memory = memory  # the memory.MemoryStore (None: nothing is remembered)
         self.threads = threads  # the threads.ThreadRunner (None: no project threads)
         # Oracle 2.4: folders(chat) -> the tools.folders.FolderKit of a reply in that chat, or None
         # (no folders switched on). Set by the app; None: no folders at all.
         self.folders: Callable[[Chat], Any] | None = None
+        # Oracle 2.6: own(chat) -> Oracle's own tools for a reply in that chat (oracle.tools.own;
+        # the settings decide which). Set by the app; None: none at all.
+        self.own: Callable[[Chat], Sequence[Tool]] | None = None
         self._web_seen: dict[str, str] = {}  # chat id -> tools.webBy at its last reply
         # (project id, version, model id, file name) -> the file text after the control-token check
         self._checked: OrderedDict[tuple[str, int, str, str], str] = OrderedDict()
@@ -597,7 +625,6 @@ class Toolkit:
                 log.exception("Planning a thread's part failed")
                 role_text, role_tools = "", []
             tools += role_tools
-        house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text)
         if seat:
             tools = []  # (a seat answers from what it is given; the final answer has the tools)
 
@@ -608,32 +635,53 @@ class Toolkit:
             force_tool, max_rounds = wanted_tests[0].spec.name, 1
         elif force in FORCE_CHOICES and any(t.spec.name == force for t in tools):
             force_tool = force
+        # Oracle's own tools (Oracle 2.6): for an ordinary chat, when the model can call tools
+        # and its context is large enough. (Not beside a forced test tool: its run stays short.)
+        own: list[Tool] = []
+        if can_call and not seat and not chat.get("kind") and not wanted_tests and known_ctx >= OWN_MIN_CTX:
+            own = self._own_tools(chat)
 
         block = project.block if project is not None else ""
         prefix = project.prefix if project is not None else ""
         user = _user_tokens(newest) + (texts.MESSAGE_TOKENS + est_tokens(prefix) if prefix else 0)
+        clock = self._tells_time()
         budget = None
         system_text = block
         folders_on = folder_list if any(t.spec.kind == "folder" for t in tools) else []
-        if tools:
-            section = texts.tools_section(today=self._today(), web=web, screen=False, folders=folders_on)
-            system_text = "\n\n".join(part for part in (block, section) if part)
-            budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(section, house),
-                                                            [t.spec for t in tools]),
-                                   user=user, tools_on=True, plain=False)
-            if not budget.tools_fit:
+        house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock)
+        own_only = own_offered = False
+        # With Oracle's own tools first; when they don't fit beside the rest, without them.
+        for extra in ([own, []] if own else [[]]):
+            offered = tools + extra
+            if not offered:
+                break
+            only = not tools  # nothing but Oracle's own: an ordinary reply that may use them
+            trial_house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock,
+                                      remember_tool=any(t.spec.name == "remember" for t in extra))
+            section = texts.tools_section(today=self._today(), web=web, screen=False, folders=folders_on,
+                                          own=[t.spec.name for t in extra])
+            trial = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(section, trial_house),
+                                                           [t.spec for t in offered]),
+                                  user=user, tools_on=True, plain=only and project is None,
+                                  tool_cap=min(OWN_TOOL_TOKENS, n_ctx // OWN_TOOL_SHARE) if only else None)
+            if trial.tools_fit:
+                budget, tools, house, own_only, own_offered = trial, offered, trial_house, only, bool(extra)
+                system_text = "\n\n".join(part for part in (block, section) if part)
+                break
+            if not extra and tools:  # (the tools the chat was switched on for don't fit)
                 if web:
                     notices.append(texts.NOTICE_NO_ROOM.format(model=self._name(model_id)))
                 if folders_on:
                     notices.append(NOTICE_FOLDERS_NO_ROOM.format(model=self._name(model_id)))
                     folders_on = []
-                tools, force_tool, max_rounds, budget = [], "", loop_mod.MAX_ROUNDS, None
+                tools, force_tool, max_rounds = [], "", loop_mod.MAX_ROUNDS
                 if project is not None and project.tools:  # the passages stay, without the tools' lines
                     block = self._without_file_tools(project)
                     project.fixed += est_tokens(block) - est_tokens(project.block)
                     project.block = block
                 system_text = block
         if budget is None:
+            tools = []
             budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, house, ()), user=user, tools_on=False,
                                    plain=project is None)
 
@@ -642,7 +690,8 @@ class Toolkit:
                        budget_ctx=budget.budget_ctx, reserve=budget.reserve, tool_tokens=budget.tool_tokens,
                        # The context size is not known: a plain reply keeps the old character limit.
                        history_tokens=budget.history_tokens if (known_ctx or tools or project is not None) else None,
-                       max_rounds=max_rounds, force_tool=force_tool, count=self._counter(model_id))
+                       max_rounds=max_rounds, force_tool=force_tool, count=self._counter(model_id),
+                       own_only=own_only, stamps=clock, now=self._now() if clock else None)
         if project is not None:
             plan.sources = list(project.sources)
         if tools:
@@ -651,10 +700,32 @@ class Toolkit:
                 plan.per_tool.update(FOLDER_PER_TOOL)
                 if not force_tool:
                     plan.max_rounds = max(plan.max_rounds, FOLDER_MAX_ROUNDS)
-            plan.step_extra = {"presence_penalty": 0}
+            if own_offered:
+                plan.per_tool.update(OWN_PER_TOOL)
+            if own_only:
+                # An ordinary reply that may use Oracle's own tools: the model's own sampling, and
+                # as much time and text as a reply without tools gets.
+                plan.max_seconds = OWN_MAX_SECONDS
+                plan.step_max_tokens = OWN_STEP_MAX_TOKENS
+            else:
+                plan.step_extra = {"presence_penalty": 0}
             plan.verify = self._verifier(model_id)
             plan.refresh = self._refresher(model_id, n_ctx)
         return plan
+
+    def _tells_time(self) -> bool:
+        """The setting ``tellTime`` (Oracle 2.6): the user's messages say when they were sent."""
+        return self._setting("tellTime") is True
+
+    def _own_tools(self, chat: Chat) -> list[Tool]:
+        """Oracle's own tools for a reply in this chat (``self.own``; [] when there are none)."""
+        if self.own is None:
+            return []
+        try:
+            return [t for t in self.own(chat) if t is not None]
+        except Exception:  # noqa: BLE001 - the reply goes on without them
+            log.exception("Preparing Oracle's own tools failed")
+            return []
 
     def screen_armed(self, chat: Chat, *, from_pc: bool) -> bool:
         """This reply would most likely be a screen run (screen control is switched on in the chat,
@@ -668,19 +739,25 @@ class Toolkit:
         except Exception:  # noqa: BLE001
             return False
 
-    def _house(self, chat: Chat, *, n_ctx: int, newest_text: str, role_text: str = "") -> str:
+    def _house(self, chat: Chat, *, n_ctx: int, newest_text: str, role_text: str = "", clock: bool = False,
+               remember_tool: bool = False) -> str:
         """Oracle's own words for the system message of an ordinary reply (``RunPlan.house_text``):
-        what the chat is when it is a project chat or a thread, how to make an artifact (the
-        setting ``artifacts``), and what is remembered (the setting ``memory``): Oracle's memory
-        and, for a chat in a project, the project's. A screen run gets none of it."""
+        what the chat is when it is a project chat or a thread, that the user's messages say
+        when they were sent (``clock``, Oracle 2.6), how to make an artifact (the setting
+        ``artifacts``), and what is remembered (the setting ``memory``): Oracle's memory and,
+        for a chat in a project, the project's. ``remember_tool``: the reply has the
+        ``remember`` tool, so the memory's head says to use it. A screen run gets none of it."""
         parts = [role_text] if role_text else []
+        if clock:
+            parts.append(texts.CLOCK_NOTE)
         if self._setting("artifacts") is True and artifacts_mod.GUIDE:
             parts.append(artifacts_mod.GUIDE)
         store = self.memory
         if store is not None and self._setting("memory") is True:
             room = memory_chars(n_ctx)
             project_id = chat.get("projectId")
-            for scope, head in ((memory_mod.APP, MEMORY_HEAD), (project_id, PROJECT_MEMORY_HEAD)):
+            app_head = MEMORY_HEAD_TOOL if remember_tool else MEMORY_HEAD
+            for scope, head in ((memory_mod.APP, app_head), (project_id, PROJECT_MEMORY_HEAD)):
                 if not isinstance(scope, str) or not scope:
                     continue
                 try:

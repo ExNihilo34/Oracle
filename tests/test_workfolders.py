@@ -301,6 +301,23 @@ async def test_questions_and_their_answers():
     assert quick.waiting("c0ffee00") == []
 
 
+async def test_an_answer_for_another_question_answers_nothing():
+    asks = wf.Asks()
+    name = wf.new_ask_id()
+    assert len(name) == 16 and name != wf.new_ask_id()
+    task = asyncio.ensure_future(asks.ask("c0ffee00", "s1", "run1", ask_id=name))
+    await asyncio.sleep(0)
+    assert asks.answer("c0ffee00", "s1", "allow", wf.new_ask_id()) is False  # a late answer to an earlier question
+    assert asks.waiting("c0ffee00") == ["s1"]
+    assert asks.answer("c0ffee00", "s1", "allow") is True  # (an app before 2.6 sends no name)
+    assert await task == "allow"
+    task = asyncio.ensure_future(asks.ask("c0ffee00", "s1", "run2", once=True, ask_id=name))
+    await asyncio.sleep(0)
+    assert asks.answer("c0ffee00", "s1", "allow") is False  # ... which is not enough to run a program
+    assert asks.answer("c0ffee00", "s1", "deny", name) is True
+    assert await task == "deny"
+
+
 # ---------------------------------------------------------------------------
 # The tools
 # ---------------------------------------------------------------------------

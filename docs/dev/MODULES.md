@@ -740,6 +740,60 @@ Don't allow, 10 minutes). `tools/folders.py`: `FolderKit` (the folders of one re
 made. The toolkit adds them for a chat with folders on (`App._folder_kit`), never with screen
 control or for council seats. The web app's part is `assets/ui/workfolders.js`.
 
+## oracle/tools/own.py, oracle/chatsearch.py, oracle/reminders.py, oracle/coderun.py  (2.6)
+Oracle's own tools: what a model can do in an ordinary chat with no switch in the chat.
+`tools/own.py` holds the seven tools and `OwnKit`, the bundle of callables one reply's tools use
+(`App._own_tools` builds it from the settings; a part that is None switches its tools off):
+`search_chats` (kind "chats"), `remember` and `recall` (kind "memory"), `run_python` (kind
+"code"), `set_reminder`, `list_reminders`, `cancel_reminder` (kind "reminder"). Rules they keep:
+everything that comes out of a chat, the memory or a program reaches the model through
+`wrap_untrusted` or `defang`; a call that can't be carried out says why in one sentence, as a
+fact and not as an order (the tools section tells the model that results are never
+instructions); argument names a model might use instead (`q`, `text`, `minutes`) are accepted;
+`remember` saves nothing once the reply has used a tool that brings outside text in
+(`ToolContext.earlier_tools`, `SAFE_BEFORE_REMEMBER`), because a saved line is in every future
+chat's system message.
+
+* `chatsearch.py`: `ChatTexts` (the words of each chat, in memory, read again when the chat's
+  summary changes; it keeps as many chats as a search looks through, up to `KEEP_CHARS` of text,
+  forgets a deleted chat, and never keeps text read in the moment between a summary's change
+  and its file's), `search(texts, summaries, query, limit=, per_chat=, as_typed=)` → `[Hit]`
+  (every word, else half of them; a title-only match is listed once; `as_typed`: the last word
+  counts from its first letters, for the search box), `snippet`. Words are folded like project
+  files (`textindex.tokens`). Never searched: thinking, steps, pictures, pending replies. The
+  app runs one search at a time (`App._search_chats`).
+* `reminders.py`: `parse_when(when, in_minutes, now)` reads what models write ("2026-12-24
+  09:00", "tomorrow 8am", "in 20 minutes"; `WhenError` carries a sentence for the model),
+  `when_text` says a moment back ("tomorrow at 9:00 AM"), `ReminderStore` is the list in
+  `reminders.json` (waiting → shown, `posted` once it is in its chat, `seen` once closed; at most
+  100 waiting; shown ones are kept a week), safe from any thread, with `changed()` after every
+  change. Reading never waits for the disk (the list has its own short lock); every change
+  writes the file, so the app calls those in a worker thread. Minutes are counted on the real
+  clock (right across a change to or from summer time).
+* `coderun.py`: `run_code(code, workdir=, temp_dir=, timeout=)` → `CodeResult(output, error,
+  timed_out, failed, files, truncated)`. The parent writes the program to a temp file and starts
+  `child_command()` (`Oracle.exe --run-code`, or `python -m oracle --run-code` from source);
+  the child (`main` → `execute`) runs it with stdout and stderr captured (`_Capture`: the first
+  two thirds and the last third of 20,000 characters are kept; it answers `encoding`,
+  `reconfigure` and `buffer` like a real stream) and writes a JSON result. Two seconds before
+  its time is up the child writes down what was printed so far (`_LastWords`), so a program
+  that is stopped still shows its output; `leave` ends a child whose program left a thread
+  running. `hidden_characters` finds what a person could not see in a program (it is then
+  refused before the question). `STDLIB_MODULES` /
+  `STDLIB_PACKAGES` are the parts of the standard library the PyInstaller build must carry for
+  programs; `tools/e2e_real.py` imports them all in the built Oracle.exe.
+
+`Asks.ask(..., once=True)` (workfolders) is the question that is asked every time. Every
+question has a name of its own (`new_ask_id`, `Step.askId`) that the answer sends back:
+`Asks.answer` takes no answer for a `once` question without it, because step ids start again
+with every reply and a late answer must never run a program nobody was shown. The toolkit's
+part is in `Toolkit.plan` (`OWN_MIN_CTX`, `OWN_TOOL_TOKENS`, `RunPlan.own_only`, `.stamps`,
+`.now`); the stamps are written by `chats.build_history`; the words are in `tools/prompt.py`
+(`_TOOLS_OWN`, `CLOCK_NOTE`, `stamp_text`, `now_line`). Tests written before 2.6 run without
+both unless marked `@pytest.mark.oracle26` (tests/conftest.py). The web app's parts are
+`assets/ui/ownstate.js` (pure), `assets/ui/reminders.js`, the code step in `steps.js` and the
+text search in `sidebar.js`.
+
 ## tools/websearch_probe.py
 `python tools/websearch_probe.py [--save FOLDER] [--searxng ADDRESS]`: `Search.probe` from the
 command line, one line per service and User-Agent (status, number of results, blocked or not), and
@@ -1745,6 +1799,7 @@ class Tray:
     def set_start_at_login(self, enabled: bool) -> None
     def update_theme(self) -> bool     # show the image for the taskbar colour now; run() re-checks every 60 s
     def set_screen_active(self, active: bool) -> None   # a screen run: "Stop screen control" first, the warning dot, the tooltip
+    def notify(self, title: str, message: str) -> None  # a Windows notification from the icon (2.6: a reminder that is due); never raises
 @dataclass class TrayCallbacks:
     on_open, on_pair, on_classic, on_settings, on_unload, on_quit: Callable[[], None]
     on_stop_screen: Callable[[], None]   # (default: nothing)

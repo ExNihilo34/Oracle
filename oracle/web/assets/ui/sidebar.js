@@ -7,6 +7,8 @@ import { chatTitle, setStarred, renameChat, deleteChat } from './chatops.js';
 import { projectsSupported, projectName, starredProjects } from './projectops.js';
 import { openMoveDialog, renameProject, deleteProject, setProjectStarred } from './projects.js';
 import { plainChats, threadsSupported, stateOf } from './threadstate.js';
+import { api } from '../api.js';
+import { ownSupported, searchable, searchPlan, SEARCH_DELAY_MS } from './ownstate.js';
 
 /** "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM" → "RTX 4070 (12 GB) · 32 GB RAM" (fits the row). */
 function shortHardware(text) {
@@ -51,6 +53,32 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     }
   });
   const search = h('div', { class: 'search', role: 'search' }, icon('search', 16), searchInput, clearBtn);
+
+  // The names of chats are searched here, at once. The words inside them are searched by the PC
+  // (Oracle 2.6), a moment after the last key: {q, hits}, or null while nothing was asked.
+  let found = null;
+  let searchTimer = null;
+  let searchSeq = 0;
+  function searchText() {
+    clearTimeout(searchTimer);
+    const q = state.search.trim();
+    const mine = ++searchSeq;
+    if (!ownSupported(state.status) || !searchable(q)) {
+      if (found) { found = null; renderList(); }
+      return;
+    }
+    if (found && found.q === q) return;
+    searchTimer = setTimeout(async () => {
+      let hits = [];
+      try {
+        const res = await api.get(`/api/chats/search?q=${encodeURIComponent(q)}`);
+        if (Array.isArray(res)) hits = res;
+      } catch { /* the names are still searched */ }
+      if (mine !== searchSeq) return;
+      found = { q, hits };
+      renderList();
+    }, SEARCH_DELAY_MS);
+  }
 
   const list = h('nav', { class: 'chat-list scroll', 'aria-label': 'Chat history' });
 
@@ -123,10 +151,10 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     return input;
   }
 
-  function row(c) {
+  function row(c, snippet = '') {
     const current = state.route.name === 'chat' && state.route.id === c.id;
     const title = chatTitle(c);
-    const rowEl = h('div', { class: `chat-row${current ? ' is-current' : ''}${c.generating ? ' has-dot' : ''}`, role: 'listitem', 'data-id': c.id });
+    const rowEl = h('div', { class: `chat-row${current ? ' is-current' : ''}${c.generating ? ' has-dot' : ''}${snippet ? ' has-snippet' : ''}`, role: 'listitem', 'data-id': c.id });
     if (renamingId === c.id) {
       rowEl.appendChild(renameInput(c));
       return rowEl;
@@ -135,7 +163,8 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     const project = c.projectId ? state.projects.find((p) => p.id === c.projectId) : null;
     const link = h('a', { class: 'chat-link', href: `#/chat/${c.id}`, 'aria-current': current ? 'page' : undefined, draggable: 'false' },
       h('span', { class: `chat-title${project ? ' has-project' : ''}` }, title),
-      project ? h('span', { class: 'chat-project' }, projectName(project)) : null);
+      project ? h('span', { class: 'chat-project' }, projectName(project)) : null,
+      snippet ? h('span', { class: 'chat-snippet' }, snippet) : null);
     link.addEventListener('click', () => closeDrawer());
     link.addEventListener('dblclick', (e) => {
       if (isPhone()) return;
@@ -184,11 +213,15 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     const q = state.search.trim().toLowerCase();
     // (A project's own chat and its threads are on the project's page, not among the chats.)
     const own = plainChats(state.chats);
-    const chats = q ? own.filter((c) => chatTitle(c).toLowerCase().includes(q)) : own;
-    if (!chats.length) {
-      list.appendChild(h('div', { class: 'list-empty' },
-        icon(q ? 'search' : 'compose', 18),
-        q ? `No chats match “${state.search.trim()}”.` : 'No chats yet. Your conversations will appear here.'));
+    const { named: chats, inText } = searchPlan(own, state.search, chatTitle, found);
+    // (While the PC is still looking through the text, "nothing matches" would be said too early.)
+    const looking = !!q && ownSupported(state.status) && searchable(q) && found?.q !== state.search.trim();
+    if (!chats.length && !inText.length) {
+      if (!looking) {
+        list.appendChild(h('div', { class: 'list-empty' },
+          icon(q ? 'search' : 'compose', 18),
+          q ? `No chats match “${state.search.trim()}”.` : 'No chats yet. Your conversations will appear here.'));
+      }
       return;
     }
     const section = (label, items, iconName) => {
@@ -204,6 +237,12 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     const groups = new Map(DATE_GROUPS.map((g) => [g, []]));
     for (const c of chats) if (!c.starred) groups.get(dateGroup(c.updatedAt, now)).push(c);
     for (const [label, items] of groups) section(label, items);
+    if (inText.length) {
+      list.appendChild(h('div', { class: 'list-label' }, 'Found in the text'));
+      const group = h('div', { role: 'list', 'aria-label': 'Found in the text' });
+      for (const { chat, snippet } of inText) group.appendChild(row(chat, snippet));
+      list.appendChild(group);
+    }
   }
 
   // ---- starred projects ------------------------------------------------------------------
@@ -300,6 +339,7 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
   }
 
   on('chats chatsLoaded route search projects', renderList);
+  on('search', searchText);
   on('route status', renderNav);
   on('status connection', renderStatus);
   on('settings', renderAccount);

@@ -374,6 +374,38 @@ Several of your models can answer one message together, like a small panel of ex
   version with the council that wrote it. **Settings → Council → Council button** hides the button
   and switches the council off everywhere.
 
+### 5a-6. The time, earlier chats, reminders and running programs (new in 2.6)
+
+Four things Oracle can do in any ordinary chat, with nothing to switch on in the chat itself.
+They need a model that can use tools (most current models can) loaded with a context size of 12K
+or more; each has a switch in **Settings → Tools → In every chat**.
+
+* **It knows the date and time.** Ask "what's the date?" or say "next Friday" and the model
+  works from your PC's clock, even with web search off.
+* **It can look through your earlier chats.** Say "what did we decide about the roof last
+  week?" and the model searches the text of your other chats and answers from what it finds. A
+  chat in a project looks through that project's chats. The chat list's search box now finds
+  words inside chats too, under **Found in the text**.
+* **It remembers when you ask.** "Remember that I'm vegetarian" is saved to Oracle's memory at
+  once (you can see and edit it in **Settings → Memory**), and the model can look things up
+  there. Oracle still learns by itself after each reply, as before.
+* **Reminders.** "Remind me tomorrow at 9 to call the dentist." When the time comes, Oracle
+  writes the reminder into that chat, shows a notice in every open Oracle window and a Windows
+  notification. **Settings → Tools** lists the reminders that are waiting, with a delete button
+  for each. Oracle has to be running at that time (it starts with Windows); if it wasn't, the
+  reminder is shown as soon as Oracle starts, and says it is late. A phone shows the reminder in
+  the chat, not as a phone notification.
+* **Running programs (off until you switch it on, on the PC).** With **Settings → Tools → Run
+  programs** on, the model can write a short Python program and run it on your PC to get an
+  exact answer: sums with many numbers, dates, counting and sorting, working through data.
+  Nothing has to be installed. **Every single time**, the reply first shows you the whole
+  program with **Run it** and **Don't run**; no answer in 10 minutes means no. You can answer
+  on the PC, the phone or the iPhone app. A program runs for 2 minutes at most, and files it
+  makes land in the `code` folder of Oracle's data folder. Be aware that a program can do what
+  you can do on the PC (read and change files, use the internet), and Oracle does not fence it
+  in: read what it does before you allow it. That is also why there is no "always allow", and
+  why only the PC itself can switch this setting on.
+
 ### 5b. Screen control (on the PC only)
 
 The model can use the mouse and keyboard for short, simple jobs: open a program, change a setting

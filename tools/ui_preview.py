@@ -125,6 +125,9 @@ Dev-only helpers for tests (all POST, except the two GETs above):
                                         projects, effort, screen, queue, artifacts, memory, threads
                                         and council (?list=tools is an Oracle without projects or
                                         the Thinking button)
+    /__preview/reminder-due             the next waiting reminder comes due now: it is written into
+                                        its chat and counted in Status.reminders.unseen (?late=1:
+                                        as if Oracle had been closed when it was due)
     /__preview/hostile-project          adds a starred project whose name, description, instructions
                                         and file name contain markup; answers {"id": ...}
     /__preview/stall-streams            every open reply stream goes silent without closing, like a
@@ -192,9 +195,9 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.5.1"
-PREVIEW_NEXT_VERSION = "2.6.0"  # the newer release the preview's update check "finds"
-PREVIEW_NOTES = """## Oracle 2.6.0
+VERSION = "2.6.0"
+PREVIEW_NEXT_VERSION = "2.7.0"  # the newer release the preview's update check "finds"
+PREVIEW_NOTES = """## Oracle 2.7.0
 
 - **Something new:** what the next version brings.
 - Fixes and polish.
@@ -257,6 +260,7 @@ PC_ONLY_SETTINGS = {
     "screenKeepDays": "How long screenshots are kept",
     "voiceDevice": "Where voice typing runs",
     "folderAsk": "What Oracle asks about before changing files",
+    "codeRun": "“Run programs”",
 }
 MSG_PC_ONLY_APP_UPDATE = ("Installing an Oracle update restarts Oracle, so it can only be started on the PC "
                           "itself. With automatic updates on, Oracle installs it by itself when it isn't busy.")
@@ -2244,8 +2248,9 @@ class FolderFake:
             step({**base, "status": "running"})
             if self.settings.get("folderAsk", "changes") == "changes":
                 fut = asyncio.get_running_loop().create_future()
+                fut.ask_id = uuid.uuid4().hex[:16]
                 self.folder_answers[(cid, "s3")] = fut
-                step({**base, "status": "waiting", "ask": f"Change {where}?", "diff": FOLDER_DIFF})
+                step({**base, "status": "waiting", "ask": f"Change {where}?", "askId": fut.ask_id, "diff": FOLDER_DIFF})
                 try:
                     answer = await asyncio.wait_for(fut, 600)
                 except asyncio.TimeoutError:
@@ -2342,13 +2347,228 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
         if answer not in ("allow", "allow-all", "deny"):
             return err("“answer” must be “allow”, “allow-all” or “deny”.")
         fut = fake.folder_answers.get((request.match_info["id"], request.match_info["step"]))
-        if fut is None or fut.done():
+        ask_id = data.get("askId", "")
+        # (as on the PC: an answer for another question, or one without the question's name for
+        # a program, answers nothing)
+        named_other = ask_id != getattr(fut, "ask_id", "") and (ask_id or getattr(fut, "once", False))
+        if fut is None or fut.done() or named_other:
             return err("This question isn't waiting for an answer any more.", 409)
         fut.set_result(answer)
         return web.json_response({"ok": True})
 
 
-class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake):
+# ---------------------------------------------------------------------------
+# Oracle's own tools (Oracle 2.6): earlier chats, a program that asks first, reminders
+# ---------------------------------------------------------------------------
+
+OWN_CODE = "from datetime import date\n\ndays = (date(2026, 12, 25) - date(2026, 12, 11)).days\nprint(f\"{days} days until 25 December\")"
+OWN_CODE_OUTPUT = "14 days until 25 December"
+OWN_CODE_REPLY = "There are **14 days** until 25 December."
+OWN_CODE_DENIED_REPLY = "All right, I didn't run it. Counting by hand: from 11 to 25 December is 14 days."
+OWN_REMINDER_REPLY = "Done. I'll remind you **tomorrow at 9:00 AM** to call the dentist."
+OWN_SEARCH_REPLY = "In “{title}” you asked about this before; here is what we said then."
+OWN_SEARCH_NONE_REPLY = "I looked through your earlier chats and found nothing about that."
+
+
+class OwnFake:
+    """Oracle's own tools: a reply that searches earlier chats ("earlier chat"), one that runs a
+    program after asking ("calculate", with Settings → Tools → Run programs on) and one that sets
+    a reminder ("remind me" with "dentist"); the reminders list; the sidebar's search inside chats."""
+
+    def init_own(self) -> None:
+        self.reminders: list[dict[str, Any]] = []
+        self.reminders_version = 1
+
+    def reminders_changed(self) -> None:
+        self.reminders_version += 1
+        self.emit()
+
+    def reminder_out(self, r: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in r.items() if k != "_at"}
+
+    def search_text(self, query: str, *, skip: str = "") -> list[dict[str, Any]]:
+        """The ordinary chats whose text or name has every word of the query. As on the PC,
+        whole words count (the PC also folds plurals), and the last word counts from its first
+        letters on while no space follows it: the search box asks while the person types."""
+        words = [w for w in re.findall(r"\w+", query.lower()) if w]
+        hits: list[dict[str, Any]] = []
+        if not words:
+            return hits
+        begun = words.pop() if not query[-1:].isspace() else ""
+
+        def has(text: str) -> bool:
+            there = re.findall(r"\w+", text.lower())
+            return all(w in there for w in words) and (not begun or any(t.startswith(begun) for t in there))
+
+        words_or_begun = words[0] if words else begun
+        for c in sorted(self.chats.values(), key=lambda c: c.get("updatedAt", ""), reverse=True):
+            if c.get("kind") or c["id"] == skip:
+                continue
+            found = next((m for m in c.get("messages", []) if not m.get("pending")
+                          and has(str(m.get("content", "")))), None)
+            title = c.get("title") or "New chat"
+            if found is not None:
+                text = " ".join(str(found.get("content", "")).split())
+                at = max(0, text.lower().find(words_or_begun) - 50)
+                piece = ("…" if at else "") + text[at:at + 160] + ("…" if len(text) > at + 160 else "")
+                hits.append({"chatId": c["id"], "title": title, "updatedAt": c.get("updatedAt", ""),
+                             "messageId": found.get("id", ""), "role": found.get("role", ""),
+                             "createdAt": found.get("createdAt", ""), "inTitle": False, "snippet": piece})
+            elif has(title):
+                hits.append({"chatId": c["id"], "title": title, "updatedAt": c.get("updatedAt", ""), "messageId": "",
+                             "role": "", "createdAt": c.get("updatedAt", ""), "inTitle": True, "snippet": ""})
+        return hits[:40]
+
+    def reminder_due(self, late: bool = False) -> dict[str, Any] | None:
+        """The next waiting reminder comes due: a message in its chat, and it counts as unseen."""
+        r = next((r for r in self.reminders if r["state"] == "waiting"), None)
+        if r is None:
+            return None
+        now = now_iso()
+        r.update(state="shown", shownAt=now, seen=False, late=late)
+        c = self.chats.get(r["chatId"])
+        if c is not None:
+            text = f"**Reminder:** {r['message']}"
+            if late:
+                text += "\n\nIt was due today at 9:00 AM. Oracle wasn't running then."
+            c["messages"].append({"id": uuid.uuid4().hex[:12], "role": "assistant", "content": text, "createdAt": now,
+                                  "reminder": r["id"]})
+            c["updatedAt"] = now
+        self.reminders_changed()
+        return r
+
+    async def own_reply(self, c: dict[str, Any], msg: dict[str, Any], prompt: str) -> bool:
+        """Write one of the three replies above when the prompt asks for it. False: not ours."""
+        cid = c["id"]
+        low = prompt.lower()
+        wants_code = ("calculate" in low or "how many days" in low) and self.settings.get("codeRun") is True
+        # ("Remind me to water the plants..." is what the pretend microphone hears: not this one.)
+        wants_reminder = "remind me" in low and "dentist" in low and self.settings.get("reminders") is not False
+        wants_search = "earlier chat" in low and self.settings.get("chatSearch") is not False
+        if not (wants_code or wants_reminder or wants_search):
+            return False
+        steps: dict[str, dict[str, Any]] = {}
+
+        def step(s: dict[str, Any]) -> None:
+            s = {"at": len(msg.get("reasoning", "")), **s}
+            if s["id"] in steps:
+                s["at"] = steps[s["id"]]["at"]
+            steps[s["id"]] = s
+            ev = {"type": "step", "messageId": msg["id"], "step": s}
+            apply_event(msg, ev)
+            self.publish(cid, ev)
+
+        async def say(text: str) -> None:
+            for chunk in re.findall(r"\S+\s*", text):
+                await asyncio.sleep(0.02)
+                msg["content"] += chunk
+                self.publish(cid, {"type": "delta", "messageId": msg["id"], "content": chunk})
+
+        t0 = time.monotonic()
+        if wants_code:
+            base = {"id": "s1", "kind": "code", "tool": "run_python", "title": "Running a program",
+                    "detail": OWN_CODE.split("\n", 1)[0], "code": OWN_CODE, "askOnce": True}
+            fut = asyncio.get_running_loop().create_future()
+            fut.ask_id = uuid.uuid4().hex[:16]
+            fut.once = True
+            self.folder_answers[(cid, "s1")] = fut
+            step({**base, "status": "waiting", "ask": "Run this program on the PC?", "askId": fut.ask_id})
+            try:
+                answer = await asyncio.wait_for(fut, 600)
+            except asyncio.TimeoutError:
+                answer = "timeout"
+            finally:
+                self.folder_answers.pop((cid, "s1"), None)
+            if answer in ("allow", "allow-all"):
+                step({**base, "status": "running"})
+                await asyncio.sleep(0.3)
+                step({**base, "status": "done", "title": "Ran a program", "output": OWN_CODE_OUTPUT,
+                      "result": "Printed 1 line"})
+                await say(OWN_CODE_REPLY)
+            else:
+                step({**base, "status": "refused", "title": "Running a program",
+                      "error": "You said no, so the program wasn't run."})
+                await say(OWN_CODE_DENIED_REPLY)
+        elif wants_reminder:
+            base = {"id": "s1", "kind": "reminder", "tool": "set_reminder", "detail": "Call the dentist"}
+            step({**base, "status": "running", "title": "Setting a reminder"})
+            await asyncio.sleep(0.3)
+            due = (dt.datetime.now().astimezone() + dt.timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+            self.reminders.append({"id": uuid.uuid4().hex[:12], "message": "Call the dentist",
+                                   "at": due.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                                   "chatId": cid, "chatTitle": c.get("title") or "New chat", "state": "waiting"})
+            self.reminders_changed()
+            step({**base, "status": "done", "title": "Set a reminder", "result": "Tomorrow, 9:00 AM"})
+            await say(OWN_REMINDER_REPLY)
+        else:
+            query = "context size"
+            base = {"id": "s1", "kind": "chats", "tool": "search_chats", "detail": query}
+            step({**base, "status": "running", "title": "Searching earlier chats"})
+            await asyncio.sleep(0.3)
+            hits = self.search_text(query, skip=cid)
+            step({**base, "status": "done", "title": "Searched earlier chats",
+                  "result": f"{len(hits)} passage{'' if len(hits) == 1 else 's'}" if hits else "Nothing found"})
+            await say(OWN_SEARCH_REPLY.format(title=hits[0]["title"]) if hits else OWN_SEARCH_NONE_REPLY)
+        from oracle.tools import prompt as real_prompt
+
+        msg["steps"] = list(steps.values())
+        msg["stepsSummary"] = real_prompt.steps_summary(msg["steps"], 0)
+        msg["stats"] = {"promptTokens": 1800, "completionTokens": 40, "tokensPerSecond": 36.0,
+                        "durationMs": int((time.monotonic() - t0) * 1000), "steps": len(steps) + 1}
+        msg["pending"] = False
+        if not msg.get("reasoning"):
+            msg.pop("reasoning", None)
+        c["updatedAt"] = now_iso()
+        return True
+
+
+def add_own_routes(routes: web.RouteTableDef, fake: Any) -> None:
+    """/api/reminders..., /__preview/reminder-due. (GET /api/chats/search is with the chat routes: it has
+    to come before "/api/chats/{id}".)"""
+    gone = "This reminder isn't in the list any more."
+
+    def older_pc() -> bool:  # (a PC before 2.6 has no such routes: 404)
+        return "ownTools" not in fake.features
+
+    @routes.get("/api/reminders")
+    async def reminders(_r):
+        if older_pc():
+            return err("Not found", 404)
+        waiting = [fake.reminder_out(r) for r in fake.reminders if r["state"] == "waiting"]
+        shown = [fake.reminder_out(r) for r in reversed(fake.reminders) if r["state"] == "shown"]
+        return web.json_response({"enabled": fake.settings.get("reminders") is not False,
+                                  "version": fake.reminders_version, "waiting": waiting, "shown": shown})
+
+    @routes.delete("/api/reminders/{reminder}")
+    async def delete_reminder(request):
+        if older_pc():
+            return err("Not found", 404)
+        found = next((r for r in fake.reminders if r["id"] == request.match_info["reminder"]), None)
+        if found is None:
+            return err(gone, 404)
+        fake.reminders.remove(found)
+        fake.reminders_changed()
+        return web.json_response({"ok": True})
+
+    @routes.post("/api/reminders/{reminder}/seen")
+    async def reminder_seen(request):
+        if older_pc():
+            return err("Not found", 404)
+        found = next((r for r in fake.reminders if r["id"] == request.match_info["reminder"]), None)
+        if found is None:
+            return err(gone, 404)
+        if found["state"] == "shown" and not found.get("seen"):
+            found["seen"] = True
+            fake.reminders_changed()
+        return web.json_response({"ok": True})
+
+    @routes.post("/__preview/reminder-due")
+    async def reminder_due(request):
+        r = fake.reminder_due(late=request.query.get("late") == "1")
+        return web.json_response({"reminder": fake.reminder_out(r) if r else None})
+
+
+class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
     def __init__(self, *, first_run: bool, unauth: bool, remote: bool = False) -> None:
         self.remote_view = remote  # every browser is another device unless its page said ?as=pc
         self.tokens: dict[str, str] = {}  # token -> device id
@@ -2398,6 +2618,10 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake):
             "screenMaxMinutes": 10,
             "screenKeepDays": 1,
             "folderAsk": "changes",
+            "tellTime": True,
+            "chatSearch": True,
+            "reminders": True,
+            "codeRun": False,
             "artifacts": True,
             "memory": True,
             "memoryAuto": True,
@@ -2438,8 +2662,9 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake):
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
-                         "talk", "messages", "council", "context", "folders"]  # see /__preview/features
+                         "talk", "messages", "council", "context", "folders", "ownTools"]  # see /__preview/features
         self.init_folders()
+        self.init_own()
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
         # "hear" FAKE_DICTATION, three words per second of loud audio (see /api/dictation).
         self.voice: dict[str, Any] = {"state": "missing", "downloadMB": 1227}
@@ -3015,6 +3240,9 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake):
             "features": list(self.features),
             **({"memory": {"version": self.memory_rev, "learning": False}} if "memory" in self.features else {}),
             **({"workFolders": {"version": self.work_folders_version}} if "folders" in self.features else {}),
+            **({"reminders": {"version": self.reminders_version,
+                              "unseen": sum(1 for r in self.reminders if r["state"] == "shown" and not r.get("seen"))}}
+               if "ownTools" in self.features else {}),
             **({"threads": self.threads_status()} if "threads" in self.features else {}),
             **({"screen": self.screen_status()} if "screen" in self.features else {}),
             **({"voice": self.voice_status()} if "voice" in self.features else {}),
@@ -3368,6 +3596,10 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake):
                 return
             if "folder" in prompt and "folders" in self.features and self.chat_folders_on(c):
                 await self.folder_reply(c, msg)
+                self.seal(cid, msg)
+                self.finish_done(cid, msg)
+                return
+            if "ownTools" in self.features and not c.get("kind") and await self.own_reply(c, msg, prompt):
                 self.seal(cid, msg)
                 self.finish_done(cid, msg)
                 return
@@ -4068,6 +4300,15 @@ def create_app(fake: Fake) -> web.Application:
         if isinstance(data.get("folders"), list) and (chosen := fake.work_folder_ids(data["folders"])):
             fake.chats[cid]["folders"] = chosen
         return web.json_response(fake.chat_public(cid, from_pc(request)))
+
+    @routes.get("/api/chats/search")  # (before "/api/chats/{id}")
+    async def search_chats(request):
+        query = request.query.get("q", "")
+        if len(query) > 200:
+            return err("“q” must be at most 200 characters of plain text.")
+        if "ownTools" not in fake.features:  # (an older PC takes "search" for a chat's id)
+            return err("This chat was deleted.", 404)
+        return web.json_response(fake.search_text(query))
 
     @routes.get("/api/chats/{id}")
     async def chat_get(request):
@@ -4936,7 +5177,8 @@ def create_app(fake: Fake) -> web.Application:
     @routes.post("/__preview/features")
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
-        known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council", "folders")
+        known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council", "folders",
+                 "ownTools")
         fake.features = [f for f in request.query.get("list", "").split(",") if f in known]
         fake.emit()
         return web.json_response({"features": fake.features})
@@ -5360,6 +5602,7 @@ def create_app(fake: Fake) -> web.Application:
     app.on_response_prepare.append(security_headers)
     add_screen_routes(routes, fake, from_pc=from_pc, pc_only=pc_only, body=body)
     add_folder_routes(routes, fake, from_pc=from_pc, pc_only=pc_only, body=body)
+    add_own_routes(routes, fake)
     app.add_routes(routes)
     return app
 

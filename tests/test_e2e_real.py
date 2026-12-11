@@ -273,3 +273,14 @@ def test_running_programs_reads_the_windows_and_ps_listings():
         (1, "/sbin/launchd"), (733, "/Users/a/Library/Application Support/x/llama-server")]
     with pytest.raises(e2e.Fail, match="could not list the running programs"):
         e2e.running_programs("win32", run=lambda cmd, **kw: Done(1, "", "Access denied"))
+
+
+def test_the_code_runner_check_runs_a_real_program_from_the_source_tree():
+    """Oracle 2.6: the check the release build runs against Oracle.exe, here against the source."""
+    found = e2e.check_code_runner("")
+    assert found["modules"] > 80 and found["seconds"] < 60
+
+
+def test_the_code_runner_check_fails_when_the_program_cannot_run(tmp_path):
+    with pytest.raises(e2e.Fail, match="--run-code ended with code"):
+        e2e.check_code_runner(sys.executable)  # (python --run-code ...: not Oracle)

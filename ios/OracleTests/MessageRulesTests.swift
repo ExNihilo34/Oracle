@@ -105,6 +105,11 @@ final class MessageRulesTests: XCTestCase {
         // A reply that failed has nothing to copy or rate, but can be retried.
         let failed = try message(#"{"id": "a9", "role": "assistant", "content": "", "error": "It failed."}"#)
         XCTAssertEqual(actions(failed), A(copy: false, edit: false, react: false, retry: true, delete: true, versions: false))
+        // A reminder Oracle wrote into the chat (Oracle 2.6) can be copied and deleted, nothing else.
+        let reminder = try reply("a5", #", "reminder": "0123456789ab""#)
+        XCTAssertEqual(reminder.reminder, "0123456789ab")
+        XCTAssertEqual(actions(reminder, newest: true), A(copy: true, edit: false, react: false, retry: false, delete: true, versions: false))
+        XCTAssertEqual(try reply("a1").reminder, "")
     }
 
     func testNewFieldsDecode() throws {

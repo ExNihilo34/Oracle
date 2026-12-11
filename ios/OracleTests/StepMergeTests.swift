@@ -264,6 +264,49 @@ final class StepMergeTests: XCTestCase {
         XCTAssertEqual(folderStep("s1", tool: "edit_file").symbol, "folder")
     }
 
+    // MARK: Oracle's own tools (Oracle 2.6)
+
+    func testACodeStepAsksWithTwoButtonsAndKeepsItsProgram() throws {
+        let json = #"""
+        {"id": "s1", "kind": "code", "tool": "run_python", "status": "waiting", "title": "Running a program",
+         "ask": "Run this program on the PC?", "askOnce": true, "askId": "0123456789abcdef", "code": "print(17 * 23)"}
+        """#
+        let waiting = try JSONDecoder().decode(ToolStep.self, from: Data(json.utf8))
+        XCTAssertTrue(waiting.asksOnStep)
+        XCTAssertTrue(waiting.askOnce)
+        // The question's own name goes back with the answer, so a late tap can't answer a later question.
+        XCTAssertEqual(waiting.askId, "0123456789abcdef")
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(StepAnswer(answer: "allow", askId: waiting.askId))) as? [String: String]
+        XCTAssertEqual(sent, ["answer": "allow", "askId": "0123456789abcdef"])
+        let plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(StepAnswer(answer: "deny", askId: nil))) as? [String: String]
+        XCTAssertEqual(plain, ["answer": "deny"])
+        XCTAssertEqual(waiting.code, "print(17 * 23)")
+        XCTAssertEqual(waiting.symbol, "terminal")
+        XCTAssertEqual(StepMerge.activeLabel(waiting), StepMerge.folderWaiting)
+        XCTAssertEqual(StepMerge.answers(for: waiting).map(\.answer), ["allow", "deny"])
+        XCTAssertEqual(StepMerge.answers(for: folderStep("s2", tool: "edit_file", status: "waiting")).map(\.answer),
+                       ["allow", "allow-all", "deny"])
+
+        let done = try JSONDecoder().decode(ToolStep.self, from: Data(#"""
+        {"id": "s1", "kind": "code", "status": "done", "code": "print(17 * 23)", "output": "391", "problem": ""}
+        """#.utf8))
+        XCTAssertEqual(done.output, "391")
+        XCTAssertEqual(done.problem, "")
+        XCTAssertFalse(done.askOnce)
+        XCTAssertEqual(done.askId, "")
+        // A step from before 2.6 has none of these.
+        let old = try JSONDecoder().decode(ToolStep.self, from: Data(#"{"id": "s9", "kind": "search"}"#.utf8))
+        XCTAssertEqual(old.code, "")
+        XCTAssertFalse(old.asksOnStep)
+    }
+
+    func testTheNewKindsOfStepHaveTheirOwnSymbols() {
+        XCTAssertEqual(ToolStep(id: "s1", kind: "chats").symbol, "bubble.left.and.bubble.right")
+        XCTAssertEqual(ToolStep(id: "s2", kind: "memory").symbol, "bookmark")
+        XCTAssertEqual(ToolStep(id: "s3", kind: "reminder").symbol, "clock")
+        XCTAssertEqual(ToolStep(id: "s4", kind: "something new").symbol, "wrench.and.screwdriver")
+    }
+
     func testADiffIsCutIntoLinesThatKnowWhatTheyAre() {
         let lines = StepMerge.diffLines("--- Notes/a.txt\n+++ Notes/a.txt\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n")
         XCTAssertEqual(lines.map(\.kind), ["file", "file", "hunk", "", "del", "add"])

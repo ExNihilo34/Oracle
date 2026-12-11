@@ -140,10 +140,11 @@ export function actionsFor(chat, m, { live = false, newest = false } = {}) {
   }
   const pending = !!m?.pending;
   const written = !pending && !!(m?.content || m?.error);
+  const own = !m?.reminder; // (a reminder is Oracle's own message: no model wrote it, none writes it again)
   return {
     copy: written && !!m.content,
-    react: written && !!m.content && !!m.id && !String(m.id).startsWith('local-'),
-    retry: written && !live && (newest || edit),
+    react: own && written && !!m.content && !!m.id && !String(m.id).startsWith('local-'),
+    retry: own && written && !live && (newest || edit),
     delete: written && edit && !live,
     versions: edit && !!versionsOf(m),
   };

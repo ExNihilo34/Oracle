@@ -13,7 +13,7 @@ export const STEP_STATUSES = Object.freeze(['running', 'waiting', 'done', 'error
 const STEP_ICONS = {
   search: 'search', page: 'fileText', files: 'folder', screen: 'monitor',
   thread: 'thread', 'thread-info': 'thread', memory: 'bookmark', checklist: 'checklist', council: 'council',
-  folder: 'folder',
+  folder: 'folder', chats: 'chat', code: 'terminal', reminder: 'clock',
 };
 /** The summary phrase that says every web search of a reply failed (shown in the warning colour). */
 export const FAILED_PHRASE = "Web search didn't work";
@@ -28,6 +28,17 @@ export const FOLDER_ANSWERS = Object.freeze([
   { answer: 'allow-all', label: 'Allow all in this reply', cls: 'btn-secondary' },
   { answer: 'deny', label: 'Don’t allow', cls: 'btn-secondary' },
 ]);
+
+/** A step that runs a program (Oracle 2.6) asks every time: there is no "allow all". */
+export const CODE_ANSWERS = Object.freeze([
+  { answer: 'allow', label: 'Run it', cls: 'btn-primary' },
+  { answer: 'deny', label: 'Don’t run', cls: 'btn-secondary' },
+]);
+/** What the person reads above those buttons. */
+// ("the PC", not "this PC": the question is also answered from a phone)
+export const CODE_CAUTION = 'A program can read, change and delete files on the PC and use the internet. Run it only if you trust what this reply is doing.';
+/** Does this step ask with buttons on the step itself (a folder change, a program to run)? */
+export const asksOnStep = (step) => step?.kind === 'folder' || step?.kind === 'code';
 
 const str = (v) => (typeof v === 'string' ? v : '');
 const isStep = (s) => !!s && typeof s === 'object' && !Array.isArray(s) && typeof s.id === 'string' && !!s.id;
@@ -114,6 +125,12 @@ const WORK_PHRASES = [
   ['remember', 'Saved to memory'],
   ['ask_user', 'Asked you a question'],
   ['finish', 'Finished the work'],
+  // Oracle's own tools (Oracle 2.6)
+  ['search_chats', 'Searched earlier chats'],
+  ['recall', 'Looked in memory'],
+  ['run_python', 'Ran a program'],
+  ['set_reminder', 'Set a reminder'],
+  ['cancel_reminder', 'Cancelled a reminder'],
 ];
 
 /**
@@ -183,7 +200,7 @@ export function summaryParts(summary) {
 /** The line of a step that is shown while it runs: "Searching the web…", "Reading example.org…". */
 export function activeLabel(step) {
   if (step.status === 'waiting') {
-    if (step.kind === 'folder') return FOLDER_WAITING;
+    if (asksOnStep(step)) return FOLDER_WAITING;
     return step.kind === 'screen' ? SCREEN_WAITING : 'Waiting for your answer on the bar…';
   }
   const title = str(step.title).trim() || 'Using a tool';
@@ -436,11 +453,11 @@ function diffView(diff) {
   return pre;
 }
 
-/** The buttons of a waiting folder step; one press sends the answer and the others wait. */
-function folderAsk(step) {
+/** The buttons of a waiting step that asks (a folder change, a program); one press sends the answer and the others wait. */
+function folderAsk(step, answers = FOLDER_ANSWERS) {
   if (!stepActions) return null;
   const row = el('div', { class: 'step-actions', role: 'group', 'aria-label': 'Your answer' });
-  for (const a of FOLDER_ANSWERS) {
+  for (const a of answers) {
     const b = el('button', { type: 'button', class: `btn btn-sm ${a.cls}`, 'data-answer': a.answer }, a.label);
     b.addEventListener('click', async () => {
       if (row.dataset.busy) return;
@@ -456,6 +473,31 @@ function folderAsk(step) {
     row.appendChild(b);
   }
   return row;
+}
+
+/** A block of plain text of a code step: the program, or what it printed. */
+function codeBlock(text, label) {
+  // (role "group": a label on a plain <pre> is not read out; the Tab stop lets the keyboard scroll it)
+  return el('pre', { class: 'step-code', role: 'group', 'aria-label': label, tabindex: '0' }, text);
+}
+
+/**
+ * What a step that runs a program shows (Oracle 2.6): while it asks, the whole program, the
+ * caution and the two buttons; afterwards the program and what it printed, folded away.
+ */
+function codeParts(step, status) {
+  const code = str(step.code);
+  const out = [];
+  if (status === 'waiting') {
+    if (code.trim()) out.push(codeBlock(code, 'The program'));
+    out.push(el('div', { class: 'step-caution' }, CODE_CAUTION));
+    out.push(folderAsk(step, CODE_ANSWERS));
+    return out;
+  }
+  if (code.trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'The program'), codeBlock(code, 'The program')));
+  if (str(step.output).trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'What it printed'), codeBlock(step.output, 'What the program printed')));
+  if (str(step.problem).trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'The error'), codeBlock(step.problem, 'The error the program ended with')));
+  return out;
 }
 
 function undoButton(step) {
@@ -498,6 +540,7 @@ export function stepLine(step) {
     if (status === 'waiting') kids.push(folderAsk(step));
     if (status === 'done') kids.push(undoButton(step));
   }
+  if (step.kind === 'code') kids.push(...codeParts(step, status));
   return el('div', { class: `step is-${status}`, 'data-step': step.id }, kids);
 }
 

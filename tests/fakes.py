@@ -164,6 +164,8 @@ class FakeBackend:
         self.work_folder_list: list[dict[str, Any]] = []  # Oracle 2.4
         self.waiting_steps: set[tuple[str, str]] = set()
         self.changes: dict[str, dict[str, Any]] = {}
+        self.search_hits: list[dict[str, Any]] = []  # what GET /api/chats/search answers (Oracle 2.6)
+        self.reminder_list: list[dict[str, Any]] = []  # the reminders (Oracle 2.6)
         self.remote_urls_value: list[str] = list(remote_urls or ["http://127.0.0.1:8484"])
         cfg = normalize({"settings": {**default_settings(), "modelFolders": ["/tmp/models"], **(settings or {})}})
         self._settings: dict[str, Any] = cfg["settings"]
@@ -1140,8 +1142,8 @@ class FakeBackend:
         if len(self.work_folder_list) == before:
             raise NotFound("That folder isn't in Oracle's list any more.")
 
-    async def answer_step(self, chat_id: str, step_id: str, answer: str) -> None:
-        self._call("answer_step", chat_id, step_id, answer)
+    async def answer_step(self, chat_id: str, step_id: str, answer: str, ask_id: str = "") -> None:
+        self._call("answer_step", chat_id, step_id, answer, ask_id)
         if (chat_id, step_id) not in self.waiting_steps:
             raise UserError("This question isn't waiting for an answer any more.", 409)
         self.waiting_steps.discard((chat_id, step_id))
@@ -1152,6 +1154,33 @@ class FakeBackend:
             raise NotFound("Oracle doesn't have this change any more (changes are kept for 7 days).")
         self.changes[change_id]["undone"] = True
         return dict(self.changes[change_id])
+
+    # Oracle 2.6: searching the text of chats, reminders (``search_hits`` and ``reminder_list``
+    # are what a test puts there).
+    async def search_chats(self, query: str) -> list[dict[str, Any]]:
+        self._call("search_chats", query)
+        return copy.deepcopy(self.search_hits)
+
+    async def reminders(self) -> dict[str, Any]:
+        self._call("reminders")
+        items = self.reminder_list
+        return {"enabled": self._settings.get("reminders") is not False, "version": 1,
+                "waiting": [dict(r) for r in items if r.get("state") != "shown"],
+                "shown": [dict(r) for r in items if r.get("state") == "shown"]}
+
+    def _reminder(self, reminder_id: str) -> dict[str, Any]:
+        found = next((r for r in self.reminder_list if r.get("id") == reminder_id), None)
+        if found is None:
+            raise NotFound("This reminder isn't in the list any more.")
+        return found
+
+    async def delete_reminder(self, reminder_id: str) -> None:
+        self._call("delete_reminder", reminder_id)
+        self.reminder_list.remove(self._reminder(reminder_id))
+
+    async def reminder_seen(self, reminder_id: str) -> None:
+        self._call("reminder_seen", reminder_id)
+        self._reminder(reminder_id)["seen"] = True
 
     async def web_status(self) -> dict[str, Any]:
         self._call("web_status")

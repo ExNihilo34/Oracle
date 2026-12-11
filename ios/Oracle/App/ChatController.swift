@@ -586,7 +586,7 @@ final class ChatController {
         guard let chatId, let app, let api = app.api else { return false }
         let stepId = step.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? step.id
         do {
-            try await api.call("POST", "/api/chats/\(chatId)/steps/\(stepId)/answer", body: StepAnswer(answer: answer))
+            try await api.call("POST", "/api/chats/\(chatId)/steps/\(stepId)/answer", body: StepAnswer(answer: answer, askId: step.askId.isEmpty ? nil : step.askId))
             Haptics.selection()
             return true
         } catch {

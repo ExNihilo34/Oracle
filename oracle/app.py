@@ -28,6 +28,8 @@ from urllib.parse import urlsplit
 from oracle import APP_NAME, __version__
 from oracle import artifacts as artifacts_mod
 from oracle import chats as chats_mod
+from oracle import chatsearch as chatsearch_mod
+from oracle import coderun as coderun_mod
 from oracle import council as council_mod
 from oracle import diagnose as diagnose_mod
 from oracle import engine as engine_mod
@@ -37,6 +39,7 @@ from oracle import memkeeper as memkeeper_mod
 from oracle import memory as memory_mod
 from oracle import models as models_mod
 from oracle import projects as projects_mod
+from oracle import reminders as reminders_mod
 from oracle import remote as remote_mod
 from oracle import screen as screen_mod
 from oracle import selfupdate
@@ -80,6 +83,7 @@ from oracle.schema import (
 from oracle.gateway import proxy as gateway_proxy
 from oracle.tools import clean_name
 from oracle.tools.folders import FolderKit, TextCache
+from oracle.tools.own import OwnKit, make_own_tools
 from oracle.tools.web import PageReader
 
 log = logging.getLogger(__name__)
@@ -146,6 +150,19 @@ MSG_DELETE_BUSY = "Oracle is still writing a reply with this model. Delete it on
 BUSY_POLL_SECONDS = 0.5  # how often a change that waits for a reply looks again
 VOICE_RECENT_SECONDS = 120.0  # a voice conversation counts as going on this long after its last sound
 _LOG_TAIL_MARK = "\n\nLast lines of its log:"
+# Reminders (Oracle 2.6): what the chat and the Windows notification say when one is due.
+REMINDER_TEXT = "**Reminder:** {message}"
+MSG_CODE_RUN_OFF = "Running programs was switched off in Settings meanwhile, so the program was not run."
+MSG_MEMORY_NOT_SAVED = ("Nothing was saved: the memory is full, or its file could not be written. Notes can be "
+                        "deleted in Settings.")
+REMINDER_LATE = "It was due {when}. Oracle wasn't running then."
+REMINDER_TITLE = "Oracle reminder"
+REMINDER_POLL_SECONDS = 30.0  # the longest the reminder loop sleeps (the PC's clock may have been changed)
+REMINDER_RETRY_SECONDS = 2.0  # how soon a reminder whose chat is busy is tried again
+REMINDER_GIVE_UP_SECONDS = 86_400.0  # ... and for how long
+MAX_CHAT_SEARCH_RESULTS = 40  # chats the sidebar's search lists
+SEARCH_SNIPPET_CHARS = 160
+MSG_REMINDER_GONE = "This reminder isn't in the list any more."
 
 _SETTINGS_KEYS = set(default_settings().keys())
 _SETTING_LABELS = {
@@ -163,6 +180,8 @@ _SETTING_LABELS = {
     "searxngUrl": "The address of your own search service", "screenControl": "Screen control",
     "screenMaxActions": "Actions per screen run", "screenMaxMinutes": "Minutes per screen run",
     "screenKeepDays": "How long screenshots are kept",
+    "tellTime": "Telling the model the date and time", "chatSearch": "Searching earlier chats",
+    "reminders": "Reminders", "codeRun": "Run programs",
     "council": "Council", "councilLineups": "The council's seats",
     "councilDefault": "The council style of new chats", "councilLength": "How long a seat's answer may be",
     "councilSideBySide": "Run seats at the same time", "councilModelsAtOnce": "Models loaded at once",
@@ -444,6 +463,14 @@ class App:
         self.folder_asks = folders_mod.Asks()
         self._folder_texts = TextCache()
         self.toolkit.folders = self._folder_kit
+        # Oracle 2.6: Oracle's own tools (searching earlier chats, the memory, running a program,
+        # reminders), the text of chats for searching, and the reminders with what shows them.
+        self.chat_texts = chatsearch_mod.ChatTexts(self.chat_store.load_file)
+        self.chat_store._add_delete_hook(self.chat_texts.forget)  # (a deleted chat's text leaves the memory)
+        self._chat_search_lock = asyncio.Lock()
+        self.reminder_store = reminders_mod.ReminderStore(self.paths.reminders_file, changed=self._reminders_changed)
+        self._reminder_wake = asyncio.Event()
+        self.toolkit.own = self._own_tools
         self.keeper = memkeeper_mod.MemoryKeeper(
             self.memory_store, self.chat_store, self.paths.memory_dir / "keeper.json",
             complete=self._keeper_complete, model=self._keeper_model,
@@ -495,6 +522,7 @@ class App:
         self._spawn(self._remote_watch_loop())
         self._spawn(self._update_check_loop())
         self._spawn(self._folder_history_loop())
+        self._spawn(self._reminder_loop())
         try:
             self.updater.startup()  # did an update that was being installed arrive?
         except Exception:  # noqa: BLE001
@@ -659,6 +687,7 @@ class App:
             "screen": self._screen_status(cfg),
             "memory": {"version": self._memory_rev, "learning": self.keeper.learning},
             "workFolders": {"version": self.folder_store.version},
+            "reminders": {"version": self.reminder_store.version, "unseen": len(self.reminder_store.unseen())},
             "threads": self.threads.status(),
             "voice": self.voice.status(),
             "speech": self.speech.status(),
@@ -671,7 +700,7 @@ class App:
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
-            "context", "folders"]
+            "context", "folders", "ownTools"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -2848,6 +2877,238 @@ class App:
                          ask_mode=ask if ask in folders_mod.ASK_MODES else "changes", temp_dir=self.paths.temp_dir,
                          extract=extract_mod.extract_in_child, cache=self._folder_texts)
 
+    # -- Oracle's own tools (Oracle 2.6): earlier chats, the memory, programs, reminders -----
+
+    def _own_tools(self, chat: Chat) -> list:
+        """Oracle's own tools for a reply in ``chat`` (toolkit.own): what the settings switch on."""
+        settings = self.config.get()["settings"]
+        chat_id = chat.get("id") if isinstance(chat.get("id"), str) else ""
+        project_id = self._living_project(chat.get("projectId"))
+        kit = OwnKit(chat_id=chat_id, chat_title=chat.get("title") if isinstance(chat.get("title"), str) else "",
+                     project_id=project_id)
+        if settings.get("chatSearch") is True:
+            async def search(query: str, limit: int) -> list:
+                return await self._search_chats(query, limit=limit, project_id=project_id, skip=chat_id)
+            kit.search = search
+        if settings.get("memory") is True:
+            async def remember(scope: str, subject: str, note: str) -> bool:
+                return await self._own_remember(scope, subject, note, chat)
+            kit.remember = remember
+            kit.recall = lambda scope, room, query: asyncio.to_thread(self.memory_store.block, scope, room, query)
+        if settings.get("codeRun") is True:
+            kit.run_code = self._run_code
+            kit.asks = self.folder_asks
+            kit.code_folder = str(self.paths.code_dir)
+        if settings.get("reminders") is True:
+            kit.reminders = self.reminder_store
+        return make_own_tools(kit)
+
+    def _living_project(self, project_id: Any) -> str:
+        """A chat's project, or "" when it has none or the project was deleted (such a chat is
+        an ordinary chat everywhere else too)."""
+        return project_id if isinstance(project_id, str) and project_id and self.project_store.exists(project_id) else ""
+
+    async def _search_chats(self, query: str, *, limit: int, project_id: str = "", skip: str = "",
+                            everywhere: bool = False, per_chat: int = chatsearch_mod.PER_CHAT,
+                            as_typed: bool = False) -> list:
+        """The messages of earlier chats that match ``query``. A chat outside a project looks
+        through the chats outside projects, a chat in a project through that project's chats
+        (``everywhere``: all of them, for the sidebar). Project chats and threads are never
+        searched, and neither is the chat that asks (``skip``)."""
+        # One search at a time: the first one after a start reads every chat's file, and the
+        # searches typed meanwhile would each do the same in a worker thread of their own (the
+        # threads that also save chats). Waiting, they find the text in memory.
+        async with self._chat_search_lock:
+            summaries = [s for s in self.chat_store.list() if not s.get("kind") and s.get("id") != skip
+                         and (everywhere or self._living_project(s.get("projectId")) == project_id)]
+            return await asyncio.to_thread(chatsearch_mod.search, self.chat_texts, summaries, query, limit=limit,
+                                           per_chat=per_chat, as_typed=as_typed)
+
+    async def search_chats(self, query: str) -> list[dict]:
+        """GET /api/chats/search: the chats whose text or title has these words, best first, one
+        entry per chat with the passage that matched."""
+        if not isinstance(query, str) or not chatsearch_mod.query_terms(query):
+            return []
+        # (asked while the person types: the last word counts from its first letters on)
+        hits = await self._search_chats(query, limit=MAX_CHAT_SEARCH_RESULTS, everywhere=True, per_chat=1,
+                                        as_typed=True)
+        return [{"chatId": h.chat_id, "title": h.title, "updatedAt": h.updated_at, "messageId": h.message_id,
+                 "role": h.role, "createdAt": h.created_at, "inTitle": h.in_title,
+                 "snippet": chatsearch_mod.snippet(h.text, query, SEARCH_SNIPPET_CHARS, as_typed=True)} for h in hits]
+
+    async def _own_remember(self, scope: str, subject: str, note: str, chat: Chat) -> bool:
+        """The model's ``remember`` tool saves a line (Oracle's memory, or the project's). True
+        when the line is new (it is then listed with what Oracle learned), False when the memory
+        has it already. UserError when it could not be saved (507: the memory is full, or its
+        file could not be written)."""
+        if self.config.get()["settings"].get("memory") is not True:
+            raise UserError("Memory is switched off in Settings.", 409)
+        if scope != memory_mod.APP and not self.project_store.exists(scope):
+            scope = memory_mod.APP
+        if await asyncio.to_thread(self.memory_store.remember, scope, subject, note) is None:
+            if await asyncio.to_thread(self.memory_store.knows, scope, subject, note):
+                return False
+            raise UserError(MSG_MEMORY_NOT_SAVED, 507)
+        self._memory_changed(scope)
+        try:
+            self.keeper.noted(scope, subject, note, chat)
+        except Exception:  # noqa: BLE001 - the line is saved; only its entry in "what Oracle learned" is missing
+            log.debug("noting a remembered line failed", exc_info=True)
+        return True
+
+    async def _run_code(self, code: str) -> coderun_mod.CodeResult:
+        """Run a program the person allowed (the ``run_python`` tool), in Oracle's code folder."""
+        if self.config.get()["settings"].get("codeRun") is not True:  # (switched off while the question waited)
+            return coderun_mod.CodeResult(failed=MSG_CODE_RUN_OFF)
+        return await coderun_mod.run_code(code, workdir=self.paths.code_dir, temp_dir=self.paths.temp_dir)
+
+    def _reminders_changed(self) -> None:
+        """The list of reminders changed (any thread): the loop looks again, open pages hear."""
+        loop = self.loop
+        if loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._reminder_wake.set()
+            self._emit()
+        else:
+            loop.call_soon_threadsafe(self._reminders_changed)
+
+    async def _reminder_loop(self) -> None:
+        """Shows every reminder when its time comes: as a message in the chat it was set in, in
+        open windows (Status.reminders) and as a Windows notification. One that came due while
+        Oracle was closed is shown now. Reminders shown more than a week ago leave the list."""
+        store = self.reminder_store
+        tidied = 0.0
+        while True:
+            try:
+                if time.monotonic() - tidied > 86_400 or not tidied:
+                    tidied = time.monotonic()
+                    await asyncio.to_thread(store.tidy)
+                await self._show_due_reminders()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the next round tries again
+                log.exception("showing reminders failed")
+            delay = REMINDER_POLL_SECONDS
+            due = store.next_at()
+            if due is not None:
+                delay = min(delay, max(0.2, due - time.time()))
+            if store.unposted():
+                delay = min(delay, REMINDER_RETRY_SECONDS)
+            self._reminder_wake.clear()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._reminder_wake.wait(), delay)
+
+    async def _show_due_reminders(self) -> None:
+        store = self.reminder_store
+        for item in store.due():
+            late = time.time() - item["at"] > reminders_mod.LATE_SECONDS
+            posted = await self._post_reminder(item, late)
+            # (the store's changes write a file: in a worker thread, never on the event loop)
+            if await asyncio.to_thread(store.mark_shown, item["id"], posted=posted) is None:
+                continue  # (deleted this moment)
+            self._notify_reminder(item, late)
+        for item in store.unposted():  # its chat was busy: now, or when the reply there is done
+            late = item.get("shownAt", item["at"]) - item["at"] > reminders_mod.LATE_SECONDS
+            if (await self._post_reminder(item, late)
+                    or time.time() - item.get("shownAt", item["at"]) > REMINDER_GIVE_UP_SECONDS):
+                await asyncio.to_thread(store.mark_posted, item["id"])
+
+    def _reminder_text(self, item: dict, late: bool, chat: Optional[Chat] = None) -> str:
+        """The reminder as a message in its chat (``chat``: made safe to show there, see
+        ``chats.shown_later``) or as plain words for a notification."""
+        message = chats_mod.shown_later(chat, item["message"]) if chat is not None else item["message"]
+        text = REMINDER_TEXT.format(message=message)
+        if late:
+            when = reminders_mod.when_text(datetime.datetime.fromtimestamp(item["at"]))
+            text += "\n\n" + REMINDER_LATE.format(when=when)
+        return text
+
+    async def _post_reminder(self, item: dict, late: bool) -> bool:
+        """Write a reminder into the chat it was set in, as a message of Oracle's. True when it
+        is there (or has no chat any more), False while a reply is being written in the chat."""
+        chat_id = item.get("chatId") or ""
+        if not chats_mod.valid_id(chat_id):
+            return True
+        if self.chat_manager.generating(chat_id):
+            return False
+        done = False
+
+        def change(chat: Chat) -> bool:
+            nonlocal done
+            messages = chat.setdefault("messages", [])
+            if any(isinstance(m, dict) and m.get("pending") for m in messages[-2:]):
+                return False
+            if any(isinstance(m, dict) and m.get("reminder") == item["id"] for m in messages[-30:]):
+                done = True  # (it was written just before Oracle was closed)
+                return False
+            now = chats_mod.now_iso()
+            text = self._reminder_text(item, late, chat)
+            messages.append({"id": chats_mod.new_message_id(), "role": "assistant", "content": text,
+                             "createdAt": now, "reminder": item["id"]})  # type: ignore[typeddict-unknown-key]
+            chat["updatedAt"] = now
+            done = True
+            return True
+
+        try:
+            await self.chat_store.patch_async(chat_id, change)
+        except NotFound:
+            return True
+        except UserError:  # (the disk is full: tried again)
+            return False
+        return done
+
+    def _notify_reminder(self, item: dict, late: bool) -> None:
+        """The Windows notification of a reminder (from the tray icon; none without one)."""
+        tray = self.tray
+        if tray is None or not hasattr(tray, "notify"):
+            return
+        try:
+            tray.notify(REMINDER_TITLE, item["message"])
+        except Exception:  # noqa: BLE001 - the chat and the open windows still show it
+            log.debug("the reminder's notification failed", exc_info=True)
+
+    @staticmethod
+    def _reminder_out(item: dict) -> dict:
+        """A reminder as the API gives it: times as ISO 8601 UTC."""
+        def iso(seconds: Any) -> str:
+            try:
+                moment = datetime.datetime.fromtimestamp(float(seconds), datetime.timezone.utc)
+            except (TypeError, ValueError, OverflowError, OSError):
+                return ""
+            return moment.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+        out = {"id": item["id"], "message": item["message"], "at": iso(item["at"]), "chatId": item.get("chatId") or "",
+               "chatTitle": item.get("chatTitle") or "", "state": item.get("state") or "waiting"}
+        if out["state"] == "shown":
+            out["shownAt"] = iso(item.get("shownAt") or item["at"])
+            out["seen"] = item.get("seen") is True
+            out["late"] = (item.get("shownAt") or item["at"]) - item["at"] > reminders_mod.LATE_SECONDS
+        return out
+
+    async def reminders(self) -> dict:
+        """GET /api/reminders: the reminders that wait (the next first) and the ones shown in the
+        last week (the newest first)."""
+        store = self.reminder_store
+        return {"enabled": self.config.get()["settings"].get("reminders") is True, "version": store.version,
+                "waiting": [self._reminder_out(r) for r in store.waiting()],
+                "shown": [self._reminder_out(r) for r in store.shown()]}
+
+    async def delete_reminder(self, reminder_id: str) -> None:
+        rid = reminder_id if isinstance(reminder_id, str) else ""
+        if await asyncio.to_thread(self.reminder_store.cancel, rid) is None:
+            raise NotFound(MSG_REMINDER_GONE)
+
+    async def reminder_seen(self, reminder_id: str) -> None:
+        """The person closed a reminder in a window: no window shows it again."""
+        rid = reminder_id if isinstance(reminder_id, str) else ""
+        if await asyncio.to_thread(self.reminder_store.mark_seen, rid) is None:
+            raise NotFound(MSG_REMINDER_GONE)
+
     async def work_folders(self) -> list[dict]:
         return await asyncio.to_thread(self.folder_store.list)
 
@@ -2864,11 +3125,12 @@ class App:
     async def remove_work_folder(self, folder_id: str) -> None:
         await asyncio.to_thread(self.folder_store.remove, folder_id)
 
-    async def answer_step(self, chat_id: str, step_id: str, answer: str) -> None:
-        """The person's answer to a reply's question (a folder change): "allow", "allow-all" or "deny"."""
+    async def answer_step(self, chat_id: str, step_id: str, answer: str, ask_id: str = "") -> None:
+        """The person's answer to a reply's question (a folder change, or running a program): "allow",
+        "allow-all" or "deny". ``ask_id``: the question's Step.askId (see ``Asks.answer``)."""
         if answer not in folders_mod.ANSWERS:
             raise UserError("“answer” must be “allow”, “allow-all” or “deny”.", 400)
-        if not self.folder_asks.answer(chat_id, step_id, answer):
+        if not self.folder_asks.answer(chat_id, step_id, answer, ask_id):
             raise UserError("This question isn't waiting for an answer any more.", 409)
 
     async def undo_change(self, change_id: str) -> dict:

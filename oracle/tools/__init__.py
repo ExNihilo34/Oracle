@@ -42,7 +42,7 @@ class ToolSpec:
     name: str
     description: str
     parameters: dict  # JSON Schema: a flat object, at most six parameters (string / integer / enum only)
-    kind: str  # Step.kind: "search" | "page" | "files" | "screen"
+    kind: str  # Step.kind: "search" | "page" | "files" | "folder" | "screen" | "chats" | "memory" | "code" | "reminder"
 
     def openai(self) -> dict:
         """The entry for the ``tools`` array of an OpenAI-style chat request."""
@@ -90,6 +90,9 @@ class ToolContext:
     next_n: Callable[[], int]  # the next free source number in this reply
     update_step: Callable[..., None]  # update_step(status="waiting", ask="...") etc.
     step_id: str = ""  # the id of the step this run reports to ("s3"); set by the loop
+    # The names of the tools this reply ran before this call (set by the loop). ``remember``
+    # looks at it: after a tool that brought outside text in, nothing is saved for good.
+    earlier_tools: tuple[str, ...] = ()
 
 
 class Tool(Protocol):
@@ -139,6 +142,13 @@ class RunPlan:
     verify: Callable[[str], Awaitable[str]] | None = None  # the control-token check on the real tokenizer
     refresh: Callable[[], Awaitable[int]] | None = None  # re-read the context size after a reload
     session: Any = None  # async context manager held for the whole reply (a screen run)
+    # Oracle 2.6: every tool of the plan is one of Oracle's own (oracle.tools.own). Such a reply is
+    # an ordinary reply until a tool really runs: its links stay as the model wrote them.
+    own_only: bool = False
+    # Oracle 2.6: each user message of the request begins with the line that says when it was sent
+    # (oracle.tools.prompt.stamp_text); ``now`` is the PC's local time when the reply began.
+    stamps: bool = False
+    now: Any = None  # datetime | None
 
 
 class ToolProvider(Protocol):

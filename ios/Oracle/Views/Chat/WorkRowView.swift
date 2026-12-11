@@ -214,13 +214,13 @@ private struct StepLine: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 26)
             }
-            if step.kind == "folder" {
+            if step.asksOnStep {
                 folderParts
             }
         }
         .padding(.vertical, 4)
         .frame(minHeight: 32, alignment: .leading)
-        .accessibilityElement(children: step.kind == "folder" ? .contain : .combine)
+        .accessibilityElement(children: step.asksOnStep ? .contain : .combine)
         .confirmationDialog("Undo this change?", isPresented: $confirmingUndo, titleVisibility: .visible) {
             Button("Undo") {
                 guard let controller else { return }
@@ -230,6 +230,48 @@ private struct StepLine: View {
         } message: {
             Text(undoMessage)
         }
+    }
+
+    /// The program of a code step: open while it waits for the OK, folded away afterwards
+    /// together with what it printed and the error it ended with.
+    @ViewBuilder
+    private var codeParts: some View {
+        let code = step.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let output = step.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let problem = step.problem.trimmingCharacters(in: .whitespacesAndNewlines)
+        if status == "waiting" {
+            if !code.isEmpty {
+                CodeTextView(text: step.code, label: "The program")
+                    .padding(.leading, 26)
+            }
+            Text(verbatim: StepMerge.codeCaution)
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 26)
+        } else {
+            if !code.isEmpty {
+                codeFold("The program", step.code)
+            }
+            if !output.isEmpty {
+                codeFold("What it printed", step.output)
+            }
+            if !problem.isEmpty {
+                codeFold("The error", step.problem)
+            }
+        }
+    }
+
+    private func codeFold(_ title: String, _ text: String) -> some View {
+        DisclosureGroup {
+            CodeTextView(text: text, label: title)
+        } label: {
+            Text(verbatim: title)
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .tint(Theme.textTertiary)
+        .padding(.leading, 26)
     }
 
     private var undoMessage: String {
@@ -242,10 +284,14 @@ private struct StepLine: View {
 
     /// A folder step: the change (before the OK, and under "What changed" after it), the three
     /// answers while it waits, and Undo once it is done.
+    /// A code step (Oracle 2.6) shows the program instead of a diff, a caution above its two
+    /// answers, and what the program printed once it has run.
     @ViewBuilder
     private var folderParts: some View {
         let diff = step.diff.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !diff.isEmpty && status == "waiting" {
+        if step.kind == "code" {
+            codeParts
+        } else if !diff.isEmpty && status == "waiting" {
             DiffView(diff: step.diff)
                 .padding(.leading, 26)
         } else if !diff.isEmpty && status == "done" {
@@ -261,7 +307,7 @@ private struct StepLine: View {
         }
         if status == "waiting" && live, let controller {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                ForEach(StepMerge.folderAnswers, id: \.answer) { item in
+                ForEach(StepMerge.answers(for: step), id: \.answer) { item in
                     Button {
                         guard !answering else { return }
                         answering = true
@@ -301,6 +347,31 @@ private struct StepLine: View {
                     .padding(.leading, 26)
             }
         }
+    }
+}
+
+/// A program, or what one printed: plain monospaced text. Long lines wrap and the box scrolls
+/// down only: the person is asked to allow exactly what they see, so nothing may sit off to the
+/// side of the screen.
+private struct CodeTextView: View {
+    let text: String
+    let label: String
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            Text(verbatim: text)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(Theme.textSecondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Theme.Space.xs)
+        }
+        .frame(maxHeight: 280)
+        .background(Theme.codeBg, in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous).strokeBorder(Theme.border))
+        .accessibilityLabel(label)
+        .accessibilityValue(text)
     }
 }
 

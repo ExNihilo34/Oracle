@@ -51,10 +51,14 @@ function watchDock(dock) {
 /**
  * toast('Switched to Qwen 3.6 35B', {kind: 'success'})
  * toast('Chat deleted', {action: {label: 'Undo', onClick, focus: true}, duration: 10000})
+ * toast('Reminder: call the dentist', {sticky: true, action: [{label: 'Open chat', onClick}, {label: 'Got it', onClick}]})
  * action.focus puts keyboard focus on the action button; when the toast goes, focus returns to
- * the message box.
+ * the message box. action may be a list (the buttons in order). sticky: it stays until one of its
+ * buttons is pressed, and no newer toast pushes it out. key: what makes this toast the same as
+ * one that is showing (default: the same text); two toasts with different keys both show, even
+ * with the same words.
  */
-export function toast(text, { kind = 'info', duration = 4000, action = null } = {}) {
+export function toast(text, { kind = 'info', duration = 4000, action = null, sticky = false, key = '' } = {}) {
   if (!box) {
     box = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' });
     const root = document.getElementById('overlay');
@@ -66,13 +70,16 @@ export function toast(text, { kind = 'info', duration = 4000, action = null } = 
   }
   place();
   // Same text already showing: just extend it.
+  const actions = (Array.isArray(action) ? action : [action]).filter(Boolean);
   for (const t of box.children) {
-    if (t.dataset.text === text && !action) {
+    if (t.classList.contains('is-leaving')) continue; // (on its way out: a new one takes its place)
+    const same = key || t.dataset.key ? (t.dataset.key || '') === key : t.dataset.text === text && (!actions.length || sticky);
+    if (same) {
       t._restart?.();
       return t;
     }
   }
-  const el = h('div', { class: `toast ${kind}${action ? ' has-action' : ''}`, 'data-text': text },
+  const el = h('div', { class: `toast ${kind}${actions.length ? ' has-action' : ''}`, 'data-text': text, 'data-key': key || null },
     icon(ICONS[kind] || 'info', 16), h('span', { class: 'toast-text' }, text));
   let timer;
   const leave = () => {
@@ -88,27 +95,35 @@ export function toast(text, { kind = 'info', duration = 4000, action = null } = 
     }, 180);
   };
   let actionBtn = null;
-  if (action) {
-    const btn = h('button', { type: 'button', class: 'toast-action' }, action.label);
-    actionBtn = btn;
+  for (const a of actions) {
+    const btn = h('button', { type: 'button', class: 'toast-action' }, a.label);
+    if (a.focus && !actionBtn) actionBtn = btn;
     btn.addEventListener('click', () => {
       leave();
-      action.onClick();
+      a.onClick?.();
     });
     // The key that confirmed the step before (Enter, held a moment too long) must not press this.
     btn.addEventListener('keydown', (e) => { if (e.repeat) e.preventDefault(); });
     el.appendChild(btn);
   }
   box.appendChild(el);
-  if (actionBtn && action.focus) requestAnimationFrame(() => { if (actionBtn.isConnected) actionBtn.focus({ preventScroll: true }); });
-  while (box.children.length > 3) box.firstElementChild.remove();
+  if (actionBtn) requestAnimationFrame(() => { if (actionBtn.isConnected) actionBtn.focus({ preventScroll: true }); });
+  el._sticky = sticky;
+  // (A toast that stays is never pushed out by newer ones: its buttons are the only way it
+  // goes, so what they do is never skipped. The oldest passing one goes; when there is none,
+  // one more toast than usual shows for a moment.)
+  while (box.children.length > 3) {
+    const oldest = [...box.children].find((t) => !t._sticky && t !== el);
+    if (!oldest) break;
+    oldest.remove();
+  }
   el._restart = () => {
     clearTimeout(timer);
-    timer = setTimeout(leave, duration);
+    if (!sticky) timer = setTimeout(leave, duration);
   };
   el._dismiss = leave;
   // Pausing on hover would let an Undo outlive the moment it acts on; plain toasts may pause.
-  if (!action) {
+  if (!actions.length) {
     el.addEventListener('pointerenter', () => clearTimeout(timer));
     el.addEventListener('pointerleave', () => el._restart());
   }

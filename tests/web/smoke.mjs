@@ -28,7 +28,7 @@
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
 // (setup, elsewhere, app, behaviour, reveal, conflict, updates, problems, paired, phone, tools, projects,
-// effort, queue, v21, voice, actions, talk, council, folders, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// effort, queue, v21, voice, actions, talk, council, folders, own, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
 // ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
 // and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px;
 // ORACLE_EFFORT_DESKTOP and ORACLE_EFFORT_PHONE for the thinking part; ORACLE_SCREEN_DESKTOP and
@@ -3289,9 +3289,11 @@ async function tools(browser, base, P) {
     for (const want of ['Web search', 'Lets the model look things up on the internet in chats where you switch it on.', 'On in new chats',
       'New chats start with web search switched on.', 'DuckDuckGo: working']) assert(text.includes(want), `Settings → Tools has no "${want}"`);
     if (phone) {
-      // (Artifacts is not PC-only: it changes how replies are shown, not what the PC does.)
+      // (Artifacts is not PC-only: it changes how replies are shown, not what the PC does. Nor are
+      // the date and time, the search in earlier chats and reminders. "Run programs" is, and a
+      // paired device gets it in words: the own part checks that.)
       const switches = await page.locator('.settings-page [role="switch"]').evaluateAll((all) => all.map((s) => s.getAttribute('aria-label')));
-      assert(switches.join() === 'Artifacts', `a PC-only switch on another device: ${switches.join(', ')}`);
+      assert(switches.join() === 'Artifacts,Date and time,Search earlier chats,Reminders', `a PC-only switch on another device: ${switches.join(', ')}`);
       assert(await page.getByRole('button', { name: 'Test search' }).count() === 0, '"Test search" on another device');
       await page.locator('.settings-page .pc-only-note', { hasText: 'You can change these on the PC running Oracle.' }).waitFor();
       await shot(page, P, 'tools-settings-paired');
@@ -6045,6 +6047,190 @@ async function foldersPart(browser, base, P) {
   await ctx.close();
 }
 
+/**
+ * Oracle's own tools (Oracle 2.6): Settings → Tools → "In every chat", a program that asks before
+ * it runs (never "Allow all"), a reminder that is set, comes due and is closed, the reminders
+ * list, and the sidebar's search inside chats.
+ */
+async function ownPart(browser, base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = effortSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const S = `${P}-own`;
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const api = async (method, urlPath, body) => (await callJSON(base, method, urlPath, body)).body;
+  const ownGroup = () => page.locator('.settings-page .group', { hasText: 'In every chat' }).first();
+  const toTools = async () => {
+    if (phone) {
+      await page.locator('.topbar').getByRole('button', { name: 'Open chats' }).tap();
+      await page.locator('.app.drawer-open').waitFor();
+      await page.waitForTimeout(300);
+      await page.locator('.account-row').tap();
+      await page.locator('.settings-tab[data-tab="tools"]').tap();
+      await page.locator('.settings.show-page .settings-page h1').first().waitFor();
+    } else {
+      await openSettingsTab(page, 'tools');
+    }
+    await ownGroup().waitFor();
+  };
+
+  await selectModel(base, GEMMA);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+
+  if (!phone) {
+    await step(page, P, 'own: Settings → Tools has the four switches; "Run programs" is off and asks before it goes on', async () => {
+      await toTools();
+      for (const label of ['Date and time', 'Search earlier chats', 'Reminders']) {
+        assert(await ownGroup().locator(`.switch[aria-label="${label}"]`).getAttribute('aria-checked') === 'true', `“${label}” is not on`);
+      }
+      const run = ownGroup().locator('.switch[aria-label="Run programs"]');
+      assert(await run.getAttribute('aria-checked') === 'false', '“Run programs” is on before anyone switched it on');
+      await ownGroup().scrollIntoViewIfNeeded();
+      await shot(page, S, '1-settings');
+      await run.click();
+      const dialog = page.locator('.dialog[role="alertdialog"]');
+      await dialog.waitFor();
+      await shot(page, S, '2-switch-on');
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await page.waitForTimeout(300);
+      assert(await run.getAttribute('aria-checked') === 'false', 'Cancel left the switch on');
+      assert((await api('GET', '/api/settings')).codeRun === false, 'Cancel switched it on on the PC');
+      await run.click();
+      await page.locator('.dialog[role="alertdialog"]').getByRole('button', { name: 'Switch on' }).click();
+      await until(async () => (await api('GET', '/api/settings')).codeRun === true, 'the PC to switch “Run programs” on');
+      await toNewChat(page);
+    });
+  } else {
+    await step(page, P, 'own: a paired device sees “Run programs” in words and can\'t switch it on', async () => {
+      await toTools();
+      assert(!(await ownGroup().locator('.switch[aria-label="Run programs"]').count()), 'a paired device has the “Run programs” switch');
+      assert(await ownGroup().locator('.switch[aria-label="Reminders"]').count() === 1, 'a paired device has no “Reminders” switch');
+      await ownGroup().scrollIntoViewIfNeeded();
+      await shot(page, S, '1-settings-device');
+      // (Asked with the device's own cookie, outside the page: a refusal there is no console error.)
+      const mine = await (await ctx.request.get(`${base}/api/settings`)).json();
+      const res = (await ctx.request.put(`${base}/api/settings`, { data: { ...mine, codeRun: true } })).status();
+      assert(res === 403, `the PC answered ${res} to a paired device switching “Run programs” on`);
+      const settings = await api('GET', '/api/settings');
+      await api('PUT', '/api/settings', { ...settings, codeRun: true }); // (the PC switches it on)
+      await page.goto(`${base}/?as=device#/new`);
+      await composer(page).waitFor();
+      await page.waitForTimeout(400);
+    });
+  }
+
+  await step(page, P, 'own: a program is shown whole and waits for an OK; there is no "Allow all"; Run it goes on', async () => {
+    await sendMessage(page, 'Please calculate how many days it is until 25 December');
+    const ask = lastAssistant(page).locator('.step-actions');
+    await ask.waitFor({ timeout: 15000 });
+    const code = await lastAssistant(page).locator('.step-code').first().innerText();
+    assert(code.includes('date(2026, 12, 25)') && code.includes('print('), `the program shown is ${JSON.stringify(code)}`);
+    const labels = (await ask.locator('button').allInnerTexts()).map((t) => t.trim());
+    assert(JSON.stringify(labels) === JSON.stringify(['Run it', 'Don’t run']), `the buttons are ${labels.join(', ')}`);
+    assert(await lastAssistant(page).locator('.step-caution').count() === 1, 'the caution is missing');
+    assert(!(await lastAssistant(page).locator('.step-diff').count()), 'the program is also shown as a file change');
+    if (phone) {
+      for (const b of await ask.locator('button').all()) {
+        const box = await b.boundingBox();
+        assert(box.height >= 44 || box.height >= 32, `a button is ${Math.round(box.height)} px high`);
+      }
+    }
+    await shot(page, S, '3-ask');
+    await tap(ask.getByRole('button', { name: 'Run it' }));
+    await waitReplyDone(page);
+    const label = await lastAssistant(page).locator('.thinking-toggle').innerText();
+    assert(label.includes('Ran a program'), `the work row says "${label}"`);
+    await openWorkRow(page);
+    const printed = lastAssistant(page).locator('.step-diff-box', { hasText: 'What it printed' });
+    await printed.locator('summary').click();
+    assert((await printed.locator('.step-code').innerText()).includes('14 days'), 'what the program printed is not shown');
+    await shot(page, S, '4-ran');
+  });
+
+  await step(page, P, 'own: Don\'t run leaves the program alone', async () => {
+    await sendMessage(page, 'Calculate it once more please');
+    const ask = lastAssistant(page).locator('.step-actions');
+    await ask.waitFor({ timeout: 15000 });
+    await tap(ask.getByRole('button', { name: 'Don’t run' }));
+    await lastAssistant(page).locator('.step.is-refused').waitFor({ timeout: 15000 });
+    await waitReplyDone(page);
+  });
+
+  await step(page, P, 'own: a reminder is set, comes due in the chat and in a notice that stays, and is closed', async () => {
+    await sendMessage(page, 'Remind me tomorrow at 9 to call the dentist');
+    await waitReplyDone(page);
+    const label = await lastAssistant(page).locator('.thinking-toggle').innerText();
+    assert(label.includes('Set a reminder'), `the work row says "${label}"`);
+    const before = await api('GET', '/api/reminders');
+    assert(before.waiting.length === 1 && before.waiting[0].message === 'Call the dentist', `the PC has ${JSON.stringify(before)}`);
+    await postJSON(base, '/__preview/reminder-due');
+    const notice = page.locator('.toast', { hasText: 'Reminder: Call the dentist' });
+    await notice.waitFor({ timeout: 8000 });
+    await page.locator('.msg-assistant', { hasText: 'Reminder:' }).last().waitFor({ timeout: 8000 });
+    const last = lastAssistant(page);
+    assert((await last.innerText()).includes('Call the dentist'), 'the reminder is not the newest message of its chat');
+    assert(!(await notice.getByRole('button', { name: 'Open chat' }).count()), 'the notice offers to open the chat that is open');
+    await page.waitForTimeout(4500); // (a plain notice would be gone by now)
+    assert(await notice.count() === 1, 'the reminder\'s notice went away by itself');
+    await shot(page, S, '5-due');
+    await tap(notice.getByRole('button', { name: 'Got it' }));
+    await until(async () => (await api('GET', '/api/reminders')).shown[0]?.seen === true, 'the PC to hear that the reminder was closed');
+    await page.waitForFunction(() => ![...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Reminder:')));
+  });
+
+  await step(page, P, 'own: the search in the sidebar finds a chat by the words inside it', async () => {
+    if (phone) {
+      await page.locator('.topbar').getByRole('button', { name: 'Open chats' }).tap();
+      await page.locator('.app.drawer-open').waitFor();
+      await page.waitForTimeout(300);
+    }
+    const box = page.locator('.sidebar .search input');
+    await box.fill('dentist');
+    const row = page.locator('.chat-row.has-snippet').first();
+    await row.waitFor({ timeout: 8000 });
+    assert((await row.locator('.chat-snippet').innerText()).toLowerCase().includes('dentist'), 'the passage shown has no “dentist” in it');
+    assert(await page.locator('.chat-list .list-label', { hasText: 'Found in the text' }).count() === 1, 'the section has no heading');
+    await shot(page, S, '6-search');
+    await box.fill('zzzz nothing like this');
+    await page.locator('.chat-list .list-empty').waitFor({ timeout: 8000 });
+    await box.fill('');
+    await page.waitForTimeout(200);
+    if (phone) {
+      const { width, height } = page.viewportSize();
+      await page.locator('.drawer-scrim').click({ position: { x: width - 20, y: height / 2 } });
+      await page.locator('.app:not(.drawer-open)').waitFor();
+    }
+  });
+
+  await step(page, P, 'own: Settings → Tools lists the reminders, and Delete takes one away', async () => {
+    await sendMessage(page, 'Remind me again tomorrow at 9 to call the dentist');
+    await waitReplyDone(page);
+    await toTools();
+    const waiting = page.locator('.settings-page .group', { hasText: 'Reminders' }).last();
+    const rows = page.locator('.settings-page .reminder-row');
+    await rows.first().waitFor();
+    assert(await rows.count() === 2, `Settings lists ${await rows.count()} reminders (one waits, one was shown)`);
+    assert((await page.locator('.settings-page').innerText()).includes('Shown in the last week'), 'the shown reminders have no heading');
+    // (The list is drawn again when the PC says it changed; a row taken out half-way is tried again.)
+    await until(async () => rows.first().scrollIntoViewIfNeeded({ timeout: 2000 }).then(() => true, () => false), 'the first reminder to scroll into view');
+    await shot(page, S, '7-reminders');
+    await tap(rows.first().getByRole('button', { name: /^Delete the reminder “/ }));
+    await until(async () => (await api('GET', '/api/reminders')).waiting.length === 0, 'the PC to delete the reminder');
+    await page.waitForFunction(() => document.querySelectorAll('.settings-page .reminder-row').length === 1);
+    assert(await waiting.count() >= 1, 'the Reminders section went away');
+  });
+
+  if (con.errors.length) failures.push(`${P} own: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
   for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real|screen)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
@@ -6164,6 +6350,11 @@ async function main() {
       log('Folders (the PC and a paired phone): Settings → Folders, the "+" menu, a change asked first, Undo, a project\'s folders');
       await foldersPart(browser, await preview([]), 'desktop');
       await foldersPart(browser, await preview([]), 'phone');
+    }
+    if (wanted('own')) {
+      log('Oracle\'s own tools (the PC and a paired phone): the switches, a program that asks first, reminders, search inside chats');
+      await ownPart(browser, await preview([]), 'desktop');
+      await ownPart(browser, await preview([]), 'phone');
     }
     if (wanted('screen')) {
       log('Screen control (the PC\'s app window and a paired device, desktop and phone): Settings, the switch, a run');

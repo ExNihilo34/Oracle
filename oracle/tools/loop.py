@@ -621,6 +621,7 @@ class _Run:
         if result.acted:
             step["acted"] = True
         step.pop("ask", None)
+        step.pop("askId", None)
         for field, value in (result.step or {}).items():
             if field not in ("id", "status"):
                 step[field] = value
@@ -680,6 +681,7 @@ class _Run:
     async def _run_tool(self, tool: Tool, args: dict, step: dict, left: int) -> tuple[ToolResult, bool]:
         plan = self.plan
         name = tool.spec.name
+        earlier = tuple(used for used, times in self.used.items() if times > 0)
         self.used[name] += 1
         if self.screen:  # (no share for tool text: screenshots dominate, see _check_room)
             budget, more_room = max(0, plan.n_ctx - self._prompt() - plan.reserve) * 3, True
@@ -689,6 +691,7 @@ class _Run:
         ctx = self.make_context(budget, more_room)
         ctx.update_step = self._update_step
         ctx.step_id = str(step.get("id") or "")
+        ctx.earlier_tools = earlier
         before = _by_number(ctx.reply_sources, copies=True)
         self.step = step
         started = self.clock()
@@ -732,6 +735,7 @@ class _Run:
         else:
             self.timer.resume()
             step.pop("ask", None)
+            step.pop("askId", None)
         self.sink.step(dict(step))
 
     async def _verify(self, text: str) -> str:

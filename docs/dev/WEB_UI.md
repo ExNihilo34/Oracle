@@ -923,6 +923,54 @@ button) isn't off. Contract: docs/API.md, "The council". Words, rules and the ca
   `tools/ui_preview.py` runs the real `oracle/council.py` with scripted seats; words in the message
   steer it (`strict`/`lenient`, `deny`, `critical`, `council fail`, `slow council`, `with links`).
 
+## Oracle 2.6: Oracle's own tools
+
+Shown only when `Status.features` has `"ownTools"` (`ownSupported` in `ui/ownstate.js`, the
+pure part of all of this, tested in `tests/web/ownstate.test.mjs`).
+
+**Settings → Tools → In every chat.** Four switches: **Date and time**, **Search earlier
+chats**, **Reminders**, **Run programs**. Run programs is off until switched on. On other
+devices it shows On or Off as text and the group's note is the muted PC-only line (`pcOnlyNote`:
+"You can change “Run programs” on the PC running Oracle."), like every PC-only setting.
+Switching it on opens a confirm dialog first ("Let models run programs on this PC?" with one
+plain paragraph on what a program can do; the button says **Switch on**). Words that are also
+read on a phone say "the PC", not "this PC". Under the switches, the reminders: the ones that
+wait (when, message, a delete button named after its reminder: "Delete the reminder “…”"),
+then **Shown in the last week**; a line under an empty list gives an example of how to ask.
+`ui/reminders.js` draws both lists (inside `keepFocus`, so the keyboard keeps its place after a
+delete) and loads them again whenever `Status.reminders` changes (`remindersMark`: the version
+and the unseen count together, because the PC's version starts again at 1 with every start).
+
+**A program that wants to run** (`stepLine` in `ui/steps.js`, step kind `code`, the terminal
+icon). While the step waits, the work row opens by itself and shows the question, the whole
+program in a code box (monospace, long lines wrap, scrolls down inside 320 px: nothing of a
+program may sit off to the side, because the person allows exactly what they see), a caution
+line in quiet text, and two buttons: **Run it** (primary) and **Don’t run** (36 px high with a
+44 px touch area on touch screens, as are the folder answers). The answer carries the step's
+`askId`. There is no "Allow all": every run is asked. Afterwards the step keeps three folded boxes: **The program**, **What it printed**, **The
+error** (each only when there is something in it). Other new kinds have their icon only:
+`chats` (speech bubble), `memory` (bookmark), `reminder` (clock).
+
+**A reminder that is due** (`ui/reminders.js`). A notice that stays until it is closed
+(`toast(..., {sticky: true, key})`): "Reminder: <message>", with **Open chat** (when its chat
+still exists) and **Got it**. A sticky toast is never pushed out by newer toasts (its buttons
+are the only way it goes), `key` keeps two reminders with the same words apart, and at most
+three reminders show at a time (`MAX_NOTICES`); the next follow as these are closed. The text
+is cut after six lines (four on a phone, where the buttons go under the text). Closing it in
+one window closes it in every window (`POST /api/reminders/{id}/seen`, then
+`Status.reminders.unseen` falls). The chat it belongs to
+is read again so the reminder's message appears there without a reload. A reminder's message in
+a chat has Copy and Delete, but no Retry and no thumbs: it isn't a reply.
+
+**Search inside chats** (`ui/sidebar.js`). The search box still filters titles at once. From two
+characters on, after 250 ms without typing, it also asks `GET /api/chats/search` and lists the
+chats that have the words in their text under **Found in the text**, each with one line of the
+passage (`.chat-snippet`, two lines at most; the row is a grid, so a long name keeps its line
+beside the project's name). The PC counts the word being typed from its first letters on, so
+results appear while typing. A chat already listed by its title is not listed twice; a chat the
+PC found by its title with the words in another order (`inTitle`) joins the titles. The empty
+state ("No chats match") waits until the text search has answered.
+
 ## Quality bar (check before calling it done)
 
 Review screenshots of every screen at 1440 × 900 and on an iPhone 15 Pro viewport and fix anything

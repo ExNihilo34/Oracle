@@ -1,19 +1,18 @@
-# Oracle v2.5.1
+# Oracle v2.6.0
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.5.1 makes sure
-that after Oracle updates itself, only the new version's window is open. Version 2.5 lets Oracle
-**work with files in folders on your PC**: read them, find things in them and, if you allow it,
-change them, always asking you first and with Undo. It also has the **Context** button from 2.4.
-Everything still runs on your own PC, with no account and nothing to pay for. Nothing has to be
-set up again.
+Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.6 gives the
+model four things it was missing in everyday chats: it **knows the date and time**, it can
+**look through your earlier chats**, it can **set reminders**, and, if you switch it on, it can
+**run a short program** to get an exact answer, asking you first every time. Everything still
+runs on your own PC, with no account and nothing to pay for. Nothing has to be set up again.
 
 **Download**
-* `Oracle-Setup-v2.5.1.exe`: the installer (recommended). Oracle isn't signed with a paid
+* `Oracle-Setup-v2.6.0.exe`: the installer (recommended). Oracle isn't signed with a paid
   certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.5.1-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
+* `Oracle-v2.6.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
   copy tells you about new versions but doesn't install them: download the new zip when it says
   so.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
@@ -23,19 +22,77 @@ Updates** shows it). From an older version, run the new installer over it: there
 uninstall or quit Oracle first, and your chats, projects, models, settings and paired devices
 are kept. If you built the native iPhone app, build it again from this release with Xcode.
 
-**What's fixed in 2.5.1**
+**What's new in 2.6**
+
+These work in any ordinary chat with a model that can use tools, loaded with a context size of
+12K or more. There is nothing to switch on in the chat; each has a switch in **Settings → Tools
+→ In every chat**.
+
+The date and time
+* The model now knows today's date and the time on your PC, in every chat, even with web search
+  off. "What day is it?", "how many days until the 24th?" and "next Friday" work as you'd expect.
+
+Your earlier chats
+* Mention something from another conversation ("what did we decide about the roof?") and the
+  model searches the text of your earlier chats and answers from what it finds. A chat in a
+  project searches that project's chats.
+* The chat list's search box finds words **inside** chats too, as you type, listed under
+  **Found in the text** with the line that matched. Until now it only looked at titles.
+
+Memory on request
+* "Remember that I'm vegetarian" is saved to Oracle's memory at once, and the model can look up
+  what is saved. Oracle still learns by itself after each reply, as before.
+* A safeguard: in a reply where the model has just read a web page, a file or an earlier chat,
+  it can't save to memory, so a page can never plant something there. Ask again in your next
+  message if you do want it saved.
+
+Reminders
+* "Remind me tomorrow at 9 to call the dentist." When the time comes, Oracle writes the reminder
+  into that chat, shows a notice in every open Oracle window, and shows a Windows notification.
+* **Settings → Tools** lists the reminders that are waiting; delete any you no longer need, or
+  ask the model to list or cancel them. A reminder is shown once; repeating reminders ("every
+  Monday") are not there yet.
+* Oracle has to be running when a reminder is due (it starts with Windows). If it wasn't, the
+  reminder is shown as soon as Oracle starts and says that it is late. A phone shows the
+  reminder in the chat, not as a phone notification.
+
+Running programs (off until you switch it on)
+* With **Settings → Tools → Run programs** on, the model can write a short Python program and
+  run it on your PC for an exact answer: sums with many numbers, dates and time zones, counting,
+  sorting, working through data. Nothing has to be installed.
+* **It asks every time.** The reply shows the whole program with **Run it** and **Don't run**
+  (on the PC, the phone and the iPhone app). There is no "always allow", and no answer in 10
+  minutes means no. Your answer only ever counts for the program you were looking at, and a
+  program with invisible characters in it is refused before it is shown. A program runs for 2
+  minutes at most; if it is stopped, you still see what it had printed.
+* Please read this once: a program can do what you can do on the PC (read and change your
+  files, use the internet), and Oracle does not fence it in. That is why you see it first, and
+  why only the PC itself can switch this setting on.
+
+On your phones
+* Native iPhone app (build it again from this release with Xcode): the run-a-program question
+  with the program and its two buttons, and what the program printed.
+* Oracle for Android shows these steps but can't answer the question yet; answer it on the PC
+  or in the browser.
+
+For apps that use Oracle's API (2.6)
+* Nothing changed for existing apps. New: `"ownTools"` in `Status.features`, the settings
+  `tellTime`, `chatSearch`, `reminders` and `codeRun` (PC only), `GET /api/chats/search?q=`,
+  `GET /api/reminders`, `DELETE /api/reminders/{id}`, `POST /api/reminders/{id}/seen`,
+  `Status.reminders`, `reminder` on a message, and the step kinds `chats`, `memory`, `code`
+  (with `code`, `output`, `problem`, `askOnce`) and `reminder`. A waiting step now has
+  `askId`; send it back with the answer (needed for a program, optional for a folder change). See the
+  [API guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/API.md).
+
+**Fixed in 2.5.1** (if you skipped it)
 
 One window after an update
-* **The window from before the update now loads the new version by itself**, also when it shows
-  **Settings → About**, where **Install** is clicked. Before, it stayed on the old version's page
-  (About still said the old number) while the new Oracle opened a second window next to it.
-* **No second window.** The new Oracle waits a few seconds for the window from before to come back
-  and opens a new one only if there was none. While an update installs, the window looks for Oracle
-  every second, so it is back as soon as the new version runs.
-* This takes effect from the next update after 2.5.1: the update *to* 2.5.1 may still leave the
-  old window open one last time. Close it with the **×** in its corner.
+* The window from before an update now loads the new version by itself, and the new Oracle no
+  longer opens a second window next to it. This takes effect from the next update after 2.5.1:
+  an update from 2.5.0 or older may still leave the old window open one last time. Close it
+  with the **×** in its corner.
 
-**What's new in 2.5**
+**New in 2.5** (if you skipped it)
 
 Folders on your PC
 * **Settings → Folders** (on the PC): add a folder and choose **Read only** (Oracle can look at
@@ -60,32 +117,6 @@ For apps that use Oracle's API (2.5)
   `POST /api/chats/{id}/steps/{step}/answer`, `folders` on chats and projects, the setting
   `folderAsk`, and folder steps (`kind` "folder", with `diff`, `change`, `undone`).
 
-**New in 2.4** (if you skipped it)
-
-Context size in the message box
-* **The Context button** (next to **Council** and **Thinking**) shows how much of the chat the model can see at
-  once, for example **16K**. Tap it to choose **Auto** (Oracle picks a size that fits your PC),
-  8K, 16K, 32K, 64K, 128K, 256K or **Max**. Only the sizes the model takes are offered, and
-  **Max** shows the model's own limit.
-* Bigger remembers more of a long chat, a web search or a big file, but uses more memory and can
-  be slower. A short help line under each size says what it is good for.
-* The size belongs to the model, so it applies to every chat with it. Changing it reloads the
-  model (a note says so, and another when it is ready, or if it couldn't load and a smaller size
-  is needed). While a reply is being written, the change waits until the reply is finished.
-* The same setting is still in **Settings → Models → (a model) → Context size**.
-
-On your phones
-* Home Screen app: the Context button too; on a phone it is **+ → Context size**.
-* Native iPhone app (build it again from this release with Xcode): the Context button in the
-  message box.
-* Oracle for Android 1.1.0 (updates itself): **+ → For this model → Context size**.
-
-For apps that use Oracle's API
-* Nothing changed for existing apps. New: `"context"` in `Status.features`,
-  `contextSetting` and `contextMax` on `Status.model`, and `POST /api/models/context`
-  (`{"id", "contextSize"}`: 0 Auto, -1 Max, or tokens), which keeps the model's other settings.
-  See the [API guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/API.md).
-
 **What's in it**
 * Starts with Windows and opens the chat window straight away; type while the model loads.
 * Updates itself, and installs and updates llama.cpp for you, picking the right build for your
@@ -100,6 +131,9 @@ For apps that use Oracle's API
 * Voice typing, voice conversations and Read aloud, all on your PC.
 * Web search, Projects with files and instructions, and screen control that asks before every
   action (PC only, off until you switch it on).
+* Folders on your PC the model may read and, if you allow it, change: it asks first, with Undo.
+* The date and time, a search through your earlier chats, reminders, and (if you switch it on)
+  short programs that run only after you say yes.
 * Artifacts, a project chat that starts threads, and a memory Oracle keeps up to date itself.
 * iPhone: add Oracle to the Home Screen, or build the native app in `ios/` with Xcode.
 * Access from anywhere through Tailscale. Every new device is paired with a short-lived code

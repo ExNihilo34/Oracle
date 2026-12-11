@@ -1,5 +1,5 @@
 """Oracle: a private, local AI app for llama.cpp on Windows, with an iPhone companion."""
 
-__version__ = "2.5.1"
+__version__ = "2.6.0"
 APP_NAME = "Oracle"
 APP_ID = "oracle"

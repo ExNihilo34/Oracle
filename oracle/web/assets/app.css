@@ -454,6 +454,18 @@ ul, ol { margin: 0; padding: 0; }
   padding: 0 var(--s2) 0 10px; border-radius: inherit; font-size: var(--fs-14);
 }
 .chat-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+/* A chat found by the words inside it (the sidebar's search, Oracle 2.6): the passage under its name. */
+.chat-row.has-snippet { height: auto; }
+/* (a grid, not a wrapping row: the name keeps its line beside the project's name however long
+   it is, and the passage has the line below to itself) */
+.chat-row.has-snippet .chat-link {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--s2); row-gap: 0;
+  padding-top: 6px; padding-bottom: 6px;
+}
+.chat-snippet {
+  grid-column: 1 / -1; min-width: 0; font-size: var(--fs-12); line-height: 1.4; color: var(--text-tertiary);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
 .chat-row .gen-dot { position: absolute; right: var(--s3); }
 .chat-more { position: absolute; right: 4px; opacity: 0; }
 .chat-row:focus-within .chat-more, .chat-row.menu-open .chat-more { opacity: 1; }
@@ -1135,6 +1147,20 @@ ul, ol { margin: 0; padding: 0; }
   .toast-action:hover { background: var(--hover); color: var(--accent-hover); }
 }
 .toast-action:active { background: var(--active); }
+.toast-action + .toast-action { margin-left: 0; }
+/* A notice with buttons and a long text (a reminder can have 300 characters): at most six lines,
+   and on a phone the text gets the whole width with the buttons under it, so it never grows into
+   a column of two words a line that covers the screen. */
+.toast.has-action .toast-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+@media (max-width: 480px) {
+  .toast.has-action { flex-wrap: wrap; padding-right: var(--s3); }
+  .toast.has-action .toast-text { flex: 1 1 0; min-width: 60%; -webkit-line-clamp: 4; }
+  .toast.has-action .toast-action { margin: var(--s1) 0 0; }
+  .toast.has-action .toast-action:first-of-type { margin-left: auto; }
+}
+/* Settings → Tools: the reminders. */
+.reminder-row .row-label { overflow-wrap: anywhere; }
+.reminder-sections { display: contents; }
 
 /* ------------------------------------------------------------------------------------------ */
 /* Settings                                                                                    */
@@ -1948,7 +1974,25 @@ ul, ol { margin: 0; padding: 0; }
 .step-diff .d-hunk, .step-diff .d-file { color: var(--text-tertiary); }
 .step-diff .d-same { color: var(--text-secondary); }
 .step-actions { display: flex; flex-wrap: wrap; gap: var(--s2); padding-bottom: var(--s2); }
+/* On a touch screen the answer buttons are 36 px high and take a touch 44 px high (like the
+   queue's buttons): "Run it" and "Don't run" are not buttons to miss. */
+@media (pointer: coarse) {
+  .step-actions .btn-sm { height: 36px; position: relative; }
+  .step-actions .btn-sm::before { content: ""; position: absolute; inset: -4px 0; }
+}
 .step-undo { margin-bottom: var(--s2); }
+/* A step that runs a program (Oracle 2.6): the program and what it printed, as plain text. */
+.step-code, .step-caution { margin-left: calc(16px + var(--s2)); }
+.step-diff-box > .step-code { margin-left: 0; }
+.step-code {
+  margin-top: var(--s1); margin-bottom: var(--s2); padding: var(--s2) var(--s3); max-height: 320px; overflow: auto;
+  background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-md); color: var(--text);
+  /* (long lines wrap: all of a program must be readable without scrolling sideways, because the
+     person is asked to allow exactly what they see) */
+  font-family: var(--font-mono); font-size: var(--fs-12); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
+}
+.step-code:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+.step-caution { padding-bottom: var(--s2); font-size: var(--fs-13); line-height: 1.45; color: var(--text-secondary); max-width: 60ch; }
 .step-undone { display: inline-block; margin-bottom: var(--s2); font-size: var(--fs-12); color: var(--text-tertiary); }
 .step-sources { list-style: none; margin: var(--s2) 0 0; padding: var(--s2) 0 0; display: flex; flex-direction: column; gap: 2px; box-shadow: inset 0 1px 0 var(--border); }
 .step-sources:focus-visible { box-shadow: var(--focus-ring); border-radius: var(--r-sm); }

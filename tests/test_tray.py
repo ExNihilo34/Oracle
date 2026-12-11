@@ -867,3 +867,56 @@ def test_a_run_changes_the_icon_the_tooltip_and_the_menu(fake_pystray, callbacks
     finally:
         t.stop()
         th.join(5)
+
+
+# ---------------------------------------------------------------------------
+# Notifications (Oracle 2.6: a reminder that is due)
+# ---------------------------------------------------------------------------
+
+
+class NotifyingIcon(FakeIcon):
+    HAS_NOTIFICATION = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.notes: list[tuple[str, str]] = []
+
+    def notify(self, message, title=None):
+        if message == "boom":
+            raise RuntimeError("no notifications today")
+        self.notes.append((message, title))
+
+
+def test_a_notification_goes_through_the_icon_and_never_raises(monkeypatch, callbacks, tmp_path):
+    FakeIcon.instances.clear()
+    monkeypatch.setattr(tray_mod, "_load_pystray", lambda: fake_pystray_module(NotifyingIcon))
+    tray = Tray(tmp_path / "x.png", callbacks)
+    # A reminder that came due while Oracle was closed is shown in the first second after the
+    # start, before the icon is on the taskbar: it waits for the icon (the newest five do).
+    for n in range(7):
+        tray.notify("Oracle reminder", f"early {n}")
+    th = start_run(tray)
+    try:
+        wait_for(lambda: FakeIcon.instances and len(FakeIcon.instances[-1].notes) == 5)
+        icon = FakeIcon.instances[-1]
+        assert [m for m, _ in icon.notes] == [f"early {n}" for n in range(2, 7)]
+        icon.notes.clear()
+        tray.notify("Oracle reminder", "Call the\ndentist " + "x" * 400)
+        tray.notify("Oracle reminder", "boom")
+        [(message, title)] = icon.notes
+        assert title == "Oracle reminder" and message.startswith("Call the dentist xxx")
+        assert len(message) <= tray_mod.MAX_NOTIFY_TEXT and "\n" not in message
+    finally:
+        tray.stop()
+        th.join(5)
+
+
+def test_an_icon_without_notifications_is_left_alone(fake_pystray, callbacks, tmp_path):
+    tray = Tray(tmp_path / "x.png", callbacks)
+    th = start_run(tray)
+    try:
+        wait_for(lambda: FakeIcon.instances and FakeIcon.instances[-1].running)
+        tray.notify("Oracle reminder", "Tea")  # (FakeIcon has no HAS_NOTIFICATION: not called, no error)
+    finally:
+        tray.stop()
+        th.join(5)

@@ -106,7 +106,7 @@ class RemoteStatus(TypedDict, total=False):
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
 FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk",
-            "messages", "council", "context", "folders")
+            "messages", "council", "context", "folders", "ownTools")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -168,6 +168,7 @@ class Status(_StatusBase, total=False):
     threads: ThreadsStatus  # what the project threads are doing (Oracle 2.1)
     memory: dict  # {"version": int, "learning": bool}: version changes when Oracle's memory changes
     workFolders: dict  # {"version": int}: changes when the folders Oracle may work in change (Oracle 2.4)
+    reminders: dict  # {"version": int, "unseen": int}: reminders changed; how many are due and unseen (Oracle 2.6)
     voice: VoiceStatus  # voice typing (Oracle 2.2)
     speech: SpeechStatus  # Oracle's own voice, for voice conversations (Oracle 2.2)
     appUpdate: AppUpdateStatus  # Oracle's own updates (Oracle 2.1.1)
@@ -380,7 +381,7 @@ class Step(TypedDict, total=False):
     id: str  # "s1", "s2", ... within one message
     kind: str  # "search" | "page" | "files" | "folder" | "screen" | "thread" | "thread-info" | "memory" | "checklist"
     #            | "council" (a seat's turn, Oracle 2.3: also "seat" and "stage"; picks the icon;
-    #            unknown = generic)
+    #            unknown = generic) | Oracle 2.6: "chats" | "code" | "reminder"
     tool: str  # the tool's name
     status: str  # "running" | "waiting" | "done" | "error" | "refused" | "stopped"
     title: str  # "Searching the web" / "Searched the web"
@@ -399,6 +400,16 @@ class Step(TypedDict, total=False):
     diff: str
     change: str
     undone: bool
+    # Code steps (kind "code", Oracle 2.6): the program (also while the step waits for the
+    # person's answer), what it printed and the error it ended with. ``askOnce``: the question
+    # has no "Allow all", and its answer must carry ``askId``.
+    code: str
+    output: str
+    problem: str
+    askOnce: bool
+    # A waiting step's question has a name of its own (Oracle 2.6; folder and code steps). The
+    # answer sends it back, so an answer that comes late can't answer a later question.
+    askId: str
 
 
 class MessageStats(TypedDict, total=False):
@@ -454,6 +465,7 @@ class Message(TypedDict, total=False):
     version: int  # which of them is shown, from 0 (the oldest)
     reaction: Reaction  # assistant: the person's thumbs up or down
     council: CouncilRecord  # assistant: what the council did for this reply (Oracle 2.3); absent = no council
+    reminder: str  # assistant: this message is a reminder Oracle showed (its id, Oracle 2.6), not a model's reply
 
 
 # ---------------------------------------------------------------------------
@@ -744,6 +756,40 @@ class ChatSummary(TypedDict, total=False):
     thread: ThreadInfo  # kind "thread": state, checklist, question and options (without the task)
 
 
+class ChatSearchHit(TypedDict, total=False):
+    """One chat found by GET /api/chats/search (Oracle 2.6)."""
+
+    chatId: str
+    title: str
+    updatedAt: str
+    messageId: str  # the message that matched ("" when only the title did)
+    role: str  # "user" | "assistant" | ""
+    createdAt: str  # the message's
+    inTitle: bool  # only the title matched; ``snippet`` is then the chat's preview
+    snippet: str  # the passage around the first word found, on one line
+
+
+class Reminder(TypedDict, total=False):
+    """A reminder (Oracle 2.6, GET /api/reminders). A model sets it with its set_reminder tool."""
+
+    id: str  # 12 hex characters
+    message: str  # at most 300 characters
+    at: str  # when it is due, ISO 8601 UTC
+    chatId: str  # the chat it was set in ("" = none any more)
+    chatTitle: str
+    state: str  # "waiting" | "shown"
+    shownAt: str  # state "shown": when Oracle showed it
+    seen: bool  # state "shown": the person closed it in a window
+    late: bool  # state "shown": it was shown more than five minutes late (Oracle wasn't running)
+
+
+class RemindersList(TypedDict, total=False):
+    enabled: bool  # the setting "reminders"
+    version: int  # Status.reminders.version when this was read
+    waiting: list[Reminder]  # the next one first
+    shown: list[Reminder]  # shown in the last week, the newest first
+
+
 class StreamEvent(TypedDict, total=False):
     """One event of GET /api/chats/{id}/stream.
     type: snapshot|delta|step|done|error|idle|queue|council|councilText"""
@@ -947,6 +993,11 @@ class Settings(TypedDict, total=False):
     screenMaxMinutes: int  # ... and after this many minutes (2 to 30, default 10)
     screenKeepDays: int  # how long screenshots of screen runs are kept: 0 (until the run ends), 1 or 7
     folderAsk: Literal["changes", "deletes"]  # Oracle 2.4: ask before changing files, or only before deleting
+    # Oracle's own tools (Oracle 2.6): any device may change the first three, only the PC "codeRun"
+    tellTime: bool  # each message tells the model the date and time it was sent (default True)
+    chatSearch: bool  # the model can search earlier chats (default True)
+    reminders: bool  # the model can set reminders (default True); off: waiting ones still appear
+    codeRun: bool  # the model can run Python programs on the PC, asking first every time (default False)
     # The Council (Oracle 2.3)
     council: bool  # the Council button in the message box (default True)
     councilLineups: dict[str, CouncilLineup]  # style -> its lineup (a PUT may send only some styles)
@@ -1165,12 +1216,22 @@ class Backend(Protocol):
     async def update_work_folder(self, folder_id: str, *, access: Optional[str] = None, name: Optional[str] = None,
                                  from_pc: bool = False) -> WorkFolder: ...
     async def remove_work_folder(self, folder_id: str) -> None: ...
-    async def answer_step(self, chat_id: str, step_id: str, answer: str) -> None:
-        """The answer to the question of a waiting step: "allow", "allow-all" or "deny". UserError
-        409 when no such question is waiting."""
+    async def answer_step(self, chat_id: str, step_id: str, answer: str, ask_id: str = "") -> None:
+        """The answer to the question of a waiting step: "allow", "allow-all" or "deny". ``ask_id``:
+        the step's ``askId`` (needed for a question with ``askOnce``). UserError 409 when no such
+        question is waiting, or the answer is for another question."""
     async def undo_change(self, change_id: str) -> dict:
         """Undo a change the model made in a folder. Returns {"id", "kind", "shown", "undone",
         "chatId"}; NotFound when it is gone, UserError 409 when it can't be undone."""
+
+    # Oracle 2.6: searching the text of chats (the sidebar), and reminders.
+    async def search_chats(self, query: str) -> list[ChatSearchHit]:
+        """The ordinary chats whose text or title has the words of ``query``, best first."""
+    async def reminders(self) -> RemindersList: ...
+    async def delete_reminder(self, reminder_id: str) -> None:
+        """Take a reminder off the list (waiting or shown). NotFound when it is gone."""
+    async def reminder_seen(self, reminder_id: str) -> None:
+        """The person closed a reminder that was shown. NotFound when it is gone."""
 
     # Web search
     async def web_status(self) -> WebStatus: ...

@@ -146,6 +146,8 @@ PC_ONLY_SETTINGS = {
     "voiceDevice": "Where voice typing runs",
     # Folders (Oracle 2.4): when Oracle asks before the model changes a file on the PC.
     "folderAsk": "What Oracle asks about before changing files",
+    # Running programs (Oracle 2.6): what may act on the PC.
+    "codeRun": "“Run programs”",
 }
 # Settings whose change waits for a click on the PC while screen control is switched on
 # (``Backend.confirm_native``; the value is what it is asked about). A script left behind in
@@ -173,7 +175,11 @@ FOLDER_PATH_MAX = 1024  # characters of a folder path a page may send (oracle.mo
 MSG_PC_ONLY_WORK_FOLDERS = ("For your security, folders can only be shared with the model on the PC itself. You can "
                             "switch shared folders on in a chat, or remove them, here.")
 _STEP_ID_RE = re.compile(r"^s[0-9]{1,6}$")
+_ASK_ID_RE = re.compile(r"^[0-9a-f]{0,32}$")  # Step.askId; empty: an app before Oracle 2.6
 _CHANGE_ID_RE = re.compile(r"^[a-f0-9]{12}$")
+_REMINDER_ID_RE = re.compile(r"^[a-f0-9]{12}$")
+MAX_SEARCH_QUERY = 200  # characters of GET /api/chats/search?q=
+MSG_REMINDER_GONE = "This reminder isn't in the list any more."
 MSG_PC_ONLY_WEB_TEST = "Web search can only be tested on the PC itself."
 MSG_PC_ONLY_SCREEN = "For your security, screen control can only be set up and tested on the PC itself."
 MSG_PC_ONLY_SHOTS = "Screenshots of screen control can only be seen on the PC itself."
@@ -1993,7 +1999,10 @@ class _Api:
         answer = body.get("answer")
         if answer not in ("allow", "allow-all", "deny"):
             raise UserError("“answer” must be “allow”, “allow-all” or “deny”.", 400)
-        await self.backend.answer_step(chat_id, step_id, answer)
+        ask_id = body.get("askId", "")
+        if not isinstance(ask_id, str) or not _ASK_ID_RE.match(ask_id):
+            raise UserError("This question isn't waiting for an answer any more.", 409)
+        await self.backend.answer_step(chat_id, step_id, answer, ask_id)
         return _ok()
 
     async def undo_change(self, request: web.Request) -> web.Response:
@@ -2001,6 +2010,32 @@ class _Api:
         if not _CHANGE_ID_RE.match(change_id):
             raise UserError("Oracle doesn't have this change any more (changes are kept for 7 days).", 404)
         return json_response({"ok": True, "change": await self.backend.undo_change(change_id)})
+
+    # -- Oracle 2.6: searching the text of chats, reminders ---------------------------------
+
+    async def search_chats(self, request: web.Request) -> web.Response:
+        query = request.query.get("q", "")
+        if len(query) > MAX_SEARCH_QUERY or _CONTROL_RE.search(query):
+            raise UserError(f"“q” must be at most {MAX_SEARCH_QUERY} characters of plain text.", 400)
+        return json_response(await self.backend.search_chats(query.strip()) if query.strip() else [])
+
+    async def reminders(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.reminders())
+
+    @staticmethod
+    def _reminder_id(request: web.Request) -> str:
+        reminder_id = request.match_info.get("reminder", "")
+        if not _REMINDER_ID_RE.match(reminder_id):
+            raise UserError(MSG_REMINDER_GONE, 404)
+        return reminder_id
+
+    async def delete_reminder(self, request: web.Request) -> web.Response:
+        await self.backend.delete_reminder(self._reminder_id(request))
+        return _ok()
+
+    async def reminder_seen(self, request: web.Request) -> web.Response:
+        await self.backend.reminder_seen(self._reminder_id(request))
+        return _ok()
 
     async def not_found(self, request: web.Request) -> web.Response:
         raise UserError("Not found.", 404)
@@ -2061,6 +2096,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
 
     r.add_get("/api/chats", api.chats)
     r.add_post("/api/chats", api.create_chat)
+    r.add_get("/api/chats/search", api.search_chats)  # (before "/api/chats/{id}": "search" is no chat id)
     r.add_get("/api/chats/{id}", api.get_chat)
     r.add_patch("/api/chats/{id}", api.update_chat)
     r.add_delete("/api/chats/{id}", api.delete_chat)
@@ -2121,6 +2157,9 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_delete("/api/workfolders/{folder}", api.remove_work_folder)
     r.add_post("/api/workfolders/changes/{change}/undo", api.undo_change)
     r.add_post("/api/chats/{id}/steps/{step}/answer", api.answer_step)
+    r.add_get("/api/reminders", api.reminders)
+    r.add_delete("/api/reminders/{reminder}", api.delete_reminder)
+    r.add_post("/api/reminders/{reminder}/seen", api.reminder_seen)
 
     r.add_get("/api/web/status", api.web_status)
     r.add_post("/api/web/test", api.web_test)
