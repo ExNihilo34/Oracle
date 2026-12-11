@@ -321,7 +321,9 @@ async def test_install_starts_setup_and_the_next_start_sees_the_result(tmp_path,
 
     # Setup did its work: the new Oracle starts.
     new = make_updater(tmp_path, github, current="2.2.0")
+    assert not new.just_updated
     new.startup()
+    assert new.just_updated  # (the app window from before may come back: main.py waits for it)
     st = new.status()
     assert st["state"] == "current" and st["updatedFrom"] == "2.1.1" and st["updateKind"] == "update"
     assert "message" not in st and not (tmp_path / "data" / "updates" / path.name).exists()
@@ -343,6 +345,7 @@ async def test_an_update_that_didnt_arrive_is_reported(tmp_path, github):
     later = make_updater(tmp_path, github)
     later.startup()
     msg = later.status()["message"]
+    assert not again.just_updated and not later.just_updated
     assert "didn't finish" in msg and "2.1.1 is still installed" in msg and selfupdate.INSTALL_LOG in msg
 
 
