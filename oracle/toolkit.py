@@ -459,6 +459,9 @@ class Toolkit:
             self._now = lambda: datetime.combine(today(), datetime.min.time().replace(hour=12))
         self.memory = memory  # the memory.MemoryStore (None: nothing is remembered)
         self.threads = threads  # the threads.ThreadRunner (None: no project threads)
+        # Oracle 2.7: lessons(n_ctx) -> the lessons' part of the system message ("" = none). Set by
+        # the app (oracle.lessons.Lessons.prompt_text); None: no lessons.
+        self.lessons: Callable[[int], str] | None = None
         # Oracle 2.4: folders(chat) -> the tools.folders.FolderKit of a reply in that chat, or None
         # (no folders switched on). Set by the app; None: no folders at all.
         self.folders: Callable[[Chat], Any] | None = None
@@ -767,6 +770,14 @@ class Toolkit:
                     notes = ""
                 if notes:
                     parts.append(f"{head}\n\n{defang(notes)}")
+        if self.lessons is not None:
+            try:
+                lessons = self.lessons(n_ctx)
+            except Exception:  # noqa: BLE001 - a reply never fails over its lessons
+                log.debug("Reading the lessons failed", exc_info=True)
+                lessons = ""
+            if lessons:
+                parts.append(defang(lessons))
         return "\n\n".join(parts)
 
     # -- screen control ---------------------------------------------------------

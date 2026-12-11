@@ -4520,6 +4520,34 @@ async function v21Part(browser, base, P) {
     await until(async () => (await (await fetch(`${base}/api/settings`)).json()).memory === true, 'the switch to be saved again');
   });
 
+  // Oracle 2.7: Settings → Learning lists the lessons; one can be added, paused and the pause undone.
+  await step(page, P, 'lessons: Settings → Learning shows the lessons, and every change can be undone', async () => {
+    await page.evaluate(() => { location.hash = '#/settings/learning'; });
+    await page.locator('.settings-page h1', { hasText: 'Learning' }).waitFor();
+    await page.locator('.settings-page .lessons-row').first().waitFor();
+    const text = await page.locator('.settings-page').innerText();
+    for (const want of ['Learn from your feedback', 'Review now', 'Show the whole file', 'What changed', 'How replies were rated']) {
+      assert(text.includes(want), `Settings → Learning has no "${want}"`);
+    }
+    await shot(page, S, 'settings-learning');
+    await tap(page.locator('[data-lessons-add]'));
+    await page.locator('.dialog input').fill('Answer in British English.');
+    await tap(page.locator('.dialog').getByRole('button', { name: 'Add' }));
+    const row = page.locator('.settings-page .lessons-row', { hasText: 'Answer in British English.' });
+    await row.waitFor();
+    await tap(row.getByRole('button', { name: 'Pause' }));
+    await until(async () => (await api(base, 'GET', '/api/lessons')).lessons.some((x) => x.text === 'Answer in British English.' && x.status === 'off'), 'the lesson to be paused');
+    await row.getByRole('button', { name: 'Resume' }).waitFor();
+    await tap(page.locator('.settings-page .row', { hasText: 'Paused' }).getByRole('button', { name: 'Undo' }).first());
+    await until(async () => (await api(base, 'GET', '/api/lessons')).lessons.some((x) => x.text === 'Answer in British English.' && x.status === 'on'), 'the pause to be undone');
+    await row.getByRole('button', { name: 'Pause' }).waitFor();
+    // Review now: the preview's model learns one lesson from a thumbs down.
+    const before = (await api(base, 'GET', '/api/lessons')).lessons.length;
+    await tap(page.locator('[data-lessons-review]'));
+    await page.locator('.lessons-review-line', { hasText: /Last review|Reviewing/ }).waitFor();
+    assert((await api(base, 'GET', '/api/lessons')).lessons.length >= before, 'a review lost lessons');
+  });
+
   if (con.errors.length) failures.push(`${P} 2.1: console errors: ${con.errors.join(' | ')}`);
   await ctx.close();
 }

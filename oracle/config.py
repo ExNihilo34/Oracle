@@ -185,6 +185,10 @@ def default_settings() -> dict[str, Any]:
         "artifacts": True,  # models are told how to make artifacts, and replies' artifacts are kept
         "memory": True,  # Oracle's memory is read before every reply
         "memoryAuto": True,  # ... and Oracle updates it by itself after replies
+        # Lessons (Oracle 2.7, oracle.lessons): Oracle reviews how its replies were rated when the
+        # PC is quiet and learns rules for answering. "auto" (follow new lessons at once), "ask"
+        # (they wait until kept in Settings → Learning) or "off" (no reviews).
+        "selfImprove": "auto",
         # Voice typing (Oracle 2.2): the microphone in the message box.
         "voice": True,
         "voiceQuality": "auto",  # auto | fast | balanced | best
@@ -263,6 +267,7 @@ CHOICES = _CHOICES = {
     "speakSpeed": SPEAK_SPEEDS,
     "talkMode": TALK_MODES,
     "appUpdates": ("auto", "ask", "off"),
+    "selfImprove": ("auto", "ask", "off"),
     "councilDefault": council_mod.STYLES,
     "councilLength": tuple(council_mod.LENGTHS),
 }

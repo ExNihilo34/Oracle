@@ -195,9 +195,9 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.6.0"
-PREVIEW_NEXT_VERSION = "2.7.0"  # the newer release the preview's update check "finds"
-PREVIEW_NOTES = """## Oracle 2.7.0
+VERSION = "2.7.0"
+PREVIEW_NEXT_VERSION = "2.8.0"  # the newer release the preview's update check "finds"
+PREVIEW_NOTES = """## Oracle 2.8.0
 
 - **Something new:** what the next version brings.
 - Fixes and polish.
@@ -2625,6 +2625,7 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
             "artifacts": True,
             "memory": True,
             "memoryAuto": True,
+            "selfImprove": "auto",
             "voice": True,
             "voiceQuality": "auto",
             "voiceLanguage": "auto",
@@ -2662,7 +2663,7 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
-                         "talk", "messages", "council", "context", "folders", "ownTools"]  # see /__preview/features
+                         "talk", "messages", "council", "context", "folders", "ownTools", "lessons"]  # see /__preview/features
         self.init_folders()
         self.init_own()
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
@@ -3239,6 +3240,8 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
             "firstRun": self.first_run(),
             "features": list(self.features),
             **({"memory": {"version": self.memory_rev, "learning": False}} if "memory" in self.features else {}),
+            **({"lessons": {"version": self.lesson_book.version, "reviewing": False}}
+               if "lessons" in self.features else {}),
             **({"workFolders": {"version": self.work_folders_version}} if "folders" in self.features else {}),
             **({"reminders": {"version": self.reminders_version,
                               "unseen": sum(1 for r in self.reminders if r["state"] == "shown" and not r.get("seen"))}}
@@ -3332,6 +3335,35 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
             self.remote = {"mode": "tailscale", "state": "on", "url": self.tailscale_url(), "message": MSG_TS_ON}
         self.emit()
         return web.json_response(self.remote)
+
+    @property
+    def lesson_book(self) -> Any:
+        """Lessons (Oracle 2.7): the real book over the preview's chats, with two lessons to show."""
+        book = getattr(self, "_lesson_book", None)
+        if book is None:
+            from oracle import lessons as real_lessons
+
+            async def complete(_model: str, _messages: list, _extra: dict) -> str:
+                return "LESSON [1]: Lead with the answer, then the details, and keep it under 150 words."
+
+            def load(chat_id: str) -> dict[str, Any]:
+                return copy.deepcopy(self.chats[chat_id])
+
+            book = self._lesson_book = real_lessons.Lessons(
+                Path(tempfile.mkdtemp(prefix="oracle-preview-")) / "lessons.json",
+                chats=lambda: sorted(({"id": c["id"], "updatedAt": c.get("updatedAt", "")} for c in self.chats.values()),
+                                     key=lambda c: c["updatedAt"], reverse=True),
+                load=load, complete=complete, model=lambda: self.current, free=lambda: True,
+                mode=lambda: str(self.settings.get("selfImprove") or "auto"), changed=self.emit)
+            now = real_lessons.now_iso()
+            for text, by in (("Show the whole file when changing code, not only the changed lines.", "oracle"),
+                             ("Use metric units, with imperial in brackets.", "you")):
+                lesson = {"id": secrets.token_hex(6), "text": text, "status": "on", "by": by, "createdAt": now,
+                          "from": []}
+                book._state["lessons"].append(lesson)
+                book._note("learned" if by == "oracle" else "added", None, lesson,
+                           why="From thumbs down and retries" if by == "oracle" else "")
+        return book
 
     def emit(self) -> None:
         st = self.status()
@@ -5174,11 +5206,69 @@ def create_app(fake: Fake) -> web.Application:
     add_memory_routes("/api/memory")
     add_memory_routes("/api/projects/{id}/memory")
 
+    # -- lessons (Oracle 2.7): the real oracle.lessons.Lessons over the preview's chats --------
+
+    from oracle.schema import UserError as _UserError
+
+    async def lessons_answer() -> dict[str, Any]:
+        out = fake.lesson_book.view()
+        out["report"] = await fake.lesson_book.report()
+        return out
+
+    def lessons_route(fn):
+        async def handler(request):
+            if "lessons" not in fake.features:
+                return err("Not found.", 404)
+            try:
+                return await fn(request)
+            except _UserError as e:
+                return err(str(e), e.status)
+        return handler
+
+    @routes.get("/api/lessons")
+    @lessons_route
+    async def lessons_get(_r):
+        return web.json_response(await lessons_answer())
+
+    @routes.post("/api/lessons")
+    @lessons_route
+    async def lessons_add(request):
+        body = await request.json()
+        return web.json_response(fake.lesson_book.add(body.get("text")), status=201)
+
+    @routes.post("/api/lessons/review")
+    @lessons_route
+    async def lessons_review(_r):
+        book = fake.lesson_book
+        book.request_review()
+        await book.review(manual=True)
+        book._tell()
+        return web.json_response(book.view(), status=202)
+
+    @routes.post("/api/lessons/changes/{change}/undo")
+    @lessons_route
+    async def lessons_undo(request):
+        fake.lesson_book.undo(request.match_info["change"])
+        return web.json_response(await lessons_answer())
+
+    @routes.patch("/api/lessons/{lesson}")
+    @lessons_route
+    async def lessons_update(request):
+        body = await request.json()
+        return web.json_response(fake.lesson_book.update(request.match_info["lesson"], text=body.get("text"),
+                                                         status=body.get("status")))
+
+    @routes.delete("/api/lessons/{lesson}")
+    @lessons_route
+    async def lessons_delete(request):
+        fake.lesson_book.delete(request.match_info["lesson"])
+        return web.json_response({"ok": True})
+
     @routes.post("/__preview/features")
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
         known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council", "folders",
-                 "ownTools")
+                 "ownTools", "lessons")
         fake.features = [f for f in request.query.get("list", "").split(",") if f in known]
         fake.emit()
         return web.json_response({"features": fake.features})
