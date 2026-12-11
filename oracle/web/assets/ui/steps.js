@@ -13,12 +13,21 @@ export const STEP_STATUSES = Object.freeze(['running', 'waiting', 'done', 'error
 const STEP_ICONS = {
   search: 'search', page: 'fileText', files: 'folder', screen: 'monitor',
   thread: 'thread', 'thread-info': 'thread', memory: 'bookmark', checklist: 'checklist', council: 'council',
+  folder: 'folder',
 };
 /** The summary phrase that says every web search of a reply failed (shown in the warning colour). */
 export const FAILED_PHRASE = "Web search didn't work";
 const MAX_CITE = 999;
 /** A screen step waiting for the person at the PC (design 1.4). */
 export const SCREEN_WAITING = 'Waiting for your answer on the bar at the bottom of the screen.';
+/** A folder step waiting for the person (Oracle 2.4): the buttons are on the step. */
+export const FOLDER_WAITING = 'Waiting for your OK…';
+/** The buttons of a folder step that asks (Oracle 2.4), with the answers the PC takes. */
+export const FOLDER_ANSWERS = Object.freeze([
+  { answer: 'allow', label: 'Allow', cls: 'btn-primary' },
+  { answer: 'allow-all', label: 'Allow all in this reply', cls: 'btn-secondary' },
+  { answer: 'deny', label: 'Don’t allow', cls: 'btn-secondary' },
+]);
 
 const str = (v) => (typeof v === 'string' ? v : '');
 const isStep = (s) => !!s && typeof s === 'object' && !Array.isArray(s) && typeof s.id === 'string' && !!s.id;
@@ -123,6 +132,7 @@ export function summaryText(steps, thinkingMs = 0) {
   const pages = doneOf(list, 'page');
   if (pages) parts.push(pages === 1 ? 'Read a page' : `Read ${pages} pages`);
   if (doneOf(list, 'files')) parts.push('Looked in the project files');
+  parts.push(...folderPhrases(list));
   const actions = list.filter((s) => s.kind === 'screen' && s.acted === true).length;
   if (actions) parts.push(actions === 1 ? '1 screen action' : `${actions} screen actions`);
   const used = (tool) => list.filter((s) => s.tool === tool && statusOf(s) === 'done').length;
@@ -132,6 +142,39 @@ export function summaryText(steps, thinkingMs = 0) {
   return parts.join(' · ');
 }
 
+const FOLDER_READS = ['list_folder', 'find_in_folder', 'open_file'];
+const FOLDER_CHANGES = ['write_file', 'edit_file'];
+
+/** What a reply did in the person's folders (the PC's list: tools/prompt.py, folder_phrases). */
+export function folderPhrases(steps) {
+  const done = (steps || []).filter((s) => isStep(s) && s.kind === 'folder' && statusOf(s) === 'done');
+  const count = (tools) => done.filter((s) => tools.includes(s.tool) && typeof s.change === 'string' && s.change).length;
+  const out = [];
+  if (done.some((s) => FOLDER_READS.includes(s.tool))) out.push('Looked in your folders');
+  const changed = count(FOLDER_CHANGES);
+  if (changed) out.push(changed === 1 ? 'Changed a file' : `Changed ${changed} files`);
+  const moved = count(['move_file']);
+  if (moved) out.push(moved === 1 ? 'Moved a file' : `Moved ${moved} files`);
+  const deleted = count(['delete_file']);
+  if (deleted) out.push(deleted === 1 ? 'Deleted a file' : `Deleted ${deleted} files`);
+  return out;
+}
+
+/**
+ * A change shown as lines (a unified diff from the PC): [{text, kind}] with kind 'add', 'del',
+ * 'hunk' (an "@@" line), 'file' (the "---"/"+++" heads) or '' (unchanged).
+ */
+export function diffLines(diff) {
+  return str(diff).split('\n').filter((t, i, all) => t || i < all.length - 1).map((text) => {
+    let kind = '';
+    if (text.startsWith('+++') || text.startsWith('---')) kind = 'file';
+    else if (text.startsWith('@@')) kind = 'hunk';
+    else if (text.startsWith('+')) kind = 'add';
+    else if (text.startsWith('-')) kind = 'del';
+    return { text, kind };
+  });
+}
+
 /** A summary sentence cut into its phrases; the one that says web search failed is marked. */
 export function summaryParts(summary) {
   return str(summary).split(' · ').filter(Boolean).map((text) => ({ text, failed: text === FAILED_PHRASE }));
@@ -139,7 +182,10 @@ export function summaryParts(summary) {
 
 /** The line of a step that is shown while it runs: "Searching the web…", "Reading example.org…". */
 export function activeLabel(step) {
-  if (step.status === 'waiting') return step.kind === 'screen' ? SCREEN_WAITING : 'Waiting for your answer on the bar…';
+  if (step.status === 'waiting') {
+    if (step.kind === 'folder') return FOLDER_WAITING;
+    return step.kind === 'screen' ? SCREEN_WAITING : 'Waiting for your answer on the bar…';
+  }
   const title = str(step.title).trim() || 'Using a tool';
   return /[….]$/.test(title) ? title : `${title}…`;
 }
@@ -373,6 +419,61 @@ function shotThumb(step) {
   return btn;
 }
 
+let stepActions = null;
+/**
+ * Who answers a folder step's question and undoes its change (ui/workfolders.js):
+ * {answer(step, answer) -> Promise, undo(step) -> Promise}. Until one is set, no buttons.
+ */
+export function setStepActions(actions) {
+  stepActions = actions && typeof actions === 'object' ? actions : null;
+}
+
+function diffView(diff) {
+  const lines = diffLines(diff);
+  if (!lines.length) return null;
+  const pre = el('pre', { class: 'step-diff', 'aria-label': 'What changes in the file' });
+  for (const l of lines) pre.appendChild(el('span', { class: l.kind ? `d-${l.kind}` : 'd-same' }, `${l.text}\n`));
+  return pre;
+}
+
+/** The buttons of a waiting folder step; one press sends the answer and the others wait. */
+function folderAsk(step) {
+  if (!stepActions) return null;
+  const row = el('div', { class: 'step-actions', role: 'group', 'aria-label': 'Your answer' });
+  for (const a of FOLDER_ANSWERS) {
+    const b = el('button', { type: 'button', class: `btn btn-sm ${a.cls}`, 'data-answer': a.answer }, a.label);
+    b.addEventListener('click', async () => {
+      if (row.dataset.busy) return;
+      row.dataset.busy = '1';
+      for (const x of row.querySelectorAll('button')) x.setAttribute('aria-disabled', 'true');
+      try {
+        await stepActions.answer(step, a.answer);
+      } catch {
+        delete row.dataset.busy;
+        for (const x of row.querySelectorAll('button')) x.removeAttribute('aria-disabled');
+      }
+    });
+    row.appendChild(b);
+  }
+  return row;
+}
+
+function undoButton(step) {
+  if (!stepActions || typeof step.change !== 'string' || !step.change) return null;
+  if (step.undone === true) return el('span', { class: 'step-undone' }, 'Undone');
+  const b = el('button', { type: 'button', class: 'btn btn-secondary btn-sm step-undo' }, 'Undo');
+  b.addEventListener('click', async () => {
+    if (b.getAttribute('aria-disabled') === 'true') return;
+    b.setAttribute('aria-disabled', 'true');
+    try {
+      await stepActions.undo(step);
+    } finally {
+      b.removeAttribute('aria-disabled');
+    }
+  });
+  return b;
+}
+
 /** One step line of the opened work row: icon, title, detail, then the result or the error. */
 export function stepLine(step) {
   const status = statusOf(step);
@@ -389,6 +490,14 @@ export function stepLine(step) {
   // (Another device gets the same words for the detail and the question of a typing step: once is enough.)
   if (status === 'waiting' && str(step.ask).trim() && str(step.ask).trim() !== str(step.detail).trim()) kids.push(el('div', { class: 'step-ask' }, step.ask));
   if (status === 'waiting' && step.kind === 'screen') kids.push(el('div', { class: 'step-ask step-wait' }, SCREEN_WAITING));
+  if (step.kind === 'folder') {
+    if (str(step.diff).trim() && (status === 'waiting' || status === 'done')) {
+      const view = diffView(step.diff);
+      if (view) kids.push(status === 'waiting' ? view : el('details', { class: 'step-diff-box' }, el('summary', {}, 'What changed'), view));
+    }
+    if (status === 'waiting') kids.push(folderAsk(step));
+    if (status === 'done') kids.push(undoButton(step));
+  }
   return el('div', { class: `step is-${status}`, 'data-step': step.id }, kids);
 }
 

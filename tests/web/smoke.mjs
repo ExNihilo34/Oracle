@@ -28,7 +28,7 @@
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
 // (setup, elsewhere, app, behaviour, reveal, conflict, updates, problems, paired, phone, tools, projects,
-// effort, queue, v21, voice, actions, talk, council, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// effort, queue, v21, voice, actions, talk, council, folders, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
 // ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
 // and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px;
 // ORACLE_EFFORT_DESKTOP and ORACLE_EFFORT_PHONE for the thinking part; ORACLE_SCREEN_DESKTOP and
@@ -5908,6 +5908,146 @@ async function councilPart(browser, base, P) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Folders Oracle may work in (Oracle 2.4)
+// ---------------------------------------------------------------------------------------------
+
+async function foldersPart(browser, base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = effortSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const S = `${P}-folders`;
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const api = async (method, urlPath, body) => (await callJSON(base, method, urlPath, body)).body;
+  const plus = () => page.locator('.composer .attach-btn');
+  const folderRow = () => page.locator('.tools-menu [data-focus-key^="tool-folder-"]').first();
+
+  await selectModel(base, GEMMA);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+
+  if (!phone) {
+    await step(page, P, 'folders: the menu offers to add a folder while there is none', async () => {
+      await tap(plus());
+      const add = page.locator('.tools-menu [data-focus-key="tool-folder-add"]');
+      await add.waitFor();
+      await tap(add);
+      await page.locator('.settings-page h1', { hasText: 'Folders' }).waitFor();
+      await shot(page, S, '1-settings-empty');
+    });
+    await step(page, P, 'folders: a folder is added with the folder dialog, read and edit', async () => {
+      await tap(page.getByRole('button', { name: 'Add a folder' }));
+      await page.locator('.folder-dialog').waitFor();
+      assert((await page.locator('.folder-dialog > p:not(.folder-status)').innerText()).includes('work in'), 'the dialog still talks about models');
+      await page.locator('.folder-dialog input').fill('D:\\AI');
+      await page.locator('.folder-dialog button[type=submit]').click();
+      await page.waitForTimeout(500);
+      await tap(page.getByRole('button', { name: 'Use this folder' }));
+      await page.getByRole('radio', { name: /Read and edit/ }).click();
+      await shot(page, S, '2-access');
+      await tap(page.getByRole('button', { name: 'Add folder' }));
+      await page.locator('.wf-row').first().waitFor();
+      const list = await api('GET', '/api/workfolders');
+      assert(list.length === 1 && list[0].access === 'edit' && list[0].name === 'AI', `the PC has ${JSON.stringify(list)}`);
+      await shot(page, S, '3-settings-list');
+      await page.goto(`${base}/?as=pc#/new`);
+      await composer(page).waitFor();
+      await page.waitForTimeout(400);
+    });
+  } else {
+    await api('POST', '/api/workfolders', { path: 'D:\\AI', access: 'read' });
+    await step(page, P, 'folders: a paired device sees the folders but can neither add one nor allow changes', async () => {
+      await page.goto(`${base}/?as=device#/settings/folders`);
+      await page.locator('.wf-row').first().waitFor();
+      assert(!(await page.getByRole('button', { name: 'Add a folder' }).count()), 'a paired device has an Add button');
+      await shot(page, S, '1-settings-device');
+      await page.locator('.wf-row .select-btn').first().tap();
+      const options = await page.locator('[role="menuitemradio"], [role="menuitemcheckbox"], .menu-item').allInnerTexts();
+      assert(!options.some((t) => t.includes('Read and edit')), `a paired device is offered ${options.join(', ')}`);
+      await page.keyboard.press('Escape');
+      // (The PC allows changes; the device then answers the question in its chat.)
+      const [f] = await api('GET', '/api/workfolders');
+      await api('PATCH', `/api/workfolders/${f.id}`, { access: 'edit' });
+      await page.goto(`${base}/?as=device#/new`);
+      await composer(page).waitFor();
+      await page.waitForTimeout(400);
+    });
+  }
+
+  await step(page, P, 'folders: the switch in the "+" menu turns a folder on for the new chat, with a pill', async () => {
+    await tap(plus());
+    await folderRow().waitFor();
+    if (phone) {
+      const box = await folderRow().boundingBox();
+      assert(box.height >= 44, `the folder row is ${Math.round(box.height)} px high to a finger`);
+    }
+    await shot(page, S, '4-menu');
+    await tap(folderRow());
+    await page.waitForTimeout(200);
+    assert(await folderRow().getAttribute('aria-checked') === 'true', 'the switch did not turn on');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+    await page.locator('.composer .tool-pills .tool-pill:visible').first().waitFor();
+    if (!phone) assert((await page.locator('.composer .tool-pills .tool-pill:visible').first().innerText()).includes('AI'), 'the pill does not name the folder');
+  });
+
+  await step(page, P, 'folders: a change waits for an OK with the change shown, Allow goes on, Undo puts it back', async () => {
+    await sendMessage(page, 'Please update the shopping list in my folder');
+    const ask = lastAssistant(page).locator('.step-actions');
+    await ask.waitFor({ timeout: 15000 });
+    assert(await lastAssistant(page).locator('.step-diff .d-add').count() === 2, 'the change is not shown before the OK');
+    const chatId = await page.evaluate(() => (/#\/chat\/([^/]+)/.exec(location.hash) || [])[1] || '');
+    const chat = await api('GET', `/api/chats/${chatId}`);
+    assert(Array.isArray(chat.folders) && chat.folders.length === 1, 'the new chat was made without its folder');
+    await shot(page, S, '5-ask');
+    await tap(ask.getByRole('button', { name: 'Allow', exact: true }));
+    const undo = lastAssistant(page).locator('.step-undo');
+    await undo.waitFor({ timeout: 15000 });
+    await waitReplyDone(page);
+    const label = await lastAssistant(page).locator('.thinking-toggle').innerText();
+    assert(label.includes('Changed a file'), `the work row says "${label}"`);
+    await shot(page, S, '6-done');
+    await tap(undo);
+    await tap(page.getByRole('button', { name: 'Undo', exact: true }).last());
+    await lastAssistant(page).locator('.step-undone').waitFor();
+  });
+
+  await step(page, P, 'folders: Don\'t allow leaves the file alone', async () => {
+    await sendMessage(page, 'And once more in the folder');
+    const ask = lastAssistant(page).locator('.step-actions');
+    await ask.waitFor({ timeout: 15000 });
+    await tap(ask.getByRole('button', { name: 'Don’t allow' }));
+    await lastAssistant(page).locator('.step.is-refused').waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => !document.querySelector('.msg-assistant:last-of-type .step-actions'));
+  });
+
+  if (!phone) {
+    await step(page, P, 'folders: a project links a folder for all its chats', async () => {
+      const p = await api('POST', '/api/projects', { name: 'Folder project' });
+      await page.goto(`${base}/?as=pc#/project/${p.id}`);
+      const box = page.locator('.folders-box');
+      await box.waitFor();
+      await tap(box.getByRole('button', { name: 'Choose folders' }));
+      await page.locator('.wf-project-dialog .switch').first().click();
+      await page.waitForTimeout(400);
+      await tap(page.locator('.wf-project-dialog').getByRole('button', { name: 'Done' }));
+      await box.locator('.wf-proj-list li').first().waitFor();
+      const [f] = await api('GET', '/api/workfolders');
+      assert(f.projects.includes(p.id), 'the PC did not link the folder to the project');
+      await shot(page, S, '7-project');
+    });
+  }
+
+  if (con.errors.length) failures.push(`${P} folders: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
   for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real|screen)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
@@ -6022,6 +6162,11 @@ async function main() {
       log('Council (desktop and paired phone): the button and its menu, a council\'s reply, Settings → Council');
       await councilPart(browser, await preview([]), 'desktop');
       await councilPart(browser, await preview([]), 'phone');
+    }
+    if (wanted('folders')) {
+      log('Folders (the PC and a paired phone): Settings → Folders, the "+" menu, a change asked first, Undo, a project\'s folders');
+      await foldersPart(browser, await preview([]), 'desktop');
+      await foldersPart(browser, await preview([]), 'phone');
     }
     if (wanted('screen')) {
       log('Screen control (the PC\'s app window and a paired device, desktop and phone): Settings, the switch, a run');

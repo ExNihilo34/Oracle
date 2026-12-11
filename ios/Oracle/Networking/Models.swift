@@ -876,3 +876,8 @@ struct ModelContextResponse: Decodable {
 }
 
 struct EmptyBody: Encodable {}
+
+/// POST /api/chats/{id}/steps/{step}/answer (Oracle 2.4).
+struct StepAnswer: Encodable {
+    let answer: String
+}

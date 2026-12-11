@@ -234,4 +234,40 @@ final class StepMergeTests: XCTestCase {
         XCTAssertFalse(SafeLink.mayOpen(URL(string: "file:///etc/hosts")!))
         XCTAssertFalse(SafeLink.mayOpen(URL(string: "javascript:alert(1)")!))
     }
+
+    // MARK: Folder steps (Oracle 2.4)
+
+    private func folderStep(_ id: String, tool: String, status: String = "done", change: String = "") -> ToolStep {
+        var s = ToolStep(id: id, kind: "folder", status: status)
+        s.tool = tool
+        s.change = change
+        return s
+    }
+
+    func testFolderStepsAreSummedUpAsThePCDoes() {
+        let steps = [
+            folderStep("s1", tool: "open_file"),
+            folderStep("s2", tool: "edit_file", change: "a1b2c3d4e5f6"),
+            folderStep("s3", tool: "write_file", change: "b1b2c3d4e5f6"),
+            folderStep("s4", tool: "write_file", status: "refused"),
+            folderStep("s5", tool: "edit_file"),
+            folderStep("s6", tool: "delete_file", change: "c1b2c3d4e5f6"),
+        ]
+        XCTAssertEqual(StepMerge.folderPhrases(steps), ["Looked in your folders", "Changed 2 files", "Deleted a file"])
+        XCTAssertEqual(StepMerge.summaryText(steps: steps, thinkingMs: 0), "Looked in your folders · Changed 2 files · Deleted a file")
+        XCTAssertEqual(StepMerge.folderPhrases([folderStep("s1", tool: "move_file", change: "d1b2c3d4e5f6")]), ["Moved a file"])
+    }
+
+    func testAWaitingFolderStepWaitsForAnOK() {
+        XCTAssertEqual(StepMerge.activeLabel(folderStep("s1", tool: "edit_file", status: "waiting")), StepMerge.folderWaiting)
+        XCTAssertEqual(StepMerge.folderAnswers.map(\.answer), ["allow", "allow-all", "deny"])
+        XCTAssertEqual(folderStep("s1", tool: "edit_file").symbol, "folder")
+    }
+
+    func testADiffIsCutIntoLinesThatKnowWhatTheyAre() {
+        let lines = StepMerge.diffLines("--- Notes/a.txt\n+++ Notes/a.txt\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n")
+        XCTAssertEqual(lines.map(\.kind), ["file", "file", "hunk", "", "del", "add"])
+        XCTAssertEqual(lines.last?.text, "+new")
+        XCTAssertTrue(StepMerge.diffLines("").isEmpty)
+    }
 }

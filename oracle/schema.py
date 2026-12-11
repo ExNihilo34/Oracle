@@ -106,7 +106,7 @@ class RemoteStatus(TypedDict, total=False):
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
 FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk",
-            "messages", "council", "context")
+            "messages", "council", "context", "folders")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -167,6 +167,7 @@ class Status(_StatusBase, total=False):
     screen: ScreenStatus  # absent = this PC has no screen control
     threads: ThreadsStatus  # what the project threads are doing (Oracle 2.1)
     memory: dict  # {"version": int, "learning": bool}: version changes when Oracle's memory changes
+    workFolders: dict  # {"version": int}: changes when the folders Oracle may work in change (Oracle 2.4)
     voice: VoiceStatus  # voice typing (Oracle 2.2)
     speech: SpeechStatus  # Oracle's own voice, for voice conversations (Oracle 2.2)
     appUpdate: AppUpdateStatus  # Oracle's own updates (Oracle 2.1.1)
@@ -377,7 +378,7 @@ class Step(TypedDict, total=False):
     step with ``typed`` read "Type (n characters)", or what ``public`` gives for them."""
 
     id: str  # "s1", "s2", ... within one message
-    kind: str  # "search" | "page" | "files" | "screen" | "thread" | "thread-info" | "memory" | "checklist"
+    kind: str  # "search" | "page" | "files" | "folder" | "screen" | "thread" | "thread-info" | "memory" | "checklist"
     #            | "council" (a seat's turn, Oracle 2.3: also "seat" and "stage"; picks the icon;
     #            unknown = generic)
     tool: str  # the tool's name
@@ -392,6 +393,12 @@ class Step(TypedDict, total=False):
     ask: str  # status "waiting": the question shown on the bar
     typed: int  # screen only: detail and/or ask show typed text of this many characters
     public: dict  # screen only, optional: {"detail": "...", "ask": "..."} for readers that are not the PC
+    # Folder steps (kind "folder", Oracle 2.4): a step that changed a file carries the change's id
+    # (for Undo) and, for a text file, the unified diff of what changed (also while it waits for
+    # the person's answer); ``undone`` once the change was undone.
+    diff: str
+    change: str
+    undone: bool
 
 
 class MessageStats(TypedDict, total=False):
@@ -667,6 +674,18 @@ class ThreadsStatus(TypedDict, total=False):
     review: int  # threads that finished or failed and were not looked at yet
 
 
+class WorkFolder(TypedDict, total=False):
+    """A folder on the PC the model may work in (Oracle 2.4, GET /api/workfolders)."""
+
+    id: str  # 12 hex characters
+    name: str  # how it is shown and how the model writes it ("Notes")
+    path: str  # its full path on the PC
+    access: str  # "read" (look and read) or "edit" (also make, change, move and delete files)
+    addedAt: str
+    projects: list[str]  # the projects it is linked to
+    exists: bool  # False: the folder isn't there now (moved, renamed, a drive not connected)
+
+
 class ChatTools(TypedDict, total=False):
     """The switches of one chat (Chat.tools). Only ``web`` and ``webBy`` are stored. Keys that
     begin with "screen" exist only in answers to the PC itself."""
@@ -693,6 +712,7 @@ class Chat(TypedDict, total=False):
     queue: list[QueuedMessage]  # messages waiting to be sent after the reply (oldest first); absent = none
     kind: str  # one of CHAT_KINDS; absent = an ordinary chat (Oracle 2.1)
     thread: ThreadInfo  # kind "thread" only
+    folders: list[str]  # ids of the folders switched on in this chat (Oracle 2.4); absent = none
 
 
 class QueuedMessage(TypedDict, total=False):
@@ -926,6 +946,7 @@ class Settings(TypedDict, total=False):
     screenMaxActions: int  # a screen run stops after this many actions (5 to 30, default 15)
     screenMaxMinutes: int  # ... and after this many minutes (2 to 30, default 10)
     screenKeepDays: int  # how long screenshots of screen runs are kept: 0 (until the run ends), 1 or 7
+    folderAsk: Literal["changes", "deletes"]  # Oracle 2.4: ask before changing files, or only before deleting
     # The Council (Oracle 2.3)
     council: bool  # the Council button in the message box (default True)
     councilLineups: dict[str, CouncilLineup]  # style -> its lineup (a PUT may send only some styles)
@@ -1031,13 +1052,15 @@ class Backend(Protocol):
     # gateway has already refused ``tools["screen"] = True`` from anything but the PC.
     async def chats(self) -> list[ChatSummary]: ...
     async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
-                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> Chat: ...
+                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
+                          folders: Optional[list] = None) -> Chat: ...
     async def get_chat(self, chat_id: str) -> Chat: ...
     async def update_chat(self, chat_id: str, title: Optional[str] = None,
                           system_prompt: Optional[str] = None,
                           starred: Optional[bool] = None, *, project_id: Optional[str] = None,
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
-                          effort: Optional[str] = None, council: Optional[str] = None) -> Chat:
+                          effort: Optional[str] = None, council: Optional[str] = None,
+                          folders: Optional[list] = None) -> Chat:
         """``project_id``: None = leave as it is, "" = no project. ``effort``: None = leave as it
         is, else one of EFFORTS ("auto" removes the chat's level). ``council``: likewise, one of
         oracle.council.STYLES ("off" removes the chat's style)."""
@@ -1091,7 +1114,8 @@ class Backend(Protocol):
     async def get_project(self, project_id: str) -> Project: ...
     async def update_project(self, project_id: str, *, name: Optional[str] = None,
                              description: Optional[str] = None, instructions: Optional[str] = None,
-                             starred: Optional[bool] = None, by: str = "pc") -> Project: ...
+                             starred: Optional[bool] = None, by: str = "pc",
+                             folders: Optional[list] = None) -> Project: ...
     async def delete_project(self, project_id: str, *, delete_chats: bool = False, by: str = "pc") -> None: ...
     def check_project_upload(self, project_id: str, size: int) -> None:
         """Called before an upload's body is read; ``size`` is the most the file can be, in
@@ -1133,6 +1157,20 @@ class Backend(Protocol):
     async def start_thread(self, project_id: str, title: str, task: str, *, by: str = "pc") -> Chat: ...
     async def thread_action(self, chat_id: str, action: str, *, answer: str = "", by: str = "pc") -> Chat:
         """``action``: "stop", "resume", "done" (looked at: file it) or "answer" (with ``answer``)."""
+
+    # Folders the model may work in (Oracle 2.4). Adding one is PC-only in the gateway; making one
+    # editable is PC-only in the backend (``from_pc``). A folder that is gone raises NotFound.
+    async def work_folders(self) -> list[WorkFolder]: ...
+    async def add_work_folder(self, path: str, access: str = "read", name: str = "") -> WorkFolder: ...
+    async def update_work_folder(self, folder_id: str, *, access: Optional[str] = None, name: Optional[str] = None,
+                                 from_pc: bool = False) -> WorkFolder: ...
+    async def remove_work_folder(self, folder_id: str) -> None: ...
+    async def answer_step(self, chat_id: str, step_id: str, answer: str) -> None:
+        """The answer to the question of a waiting step: "allow", "allow-all" or "deny". UserError
+        409 when no such question is waiting."""
+    async def undo_change(self, change_id: str) -> dict:
+        """Undo a change the model made in a folder. Returns {"id", "kind", "shown", "undone",
+        "chatId"}; NotFound when it is gone, UserError 409 when it can't be undone."""
 
     # Web search
     async def web_status(self) -> WebStatus: ...

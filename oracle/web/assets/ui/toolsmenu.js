@@ -211,7 +211,7 @@ export function openToolsMenu(anchor, { onPictures, openModelPicker }) {
 
   list.addEventListener('keydown', (e) => menuKeys(e, list));
   let pop = null;
-  const off = on('chat status settings draftTools', () => keepFocus(list, render));
+  const off = on('chat status settings draftTools workFolders', () => keepFocus(list, render));
   render();
   pop = openPopover(anchor, list, {
     placement: 'top-start', width: 320, label: TOOLS_TIP, className: 'tools-pop', role: 'presentation',

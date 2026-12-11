@@ -655,7 +655,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   }
 
   on('status', () => { renderModel(); renderMic(); renderTalk(); });
-  on('chat connection settings draftTools', () => { updateButtons(); renderStatus(); });
+  on('chat connection settings draftTools workFolders', () => { updateButtons(); renderStatus(); });
   renderModel();
   renderMic();
   renderTalk();

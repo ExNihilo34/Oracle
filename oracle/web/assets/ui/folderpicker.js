@@ -22,9 +22,15 @@ export function modelCount(n) {
  * The line under the list: what choosing the folder that is open would give.
  * Returns {text, problem}; problem is true for a folder that can't be used.
  */
-export function folderSummary(listing) {
+export function folderSummary(listing, purpose = 'models') {
   if (!listing) return { text: '', problem: false };
   if (listing.error) return { text: listing.error, problem: listing.usable !== true };
+  if (purpose === 'work') {
+    if (listing.parent === null) return { text: 'Open the folder you want Oracle to work in.', problem: false };
+    return listing.usable === true
+      ? { text: `Oracle will work in ${listing.name || listing.path} and the folders inside it.`, problem: false }
+      : { text: 'This folder can’t be used.', problem: true };
+  }
   if (listing.parent === null) return { text: 'Open the drive or folder your models are in.', problem: false };
   if (listing.usable !== true) return { text: 'This folder can’t be used.', problem: true };
   const n = Number(listing.models) || 0;
@@ -41,7 +47,8 @@ const sameFolder = (a, b) => String(a ?? '').replace(/[\\/]+$/, '').toLowerCase(
  * Open the dialog. Resolves {path, models} for the folder that was chosen (models: how many the
  * PC counted in it, or null when it didn't count), or null when the dialog was closed.
  */
-export function openFolderPicker({ start = '' } = {}) {
+export function openFolderPicker({ start = '', purpose = 'models' } = {}) {
+  const work = purpose === 'work';
   return new Promise((resolve) => {
     let result = null;
     let listing = null; // what the PC last answered
@@ -62,7 +69,9 @@ export function openFolderPicker({ start = '' } = {}) {
     const use = h('button', { type: 'button', class: 'btn btn-primary', 'aria-disabled': 'true' }, 'Use this folder');
     const el = h('div', { class: 'dialog folder-dialog', 'aria-labelledby': id },
       h('h2', { id }, 'Choose a folder'),
-      h('p', {}, 'Pick the folder your models are in. Oracle reads the model files (.gguf) in it and in the folders inside it. It never changes them.'),
+      h('p', {}, work
+        ? 'Pick a folder for Oracle to work in. You choose next whether it may only read the files or also change them.'
+        : 'Pick the folder your models are in. Oracle reads the model files (.gguf) in it and in the folders inside it. It never changes them.'),
       bar, list, status,
       h('div', { class: 'dialog-actions' }, cancel, use));
 
@@ -100,7 +109,7 @@ export function openFolderPicker({ start = '' } = {}) {
         const item = h('button', { type: 'button', class: 'menu-item folder-item', tabindex: '-1', title: f.path },
           icon(f.kind === 'drive' ? 'drive' : 'folder', 16),
           h('span', { class: 'menu-label' }, f.name),
-          n ? h('span', { class: 'badge accent' }, modelCount(n)) : null,
+          n && !work ? h('span', { class: 'badge accent' }, modelCount(n)) : null,
           icon('chevronRight', 16, 'chev'));
         item.dataset.path = f.path;
         item.addEventListener('click', () => open(f.path));
@@ -136,7 +145,7 @@ export function openFolderPicker({ start = '' } = {}) {
     /** The line under the list: about the folder that is open, or about the path being typed. */
     function syncStatus() {
       if (!listing || busy) return;
-      const sum = typedPath() ? { text: TYPED_HINT, problem: false } : folderSummary(listing);
+      const sum = typedPath() ? { text: TYPED_HINT, problem: false } : folderSummary(listing, purpose);
       showStatus(sum.text, sum.problem);
     }
 

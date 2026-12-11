@@ -1,17 +1,18 @@
-# Oracle v2.4.0
+# Oracle v2.5.0
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.4 adds a
-**Context** button to the message box: choose how much of the conversation the model can see at
-once, right where you type. Everything still runs on your own PC, with no account and nothing to
-pay for. Nothing has to be set up again.
+Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.5 lets Oracle
+**work with files in folders on your PC**: read them, find things in them and, if you allow it,
+change them, always asking you first and with Undo. It also has the **Context** button from 2.4.
+Everything still runs on your own PC, with no account and nothing to pay for. Nothing has to be
+set up again.
 
 **Download**
-* `Oracle-Setup-v2.4.0.exe`: the installer (recommended). Oracle isn't signed with a paid
+* `Oracle-Setup-v2.5.0.exe`: the installer (recommended). Oracle isn't signed with a paid
   certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.4.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
+* `Oracle-v2.5.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
   copy tells you about new versions but doesn't install them: download the new zip when it says
   so.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
@@ -21,7 +22,32 @@ Updates** shows it). From an older version, run the new installer over it: there
 uninstall or quit Oracle first, and your chats, projects, models, settings and paired devices
 are kept. If you built the native iPhone app, build it again from this release with Xcode.
 
-**What's new in 2.4**
+**What's new in 2.5**
+
+Folders on your PC
+* **Settings → Folders** (on the PC): add a folder and choose **Read only** (Oracle can look at
+  the files) or **Read and edit** (it can also make, change, move and delete files). Only the PC
+  itself can add a folder or allow changes. Whole drives, your whole user folder and Windows'
+  own folders can't be shared.
+* **In a chat**, the **+** button has a switch for each folder, and a pill shows which are on.
+  A project can link folders on its page, so every chat and thread in it can use them.
+* Oracle can list a folder, search file names and text, and read text files, PDFs, Word,
+  Excel, PowerPoint and EPUB files.
+* **It asks first.** Before a change, the reply shows exactly what will change, with **Allow**,
+  **Allow all in this reply** and **Don't allow** (also on your iPhone). No answer in 10
+  minutes means no. In **Settings → Folders** you can choose to be asked only before deleting.
+* **Undo.** Oracle keeps the old version of every change for 7 days; each change in a reply has
+  an **Undo** button.
+* Native iPhone app (build it again from this release with Xcode): answer Oracle's questions,
+  see the change and undo it. Oracle for Android doesn't show these questions yet; there a
+  change simply doesn't happen.
+
+For apps that use Oracle's API (2.5)
+* New: `"folders"` in `Status.features`, `Status.workFolders`, `/api/workfolders`,
+  `POST /api/chats/{id}/steps/{step}/answer`, `folders` on chats and projects, the setting
+  `folderAsk`, and folder steps (`kind` "folder", with `diff`, `change`, `undone`).
+
+**New in 2.4** (if you skipped it)
 
 Context size in the message box
 * **The Context button** (next to **Council** and **Thinking**) shows how much of the chat the model can see at

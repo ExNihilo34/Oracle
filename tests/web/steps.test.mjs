@@ -150,3 +150,37 @@ test('the live link rule: sources and typed addresses stay links, nothing else',
   assert.equal(guardsLinks({ messages: [{ role: 'assistant', content: 'plain' }] }, { content: 'plain' }), false);
   assert.equal(guardsLinks({ projectId: 'abc12345', messages: [] }, {}), true);
 });
+
+// ---- Folder steps (Oracle 2.4) ----------------------------------------------------------------
+
+test('folder steps get the folder icon and their own summary phrases', async () => {
+  const { stepIcon, summaryText, folderPhrases } = await import('../../oracle/web/assets/ui/steps.js');
+  assert.equal(stepIcon('folder'), 'folder');
+  const steps = [
+    { id: 's1', kind: 'folder', tool: 'open_file', status: 'done' },
+    { id: 's2', kind: 'folder', tool: 'edit_file', status: 'done', change: 'a1b2c3d4e5f6' },
+    { id: 's3', kind: 'folder', tool: 'write_file', status: 'done', change: 'b1b2c3d4e5f6' },
+    { id: 's4', kind: 'folder', tool: 'write_file', status: 'refused' },
+    { id: 's5', kind: 'folder', tool: 'edit_file', status: 'done' }, // nothing changed: no change id
+    { id: 's6', kind: 'folder', tool: 'delete_file', status: 'done', change: 'c1b2c3d4e5f6' },
+  ];
+  assert.deepEqual(folderPhrases(steps), ['Looked in your folders', 'Changed 2 files', 'Deleted a file']);
+  assert.equal(summaryText(steps), 'Looked in your folders · Changed 2 files · Deleted a file');
+  assert.deepEqual(folderPhrases([{ id: 's1', kind: 'folder', tool: 'move_file', status: 'done', change: 'd1b2c3d4e5f6' }]), ['Moved a file']);
+  assert.deepEqual(folderPhrases([]), []);
+});
+
+test('a waiting folder step says it waits for an OK', async () => {
+  const { activeLabel, FOLDER_WAITING, FOLDER_ANSWERS } = await import('../../oracle/web/assets/ui/steps.js');
+  assert.equal(activeLabel({ id: 's1', kind: 'folder', status: 'waiting', title: 'Changing a file' }), FOLDER_WAITING);
+  assert.deepEqual(FOLDER_ANSWERS.map((a) => a.answer), ['allow', 'allow-all', 'deny']);
+});
+
+test('a diff is cut into lines that know what they are', async () => {
+  const { diffLines } = await import('../../oracle/web/assets/ui/steps.js');
+  const lines = diffLines('--- Notes/a.txt\n+++ Notes/a.txt\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n');
+  assert.deepEqual(lines.map((l) => l.kind), ['file', 'file', 'hunk', '', 'del', 'add']);
+  assert.equal(lines[5].text, '+new');
+  assert.deepEqual(diffLines(''), []);
+  assert.deepEqual(diffLines(null), []);
+});

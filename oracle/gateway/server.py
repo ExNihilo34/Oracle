@@ -142,6 +142,8 @@ PC_ONLY_SETTINGS = {
     "screenKeepDays": "How long screenshots are kept",
     # Voice typing: whether it uses the graphics card (memory llama.cpp also needs).
     "voiceDevice": "Where voice typing runs",
+    # Folders (Oracle 2.4): when Oracle asks before the model changes a file on the PC.
+    "folderAsk": "What Oracle asks about before changing files",
 }
 # Settings whose change waits for a click on the PC while screen control is switched on
 # (``Backend.confirm_native``; the value is what it is asked about). A script left behind in
@@ -166,6 +168,10 @@ MSG_PC_ONLY_FILES = ("For your security, the folders of the PC can only be looke
                      "Open Oracle there to choose a folder with your models.")
 MSG_FOLDER_PATH_TYPE = "“path” must be the full path of a folder (or empty for the list of drives)."
 FOLDER_PATH_MAX = 1024  # characters of a folder path a page may send (oracle.models.MAX_PATH_TEXT)
+MSG_PC_ONLY_WORK_FOLDERS = ("For your security, folders can only be shared with the model on the PC itself. You can "
+                            "switch shared folders on in a chat, or remove them, here.")
+_STEP_ID_RE = re.compile(r"^s[0-9]{1,6}$")
+_CHANGE_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 MSG_PC_ONLY_WEB_TEST = "Web search can only be tested on the PC itself."
 MSG_PC_ONLY_SCREEN = "For your security, screen control can only be set up and tested on the PC itself."
 MSG_PC_ONLY_SHOTS = "Screenshots of screen control can only be seen on the PC itself."
@@ -618,6 +624,24 @@ def _note_id(request: web.Request) -> str:
     if not _NOTE_ID_RE.match(note):
         raise UserError(MSG_NOTE_GONE, 404)
     return note
+
+
+def _folders_arg(body: dict[str, Any]) -> dict[str, Any]:
+    """``{"folders": [...]}`` for the backend when the body has "folders" (Oracle 2.4), else {}."""
+    if "folders" not in body:
+        return {}
+    value = body["folders"]
+    if not isinstance(value, list) or len(value) > 50 or not all(
+            isinstance(v, str) and 0 < len(v) <= 32 and not _CONTROL_RE.search(v) for v in value):
+        raise UserError("“folders” must be a list of folder ids.", 400)
+    return {"folders": value}
+
+
+def _work_folder_id(request: web.Request) -> str:
+    folder_id = request.match_info.get("folder", "")
+    if not _CHANGE_ID_RE.match(folder_id):
+        raise UserError("That folder isn't in Oracle's list any more.", 404)
+    return folder_id
 
 
 def _caller(r: AuthResult) -> str:
@@ -1246,7 +1270,8 @@ class _Api:
         project_id = _chat_project(body) or ""
         tools = _chat_tools(body, r, keep_empty=True)
         return self._chat(request, await self.backend.create_chat(
-            title, prompt, project_id=project_id, tools=tools, from_pc=r.from_pc, by=_caller(r)))
+            title, prompt, project_id=project_id, tools=tools, from_pc=r.from_pc, by=_caller(r),
+            **_folders_arg(body)))
 
     async def get_chat(self, request: web.Request) -> web.Response:
         return self._chat(request, await self.backend.get_chat(_chat_id(request)))
@@ -1264,7 +1289,7 @@ class _Api:
         council = _council(body)
         return self._chat(request, await self.backend.update_chat(
             chat_id, title=title, system_prompt=prompt, starred=starred, project_id=project_id, tools=tools,
-            from_pc=r.from_pc, by=_caller(r), effort=effort, council=council))
+            from_pc=r.from_pc, by=_caller(r), effort=effort, council=council, **_folders_arg(body)))
 
     async def delete_chat(self, request: web.Request) -> web.Response:
         await self.backend.delete_chat(_chat_id(request))
@@ -1586,7 +1611,7 @@ class _Api:
         starred = _opt_bool(body, "starred")
         return json_response(await self.backend.update_project(
             project_id, name=name, description=description, instructions=instructions, starred=starred,
-            by=_caller(request[AUTH_RESULT])))
+            by=_caller(request[AUTH_RESULT]), **_folders_arg(body)))
 
     async def delete_project(self, request: web.Request) -> web.Response:
         project_id = _project_id(request)
@@ -1917,6 +1942,57 @@ class _Api:
         _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_DIAGNOSE)
         return json_response(await self.backend.diagnose())  # stays open while the checks run (minutes)
 
+    # -- folders the model may work in (Oracle 2.4) ----------------------------
+    #
+    # Sharing a folder, and letting the model change files in it, is for the PC itself. Any paired
+    # device may switch shared folders on in a chat, link them to a project, make one read-only,
+    # remove one, answer the questions a reply asks, and undo a change.
+
+    async def work_folders(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.work_folders())
+
+    async def add_work_folder(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_WORK_FOLDERS)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        path = body.get("path")
+        if not isinstance(path, str) or not path.strip() or len(path) > FOLDER_PATH_MAX or _CONTROL_RE.search(path):
+            raise UserError("“path” must be the full path of a folder.", 400)
+        access = body.get("access", "read")
+        name = _opt_str(body, "name", 200) or ""
+        return json_response(await self.backend.add_work_folder(path, access, name), status=201)
+
+    async def update_work_folder(self, request: web.Request) -> web.Response:
+        folder_id = _work_folder_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        access = body.get("access")
+        if access is not None and access not in ("read", "edit"):
+            raise UserError("“access” must be “read” or “edit”.", 400)
+        name = _opt_str(body, "name", 200)
+        return json_response(await self.backend.update_work_folder(
+            folder_id, access=access, name=name, from_pc=request[AUTH_RESULT].from_pc))
+
+    async def remove_work_folder(self, request: web.Request) -> web.Response:
+        await self.backend.remove_work_folder(_work_folder_id(request))
+        return _ok()
+
+    async def answer_step(self, request: web.Request) -> web.Response:
+        chat_id = _chat_id(request)
+        step_id = request.match_info.get("step", "")
+        if not _STEP_ID_RE.match(step_id):
+            raise UserError("This question isn't waiting for an answer any more.", 409)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        answer = body.get("answer")
+        if answer not in ("allow", "allow-all", "deny"):
+            raise UserError("“answer” must be “allow”, “allow-all” or “deny”.", 400)
+        await self.backend.answer_step(chat_id, step_id, answer)
+        return _ok()
+
+    async def undo_change(self, request: web.Request) -> web.Response:
+        change_id = request.match_info.get("change", "")
+        if not _CHANGE_ID_RE.match(change_id):
+            raise UserError("Oracle doesn't have this change any more (changes are kept for 7 days).", 404)
+        return json_response({"ok": True, "change": await self.backend.undo_change(change_id)})
+
     async def not_found(self, request: web.Request) -> web.Response:
         raise UserError("Not found.", 404)
 
@@ -2029,6 +2105,13 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_get("/api/projects/{id}/memory/notes/{note}", api.memory_note)
     r.add_patch("/api/projects/{id}/memory/notes/{note}", api.update_memory_note)
     r.add_delete("/api/projects/{id}/memory/notes/{note}", api.delete_memory_note)
+
+    r.add_get("/api/workfolders", api.work_folders)
+    r.add_post("/api/workfolders", api.add_work_folder)
+    r.add_patch("/api/workfolders/{folder}", api.update_work_folder)
+    r.add_delete("/api/workfolders/{folder}", api.remove_work_folder)
+    r.add_post("/api/workfolders/changes/{change}/undo", api.undo_change)
+    r.add_post("/api/chats/{id}/steps/{step}/answer", api.answer_step)
 
     r.add_get("/api/web/status", api.web_status)
     r.add_post("/api/web/test", api.web_test)

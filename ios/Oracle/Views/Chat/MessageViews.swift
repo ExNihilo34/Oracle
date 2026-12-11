@@ -293,6 +293,12 @@ struct AssistantMessage: View {
 
     private var message: ChatMessage { row.message }
 
+    /// The id of the folder step of this reply that waits for an OK, or nil.
+    private func askingStep(_ work: ChatMessage) -> String? {
+        guard work.pending else { return nil }
+        return work.steps.first(where: { $0.kind == "folder" && $0.status == "waiting" })?.id
+    }
+
     var body: some View {
         // (A reply written by a council: the council has a row of its own, above the work row,
         // which then shows only the final answer's own steps.)
@@ -307,7 +313,12 @@ struct AssistantMessage: View {
                 CouncilCardView(message: message, controller: controller)
             }
             if !work.steps.isEmpty {
-                WorkRowView(message: work, writing: row.writing, expanded: $workOpen)
+                WorkRowView(message: work, writing: row.writing, expanded: $workOpen, controller: controller)
+                    .onChange(of: askingStep(work)) { _, asking in
+                        // A folder change waiting for an OK opens the work row, so its buttons show.
+                        if asking != nil { withAnimation(Theme.Motion.menu) { workOpen = true } }
+                    }
+                    .onAppear { if askingStep(work) != nil { workOpen = true } }
             } else if !message.reasoning.isEmpty {
                 ThinkingView(message: message)
             }

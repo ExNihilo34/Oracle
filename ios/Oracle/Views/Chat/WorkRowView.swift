@@ -13,6 +13,8 @@ struct WorkRowView: View {
     /// Answer text has come after the last step on screen (the label stops saying "Thinking…").
     let writing: Bool
     @Binding var expanded: Bool
+    /// Answers a folder step's question and undoes its change (nil: no buttons).
+    var controller: ChatController? = nil
 
     private var label: StepMerge.WorkLabel {
         StepMerge.workLabel(
@@ -53,7 +55,7 @@ struct WorkRowView: View {
             .accessibilityHint(expanded ? "Hides the steps" : "Shows the steps")
 
             if expanded {
-                WorkTimeline(message: message)
+                WorkTimeline(message: message, controller: controller)
                     .transition(.opacity)
             }
         }
@@ -91,6 +93,7 @@ struct WorkRowView: View {
 /// numbered list of every source of the reply.
 private struct WorkTimeline: View {
     let message: ChatMessage
+    let controller: ChatController?
 
     var body: some View {
         let items = StepMerge.timeline(reasoning: message.reasoning, steps: message.steps)
@@ -106,7 +109,7 @@ private struct WorkTimeline: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 2)
                 case .step(let step):
-                    StepLine(step: step)
+                    StepLine(step: step, live: message.pending, controller: controller)
                 }
             }
             if !sources.isEmpty {
@@ -128,6 +131,11 @@ private struct WorkTimeline: View {
 /// and drawn as plain text.
 private struct StepLine: View {
     let step: ToolStep
+    /// The reply is still being written (a waiting step can be answered).
+    var live = false
+    var controller: ChatController? = nil
+    @State private var answering = false
+    @State private var confirmingUndo = false
 
     private var status: String { step.shownStatus }
 
@@ -206,10 +214,136 @@ private struct StepLine: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 26)
             }
+            if step.kind == "folder" {
+                folderParts
+            }
         }
         .padding(.vertical, 4)
         .frame(minHeight: 32, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: step.kind == "folder" ? .contain : .combine)
+        .confirmationDialog("Undo this change?", isPresented: $confirmingUndo, titleVisibility: .visible) {
+            Button("Undo") {
+                guard let controller else { return }
+                Task { await controller.undoChange(step) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(undoMessage)
+        }
+    }
+
+    private var undoMessage: String {
+        switch step.tool {
+        case "delete_file": return "The file comes back where it was."
+        case "move_file": return "The file goes back where it was."
+        default: return "The file goes back to how it was before this change."
+        }
+    }
+
+    /// A folder step: the change (before the OK, and under "What changed" after it), the three
+    /// answers while it waits, and Undo once it is done.
+    @ViewBuilder
+    private var folderParts: some View {
+        let diff = step.diff.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !diff.isEmpty && status == "waiting" {
+            DiffView(diff: step.diff)
+                .padding(.leading, 26)
+        } else if !diff.isEmpty && status == "done" {
+            DisclosureGroup {
+                DiffView(diff: step.diff)
+            } label: {
+                Text("What changed")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .tint(Theme.textTertiary)
+            .padding(.leading, 26)
+        }
+        if status == "waiting" && live, let controller {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                ForEach(StepMerge.folderAnswers, id: \.answer) { item in
+                    Button {
+                        guard !answering else { return }
+                        answering = true
+                        Task {
+                            if !(await controller.answerStep(step, item.answer)) { answering = false }
+                        }
+                    } label: {
+                        Text(item.label)
+                            .font(.subheadline.weight(item.answer == "allow" ? .semibold : .regular))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(item.answer == "allow" ? Theme.onAccent : Theme.text)
+                    .background(item.answer == "allow" ? Theme.accent : Theme.surfaceRaised,
+                                in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
+                        .strokeBorder(item.answer == "allow" ? Color.clear : Theme.border))
+                    .disabled(answering)
+                }
+            }
+            .padding(.leading, 26)
+            .padding(.top, Theme.Space.xxs)
+        }
+        if status == "done" && !step.change.isEmpty && controller != nil {
+            if step.undone {
+                Text("Undone")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.leading, 26)
+            } else {
+                Button("Undo") { confirmingUndo = true }
+                    .font(.footnote)
+                    .buttonStyle(.bordered)
+                    .tint(Theme.textSecondary)
+                    .frame(minHeight: 44)
+                    .padding(.leading, 26)
+            }
+        }
+    }
+}
+
+/// A change in a file as the PC shows it (a unified diff): added lines in the accent colour,
+/// removed ones in the danger colour. Plain text only; it scrolls sideways for long lines.
+private struct DiffView: View {
+    let diff: String
+
+    var body: some View {
+        let lines = StepMerge.diffLines(diff)
+        ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(verbatim: line.text.isEmpty ? " " : line.text)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(color(line.kind))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(background(line.kind))
+                }
+            }
+            .padding(Theme.Space.xs)
+        }
+        .frame(maxHeight: 280)
+        .background(Theme.codeBg, in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous).strokeBorder(Theme.border))
+        .accessibilityLabel("What changes in the file")
+    }
+
+    private func color(_ kind: String) -> Color {
+        switch kind {
+        case "add": return Theme.accent
+        case "del": return Theme.danger
+        case "hunk", "file": return Theme.textTertiary
+        default: return Theme.textSecondary
+        }
+    }
+
+    private func background(_ kind: String) -> Color {
+        switch kind {
+        case "add": return Theme.accent.opacity(0.12)
+        case "del": return Theme.danger.opacity(0.10)
+        default: return .clear
+        }
     }
 }
 

@@ -14,6 +14,7 @@ import { createComposer, modelInfo } from './composer.js';
 import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workLabel, summaryParts, stepLine, sourceList,
   sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon } from './steps.js';
 import { webState, newChatTools, resetDraftTools } from './toolsmenu.js';
+import { newChatFolders } from './workfolders.js';
 import { effortBody, effortSupported, chatLevel, adoptLevel, resetDraftEffort, retryLabel, isLevel } from './effort.js';
 import { councilBody, chatStyle, adoptStyle, resetDraftCouncil, recordOf, applyCouncilText, councilLive, withoutCouncil, nonCouncilSteps } from './council.js';
 import { councilCard } from './councilpanel.js';
@@ -1012,6 +1013,12 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         L.thinkText = labelKey;
         drawRowLabel(node, label, tools, steps);
       }
+      // A folder change waiting for an OK opens the work row once, so its buttons are in view.
+      const asking = tools && live ? steps.find((st) => st.kind === 'folder' && st.status === 'waiting') : null;
+      if (asking && !node.opened?.has(asking.id)) {
+        (node.opened ||= new Set()).add(asking.id);
+        expanded.add(m.id);
+      }
       const isOpen = expanded.has(m.id);
       if (L.expanded !== isOpen || L.tools !== tools) {
         L.expanded = isOpen;
@@ -1800,7 +1807,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           // A switch changed in the menu before the chat existed goes with it; otherwise the PC
           // applies "On in new chats" (it does so only for an app that sends "tools").
           const tools = newChatTools();
-          created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(newIn ? { projectId: newIn } : {}), ...(tools ? { tools } : {}) });
+          created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(newIn ? { projectId: newIn } : {}), ...(tools ? { tools } : {}), ...newChatFolders() });
         } catch (err) {
           giveBack(err.message);
           return false;

@@ -1,7 +1,8 @@
 // Settings: a centred dialog with a left nav on desktop; a full-screen sheet with a grouped list on
 // phones. Pages: General, Models (installed, per-model settings, folders, Download), Council (the
 // seats of each council style, ui/councilsettings.js; only with "council" in Status.features), Tools
-// (web search, and screen control from ui/screenbar.js; only with "tools" in Status.features), Memory
+// (web search, and screen control from ui/screenbar.js; only with "tools" in Status.features),
+// Folders (the folders Oracle may work in, ui/workfolders.js; only with "folders" there), Memory
 // (only with "memory" there; the notes open in ui/memory.js), Connect iPhone (called Devices on
 // other devices), Remote access, llama.cpp, Logs, About.
 //
@@ -21,6 +22,7 @@ import { screenSettings } from './screenbar.js';
 import { openMemory, loadMemory } from './memory.js';
 import { T as MEMORY_T, memoryLine, recentOf } from './memorystate.js';
 import { councilPage } from './councilsettings.js';
+import { foldersPage } from './workfolders.js';
 import { fmtMB } from './voicestate.js';
 import { Speaker } from './speaker.js';
 import { renderMarkdown } from '../markdown.js';
@@ -35,6 +37,7 @@ export const TABS = [
   { id: 'models', label: 'Models', icon: 'cube' },
   { id: 'council', label: 'Council', icon: 'council', feature: 'council' },
   { id: 'tools', label: 'Tools', icon: 'tool', feature: 'tools' },
+  { id: 'folders', label: 'Folders', icon: 'folder', feature: 'folders' },
   { id: 'memory', label: 'Memory', icon: 'bookmark', feature: 'memory' },
   { id: 'voice', label: 'Voice', icon: 'mic', feature: 'voice' },
   { id: 'iphone', label: 'Connect iPhone', remoteLabel: 'Devices', icon: 'phone' },
@@ -1704,6 +1707,7 @@ const PAGES = {
   models: modelsPage,
   council: (ctx, sub) => councilPage(ctx, sub, { row, group, pageHead, selectControl, saveSettings, settingSwitch }),
   tools: toolsPage,
+  folders: (ctx) => foldersPage(ctx, { row, group, pageHead, selectControl, saveSettings }),
   memory: memoryPage,
   voice: voicePage,
   iphone: iphonePage,

@@ -57,6 +57,8 @@ class Paths:
     memory_dir: Path  # memory/app/ and memory/projects/<projectId>/: notes, one .md file per subject
     voice_dir: Path  # voice/engine/<tag>-<cuda|cpu>/ (whisper.cpp) and voice/models/ (Whisper models)
     speech_dir: Path  # speech/<voice pack>/ (Oracle's voice: Kokoro and voices for other languages)
+    folders_file: Path  # folders.json: the folders on this PC the model may work in (Oracle 2.4)
+    folder_history_dir: Path  # folder-history/<changeId>/: old versions of files the model changed
 
     @classmethod
     def at(cls, root: os.PathLike | str) -> Paths:
@@ -81,6 +83,8 @@ class Paths:
             memory_dir=r / "memory",
             voice_dir=r / "voice",
             speech_dir=r / "speech",
+            folders_file=r / "folders.json",
+            folder_history_dir=r / "folder-history",
         )
 
     @classmethod
@@ -197,6 +201,9 @@ def default_settings() -> dict[str, Any]:
         "screenMaxActions": 15,
         "screenMaxMinutes": 10,
         "screenKeepDays": 1,  # how long screenshots of screen runs are kept: 0 (until the run ends), 1 or 7
+        # Folders (Oracle 2.4): what Oracle asks about before the model changes files: "changes"
+        # (changing, moving or deleting a file that exists) or "deletes" (only deleting). Only the PC.
+        "folderAsk": "changes",
         # The Council (Oracle 2.3, oracle.council): several models answer together.
         "council": True,  # the Council button in the message box (each chat starts with its style "off")
         # Each style's lineup: its seats (a model, "" = the chat's own, and a role each), the chair
@@ -236,6 +243,7 @@ CHOICES = _CHOICES = {
     "remoteMode": ("off", "tailscale", "lan"),
     "engineBackend": ("auto", "cuda", "vulkan", "cpu", "hip", "sycl", "custom"),
     "screenConfirm": ("each",),
+    "folderAsk": ("changes", "deletes"),
     "rainStrength": ("quiet", "full"),
     "voiceQuality": VOICE_QUALITIES,
     "voiceLanguage": VOICE_LANGUAGES,

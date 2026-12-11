@@ -45,6 +45,8 @@ from oracle import toolkit as toolkit_mod
 from oracle import speech as speech_mod
 from oracle import voice as voice_mod
 from oracle import websearch
+from oracle import workfolders as folders_mod
+from oracle import extract as extract_mod
 from oracle.config import (
     CHOICES, INT_RANGES, MAX_IDLE_UNLOAD_MINUTES, MAX_SEARXNG_URL, SCREEN_KEEP_DAYS, ConfigStore, Paths, ToolState,
     clean_searxng_url, default_settings,
@@ -77,6 +79,7 @@ from oracle.schema import (
 )
 from oracle.gateway import proxy as gateway_proxy
 from oracle.tools import clean_name
+from oracle.tools.folders import FolderKit, TextCache
 from oracle.tools.web import PageReader
 
 log = logging.getLogger(__name__)
@@ -110,6 +113,8 @@ STOP_TASKS_SECONDS = 5.0
 # How often something that waits for the council to let go of a model looks again (it is also
 # woken as soon as a model is let go).
 HOLD_POLL_SECONDS = 2.0
+MSG_PC_ONLY_FOLDER_EDIT = ("For your security, Oracle can only be allowed to change files on the PC itself. You can "
+                           "make a folder read-only here.")
 MSG_COUNCIL_UNLOADED = "The model was unloaded before the council could use it."
 MSG_COUNCIL_CANT_LOAD = ("{model} couldn't be loaded. It may need more memory than this computer has free. Try a "
                          "smaller model for this seat, or see Settings → Logs.")
@@ -161,6 +166,7 @@ _SETTING_LABELS = {
     "council": "Council", "councilLineups": "The council's seats",
     "councilDefault": "The council style of new chats", "councilLength": "How long a seat's answer may be",
     "councilSideBySide": "Run seats at the same time", "councilModelsAtOnce": "Models loaded at once",
+    "folderAsk": "What Oracle asks about before changing files",
 }
 MSG_SCREEN_CONFIRM = "Oracle 2.0 asks before every action."
 MSG_SEARXNG_URL = (f"The address of your own search service must start with http:// or https:// and have no "
@@ -430,6 +436,14 @@ class App:
             and self.config.get()["settings"].get("webSearchDefault") is True,
             blocked=lambda: bool(self.screen.active_chat()) or self._diagnosing, changed=self._emit)
         self.toolkit.threads = self.threads
+        # Oracle 2.4: folders on this PC the model may work in, the old versions of what it
+        # changed there, and the questions it asks before changing a file.
+        self.folder_store = folders_mod.FolderStore(self.paths.folders_file, protected=self._own_folders(),
+                                                    on_change=self._emit)
+        self.folder_history = folders_mod.History(self.paths.folder_history_dir)
+        self.folder_asks = folders_mod.Asks()
+        self._folder_texts = TextCache()
+        self.toolkit.folders = self._folder_kit
         self.keeper = memkeeper_mod.MemoryKeeper(
             self.memory_store, self.chat_store, self.paths.memory_dir / "keeper.json",
             complete=self._keeper_complete, model=self._keeper_model,
@@ -480,6 +494,7 @@ class App:
         self._spawn(self._apply_remote(cfg["settings"]["remoteMode"], quiet=True))
         self._spawn(self._remote_watch_loop())
         self._spawn(self._update_check_loop())
+        self._spawn(self._folder_history_loop())
         try:
             self.updater.startup()  # did an update that was being installed arrive?
         except Exception:  # noqa: BLE001
@@ -643,6 +658,7 @@ class App:
             "features": self._features(),
             "screen": self._screen_status(cfg),
             "memory": {"version": self._memory_rev, "learning": self.keeper.learning},
+            "workFolders": {"version": self.folder_store.version},
             "threads": self.threads.status(),
             "voice": self.voice.status(),
             "speech": self.speech.status(),
@@ -655,7 +671,7 @@ class App:
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
-            "context"]
+            "context", "folders"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -2593,12 +2609,15 @@ class App:
         return chat
 
     async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
-                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "") -> Chat:
+                          tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
+                          folders: Optional[list] = None) -> Chat:
         """A new chat. With a ``tools`` object that has no web switch it gets the setting
         webSearchDefault, as switched on at the PC (that setting can only be changed there).
         Without ``tools`` at all (an app from before 2.0, which can't show or switch web search)
         web search stays off. It starts with the council style of councilDefault (Oracle 2.3)."""
         switches = self._check_chat_extras(project_id, tools)
+        if folders is not None:
+            folders = self.folder_store.clean_ids(folders)
         screen = tools.get("screen") if isinstance(tools, dict) else None
         if screen is True:
             self._screen_problem({}, from_pc=from_pc)
@@ -2613,6 +2632,8 @@ class App:
         if settings.get("council") is not False and settings.get("councilDefault") in council_mod.STORED_STYLES:
             # (Oracle 2.3: a new chat starts with the council style of the setting councilDefault)
             chat = await self.chat_store.update_async(chat["id"], council=settings["councilDefault"])
+        if folders:
+            chat = await self._set_chat_folders(chat["id"], folders) or chat
         if screen is True:
             self._screen_switch(chat["id"], True)
         return self._with_screen(chat)
@@ -2626,15 +2647,20 @@ class App:
                           system_prompt: Optional[str] = None, starred: Optional[bool] = None, *,
                           project_id: Optional[str] = None, tools: Optional[dict] = None,
                           from_pc: bool = False, by: str = "", effort: Optional[str] = None,
-                          council: Optional[str] = None) -> Chat:
-        """Change a chat; ``None`` leaves a field as it is (``effort``: its thinking level,
+                          council: Optional[str] = None, folders: Optional[list] = None) -> Chat:
+        """Change a chat; ``None`` leaves a field as it is (``folders``: the folders switched on in
+        it, Oracle 2.4) (``effort``: its thinking level,
         ``council``: its council style). A
         projectId whose project is gone is cleared with this save. A change of the system prompt, the project or the web switch
         from a device switches screen control off for the chat."""
         switches = self._check_chat_extras(project_id, tools)
+        if folders is not None:
+            folders = self.folder_store.clean_ids(folders)
         screen = tools.get("screen") if isinstance(tools, dict) else None
         if screen is True:
             self._screen_problem(await self.chat_store.get_async(chat_id), from_pc=from_pc)
+        if folders is not None:
+            await self._set_chat_folders(chat_id, folders)
         chat = await self.chat_store.update_async(chat_id, title=title, system_prompt=system_prompt,
                                                   starred=starred, project_id=project_id, tools=switches, by=by,
                                                   effort=effort, council=council)
@@ -2794,6 +2820,95 @@ class App:
             summary["threads"], summary["review"] = self.threads.counts(summary["id"])
         return out
 
+    # -- folders the model may work in (Oracle 2.4) ------------------------------
+
+    async def _folder_history_loop(self) -> None:
+        """Old versions of changed files are kept for a week: forget older ones now and then."""
+        while True:
+            try:
+                await asyncio.to_thread(self.folder_history.clean)
+            except Exception:  # noqa: BLE001 - tried again in a few hours
+                log.warning("Tidying the folder history failed", exc_info=True)
+            await asyncio.sleep(6 * 3600)
+
+    def _own_folders(self) -> list[str]:
+        """Oracle's own folders, which can never be shared with the model."""
+        own = [str(self.paths.data_dir)]
+        if getattr(sys, "frozen", False):
+            own.append(os.path.dirname(sys.executable))
+        return own
+
+    def _folder_kit(self, chat: Chat) -> Optional[FolderKit]:
+        """The folders of a reply in ``chat`` (toolkit.folders), or None when it has none."""
+        folders = self.folder_store.in_use(chat)
+        if not folders:
+            return None
+        ask = self.config.get()["settings"].get("folderAsk")
+        return FolderKit(folders=folders, history=self.folder_history, asks=self.folder_asks,
+                         ask_mode=ask if ask in folders_mod.ASK_MODES else "changes", temp_dir=self.paths.temp_dir,
+                         extract=extract_mod.extract_in_child, cache=self._folder_texts)
+
+    async def work_folders(self) -> list[dict]:
+        return await asyncio.to_thread(self.folder_store.list)
+
+    async def add_work_folder(self, path: str, access: str = "read", name: str = "") -> dict:
+        return await asyncio.to_thread(self.folder_store.add, path, access, name)
+
+    async def update_work_folder(self, folder_id: str, *, access: Optional[str] = None, name: Optional[str] = None,
+                                 from_pc: bool = False) -> dict:
+        """Change a folder's access or name. Only the PC itself may allow changes (``edit``)."""
+        if access == "edit" and not from_pc and self.folder_store.get(folder_id)["access"] != "edit":
+            raise UserError(MSG_PC_ONLY_FOLDER_EDIT, 403)
+        return await asyncio.to_thread(self.folder_store.update, folder_id, access=access, name=name)
+
+    async def remove_work_folder(self, folder_id: str) -> None:
+        await asyncio.to_thread(self.folder_store.remove, folder_id)
+
+    async def answer_step(self, chat_id: str, step_id: str, answer: str) -> None:
+        """The person's answer to a reply's question (a folder change): "allow", "allow-all" or "deny"."""
+        if answer not in folders_mod.ANSWERS:
+            raise UserError("“answer” must be “allow”, “allow-all” or “deny”.", 400)
+        if not self.folder_asks.answer(chat_id, step_id, answer):
+            raise UserError("This question isn't waiting for an answer any more.", 409)
+
+    async def undo_change(self, change_id: str) -> dict:
+        """Put back what a change in a folder replaced, and mark its step as undone."""
+        roots = [f["path"] for f in self.folder_store.list()]
+        info = await asyncio.to_thread(self.folder_history.undo, change_id, roots)
+        chat_id = info.get("chatId") or ""
+        if chat_id:
+            def mark(chat: Chat) -> bool:
+                changed = False
+                for msg in chat.get("messages") or ():
+                    if not isinstance(msg, dict) or msg.get("pending"):
+                        continue
+                    for step in msg.get("steps") or ():
+                        if isinstance(step, dict) and step.get("change") == change_id and step.get("undone") is not True:
+                            step["undone"] = True
+                            changed = True
+                return changed
+
+            with contextlib.suppress(NotFound, UserError, OSError):
+                await self.chat_store.patch_async(chat_id, mark)
+        return info
+
+    async def _set_chat_folders(self, chat_id: str, folders: Optional[list]) -> Optional[Chat]:
+        """Switch exactly these folders on in a chat (None: leave them as they are)."""
+        if folders is None:
+            return None
+        ids = self.folder_store.clean_ids(folders)
+
+        def change(chat: Chat) -> bool:
+            if (chat.get("folders") or []) == ids:
+                return False
+            if ids:
+                chat["folders"] = ids  # type: ignore[typeddict-unknown-key]
+            else:
+                chat.pop("folders", None)  # type: ignore[misc]
+            return True
+
+        return await self.chat_store.patch_async(chat_id, change)
+
     async def _project_out(self, project_id: str) -> Project:
         """The project as GET /api/projects/{id} shows it, with ``knowledge``, its own chat, its
         threads, and how much it has made and remembers."""
@@ -2804,6 +2919,7 @@ class App:
         ids = self.chat_store.ids_in_project(project_id)
         project["artifacts"] = len(await asyncio.to_thread(self.artifact_store.list, ids)) if ids else 0
         project["memoryNotes"] = len(await asyncio.to_thread(self.memory_store.notes, project_id))
+        project["folders"] = self.folder_store.for_project(project_id)  # type: ignore[typeddict-unknown-key]
         return project
 
     def _project_name(self, project_id: str) -> Optional[str]:
@@ -2897,12 +3013,17 @@ class App:
 
     async def update_project(self, project_id: str, *, name: Optional[str] = None,
                              description: Optional[str] = None, instructions: Optional[str] = None,
-                             starred: Optional[bool] = None, by: str = "pc") -> Project:
+                             starred: Optional[bool] = None, by: str = "pc",
+                             folders: Optional[list] = None) -> Project:
         """Change what is given (None: leave it). Instructions record who changed them
         (``instructionsBy``); a change of anything but the star from a device switches screen
         control off for the project's chats."""
+        if folders is not None:
+            folders = self.folder_store.clean_ids(folders)
         await asyncio.to_thread(self.project_store.update, project_id, name=name, description=description,
                                 instructions=instructions, starred=starred, by=by or "pc")
+        if folders is not None:
+            await asyncio.to_thread(self.folder_store.set_project, project_id, folders)
         if name is not None or description is not None or instructions is not None:
             self._device_wrote(self.chat_store.ids_in_project(project_id), by)
         return await self._project_out(project_id)
@@ -2923,6 +3044,7 @@ class App:
         else:
             await self.chat_store.set_project_async(chat_ids, "")
         await asyncio.to_thread(self.project_store.delete, project_id)
+        await asyncio.to_thread(self.folder_store.forget_project, project_id)
         with contextlib.suppress(UserError):
             await asyncio.to_thread(self.memory_store.clear, project_id)  # its memory goes with it
         self.keeper.forget_scope(project_id)

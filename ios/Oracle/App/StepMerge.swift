@@ -8,6 +8,12 @@ enum StepMerge {
     static let failedPhrase = "Web search didn't work"
     /// A screen step waiting for the person at the PC.
     static let screenWaiting = "Waiting for your answer on the bar at the bottom of the screen."
+    /// A folder step waiting for the person (Oracle 2.4): the buttons are on the step.
+    static let folderWaiting = "Waiting for your OK…"
+    /// The answers to a folder step that asks, as the PC takes them, with their buttons' words.
+    static let folderAnswers: [(answer: String, label: String)] = [
+        ("allow", "Allow"), ("allow-all", "Allow all in this reply"), ("deny", "Don’t allow"),
+    ]
 
     // MARK: Merging stream events
 
@@ -111,6 +117,7 @@ enum StepMerge {
     /// The line of a step while it runs: "Searching the web…", "Reading example.org…".
     static func activeLabel(_ step: ToolStep) -> String {
         if step.status == "waiting" {
+            if step.kind == "folder" { return folderWaiting }
             return step.kind == "screen" ? screenWaiting : "Waiting for your answer on the bar…"
         }
         let title = step.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,11 +148,46 @@ enum StepMerge {
         if finished("files") > 0 {
             parts.append("Looked in the project files")
         }
+        parts += folderPhrases(steps)
         let actions = steps.filter { $0.kind == "screen" && $0.acted }.count
         if actions > 0 {
             parts.append(actions == 1 ? "1 screen action" : "\(actions) screen actions")
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// What a reply did in the person's folders, worded as the PC words it (tools/prompt.py,
+    /// folder_phrases): "Looked in your folders", "Changed 2 files", "Moved a file", "Deleted a file".
+    static func folderPhrases(_ steps: [ToolStep]) -> [String] {
+        let done = steps.filter { $0.kind == "folder" && $0.shownStatus == "done" }
+        var out: [String] = []
+        if done.contains(where: { ["list_folder", "find_in_folder", "open_file"].contains($0.tool) }) {
+            out.append("Looked in your folders")
+        }
+        let counts: [([String], String, String)] = [
+            (["write_file", "edit_file"], "Changed a file", "Changed %d files"),
+            (["move_file"], "Moved a file", "Moved %d files"),
+            (["delete_file"], "Deleted a file", "Deleted %d files"),
+        ]
+        for (tools, one, many) in counts {
+            let n = done.filter { tools.contains($0.tool) && !$0.change.isEmpty }.count
+            if n > 0 { out.append(n == 1 ? one : String(format: many, n)) }
+        }
+        return out
+    }
+
+    /// A change (a unified diff from the PC) as lines that know what they are: "add", "del",
+    /// "hunk" (an "@@" line), "file" (the "---"/"+++" heads) or "" (unchanged).
+    static func diffLines(_ diff: String) -> [(text: String, kind: String)] {
+        var lines = diff.components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }
+        return lines.map { text in
+            if text.hasPrefix("+++") || text.hasPrefix("---") { return (text, "file") }
+            if text.hasPrefix("@@") { return (text, "hunk") }
+            if text.hasPrefix("+") { return (text, "add") }
+            if text.hasPrefix("-") { return (text, "del") }
+            return (text, "")
+        }
     }
 
     /// A summary cut into its phrases; the one that says web search failed is marked.

@@ -578,6 +578,35 @@ final class ChatController {
         await retry(force: "web_search")
     }
 
+    // MARK: Folders (Oracle 2.4)
+
+    /// The person's answer to a folder step that asks before a change: "allow", "allow-all" or
+    /// "deny". The step goes on (or is refused) on the PC, and its new state comes on the stream.
+    func answerStep(_ step: ToolStep, _ answer: String) async -> Bool {
+        guard let chatId, let app, let api = app.api else { return false }
+        let stepId = step.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? step.id
+        do {
+            try await api.call("POST", "/api/chats/\(chatId)/steps/\(stepId)/answer", body: StepAnswer(answer: answer))
+            Haptics.selection()
+            return true
+        } catch {
+            app.report(error)
+            return false
+        }
+    }
+
+    /// Puts back what a folder step changed (the PC keeps the old version for 7 days).
+    func undoChange(_ step: ToolStep) async {
+        guard !step.change.isEmpty, let app, let api = app.api else { return }
+        let change = step.change.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? step.change
+        do {
+            try await api.call("POST", "/api/workfolders/changes/\(change)/undo")
+            await load()
+        } catch {
+            app.report(error)
+        }
+    }
+
     // MARK: Tools, thinking and the project
 
     /// Turns web search on or off for this chat (or the chat about to be made).

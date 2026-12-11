@@ -12,6 +12,7 @@ import { openMenu, openModal, confirmDialog, choiceDialog, promptDialog } from '
 import { toast } from './toasts.js';
 import { createComposer, modelInfo } from './composer.js';
 import { newChatTools, resetDraftTools } from './toolsmenu.js';
+import { newChatFolders, fillProjectFoldersBox, openProjectFolders, projectFoldersLine, hasFolders } from './workfolders.js';
 import { setFileSourceOpener } from './steps.js';
 import { chatTitle, refreshChats, hideChats } from './chatops.js';
 import {
@@ -537,7 +538,8 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
   const memoryCard = h('section', { class: 'proj-box memory-box', 'aria-label': TT.memory, hidden: true });
   const libraryCard = h('section', { class: 'proj-box library-box', 'aria-label': TT.library, hidden: true });
   const libraryHome = h('div', { class: 'files-home' }, libraryCard);
-  const side = h('div', { class: 'proj-side' }, instrCard, filesHome, memoryCard, libraryHome);
+  const foldersCard = h('section', { class: 'proj-box folders-box', 'aria-label': 'Folders', hidden: true });
+  const side = h('div', { class: 'proj-side' }, instrCard, filesHome, foldersCard, memoryCard, libraryHome);
   const phoneRows = h('div', { class: 'proj-rows' });
   const pchatBox = h('section', { class: 'proj-pchat', 'aria-label': TT.projectChat, hidden: true });
   const threadsBox = h('section', { class: 'proj-threads', 'aria-label': TT.threads, hidden: true });
@@ -569,7 +571,7 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
   function makeChat(p) {
     if (useProjectChat()) return projectChat(p.id);
     const tools = newChatTools();
-    return api.post('/api/chats', { title: '', systemPrompt: '', projectId: p.id, ...(tools ? { tools } : {}) });
+    return api.post('/api/chats', { title: '', systemPrompt: '', projectId: p.id, ...(tools ? { tools } : {}), ...newChatFolders() });
   }
 
   async function start(payload) {
@@ -810,6 +812,7 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
       b.addEventListener('click', onClick);
       return b;
     };
+    if (hasFolders()) phoneRows.appendChild(row('folder', 'Folders', projectFoldersLine(p), () => openProjectFolders(p)));
     if (memorySupported(state.status)) {
       const n = Number(p.memoryNotes) || 0;
       phoneRows.appendChild(row('bookmark', TT.memory, n ? plural(n, 'note') : 'Nothing yet', () => showMemory(p)));
@@ -998,6 +1001,7 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
     renderProjectChat(p);
     renderThreads(p);
     renderMemoryBox(p);
+    fillProjectFoldersBox(foldersCard, p);
     renderLibrary(p);
     renderChats(p);
     if (p && p.files?.some((f) => f.addedBy && f.addedBy !== 'pc') && !devices && state.auth?.local) loadDevices();
@@ -1214,7 +1218,7 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
     else renderProject();
   });
   on('projects projectsLoaded projectsError', () => renderList());
-  on('project', () => { if (mode === 'project' && state.project) renderProject(); });
+  on('project workFolders', () => { if (mode === 'project' && state.project) renderProject(); });
   on('chats', () => {
     if (mode !== 'project') return;
     const p = state.project && state.project.id === projectId ? state.project : null;
