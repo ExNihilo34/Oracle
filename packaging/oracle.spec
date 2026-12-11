@@ -2,9 +2,10 @@
 # Build from the repository root:  pyinstaller packaging/oracle.spec --noconfirm --clean
 # Output: dist/Oracle/Oracle.exe (+ _internal/). The installer (installer.iss) packs that folder.
 import re
+import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo,
     StringFileInfo,
@@ -16,6 +17,8 @@ from PyInstaller.utils.win32.versioninfo import (
 )
 
 ROOT = Path(SPECPATH).parent  # noqa: F821 (SPECPATH is provided by PyInstaller)
+sys.path.insert(0, str(ROOT))
+from oracle.coderun import STDLIB_MODULES, STDLIB_PACKAGES  # noqa: E402
 VERSION = re.search(r'__version__\s*=\s*"([^"]+)"', (ROOT / "oracle" / "__init__.py").read_text()).group(1)
 nums = tuple(int(x) for x in re.findall(r"\d+", VERSION)[:3]) + (0,)
 nums = (nums + (0, 0, 0, 0))[:4]
@@ -41,7 +44,7 @@ version_info = VSVersionInfo(
 a = Analysis(  # noqa: F821
     [str(ROOT / "packaging" / "launcher.py")],
     pathex=[str(ROOT)],
-    datas=[(str(ROOT / "oracle" / "web"), "oracle/web")],
+    datas=[(str(ROOT / "oracle" / "web"), "oracle/web"), *collect_data_files("tzdata")],
     binaries=collect_dynamic_libs("sherpa_onnx"),
     # launcher.py imports oracle.main (and, for --cleanup-remote, oracle.remote) inside functions;
     # oracle.main imports oracle.extract only for "Oracle.exe --extract", which imports pypdf
@@ -52,6 +55,11 @@ a = Analysis(  # noqa: F821
     hiddenimports=["pystray._win32", "oracle.main", "oracle.app", "oracle.gateway", "oracle.remote",
                    "oracle.extract", "oracle.projects", "oracle.tools.files", "oracle.screen", "oracle.winscreen",
                    "oracle.speech", *collect_submodules("sherpa_onnx"),
+                   # Oracle 2.6: "Oracle.exe --run-code" runs a program a model wrote, which may
+                   # import any of these parts of the standard library (oracle.coderun).
+                   "oracle.coderun", *STDLIB_MODULES,
+                   *(name for package in STDLIB_PACKAGES for name in collect_submodules(package)),
+                   *collect_submodules("tzdata"),  # (the time zones zoneinfo reads on Windows)
                    *collect_submodules("pypdf"), *collect_submodules("truststore")],
     excludes=["tkinter", "unittest", "pydoc", "test", "lib2to3", "IPython", "numpy"],
     noarchive=False,

@@ -15,6 +15,7 @@ os.environ.pop(LEGACY_ENV_HOME, None)
 import pytest  # noqa: E402
 
 from oracle import artifacts as _artifacts  # noqa: E402
+from oracle import toolkit as _toolkit  # noqa: E402
 
 ARTIFACT_GUIDE = _artifacts.GUIDE  # the real text, for the tests that are about it
 
@@ -26,3 +27,15 @@ def _plain_system_message(request, monkeypatch):
     it, so the text is empty unless a test asks for it with ``@pytest.mark.artifact_guide``."""
     if request.node.get_closest_marker("artifact_guide") is None:
         monkeypatch.setattr(_artifacts, "GUIDE", "")
+
+
+@pytest.fixture(autouse=True)
+def _replies_as_before_oracle_26(request, monkeypatch):
+    """Since Oracle 2.6 every ordinary reply may use Oracle's own tools (earlier chats, the
+    memory, reminders, running a program), and every message of the user tells the model when
+    it was sent. The tests written before that describe requests without either, and most tests
+    are not about them, so both are off unless a test (or its whole file, with ``pytestmark``)
+    asks for them with ``@pytest.mark.oracle26``."""
+    if request.node.get_closest_marker("oracle26") is None:
+        monkeypatch.setattr(_toolkit.Toolkit, "_own_tools", lambda self, chat: [])
+        monkeypatch.setattr(_toolkit.Toolkit, "_tells_time", lambda self: False)

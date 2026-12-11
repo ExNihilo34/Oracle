@@ -39,6 +39,7 @@ log = logging.getLogger(__name__)
 MAX_MENU_MODELS = 30  # longer lists end with "More models in Oracle…"
 MAX_TOOLTIP = 127  # Windows notification-area tooltips hold 127 characters
 MAX_ITEM_TEXT = 60
+MAX_NOTIFY_TEXT = 250  # Windows shows at most 255 characters of a notification
 THEME_CHECK_SECONDS = 60.0  # how often the taskbar colour is checked again (a registry read)
 
 TEXT_OPEN = "Open Oracle"
@@ -395,6 +396,19 @@ class Tray:
                     icon.title = title
                 except Exception:  # noqa: BLE001
                     log.debug("tray tooltip update failed", exc_info=True)
+
+    def notify(self, title: str, message: str) -> None:
+        """Show a Windows notification from the tray icon (a reminder that is due). Nothing
+        happens without an icon, or where the system has no notifications."""
+        with self._state_lock:
+            icon = self._icon
+        if icon is None or not getattr(icon, "HAS_NOTIFICATION", False):
+            return
+        with self._update_lock:
+            try:
+                icon.notify(_clean_text(message, MAX_NOTIFY_TEXT), _clean_text(title, 60))
+            except Exception:  # noqa: BLE001
+                log.debug("tray notification failed", exc_info=True)
 
     def set_screen_active(self, active: bool) -> None:
         """Screen control started or ended: the icon with its dot, the tooltip, and "Stop screen

@@ -1287,9 +1287,9 @@ async def test_a_chat_with_a_picture_goes_on_with_a_text_only_model(make_app, tm
     sent: list[list[dict]] = []
     real_complete = app.chat_manager._complete
 
-    async def complete(model_id: str, messages: list[dict], on_delta: Any) -> dict:
+    async def complete(model_id: str, messages: list[dict], on_delta: Any, **more: Any) -> dict:
         sent.append(messages)
-        return await real_complete(model_id, messages, on_delta)
+        return await real_complete(model_id, messages, on_delta, **more)
 
     app.chat_manager._complete = complete
     async with watching(app):

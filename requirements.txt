@@ -4,4 +4,5 @@ Pillow>=10.0
 segno>=1.6
 pypdf>=6.0
 truststore>=0.10
+tzdata>=2024.1  # the world's time zones, for programs a model runs (Windows has no zone files of its own)
 sherpa-onnx>=1.13.8  # Oracle's voice; the lock file keeps it on 1.13.x (2.0.x lacks what the voices need)

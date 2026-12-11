@@ -130,6 +130,7 @@ THOUGHT_TOO_LONG_OFF = f"{_ROOM} Try again, or pick another model."
 NO_ANSWER_AFTER_THINKING = "The model finished thinking but didn't write an answer. Try again, or pick another model."
 NO_MODEL = "No model is selected yet. Pick one with the model button next to Send."
 NOTHING_TO_ANSWER = "There's no message to answer yet. Send a message first."
+NOT_A_REPLY = "This is a reminder, not a reply, so there is nothing to write again."
 QUEUE_FULL = f"You can line up to {MAX_QUEUE} messages. Wait for one to go out, or remove one."
 QUEUED_GONE = "That message isn't waiting any more. It may have been sent or removed already."
 QUEUE_DROPPED = ("The {n} waiting messages were removed because they couldn't be answered either. "
@@ -1014,10 +1015,49 @@ def _old_artifacts_shortened(messages: Sequence[Any]) -> dict[int, str]:
     return out
 
 
+STAMP_LATE_SECONDS = 120  # a message answered later than this is also told the time now
+
+
+def local_time(stamp: Any) -> Optional[datetime]:
+    """An ISO time of a chat (``createdAt``) in the PC's local time, naive. None: not a time."""
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    try:
+        return moment.astimezone().replace(tzinfo=None)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _stamp(msg: Message, now: Optional[datetime]) -> str:
+    """The line that says when a user message was sent ("" when the chat does not know), and
+    for the newest one (``now`` given) the time now when that is much later, or when the
+    message has no time of its own."""
+    sent = local_time(msg.get("createdAt"))
+    if sent is None:
+        return texts.now_line(now) if now is not None else ""
+    line = texts.stamp_text(sent)
+    if now is not None and abs((now - sent).total_seconds()) > STAMP_LATE_SECONDS:
+        line = f"{line}\n{texts.now_line(now)}"
+    return line
+
+
 def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[int] = None, *,
                   old_pictures: bool = True, system_extra: str = "", user_prefix: str = "",
-                  tags: Collection[str] = (), can_read_pages: bool = False) -> list[dict]:
+                  tags: Collection[str] = (), can_read_pages: bool = False,
+                  stamps: bool = False, now: Optional[datetime] = None) -> list[dict]:
     """The OpenAI ``messages`` for a reply to ``chat["messages"][:upto]``.
+
+    * ``stamps`` (Oracle 2.6, the setting ``tellTime``): every user message begins with a line
+      that says when it was sent, in the PC's local time (``oracle.tools.prompt.stamp_text``;
+      the house text explains it). The line never changes, so the model's cache of an earlier
+      turn stays good. The newest message gets a second line with the time ``now`` (local,
+      naive) when it is answered more than ``STAMP_LATE_SECONDS`` after it was sent.
 
     * The chat's system prompt first (none if it is empty). ``system_extra`` (the project
       block and the tools section) is appended to it after a blank line, or is the system
@@ -1078,6 +1118,11 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
             if msg is newest_user and isinstance(user_prefix, str) and user_prefix.strip():
                 text = f"{user_prefix}\n\n{text}" if has_text else user_prefix
                 has_text = True
+            if stamps:
+                stamp = _stamp(msg, now if msg is newest_user else None)
+                if stamp:
+                    text = f"{stamp}\n{text}" if has_text else stamp
+                    has_text = True
         elif role == "assistant":
             said = reaction_text(msg.get("reaction"))
             feedback = f"(About your reply above, I gave {said}.)" if said else ""
@@ -1194,7 +1239,8 @@ async def fit_history(chat: Chat, upto: Optional[int], plan: RunPlan, *, old_pic
     specs = [tool.spec for tool in plan.tools]
     extra = "\n\n".join(part for part in (plan.system_text, plan.house_text) if isinstance(part, str) and part.strip())
     build = {"old_pictures": old_pictures, "system_extra": extra, "user_prefix": plan.user_prefix,
-             "tags": tags, "can_read_pages": any(spec.name == "read_page" for spec in specs)}
+             "tags": tags, "can_read_pages": any(spec.name == "read_page" for spec in specs),
+             "stamps": plan.stamps is True, "now": plan.now if isinstance(plan.now, datetime) else None}
     if plan.history_tokens is None:
         return build_history(chat, upto, **build)  # type: ignore[arg-type]
     plain = build_history(chat, upto, 0, **build)  # type: ignore[arg-type]  # (only what is always kept)
@@ -1716,6 +1762,12 @@ class ChatStore:
         if len(prompt) > MAX_SYSTEM_PROMPT:
             raise UserError(f"The system prompt is too long (the limit is {MAX_SYSTEM_PROMPT:,} characters).")
         return _clean_text(prompt)
+
+    def load_file(self, chat_id: str) -> Chat:
+        """The chat as its file has it, for reading only (any thread; a reply being written
+        is not in it yet). Raises NotFound/UserError."""
+        _require_id(chat_id)
+        return self._load_file(chat_id)
 
     def _load_file(self, chat_id: str) -> Chat:
         """Read and parse a chat file (any thread; changes no state). Raises NotFound/UserError."""
@@ -2280,6 +2332,8 @@ class ChatManager:
                     cut -= 1
                 if message_id:
                     at = _message_index(chat, message_id, role="assistant")
+                    if msgs[at].get("reminder"):  # (Oracle 2.6: a reminder Oracle wrote into the chat)
+                        raise UserError(NOT_A_REPLY)
                     if at < cut:  # (an older reply: the chat branches there)
                         _require_editable(chat)
                     cut = at
@@ -2939,7 +2993,13 @@ class ChatManager:
                 fields = await self._effort_fields(gen, model_id)
                 if fields:  # (the same thinking level for every request of the reply)
                     plan.step_extra = _merge_fields(dict(plan.step_extra), fields)
-                gen.outside = bool(plan.tools or plan.sources or plan.system_text.strip() or plan.user_prefix.strip())
+                if plan.own_only:
+                    # Only Oracle's own tools (Oracle 2.6): an ordinary reply until one of them
+                    # is used (a reply with a step counts as outside text, see _finish).
+                    gen.outside = bool(plan.sources or plan.user_prefix.strip())
+                else:
+                    gen.outside = bool(plan.tools or plan.sources or plan.system_text.strip()
+                                       or plan.user_prefix.strip())
                 for text in plan.notices:
                     gen.notice(text)
                 gen.add_sources(plan.sources)

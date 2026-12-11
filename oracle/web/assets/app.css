@@ -454,6 +454,13 @@ ul, ol { margin: 0; padding: 0; }
   padding: 0 var(--s2) 0 10px; border-radius: inherit; font-size: var(--fs-14);
 }
 .chat-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+/* A chat found by the words inside it (the sidebar's search, Oracle 2.6): the passage under its name. */
+.chat-row.has-snippet { height: auto; }
+.chat-row.has-snippet .chat-link { flex-wrap: wrap; row-gap: 0; padding-top: 6px; padding-bottom: 6px; }
+.chat-snippet {
+  flex: 0 0 100%; min-width: 0; font-size: var(--fs-12); line-height: 1.4; color: var(--text-tertiary);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
 .chat-row .gen-dot { position: absolute; right: var(--s3); }
 .chat-more { position: absolute; right: 4px; opacity: 0; }
 .chat-row:focus-within .chat-more, .chat-row.menu-open .chat-more { opacity: 1; }
@@ -1135,6 +1142,9 @@ ul, ol { margin: 0; padding: 0; }
   .toast-action:hover { background: var(--hover); color: var(--accent-hover); }
 }
 .toast-action:active { background: var(--active); }
+.toast-action + .toast-action { margin-left: 0; }
+/* Settings → Tools: the reminders. */
+.reminder-row .row-label { overflow-wrap: anywhere; }
 
 /* ------------------------------------------------------------------------------------------ */
 /* Settings                                                                                    */
@@ -1949,6 +1959,16 @@ ul, ol { margin: 0; padding: 0; }
 .step-diff .d-same { color: var(--text-secondary); }
 .step-actions { display: flex; flex-wrap: wrap; gap: var(--s2); padding-bottom: var(--s2); }
 .step-undo { margin-bottom: var(--s2); }
+/* A step that runs a program (Oracle 2.6): the program and what it printed, as plain text. */
+.step-code, .step-caution { margin-left: calc(16px + var(--s2)); }
+.step-diff-box > .step-code { margin-left: 0; }
+.step-code {
+  margin-top: var(--s1); margin-bottom: var(--s2); padding: var(--s2) var(--s3); max-height: 320px; overflow: auto;
+  background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-md); color: var(--text);
+  font-family: var(--font-mono); font-size: var(--fs-12); line-height: 1.5; white-space: pre; tab-size: 4;
+}
+.step-code:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+.step-caution { padding-bottom: var(--s2); font-size: var(--fs-13); line-height: 1.45; color: var(--text-secondary); max-width: 60ch; }
 .step-undone { display: inline-block; margin-bottom: var(--s2); font-size: var(--fs-12); color: var(--text-tertiary); }
 .step-sources { list-style: none; margin: var(--s2) 0 0; padding: var(--s2) 0 0; display: flex; flex-direction: column; gap: 2px; box-shadow: inset 0 1px 0 var(--border); }
 .step-sources:focus-visible { box-shadow: var(--focus-ring); border-radius: var(--r-sm); }

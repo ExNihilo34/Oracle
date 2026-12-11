@@ -1,6 +1,6 @@
 [project]
 name = "oracle-local-ai"
-version = "2.5.0"
+version = "2.6.0"
 description = "Oracle: a private, local AI app for llama.cpp on Windows, with an iPhone companion."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -11,6 +11,7 @@ dependencies = [
   "segno>=1.6",
   "pypdf>=6.0",
   "truststore>=0.10",
+  "tzdata>=2024.1",
   "sherpa-onnx>=1.13.8",
 ]
 
@@ -35,7 +36,10 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 filterwarnings = ["ignore::DeprecationWarning:pystray.*"]
-markers = ["artifact_guide: the reply's system message carries the real artifact guide (tests/conftest.py)"]
+markers = [
+  "artifact_guide: the reply's system message carries the real artifact guide (tests/conftest.py)",
+  "oracle26: replies get Oracle's own tools and the date and time, as since Oracle 2.6 (tests/conftest.py)",
+]
 
 [tool.ruff]
 line-length = 120

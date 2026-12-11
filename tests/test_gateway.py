@@ -2798,7 +2798,7 @@ async def test_paired_devices_cannot_change_web_search_or_screen_control(client,
 async def test_status_lists_what_this_oracle_can_do(client, backend):
     st = await (await client.get("/api/status", headers=local(client))).json()
     assert st["features"] == ["tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads",
-                              "appUpdate", "voice", "talk", "messages", "council", "context", "folders"]
+                              "appUpdate", "voice", "talk", "messages", "council", "context", "folders", "ownTools"]
     assert st["screen"]["enabled"] is False and st["screen"]["active"] is False
     backend.features = []
     assert (await (await client.get("/api/status", headers=local(client))).json())["features"] == []
@@ -4450,3 +4450,77 @@ async def test_message_actions(client, backend):
     for path in (f"/api/chats/{cid}/messages/bad%20id", f"/api/chats/{cid}/messages/{'x' * 65}"):
         r = await client.delete(path, headers=bearer(token, **JSON_TYPE), data=b"{}")
         assert r.status == 404, path
+
+
+# ---------------------------------------------------------------------------
+# Oracle 2.6: searching the text of chats, reminders, running programs
+# ---------------------------------------------------------------------------
+
+
+async def test_searching_the_text_of_chats(client, backend) -> None:
+    backend.search_hits = [{"chatId": "c0ffee0000000001", "title": "Roof", "updatedAt": "2026-12-01T10:00:00.000Z",
+                            "messageId": "m1", "role": "assistant", "createdAt": "2026-12-01T10:01:00.000Z",
+                            "inTitle": False, "snippet": "20 cm of mineral wool"}]
+    token, _ = await paired(client)
+    for headers in (local(client), bearer(token)):
+        r = await client.get("/api/chats/search", params={"q": "  mineral wool "}, headers=headers)
+        assert r.status == 200 and await r.json() == backend.search_hits
+    assert backend.called("search_chats")[-1] == ("mineral wool",)
+    # "search" is not a chat id: the chat route never sees it.
+    assert backend.called("get_chat") == []
+    calls = len(backend.called("search_chats"))
+    for empty in ("", "   "):
+        r = await client.get("/api/chats/search", params={"q": empty}, headers=local(client))
+        assert r.status == 200 and await r.json() == []
+    assert (await (await client.get("/api/chats/search", headers=local(client))).json()) == []
+    assert len(backend.called("search_chats")) == calls  # (nothing to look for: the backend isn't asked)
+    for bad in ("x" * (server_mod.MAX_SEARCH_QUERY + 1), "roof\x00"):
+        r = await client.get("/api/chats/search", params={"q": bad}, headers=local(client))
+        assert r.status == 400, bad
+    r = await client.get("/api/chats/search", params={"q": "roof"}, headers=remote())
+    assert r.status == 401  # (a device that isn't paired)
+
+
+async def test_reminders_are_listed_closed_and_deleted(client, backend) -> None:
+    backend.reminder_list = [
+        {"id": "aaaaaaaaaaaa", "message": "Call the dentist", "at": "2026-12-24T17:00:00Z", "chatId": "", "chatTitle": "",
+         "state": "waiting"},
+        {"id": "bbbbbbbbbbbb", "message": "Tea", "at": "2026-12-10T05:00:00Z", "chatId": "", "chatTitle": "",
+         "state": "shown", "shownAt": "2026-12-10T05:00:01Z", "seen": False, "late": False}]
+    token, _ = await paired(client)
+    r = await client.get("/api/reminders", headers=bearer(token))
+    body = await r.json()
+    assert r.status == 200 and body["enabled"] is True
+    assert [x["id"] for x in body["waiting"]] == ["aaaaaaaaaaaa"] and [x["id"] for x in body["shown"]] == ["bbbbbbbbbbbb"]
+
+    r = await client.post("/api/reminders/bbbbbbbbbbbb/seen", headers=bearer(token, **JSON_TYPE), data=b"{}")
+    assert r.status == 200 and backend.reminder_list[1]["seen"] is True
+    r = await client.delete("/api/reminders/aaaaaaaaaaaa", headers=pc(client))
+    assert r.status == 200 and [x["id"] for x in backend.reminder_list] == ["bbbbbbbbbbbb"]
+    r = await client.delete("/api/reminders/aaaaaaaaaaaa", headers=pc(client))
+    assert r.status == 404 and (await r.json())["error"] == server_mod.MSG_REMINDER_GONE
+    reached_before = len(backend.called("delete_reminder")) + len(backend.called("reminder_seen"))
+    for bad in ("not-an-id", "AAAAAAAAAAAA", "a" * 13, "..%2F..%2Fx"):
+        for method, path in (("DELETE", f"/api/reminders/{bad}"), ("POST", f"/api/reminders/{bad}/seen")):
+            r = await client.request(method, path, headers=pc(client), data=b"{}")
+            assert r.status == 404, (method, bad)
+    assert len(backend.called("delete_reminder")) + len(backend.called("reminder_seen")) == reached_before
+    for method, path in (("GET", "/api/reminders"), ("DELETE", "/api/reminders/bbbbbbbbbbbb"),
+                         ("POST", "/api/reminders/bbbbbbbbbbbb/seen")):
+        r = await client.request(method, path, headers=remote(**JSON_TYPE), data=None if method == "GET" else b"{}")
+        assert r.status == 401, (method, path)
+
+
+async def test_run_programs_can_only_be_switched_on_at_the_pc(client, backend) -> None:
+    assert "codeRun" in server_mod.PC_ONLY_SETTINGS
+    token, _ = await paired(client)
+    r = await client.put("/api/settings", json={"codeRun": True}, headers=bearer(token))
+    assert r.status == 403
+    assert (await r.json())["error"] == f"{server_mod.PC_ONLY_SETTINGS['codeRun']} can only be changed on the PC itself."
+    assert backend._settings.get("codeRun") is not True
+    # The other three switches of 2.6 are the person's to change from any paired device.
+    r = await client.put("/api/settings", json={"tellTime": False, "chatSearch": False, "reminders": False},
+                         headers=bearer(token))
+    assert r.status == 200
+    r = await client.put("/api/settings", json={"codeRun": True}, headers=pc(client))
+    assert r.status == 200 and backend._settings["codeRun"] is True

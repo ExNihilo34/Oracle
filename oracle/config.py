@@ -59,6 +59,8 @@ class Paths:
     speech_dir: Path  # speech/<voice pack>/ (Oracle's voice: Kokoro and voices for other languages)
     folders_file: Path  # folders.json: the folders on this PC the model may work in (Oracle 2.4)
     folder_history_dir: Path  # folder-history/<changeId>/: old versions of files the model changed
+    reminders_file: Path  # reminders.json: what Oracle was asked to remind the person of (Oracle 2.6)
+    code_dir: Path  # code/: where the programs the model runs keep their files (Oracle 2.6)
 
     @classmethod
     def at(cls, root: os.PathLike | str) -> Paths:
@@ -85,6 +87,8 @@ class Paths:
             speech_dir=r / "speech",
             folders_file=r / "folders.json",
             folder_history_dir=r / "folder-history",
+            reminders_file=r / "reminders.json",
+            code_dir=r / "code",
         )
 
     @classmethod
@@ -204,6 +208,13 @@ def default_settings() -> dict[str, Any]:
         # Folders (Oracle 2.4): what Oracle asks about before the model changes files: "changes"
         # (changing, moving or deleting a file that exists) or "deletes" (only deleting). Only the PC.
         "folderAsk": "changes",
+        # Oracle's own tools (Oracle 2.6, oracle.tools.own): every ordinary chat has them.
+        "tellTime": True,  # each message tells the model the date and time it was sent
+        "chatSearch": True,  # the model can search earlier chats
+        "reminders": True,  # the model can set reminders, and Oracle shows them when they are due
+        # ... and it can run a Python program on this PC (asking first, every time). Off until
+        # the owner switches it on, and only the PC may.
+        "codeRun": False,
         # The Council (Oracle 2.3, oracle.council): several models answer together.
         "council": True,  # the Council button in the message box (each chat starts with its style "off")
         # Each style's lineup: its seats (a model, "" = the chat's own, and a role each), the chair

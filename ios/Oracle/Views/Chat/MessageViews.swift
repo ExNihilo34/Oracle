@@ -293,10 +293,10 @@ struct AssistantMessage: View {
 
     private var message: ChatMessage { row.message }
 
-    /// The id of the folder step of this reply that waits for an OK, or nil.
+    /// The id of the step of this reply that waits for an OK (a folder change, a program), or nil.
     private func askingStep(_ work: ChatMessage) -> String? {
         guard work.pending else { return nil }
-        return work.steps.first(where: { $0.kind == "folder" && $0.status == "waiting" })?.id
+        return work.steps.first(where: { $0.asksOnStep && $0.status == "waiting" })?.id
     }
 
     var body: some View {

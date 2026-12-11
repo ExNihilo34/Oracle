@@ -911,10 +911,12 @@ class Asks:
     def waiting(self, chat_id: str) -> list[str]:
         return [step for (cid, step) in self._waiting if cid == chat_id]
 
-    async def ask(self, chat_id: str, step_id: str, run_id: str) -> str:
+    async def ask(self, chat_id: str, step_id: str, run_id: str, *, once: bool = False) -> str:
         """Wait for the answer to the question of this step: "allow", "deny" or "timeout"
-        ("allow-all" counts as "allow" and holds for the rest of the reply)."""
-        if self.allowed_all(run_id):
+        ("allow-all" counts as "allow" and holds for the rest of the reply). ``once`` (Oracle
+        2.6, running a program): this question is asked every time: an earlier "Allow all"
+        doesn't answer it, and "allow-all" as its answer allows only this one."""
+        if not once and self.allowed_all(run_id):
             return "allow"
         key = (chat_id, step_id)
         old = self._waiting.pop(key, None)
@@ -931,6 +933,8 @@ class Asks:
                 del self._waiting[key]
             if not future.done():
                 future.cancel()
+        if answer == "allow-all" and once:
+            return "allow"
         if answer == "allow-all":
             self._all[run_id] = time.monotonic()
             for stale in [r for r, at in self._all.items() if time.monotonic() - at >= ALLOW_ALL_SECONDS]:

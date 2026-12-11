@@ -39,8 +39,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.exnihilo34.oracle
         PRODUCT_NAME: Oracle
-        MARKETING_VERSION: "2.5.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "2.6.0"
+        CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         SWIFT_STRICT_CONCURRENCY: minimal

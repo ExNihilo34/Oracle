@@ -15,6 +15,7 @@ export const PC_ONLY_SETTINGS = Object.freeze([
   'screenControl', 'screenConfirm', 'screenMaxActions', 'screenMaxMinutes', 'screenKeepDays',
   'voiceDevice',
   'folderAsk',
+  'codeRun',
 ]);
 
 /** The one line shown where a PC-only control would be. */

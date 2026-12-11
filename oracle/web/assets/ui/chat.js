@@ -12,7 +12,7 @@ import { openMenu, openPopover, confirmDialog } from './overlay.js';
 import { toast } from './toasts.js';
 import { createComposer, modelInfo } from './composer.js';
 import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workLabel, summaryParts, stepLine, sourceList,
-  sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon } from './steps.js';
+  sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon, asksOnStep } from './steps.js';
 import { webState, newChatTools, resetDraftTools } from './toolsmenu.js';
 import { newChatFolders } from './workfolders.js';
 import { effortBody, effortSupported, chatLevel, adoptLevel, resetDraftEffort, retryLabel, isLevel } from './effort.js';
@@ -1013,8 +1013,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         L.thinkText = labelKey;
         drawRowLabel(node, label, tools, steps);
       }
-      // A folder change waiting for an OK opens the work row once, so its buttons are in view.
-      const asking = tools && live ? steps.find((st) => st.kind === 'folder' && st.status === 'waiting') : null;
+      // A folder change or a program waiting for an OK opens the work row once, so its buttons are in view.
+      const asking = tools && live ? steps.find((st) => asksOnStep(st) && st.status === 'waiting') : null;
       if (asking && !node.opened?.has(asking.id)) {
         (node.opened ||= new Set()).add(asking.id);
         expanded.add(m.id);
@@ -2505,6 +2505,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     followWork();
   });
   on('status', () => { if (state.chat?.generating) scheduleRender(); });
+  // Oracle wrote into a chat by itself (a reminder that came due, ui/reminders.js): the open chat shows it.
+  document.addEventListener('oracle:chat-changed', (e) => {
+    const chat = state.chat;
+    if (chat?.id && chat.id === e.detail?.id && state.route.name === 'chat' && !chat.generating && !sending) reloadChat(chat.id);
+  });
   on('settings', syncRain);
   on('settings', () => {
     if (main.classList.contains('is-empty')) {

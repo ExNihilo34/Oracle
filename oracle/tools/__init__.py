@@ -42,7 +42,7 @@ class ToolSpec:
     name: str
     description: str
     parameters: dict  # JSON Schema: a flat object, at most six parameters (string / integer / enum only)
-    kind: str  # Step.kind: "search" | "page" | "files" | "screen"
+    kind: str  # Step.kind: "search" | "page" | "files" | "folder" | "screen" | "chats" | "memory" | "code" | "reminder"
 
     def openai(self) -> dict:
         """The entry for the ``tools`` array of an OpenAI-style chat request."""
@@ -139,6 +139,13 @@ class RunPlan:
     verify: Callable[[str], Awaitable[str]] | None = None  # the control-token check on the real tokenizer
     refresh: Callable[[], Awaitable[int]] | None = None  # re-read the context size after a reload
     session: Any = None  # async context manager held for the whole reply (a screen run)
+    # Oracle 2.6: every tool of the plan is one of Oracle's own (oracle.tools.own). Such a reply is
+    # an ordinary reply until a tool really runs: its links stay as the model wrote them.
+    own_only: bool = False
+    # Oracle 2.6: each user message of the request begins with the line that says when it was sent
+    # (oracle.tools.prompt.stamp_text); ``now`` is the PC's local time when the reply began.
+    stamps: bool = False
+    now: Any = None  # datetime | None
 
 
 class ToolProvider(Protocol):

@@ -37,6 +37,13 @@ struct ToolStep: Decodable, Equatable, Identifiable {
     var diff = ""
     var change = ""
     var undone = false
+    /// A code step (kind "code", Oracle 2.6): the program the model wants to run (shown before
+    /// the OK and after the run), what it printed, and the error it ended with.
+    var code = ""
+    var output = ""
+    var problem = ""
+    /// The step's question is asked every time: there is no "Allow all" for it.
+    var askOnce = false
 
     init(id: String, kind: String = "", status: String = "done", title: String = "", detail: String = "",
          result: String = "", error: String = "", at: Int? = nil, stage: String = "", seat: Int? = nil) {
@@ -54,6 +61,7 @@ struct ToolStep: Decodable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, tool, status, title, detail, result, error, ms, at, ask, acted, stage, seat, diff, change, undone
+        case code, output, problem, askOnce
     }
 
     init(from decoder: Decoder) throws {
@@ -79,6 +87,10 @@ struct ToolStep: Decodable, Equatable, Identifiable {
         diff = c.value(.diff, default: "")
         change = c.value(.change, default: "")
         undone = c.value(.undone, default: false)
+        code = c.value(.code, default: "")
+        output = c.value(.output, default: "")
+        problem = c.value(.problem, default: "")
+        askOnce = c.value(.askOnce, default: false)
     }
 
     /// The status as it is drawn: an unknown one counts as finished.
@@ -88,6 +100,9 @@ struct ToolStep: Decodable, Equatable, Identifiable {
     var isActive: Bool { status == "running" || status == "waiting" }
 
     var failed: Bool { status == "error" || status == "refused" }
+
+    /// A step that asks with buttons on the step itself: a change in a folder, a program to run.
+    var asksOnStep: Bool { kind == "folder" || kind == "code" }
 
     /// The SF Symbol for the step's kind; an unknown kind gets the generic one.
     var symbol: String {
@@ -102,6 +117,14 @@ struct ToolStep: Decodable, Equatable, Identifiable {
             return "display"
         case "council":
             return "person.3"
+        case "chats":
+            return "bubble.left.and.bubble.right"
+        case "memory":
+            return "bookmark"
+        case "code":
+            return "terminal"
+        case "reminder":
+            return "clock"
         default:
             return "wrench.and.screwdriver"
         }

@@ -985,6 +985,32 @@ def test_extract_flag_reads_one_file_and_starts_nothing_else(start_env, monkeypa
     assert m.main(["--extract", "only-a-source"]) == 2
 
 
+@pytest.mark.parametrize("from_argv", [False, True])
+def test_run_code_flag_runs_one_program_and_starts_nothing_else(start_env, monkeypatch, tmp_path, from_argv):
+    """``Oracle.exe --run-code <program> <result> <folder>`` (Oracle 2.6): the child that runs a
+    program a model wrote. No data folder, no log, no single-instance check, no tray, no window."""
+    env = start_env
+    env.fake_app()
+    source = tmp_path / "program.py"
+    source.write_text("print(6 * 7)", encoding="utf-8")
+    result = tmp_path / "result.json"
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(tmp_path)  # (the program's folder becomes the working folder: put back after the test)
+    monkeypatch.syspath_prepend(str(work))
+    args = ["--run-code", str(source), str(result), str(work)]
+    if from_argv:
+        monkeypatch.setattr(sys, "argv", ["Oracle.exe", *args])
+    assert m.main(None if from_argv else args) == 0
+    assert json.loads(result.read_text(encoding="utf-8")) == {"output": "42\n", "error": "", "truncated": False}
+    assert env.instances == [] and env.trays == [] and env.apps == [] and env.opened == [] and env.errors == []
+    assert not env.home.exists()
+    assert m.main(["--run-code", "only-a-program"]) == 2
+    from oracle import coderun
+
+    assert m.CODE_FLAG == coderun.FLAG
+
+
 def test_headless_runs_without_a_tray_until_asked_to_quit(start_env):
     env = start_env
     env.fake_app()

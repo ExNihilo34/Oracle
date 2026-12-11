@@ -898,6 +898,64 @@ def check_voice(c: Client, home: Path) -> dict:
             "dictationSeconds": took, "text": text[:300]}
 
 
+CODE_PROGRAM = """\
+import importlib, json, sqlite3, statistics
+from datetime import datetime
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+missing = []
+for name in json.loads(NAMES):
+    try:
+        importlib.import_module(name)
+    except Exception as exc:
+        missing.append(f"{name}: {type(exc).__name__}")
+print("missing:", missing)
+print("sum:", sqlite3.connect(":memory:").execute("select 6 * 7").fetchone()[0], statistics.mean([1, 2, 3]),
+      Decimal("0.1") + Decimal("0.2"))
+print("lisbon:", datetime(2026, 7, 1, 12, 0, tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo("Europe/Lisbon")).hour)
+open("made.txt", "w", encoding="utf-8").write("made by the program")
+"""
+
+
+def check_code_runner(exe: Optional[str]) -> dict:
+    """Oracle 2.6: the one-shot mode that runs a program a model wrote (``--run-code``), started
+    the way Oracle starts it. In the built app this is the real test that the standard library
+    and the time zones a program may ask for are inside Oracle.exe."""
+    sys.path.insert(0, str(ROOT))
+    try:
+        from oracle import coderun
+    finally:
+        sys.path.pop(0)
+    names = [*coderun.STDLIB_MODULES, *coderun.STDLIB_PACKAGES, "xml.etree.ElementTree", "urllib.request",
+             "http.client", "email.message", "concurrent.futures", "collections.abc", "html.parser", "json.decoder"]
+    work = Path(tempfile.mkdtemp(prefix="oracle-e2e-code-"))
+    try:
+        program, result, folder = work / "program.py", work / "result.json", work / "code"
+        folder.mkdir()
+        program.write_text(f"NAMES = {json.dumps(json.dumps(names))}\n" + CODE_PROGRAM, encoding="utf-8")
+        cmd = [exe, coderun.FLAG] if exe else [sys.executable, "-m", "oracle", coderun.FLAG]
+        t = time.monotonic()
+        done = subprocess.run([*cmd, str(program), str(result), str(folder)], cwd=str(ROOT), env=oracle_env(),
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False)
+        seconds = round(time.monotonic() - t, 2)
+        if done.returncode != 0 or not result.is_file():
+            raise Fail(f"--run-code ended with code {done.returncode} and "
+                       f"{'a' if result.is_file() else 'no'} result: {_short(done.stderr.decode('utf-8', 'replace'))}")
+        found = json.loads(result.read_text(encoding="utf-8"))
+        output = found.get("output") or ""
+        if found.get("error"):
+            raise Fail(f"the program failed: {_short(found['error'])}")
+        for needed in ("missing: []", "sum: 42 2 0.3", "lisbon: 13"):
+            if needed not in output:
+                raise Fail(f"the program's output lacks {needed!r}: {_short(output)}")
+        if (folder / "made.txt").read_text(encoding="utf-8") != "made by the program":
+            raise Fail("the program's file isn't in its working folder")
+        return {"seconds": seconds, "modules": len(names)}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def check_features(c: Client, step, *, model_id: str, source: bool) -> None:
     """Step 5 of run(): the 2.0 features with the real model. ``source``: Oracle runs from the
     source tree (in toolkit test mode). The first of TINY_MODELS must use tools and think."""
@@ -1325,6 +1383,7 @@ def run(args: argparse.Namespace) -> dict:
         if not st.get("firstRun"):
             raise Fail("a fresh data folder should start in first-run mode")
         step("web app", **check_web_app(c))
+        step("2.6 code runner", **check_code_runner(args.exe))
 
         # 2. engine
         t = time.monotonic()

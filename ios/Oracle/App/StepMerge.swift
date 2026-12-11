@@ -14,6 +14,18 @@ enum StepMerge {
     static let folderAnswers: [(answer: String, label: String)] = [
         ("allow", "Allow"), ("allow-all", "Allow all in this reply"), ("deny", "Don’t allow"),
     ]
+    /// The answers to a code step (Oracle 2.6): asked before every run, so there is no "all".
+    static let codeAnswers: [(answer: String, label: String)] = [
+        ("allow", "Run it"), ("deny", "Don’t run"),
+    ]
+    /// What the person reads above those two buttons (the web app says the same).
+    static let codeCaution = "A program can read, change and delete files on the PC and use the internet. "
+        + "Run it only if you trust what this reply is doing."
+
+    /// The buttons of a step that asks on the step itself.
+    static func answers(for step: ToolStep) -> [(answer: String, label: String)] {
+        step.kind == "code" || step.askOnce ? codeAnswers : folderAnswers
+    }
 
     // MARK: Merging stream events
 
@@ -117,7 +129,7 @@ enum StepMerge {
     /// The line of a step while it runs: "Searching the web…", "Reading example.org…".
     static func activeLabel(_ step: ToolStep) -> String {
         if step.status == "waiting" {
-            if step.kind == "folder" { return folderWaiting }
+            if step.asksOnStep { return folderWaiting }
             return step.kind == "screen" ? screenWaiting : "Waiting for your answer on the bar…"
         }
         let title = step.title.trimmingCharacters(in: .whitespacesAndNewlines)

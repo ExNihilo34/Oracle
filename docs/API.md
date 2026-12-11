@@ -74,6 +74,7 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/workfolders` | folders the model may work in are added on the PC only |
 | `PATCH /api/workfolders/{id}` with `"access": "edit"` | `For your security, Oracle can only be allowed to change files on the PC itself. …` Lowering to `read`, renaming and `DELETE` are fine. |
 | `PUT /api/settings` changing `folderAsk` | when Oracle asks before it changes a file |
+| `PUT /api/settings` changing `codeRun` | whether a model may run programs on the PC (2.6) |
 
 The settings list is `PC_ONLY_SETTINGS` in `oracle/gateway/server.py`, and the web app keeps the
 same list in `assets/ui/access.js` (a test compares them).
@@ -133,7 +134,9 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
   [Oracle's voice](#oracles-voice-and-voice-conversations-22)) and `"messages"` (edit, delete,
   versions and reactions, [Message actions](#message-actions-22)). Oracle 2.3 adds `"council"`
   (the Council button and a reply's council, [The council](#the-council-23)). Oracle 2.4 adds
-  `"context"` (the Context button, [Context size](#context-size-24)).
+  `"context"` (the Context button, [Context size](#context-size-24)). Oracle 2.6 adds
+  `"ownTools"` (searching the text of chats, reminders, running programs and the date and time,
+  [Oracle's own tools](#oracles-own-tools-26)).
 * `model.tools`: present once the loaded model was asked whether it can use tools; absent = not
   known yet (leave the switches usable; the PC decides when a message is sent).
   `model.contextSize`: the real context size of the loaded model. `model.contextSetting` (2.4):
@@ -901,6 +904,75 @@ characters); a client shows both with the three answers. With no answer in 10 mi
 doesn't happen. A step that changed something has `change` (the id for Undo) and `diff`.
 `stepsSummary` adds `Looked in your folders`, `Changed 2 files`, `Moved a file`, `Deleted a file`.
 A folder is never used while screen control is on in the chat, or by council seats.
+
+## Oracle's own tools (2.6)
+
+Listed in `Status.features` as `"ownTools"`. In every ordinary chat (not a project chat or a
+thread, not a council seat, not a screen run) a model that can call tools and has at least 12,000
+tokens of context gets these tools without any switch in the chat. Each group has a setting:
+
+| Setting | Default | Tools | What they do |
+|---|---|---|---|
+| `chatSearch` | `true` | `search_chats` | Looks for words in the person's earlier chats. A chat outside a project searches the chats outside projects; a chat in a project searches that project's chats. |
+| `memory` (2.1) | `true` | `remember`, `recall` | Saves a lasting line in Oracle's memory the moment the person asks, and looks up what is saved. In a project chat `remember` can save to the project's memory. |
+| `reminders` | `true` | `set_reminder`, `list_reminders`, `cancel_reminder` | See Reminders below. |
+| `codeRun` | `false`, PC only | `run_python` | Runs a short Python program on the PC (standard library only, 2 minutes at most) and returns what it printed. The person is asked before **every** run. |
+| `tellTime` | `true` | none | Each message of the user in the request to the model begins with a line like `[Thursday, 10 December 2026, 9:23 PM]` (the PC's local time). The chat itself is stored and returned without it. |
+
+A reply that only has these tools is an ordinary reply: no `notices`, the model's own sampling,
+the whole context. Its steps have `kind` `"chats"`, `"memory"`, `"code"` or `"reminder"`.
+
+**Code steps.** A `run_python` step is `"waiting"` with `ask` (the question), `code` (the whole
+program, at most 10,000 characters and 300 lines) and `"askOnce": true` before it runs. A client
+shows the program and two answers, sent with `POST /api/chats/{id}/steps/{step}/answer` as for a
+folder step: `"allow"` or `"deny"` (`"allow-all"` is taken as `"allow"` for this one program
+only). No answer in 10 minutes means no. Afterwards the step keeps `code` and gains `output`
+(what the program printed, at most 4,000 characters) and `problem` (the error it ended with).
+A program is not sandboxed: it runs as the person who runs Oracle, in the `code` folder of
+Oracle's data folder, which is why there is no "always allow".
+
+**Searching chats.** `GET /api/chats/search?q=<words>` → at most 40 entries, best first, one per
+chat (every chat except project chats and threads):
+
+```json
+[{"chatId": "8f3c…", "title": "Roof", "updatedAt": "2026-12-01T10:00:00.000Z", "messageId": "m…",
+  "role": "assistant", "createdAt": "2026-12-01T10:01:00.000Z", "inTitle": false,
+  "snippet": "For a pitched roof, 20 cm of mineral wool is a good target."}]
+```
+
+A message matches when it has every word (whole words, any case); when none does, messages with
+at least half of the words match. `inTitle: true` marks a chat found by its title alone
+(`messageId` is then `""`). `q` is at most 200 characters; an empty `q` answers `[]`.
+
+**Reminders.** `GET /api/reminders` →
+
+```json
+{"enabled": true, "version": 7,
+ "waiting": [{"id": "a1b2c3d4e5f6", "message": "Call the dentist", "at": "2026-12-24T17:00:00Z",
+              "chatId": "8f3c…", "chatTitle": "Dentist", "state": "waiting"}],
+ "shown":   [{"id": "…", "message": "Tea", "at": "…", "chatId": "…", "chatTitle": "…", "state": "shown",
+              "shownAt": "2026-12-10T05:00:01Z", "seen": false, "late": false}]}
+```
+
+`waiting` is sorted by time, `shown` (kept for a week) newest first. Times are UTC.
+
+| Route | Answer |
+|---|---|
+| `DELETE /api/reminders/{id}` | `{"ok": true}`; `404` when it isn't in the list any more. |
+| `POST /api/reminders/{id}/seen` | `{"ok": true}`: the person closed the reminder; no window shows it again. |
+
+When a reminder is due, Oracle (which must be running; a reminder that came due while it was
+closed is shown at the next start, marked `late`) does three things: it appends a message to the
+chat the reminder was set in (`role` `"assistant"`, `content` `**Reminder:** <message>`, and the
+key `reminder` with the reminder's id; while a reply is being written there it waits for it),
+it shows a Windows notification, and it changes `Status.reminders`:
+
+| Where | Key | Meaning |
+|---|---|---|
+| `Status` | `reminders` | `{"version", "unseen"}`: `version` changes with every change of the list; `unseen` is how many shown reminders nobody has closed. Load `GET /api/reminders` again when either changes. |
+| `Message` | `reminder` | The id of the reminder this message is. Such a message is not a reply: `regenerate` on it gets `400`; deleting it is fine. |
+
+Reminders are made by the model's `set_reminder` tool; there is no route to add one.
 
 ## The council (2.3)
 

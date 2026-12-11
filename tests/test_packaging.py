@@ -689,7 +689,7 @@ def test_installer_check_refuses_a_pc_that_already_has_oracle(tmp_path, monkeypa
 
 def test_built_app_bundles_the_web_app_and_the_modules_the_launcher_imports_late():
     spec = (ROOT / "packaging" / "oracle.spec").read_text(encoding="utf-8")
-    assert re.search(r'datas=\[\(str\(ROOT / "oracle" / "web"\), "oracle/web"\)\]', spec)
+    assert re.search(r'datas=\[\(str\(ROOT / "oracle" / "web"\), "oracle/web"\)[,\]]', spec)
     hidden = re.search(r"hiddenimports=\[(.*?)\]", spec, re.S)
     assert hidden and {"oracle.main", "oracle.app", "oracle.gateway", "oracle.remote"} <= set(
         re.findall(r'"([^"]+)"', hidden.group(1)))
@@ -915,6 +915,25 @@ def test_pdf_reading_is_pinned_and_bundled():
         re.findall(r'"([^"]+)"', hidden.group(1)))
     assert '*collect_submodules("pypdf")' in hidden.group(1)
     assert re.search(r"from PyInstaller\.utils\.hooks import .*\bcollect_submodules\b", spec)
+
+
+def test_the_program_that_runs_code_has_the_standard_library_and_the_time_zones():
+    """Oracle 2.6: Oracle.exe --run-code runs programs that import parts of Python's standard
+    library Oracle itself never uses, so the build names them; and tzdata, because Windows has
+    no time zone files for zoneinfo."""
+    spec = (ROOT / "packaging" / "oracle.spec").read_text(encoding="utf-8")
+    hidden = re.search(r"hiddenimports=\[(.*?)\],\n    excludes", spec, re.S)
+    assert hidden and '"oracle.coderun"' in hidden.group(1)
+    for needed in ("*STDLIB_MODULES", "for package in STDLIB_PACKAGES", '*collect_submodules("tzdata")'):
+        assert needed in hidden.group(1), needed
+    assert "from oracle.coderun import STDLIB_MODULES, STDLIB_PACKAGES" in spec
+    assert '*collect_data_files("tzdata")' in spec
+    assert "tzdata" in _locked() and any(r.startswith("tzdata>=") for r in _requirements("requirements.txt"))
+    # Nothing the build leaves out on purpose is promised to programs.
+    excluded = set(re.findall(r'"([^"]+)"', re.search(r"excludes=\[(.*?)\]", spec, re.S).group(1)))
+    from oracle import coderun
+
+    assert not excluded & {*coderun.STDLIB_MODULES, *coderun.STDLIB_PACKAGES}
 
 
 def test_pyproject_and_requirements_name_the_same_dependencies():

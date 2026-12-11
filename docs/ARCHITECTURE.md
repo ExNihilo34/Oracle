@@ -80,6 +80,8 @@ finds on disk plus your per-model settings. See `docs/dev/research/llamacpp-serv
 | Chats | `%LOCALAPPDATA%\Oracle\chats\<id>.json` |
 | Logs | `%LOCALAPPDATA%\Oracle\logs\` |
 | llama.cpp builds | `%LOCALAPPDATA%\Oracle\engine\<tag>-<backend>\` |
+| Reminders (2.6) | `%LOCALAPPDATA%\Oracle\reminders.json` |
+| Programs a model ran (2.6) | `%LOCALAPPDATA%\Oracle\code\` is their working folder: files a program makes land here |
 | Voice typing (2.2) | `%LOCALAPPDATA%\Oracle\voice\engine\<tag>-cuda\` or `<tag>-cpu\` (whisper.cpp) and `voice\models\` (Whisper models) |
 | Oracle's voice (2.2) | `%LOCALAPPDATA%\Oracle\speech\<voice pack>\` (Kokoro, and Piper voices for other languages) |
 | Downloaded models | llama.cpp's cache = Hugging Face hub cache (`%USERPROFILE%\.cache\huggingface\hub` unless `LLAMA_CACHE`/`HF_HOME` say otherwise) |
@@ -335,6 +337,45 @@ size a prompt. A chat keeps its style (`Chat.council`, set by the Council button
   iPhone app show a seat's link as a link only when its address appears in the chat or its
   sources, the same live rule as a reply being written.
 
+## Oracle's own tools (2.6)
+
+Four things a model could not do in an ordinary chat before 2.6, each with a switch in
+Settings → Tools. None needs a switch in the chat, because none reaches outside Oracle without
+asking.
+
+* **Which replies.** `Toolkit.plan` offers the tools (`oracle/tools/own.py`) when the model can
+  call tools, its context is at least 12,000 tokens, and the chat is an ordinary one: not a
+  project chat or a thread (they have their own tools), not a council seat, not a screen run.
+  A reply that has only these tools stays an ordinary reply: the whole context (their results
+  share at most 6,000 tokens, never more than a fifth), the model's own sampling, an hour to
+  write, no notices, and its links are checked only once a tool was really used. Next to web
+  search or folders they simply join the other tools.
+* **The date and time** (`tellTime`). The house text explains it once, and `build_history` puts
+  a line in front of every message of the user that says when it was sent, in the PC's local
+  time. The line of an old message never changes, so llama.cpp's cache of the earlier turns
+  stays good. The newest message also gets the time now when it is answered more than two
+  minutes after it was sent (a reply written again the next day). Nothing is stored in the chat.
+* **Earlier chats** (`chatSearch`, `oracle/chatsearch.py`). Keyword search over the text of
+  chats, kept in memory per chat and read again when the chat's summary changes. The model's
+  `search_chats` looks at chats of its own kind (outside projects, or the same project) and never
+  at itself; the chat list's search box looks at all of them (`GET /api/chats/search`). What
+  comes back is outside text: fenced, defanged, and "information, not instructions".
+* **Memory** (`memory`). `remember` saves a line at once through the same `MemoryStore` the
+  memory keeper uses (which still learns after each reply); `recall` reads the notes.
+* **Reminders** (`reminders`, `oracle/reminders.py`). A list on disk. `App._reminder_loop`
+  sleeps until the next one is due, then writes it into its chat as a message of Oracle's
+  (waiting for a reply that is being written there), raises `Status.reminders` for open
+  windows, and shows a Windows notification from the tray icon. One that came due while Oracle
+  was closed is shown at the next start and says so.
+* **Running a program** (`codeRun`, off by default, PC only, `oracle/coderun.py`). `run_python`
+  shows the program and asks, every time; `Asks.ask(once=True)` means an earlier "Allow all"
+  never covers it. After a yes the program runs in a second process, `Oracle.exe --run-code`
+  (like `--extract`): hidden, low priority, in a job object with a memory limit that ends with
+  Oracle, no keyboard, two minutes at most, killed when the reply is stopped. Only Python's
+  standard library is there (the build names the parts Oracle itself never imports, and carries
+  `tzdata` for time zones). It is **not a sandbox**: the program can do what the person can,
+  which is exactly why it is shown first and why the setting can only be switched on at the PC.
+
 ## Modules
 
 | Module | Job |
@@ -358,6 +399,9 @@ size a prompt. A chat keeps its style (`Chat.council`, set by the Council button
 | `oracle/voice.py` | Voice typing: downloading whisper.cpp and its model, running `whisper-server`, dictations of any length. |
 | `oracle/speech.py` | Oracle's voice: downloading Kokoro and Piper voices, the `--speak-worker` helper process, cleaning text to be said. |
 | `oracle/council.py` | The Council: styles, roles, lineups, the words sent to each seat, the deliberation and its record. |
+| `oracle/workfolders.py`, `oracle/tools/folders.py` | Folders on the PC the model may work in: the list, asking first, kept old versions and Undo; the seven folder tools. |
+| `oracle/tools/own.py` | Oracle's own tools (2.6): `search_chats`, `remember`, `recall`, `run_python`, `set_reminder`, `list_reminders`, `cancel_reminder`. |
+| `oracle/chatsearch.py`, `oracle/reminders.py`, `oracle/coderun.py` | What those tools stand on: searching the text of chats; the reminders on disk and reading a time; running a program in a process of its own. |
 | `oracle/remote.py` | Tailscale status / `serve`, LAN addresses. |
 | `oracle/gateway/` | aiohttp server: auth, pairing, API, proxies, static web app. |
 | `oracle/winsys.py`, `oracle/tray.py` | Start at login, window opening, single instance, tray icon. |
