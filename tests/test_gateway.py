@@ -1913,6 +1913,29 @@ async def test_events_status_immediately_on_change_and_pings(client, backend, mo
     assert not backend.subscriptions  # the subscription is closed after the client leaves
 
 
+async def test_the_pcs_app_window_is_counted_while_it_listens(client):
+    """After an update the new Oracle opens no second window while the old one is back (main.py)."""
+    state = client.server.app[server_mod.STATE_KEY]
+    tab = await client.get("/api/events")  # an ordinary browser tab: not counted
+    await SSE(tab).block()
+    assert state.app_windows == 0
+    tok, _ = await paired(client)
+    phone = await client.get("/api/events?w=app", headers=bearer(tok))  # only the PC's own window counts
+    await SSE(phone).block()
+    assert state.app_windows == 0
+    window = await client.get("/api/events?w=app")
+    await SSE(window).block()
+    assert state.app_windows == 1
+    window.close()
+    for _ in range(100):
+        if state.app_windows == 0:
+            break
+        await asyncio.sleep(0.02)
+    assert state.app_windows == 0
+    tab.close()
+    phone.close()
+
+
 async def test_events_requires_auth(client):
     assert (await client.get("/api/events", headers=remote())).status == 401
 

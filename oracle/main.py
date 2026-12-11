@@ -57,6 +57,9 @@ MSG_START_FAILED = ("Oracle couldn't start.\n\n{reason}\n\n"
                     "Restart the PC and try again. If it still doesn't start, details are in "
                     "the log:\n{log}")
 MSG_CRASHED = "Oracle stopped because of an unexpected error. Details are in the log:\n{log}"
+# After an update the app window from before reloads itself once Oracle answers again (it retries
+# every second while an update installs): wait this long for it before opening another one.
+WINDOW_RETURN_SECONDS = 20.0
 PROBE_TIMEOUT = 2.0  # seconds to wait for whatever holds Oracle's port to say what it is
 
 # The PC is kept awake while a reply is being written and, unless the "keepAwake" setting is
@@ -355,7 +358,7 @@ class Runner:
         self.ready.set()
         if self._quit_asked.is_set():  # Quit came while Oracle was still starting
             self.app.quit_event.set()
-        elif self._should_open_window():
+        elif self._should_open_window() and not await self._window_came_back():
             await asyncio.to_thread(self.open_ui, "")
         awake = asyncio.ensure_future(self._keep_awake_loop())
         try:
@@ -386,6 +389,25 @@ class Runner:
             if display:
                 keep_display_on(False)
             self.keep_awake.close()
+
+    async def _window_came_back(self, timeout: float = WINDOW_RETURN_SECONDS) -> bool:
+        """Just updated: True once the app window from before the update is connected again (it
+        reloads itself as the new version), so that no second window opens. False at once on any
+        other start, and after ``timeout`` when no window comes back (it had been closed)."""
+        app = self.app
+        updater = getattr(app, "updater", None)
+        gateway = getattr(app, "gateway", None)
+        if app is None or gateway is None or not getattr(updater, "just_updated", False):
+            return False
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while True:
+            if gateway.app_windows() > 0:
+                log.info("the app window from before the update is back; not opening another")
+                return True
+            if loop.time() >= end or app.quit_event.is_set():
+                return False
+            await asyncio.sleep(0.25)
 
     def _should_open_window(self) -> bool:
         if self.args.headless or self.args.no_window:

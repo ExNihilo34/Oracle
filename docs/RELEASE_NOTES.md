@@ -1,18 +1,19 @@
-# Oracle v2.5.0
+# Oracle v2.5.1
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.5 lets Oracle
+Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.5.1 makes sure
+that after Oracle updates itself, only the new version's window is open. Version 2.5 lets Oracle
 **work with files in folders on your PC**: read them, find things in them and, if you allow it,
 change them, always asking you first and with Undo. It also has the **Context** button from 2.4.
 Everything still runs on your own PC, with no account and nothing to pay for. Nothing has to be
 set up again.
 
 **Download**
-* `Oracle-Setup-v2.5.0.exe`: the installer (recommended). Oracle isn't signed with a paid
+* `Oracle-Setup-v2.5.1.exe`: the installer (recommended). Oracle isn't signed with a paid
   certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.5.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
+* `Oracle-v2.5.1-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
   copy tells you about new versions but doesn't install them: download the new zip when it says
   so.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
@@ -21,6 +22,18 @@ Already have Oracle 2.1.1 or later? It installs this update by itself (**Setting
 Updates** shows it). From an older version, run the new installer over it: there is no need to
 uninstall or quit Oracle first, and your chats, projects, models, settings and paired devices
 are kept. If you built the native iPhone app, build it again from this release with Xcode.
+
+**What's fixed in 2.5.1**
+
+One window after an update
+* **The window from before the update now loads the new version by itself**, also when it shows
+  **Settings → About**, where **Install** is clicked. Before, it stayed on the old version's page
+  (About still said the old number) while the new Oracle opened a second window next to it.
+* **No second window.** The new Oracle waits a few seconds for the window from before to come back
+  and opens a new one only if there was none. While an update installs, the window looks for Oracle
+  every second, so it is back as soon as the new version runs.
+* This takes effect from the next update after 2.5.1: the update *to* 2.5.1 may still leave the
+  old window open one last time. Close it with the **×** in its corner.
 
 **What's new in 2.5**
 

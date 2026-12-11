@@ -1340,3 +1340,45 @@ def test_the_built_app_bundles_screen_control():
     spec = (ROOT / "packaging" / "oracle.spec").read_text(encoding="utf-8")
     hidden = spec.split("hiddenimports=[", 1)[1].split("]", 1)[0]
     assert '"oracle.screen"' in hidden and '"oracle.winscreen"' in hidden
+
+
+# ---------------------------------------------------------------------------
+# After an update: the window from before comes back instead of a second one opening
+# ---------------------------------------------------------------------------
+
+
+class _Windows:
+    """The gateway's count of connected app windows, which may change while the runner waits."""
+
+    def __init__(self, counts):
+        self.counts = list(counts)
+
+    def app_windows(self) -> int:
+        return self.counts.pop(0) if len(self.counts) > 1 else self.counts[0]
+
+
+def _updated_runner(tmp_path, *, just_updated: bool, counts) -> m.Runner:
+    runner = m.Runner(argparse.Namespace(), Paths.at(tmp_path), m._RingHandler())
+    runner.app = types.SimpleNamespace(updater=types.SimpleNamespace(just_updated=just_updated),
+                                       gateway=_Windows(counts), quit_event=asyncio.Event())
+    return runner
+
+
+async def test_after_an_update_the_old_window_coming_back_means_no_second_one(tmp_path):
+    runner = _updated_runner(tmp_path, just_updated=True, counts=[0, 0, 1])
+    assert await runner._window_came_back(timeout=5) is True
+
+
+async def test_after_an_update_with_no_window_open_one_opens_after_the_wait(tmp_path):
+    runner = _updated_runner(tmp_path, just_updated=True, counts=[0])
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    assert await runner._window_came_back(timeout=0.3) is False
+    assert loop.time() - started >= 0.3
+
+
+async def test_an_ordinary_start_opens_the_window_without_waiting(tmp_path):
+    runner = _updated_runner(tmp_path, just_updated=False, counts=[1])  # even with a window open
+    assert await runner._window_came_back(timeout=5) is False
+    runner.app = None
+    assert await runner._window_came_back(timeout=5) is False

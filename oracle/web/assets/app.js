@@ -4,7 +4,7 @@
 import { api, connectEvents, onUnauthorized } from './api.js';
 import { h, mark, isPhone, coarsePointer, storage } from './ui/dom.js';
 import { state, set, on, navigate } from './ui/store.js';
-import { initTooltips, closePopover, popoverOpen, dialogOpen } from './ui/overlay.js';
+import { initTooltips, closePopover, popoverOpen, dialogOpen, dialogCount } from './ui/overlay.js';
 import { createSidebar } from './ui/sidebar.js';
 import { createMain } from './ui/chat.js';
 import { refreshChats, chatTitle } from './ui/chatops.js';
@@ -17,9 +17,9 @@ import { mountPairing } from './ui/pairing.js';
 import { mountOnboarding } from './ui/onboarding.js';
 import { initScreenUI } from './ui/screenbar.js';
 import { initFolderUI } from './ui/workfolders.js';
-import { coverShown, rememberAppWindow } from './ui/screenstate.js';
+import { coverShown, rememberAppWindow, isAppWindow } from './ui/screenstate.js';
 import { mountArtifactPanel } from './ui/artifacts.js';
-import { initUpdateNotices } from './ui/updates.js';
+import { initUpdateNotices, reloadSafe, updateInstalling } from './ui/updates.js';
 import { toast } from './ui/toasts.js';
 
 const appEl = document.getElementById('app');
@@ -367,6 +367,9 @@ function startEvents() {
   stopEvents();
   let lost = false;
   events = connectEvents({
+    // The PC's own app window says so: after an update the new Oracle then doesn't open another.
+    path: isAppWindow() ? '/api/events?w=app' : '/api/events',
+    quick: () => updateInstalling(state.status),
     onStatus: (status) => set({ status }),
     onConnection: (connection) => {
       set({ connection });
@@ -571,8 +574,11 @@ function buildShell() {
     initUpdateNotices({
       on, state, toast, navigate, storage,
       // Oracle was updated while this page was open: load the new page at once, unless that would
-      // throw away a dialog or words being typed.
-      canReloadNow: () => !dialogOpen() && ![...document.querySelectorAll('textarea')].some((t) => t.value.trim()),
+      // throw away a dialog or words being typed (Settings → About, where Install is, is fine).
+      canReloadNow: () => reloadSafe({
+        dialogs: dialogCount(), settings: settingsOpen(), settingsGuarded: !!settingsGuardedPage(),
+        typing: [...document.querySelectorAll('textarea')].some((t) => t.value.trim()),
+      }),
     });
     initDrawerGestures(sidebar.el, scrim);
     on('sidebarCollapsed drawerOpen', syncSidebar);

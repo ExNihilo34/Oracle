@@ -2128,21 +2128,18 @@ async function appUpdates(browser, base) {
     await pane.getByRole('button', { name: 'Install update' }).click();
     const dlg = page.locator('.dialog', { hasText: `Update Oracle to ${next}?` });
     await dlg.waitFor();
+    const reloaded = page.waitForEvent('load', { timeout: 20000 });
     await dlg.getByRole('button', { name: 'Update now' }).click();
     await pane.locator('.progress').first().waitFor();
     await pane.getByText(`Installing Oracle ${next}`, { exact: false }).waitFor();
-    // The PC now runs the new version; the settings dialog is open, so the page offers to reload.
-    await page.locator('.toast', { hasText: `Oracle is now version ${next}` }).waitFor();
+    // The PC now runs the new version. Settings → About is open, but it holds nothing unsaved, so
+    // the page loads the new version at once (before 2.5.1 it stayed on the old one, which left
+    // the old version's window open next to the new one) and opens again where it was.
+    await reloaded;
+    await pane.locator('.about-version', { hasText: `Version ${next}` }).waitFor();
     await pane.getByText('You have the newest version.', { exact: false }).waitFor();
     await pane.getByText(`Go back to ${was}`).waitFor();
     await shot(page, P, 'updated');
-    await page.keyboard.press('Escape');
-    await page.locator('.settings').waitFor({ state: 'detached' });
-    // The next status update finds nothing open and nothing typed: the page loads the new version.
-    const reloaded = page.waitForEvent('load');
-    await postJSON(base, '/api/app-update/check');
-    await reloaded;
-    await page.locator('.composer-input').waitFor();
     // The new page says once what happened, with a way to what's new.
     const note = page.locator('.toast', { hasText: `Oracle was updated to ${next}.` });
     await note.waitFor();
