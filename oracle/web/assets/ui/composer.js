@@ -92,7 +92,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   const pills = toolPills();
   // Thinking: Auto / Off / Low / Medium / High for this chat (ui/effortpicker.js), left of the model button.
   const effort = effortButton({ openModelPicker: () => openModelPicker(modelBtn, { placement: 'top-end' }) });
-  // Context size of the model (Auto / 4K ... / Max; ui/contextpicker.js), left of Thinking.
+  // Context size of the model (Auto / 8K ... / Max; ui/contextpicker.js), left of Council.
   const context = contextButton();
   // Council: Off or one of the six styles for this chat (ui/councilpicker.js), left of Thinking.
   const council = councilButton();
@@ -116,7 +116,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   // Voice conversations: in Send's place while the box is empty.
   const talkRing = h('span', { class: 'mic-ring', hidden: true });
   const talkBtn = h('button', { type: 'button', class: 'talk-start', hidden: true, 'aria-label': TALK_T.talk, 'data-tip': TALK_T.talkTip }, icon('waveform', 18), talkRing);
-  const bar = h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, council.el, context.el, effort.el, modelBtn, micBtn, queueBtn, sendBtn, talkBtn);
+  const bar = h('div', { class: 'composer-bar' }, attachBtn, fileInput, h('div', { class: 'grow' }), pills.el, context.el, council.el, effort.el, modelBtn, micBtn, queueBtn, sendBtn, talkBtn);
   const form = h('form', { class: 'composer', novalidate: true, 'aria-label': 'Message' },
     thumbs, textarea, bar, dictBar);
   const statusEl = h('div', { class: 'composer-status', 'aria-live': 'polite' });

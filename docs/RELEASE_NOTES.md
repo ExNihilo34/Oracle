@@ -50,7 +50,7 @@ For apps that use Oracle's API (2.5)
 **New in 2.4** (if you skipped it)
 
 Context size in the message box
-* **The Context button** (next to **Thinking**) shows how much of the chat the model can see at
+* **The Context button** (next to **Council** and **Thinking**) shows how much of the chat the model can see at
   once, for example **16K**. Tap it to choose **Auto** (Oracle picks a size that fits your PC),
   8K, 16K, 32K, 64K, 128K, 256K or **Max**. Only the sizes the model takes are offered, and
   **Max** shows the model's own limit.
@@ -62,8 +62,7 @@ Context size in the message box
 * The same setting is still in **Settings → Models → (a model) → Context size**.
 
 On your phones
-* Home Screen app: the Context button too (its icon alone on a narrow phone; the size is in the
-  menu).
+* Home Screen app: the Context button too; on a phone it is **+ → Context size**.
 * Native iPhone app (build it again from this release with Xcode): the Context button in the
   message box.
 * Oracle for Android 1.1.0 (updates itself): **+ → For this model → Context size**.

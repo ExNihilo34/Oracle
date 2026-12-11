@@ -2395,33 +2395,33 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 }
 
 /* ---- Thinking ("effort"): the button left of the model button and its menu (ui/effortpicker.js) ---- */
-.effort-btn {
+.effort-btn, .context-btn {
   display: inline-flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 var(--s2);
   border-radius: var(--r-md); font-size: var(--fs-13); font-weight: 500; color: var(--text-secondary); white-space: nowrap;
   transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
 }
-.effort-btn[hidden] { display: none; }
-.effort-btn .icon { width: 16px; height: 16px; color: var(--text-tertiary); flex: none; }
-.effort-btn.is-set { color: var(--text); }
-.effort-btn.is-set .icon { color: var(--accent); }
+.effort-btn[hidden], .context-btn[hidden] { display: none; }
+.effort-btn .icon, .context-btn .icon { width: 16px; height: 16px; color: var(--text-tertiary); flex: none; }
+.effort-btn.is-set, .context-btn.is-set { color: var(--text); }
+.effort-btn.is-set .icon, .context-btn.is-set .icon { color: var(--accent); }
 .effort-btn.is-off { width: 32px; padding: 0; justify-content: center; }
 .effort-btn.is-off .icon { opacity: 0.55; }
-.effort-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.effort-btn[aria-expanded="true"], .context-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 @media (hover: hover) {
-  .effort-btn:hover { background: var(--hover); color: var(--text); }
+  .effort-btn:hover, .context-btn:hover { background: var(--hover); color: var(--text); }
 }
-.effort-btn:active { background: var(--active); }
-.effort-menu { display: flex; flex-direction: column; }
-.effort-row { min-height: 44px; padding-top: var(--s1); padding-bottom: var(--s1); }
-.effort-row .menu-check { flex: none; }
-.effort-check-space { flex: none; width: 16px; }
-.effort-note { padding: var(--s2) var(--s3) var(--s1); margin-top: var(--s1); border-top: 1px solid var(--border); font-size: var(--fs-12); line-height: 1.45; color: var(--text-tertiary); }
+.effort-btn:active, .context-btn:active { background: var(--active); }
+.effort-menu, .context-menu { display: flex; flex-direction: column; }
+.effort-row, .context-row { min-height: 44px; padding-top: var(--s1); padding-bottom: var(--s1); }
+.effort-row .menu-check, .context-row .menu-check { flex: none; }
+.effort-check-space, .context-check-space { flex: none; width: 16px; }
+.effort-note, .context-note { padding: var(--s2) var(--s3) var(--s1); margin-top: var(--s1); border-top: 1px solid var(--border); font-size: var(--fs-12); line-height: 1.45; color: var(--text-tertiary); }
 .effort-why { padding: var(--s2) var(--s3) var(--s3); font-size: var(--fs-13); line-height: 1.45; color: var(--text-secondary); }
 .effort-why p { margin: 0 0 var(--s2); }
 .effort-why .link-btn { font-size: var(--fs-13); }
-.sheet .effort-row .tool-label { font-size: var(--fs-16); }
-.sheet .effort-row { min-height: 52px; }
-.sheet .effort-note { font-size: var(--fs-13); }
+.sheet .effort-row .tool-label, .sheet .context-row .tool-label { font-size: var(--fs-16); }
+.sheet .effort-row, .sheet .context-row { min-height: 52px; }
+.sheet .effort-note, .sheet .context-note { font-size: var(--fs-13); }
 .sheet .effort-why, .sheet .effort-why .link-btn { font-size: var(--fs-14); }
 /* "Used all its room for thinking": the sentence on its own line, the two Retry buttons under it. */
 .msg-notice:has(.msg-notice-actions) { flex-wrap: wrap; row-gap: var(--s2); align-items: flex-start; padding-top: var(--s3); padding-bottom: var(--s3); }
@@ -2429,25 +2429,21 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 .msg-notice:has(.msg-notice-actions) > span { flex: 1 1 calc(100% - 16px - var(--s3)); line-height: 1.45; }
 .msg-notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-left: calc(16px + var(--s3)); }
 @media (max-width: 899px), (pointer: coarse) {
-  .effort-btn { position: relative; }
-  .effort-btn::before { content: ""; position: absolute; inset: -6px -2px; }
+  .effort-btn, .context-btn { position: relative; }
+  .effort-btn::before, .context-btn::before { content: ""; position: absolute; inset: -6px -2px; }
 }
 /* The narrowest phones (320 px): the icon alone (accent when a level is set; the level is in its
    name), so the model button keeps room for a few letters next to the queue button and Stop. */
 @media (max-width: 359px) {
-  .effort-btn { width: 32px; padding: 0; justify-content: center; margin-right: 6px; }
-  .effort-btn::before { inset: -6px; }
-  .effort-btn .effort-btn-label { display: none; }
+  .effort-btn, .context-btn { width: 32px; padding: 0; justify-content: center; margin-right: 6px; }
+  .effort-btn::before, .context-btn::before { inset: -6px; }
+  .effort-btn .effort-btn-label, .context-btn .context-btn-label { display: none; }
 }
-/* ---- Context size: the button left of Thinking (ui/contextpicker.js), styled as .effort-btn ---- */
+/* ---- Context size: the button left of Thinking (ui/contextpicker.js); shares the Thinking rules above ---- */
 .context-menu .menu-heading { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* Phones: the icon alone (accent when a size is chosen; the size is in its name and the menu). */
+/* Phones (< 480 px): no room next to Send, so the size is a row of the "+" menu there instead. */
 @media (max-width: 479px) {
-  .context-btn { width: 32px; padding: 0; justify-content: center; }
-  .context-btn .context-btn-label { display: none; }
-  /* With Context there too, Thinking is its icon alone as well, so the model name keeps room. */
-  .composer-bar:has(.context-btn:not([hidden])) .effort-btn { width: 32px; padding: 0; justify-content: center; }
-  .composer-bar:has(.context-btn:not([hidden])) .effort-btn .effort-btn-label { display: none; }
+  .context-btn { display: none; }
 }
 
 /* ------------------------------------------------------------------------------------------- */

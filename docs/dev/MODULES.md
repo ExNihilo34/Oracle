@@ -1782,7 +1782,7 @@ control. The page is the app window when its address had `?w=app` (kept in `sess
 and `assets/ui/effortpicker.js` the Thinking button of the message box and its menu.
 2.4: `assets/ui/context.js` (the context size of the current model: the sizes offered, the words,
 `setContext` → `POST /api/models/context`; no DOM, `tests/web/context.test.mjs`) and
-`assets/ui/contextpicker.js` (the Context button before Thinking and its menu). On the PC side
+`assets/ui/contextpicker.js` (the Context button before Council and Thinking, and its menu). On the PC side
 `App.set_model_context` changes only `contextSize` of a model's settings and reuses
 `set_model_settings` (so the reload waits for a reply like any settings change); Status.model
 carries `contextSetting` and `contextMax`.
