@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ownSupported, searchable, searchPlan, whenText, remindersOf, unseenOf, noticeText, reminderLine,
+  ownSupported, searchable, searchPlan, whenText, remindersOf, unseenOf, noticeText, reminderLine, remindersMark,
+  MAX_NOTICES,
 } from '../../oracle/web/assets/ui/ownstate.js';
 import { summaryText, activeLabel, stepIcon, asksOnStep, CODE_ANSWERS, FOLDER_ANSWERS, FOLDER_WAITING } from '../../oracle/web/assets/ui/steps.js';
 import { actionsFor } from '../../oracle/web/assets/ui/msgstate.js';
@@ -41,8 +42,17 @@ test('searchPlan: names first, then chats found by their text, without doubles',
     { chatId: 'c3', snippet: 'Untitled', inTitle: true },
   ] };
   const plan = searchPlan(chats, 'Roof', title, found);
-  assert.deepEqual(plan.named.map((c) => c.id), ['a1']);
+  // (c3: the PC found it by its name, which this page's own look at the names did not)
+  assert.deepEqual(plan.named.map((c) => c.id), ['a1', 'c3']);
   assert.deepEqual(plan.inText, [{ chat: chats[1], snippet: '…a hut with a green roof…' }]);
+});
+
+test('searchPlan: a chat the PC found by its name, the words in another order, is listed', () => {
+  const list = [{ id: 'r1', title: 'Repair of the roof' }, { id: 'h1', title: 'Holiday' }];
+  const found = { q: 'roof repair', hits: [{ chatId: 'r1', snippet: 'Call the roofer', inTitle: true }] };
+  const plan = searchPlan(list, 'roof repair', title, found);
+  assert.deepEqual(plan.named.map((c) => c.id), ['r1']);
+  assert.deepEqual(plan.inText, []);
 });
 
 test('searchPlan: hits of an earlier query are not shown', () => {
@@ -84,6 +94,24 @@ test('noticeText and reminderLine', () => {
   assert.equal(reminderLine({ at, chatTitle: 'Errands' }, now), 'Tomorrow, 9:00 AM · From “Errands”');
   assert.equal(reminderLine({ at }, now), 'Tomorrow, 9:00 AM');
   assert.match(noticeText({ message: 'Bins', late: true, at: new Date().toISOString() }), /^Reminder: Bins \(it was due today, /);
+  // A day's name keeps its capital ("Tue", "Thu" begin with the same letters as "Today")...
+  const lastWeek = new Date(Date.now() - 7 * 86_400_000);
+  assert.match(noticeText({ message: 'Bins', late: true, at: lastWeek.toISOString() }),
+    /^Reminder: Bins \(it was due (Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d/);
+  // ... and a time that can't be read leaves no empty bracket.
+  assert.equal(noticeText({ message: 'Bins', late: true, at: 'soon' }), 'Reminder: Bins');
+});
+
+test('remindersMark: the version and the count of unseen reminders both count', () => {
+  const mark = (version, unseen) => remindersMark({ reminders: { version, unseen } });
+  // The PC was restarted: its version is the number this window saw last, but a reminder that
+  // came due while it was off waits to be shown.
+  assert.notEqual(mark(2, 0), mark(2, 1));
+  assert.notEqual(mark(2, 1), mark(3, 1));
+  assert.equal(mark(2, 1), mark(2, 1));
+  assert.equal(remindersMark(null), '|');
+  assert.equal(remindersMark({ reminders: { version: 'x' } }), '|');
+  assert.equal(MAX_NOTICES, 3);
 });
 
 test('steps: the new kinds have icons, phrases and their own question', () => {

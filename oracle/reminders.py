@@ -22,6 +22,7 @@ Dependency rule: this module imports only the standard library, ``oracle.config`
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import secrets
@@ -49,11 +50,12 @@ KEEP_SHOWN = 50
 LATE_SECONDS = 300.0  # shown this much after its time: it says that it is late
 
 MSG_FULL = f"There are already {MAX_WAITING} reminders waiting. The user can delete some in Settings → Tools."
-MSG_NO_MESSAGE = "Say what to remind the user about."
-MSG_WHEN_FORMS = ('Give "when" as YYYY-MM-DD HH:MM in the user\'s local time (24-hour clock), for example '
-                  '2026-12-24 09:00, or give "in_minutes".')
-MSG_PAST = "That time has already passed. It is now {now}. Give a time in the future."
+MSG_NO_MESSAGE = "A reminder needs a message: what to remind the user about."
+MSG_WHEN_FORMS = ('The time could not be read. "when" is read as YYYY-MM-DD HH:MM in the user\'s local time (24-hour '
+                  'clock), for example 2026-12-24 09:00; "in_minutes" is a number of minutes from now.')
+MSG_PAST = "That time has already passed. It is now {now}. A reminder needs a time in the future."
 MSG_TOO_FAR = "That is more than two years away. Oracle keeps reminders for up to two years."
+MSG_TWO_TIMES = '"when" and "in_minutes" say different times ({when} and {minutes}). One of them is enough.'
 
 _DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
@@ -119,28 +121,50 @@ def _clock(text: str) -> tuple[int, int] | None:
 def parse_when(when: Any, in_minutes: Any, now: datetime) -> datetime:
     """The moment a reminder is for, as a local time without a zone, from what the model sent.
 
-    ``in_minutes`` (a whole number of minutes from now) wins when it is given. Otherwise
-    ``when`` is read: ``2026-12-24 09:00`` (also with ``T``, with seconds, or with am/pm), a
-    date alone (nine in the morning), a time alone (today, or tomorrow when it has passed),
-    ``today``/``tonight``/``tomorrow`` with a time, or ``in 20 minutes`` / ``in 2 hours`` /
-    ``in 3 days``. ``now`` is the PC's local time. Raises WhenError with the sentence for the
-    model: unreadable, in the past, or more than two years ahead."""
-    moment: datetime | None = None
+    ``in_minutes`` is a whole number of minutes from now. ``when`` is ``2026-12-24 09:00``
+    (also with ``T``, with seconds, or with am/pm), a date alone (nine in the morning), a time
+    alone (today, or tomorrow when it has passed), ``today``/``tonight``/``tomorrow`` with a
+    time, or ``in 20 minutes`` / ``in 2 hours`` / ``in 3 days``. A model may send both: an
+    ``in_minutes`` below 1 beside a readable ``when`` is ignored (some models fill every field),
+    and two that name different times are refused, because nobody can tell which one was meant.
+    ``now`` is the PC's local time. Raises WhenError with the sentence for the model:
+    unreadable, in the past, or more than two years ahead."""
     minutes = _whole(in_minutes)
-    if minutes is not None:
-        if minutes < 1:
-            raise WhenError("in_minutes must be 1 or more.")
-        moment = now + timedelta(minutes=minutes)
-    elif isinstance(when, str) and when.strip():
-        moment = _read(" ".join(when.strip().lower().split()), now)
+    read = _read(" ".join(when.strip().lower().split()), now) if isinstance(when, str) and when.strip() else None
+    if read is not None:
+        read = read.replace(tzinfo=None)
+    if minutes is not None and minutes < 1 and read is None:
+        raise WhenError("in_minutes must be 1 or more.")
+    counted: datetime | None = None
+    if minutes is not None and minutes >= 1:
+        if minutes > MAX_AHEAD_DAYS * 1440:
+            raise WhenError(MSG_TOO_FAR)
+        counted = _after(now, 60 * minutes)
+    if counted is not None and read is not None and abs((counted - read).total_seconds()) > 120:
+        raise WhenError(MSG_TWO_TIMES.format(when=read.strftime("%Y-%m-%d %H:%M"),
+                                             minutes=counted.strftime("%Y-%m-%d %H:%M")))
+    moment = counted if counted is not None else read
     if moment is None:
         raise WhenError(MSG_WHEN_FORMS)
-    moment = moment.replace(tzinfo=None)
-    if moment <= now - timedelta(seconds=30):
+    try:  # (on the real clock, as above; a year the PC's clock can't count is too far anyway)
+        ahead = moment.timestamp() - now.timestamp()
+    except (OverflowError, OSError, ValueError):
+        ahead = (moment - now).total_seconds()
+    if ahead <= -30:
         raise WhenError(MSG_PAST.format(now=now.strftime("%Y-%m-%d %H:%M")))
-    if moment > now + timedelta(days=MAX_AHEAD_DAYS):
+    if ahead > MAX_AHEAD_DAYS * 86_400:
         raise WhenError(MSG_TOO_FAR)
     return moment
+
+
+def _after(now: datetime, seconds: float) -> datetime:
+    """The local time this many seconds after ``now``, counted on the real clock. (Adding to
+    the wall-clock time would be an hour off across a change to or from summer time: in the
+    hour that is repeated, "in 20 minutes" would even land in the past.)"""
+    try:
+        return datetime.fromtimestamp(now.timestamp() + seconds).replace(tzinfo=None)
+    except (OverflowError, OSError, ValueError):
+        raise WhenError(MSG_TOO_FAR) from None
 
 
 def _whole(value: Any) -> int | None:
@@ -159,7 +183,12 @@ def _read(text: str, now: datetime) -> datetime | None:
         amount, unit = match.group(1), match.group(2)
         seconds = _UNIT_SECONDS[unit[0]]
         count = 0.5 if amount == "half an" else 1 if amount in ("a", "an") else int(amount)
-        return now + timedelta(seconds=seconds * count)
+        if seconds >= 86_400:  # days and weeks keep the time of day
+            try:
+                return now + timedelta(seconds=seconds * count)
+            except OverflowError:
+                raise WhenError(MSG_TOO_FAR) from None
+        return _after(now, seconds * count)
     match = _DAY_RE.match(text)
     if match is not None:
         word, rest = match.group(1), match.group(2)
@@ -228,14 +257,18 @@ def _number(value: Any) -> bool:
 class ReminderStore:
     """The reminders on disk (see the module's text). Safe to call from any thread.
 
-    ``changed()`` is called after every change (from the thread that made it)."""
+    ``changed()`` is called after every change (from the thread that made it). Reading never
+    waits for the disk: the list has a lock of its own, held only while the list is looked at
+    or changed, and one change at a time writes the file. Every method that changes something
+    writes the file, so call those from a worker thread, not from the event loop."""
 
     def __init__(self, path: Path, *, clock: Callable[[], float] = time.time,
                  changed: Callable[[], None] | None = None) -> None:
         self._path = Path(path)
         self._clock = clock
         self._changed = changed
-        self._lock = threading.RLock()
+        self._lock = threading.RLock()  # the list (short)
+        self._writing = threading.Lock()  # one change at a time (held while the file is written)
         self._items: list[dict] = []
         self.version = 1
         self._load()
@@ -253,9 +286,12 @@ class ReminderStore:
                 self._items.append(clean)
 
     def _save(self) -> None:
-        self.version += 1
+        """Write the list as it is now (the caller holds ``_writing``, not ``_lock``)."""
+        with self._lock:
+            self.version += 1
+            snapshot = [dict(r) for r in self._items]
         try:
-            write_json_atomic(self._path, {"version": 1, "reminders": self._items})
+            write_json_atomic(self._path, {"version": 1, "reminders": snapshot})
         except OSError as exc:
             log.warning("Saving the reminders failed: %s", exc.strerror or type(exc).__name__)
             raise UserError("Oracle couldn't save the reminder (is the disk full?).", 507) from exc
@@ -311,40 +347,46 @@ class ReminderStore:
         text = _clean_message(message)
         if not text:
             raise UserError(MSG_NO_MESSAGE)
-        with self._lock:
-            if sum(1 for r in self._items if r["state"] == "waiting") >= MAX_WAITING:
-                raise UserError(MSG_FULL, 409)
-            item = {"id": _new_id(), "message": text, "at": float(at), "chatId": chat_id if isinstance(chat_id, str) else "",
-                    "chatTitle": _clean_message(chat_title)[:120], "createdAt": self._clock(), "state": "waiting"}
-            self._items.append(item)
+        with self._writing:
+            with self._lock:
+                if sum(1 for r in self._items if r["state"] == "waiting") >= MAX_WAITING:
+                    raise UserError(MSG_FULL, 409)
+                item = {"id": _new_id(), "message": text, "at": float(at),
+                        "chatId": chat_id if isinstance(chat_id, str) else "",
+                        "chatTitle": _clean_message(chat_title)[:120], "createdAt": self._clock(), "state": "waiting"}
+                self._items.append(item)
+                out = dict(item)
             try:
                 self._save()
             except UserError:
-                self._items.remove(item)
+                with self._lock:
+                    self._items.remove(item)
                 raise
-            out = dict(item)
         self._tell()
         return out
 
     def cancel(self, reminder_id: str) -> dict | None:
         """Take a reminder off the list (one that waits, or one that was shown). Returns it, or
         None when there is none with this id."""
-        with self._lock:
-            item = next((r for r in self._items if r["id"] == reminder_id), None)
-            if item is None:
-                return None
-            self._items.remove(item)
+        with self._writing:
+            with self._lock:
+                item = next((r for r in self._items if r["id"] == reminder_id), None)
+                if item is None:
+                    return None
+                self._items.remove(item)
+                out = dict(item)
             try:
                 self._save()
             except UserError:
-                self._items.append(item)
+                with self._lock:
+                    self._items.append(item)
                 raise
-            out = dict(item)
         self._tell()
         return out
 
     def mark_shown(self, reminder_id: str, *, posted: bool) -> dict | None:
-        """The reminder's time came and it was shown. ``posted``: it is in its chat."""
+        """The reminder's time came and it was shown. ``posted``: it is in its chat. None only
+        when the reminder is gone (deleted this moment)."""
         return self._edit(reminder_id, lambda r: r.update(state="shown", shownAt=self._clock(), posted=bool(posted),
                                                           seen=bool(r.get("seen"))))
 
@@ -356,21 +398,22 @@ class ReminderStore:
         return self._edit(reminder_id, lambda r: r.update(seen=True) if r["state"] == "shown" else None)
 
     def _edit(self, reminder_id: str, change: Callable[[dict], Any]) -> dict | None:
-        with self._lock:
-            item = next((r for r in self._items if r["id"] == reminder_id), None)
-            if item is None:
-                return None
-            before = dict(item)
-            change(item)
-            if item == before:
-                return dict(item)
-            try:
+        """Change one reminder's marks. When the file can't be written (a full disk) the change
+        still holds while Oracle runs and is written with the next change: a reminder is then
+        shown once now, and once more after a restart, which is better than a reminder that is
+        tried again several times a second."""
+        with self._writing:
+            with self._lock:
+                item = next((r for r in self._items if r["id"] == reminder_id), None)
+                if item is None:
+                    return None
+                before = dict(item)
+                change(item)
+                out = dict(item)
+                if item == before:
+                    return out
+            with contextlib.suppress(UserError):
                 self._save()
-            except UserError:
-                item.clear()
-                item.update(before)
-                return None
-            out = dict(item)
         self._tell()
         return out
 
@@ -378,19 +421,22 @@ class ReminderStore:
         """Drop shown reminders older than a week (and all but the newest KEEP_SHOWN). Returns how
         many went."""
         now = self._clock()
-        with self._lock:
-            shown = sorted((r for r in self._items if r["state"] == "shown"),
-                           key=lambda r: r.get("shownAt", 0.0), reverse=True)
-            drop = [r for i, r in enumerate(shown) if i >= KEEP_SHOWN or now - r.get("shownAt", 0.0) > KEEP_SHOWN_SECONDS]
-            if not drop:
-                return 0
-            gone = {r["id"] for r in drop}
-            kept = [r for r in self._items if r["id"] not in gone]
-            old, self._items = self._items, kept
+        with self._writing:
+            with self._lock:
+                shown = sorted((r for r in self._items if r["state"] == "shown"),
+                               key=lambda r: r.get("shownAt", 0.0), reverse=True)
+                drop = [r for i, r in enumerate(shown)
+                        if i >= KEEP_SHOWN or now - r.get("shownAt", 0.0) > KEEP_SHOWN_SECONDS]
+                if not drop:
+                    return 0
+                gone = {r["id"] for r in drop}
+                old = self._items
+                self._items = [r for r in old if r["id"] not in gone]
             try:
                 self._save()
             except UserError:
-                self._items = old
+                with self._lock:
+                    self._items = old
                 return 0
         self._tell()
         return len(drop)

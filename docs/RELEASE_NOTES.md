@@ -36,18 +36,22 @@ Your earlier chats
 * Mention something from another conversation ("what did we decide about the roof?") and the
   model searches the text of your earlier chats and answers from what it finds. A chat in a
   project searches that project's chats.
-* The chat list's search box finds words **inside** chats too, listed under **Found in the
-  text** with the line that matched. Until now it only looked at titles.
+* The chat list's search box finds words **inside** chats too, as you type, listed under
+  **Found in the text** with the line that matched. Until now it only looked at titles.
 
 Memory on request
 * "Remember that I'm vegetarian" is saved to Oracle's memory at once, and the model can look up
   what is saved. Oracle still learns by itself after each reply, as before.
+* A safeguard: in a reply where the model has just read a web page, a file or an earlier chat,
+  it can't save to memory, so a page can never plant something there. Ask again in your next
+  message if you do want it saved.
 
 Reminders
 * "Remind me tomorrow at 9 to call the dentist." When the time comes, Oracle writes the reminder
   into that chat, shows a notice in every open Oracle window, and shows a Windows notification.
 * **Settings → Tools** lists the reminders that are waiting; delete any you no longer need, or
-  ask the model to list or cancel them.
+  ask the model to list or cancel them. A reminder is shown once; repeating reminders ("every
+  Monday") are not there yet.
 * Oracle has to be running when a reminder is due (it starts with Windows). If it wasn't, the
   reminder is shown as soon as Oracle starts and says that it is late. A phone shows the
   reminder in the chat, not as a phone notification.
@@ -58,7 +62,9 @@ Running programs (off until you switch it on)
   sorting, working through data. Nothing has to be installed.
 * **It asks every time.** The reply shows the whole program with **Run it** and **Don't run**
   (on the PC, the phone and the iPhone app). There is no "always allow", and no answer in 10
-  minutes means no. A program runs for 2 minutes at most.
+  minutes means no. Your answer only ever counts for the program you were looking at, and a
+  program with invisible characters in it is refused before it is shown. A program runs for 2
+  minutes at most; if it is stopped, you still see what it had printed.
 * Please read this once: a program can do what you can do on the PC (read and change your
   files, use the internet), and Oracle does not fence it in. That is why you see it first, and
   why only the PC itself can switch this setting on.
@@ -74,7 +80,8 @@ For apps that use Oracle's API (2.6)
   `tellTime`, `chatSearch`, `reminders` and `codeRun` (PC only), `GET /api/chats/search?q=`,
   `GET /api/reminders`, `DELETE /api/reminders/{id}`, `POST /api/reminders/{id}/seen`,
   `Status.reminders`, `reminder` on a message, and the step kinds `chats`, `memory`, `code`
-  (with `code`, `output`, `problem`, `askOnce`) and `reminder`. See the
+  (with `code`, `output`, `problem`, `askOnce`) and `reminder`. A waiting step now has
+  `askId`; send it back with the answer (needed for a program, optional for a folder change). See the
   [API guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/API.md).
 
 **New in 2.5** (if you skipped it)

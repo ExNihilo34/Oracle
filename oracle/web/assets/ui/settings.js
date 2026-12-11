@@ -1147,10 +1147,10 @@ function toolsPage(ctx) {
 const OWN_T = Object.freeze({
   heading: 'In every chat',
   note: 'These need a model that can use tools and has room for them (a context size of 12K or more). Project chats and threads don’t use them.',
-  time: ['Date and time', 'Each message tells the model the date and time on this PC, so it knows what “today” and “tomorrow” mean.'],
-  search: ['Search earlier chats', 'The model can look through your earlier chats when you mention something from one. Everything stays on this PC.'],
+  time: ['Date and time', 'Each message tells the model the date and time on the PC, so it knows what “today” and “tomorrow” mean.'],
+  search: ['Search earlier chats', 'The model can look through your earlier chats when you mention something from one. Everything stays on the PC.'],
   reminders: ['Reminders', 'Ask in any chat to be reminded of something. Oracle shows the reminder in that chat and as a Windows notification.'],
-  code: ['Run programs', 'The model can write a short Python program and run it on this PC, for exact sums, dates and working through data. You see the program and are asked before every run.'],
+  code: ['Run programs', 'The model can write a short Python program and run it on the PC, for exact sums, dates and working through data. You see the program and are asked before every run.'],
   codeAsk: 'Let models run programs on this PC?',
   codeYes: 'Switch on',
   codeNote: 'A program runs as you do: it can read and change your files and use the internet. That is why Oracle shows it and asks every time, and why only this PC can switch this on.',
@@ -1174,7 +1174,7 @@ function ownToolsSettings(ctx) {
   const own = group(OWN_T.heading, [
     ...keys.map(([key, [label, desc]]) => row({ label, desc, control: settingSwitch(key, label) })),
     row({ label: OWN_T.code[0], desc: OWN_T.code[1], control: pc ? codeSwitch() : stateText(s.codeRun === true) }),
-  ], { note: pc ? `${OWN_T.codeNote} ${OWN_T.note}` : `${OWN_T.note} “${OWN_T.code[0]}” can be changed on the PC running Oracle.` });
+  ], { note: pc ? `${OWN_T.codeNote} ${OWN_T.note}` : pcOnlyNote(`${OWN_T.note} You can change “${OWN_T.code[0]}” on the PC running Oracle.`) });
   ctx.watch('settings', () => {
     const now = state.settings || {};
     for (const [key, label] of [...keys.map(([k, [l]]) => [k, l]), ['codeRun', OWN_T.code[0]]]) {

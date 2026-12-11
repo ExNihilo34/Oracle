@@ -35,7 +35,8 @@ export const CODE_ANSWERS = Object.freeze([
   { answer: 'deny', label: 'Don’t run', cls: 'btn-secondary' },
 ]);
 /** What the person reads above those buttons. */
-export const CODE_CAUTION = 'A program can read, change and delete files on this PC and use the internet. Run it only if you trust what this reply is doing.';
+// ("the PC", not "this PC": the question is also answered from a phone)
+export const CODE_CAUTION = 'A program can read, change and delete files on the PC and use the internet. Run it only if you trust what this reply is doing.';
 /** Does this step ask with buttons on the step itself (a folder change, a program to run)? */
 export const asksOnStep = (step) => step?.kind === 'folder' || step?.kind === 'code';
 
@@ -476,7 +477,8 @@ function folderAsk(step, answers = FOLDER_ANSWERS) {
 
 /** A block of plain text of a code step: the program, or what it printed. */
 function codeBlock(text, label) {
-  return el('pre', { class: 'step-code', 'aria-label': label, tabindex: '0' }, text);
+  // (role "group": a label on a plain <pre> is not read out; the Tab stop lets the keyboard scroll it)
+  return el('pre', { class: 'step-code', role: 'group', 'aria-label': label, tabindex: '0' }, text);
 }
 
 /**

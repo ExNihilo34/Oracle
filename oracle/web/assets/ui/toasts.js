@@ -54,9 +54,11 @@ function watchDock(dock) {
  * toast('Reminder: call the dentist', {sticky: true, action: [{label: 'Open chat', onClick}, {label: 'Got it', onClick}]})
  * action.focus puts keyboard focus on the action button; when the toast goes, focus returns to
  * the message box. action may be a list (the buttons in order). sticky: it stays until one of its
- * buttons is pressed.
+ * buttons is pressed, and no newer toast pushes it out. key: what makes this toast the same as
+ * one that is showing (default: the same text); two toasts with different keys both show, even
+ * with the same words.
  */
-export function toast(text, { kind = 'info', duration = 4000, action = null, sticky = false } = {}) {
+export function toast(text, { kind = 'info', duration = 4000, action = null, sticky = false, key = '' } = {}) {
   if (!box) {
     box = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' });
     const root = document.getElementById('overlay');
@@ -70,12 +72,14 @@ export function toast(text, { kind = 'info', duration = 4000, action = null, sti
   // Same text already showing: just extend it.
   const actions = (Array.isArray(action) ? action : [action]).filter(Boolean);
   for (const t of box.children) {
-    if (t.dataset.text === text && (!actions.length || sticky)) {
+    if (t.classList.contains('is-leaving')) continue; // (on its way out: a new one takes its place)
+    const same = key || t.dataset.key ? (t.dataset.key || '') === key : t.dataset.text === text && (!actions.length || sticky);
+    if (same) {
       t._restart?.();
       return t;
     }
   }
-  const el = h('div', { class: `toast ${kind}${actions.length ? ' has-action' : ''}`, 'data-text': text },
+  const el = h('div', { class: `toast ${kind}${actions.length ? ' has-action' : ''}`, 'data-text': text, 'data-key': key || null },
     icon(ICONS[kind] || 'info', 16), h('span', { class: 'toast-text' }, text));
   let timer;
   const leave = () => {
@@ -104,13 +108,15 @@ export function toast(text, { kind = 'info', duration = 4000, action = null, sti
   }
   box.appendChild(el);
   if (actionBtn) requestAnimationFrame(() => { if (actionBtn.isConnected) actionBtn.focus({ preventScroll: true }); });
-  // (A toast that stays is never pushed out by newer ones; the oldest passing one goes.)
+  el._sticky = sticky;
+  // (A toast that stays is never pushed out by newer ones: its buttons are the only way it
+  // goes, so what they do is never skipped. The oldest passing one goes; when there is none,
+  // one more toast than usual shows for a moment.)
   while (box.children.length > 3) {
-    const oldest = [...box.children].find((t) => !t._sticky && t !== el) || box.firstElementChild;
-    if (oldest === el) break;
+    const oldest = [...box.children].find((t) => !t._sticky && t !== el);
+    if (!oldest) break;
     oldest.remove();
   }
-  el._sticky = sticky;
   el._restart = () => {
     clearTimeout(timer);
     if (!sticky) timer = setTimeout(leave, duration);

@@ -14,7 +14,9 @@ This module is what happens after the OK:
   up or the reply is stopped.
 * The program's working folder is Oracle's ``code`` folder (``Paths.code_dir``): files it makes
   with a plain name land there, and ``run_code`` reports which files are new or changed.
-* What the program prints, and the error it ended with, come back as text through a file.
+* What the program prints, and the error it ended with, come back as text through a file. A
+  program that is stopped because its time is up still gives what it had printed until then
+  (the child writes that down just before the end).
 
 An honest limit: this is not a sandbox. The program runs as the person who runs Oracle and can
 do what any program they start can do (read and write their files, use the network). That is
@@ -24,6 +26,7 @@ why every run is shown and asked about, and why the answer can't be "always".
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import io
 import json
@@ -32,7 +35,9 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import traceback
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,6 +60,7 @@ MAX_OUTPUT_CHARS = 20_000  # of what the program printed: the beginning and the 
 MAX_FILES_SEEN = 2_000  # entries of the working folder that are compared before and after
 MAX_FILES_TOLD = 20
 PROGRAM_NAME = "program.py"  # what the program is called in an error's traceback
+LAST_WORDS_SECONDS = 2.0  # this long before its time is up, the child writes down what the program printed so far
 CUT_LINE = "\n[… {n:,} characters left out …]\n"
 
 
@@ -66,6 +72,7 @@ class CodeResult:
     error: str = ""  # the error it ended with (the last lines of the traceback); "" when it ended well
     timed_out: bool = False  # it ran longer than its time and was stopped
     failed: str = ""  # Oracle couldn't run it at all: the sentence that says why
+    # (``output`` of a run that timed out: what it had printed LAST_WORDS_SECONDS before the end)
     files: list[str] = field(default_factory=list)  # files in the working folder that are new or changed
     truncated: bool = False  # the output was longer than MAX_OUTPUT_CHARS
 
@@ -82,7 +89,14 @@ class CodeResult:
 class _Capture(io.TextIOBase):
     """What the program prints, kept in memory: the first ``head`` characters and the last
     ``tail``; what lies between is counted and dropped, so an endless loop of prints can't
-    fill the memory."""
+    fill the memory.
+
+    It stands in for ``sys.stdout`` and ``sys.stderr``, so it answers what programs commonly ask
+    of those: ``encoding``, ``reconfigure(...)`` (accepted, changes nothing) and ``buffer`` (bytes
+    written there are read as UTF-8). Programs with threads may write at the same time."""
+
+    encoding = "utf-8"  # type: ignore[assignment]
+    errors = "replace"  # type: ignore[assignment]
 
     def __init__(self, head: int, tail: int) -> None:
         super().__init__()
@@ -90,35 +104,62 @@ class _Capture(io.TextIOBase):
         self._head: list[str] = []
         self._tail = ""
         self.dropped = 0
+        self._lock = threading.Lock()
+        self.buffer = _CaptureBytes(self)
 
     def writable(self) -> bool:
         return True
+
+    def isatty(self) -> bool:
+        return False
+
+    def reconfigure(self, **_options: Any) -> None:
+        return None
 
     def write(self, text: Any) -> int:  # type: ignore[override]
         if not isinstance(text, str):
             text = str(text)
         n = len(text)
-        if self._head_room > 0:
-            take = text[:self._head_room]
-            self._head.append(take)
-            self._head_room -= len(take)
-            text = text[len(take):]
-        if text:
-            joined = self._tail + text
-            if len(joined) > self._tail_room:
-                self.dropped += len(joined) - self._tail_room
-                joined = joined[-self._tail_room:] if self._tail_room > 0 else ""
-            self._tail = joined
+        with self._lock:
+            if self._head_room > 0:
+                take = text[:self._head_room]
+                self._head.append(take)
+                self._head_room -= len(take)
+                text = text[len(take):]
+            if text:
+                joined = self._tail + text
+                if len(joined) > self._tail_room:
+                    self.dropped += len(joined) - self._tail_room
+                    joined = joined[-self._tail_room:] if self._tail_room > 0 else ""
+                self._tail = joined
         return n
 
     def flush(self) -> None:
         return None
 
     def text(self) -> str:
-        head = "".join(self._head)
-        if self.dropped:
-            return head + CUT_LINE.format(n=self.dropped) + self._tail
-        return head + self._tail
+        with self._lock:
+            head = "".join(self._head)
+            if self.dropped:
+                return head + CUT_LINE.format(n=self.dropped) + self._tail
+            return head + self._tail
+
+
+class _CaptureBytes(io.RawIOBase):
+    """``sys.stdout.buffer`` of a ``_Capture``: bytes a program writes, read as UTF-8."""
+
+    def __init__(self, capture: _Capture) -> None:
+        super().__init__()
+        self._capture = capture
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Any) -> int:  # type: ignore[override]
+        raw = bytes(data)
+        self._capture.write(self._decoder.decode(raw))
+        return len(raw)
 
 
 # The parts of Python's standard library a program may need that Oracle itself never imports.
@@ -136,15 +177,17 @@ STDLIB_MODULES = (
 STDLIB_PACKAGES = ("collections", "concurrent", "email", "html", "http", "json", "sqlite3", "urllib", "xml")
 
 MISSING_MODULE = ("Only Python's standard library can be imported here: no module named {name} is installed. "
-                  "Write the program without it.")
+                  "The program has to work without it.")
 
 
 def _error_text(exc: BaseException) -> str:
     """The traceback of an error in the program, without the frames of this module. A module
     that isn't there is said in a sentence the model can act on."""
     frames = traceback.extract_tb(exc.__traceback__)
-    own = os.path.abspath(__file__)
-    shown = [f for f in frames if os.path.abspath(f.filename) != own]
+    # (from the program's first line on: what comes before it is this module, however its file
+    # is called in a built Oracle.exe; an error in the program's syntax has no such line)
+    first = next((i for i, f in enumerate(frames) if f.filename == PROGRAM_NAME), len(frames))
+    shown = frames[first:]
     lines = ["Traceback (most recent call last):\n", *traceback.format_list(shown)] if shown else []
     lines += traceback.format_exception_only(type(exc), exc)
     text = "".join(lines).rstrip()[-4_000:]
@@ -153,10 +196,18 @@ def _error_text(exc: BaseException) -> str:
     return text
 
 
-def execute(code: str, workdir: str) -> dict:
+def _new_capture() -> _Capture:
+    return _Capture(MAX_OUTPUT_CHARS * 2 // 3, MAX_OUTPUT_CHARS // 3)
+
+
+def _so_far(capture: _Capture, error: str = "") -> dict:
+    return {"output": capture.text(), "error": error, "truncated": capture.dropped > 0}
+
+
+def execute(code: str, workdir: str, capture: _Capture | None = None) -> dict:
     """Run ``code`` in this process, in ``workdir``, and return ``{"output", "error", "truncated"}``.
     Only ever called in the child process."""
-    capture = _Capture(MAX_OUTPUT_CHARS * 2 // 3, MAX_OUTPUT_CHARS // 3)
+    capture = capture if capture is not None else _new_capture()
     error = ""
     old_out, old_err, old_argv = sys.stdout, sys.stderr, sys.argv
     sys.stdout = sys.stderr = capture  # type: ignore[assignment]
@@ -178,28 +229,85 @@ def execute(code: str, workdir: str) -> dict:
         error = _error_text(exc)
     finally:
         sys.stdout, sys.stderr, sys.argv = old_out, old_err, old_argv
-    return {"output": capture.text(), "error": error, "truncated": capture.dropped > 0}
+    return _so_far(capture, error)
+
+
+class _LastWords:
+    """Writes the result file. Once, when the program has ended; or, when it is still running
+    shortly before its time is up, what it printed so far (marked ``"partial": true``), so the
+    parent that stops it has something to show."""
+
+    def __init__(self, result: Path, capture: _Capture) -> None:
+        self._result, self._capture = result, capture
+        self._lock = threading.Lock()
+        self._ended = threading.Event()
+
+    def _write(self, found: dict) -> None:
+        partial = self._result.with_name(self._result.name + ".part")
+        partial.write_text(json.dumps(found, ensure_ascii=False), encoding="utf-8", errors="replace")
+        os.replace(partial, self._result)
+
+    def watch(self, seconds: float) -> None:
+        def wait() -> None:
+            if self._ended.wait(seconds):
+                return
+            with self._lock, contextlib.suppress(Exception):
+                if not self._ended.is_set():
+                    self._write({**_so_far(self._capture), "partial": True})
+
+        threading.Thread(target=wait, name="last-words", daemon=True).start()
+
+    def ended(self, found: dict) -> None:
+        with self._lock:
+            self._ended.set()
+            self._write(found)
 
 
 def main(argv: Sequence[str]) -> int:
-    """The one-shot mode ``--run-code <program.py> <result.json> <working folder>``: run the
-    program and write what ``execute`` gave as JSON. Exit code 0 when the result was written, 2
-    for a wrong command line, 1 for anything else. Never shows a window."""
+    """The one-shot mode ``--run-code <program.py> <result.json> <working folder> [<seconds>]``:
+    run the program and write what ``execute`` gave as JSON. ``seconds``: how long the parent
+    lets it run (see ``_LastWords``). Exit code 0 when the result was written, 2 for a wrong
+    command line, 1 for anything else. Never shows a window."""
     try:
         args = list(argv)
         if args[:1] == [FLAG]:
             args = args[1:]
-        if len(args) != 3:
+        if len(args) not in (3, 4):
             return 2
         source, result, workdir = Path(args[0]), Path(args[1]), args[2]
         code = source.read_text(encoding="utf-8")
-        found = execute(code, workdir)
-        partial = result.with_name(result.name + ".part")
-        partial.write_text(json.dumps(found, ensure_ascii=False), encoding="utf-8", errors="replace")
-        os.replace(partial, result)
+        capture = _new_capture()
+        words = _LastWords(result, capture)
+        if len(args) == 4:
+            with contextlib.suppress(ValueError, RuntimeError):
+                words.watch(max(0.2, float(args[3]) - LAST_WORDS_SECONDS))
+        words.ended(execute(code, workdir, capture))
         return 0
     except BaseException:  # noqa: BLE001 - also MemoryError and a stop from outside: just end
         return 1
+
+
+def leave(code: int) -> int:
+    """The child's last step (``oracle.main``): when the program left a thread running that
+    would keep this process alive until the parent's time limit, end the process now. The
+    result is written already."""
+    main_thread = threading.main_thread()
+    if any(t.is_alive() and not t.daemon and t is not main_thread for t in threading.enumerate()):
+        os._exit(code)
+    return code
+
+
+def hidden_characters(code: str) -> str:
+    """The first character of ``code`` that a person reading the program could not see or that
+    could change how it is shown (zero-width and direction characters, control characters other
+    than line break and tab, line separators), as ``U+202E``; "" when there is none. A program
+    with one is not run: the person must be able to read exactly what they allow."""
+    for ch in code:
+        if ch in "\n\t":
+            continue
+        if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs", "Co"):
+            return f"U+{ord(ch):04X}"
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +399,8 @@ async def run_code(code: str, *, workdir: Path, temp_dir: Path, timeout: float =
         except OSError:
             return CodeResult(failed=MSG_CANT_START)
         before = await asyncio.to_thread(_snapshot, workdir)
-        args = [*(command if command is not None else child_command()), str(source), str(result), str(workdir)]
+        args = [*(command if command is not None else child_command()), str(source), str(result), str(workdir),
+                f"{timeout:.1f}"]
         try:
             proc = await asyncio.create_subprocess_exec(
                 *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
@@ -316,13 +425,17 @@ async def run_code(code: str, *, workdir: Path, temp_dir: Path, timeout: float =
         found = await asyncio.to_thread(_read_result, result)
         after = await asyncio.to_thread(_snapshot, workdir)
         files = sorted(name for name, stamp in after.items() if before.get(name) != stamp)
-        if timed_out:
-            return CodeResult(timed_out=True, files=files)
-        if found is None:
+        partial = found is not None and found.get("partial") is True
+        output = found.get("output") if found is not None and isinstance(found.get("output"), str) else ""
+        truncated = found is not None and found.get("truncated") is True
+        # (a whole result although the time ran out: the program had ended, and something it
+        # left running kept the process alive. That is a result, not a timeout.)
+        if timed_out and (found is None or partial):
+            return CodeResult(timed_out=True, output=output, files=files, truncated=truncated)
+        if found is None or partial:
             return CodeResult(failed=MSG_CRASHED, files=files)
-        output = found.get("output") if isinstance(found.get("output"), str) else ""
         error = found.get("error") if isinstance(found.get("error"), str) else ""
-        return CodeResult(output=output, error=error, files=files, truncated=found.get("truncated") is True)
+        return CodeResult(output=output, error=error, files=files, truncated=truncated)
     finally:
         if proc is not None and proc.returncode is None:  # the call was cancelled
             _kill(proc, job)

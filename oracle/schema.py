@@ -401,12 +401,15 @@ class Step(TypedDict, total=False):
     change: str
     undone: bool
     # Code steps (kind "code", Oracle 2.6): the program (also while the step waits for the
-    # person's answer; ``diff`` then carries it too, for apps that only know folder questions),
-    # what it printed and the error it ended with. ``askOnce``: the question has no "Allow all".
+    # person's answer), what it printed and the error it ended with. ``askOnce``: the question
+    # has no "Allow all", and its answer must carry ``askId``.
     code: str
     output: str
     problem: str
     askOnce: bool
+    # A waiting step's question has a name of its own (Oracle 2.6; folder and code steps). The
+    # answer sends it back, so an answer that comes late can't answer a later question.
+    askId: str
 
 
 class MessageStats(TypedDict, total=False):
@@ -1213,9 +1216,10 @@ class Backend(Protocol):
     async def update_work_folder(self, folder_id: str, *, access: Optional[str] = None, name: Optional[str] = None,
                                  from_pc: bool = False) -> WorkFolder: ...
     async def remove_work_folder(self, folder_id: str) -> None: ...
-    async def answer_step(self, chat_id: str, step_id: str, answer: str) -> None:
-        """The answer to the question of a waiting step: "allow", "allow-all" or "deny". UserError
-        409 when no such question is waiting."""
+    async def answer_step(self, chat_id: str, step_id: str, answer: str, ask_id: str = "") -> None:
+        """The answer to the question of a waiting step: "allow", "allow-all" or "deny". ``ask_id``:
+        the step's ``askId`` (needed for a question with ``askOnce``). UserError 409 when no such
+        question is waiting, or the answer is for another question."""
     async def undo_change(self, change_id: str) -> dict:
         """Undo a change the model made in a folder. Returns {"id", "kind", "shown", "undone",
         "chatId"}; NotFound when it is gone, UserError 409 when it can't be undone."""

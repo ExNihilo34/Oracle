@@ -4524,3 +4524,20 @@ async def test_run_programs_can_only_be_switched_on_at_the_pc(client, backend) -
     assert r.status == 200
     r = await client.put("/api/settings", json={"codeRun": True}, headers=pc(client))
     assert r.status == 200 and backend._settings["codeRun"] is True
+
+
+async def test_an_answer_carries_the_name_of_its_question(client, backend) -> None:
+    chat = "c0ffee00"
+    url = f"/api/chats/{chat}/steps/s1/answer"
+    backend.waiting_steps.add((chat, "s1"))
+    r = await client.post(url, json={"answer": "allow", "askId": "0123456789abcdef"}, headers=pc(client))
+    assert r.status == 200 and backend.called("answer_step")[-1] == (chat, "s1", "allow", "0123456789abcdef")
+    backend.waiting_steps.add((chat, "s1"))
+    r = await client.post(url, json={"answer": "deny"}, headers=pc(client))  # (an app before 2.6)
+    assert r.status == 200 and backend.called("answer_step")[-1] == (chat, "s1", "deny", "")
+    reached = len(backend.called("answer_step"))
+    for bad in (7, "not hex", "A" * 16, "0" * 33, ["0123456789abcdef"]):
+        r = await client.post(url, json={"answer": "allow", "askId": bad}, headers=pc(client))
+        assert r.status == 409, bad
+    assert (await client.post(url, json={"answer": "maybe"}, headers=pc(client))).status == 400
+    assert len(backend.called("answer_step")) == reached

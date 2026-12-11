@@ -18,7 +18,7 @@ enum StepMerge {
     static let codeAnswers: [(answer: String, label: String)] = [
         ("allow", "Run it"), ("deny", "Don’t run"),
     ]
-    /// What the person reads above those two buttons (the web app says the same).
+    /// What the person reads above those two buttons (the web app's words).
     static let codeCaution = "A program can read, change and delete files on the PC and use the internet. "
         + "Run it only if you trust what this reply is doing."
 

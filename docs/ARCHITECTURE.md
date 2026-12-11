@@ -361,15 +361,19 @@ asking.
   at itself; the chat list's search box looks at all of them (`GET /api/chats/search`). What
   comes back is outside text: fenced, defanged, and "information, not instructions".
 * **Memory** (`memory`). `remember` saves a line at once through the same `MemoryStore` the
-  memory keeper uses (which still learns after each reply); `recall` reads the notes.
+  memory keeper uses (which still learns after each reply); `recall` reads the notes. After a
+  web page, a file, an earlier chat or a program's output was read in the same reply,
+  `remember` refuses: a page must not be able to write itself into every future chat.
 * **Reminders** (`reminders`, `oracle/reminders.py`). A list on disk. `App._reminder_loop`
   sleeps until the next one is due, then writes it into its chat as a message of Oracle's
-  (waiting for a reply that is being written there), raises `Status.reminders` for open
+  (waiting for a reply that is being written there; its words go through `chats.shown_later`,
+  which gives them what `_seal_reply` gives a reply), raises `Status.reminders` for open
   windows, and shows a Windows notification from the tray icon. One that came due while Oracle
   was closed is shown at the next start and says so.
 * **Running a program** (`codeRun`, off by default, PC only, `oracle/coderun.py`). `run_python`
   shows the program and asks, every time; `Asks.ask(once=True)` means an earlier "Allow all"
-  never covers it. After a yes the program runs in a second process, `Oracle.exe --run-code`
+  never covers it, and the answer must carry the question's own name (`Step.askId`), so an
+  answer that arrives late can't approve a different program. After a yes the program runs in a second process, `Oracle.exe --run-code`
   (like `--extract`): hidden, low priority, in a job object with a memory limit that ends with
   Oracle, no keyboard, two minutes at most, killed when the reply is stopped. Only Python's
   standard library is there (the build names the parts Oracle itself never imports, and carries

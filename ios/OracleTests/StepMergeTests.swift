@@ -269,11 +269,17 @@ final class StepMergeTests: XCTestCase {
     func testACodeStepAsksWithTwoButtonsAndKeepsItsProgram() throws {
         let json = #"""
         {"id": "s1", "kind": "code", "tool": "run_python", "status": "waiting", "title": "Running a program",
-         "ask": "Run this program on the PC?", "askOnce": true, "code": "print(17 * 23)"}
+         "ask": "Run this program on the PC?", "askOnce": true, "askId": "0123456789abcdef", "code": "print(17 * 23)"}
         """#
         let waiting = try JSONDecoder().decode(ToolStep.self, from: Data(json.utf8))
         XCTAssertTrue(waiting.asksOnStep)
         XCTAssertTrue(waiting.askOnce)
+        // The question's own name goes back with the answer, so a late tap can't answer a later question.
+        XCTAssertEqual(waiting.askId, "0123456789abcdef")
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(StepAnswer(answer: "allow", askId: waiting.askId))) as? [String: String]
+        XCTAssertEqual(sent, ["answer": "allow", "askId": "0123456789abcdef"])
+        let plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(StepAnswer(answer: "deny", askId: nil))) as? [String: String]
+        XCTAssertEqual(plain, ["answer": "deny"])
         XCTAssertEqual(waiting.code, "print(17 * 23)")
         XCTAssertEqual(waiting.symbol, "terminal")
         XCTAssertEqual(StepMerge.activeLabel(waiting), StepMerge.folderWaiting)
@@ -287,6 +293,7 @@ final class StepMergeTests: XCTestCase {
         XCTAssertEqual(done.output, "391")
         XCTAssertEqual(done.problem, "")
         XCTAssertFalse(done.askOnce)
+        XCTAssertEqual(done.askId, "")
         // A step from before 2.6 has none of these.
         let old = try JSONDecoder().decode(ToolStep.self, from: Data(#"{"id": "s9", "kind": "search"}"#.utf8))
         XCTAssertEqual(old.code, "")

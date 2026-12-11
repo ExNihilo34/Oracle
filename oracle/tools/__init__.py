@@ -90,6 +90,9 @@ class ToolContext:
     next_n: Callable[[], int]  # the next free source number in this reply
     update_step: Callable[..., None]  # update_step(status="waiting", ask="...") etc.
     step_id: str = ""  # the id of the step this run reports to ("s3"); set by the loop
+    # The names of the tools this reply ran before this call (set by the loop). ``remember``
+    # looks at it: after a tool that brought outside text in, nothing is saved for good.
+    earlier_tools: tuple[str, ...] = ()
 
 
 class Tool(Protocol):

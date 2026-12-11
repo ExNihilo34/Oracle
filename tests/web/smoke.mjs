@@ -3292,9 +3292,11 @@ async function tools(browser, base, P) {
     for (const want of ['Web search', 'Lets the model look things up on the internet in chats where you switch it on.', 'On in new chats',
       'New chats start with web search switched on.', 'DuckDuckGo: working']) assert(text.includes(want), `Settings → Tools has no "${want}"`);
     if (phone) {
-      // (Artifacts is not PC-only: it changes how replies are shown, not what the PC does.)
+      // (Artifacts is not PC-only: it changes how replies are shown, not what the PC does. Nor are
+      // the date and time, the search in earlier chats and reminders. "Run programs" is, and a
+      // paired device gets it in words: the own part checks that.)
       const switches = await page.locator('.settings-page [role="switch"]').evaluateAll((all) => all.map((s) => s.getAttribute('aria-label')));
-      assert(switches.join() === 'Artifacts', `a PC-only switch on another device: ${switches.join(', ')}`);
+      assert(switches.join() === 'Artifacts,Date and time,Search earlier chats,Reminders', `a PC-only switch on another device: ${switches.join(', ')}`);
       assert(await page.getByRole('button', { name: 'Test search' }).count() === 0, '"Test search" on another device');
       await page.locator('.settings-page .pc-only-note', { hasText: 'You can change these on the PC running Oracle.' }).waitFor();
       await shot(page, P, 'tools-settings-paired');
@@ -6219,9 +6221,10 @@ async function ownPart(browser, base, P) {
     await rows.first().waitFor();
     assert(await rows.count() === 2, `Settings lists ${await rows.count()} reminders (one waits, one was shown)`);
     assert((await page.locator('.settings-page').innerText()).includes('Shown in the last week'), 'the shown reminders have no heading');
-    await rows.first().scrollIntoViewIfNeeded();
+    // (The list is drawn again when the PC says it changed; a row taken out half-way is tried again.)
+    await until(async () => rows.first().scrollIntoViewIfNeeded({ timeout: 2000 }).then(() => true, () => false), 'the first reminder to scroll into view');
     await shot(page, S, '7-reminders');
-    await tap(rows.first().getByRole('button', { name: 'Delete this reminder' }));
+    await tap(rows.first().getByRole('button', { name: /^Delete the reminder “/ }));
     await until(async () => (await api('GET', '/api/reminders')).waiting.length === 0, 'the PC to delete the reminder');
     await page.waitForFunction(() => document.querySelectorAll('.settings-page .reminder-row').length === 1);
     assert(await waiting.count() >= 1, 'the Reminders section went away');

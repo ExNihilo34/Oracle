@@ -40,6 +40,7 @@ MAX_MENU_MODELS = 30  # longer lists end with "More models in Oracle…"
 MAX_TOOLTIP = 127  # Windows notification-area tooltips hold 127 characters
 MAX_ITEM_TEXT = 60
 MAX_NOTIFY_TEXT = 250  # Windows shows at most 255 characters of a notification
+MAX_EARLY_NOTES = 5  # notifications kept from before the icon is on the taskbar
 THEME_CHECK_SECONDS = 60.0  # how often the taskbar colour is checked again (a registry read)
 
 TEXT_OPEN = "Open Oracle"
@@ -326,6 +327,8 @@ class Tray:
         self._active_images: dict[bool, Image.Image] = {}  # the same while screen control runs
         self._light = False  # the image showing is the light-taskbar one
         self._stop = threading.Event()
+        self._shown = False  # the icon is on the taskbar (see _setup): notifications can be shown
+        self._early_notes: list[tuple[str, str]] = []  # notifications from before that (see notify)
         self._menu_cb = TrayCallbacks(
             on_open=callbacks.on_open, on_pair=callbacks.on_pair, on_classic=callbacks.on_classic,
             on_settings=callbacks.on_settings, on_unload=callbacks.on_unload, on_quit=callbacks.on_quit,
@@ -368,6 +371,7 @@ class Tray:
             finally:
                 with self._state_lock:
                     self._icon = None
+                    self._shown = False
         self._stop.wait()
 
     def stop(self) -> None:
@@ -399,9 +403,15 @@ class Tray:
 
     def notify(self, title: str, message: str) -> None:
         """Show a Windows notification from the tray icon (a reminder that is due). Nothing
-        happens without an icon, or where the system has no notifications."""
+        happens where the system has no notifications. One that comes before the icon is on the
+        taskbar (a reminder that came due while Oracle was closed is shown in the first second
+        after the start) waits for the icon; the last MAX_EARLY_NOTES are kept."""
         with self._state_lock:
             icon = self._icon
+            if not self._shown:
+                if not self._stop.is_set():
+                    self._early_notes = [*self._early_notes, (title, message)][-MAX_EARLY_NOTES:]
+                return
         if icon is None or not getattr(icon, "HAS_NOTIFICATION", False):
             return
         with self._update_lock:
@@ -570,6 +580,12 @@ class Tray:
             log.exception("could not show the tray icon")
         if self._stop.is_set():  # stop() came before the icon was running
             icon.stop()
+            return
+        with self._state_lock:
+            self._shown = True
+            early, self._early_notes = self._early_notes, []
+        for title, message in early:
+            self.notify(title, message)
 
     def _select_model(self, model_id: str) -> None:
         with self._state_lock:

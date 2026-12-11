@@ -887,7 +887,7 @@ and, for a folder with `"access": "edit"`, `write_file`, `edit_file`, `move_file
 | `PATCH /api/workfolders/{id}` | `{"access"?, "name"?}` | WorkFolder. Raising to `edit` is PC only (403). |
 | `DELETE /api/workfolders/{id}` | | `{"ok": true}`. The folder is switched off everywhere; nothing on disk changes. |
 | `POST /api/workfolders/changes/{change}/undo` | | `{"ok": true, "change": {...}}`: the file is put back as it was before the change (kept 7 days, `404` after). The step gets `"undone": true`. `409` when the file was changed again since, or something else now has its name. |
-| `POST /api/chats/{id}/steps/{step}/answer` | `{"answer": "allow" \| "allow-all" \| "deny"}` | `{"ok": true}`, or `409` when that step isn't waiting any more. `allow-all` allows every other change of the same reply. |
+| `POST /api/chats/{id}/steps/{step}/answer` | `{"answer": "allow" \| "allow-all" \| "deny", "askId"?}` | `{"ok": true}`, or `409` when that step isn't waiting any more. `allow-all` allows every other change of the same reply. `askId` (2.6): the waiting step's `askId`, sent back as it came. Step ids start again with every reply, so without it an answer that arrives late could answer the question of a later reply; with it, such an answer gets `409`. A folder question still takes an answer without `askId` (apps before 2.6); a question with `"askOnce": true` does not. |
 
 | Where | Key | Meaning | Absent means |
 |---|---|---|---|
@@ -923,11 +923,16 @@ A reply that only has these tools is an ordinary reply: no `notices`, the model'
 the whole context. Its steps have `kind` `"chats"`, `"memory"`, `"code"` or `"reminder"`.
 
 **Code steps.** A `run_python` step is `"waiting"` with `ask` (the question), `code` (the whole
-program, at most 10,000 characters and 300 lines) and `"askOnce": true` before it runs. A client
-shows the program and two answers, sent with `POST /api/chats/{id}/steps/{step}/answer` as for a
-folder step: `"allow"` or `"deny"` (`"allow-all"` is taken as `"allow"` for this one program
-only). No answer in 10 minutes means no. Afterwards the step keeps `code` and gains `output`
-(what the program printed, at most 4,000 characters) and `problem` (the error it ended with).
+program, at most 10,000 characters and 300 lines), `"askOnce": true` and `askId` before it runs.
+A client shows the program and two answers, sent with `POST /api/chats/{id}/steps/{step}/answer`
+as for a folder step, together with the step's `askId`: `"allow"` or `"deny"` (`"allow-all"` is
+taken as `"allow"` for this one program only). An answer without the right `askId` gets `409`
+and runs nothing: nobody can approve a program they were not shown. No answer in 10 minutes
+means no. Afterwards the step keeps `code` and gains `output`
+(what the program printed, at most 4,000 characters; for a program that was stopped after its
+two minutes, what it had printed until then) and `problem` (the error it ended with). A program
+with characters nobody can see (zero-width or direction characters, control characters) is
+refused before any question is shown.
 A program is not sandboxed: it runs as the person who runs Oracle, in the `code` folder of
 Oracle's data folder, which is why there is no "always allow".
 
@@ -941,8 +946,10 @@ chat (every chat except project chats and threads):
 ```
 
 A message matches when it has every word (whole words, any case); when none does, messages with
-at least half of the words match. `inTitle: true` marks a chat found by its title alone
-(`messageId` is then `""`). `q` is at most 200 characters; an empty `q` answers `[]`.
+at least half of the words match. The route is asked while a person types, so the last word of
+`q` counts from its first letters on (`insul` finds "insulation") unless a space follows it.
+`inTitle: true` marks a chat found by its title alone (`messageId` is then `""`). `q` is at
+most 200 characters; an empty `q` answers `[]`. One search runs at a time.
 
 **Reminders.** `GET /api/reminders` →
 
@@ -959,17 +966,18 @@ at least half of the words match. `inTitle: true` marks a chat found by its titl
 | Route | Answer |
 |---|---|
 | `DELETE /api/reminders/{id}` | `{"ok": true}`; `404` when it isn't in the list any more. |
-| `POST /api/reminders/{id}/seen` | `{"ok": true}`: the person closed the reminder; no window shows it again. |
+| `POST /api/reminders/{id}/seen` | `{"ok": true}`: the person closed the reminder; no window shows it again. `404` when it isn't in the list any more. |
 
 When a reminder is due, Oracle (which must be running; a reminder that came due while it was
 closed is shown at the next start, marked `late`) does three things: it appends a message to the
 chat the reminder was set in (`role` `"assistant"`, `content` `**Reminder:** <message>`, and the
-key `reminder` with the reminder's id; while a reply is being written there it waits for it),
+key `reminder` with the reminder's id; while a reply is being written there it waits for it;
+the message's words get what a reply's get: no link the chat is not entitled to),
 it shows a Windows notification, and it changes `Status.reminders`:
 
 | Where | Key | Meaning |
 |---|---|---|
-| `Status` | `reminders` | `{"version", "unseen"}`: `version` changes with every change of the list; `unseen` is how many shown reminders nobody has closed. Load `GET /api/reminders` again when either changes. |
+| `Status` | `reminders` | `{"version", "unseen"}`: `version` changes with every change of the list; `unseen` is how many shown reminders nobody has closed. Load `GET /api/reminders` again when either changes. Compare both: `version` counts from 1 again after every start of Oracle. |
 | `Message` | `reminder` | The id of the reminder this message is. Such a message is not a reply: `regenerate` on it gets `400`; deleting it is fine. |
 
 Reminders are made by the model's `set_reminder` tool; there is no route to add one.

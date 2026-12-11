@@ -350,18 +350,20 @@ private struct StepLine: View {
     }
 }
 
-/// A program, or what one printed: plain monospaced text that scrolls both ways when it is long.
+/// A program, or what one printed: plain monospaced text. Long lines wrap and the box scrolls
+/// down only: the person is asked to allow exactly what they see, so nothing may sit off to the
+/// side of the screen.
 private struct CodeTextView: View {
     let text: String
     let label: String
 
     var body: some View {
-        ScrollView([.horizontal, .vertical], showsIndicators: false) {
+        ScrollView(.vertical, showsIndicators: true) {
             Text(verbatim: text)
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(Theme.textSecondary)
                 .textSelection(.enabled)
-                .fixedSize(horizontal: true, vertical: true)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Theme.Space.xs)
         }

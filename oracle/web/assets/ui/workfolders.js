@@ -209,7 +209,9 @@ async function answerStep(step, answer) {
   const chat = chatOfStep(step) || state.chat;
   if (!chat?.id) throw new Error('No chat');
   try {
-    await api.post(`/api/chats/${encodeURIComponent(chat.id)}/steps/${encodeURIComponent(step.id)}/answer`, { answer });
+    await api.post(`/api/chats/${encodeURIComponent(chat.id)}/steps/${encodeURIComponent(step.id)}/answer`,
+      // (askId: the question's own name, so a late answer can't answer a later question)
+      { answer, ...(typeof step.askId === 'string' && step.askId ? { askId: step.askId } : {}) });
   } catch (err) {
     toast(err.message, { kind: 'error' });
     throw err;

@@ -114,8 +114,10 @@ enum MessageRules {
         }
         let written = !message.pending && (!message.content.isEmpty || !message.error.isEmpty)
         out.copy = written && !message.content.isEmpty
-        out.react = written && !message.content.isEmpty && saved(message)
-        out.retry = written && !live && (newest || edit)
+        // (A reminder Oracle wrote into the chat is no reply: nothing to rate or to write again.)
+        let reply = message.reminder.isEmpty
+        out.react = reply && written && !message.content.isEmpty && saved(message)
+        out.retry = reply && written && !live && (newest || edit)
         out.delete = written && edit && !live && saved(message)
         out.versions = edit && versions(message) != nil
         return out

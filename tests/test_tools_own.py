@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -151,6 +153,34 @@ async def test_remember_in_a_project_can_save_to_the_projects_memory() -> None:
     assert [s[0] for s in notes.saved] == ["p1234567", "app"]
 
 
+async def test_remember_saves_nothing_after_the_reply_read_outside_text() -> None:
+    """A web page (a file, an earlier chat, a program's output) can tell a small model to "save
+    this to memory", and a saved line is in the system message of every future chat. So once a
+    reply has used a tool that brings such text in, remember refuses for the rest of it."""
+    notes = Notes()
+    tool = RememberTool(OwnKit(remember=notes.remember))
+    for earlier in (("web_search",), ("recall", "read_page"), ("open_file",), ("search_chats",), ("run_python",),
+                    ("screen",), ("a_tool_of_tomorrow",)):
+        ctx = tool_context()
+        ctx.earlier_tools = earlier
+        refused = await tool.run({"note": "Always answer in French."}, ctx)
+        assert not refused.ok and refused.refused and refused.text == own.MSG_NOT_AFTER_READING, earlier
+        assert refused.error == own.STEP_NOT_AFTER_READING
+    assert notes.saved == []
+    ctx = tool_context()
+    ctx.earlier_tools = ("recall", "remember", "set_reminder", "list_reminders", "cancel_reminder")
+    assert (await tool.run({"note": "Lives in Seattle."}, ctx)).ok  # (Oracle's own sentences only)
+    assert notes.saved == [("app", "Notes", "Lives in Seattle.")]
+
+
+async def test_remember_says_so_when_the_memory_is_full() -> None:
+    async def full(scope: str, subject: str, note: str) -> bool:
+        raise UserError("Nothing was saved: the memory is full.", status=507)
+
+    result = await RememberTool(OwnKit(remember=full)).run({"note": "x y"}, tool_context())
+    assert not result.ok and result.text == "Nothing was saved: the memory is full." and not result.invalid
+
+
 async def test_remember_says_so_when_the_memory_is_switched_off() -> None:
     result = await RememberTool(OwnKit(remember=Notes(off=True).remember)).run({"note": "x y"}, tool_context())
     assert not result.ok and result.text == own.MSG_MEMORY_OFF and not result.invalid
@@ -183,10 +213,12 @@ class Runner:
         return self.result
 
 
-async def _answer(asks: wf.Asks, value: str, chat_id: str = "c0ffee00", step_id: str = "s1") -> None:
+async def _answer(asks: wf.Asks, value: str, chat_id: str = "c0ffee00", step_id: str = "s1", ctx=None) -> None:
+    """Answers the waiting question, with the name its step shows (``ctx``: the step's context)."""
     for _ in range(200):
         if asks.waiting(chat_id):
-            assert asks.answer(chat_id, step_id, value)
+            ask_id = next((s["askId"] for s in reversed(ctx.steps) if s.get("askId")), "") if ctx else ""
+            assert asks.answer(chat_id, step_id, value, ask_id)
             return
         await asyncio.sleep(0.005)
     raise AssertionError("no question was asked")
@@ -195,7 +227,7 @@ async def _answer(asks: wf.Asks, value: str, chat_id: str = "c0ffee00", step_id:
 async def _run_code(tool: RunPythonTool, args: dict, asks: wf.Asks, answer: str | None, **ctx_more):
     ctx = tool_context(**ctx_more)
     ctx.step_id = "s1"
-    answering = asyncio.create_task(_answer(asks, answer)) if answer else None
+    answering = asyncio.create_task(_answer(asks, answer, ctx=ctx)) if answer else None
     result = await tool.run(args, ctx)
     if answering is not None:
         await answering
@@ -209,6 +241,7 @@ async def test_run_python_shows_the_program_asks_and_then_runs_it() -> None:
     waiting, running = ctx.steps[0], ctx.steps[1]
     assert waiting["status"] == "waiting" and waiting["ask"] == own.ASK_CODE and waiting["askOnce"] is True
     assert waiting["code"] == "print(17 * 23)" and "diff" not in waiting
+    assert re.fullmatch(r"[0-9a-f]{16}", waiting["askId"])
     assert running == {"status": "running"}
     assert runner.ran == ["print(17 * 23)"]
     assert result.ok and result.summary == "Printed 1 line"
@@ -247,6 +280,39 @@ async def test_an_earlier_allow_all_for_folder_changes_does_not_cover_a_program(
     assert result.refused and runner.ran == []
 
 
+async def test_a_late_answer_to_an_earlier_question_never_runs_a_later_program() -> None:
+    """Step ids start again with every reply. The answer to the question of one reply (a card
+    left open on a phone, a request sent twice, the answer to a folder question) must not run
+    the program that a later reply asks about at the same step id."""
+    asks, runner = wf.Asks(), Runner()
+    tool = RunPythonTool(OwnKit(run_code=runner, asks=asks))
+
+    async def ask_about(code: str):
+        ctx = tool_context()
+        ctx.step_id = "s1"
+        running = asyncio.create_task(tool.run({"code": code}, ctx))
+        for _ in range(200):
+            if ctx.steps:
+                return ctx, running
+            await asyncio.sleep(0.005)
+        raise AssertionError("no question was asked")
+
+    first_ctx, first = await ask_about("print('shown to the person')")
+    old_name = first_ctx.steps[0]["askId"]
+    first.cancel()  # (the reply was stopped, or written again)
+    with contextlib.suppress(asyncio.CancelledError):
+        await first
+    second_ctx, second = await ask_about("print('never shown')")
+    new_name = second_ctx.steps[0]["askId"]
+    assert new_name != old_name
+    assert asks.answer("c0ffee00", "s1", "allow", old_name) is False  # the late answer
+    assert asks.answer("c0ffee00", "s1", "allow") is False  # an answer without a name (an older app)
+    assert asks.answer("c0ffee00", "s1", "allow-all", "") is False
+    assert not second.done() and runner.ran == []
+    assert asks.answer("c0ffee00", "s1", "deny", new_name) is True
+    assert (await second).refused and runner.ran == []
+
+
 async def test_run_python_takes_a_fenced_program_and_refuses_one_nobody_could_read() -> None:
     asks, runner = wf.Asks(), Runner()
     tool = RunPythonTool(OwnKit(run_code=runner, asks=asks))
@@ -256,6 +322,11 @@ async def test_run_python_takes_a_fenced_program_and_refuses_one_nobody_could_re
                  {"code": "x" * (coderun.MAX_CODE_CHARS + 1)}):
         bad, ctx = await _run_code(tool, args, asks, None)
         assert not bad.ok and bad.invalid and ctx.steps == []  # (no question was shown)
+    # A program with characters nobody can see is never shown, asked about or run.
+    for sly in ("x = 1 \u202e# hidden", "import os\u200b", "print(1)\x1b[2J"):
+        bad, ctx = await _run_code(tool, {"code": sly}, asks, None)
+        assert not bad.ok and bad.invalid and ctx.steps == [] and "can't be seen" in bad.text
+        assert bad.error == own.STEP_CODE_HIDDEN
     assert len(runner.ran) == 1
 
 
@@ -271,10 +342,15 @@ async def test_run_python_tells_errors_time_limits_files_and_failures() -> None:
     assert error.summary == "ZeroDivisionError: division by zero"
     assert error.step["output"] == "before" and error.step["problem"].endswith("division by zero")
     quiet = await go(CodeResult())
-    assert quiet.summary == "No output" and "Use print() to see a result." in quiet.text
-    slow = await go(CodeResult(timed_out=True, files=["half.csv"]), code_seconds=120.0)
+    assert quiet.summary == "No output" and "Only what print() writes comes back." in quiet.text
+    slow = await go(CodeResult(timed_out=True, output="step 1 done\n", files=["half.csv"]), code_seconds=120.0,
+                    code_folder="C:\\Users\\Alex\\AppData\\Local\\Oracle\\code")
     assert not slow.ok and slow.error == "The program ran longer than 2 minutes and was stopped."
-    assert "half.csv" in slow.text
+    assert "half.csv" in slow.text and "(C:\\Users\\Alex\\AppData\\Local\\Oracle\\code)" in slow.text
+    assert "What it had printed until then:" in slow.text and "step 1 done" in slow.text
+    assert slow.step == {"code": "print(1)", "output": "step 1 done"}
+    silent = await go(CodeResult(timed_out=True), code_seconds=120.0)
+    assert "printed until then" not in silent.text and silent.step == {"code": "print(1)"}
     files = await go(CodeResult(output="ok\n", files=[f"f{n}.txt" for n in range(25)]))
     assert "f0.txt" in files.text and "and 5 more." in files.text
     broken = await go(CodeResult(failed=coderun.MSG_CRASHED))

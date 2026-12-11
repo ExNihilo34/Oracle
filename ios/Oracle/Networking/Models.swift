@@ -376,12 +376,16 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
     var spoken = false
     /// A reply written by a council (Oracle 2.3): who sat, every turn and what each seat wrote.
     var council: CouncilRecord?
+    /// A reminder Oracle wrote into the chat when its time came (Oracle 2.6): the reminder's id.
+    /// Such a message is no reply of a model: it can't be written again or rated.
+    var reminder = ""
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, images, reasoning, modelId, modelName, createdAt, stats, pending, error, truncated
         case steps, sources, notices, stepsSummary, effort, retryEffort, via, versionCount, version, reaction, spoken, council
+        case reminder
     }
 
     init(from decoder: Decoder) throws {
@@ -412,6 +416,7 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
         spoken = c.value(.spoken, default: false)
         if role == "assistant" {
             council = c.maybe(.council)
+            reminder = c.value(.reminder, default: "")
         }
     }
 
@@ -880,4 +885,7 @@ struct EmptyBody: Encodable {}
 /// POST /api/chats/{id}/steps/{step}/answer (Oracle 2.4).
 struct StepAnswer: Encodable {
     let answer: String
+    /// The question's own name (`ToolStep.askId`, Oracle 2.6), so an answer that comes late can't
+    /// answer the question of a later reply. Left out for a PC that sent none.
+    var askId: String?
 }

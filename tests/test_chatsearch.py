@@ -104,14 +104,76 @@ def test_no_words_no_hits() -> None:
     assert search(ChatTexts(shelf.load), shelf.summaries(), "roof", limit=0) == []
 
 
-def test_the_cache_keeps_only_so_many_chats() -> None:
-    chats = [_chat(f"bbbb000{n}", f"Chat {n}", ("user", f"topic{n} words")) for n in range(4)]
+def test_a_search_keeps_every_chat_it_looked_through() -> None:
+    """With a fixed number of chats, a search through more chats than that pushed out exactly
+    what the next search needed first: every search read every file again."""
+    chats = [_chat(f"bbbb{n:04d}", f"Chat {n}", ("user", f"topic{n} words")) for n in range(40)]
     shelf = Shelf(*chats)
     texts = ChatTexts(shelf.load, keep=2)
-    search(texts, shelf.summaries(), "words")
+    assert len(search(texts, shelf.summaries(), "words", limit=100)) == 40
+    assert len(shelf.reads) == 40 and len(texts) == 40
     shelf.reads.clear()
-    search(texts, shelf.summaries()[:1], "words")  # (the oldest one was pushed out: read again)
-    assert shelf.reads == ["bbbb0000"]
+    search(texts, shelf.summaries(), "topic7")
+    search(texts, shelf.summaries()[:5], "words")
+    assert shelf.reads == []
+
+
+def test_the_memory_for_chat_text_has_a_limit() -> None:
+    chats = [_chat(f"cccc{n:04d}", f"Chat {n}", ("user", "word " * 200)) for n in range(6)]
+    shelf = Shelf(*chats)
+    texts = ChatTexts(shelf.load, keep_chars=3_000)  # (room for two of these chats)
+    search(texts, shelf.summaries(), "word")
+    assert len(texts) == 2
+    shelf.reads.clear()
+    search(texts, shelf.summaries()[-2:], "word")  # the two searched last are still there
+    assert shelf.reads == []
+    search(texts, shelf.summaries()[:1], "word")  # the oldest one was pushed out: read again
+    assert shelf.reads == ["cccc0000"]
+
+
+def test_a_deleted_chat_leaves_the_memory() -> None:
+    shelf = Shelf(ROOF, TRIP)
+    texts = ChatTexts(shelf.load)
+    search(texts, shelf.summaries(), "roof")
+    assert len(texts) == 2
+    texts.forget("aaaa0001")
+    texts.forget("aaaa0001")
+    assert len(texts) == 1
+
+
+def test_text_read_a_moment_before_the_file_was_written_is_not_kept() -> None:
+    """A chat's summary changes just before its file is written. A search in that moment reads
+    the old file: it must not keep the old text under the new summary."""
+    shelf = Shelf(ROOF)
+    texts = ChatTexts(shelf.load)
+    newer = {**ROOF, "updatedAt": "2026-12-02T08:00:00.000Z",
+             "messages": [*ROOF["messages"], {"id": "m9", "role": "user", "content": "And the attic?"}]}
+    ahead = [{**{k: newer[k] for k in ("id", "title", "updatedAt", "preview")}, "messages": 3}]
+    assert search(texts, ahead, "attic") == []  # (the file still has the old text)
+    assert len(texts) == 0
+    shelf.chats["aaaa0001"] = newer  # ... and now it is written
+    assert [h.message_id for h in search(texts, ahead, "attic")] == ["m9"]
+    assert len(texts) == 1
+    shelf.reads.clear()
+    search(texts, ahead, "roof")
+    assert shelf.reads == []
+
+
+def test_the_search_box_finds_a_word_from_its_first_letters_and_the_models_tool_does_not() -> None:
+    shelf = Shelf(ROOF, TRIP, BUDGET)
+    texts = ChatTexts(shelf.load)
+    assert search(texts, shelf.summaries(), "insul") == []  # (whole words, for the model's tool)
+    typed = search(texts, shelf.summaries(), "insul", as_typed=True)
+    assert [h.message_id for h in typed] == ["m0"] and typed[0].chat_id == "aaaa0001"
+    assert [(h.message_id, h.matched) for h in search(texts, shelf.summaries(), "wool min", as_typed=True)] == [("m1", 2)]
+    # Only the last word may be unfinished: "min" in front is a whole word that no message has.
+    assert [(h.message_id, h.matched) for h in search(texts, shelf.summaries(), "min wool", as_typed=True)] == [("m1", 1)]
+    assert search(texts, shelf.summaries(), "insul ", as_typed=True) == []  # (a space: the word is finished)
+    in_title = search(texts, [s for s in shelf.summaries() if s["id"] == "aaaa0003"], "budg", as_typed=True)
+    assert len(in_title) == 1 and in_title[0].in_title
+    long = "Intro. " + "filler " * 80 + "The insulation is thick. " + "tail " * 80
+    assert "insulation is thick" in snippet(long, "insul", 120, as_typed=True)
+    assert "insulation is thick" not in snippet(long, "insul", 120)
 
 
 def test_snippet_shows_the_place_of_the_first_word_found_on_one_line() -> None:

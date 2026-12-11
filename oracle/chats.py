@@ -830,12 +830,38 @@ def _clean_chat(raw: Any, chat_id: str) -> Chat:
     return chat  # type: ignore[return-value]
 
 
+# Tools of Oracle's own (Oracle 2.6) whose results are a sentence of Oracle's and nothing else.
+# A reply that used only these had no outside text in its context.
+_NO_OUTSIDE_TEXT = {"memory": ("remember",), "reminder": ("set_reminder", "cancel_reminder")}
+
+
+def _brings_outside_text(step: Any) -> bool:
+    return not (isinstance(step, dict) and step.get("tool") in _NO_OUTSIDE_TEXT.get(step.get("kind"), ()))
+
+
 def _has_outside_text(chat: Chat) -> bool:
     """True when a reply in this chat may have had outside text in its context: the chat is in
-    a project, or one of its replies has sources or used a tool."""
+    a project, or one of its replies has sources or used a tool that brings text in (a web
+    page, a file, the screen, an earlier chat, what a program printed). Setting a reminder or
+    saving a memory line brings none: an ordinary chat stays ordinary after it, and the links
+    its later replies write stay links (see ``_seal_reply``)."""
     if chat.get("projectId"):
         return True
-    return any(isinstance(m, dict) and (m.get("sources") or m.get("steps")) for m in chat.get("messages") or ())
+    for msg in chat.get("messages") or ():
+        if not isinstance(msg, dict):
+            continue
+        steps = msg.get("steps")
+        if msg.get("sources") or (steps and (not isinstance(steps, list) or any(map(_brings_outside_text, steps)))):
+            return True
+    return False
+
+
+def shown_later(chat: Chat, text: str) -> str:
+    """Words a model wrote earlier that Oracle shows later as a message of its own (a reminder),
+    made as safe as a reply is: no control tokens, no tool-call markup, and no link the chat is
+    not entitled to (``_seal_reply``). The model may have written them with a web page in front
+    of it; without this, a page could plant a link that turns up, clickable, days later."""
+    return texts.guard_links(texts.strip_call_markup(defang(text)), _allowed_addresses(chat))
 
 
 def _allowed_addresses(chat: Chat) -> set[str]:
@@ -895,6 +921,7 @@ def _seal_reply(chat: Chat, msg: Message, outside: bool) -> None:
             if isinstance(step, dict) and step.get("status") in ("running", "waiting"):
                 step["status"] = "stopped"
                 step.pop("ask", None)
+                step.pop("askId", None)
 
 
 def _recover_pending(chat: Chat) -> bool:
@@ -1055,16 +1082,19 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
 
     * ``stamps`` (Oracle 2.6, the setting ``tellTime``): every user message begins with a line
       that says when it was sent, in the PC's local time (``oracle.tools.prompt.stamp_text``;
-      the house text explains it). The line never changes, so the model's cache of an earlier
+      the house text explains it). That line never changes, so the model's cache of an earlier
       turn stays good. The newest message gets a second line with the time ``now`` (local,
-      naive) when it is answered more than ``STAMP_LATE_SECONDS`` after it was sent.
+      naive) when it is answered more than ``STAMP_LATE_SECONDS`` after it was sent. That
+      second line is in this one request only: the next turn sends the message without it
+      (so that turn, and only that one, is read again by the model).
 
     * The chat's system prompt first (none if it is empty). ``system_extra`` (the project
       block and the tools section) is appended to it after a blank line, or is the system
       message when the chat has no prompt: there is never a second system message.
     * ``user_prefix`` (passages from project files) is put in front of the text of the newest
       user message, in the request only.
-    * An earlier reply that has ``sources`` or ``steps`` may echo text from a page or a file,
+    * An earlier reply that has ``sources`` or ``steps`` may echo text from a page or a file
+      (and so may a reminder, which a model wrote in an earlier reply),
       so it goes through ``defang`` (``tags``: the control tags of the answering model's own
       template). One with web sources gets one more last line that lists them and says that
       the page text is gone (``oracle.tools.prompt.sources_line``; ``can_read_pages``: the
@@ -1128,7 +1158,7 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
             feedback = f"(About your reply above, I gave {said}.)" if said else ""
             if not has_text:
                 continue
-            if msg.get("sources") or msg.get("steps"):
+            if msg.get("sources") or msg.get("steps") or msg.get("reminder"):
                 text = defang(text, tags)
                 line = texts.sources_line(msg.get("sources") or [], can_read=can_read_pages) \
                     if isinstance(msg.get("sources"), list) else ""
@@ -2337,6 +2367,8 @@ class ChatManager:
                     if at < cut:  # (an older reply: the chat branches there)
                         _require_editable(chat)
                     cut = at
+                elif msgs and msgs[-1].get("reminder"):  # ("the last reply" is a reminder)
+                    raise UserError(NOT_A_REPLY)
                 if not any(m.get("role") == "user" for m in msgs[:cut]):
                     raise UserError(NOTHING_TO_ANSWER)
                 removed = msgs[cut:]

@@ -173,6 +173,7 @@ FOLDER_PATH_MAX = 1024  # characters of a folder path a page may send (oracle.mo
 MSG_PC_ONLY_WORK_FOLDERS = ("For your security, folders can only be shared with the model on the PC itself. You can "
                             "switch shared folders on in a chat, or remove them, here.")
 _STEP_ID_RE = re.compile(r"^s[0-9]{1,6}$")
+_ASK_ID_RE = re.compile(r"^[0-9a-f]{0,32}$")  # Step.askId; empty: an app before Oracle 2.6
 _CHANGE_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 _REMINDER_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 MAX_SEARCH_QUERY = 200  # characters of GET /api/chats/search?q=
@@ -1989,7 +1990,10 @@ class _Api:
         answer = body.get("answer")
         if answer not in ("allow", "allow-all", "deny"):
             raise UserError("“answer” must be “allow”, “allow-all” or “deny”.", 400)
-        await self.backend.answer_step(chat_id, step_id, answer)
+        ask_id = body.get("askId", "")
+        if not isinstance(ask_id, str) or not _ASK_ID_RE.match(ask_id):
+            raise UserError("This question isn't waiting for an answer any more.", 409)
+        await self.backend.answer_step(chat_id, step_id, answer, ask_id)
         return _ok()
 
     async def undo_change(self, request: web.Request) -> web.Response:

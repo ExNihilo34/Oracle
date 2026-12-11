@@ -592,7 +592,7 @@ def run_code(argv: list[str]) -> int:
         pass
     from oracle import coderun
 
-    return coderun.main(argv)
+    return coderun.leave(coderun.main(argv))
 
 
 def main(argv: Optional[list[str]] = None) -> int:

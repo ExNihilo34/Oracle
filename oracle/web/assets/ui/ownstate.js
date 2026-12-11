@@ -25,8 +25,10 @@ export function searchable(query) {
 /**
  * What the sidebar lists for a search. chats: the chats it may show; title: fn(chat) -> its name;
  * found: {q, hits} from GET /api/chats/search (hits of another query are ignored).
- * Returns {named, inText}: the chats whose name has the words, as before, then the chats where
- * only the text has them, each with the passage that matched ([{chat, snippet}], the PC's order).
+ * Returns {named, inText}: the chats whose name has the words, then the chats where only the
+ * text has them, each with the passage that matched ([{chat, snippet}], the PC's order). A chat
+ * the PC found by its name (all the words, in any order: "roof repair" finds "Repair of the
+ * roof") is listed with the named ones, after those this page found itself.
  */
 export function searchPlan(chats, query, title, found) {
   const q = str(query).trim().toLowerCase();
@@ -39,9 +41,10 @@ export function searchPlan(chats, query, title, found) {
     const taken = new Set(named.map((c) => c.id));
     for (const hit of found.hits) {
       const chat = byId.get(hit?.chatId);
-      if (!chat || taken.has(chat.id) || hit.inTitle === true) continue;
+      if (!chat || taken.has(chat.id)) continue;
       taken.add(chat.id);
-      inText.push({ chat, snippet: str(hit.snippet).trim() });
+      if (hit.inTitle === true) named.push(chat);
+      else inText.push({ chat, snippet: str(hit.snippet).trim() });
     }
   }
   return { named, inText };
@@ -88,9 +91,23 @@ export function unseenOf(data) {
 
 /** What a reminder's notice says in a window. */
 export function noticeText(r) {
-  const late = r?.late === true ? ` (it was due ${whenText(r.at).replace(/^[TY]/, (c) => c.toLowerCase())})` : '';
-  return `Reminder: ${str(r?.message).trim()}${late}`;
+  // ("today, 3:00 PM" in the middle of a sentence; a day's name keeps its capital)
+  const when = r?.late === true ? whenText(r.at).replace(/^(Today|Tomorrow|Yesterday)/, (word) => word.toLowerCase()) : '';
+  return `Reminder: ${str(r?.message).trim()}${when ? ` (it was due ${when})` : ''}`;
 }
+
+/**
+ * What tells a window that the reminders changed: Status.reminders as one string. Both parts
+ * count. The PC's version starts again at 1 with every start, so after a restart it can be the
+ * very number this window saw last while a reminder that came due meanwhile waits to be shown.
+ */
+export function remindersMark(status) {
+  const r = status?.reminders;
+  return `${Number.isFinite(r?.version) ? r.version : ''}|${Number.isFinite(r?.unseen) ? r.unseen : ''}`;
+}
+
+/** How many reminder notices one window shows at a time; the next ones follow as these close. */
+export const MAX_NOTICES = 3;
 
 /** The second line of a reminder in Settings: when, and the chat it was set in. */
 export function reminderLine(r, now = new Date()) {

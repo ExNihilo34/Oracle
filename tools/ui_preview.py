@@ -2248,8 +2248,9 @@ class FolderFake:
             step({**base, "status": "running"})
             if self.settings.get("folderAsk", "changes") == "changes":
                 fut = asyncio.get_running_loop().create_future()
+                fut.ask_id = uuid.uuid4().hex[:16]
                 self.folder_answers[(cid, "s3")] = fut
-                step({**base, "status": "waiting", "ask": f"Change {where}?", "diff": FOLDER_DIFF})
+                step({**base, "status": "waiting", "ask": f"Change {where}?", "askId": fut.ask_id, "diff": FOLDER_DIFF})
                 try:
                     answer = await asyncio.wait_for(fut, 600)
                 except asyncio.TimeoutError:
@@ -2346,7 +2347,11 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
         if answer not in ("allow", "allow-all", "deny"):
             return err("“answer” must be “allow”, “allow-all” or “deny”.")
         fut = fake.folder_answers.get((request.match_info["id"], request.match_info["step"]))
-        if fut is None or fut.done():
+        ask_id = data.get("askId", "")
+        # (as on the PC: an answer for another question, or one without the question's name for
+        # a program, answers nothing)
+        named_other = ask_id != getattr(fut, "ask_id", "") and (ask_id or getattr(fut, "once", False))
+        if fut is None or fut.done() or named_other:
             return err("This question isn't waiting for an answer any more.", 409)
         fut.set_result(answer)
         return web.json_response({"ok": True})
@@ -2368,7 +2373,7 @@ OWN_SEARCH_NONE_REPLY = "I looked through your earlier chats and found nothing a
 class OwnFake:
     """Oracle's own tools: a reply that searches earlier chats ("earlier chat"), one that runs a
     program after asking ("calculate", with Settings → Tools → Run programs on) and one that sets
-    a reminder ("remind me"); the reminders list; the sidebar's search inside chats."""
+    a reminder ("remind me" with "dentist"); the reminders list; the sidebar's search inside chats."""
 
     def init_own(self) -> None:
         self.reminders: list[dict[str, Any]] = []
@@ -2382,25 +2387,34 @@ class OwnFake:
         return {k: v for k, v in r.items() if k != "_at"}
 
     def search_text(self, query: str, *, skip: str = "") -> list[dict[str, Any]]:
-        """The ordinary chats whose text or name has every word of the query."""
+        """The ordinary chats whose text or name has every word of the query. As on the PC,
+        whole words count (the PC also folds plurals), and the last word counts from its first
+        letters on while no space follows it: the search box asks while the person types."""
         words = [w for w in re.findall(r"\w+", query.lower()) if w]
         hits: list[dict[str, Any]] = []
         if not words:
             return hits
+        begun = words.pop() if not query[-1:].isspace() else ""
+
+        def has(text: str) -> bool:
+            there = re.findall(r"\w+", text.lower())
+            return all(w in there for w in words) and (not begun or any(t.startswith(begun) for t in there))
+
+        words_or_begun = words[0] if words else begun
         for c in sorted(self.chats.values(), key=lambda c: c.get("updatedAt", ""), reverse=True):
             if c.get("kind") or c["id"] == skip:
                 continue
             found = next((m for m in c.get("messages", []) if not m.get("pending")
-                          and all(w in str(m.get("content", "")).lower() for w in words)), None)
+                          and has(str(m.get("content", "")))), None)
             title = c.get("title") or "New chat"
             if found is not None:
                 text = " ".join(str(found.get("content", "")).split())
-                at = max(0, text.lower().find(words[0]) - 50)
+                at = max(0, text.lower().find(words_or_begun) - 50)
                 piece = ("…" if at else "") + text[at:at + 160] + ("…" if len(text) > at + 160 else "")
                 hits.append({"chatId": c["id"], "title": title, "updatedAt": c.get("updatedAt", ""),
                              "messageId": found.get("id", ""), "role": found.get("role", ""),
                              "createdAt": found.get("createdAt", ""), "inTitle": False, "snippet": piece})
-            elif all(w in title.lower() for w in words):
+            elif has(title):
                 hits.append({"chatId": c["id"], "title": title, "updatedAt": c.get("updatedAt", ""), "messageId": "",
                              "role": "", "createdAt": c.get("updatedAt", ""), "inTitle": True, "snippet": ""})
         return hits[:40]
@@ -2428,7 +2442,8 @@ class OwnFake:
         cid = c["id"]
         low = prompt.lower()
         wants_code = ("calculate" in low or "how many days" in low) and self.settings.get("codeRun") is True
-        wants_reminder = "remind me" in low and self.settings.get("reminders") is not False
+        # ("Remind me to water the plants..." is what the pretend microphone hears: not this one.)
+        wants_reminder = "remind me" in low and "dentist" in low and self.settings.get("reminders") is not False
         wants_search = "earlier chat" in low and self.settings.get("chatSearch") is not False
         if not (wants_code or wants_reminder or wants_search):
             return False
@@ -2454,10 +2469,10 @@ class OwnFake:
             base = {"id": "s1", "kind": "code", "tool": "run_python", "title": "Running a program",
                     "detail": OWN_CODE.split("\n", 1)[0], "code": OWN_CODE, "askOnce": True}
             fut = asyncio.get_running_loop().create_future()
+            fut.ask_id = uuid.uuid4().hex[:16]
+            fut.once = True
             self.folder_answers[(cid, "s1")] = fut
-            diff = "--- program.py (before)\n+++ program.py (after)\n@@ -0,0 +1,4 @@\n" + "\n".join(
-                f"+{line}" for line in OWN_CODE.split("\n"))
-            step({**base, "status": "waiting", "ask": "Run this program on the PC?", "diff": diff})
+            step({**base, "status": "waiting", "ask": "Run this program on the PC?", "askId": fut.ask_id})
             try:
                 answer = await asyncio.wait_for(fut, 600)
             except asyncio.TimeoutError:
@@ -2465,13 +2480,13 @@ class OwnFake:
             finally:
                 self.folder_answers.pop((cid, "s1"), None)
             if answer in ("allow", "allow-all"):
-                step({**base, "status": "running", "diff": ""})
+                step({**base, "status": "running"})
                 await asyncio.sleep(0.3)
-                step({**base, "status": "done", "title": "Ran a program", "diff": "", "output": OWN_CODE_OUTPUT,
+                step({**base, "status": "done", "title": "Ran a program", "output": OWN_CODE_OUTPUT,
                       "result": "Printed 1 line"})
                 await say(OWN_CODE_REPLY)
             else:
-                step({**base, "status": "refused", "title": "Running a program", "diff": "",
+                step({**base, "status": "refused", "title": "Running a program",
                       "error": "You said no, so the program wasn't run."})
                 await say(OWN_CODE_DENIED_REPLY)
         elif wants_reminder:
@@ -2512,8 +2527,13 @@ def add_own_routes(routes: web.RouteTableDef, fake: Any) -> None:
     to come before "/api/chats/{id}".)"""
     gone = "This reminder isn't in the list any more."
 
+    def older_pc() -> bool:  # (a PC before 2.6 has no such routes: 404)
+        return "ownTools" not in fake.features
+
     @routes.get("/api/reminders")
     async def reminders(_r):
+        if older_pc():
+            return err("Not found", 404)
         waiting = [fake.reminder_out(r) for r in fake.reminders if r["state"] == "waiting"]
         shown = [fake.reminder_out(r) for r in reversed(fake.reminders) if r["state"] == "shown"]
         return web.json_response({"enabled": fake.settings.get("reminders") is not False,
@@ -2521,6 +2541,8 @@ def add_own_routes(routes: web.RouteTableDef, fake: Any) -> None:
 
     @routes.delete("/api/reminders/{reminder}")
     async def delete_reminder(request):
+        if older_pc():
+            return err("Not found", 404)
         found = next((r for r in fake.reminders if r["id"] == request.match_info["reminder"]), None)
         if found is None:
             return err(gone, 404)
@@ -2530,6 +2552,8 @@ def add_own_routes(routes: web.RouteTableDef, fake: Any) -> None:
 
     @routes.post("/api/reminders/{reminder}/seen")
     async def reminder_seen(request):
+        if older_pc():
+            return err("Not found", 404)
         found = next((r for r in fake.reminders if r["id"] == request.match_info["reminder"]), None)
         if found is None:
             return err(gone, 404)
@@ -4282,7 +4306,9 @@ def create_app(fake: Fake) -> web.Application:
         query = request.query.get("q", "")
         if len(query) > 200:
             return err("“q” must be at most 200 characters of plain text.")
-        return web.json_response(fake.search_text(query) if "ownTools" in fake.features else [])
+        if "ownTools" not in fake.features:  # (an older PC takes "search" for a chat's id)
+            return err("This chat was deleted.", 404)
+        return web.json_response(fake.search_text(query))
 
     @routes.get("/api/chats/{id}")
     async def chat_get(request):

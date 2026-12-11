@@ -891,11 +891,16 @@ def test_a_notification_goes_through_the_icon_and_never_raises(monkeypatch, call
     FakeIcon.instances.clear()
     monkeypatch.setattr(tray_mod, "_load_pystray", lambda: fake_pystray_module(NotifyingIcon))
     tray = Tray(tmp_path / "x.png", callbacks)
-    tray.notify("Oracle reminder", "before the icon exists")  # (nothing to show it with: nothing happens)
+    # A reminder that came due while Oracle was closed is shown in the first second after the
+    # start, before the icon is on the taskbar: it waits for the icon (the newest five do).
+    for n in range(7):
+        tray.notify("Oracle reminder", f"early {n}")
     th = start_run(tray)
     try:
-        wait_for(lambda: FakeIcon.instances and FakeIcon.instances[-1].running)
+        wait_for(lambda: FakeIcon.instances and len(FakeIcon.instances[-1].notes) == 5)
         icon = FakeIcon.instances[-1]
+        assert [m for m, _ in icon.notes] == [f"early {n}" for n in range(2, 7)]
+        icon.notes.clear()
         tray.notify("Oracle reminder", "Call the\ndentist " + "x" * 400)
         tray.notify("Oracle reminder", "boom")
         [(message, title)] = icon.notes

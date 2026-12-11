@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -33,7 +34,8 @@ NOW = datetime(2026, 12, 10, 21, 23)  # a Thursday evening
     ("in half an hour", None, datetime(2026, 12, 10, 21, 53)),
     ("in 2 days", None, datetime(2026, 12, 12, 21, 23)),
     ("", 45, datetime(2026, 12, 10, 22, 8)),
-    ("2030-01-01 09:00", "30", datetime(2026, 12, 10, 21, 53)),  # (in_minutes wins)
+    ("2026-12-10 21:53", "30", datetime(2026, 12, 10, 21, 53)),  # (both given and they agree)
+    ("2026-12-24 09:00", 0, datetime(2026, 12, 24, 9, 0)),  # (a model that fills every field: 0 is no answer)
     (None, 90.0, datetime(2026, 12, 10, 22, 53)),
 ])
 def test_times_a_model_writes_are_read(when, minutes, want) -> None:
@@ -50,11 +52,37 @@ def test_times_a_model_writes_are_read(when, minutes, want) -> None:
     ("2026-12-01 09:00", None, "already passed. It is now 2026-12-10 21:23"),
     ("2030-01-01 09:00", None, "more than two years"),
     ("", 0, "1 or more"),
+    ("soon", -5, "1 or more"),
+    ("2030-01-01 09:00", "30", "say different times (2030-01-01 09:00 and 2026-12-10 21:53)"),
+    (None, 10**13, "more than two years"),
+    (None, 2 * 366 * 1440 + 1, "more than two years"),
+    ("in 99999 weeks", None, "more than two years"),
 ])
 def test_a_time_that_cant_be_used_is_refused_in_words_the_model_can_act_on(when, minutes, words) -> None:
     with pytest.raises(WhenError) as caught:
         parse_when(when, minutes, NOW)
     assert words in caught.value.message
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="the time zone can't be set for one test on Windows")
+def test_minutes_are_counted_on_the_real_clock_across_a_clock_change(monkeypatch) -> None:
+    """In the hour that is repeated when summer time ends, wall-clock arithmetic put "in 20
+    minutes" 40 minutes into the past (the reminder fired at once)."""
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    try:
+        first_pass = datetime(2026, 10, 25, 2, 50)  # 02:50 summer time; at 03:00 the clock goes back to 02:00
+        assert parse_when(None, 20, first_pass) == datetime(2026, 10, 25, 2, 10)
+        assert parse_when(None, 20, first_pass).fold == 1  # (the second 02:10: twenty real minutes later)
+        assert parse_when("in 20 minutes", None, first_pass).timestamp() - first_pass.timestamp() == 1200
+        before = datetime(2026, 10, 25, 1, 50)
+        assert parse_when(None, 80, before).timestamp() - before.timestamp() == 80 * 60
+        spring = datetime(2026, 3, 29, 1, 50)  # at 02:00 the clock jumps to 03:00
+        assert parse_when(None, 20, spring) == datetime(2026, 3, 29, 3, 10)
+        assert parse_when("in 2 days", None, datetime(2026, 10, 24, 9, 0)) == datetime(2026, 10, 26, 9, 0)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_a_time_with_a_zone_becomes_the_pcs_own_time() -> None:
@@ -177,4 +205,42 @@ def test_a_disk_that_is_full_leaves_the_list_as_it_was(tmp_path: Path, monkeypat
     with pytest.raises(UserError):
         store.cancel(item["id"])
     assert [r["message"] for r in store.waiting()] == ["stays"]
-    assert store.mark_shown(item["id"], posted=True) is None and store.waiting()[0]["state"] == "waiting"
+    # A reminder whose time came is still shown, once: the mark holds while Oracle runs (it is
+    # not tried again several times a second) and is written with the next change that works.
+    shown = store.mark_shown(item["id"], posted=True)
+    assert shown is not None and shown["state"] == "shown" and store.waiting() == [] and store.due() == []
+    assert store.mark_shown("0" * 12, posted=True) is None  # (None means: deleted)
+    monkeypatch.undo()
+    store.mark_seen(item["id"])
+    again = reminders.ReminderStore(tmp_path / "reminders.json")
+    assert [(r["message"], r["state"], r["seen"]) for r in again.shown()] == [("stays", "shown", True)]
+
+
+def test_reading_the_list_never_waits_for_the_disk(tmp_path: Path, monkeypatch) -> None:
+    """The app reads the list on its event loop (every status answer does); a change in a
+    worker thread that is writing the file must not hold that up."""
+    import threading
+
+    store = _store(tmp_path)
+    store.add("first", 2_000_000.0)
+    writing, release = threading.Event(), threading.Event()
+    real = reminders.write_json_atomic
+
+    def slow(*args, **kwargs):
+        writing.set()
+        assert release.wait(5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(reminders, "write_json_atomic", slow)
+    worker = threading.Thread(target=store.add, args=("second", 2_000_100.0))
+    worker.start()
+    try:
+        assert writing.wait(5)
+        reader = threading.Thread(target=lambda: (store.waiting(), store.unseen(), store.next_at(), store.due()))
+        reader.start()
+        reader.join(2)
+        assert not reader.is_alive(), "reading waited for the file"
+    finally:
+        release.set()
+        worker.join(5)
+    assert [r["message"] for r in store.waiting()] == ["first", "second"]

@@ -1142,8 +1142,8 @@ class FakeBackend:
         if len(self.work_folder_list) == before:
             raise NotFound("That folder isn't in Oracle's list any more.")
 
-    async def answer_step(self, chat_id: str, step_id: str, answer: str) -> None:
-        self._call("answer_step", chat_id, step_id, answer)
+    async def answer_step(self, chat_id: str, step_id: str, answer: str, ask_id: str = "") -> None:
+        self._call("answer_step", chat_id, step_id, answer, ask_id)
         if (chat_id, step_id) not in self.waiting_steps:
             raise UserError("This question isn't waiting for an answer any more.", 409)
         self.waiting_steps.discard((chat_id, step_id))

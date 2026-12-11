@@ -893,6 +893,13 @@ ANSWERS = ("allow", "allow-all", "deny")
 class _Question:
     future: asyncio.Future
     run_id: str
+    ask_id: str = ""
+    once: bool = False
+
+
+def new_ask_id() -> str:
+    """A name for one question (Step.askId): an answer that carries another name is not for it."""
+    return secrets.token_hex(8)
 
 
 @dataclass
@@ -911,11 +918,14 @@ class Asks:
     def waiting(self, chat_id: str) -> list[str]:
         return [step for (cid, step) in self._waiting if cid == chat_id]
 
-    async def ask(self, chat_id: str, step_id: str, run_id: str, *, once: bool = False) -> str:
+    async def ask(self, chat_id: str, step_id: str, run_id: str, *, once: bool = False, ask_id: str = "") -> str:
         """Wait for the answer to the question of this step: "allow", "deny" or "timeout"
         ("allow-all" counts as "allow" and holds for the rest of the reply). ``once`` (Oracle
         2.6, running a program): this question is asked every time: an earlier "Allow all"
-        doesn't answer it, and "allow-all" as its answer allows only this one."""
+        doesn't answer it, and "allow-all" as its answer allows only this one. ``ask_id``
+        (Step.askId): the question's own name. Step ids start again with every reply, so an
+        answer that comes late (a card left open, a request sent twice) could otherwise answer
+        the question of a later reply; see ``answer``."""
         if not once and self.allowed_all(run_id):
             return "allow"
         key = (chat_id, step_id)
@@ -923,7 +933,7 @@ class Asks:
         if old is not None and not old.future.done():
             old.future.cancel()
         future: asyncio.Future = asyncio.get_running_loop().create_future()
-        self._waiting[key] = _Question(future, run_id)
+        self._waiting[key] = _Question(future, run_id, ask_id, once)
         try:
             answer = await asyncio.wait_for(asyncio.shield(future), self.seconds)
         except asyncio.TimeoutError:
@@ -942,11 +952,16 @@ class Asks:
             return "allow"
         return answer
 
-    def answer(self, chat_id: str, step_id: str, value: str) -> bool:
+    def answer(self, chat_id: str, step_id: str, value: str, ask_id: str = "") -> bool:
         """The person answered. False when no such question is waiting (answered already, or
-        the reply ended)."""
+        the reply ended), and when the answer is for another question: it names a different
+        ``ask_id``, or names none although the question is asked every time (``once``: nobody
+        may run a program they were not shown). A question that is not ``once`` still takes an
+        answer without a name, from the apps before Oracle 2.6."""
         question = self._waiting.get((chat_id, step_id))
         if question is None or question.future.done() or value not in ANSWERS:
+            return False
+        if ask_id != question.ask_id and (ask_id or question.once):
             return False
         question.future.set_result(value)
         return True

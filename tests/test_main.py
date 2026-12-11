@@ -999,6 +999,10 @@ def test_run_code_flag_runs_one_program_and_starts_nothing_else(start_env, monke
     monkeypatch.chdir(tmp_path)  # (the program's folder becomes the working folder: put back after the test)
     monkeypatch.syspath_prepend(str(work))
     args = ["--run-code", str(source), str(result), str(work)]
+    from oracle import coderun
+
+    # (the child ends its own process when the program left a thread running: never this test's)
+    monkeypatch.setattr(coderun, "leave", lambda code: code)
     if from_argv:
         monkeypatch.setattr(sys, "argv", ["Oracle.exe", *args])
     assert m.main(None if from_argv else args) == 0
@@ -1006,8 +1010,6 @@ def test_run_code_flag_runs_one_program_and_starts_nothing_else(start_env, monke
     assert env.instances == [] and env.trays == [] and env.apps == [] and env.opened == [] and env.errors == []
     assert not env.home.exists()
     assert m.main(["--run-code", "only-a-program"]) == 2
-    from oracle import coderun
-
     assert m.CODE_FLAG == coderun.FLAG
 
 

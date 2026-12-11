@@ -1043,3 +1043,53 @@ def test_the_preview_finds_a_newer_version_than_it_runs():
         return tuple(int(p) for p in v.split("."))
 
     assert parts(preview.PREVIEW_NEXT_VERSION) > parts(preview.VERSION)
+
+
+# ---------------------------------------------------------------------------
+# Oracle's own tools (Oracle 2.6)
+# ---------------------------------------------------------------------------
+
+
+async def test_a_program_runs_only_on_the_answer_that_names_its_question(pc):
+    assert (await pc.put("/api/settings", json={"codeRun": True})).status == 200
+    cid = await _chat(pc)
+    assert (await pc.post(f"/api/chats/{cid}/send", json={"content": "How many days until Christmas?"})).status == 200
+
+    async def asking():
+        chat = await (await pc.get(f"/api/chats/{cid}")).json()
+        steps = chat["messages"][-1].get("steps") or []
+        return next((s for s in steps if s.get("status") == "waiting"), None)
+
+    step = await _wait_for(asking, "the question")
+    assert step["kind"] == "code" and step["askOnce"] is True and step["code"] and "diff" not in step
+    assert len(step["askId"]) == 16
+    url = f"/api/chats/{cid}/steps/{step['id']}/answer"
+    # As on the PC: an answer without the question's name, or with another one, runs nothing.
+    assert (await pc.post(url, json={"answer": "allow"})).status == 409
+    assert (await pc.post(url, json={"answer": "allow", "askId": "0" * 16})).status == 409
+    assert (await asking()) is not None
+    assert (await pc.post(url, json={"answer": "allow", "askId": step["askId"]})).status == 200
+    reply = await _reply(pc, cid)
+    ran = reply["steps"][-1]
+    assert ran["status"] == "done" and ran["output"] and "askId" not in ran and "ask" not in ran
+
+
+async def test_the_search_finds_whole_words_and_the_word_being_typed(pc):
+    cid = await _chat(pc)
+    assert (await pc.post(f"/api/chats/{cid}/send", json={"content": "Tell me about roof insulation"})).status == 200
+    await _reply(pc, cid)
+
+    async def found(q: str) -> list[str]:
+        r = await pc.get("/api/chats/search", params={"q": q})
+        assert r.status == 200
+        return [hit["chatId"] for hit in await r.json()]
+
+    assert cid in await found("insulation roof")
+    assert cid in await found("roof insul")  # (the last word, still being typed)
+    assert cid not in await found("insul roof")  # (only the last word may be unfinished)
+    assert cid not in await found("insul ")  # (a space: the word is finished, and no word is "insul")
+    assert cid not in await found("oof")  # (words, not pieces of words)
+    # An Oracle from before 2.6 has none of these routes.
+    assert (await pc.post("/__preview/features?list=tools")).status == 200
+    assert (await pc.get("/api/chats/search", params={"q": "roof"})).status == 404
+    assert (await pc.get("/api/reminders")).status == 404

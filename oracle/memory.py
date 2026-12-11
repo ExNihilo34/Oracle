@@ -411,6 +411,18 @@ class MemoryStore:
             self._changed(scope)
             return _view(note, text=True)
 
+    def knows(self, scope: str, subject: str, fact: str) -> bool:
+        """True when the note about ``subject`` already has this line: why ``remember`` added
+        nothing, as opposed to a memory that is full or a file that could not be written."""
+        line = clean_fact(fact)
+        name = _one_line(subject, MAX_NOTE_NAME) or "Notes"
+        if not line:
+            return False
+        with self._lock:
+            note = self._by_name(self._load(scope), name, loose=True)
+        return note is not None and _key(line) in {_key(clean_fact(existing)) for existing in note["text"].split("\n")
+                                                   if existing.strip()}
+
     def forget(self, scope: str, subject: str, words: str) -> int:
         """Remove the lines of the note about ``subject`` (every note when it is empty) that
         hold all of ``words``. Returns how many lines went. A note left empty is deleted."""

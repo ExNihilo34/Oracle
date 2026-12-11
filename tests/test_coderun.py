@@ -69,10 +69,44 @@ async def test_files_the_program_makes_land_in_the_working_folder_and_are_told(t
     assert again.files == ["table.csv"]  # (only what this run changed)
 
 
-async def test_a_program_that_runs_too_long_is_stopped(tmp_path: Path) -> None:
-    result = await _run("import time\nopen('started.txt', 'w').close()\ntime.sleep(60)", tmp_path, timeout=8)
-    assert result.timed_out and not result.ok and result.output == ""
+async def test_a_program_that_runs_too_long_is_stopped_and_what_it_printed_is_kept(tmp_path: Path) -> None:
+    code = "import time\nopen('started.txt', 'w').close()\nprint('step 1 done')\ntime.sleep(60)\nprint('never')"
+    result = await _run(code, tmp_path, timeout=8)
+    assert result.timed_out and not result.ok and result.output == "step 1 done\n"
     assert result.files == ["started.txt"] and _left_over(tmp_path) == []
+
+
+async def test_a_program_that_ended_but_left_something_running_gives_its_result(tmp_path: Path) -> None:
+    """A thread the program never ends would keep the process alive until the time limit, and
+    the result that was written long before was thrown away as "timed out"."""
+    code = ("import threading, time\n"
+            "threading.Thread(target=time.sleep, args=(60,)).start()\n"
+            "print('the answer is 42')")
+    started = asyncio.get_running_loop().time()
+    result = await _run(code, tmp_path, timeout=30)
+    assert result.ok and result.output == "the answer is 42\n" and not result.timed_out
+    assert asyncio.get_running_loop().time() - started < 20  # (ended at once, not at the time limit)
+
+
+async def test_the_output_stream_answers_what_programs_ask_of_it(tmp_path: Path) -> None:
+    code = ("import sys\n"
+            "sys.stdout.reconfigure(encoding='utf-8', errors='replace')\n"
+            "print(sys.stdout.encoding, sys.stderr.encoding, sys.stdout.isatty())\n"
+            "sys.stdout.buffer.write('grüße '.encode('utf-8')[:4])\n"
+            "sys.stdout.buffer.write('grüße '.encode('utf-8')[4:])\n"
+            "sys.stdout.buffer.flush()\n"
+            "sys.stdout.flush()\n"
+            "print('done', file=sys.stderr)\n")
+    result = await _run(code, tmp_path)
+    assert result.ok, result.error
+    assert result.output == "utf-8 utf-8 False\ngrüße done\n"
+
+
+async def test_an_error_inside_a_library_shows_the_programs_line_first(tmp_path: Path) -> None:
+    result = await _run("import json\n\njson.loads('{oops')", tmp_path)
+    lines = result.error.split("\n")
+    assert lines[0] == "Traceback (most recent call last):" and 'File "program.py", line 3' in lines[1]
+    assert "coderun" not in result.error and "JSONDecodeError" in lines[-1]
 
 
 async def test_stopping_the_reply_ends_the_program(tmp_path: Path) -> None:
@@ -131,8 +165,55 @@ def test_the_one_shot_mode_writes_its_result_and_answers_wrong_command_lines(tmp
     assert main([coderun.FLAG, str(source), str(result), str(tmp_path)]) == 0
     assert json.loads(result.read_text(encoding="utf-8")) == {"output": "hi\n", "error": "", "truncated": False}
     assert main([str(source), str(result), str(tmp_path)]) == 0  # (the flag itself may be left out)
+    assert main([coderun.FLAG, str(source), str(result), str(tmp_path), "120.0"]) == 0  # (with its time limit)
+    assert main([coderun.FLAG, str(source), str(result), str(tmp_path), "soon"]) == 0
+    assert main([coderun.FLAG, str(source), str(result), str(tmp_path), "1", "2"]) == 2
     assert main([coderun.FLAG, str(source)]) == 2
     assert main([coderun.FLAG, str(tmp_path / "missing.py"), str(result), str(tmp_path)]) == 1
+
+
+def test_shortly_before_its_time_is_up_the_child_writes_down_what_was_printed(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(coderun, "LAST_WORDS_SECONDS", 0.0)
+    source, result, seen = tmp_path / "p.py", tmp_path / "r.json", tmp_path / "seen.json"
+    # The program waits until the note is there, copies it, and then ends: the whole result
+    # replaces the note.
+    source.write_text("import os, shutil, time\nprint('so far')\n"
+                      f"while not os.path.exists({str(result)!r}):\n    time.sleep(0.02)\n"
+                      f"shutil.copy({str(result)!r}, {str(seen)!r})\nprint('the end')", encoding="utf-8")
+    assert main([coderun.FLAG, str(source), str(result), str(tmp_path), "0.3"]) == 0
+    assert json.loads(seen.read_text(encoding="utf-8")) == {"output": "so far\n", "error": "", "truncated": False,
+                                                            "partial": True}
+    assert json.loads(result.read_text(encoding="utf-8")) == {"output": "so far\nthe end\n", "error": "",
+                                                              "truncated": False}
+
+
+def test_leaving_ends_the_process_only_when_the_program_left_a_thread_running(monkeypatch) -> None:
+    import threading
+
+    ended: list[int] = []
+    monkeypatch.setattr(coderun.os, "_exit", ended.append)
+    before = [t for t in threading.enumerate() if t.is_alive() and not t.daemon and t is not threading.main_thread()]
+    if not before:
+        assert coderun.leave(0) == 0 and ended == []
+    stop = threading.Event()
+    left = threading.Thread(target=stop.wait)
+    left.start()
+    try:
+        assert coderun.leave(0) == 0 and ended[-1:] == [0]
+    finally:
+        stop.set()
+        left.join()
+
+
+def test_characters_nobody_could_see_are_found() -> None:
+    assert coderun.hidden_characters("print('héllo ✓ 你好')\n\tx = 1\n") == ""
+    assert coderun.hidden_characters("x = 1 \u202e# hidden") == "U+202E"
+    assert coderun.hidden_characters("a\u200bb") == "U+200B"
+    assert coderun.hidden_characters("a\x1b[2Jb") == "U+001B"
+    assert coderun.hidden_characters("a\u2028b") == "U+2028"
+    assert coderun.hidden_characters("\ufeffprint(1)") == "U+FEFF"
 
 
 def test_the_child_is_this_program_in_its_run_code_mode(monkeypatch) -> None:

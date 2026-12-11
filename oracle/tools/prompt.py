@@ -121,17 +121,18 @@ _TOOLS_OWN = (
      "before each run. If the user says no, don't try again."),
     ("set_reminder",
      "- When the user asks to be reminded of something, call set_reminder. Work out the time from the date and "
-     "time on the user's newest message, or give in_minutes. list_reminders and cancel_reminder show and remove "
-     "reminders."),
+     "time on the user's newest message, or give in_minutes. A reminder is shown once; it cannot repeat. "
+     "list_reminders and cancel_reminder show and remove reminders."),
 )
 # What every ordinary reply is told about the date and time (Oracle 2.6): a line of the house
 # text. The stamps themselves are written by oracle.chats.build_history.
 CLOCK_NOTE = (
     "# Date and time\n"
     "Each message of the user begins with a line in square brackets that says when it was sent, in the user's "
-    "local time. Oracle adds that line; the user did not write it. The line on the newest message is the date "
-    "and time now. Never write such a line yourself, and don't mention it unless the user asks about the date or "
-    "the time."
+    "local time. Oracle adds that line; the user did not write it. The newest message was sent just now, so its "
+    "line is the date and time now. Only when a second line follows it that begins with \"It is now\", that second "
+    "line is the date and time now. Never write such a line yourself, and don't mention it unless the user asks "
+    "about the date or the time."
 )
 _SCREEN_GRID = "- Positions are x and y on a 0-1000 grid over the screenshot (x=0, y=0 top-left; x=1000, y=1000 bottom-right)."
 _SCREEN_PIXELS = "- Positions are x and y in pixels of the screenshot."
