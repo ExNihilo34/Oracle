@@ -84,6 +84,14 @@ For apps that use Oracle's API (2.6)
   `askId`; send it back with the answer (needed for a program, optional for a folder change). See the
   [API guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/API.md).
 
+**Fixed in 2.5.1** (if you skipped it)
+
+One window after an update
+* The window from before an update now loads the new version by itself, and the new Oracle no
+  longer opens a second window next to it. This takes effect from the next update after 2.5.1:
+  an update from 2.5.0 or older may still leave the old window open one last time. Close it
+  with the **×** in its corner.
+
 **New in 2.5** (if you skipped it)
 
 Folders on your PC

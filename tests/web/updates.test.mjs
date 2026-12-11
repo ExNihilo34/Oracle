@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { UPDATE_MODES, updateLine, updateNotice, updateKey, pageOutdated } from '../../oracle/web/assets/ui/updates.js';
+import { UPDATE_MODES, updateLine, updateNotice, updateKey, pageOutdated, reloadSafe, updateInstalling } from '../../oracle/web/assets/ui/updates.js';
 
 const NOW = Date.parse('2026-12-09T12:00:00Z');
 
@@ -57,4 +57,20 @@ test('a page that runs older code than the PC loads again', () => {
   assert.equal(pageOutdated('2.1.1', { app: { version: '2.2.0' } }), true);
   assert.equal(pageOutdated('', { app: { version: '2.2.0' } }), false);
   assert.equal(pageOutdated('2.1.1', null), false);
+});
+
+test('an updated Oracle reloads the page even from Settings → About, where Install is clicked', () => {
+  assert.equal(reloadSafe({}), true);
+  assert.equal(reloadSafe({ dialogs: 1, settings: true }), true); // the case that left 2.3.0 open
+  assert.equal(reloadSafe({ dialogs: 1, settings: true, settingsGuarded: true }), false); // unsaved model settings
+  assert.equal(reloadSafe({ dialogs: 2, settings: true }), false); // a question on top of Settings
+  assert.equal(reloadSafe({ dialogs: 1, settings: false }), false); // another dialog
+  assert.equal(reloadSafe({ typing: true }), false);
+  assert.equal(reloadSafe({ dialogs: 1, settings: true, typing: true }), false);
+});
+
+test('while an update installs the page looks for Oracle again every second', () => {
+  assert.equal(updateInstalling({ appUpdate: { state: 'installing', latest: '2.5.1' } }), true);
+  assert.equal(updateInstalling({ appUpdate: { state: 'current' } }), false);
+  assert.equal(updateInstalling(null), false);
 });

@@ -160,8 +160,10 @@ export async function readSSE(path, { signal, onEvent, onOpen, onActivity } = {}
  * Keep GET /api/events open: calls onStatus(status) for each status event and
  * onConnection('ok' | 'reconnecting' | 'offline') when the connection changes. Reconnects with
  * backoff; a watchdog restarts the stream when nothing (not even a ping) arrived for 50 s.
+ * ``path``: where to listen (the PC's app window adds ?w=app). ``quick()``: true while the PC is
+ * expected back within seconds (Oracle installing an update): then it retries every second.
  */
-export function connectEvents({ onStatus, onConnection }) {
+export function connectEvents({ onStatus, onConnection, path = '/api/events', quick = () => false }) {
   let stopped = false;
   let ctrl = null;
   let timer = null;
@@ -181,7 +183,7 @@ export function connectEvents({ onStatus, onConnection }) {
     ctrl = new AbortController();
     let opened = false;
     try {
-      await readSSE('/api/events', {
+      await readSSE(path, {
         signal: ctrl.signal,
         onOpen: () => { opened = true; attempt = 0; kick(); onConnection('ok'); },
         onActivity: kick,
@@ -197,7 +199,7 @@ export function connectEvents({ onStatus, onConnection }) {
     if (!opened) attempt++;
     else attempt = 1;
     onConnection(attempt > 3 ? 'offline' : 'reconnecting');
-    const base = Math.min(15000, 1000 * 2 ** Math.min(attempt - 1, 4));
+    const base = quick() ? 1000 : Math.min(15000, 1000 * 2 ** Math.min(attempt - 1, 4));
     timer = setTimeout(run, base * (0.8 + Math.random() * 0.4));
   }
 

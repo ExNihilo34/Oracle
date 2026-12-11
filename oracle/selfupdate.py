@@ -312,6 +312,9 @@ class AppUpdater:
         self._activity = ""
         self._progress = (0, 0)
         self._message = ""  # the last problem, in plain English ("" = none)
+        # This start is the new version arriving (startup() found the update it waited for): the
+        # app window from before the update may still be open, and comes back by itself.
+        self.just_updated = False
 
     # -- saved state ------------------------------------------------------
 
@@ -376,6 +379,7 @@ class AppUpdater:
         kind = pending.get("kind") or "update"
         if to == self.current:
             log.info("Oracle was %s from %s to %s", "taken back" if kind == "rollback" else "updated", frm, to)
+            self.just_updated = True
             self._state["updatedFrom"] = frm if isinstance(frm, str) else ""
             self._state["updatedAt"] = time.time()
             self._state["updateKind"] = kind

@@ -85,9 +85,26 @@ export function pageOutdated(first, status) {
 }
 
 /**
+ * Whether the page may load again at once without anything being lost: no words being typed, and
+ * no dialog open except Settings on a page without unsaved changes (Settings → About is where
+ * "Install" is clicked, so it is nearly always open when an update arrives; the address keeps the
+ * page, so it opens again where it was).
+ */
+export function reloadSafe({ dialogs = 0, settings = false, settingsGuarded = false, typing = false } = {}) {
+  if (typing) return false;
+  if (dialogs <= 0) return true;
+  return dialogs === 1 && settings && !settingsGuarded;
+}
+
+/** Oracle on the PC is installing an update: it is gone for a moment and soon back. */
+export function updateInstalling(status) {
+  return status?.appUpdate?.state === 'installing';
+}
+
+/**
  * Show updateNotice() as a toast, once per device, and load the page again once the PC runs another
- * version of Oracle (right away when nothing would be lost: no dialog and no text being typed;
- * otherwise a toast offers it). The helpers come from store.js, toasts.js and dom.js.
+ * version of Oracle (right away when nothing would be lost, see reloadSafe; otherwise a toast
+ * offers it). The helpers come from store.js, toasts.js and dom.js.
  */
 export function initUpdateNotices({ on, state, toast, navigate, storage, canReloadNow = () => true, reload = () => location.reload() }) {
   const seen = (key) => storage(`update.${key}`) === '1';

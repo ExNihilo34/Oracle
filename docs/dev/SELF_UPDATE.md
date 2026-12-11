@@ -34,7 +34,14 @@ same design can be copied into any other desktop app that is released through Gi
    The app does not quit by itself first: if Setup can't start, the app keeps running.
 5. **Next start**: `pending.to == running version` → success (keep `updatedFrom` to offer going
    back); otherwise, after a grace period, report that the update didn't finish.
-6. **Go back**: fetch `releases/tags/v<updatedFrom>`, install it the same way, and add the version
+6. **The open window**: Setup ends the app, not the browser window showing its page (on Windows
+   an Edge app window, its own process). While `appUpdate.state` is `installing`, the page retries
+   `/api/events` every second; when the status names another version it reloads (`ui/updates.js`,
+   `reloadSafe`: also with Settings open, unless a page has unsaved changes or words are typed).
+   The PC's app window listens with `?w=app`, and the gateway counts those (`app_windows()`); a
+   start that `startup()` found to be the update arriving (`just_updated`) waits up to 20 s for one
+   (`main.py`, `_window_came_back`) before opening a window, so the owner never gets two.
+7. **Go back**: fetch `releases/tags/v<updatedFrom>`, install it the same way, and add the version
    being left to `skipped` so automatic mode doesn't reinstall it.
 
 ## Rules worth keeping in any app

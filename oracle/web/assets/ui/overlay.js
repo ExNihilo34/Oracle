@@ -225,6 +225,11 @@ export function dialogOpen() {
   return dialogStack.length > 0;
 }
 
+/** How many dialogs are open (Settings counts as one). */
+export function dialogCount() {
+  return dialogStack.length;
+}
+
 /** Confirmation dialog. Resolves true when confirmed. */
 export function confirmDialog({ title, message, confirm = 'OK', cancel = 'Cancel', danger = false }) {
   return new Promise((resolve) => {

@@ -115,6 +115,8 @@ class GatewayState:
     web_dir: Path
     version: str
     port: int
+    # Oracle's app windows on this PC (pages opened with ?w=app) that have /api/events open now.
+    app_windows: int = 0
 
     def local_url(self) -> str:
         return f"http://{LOOPBACK}:{self.port}/"
@@ -1157,6 +1159,11 @@ class _Api:
 
         sub = self.backend.subscribe()  # before the first snapshot, so no change is missed
         untrack = proxy.track_stream(request)
+        # The PC's own app window says so (?w=app): after an update the new Oracle then knows that
+        # the window from before is back (it reloads itself) and doesn't open a second one.
+        app_window = from_pc and request.query.get("w") == "app"
+        if app_window:
+            self.state.app_windows += 1
         try:
             first = encode(self.backend.status())
             resp = await _sse_response(request)
@@ -1167,6 +1174,8 @@ class _Api:
             await _pump(request, resp, sub, encode)
             return resp
         finally:
+            if app_window:
+                self.state.app_windows -= 1
             untrack()
             try:
                 sub.close()
@@ -2349,6 +2358,10 @@ class Gateway:
             self._extra_sites.clear()
             self.classic_running = False
             await self.auth.close()
+
+    def app_windows(self) -> int:
+        """How many of Oracle's app windows on this PC are connected right now (see events)."""
+        return self.app[STATE_KEY].app_windows if self.app is not None else 0
 
     def local_url(self) -> str:
         """``http://127.0.0.1:<port>/``."""
