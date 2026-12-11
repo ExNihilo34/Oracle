@@ -546,7 +546,7 @@ them as constants).
   `createElement`/`textContent`); only the reply text goes through the Markdown renderer. The
   smoke test sends `<img src=x onerror=…>` through all of them and checks nothing was made.
 
-## Context size: the button before Thinking (2.4)
+## Context size: the button before Council and Thinking (2.4)
 
 Shown only when `Status.features` lists `"context"` and there is a current model. Contract:
 docs/API.md, "Context size". Words and pure helpers in `ui/context.js` (no DOM,

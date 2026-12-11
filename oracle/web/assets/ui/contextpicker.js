@@ -1,4 +1,4 @@
-// The Context button of the message box (left of Thinking) and its menu: Auto, 4K ... 256K, Max
+// The Context button of the message box (left of Council and Thinking) and its menu: Auto, 4K ... 256K, Max
 // for the current model. A popover above the button on the PC, the bottom sheet on a phone.
 // Choosing a size reloads the model (a toast says so, and another when it is ready or if it
 // couldn't load). Words and rules: ui/context.js.
