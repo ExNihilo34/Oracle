@@ -982,6 +982,34 @@ it shows a Windows notification, and it changes `Status.reminders`:
 
 Reminders are made by the model's `set_reminder` tool; there is no route to add one.
 
+## Lessons (2.7)
+
+Oracle learns how to answer the person from how they reacted to its replies (`oracle/lessons.py`).
+A **case** is a reply the person rated (`reaction`), asked for again (a retried reply, one with
+other versions) or corrected in their next message ("No, …"). When the PC has been quiet for 15
+minutes (no reply, no thread, the model loaded and awake), at most every 6 hours and with at
+least two new cases, the loaded model is shown the new cases and the lessons there are, and
+answers with at most three new lessons and the numbers of lessons to drop. A lesson that names a
+web address, a secret, a tool, a permission, or tells the model to ignore or override something
+is thrown away; one that says what a lesson says already is skipped. A reply that starts stops a
+review at once (it is done again later). The lessons that are on are part of the system message
+of every ordinary reply (not of a screen run), after the memory.
+
+The setting `selfImprove`: `"auto"` (default; new lessons are on at once), `"ask"` (new lessons
+are `"proposed"` until kept) or `"off"` (no reviews; the lessons there are still followed).
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/lessons` | `{mode, lessons: []Lesson, history: []LessonChange, lastReview, reviewing, max, report}`. `Lesson` = `{id, text, status: "on"\|"off"\|"proposed", by: "oracle"\|"you", createdAt, from: [{id, title}]}` (the chats it came from). `LessonChange` = `{id, at, action, lessonId, text, why, from, undoable}`, newest first; `action` is `learned`, `proposed`, `dropped`, `kept`, `turned down`, `added`, `edited`, `paused`, `resumed`, `deleted` or `undone`. `lastReview` = `{at, cases, learned, dropped, summary}` (`{}` before the first). `report` = `{models: [{id, name, up, down, retried, corrected, kinds: {code, writing, questions: {up, down}}}], tips: [string], trend: {before, since: {up, rated}} \| null}` from the newest 400 chats |
+| POST | `/api/lessons` | `{"text":"..."}` (12 to 240 characters, no web address) → 201 the lesson, on at once. 400 bad text · 409 already 15 lessons on |
+| PATCH | `/api/lessons/{id}` | any of `text`, `status` (`"on"`: follow it, also keeps a proposed one; `"off"`: pause it) → the lesson |
+| DELETE | `/api/lessons/{id}` | → `{"ok":true}` (a proposed one is "turned down") |
+| POST | `/api/lessons/changes/{id}/undo` | puts the lesson back as it was before that change → the same as GET. 409 when the lesson has changed since (only a change with `undoable` can be undone) |
+| POST | `/api/lessons/review` | review now → 202 `{…}` without `report`. 409 no model loaded, Oracle busy, a review under way, or `selfImprove` is `"off"` |
+
+`Status.lessons` = `{"version", "reviewing"}`: load `GET /api/lessons` again when either changes.
+The person's own lessons (`by: "you"`) are never dropped by a review.
+
 ## The council (2.3)
 
 Several local models work on a reply together before it is written. Listed in

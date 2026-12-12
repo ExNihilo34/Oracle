@@ -35,6 +35,7 @@ from oracle import diagnose as diagnose_mod
 from oracle import engine as engine_mod
 from oracle import hardware as hardware_mod
 from oracle import llamasrv
+from oracle import lessons as lessons_mod
 from oracle import memkeeper as memkeeper_mod
 from oracle import memory as memory_mod
 from oracle import models as models_mod
@@ -171,7 +172,7 @@ _SETTING_LABELS = {
     "autoLoadLastModel": "Load the last model at startup", "requireLoginOnPC": "Require pairing on this PC too",
     "checkUpdates": "Check for updates", "appUpdates": "Oracle updates", "digitalRain": "Background animation", "rainStrength": "Background animation", "sendWithEnter": "Send with Enter",
     "keepAwake": "Keep this PC awake", "artifacts": "Artifacts", "memory": "Memory",
-    "memoryAuto": "Updating the memory",
+    "memoryAuto": "Updating the memory", "selfImprove": "Learning from feedback",
     "voice": "Voice typing", "voiceQuality": "Voice typing quality", "voiceLanguage": "The language you speak",
     "voiceDevice": "Where voice typing runs",
     "talk": "Voice conversations", "speakVoice": "Oracle's voice", "speakSpeed": "How fast Oracle speaks",
@@ -477,6 +478,14 @@ class App:
             enabled=lambda: self.config.get()["settings"].get("memory") is True
             and self.config.get()["settings"].get("memoryAuto") is True,
             free=self._keeper_free, project_name=self._project_name, changed=self._memory_changed)
+        # Oracle 2.7: lessons. When the PC is quiet, Oracle looks at how the person reacted to its
+        # replies (thumbs up or down, retries, corrections) and learns short rules that every reply
+        # then follows (Settings → Learning).
+        self.lesson_book = lessons_mod.Lessons(
+            self.paths.memory_dir / "lessons.json", chats=self.chat_store.list, load=self.chat_store.load_file,
+            complete=self._keeper_complete, model=self._keeper_model, free=self._lessons_free,
+            mode=lambda: str(self.config.get()["settings"].get("selfImprove") or "auto"), changed=self._emit)
+        self.toolkit.lessons = self.lesson_book.prompt_text
         # Oracle 2.2: voice typing (whisper.cpp, started when someone dictates). ORACLE_TEST_WHISPER names
         # tools/mockwhisper.py for the tests (run with this Python).
         mock = os.environ.get("ORACLE_TEST_WHISPER", "").strip()
@@ -536,6 +545,7 @@ class App:
         self._spawn(self._screen_loop())  # screenshots past their days go now and once a day
         self.threads.start()  # threads that were at work when Oracle was closed go on
         self.keeper.start()
+        self.lesson_book.start()
         self._emit()
 
     async def stop(self) -> None:
@@ -543,7 +553,7 @@ class App:
         self._find_cancel.set()  # a search for models ends its thread at the next folder
         self.screen.stop("quit")  # first: no more input, before anything else is taken down
         await self._cancel_background(STOP_TASKS_SECONDS)
-        for part in (self.threads, self.keeper):  # before the chats: nothing new is sent
+        for part in (self.threads, self.keeper, self.lesson_book):  # before the chats: nothing new is sent
             try:
                 await asyncio.wait_for(part.close(), 5)
             except Exception:  # noqa: BLE001
@@ -686,6 +696,7 @@ class App:
             "features": self._features(),
             "screen": self._screen_status(cfg),
             "memory": {"version": self._memory_rev, "learning": self.keeper.learning},
+            "lessons": {"version": self.lesson_book.version, "reviewing": self.lesson_book.reviewing},
             "workFolders": {"version": self.folder_store.version},
             "reminders": {"version": self.reminder_store.version, "unseen": len(self.reminder_store.unseen())},
             "threads": self.threads.status(),
@@ -700,7 +711,7 @@ class App:
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
-            "context", "folders", "ownTools"]
+            "context", "folders", "ownTools", "lessons"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -3354,12 +3365,14 @@ class App:
         """A reply starts in some chat (the person's, or a thread's): the memory keeper lets go
         of the model, and a thread's reply makes room for one the person asked for."""
         self.keeper.reply_started(chat_id)
+        self.lesson_book.reply_started()
         self.threads.reply_started(chat_id)
 
     def _reply_done(self, chat_id: str, msg: Message, error: str) -> None:
         """A reply has ended and its last event went out."""
         self.threads.reply_done(chat_id, msg, error)
         self.keeper.reply_done(chat_id, msg, error)
+        self.lesson_book.reply_done()
 
     # -- the memory keeper's view of the PC ------------------------------------
 
@@ -3369,12 +3382,20 @@ class App:
         rm = self._router_models.get(mid) if mid else None
         return mid if rm is not None and _router_state(rm) == "loaded" else ""
 
-    def _keeper_free(self) -> bool:
+    def _model_free(self) -> bool:
         """Nothing else needs the model: no reply, no thread at work or in line, no screen run,
         no council at work."""
         threads = self.threads.status()
         return not (self.chat_manager.busy() or self.screen.active_chat() or self._diagnosing
                     or threads["working"] or threads["queued"] or self._stopping or self._holds)
+
+    def _keeper_free(self) -> bool:
+        """The memory keeper may ask the model: it is free, and no review of lessons uses it."""
+        return self._model_free() and not self.lesson_book.reviewing
+
+    def _lessons_free(self) -> bool:
+        """A review of lessons may ask the model: it is free, and the memory keeper isn't using it."""
+        return self._model_free() and not self.keeper.learning
 
     async def _keeper_complete(self, model_id: str, messages: list[dict], extra: dict) -> str:
         fields = dict(extra)
@@ -3488,6 +3509,30 @@ class App:
 
     async def export_memory(self, scope: str) -> str:
         return await asyncio.to_thread(self.memory_store.export, self._memory_scope(scope))
+
+    # -- lessons (Oracle 2.7) -------------------------------------------------
+
+    async def lessons(self) -> dict:
+        out = self.lesson_book.view()
+        out["report"] = await self.lesson_book.report()
+        return out
+
+    async def add_lesson(self, text: Any) -> dict:
+        return self.lesson_book.add(text)
+
+    async def update_lesson(self, lesson_id: str, *, text: Any = None, status: Any = None) -> dict:
+        return self.lesson_book.update(lesson_id, text=text, status=status)
+
+    async def delete_lesson(self, lesson_id: str) -> None:
+        self.lesson_book.delete(lesson_id)
+
+    async def undo_lesson_change(self, entry_id: str) -> dict:
+        self.lesson_book.undo(entry_id)
+        return await self.lessons()
+
+    async def review_lessons(self) -> dict:
+        self.lesson_book.request_review()  # (the review starts within a moment; Status.lessons tells)
+        return self.lesson_book.view()
 
     async def web_status(self) -> WebStatus:
         return {"enabled": self.config.get()["settings"].get("webSearch") is True,

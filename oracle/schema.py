@@ -106,7 +106,7 @@ class RemoteStatus(TypedDict, total=False):
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
 FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk",
-            "messages", "council", "context", "folders", "ownTools")
+            "messages", "council", "context", "folders", "ownTools", "lessons")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -167,6 +167,7 @@ class Status(_StatusBase, total=False):
     screen: ScreenStatus  # absent = this PC has no screen control
     threads: ThreadsStatus  # what the project threads are doing (Oracle 2.1)
     memory: dict  # {"version": int, "learning": bool}: version changes when Oracle's memory changes
+    lessons: dict  # {"version": int, "reviewing": bool}: the lessons changed; a review is under way (Oracle 2.7)
     workFolders: dict  # {"version": int}: changes when the folders Oracle may work in change (Oracle 2.4)
     reminders: dict  # {"version": int, "unseen": int}: reminders changed; how many are due and unseen (Oracle 2.6)
     voice: VoiceStatus  # voice typing (Oracle 2.2)
@@ -621,6 +622,41 @@ class MemoryChange(TypedDict, total=False):
     chatTitle: str  # the chat's title when it happened ("" for a chat without one)
 
 
+class Lesson(TypedDict, total=False):
+    """A rule for answering (Oracle 2.7, oracle.lessons; Lessons.lessons)."""
+
+    id: str
+    text: str  # one rule, at most 240 characters
+    status: str  # "on" (followed) | "off" (paused) | "proposed" (suggested; waits to be kept)
+    by: str  # "oracle" (learned) | "you" (the person wrote it)
+    createdAt: str
+    # and "from": the chats it was learned from, [{id, title}] (a Python keyword, so not listed)
+
+
+class LessonChange(TypedDict, total=False):
+    """One change of the lessons (Lessons.history, newest first)."""
+
+    id: str
+    at: str
+    action: str  # learned | proposed | dropped | kept | turned down | added | edited | paused | resumed | deleted | undone
+    lessonId: str
+    text: str
+    why: str  # e.g. "From thumbs down and retries", or the model's reason for dropping it
+    undoable: bool
+
+
+class Lessons(TypedDict, total=False):
+    """GET /api/lessons."""
+
+    mode: str  # Settings.selfImprove
+    lessons: list[Lesson]
+    history: list[LessonChange]
+    lastReview: dict  # {at, cases, learned, dropped, summary}; {} before the first review
+    reviewing: bool
+    max: int  # lessons followed at most
+    report: dict  # {models: [{id, name, up, down, retried, corrected, kinds}], tips: [str], trend: {before, since} | None}
+
+
 class Memory(TypedDict, total=False):
     """GET /api/memory and GET /api/projects/{id}/memory."""
 
@@ -972,6 +1008,7 @@ class Settings(TypedDict, total=False):
     artifacts: bool  # models are told how to make artifacts, and replies' artifacts are kept (default True)
     memory: bool  # Oracle's memory is read before every reply (default True)
     memoryAuto: bool  # Oracle updates its memory by itself after replies (default True)
+    selfImprove: str  # "auto" | "ask" | "off": Oracle learns lessons from how replies were rated (Oracle 2.7)
     # Voice typing (Oracle 2.2)
     voice: bool  # the microphone button is shown (default True)
     voiceQuality: str  # one of VOICE_QUALITIES (default "auto")
@@ -1201,6 +1238,19 @@ class Backend(Protocol):
     async def clear_memory(self, scope: str) -> None: ...
     async def export_memory(self, scope: str) -> str:
         """The whole memory as one Markdown text."""
+
+    # Lessons (Oracle 2.7, oracle.lessons): rules for answering that Oracle learns from how its
+    # replies were rated. A lesson or change that is gone raises NotFound.
+    async def lessons(self) -> Lessons: ...
+    async def add_lesson(self, text: Any) -> Lesson:
+        """A lesson the person wrote: followed at once."""
+    async def update_lesson(self, lesson_id: str, *, text: Any = None, status: Any = None) -> Lesson:
+        """Edit its words, or set ``status`` "on" (follow; keeps a suggested one) or "off" (pause)."""
+    async def delete_lesson(self, lesson_id: str) -> None: ...
+    async def undo_lesson_change(self, entry_id: str) -> Lessons:
+        """Put the lesson back as it was before this change (LessonChange.undoable)."""
+    async def review_lessons(self) -> Lessons:
+        """Review rated replies now (409 without a loaded model, while busy, or when switched off)."""
 
     # Threads (Oracle 2.1): chats of a project that work by themselves.
     async def project_chat(self, project_id: str, *, by: str = "pc") -> Chat:

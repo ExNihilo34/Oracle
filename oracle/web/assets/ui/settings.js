@@ -3,7 +3,8 @@
 // seats of each council style, ui/councilsettings.js; only with "council" in Status.features), Tools
 // (web search, and screen control from ui/screenbar.js; only with "tools" in Status.features),
 // Folders (the folders Oracle may work in, ui/workfolders.js; only with "folders" there), Memory
-// (only with "memory" there; the notes open in ui/memory.js), Connect iPhone (called Devices on
+// (only with "memory" there; the notes open in ui/memory.js), Learning (the lessons Oracle learns from
+// how replies were rated, ui/lessons.js; only with "lessons" there), Connect iPhone (called Devices on
 // other devices), Remote access, llama.cpp, Logs, About.
 //
 // On a paired device (not the PC itself) the controls only the PC may use are left out, with one
@@ -24,6 +25,7 @@ import { screenSettings } from './screenbar.js';
 import { openMemory, loadMemory } from './memory.js';
 import { T as MEMORY_T, memoryLine, recentOf } from './memorystate.js';
 import { councilPage } from './councilsettings.js';
+import { lessonsPage } from './lessons.js';
 import { foldersPage } from './workfolders.js';
 import { fmtMB } from './voicestate.js';
 import { Speaker } from './speaker.js';
@@ -41,6 +43,7 @@ export const TABS = [
   { id: 'tools', label: 'Tools', icon: 'tool', feature: 'tools' },
   { id: 'folders', label: 'Folders', icon: 'folder', feature: 'folders' },
   { id: 'memory', label: 'Memory', icon: 'bookmark', feature: 'memory' },
+  { id: 'learning', label: 'Learning', icon: 'lightbulb', feature: 'lessons' },
   { id: 'voice', label: 'Voice', icon: 'mic', feature: 'voice' },
   { id: 'iphone', label: 'Connect iPhone', remoteLabel: 'Devices', icon: 'phone' },
   { id: 'remote', label: 'Remote access', icon: 'globe' },
@@ -1753,6 +1756,7 @@ const PAGES = {
   tools: toolsPage,
   folders: (ctx) => foldersPage(ctx, { row, group, pageHead, selectControl, saveSettings }),
   memory: memoryPage,
+  learning: (ctx) => lessonsPage(ctx, { row, group, pageHead, selectControl, saveSettings }),
   voice: voicePage,
   iphone: iphonePage,
   remote: remotePage,

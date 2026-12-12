@@ -634,6 +634,17 @@ def _note_id(request: web.Request) -> str:
     return note
 
 
+_LESSON_ID_RE = re.compile(r"^[0-9a-f]{1,24}$")
+
+
+def _lesson_id(request: web.Request, key: str = "lesson") -> str:
+    """A lesson's (or a change's) id from the path; 404 when it can't be one."""
+    value = request.match_info.get(key, "")
+    if not _LESSON_ID_RE.match(value):
+        raise UserError("This lesson isn't there any more.", 404)
+    return value
+
+
 def _folders_arg(body: dict[str, Any]) -> dict[str, Any]:
     """``{"folders": [...]}`` for the backend when the body has "folders" (Oracle 2.4), else {}."""
     if "folders" not in body:
@@ -1812,6 +1823,35 @@ class _Api:
         name = "Oracle memory.md" if scope == "app" else "Project memory.md"
         return web.Response(body=text.encode("utf-8"), headers=download_headers(name))
 
+    # -- lessons (Oracle 2.7) ---------------------------------------------
+
+    async def lessons(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.lessons())
+
+    async def add_lesson(self, request: web.Request) -> web.Response:
+        body = await read_json_object(request, MAX_JSON_BODY)
+        text = _opt_str(body, "text", 2_000)
+        if text is None or not text.strip():
+            raise UserError("Write the lesson first.", 400)
+        return json_response(await self.backend.add_lesson(text), status=201)
+
+    async def update_lesson(self, request: web.Request) -> web.Response:
+        lesson = _lesson_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        text = _opt_str(body, "text", 2_000)
+        status = _opt_str(body, "status", 20)
+        return json_response(await self.backend.update_lesson(lesson, text=text, status=status))
+
+    async def delete_lesson(self, request: web.Request) -> web.Response:
+        await self.backend.delete_lesson(_lesson_id(request))
+        return _ok()
+
+    async def undo_lesson_change(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.undo_lesson_change(_lesson_id(request, "change")))
+
+    async def review_lessons(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.review_lessons(), status=202)
+
     # -- web search --------------------------------------------------------
 
     async def web_status(self, request: web.Request) -> web.Response:
@@ -2136,6 +2176,12 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_get("/api/artifacts/{id}/versions/{n}/view", api.view_artifact, allow_head=False)
     r.add_get("/api/artifacts/{id}/versions/{n}/download", api.download_artifact, allow_head=False)
 
+    r.add_get("/api/lessons", api.lessons)
+    r.add_post("/api/lessons", api.add_lesson)
+    r.add_post("/api/lessons/review", api.review_lessons)
+    r.add_post("/api/lessons/changes/{change}/undo", api.undo_lesson_change)
+    r.add_patch("/api/lessons/{lesson}", api.update_lesson)
+    r.add_delete("/api/lessons/{lesson}", api.delete_lesson)
     r.add_get("/api/memory", api.memory)
     r.add_delete("/api/memory", api.clear_memory)
     r.add_get("/api/memory/export", api.export_memory, allow_head=False)

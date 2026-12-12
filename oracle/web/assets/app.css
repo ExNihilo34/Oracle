@@ -3138,6 +3138,18 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 .mem-set-subject { font-weight: 400; color: var(--text-secondary); }
 .mem-set-from { font-size: var(--fs-12); color: var(--text-tertiary); }
 
+/* Settings → Learning (Oracle 2.7): the lessons, what changed and how replies were rated. */
+.lessons-text { white-space: normal; line-height: 1.45; }
+.lessons-text.is-paused { color: var(--text-tertiary); text-decoration: line-through; text-decoration-color: var(--text-tertiary); }
+.lessons-meta { font-size: var(--fs-12); color: var(--text-tertiary); }
+.lessons-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.lessons-tip { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
+.lessons-review-line:empty { display: none; }
+@media (max-width: 480px) {
+  .lessons-row { flex-direction: column; align-items: stretch; }
+  .lessons-actions { justify-content: flex-start; }
+}
+
 /* Message actions (Oracle 2.2): under a message of the person's (Copy, Edit, Delete, versions),
    and under a reply (versions, Copy, Read aloud, thumbs up and down, Retry, Delete). */
 .msg-user-actions { justify-content: flex-end; margin: 0 calc(-1 * var(--s2)) 0 0; }

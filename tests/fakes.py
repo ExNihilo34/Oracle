@@ -966,6 +966,59 @@ class FakeBackend:
             self._memory_store = MemoryStore(self._scratch() / "memory")
         return self._memory_store
 
+    # -- lessons (Oracle 2.7): the PC's own book of lessons over the fake's chats ------------
+
+    @property
+    def lesson_book(self) -> Any:
+        book = getattr(self, "_lesson_book", None)
+        if book is None:
+            from oracle.lessons import Lessons
+
+            async def complete(_model: str, _messages: list, _extra: dict) -> str:
+                return getattr(self, "lessons_answer", "NONE")
+
+            def load(chat_id: str) -> dict[str, Any]:
+                if chat_id not in self._chats:
+                    raise NotFound("gone")
+                return copy.deepcopy(self._chats[chat_id])
+
+            book = self._lesson_book = Lessons(
+                self._scratch() / "memory" / "lessons.json",
+                chats=lambda: sorted(({"id": c["id"], "updatedAt": c.get("updatedAt", "")} for c in self._chats.values()),
+                                     key=lambda s: s["updatedAt"], reverse=True),
+                load=load, complete=complete, model=lambda: getattr(self, "lessons_model", "model-a"),
+                free=lambda: True, mode=lambda: str(self._settings.get("selfImprove") or "auto"))
+        return book
+
+    async def lessons(self) -> dict[str, Any]:
+        self._call("lessons")
+        out = self.lesson_book.view()
+        out["report"] = await self.lesson_book.report()
+        return out
+
+    async def add_lesson(self, text: Any) -> dict[str, Any]:
+        self._call("add_lesson", text)
+        return self.lesson_book.add(text)
+
+    async def update_lesson(self, lesson_id: str, *, text: Any = None, status: Any = None) -> dict[str, Any]:
+        self._call("update_lesson", lesson_id, text=text, status=status)
+        return self.lesson_book.update(lesson_id, text=text, status=status)
+
+    async def delete_lesson(self, lesson_id: str) -> None:
+        self._call("delete_lesson", lesson_id)
+        self.lesson_book.delete(lesson_id)
+
+    async def undo_lesson_change(self, entry_id: str) -> dict[str, Any]:
+        self._call("undo_lesson_change", entry_id)
+        self.lesson_book.undo(entry_id)
+        return await self.lessons()
+
+    async def review_lessons(self) -> dict[str, Any]:
+        self._call("review_lessons")
+        self.lesson_book.request_review()
+        await self.lesson_book.review(manual=True)  # (at once: the fake has no loop)
+        return self.lesson_book.view()
+
     def _artifact_out(self, item: dict[str, Any]) -> dict[str, Any]:
         chat = self._chats.get(item["chatId"])
         if chat is not None:

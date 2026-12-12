@@ -1,18 +1,18 @@
-# Oracle v2.6.0
+# Oracle v2.7.0
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.6 gives the
-model four things it was missing in everyday chats: it **knows the date and time**, it can
-**look through your earlier chats**, it can **set reminders**, and, if you switch it on, it can
-**run a short program** to get an exact answer, asking you first every time. Everything still
-runs on your own PC, with no account and nothing to pay for. Nothing has to be set up again.
+Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7 makes Oracle
+**get better at answering you over time, by itself**. It learns from the thumbs up and down you
+give its replies, from replies you ask it to try again, and from your corrections, and writes
+short lessons that every reply then follows, whichever model is loaded. Everything still runs on
+your own PC, with no account and nothing to pay for. Nothing has to be set up again.
 
 **Download**
-* `Oracle-Setup-v2.6.0.exe`: the installer (recommended). Oracle isn't signed with a paid
+* `Oracle-Setup-v2.7.0.exe`: the installer (recommended). Oracle isn't signed with a paid
   certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.6.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
+* `Oracle-v2.7.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
   copy tells you about new versions but doesn't install them: download the new zip when it says
   so.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
@@ -20,9 +20,43 @@ runs on your own PC, with no account and nothing to pay for. Nothing has to be s
 Already have Oracle 2.1.1 or later? It installs this update by itself (**Settings → About →
 Updates** shows it). From an older version, run the new installer over it: there is no need to
 uninstall or quit Oracle first, and your chats, projects, models, settings and paired devices
-are kept. If you built the native iPhone app, build it again from this release with Xcode.
+are kept. The native iPhone app doesn't need to be built again for this version.
 
-**What's new in 2.6**
+**What's new in 2.7**
+
+Oracle learns from your feedback
+* When your PC has been quiet for a while (and at most every few hours), Oracle looks back at
+  the replies you rated with a thumbs up or down (and what you said was wrong), the ones you
+  asked it to **Retry**, and the ones you corrected in your next message ("No, I meant…").
+* From those it writes a few short **lessons** for itself, such as "Lead with the answer and keep
+  it under 150 words". Every reply after that follows them, in every chat and with every model.
+  A lesson the cases show to be wrong is dropped again.
+* Only what **you** did counts. A reply nobody reacted to teaches nothing, and a lesson about
+  web addresses, passwords, tools, permissions or "ignoring rules" is thrown away, so a web page
+  quoted in a reply can never teach Oracle anything. Lessons only change how Oracle answers;
+  they never allow anything that would otherwise ask you first.
+
+Settings → Learning
+* **Learn from your feedback:** **Learn by itself** (the default), **Suggest, I decide** (new
+  lessons wait for you to **Keep** or **Turn down** them), or **Off**.
+* Every lesson, with where it came from. **Pause**, **Edit** or **Delete** any of them, or
+  **Add a lesson** of your own ("Use metric units"). Oracle never drops your own lessons.
+* **What changed:** every lesson learned, dropped, kept, edited or deleted, each with **Undo**.
+* **Review now** looks back at once (the model has to be loaded).
+* **How replies were rated:** each model's thumbs up and down, retries and corrections, a tip
+  when one model clearly does better at code, writing or questions than another, and how replies
+  were rated before and since Oracle began learning.
+* On a phone, the Home Screen app has **Settings → Learning** too. The native iPhone and Android
+  apps don't show it yet, but their chats follow the lessons like every other chat.
+
+For apps that use Oracle's API (2.7)
+* Nothing changed for existing apps. New: `"lessons"` in `Status.features`, `Status.lessons`,
+  the setting `selfImprove` (`auto`, `ask` or `off`), `GET/POST /api/lessons`,
+  `PATCH/DELETE /api/lessons/{id}`, `POST /api/lessons/review` and
+  `POST /api/lessons/changes/{id}/undo`. See the
+  [API guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/API.md).
+
+**New in 2.6** (if you skipped it)
 
 These work in any ordinary chat with a model that can use tools, loaded with a context size of
 12K or more. There is nothing to switch on in the chat; each has a switch in **Settings → Tools
@@ -76,7 +110,7 @@ On your phones
   or in the browser.
 
 For apps that use Oracle's API (2.6)
-* Nothing changed for existing apps. New: `"ownTools"` in `Status.features`, the settings
+* New: `"ownTools"` in `Status.features`, the settings
   `tellTime`, `chatSearch`, `reminders` and `codeRun` (PC only), `GET /api/chats/search?q=`,
   `GET /api/reminders`, `DELETE /api/reminders/{id}`, `POST /api/reminders/{id}/seen`,
   `Status.reminders`, `reminder` on a message, and the step kinds `chats`, `memory`, `code`
@@ -135,6 +169,8 @@ For apps that use Oracle's API (2.5)
 * The date and time, a search through your earlier chats, reminders, and (if you switch it on)
   short programs that run only after you say yes.
 * Artifacts, a project chat that starts threads, and a memory Oracle keeps up to date itself.
+* Lessons: Oracle learns how you like to be answered from your thumbs up and down, retries and
+  corrections, and gets better over time. You see and can undo every change.
 * iPhone: add Oracle to the Home Screen, or build the native app in `ios/` with Xcode.
 * Access from anywhere through Tailscale. Every new device is paired with a short-lived code
   shown on the PC (valid for 10 minutes; it works up to three times, so the same code also
