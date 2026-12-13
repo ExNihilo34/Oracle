@@ -236,6 +236,78 @@ async def test_too_few_cases_wait_unless_asked(book: Book) -> None:
     assert len(book.asked) == 1 and summary["summary"].endswith("nothing new to learn.")
 
 
+def _rate_later(book: Book, chat_id: str, content: str, at: str) -> None:
+    """The person gives a reply a thumbs down later, as ChatManager.react does: the chat's
+    ``updatedAt`` stays as it was."""
+    chat = book.chats.get(chat_id)
+    updated = chat["updatedAt"]
+    for m in chat["messages"]:
+        if m["content"] == content:
+            m["reaction"] = {"value": "down", "reasons": ["Too long"], "at": at}
+    chat["updatedAt"] = updated
+    book.chats.save(chat)
+    assert book.chats.get(chat_id)["updatedAt"] == updated
+
+
+async def test_a_thumbs_given_after_a_review_to_a_quiet_chat_is_still_seen(book: Book) -> None:
+    """Oracle 2.7.2: a rating doesn't change a chat's ``updatedAt``, so a review used to pass
+    over a chat nobody wrote in since the last review, and the thumbs was never learned from."""
+    chat_id = book.chat([("q1", "long one", DOWN_LONG), ("q2", "long two", DOWN_LONG),
+                         ("q3", "long three", None), ("q4", "long four", None)])
+    chat = book.chats.get(chat_id)
+    chat["updatedAt"] = T0
+    book.chats.save(chat)
+    await book.book.review()
+    assert len(book.asked) == 1
+    later = "2026-12-10T12:00:00.000Z"
+    _rate_later(book, chat_id, "long three", later)
+    _rate_later(book, chat_id, "long four", later)
+    # Without being told, the review doesn't read the chat (nothing in it was written since).
+    assert (await book.book.review())["cases"] == 0
+    # Being told (the app does it for every thumbs), it does; the note is kept on disk.
+    book.book.rated(chat_id)
+    book.book.rated(chat_id)  # (once)
+    assert book.new()._state["rated"] == [chat_id]
+    book.answer = "LESSON [1, 2]: Keep answers under 150 words unless the user asks for detail."
+    summary = await book.book.review()
+    assert summary["cases"] == 2 and summary["learned"] == 1
+    assert "long three" in book.asked[-1]["user"] and "long one" not in book.asked[-1]["user"]
+    assert book.book._state["rated"] == [] and book.new()._state["rated"] == []
+
+
+@pytest.mark.parametrize("answer, unloaded", [("", False), ("  \n", False), ("NONE", True)])
+async def test_a_review_with_no_answer_keeps_its_cases_for_the_next(book: Book, answer: str, unloaded: bool) -> None:
+    """Oracle 2.7.2: when the model was unloaded or wrote nothing, the replies it was shown used
+    to count as reviewed, and were never looked at again."""
+    book.chat([("q1", "long one", DOWN_LONG), ("q2", "long two", DOWN_LONG)])
+    book.answer = answer
+    if unloaded:
+        book.model = ""  # (unloaded after the review began)
+    summary = await book.book.review()
+    assert summary["error"] is True and summary["learned"] == 0
+    assert summary["summary"] == (ls.MSG_UNLOADED if unloaded else ls.MSG_NO_ANSWER)
+    assert book.book._state["since"] == "" and book.new()._state["since"] == ""
+    book.model = "qwen-test"
+    book.answer = "LESSON [1, 2]: Keep answers under 150 words unless the user asks for detail."
+    assert (await book.book.review())["learned"] == 1
+
+
+async def test_the_app_notes_a_rated_chat_for_the_next_review(tmp_path: Path) -> None:
+    from oracle.app import App
+    from oracle.config import Paths
+
+    app = App(Paths.at(tmp_path / "home"), headless=True, port=18484)
+    chat = app.chat_store.create("Talk")
+    chat["messages"] = [
+        {"id": "1" * 12, "role": "user", "content": "Hi", "createdAt": T0, "via": "pc"},
+        {"id": "2" * 12, "role": "assistant", "content": "Hello!", "createdAt": T0, "modelId": "m"}]
+    app.chat_store.save(chat)
+    await app.react(chat["id"], "2" * 12, None)  # (taking a thumbs back teaches nothing)
+    assert app.lesson_book._state["rated"] == []
+    await app.react(chat["id"], "2" * 12, {"value": "up"})
+    assert app.lesson_book._state["rated"] == [chat["id"]]
+
+
 def test_the_persons_own_lessons_edits_pauses_and_undo(book: Book) -> None:
     with pytest.raises(UserError):
         book.book.add("see https://example.org")

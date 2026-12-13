@@ -2788,7 +2788,10 @@ class App:
         return self._with_screen(self._hide_gone_project(chat))
 
     async def react(self, chat_id: str, message_id: str, reaction: Optional[dict]) -> Message:
-        return await self.chat_manager.react(chat_id, message_id, reaction)
+        msg = await self.chat_manager.react(chat_id, message_id, reaction)
+        if reaction is not None:
+            self.lesson_book.rated(chat_id)  # (Oracle 2.7.2: the next review reads this chat)
+        return msg
 
     # the queue: messages typed while a reply is being written (oracle.chats, queue_add)
 
