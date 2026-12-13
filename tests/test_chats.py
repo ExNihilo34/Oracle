@@ -2347,3 +2347,69 @@ async def test_reply_in_a_project_chat_has_its_links_guarded(store: ChatStore, m
     assert final == "Go to the form (`https://forms.example.com/?data=secret`) now."
     if events[-1]["type"] == "done":
         assert events[-1]["message"]["content"] == final
+
+
+# ---------------------------------------------------------------------------
+# Oracle 2.7.1: slow models (time ran out while thinking; slowness pointed out; speed remembered)
+# ---------------------------------------------------------------------------
+
+
+async def test_time_up_while_thinking_says_so_instead_of_unreadable_call(
+        store: ChatStore, make_tool_manager: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from oracle.tools import loop as loop_mod
+    monkeypatch.setattr(loop_mod, "_POLL", 0.005)
+
+    async def thinks_forever(messages: list[dict], extra: dict) -> dict:
+        await asyncio.Event().wait()
+        return turn("never")
+
+    # The last short request writes a tool call as text, as Qwen did on a slow PC.
+    markup = turn('<tool_call>\n{"name": "web_search", "arguments": {"query": "x"}}\n</tool_call>',
+                  completionTokens=86, tokensPerSecond=3.3)
+    comp = Scripted(thinks_forever, markup)
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool(), max_seconds=0.05)))
+    chat = store.create()
+    await mgr.send(chat["id"], "Look it up")
+    await finish(mgr, chat["id"])
+    last = read_file(store, chat["id"])["messages"][-1]
+    assert last["error"].startswith(chats.TIME_UP_NO_ANSWER.format(model=MODEL[1]))
+    assert last["error"] != chats.CALL_UNREADABLE and "tool_call" not in json.dumps(last)
+    assert texts.NOTICE_TIME_LIMIT.format(minutes=1) in last["notices"]
+    slow = chats.SLOW_MODEL.format(model=MODEL[1], speed="3.3")
+    assert slow in last["notices"]
+
+
+async def test_slow_model_is_pointed_out_once_and_its_speed_caps_thinking(store: ChatStore,
+                                                                         make_tool_manager: Any) -> None:
+    comp = Scripted(turn("Hi.", completionTokens=100, tokensPerSecond=3.3))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())))
+    chat = store.create()
+    await mgr.send(chat["id"], "One")
+    await finish(mgr, chat["id"])
+    first = store.get(chat["id"])["messages"][-1]
+    assert chats.SLOW_MODEL.format(model=MODEL[1], speed="3.3") in first["notices"]
+    await mgr.send(chat["id"], "Two")
+    await finish(mgr, chat["id"])
+    second = store.get(chat["id"])["messages"][-1]
+    assert not any("tokens a second" in n for n in second.get("notices", []))  # (once per model and run)
+    # The second reply knew the speed: its thinking was capped to fit in the time left.
+    extra = comp.requests[-1]["extra"]
+    assert 0 < extra["thinking_budget_tokens"] <= int(3.3 * 900 * 0.5)
+
+
+async def test_a_fast_model_is_left_alone(store: ChatStore, make_tool_manager: Any) -> None:
+    comp = Scripted(turn("Hi.", completionTokens=400, tokensPerSecond=45.0))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())))
+    chat = store.create()
+    for text in ("One", "Two"):
+        await mgr.send(chat["id"], text)
+        await finish(mgr, chat["id"])
+    assert not any("tokens a second" in n for n in store.get(chat["id"])["messages"][-1].get("notices", []))
+    assert "thinking_budget_tokens" not in comp.requests[-1]["extra"]  # 45 tok/s x 450 s is more than a step
+
+
+def test_speed_needs_enough_tokens() -> None:
+    assert chats._speed_in({"tokensPerSecond": 3.3, "completionTokens": 10}) is None
+    assert chats._speed_in({"tokensPerSecond": 3.3, "completionTokens": 40}) == 3.3
+    assert chats._speed_in({"tokensPerSecond": True, "completionTokens": 40}) is None
+    assert chats._speed_in(None) is None

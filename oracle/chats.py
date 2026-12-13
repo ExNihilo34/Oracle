@@ -35,6 +35,7 @@ import contextvars
 import copy
 import itertools
 import json
+import math
 import logging
 import re
 import sys
@@ -144,6 +145,16 @@ CLOSING = "Oracle is shutting down, so it can't write a reply right now."
 MODEL_CHANGED = "The model was changed while this reply was being written. Send your message again."
 CALL_UNREADABLE = ("The model tried to use a tool but wrote the request in a way Oracle couldn't read. "
                    "Try again.")
+# Oracle 2.7.1: the reply's time ran out while the model was still thinking (a slow model).
+TIME_UP_NO_ANSWER = "{model} ran out of time: it was still thinking when the time for one reply was over."
+TIME_UP_RETRY_LEVEL = " Try again with Thinking set to {level}, or pick a smaller, faster model."
+TIME_UP_RETRY = " Try again, or pick a smaller, faster model."
+# A model this slow almost always doesn't fit in the graphics card (said once per model and run).
+SLOW_TOKENS_PER_SECOND = 6.0
+SLOW_MIN_TOKENS = 32  # a reply that wrote fewer tokens says little about the speed
+SLOW_MODEL = ("{model} wrote only {speed} tokens a second. That usually means it doesn't fit in your graphics "
+              "card's memory, so part of it runs on the much slower processor. A smaller model, or a smaller "
+              "Context size, will be much faster.")
 CONTEXT_FULL_IN_STEP = ("The chat reached the model's context size before the answer was finished. Start a new "
                         "chat, or raise the context size: Settings → Models → {model} → Context size.")
 
@@ -183,6 +194,18 @@ _SURROGATE_RE = re.compile("[\ud800-\udfff]")
 # ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------
+
+
+def _speed_in(stats: Any) -> float | None:
+    """The tokens a second of a reply's stats, when it wrote enough to tell (else None)."""
+    if not isinstance(stats, dict):
+        return None
+    rate, tokens = stats.get("tokensPerSecond"), stats.get("completionTokens")
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate <= 0:
+        return None
+    if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < SLOW_MIN_TOKENS:
+        return None
+    return float(rate)
 
 
 def now_iso() -> str:
@@ -2226,6 +2249,8 @@ class ChatManager:
         self._council = council
         self._on_feedback = on_feedback  # (chat_id, "a thumbs down (Too long)"): the person rated a reply
         self._gens: dict[str, _Generation] = {}
+        self._speeds: dict[str, float] = {}  # model id -> tokens a second of its latest reply (Oracle 2.7.1)
+        self._slow_told: set[str] = set()  # models whose slowness was pointed out in this run
         self._sending_now: set[str] = set()  # chats whose "Send now" is under way (no automatic send)
         self._handing: set[str] = set()  # chats whose waiting message is being sent (see _HANDING)
         self._waiters: dict[str, asyncio.Task] = {}  # chats whose next waiting message waits for blocked()
@@ -3023,6 +3048,7 @@ class ChatManager:
                 if plan.error:
                     raise UserError(plan.error)
                 fields = await self._effort_fields(gen, model_id)
+                plan.speed = self._speed_of(model_id, gen.chat, upto)
                 if fields:  # (the same thinking level for every request of the reply)
                     plan.step_extra = _merge_fields(dict(plan.step_extra), fields)
                 if plan.own_only:
@@ -3151,6 +3177,49 @@ class ChatManager:
         gen.choices = [c for c in choices if c in EFFORTS]
         return dict(fields) if isinstance(fields, dict) else {}
 
+    def _speed_of(self, model_id: str, chat: Chat, upto: int) -> float | None:
+        """How many tokens a second ``model_id`` wrote lately: its latest reply in this run of
+        Oracle, else its latest reply in this chat (None: not known)."""
+        known = self._speeds.get(model_id)
+        if known:
+            return known
+        for m in reversed(chat.get("messages", [])[:upto]):
+            if m.get("role") == "assistant" and m.get("modelId") == model_id:
+                speed = _speed_in(m.get("stats"))
+                if speed is not None:
+                    return speed
+        return None
+
+    def _note_speed(self, gen: _Generation) -> None:
+        """Remember the speed of the reply's model, and point out once per model and run when it
+        is so slow that the model most likely doesn't fit in the graphics card."""
+        msg = gen.message
+        model_id = msg.get("modelId") or ""
+        speed = _speed_in(msg.get("stats"))
+        if not model_id or speed is None:
+            return
+        self._speeds[model_id] = speed
+        if speed >= SLOW_TOKENS_PER_SECOND or model_id in self._slow_told:
+            return
+        self._slow_told.add(model_id)
+        notices = msg.setdefault("notices", [])
+        text = SLOW_MODEL.format(model=msg.get("modelName") or "This model", speed=f"{speed:.1f}")[:MAX_NOTICE_CHARS]
+        if text not in notices and len(notices) < MAX_NOTICES:
+            notices.append(text)
+
+    @staticmethod
+    def _time_up(gen: _Generation) -> tuple[str, str]:
+        """The error of a reply whose time ran out before an answer, and the level its Retry
+        offers (one step less thinking; "" when there is nothing to offer)."""
+        model = gen.message.get("modelName") or "The model"
+        text = TIME_UP_NO_ANSWER.format(model=model)
+        _, retry = ChatManager._thought_too_long(gen)
+        if retry and retry != "off":
+            return text + TIME_UP_RETRY_LEVEL.format(level=retry.capitalize()), retry
+        if retry == "off":
+            return text + TIME_UP_RETRY_LEVEL.format(level="Off"), retry
+        return text + TIME_UP_RETRY, ""
+
     @staticmethod
     def _thought_too_long(gen: _Generation) -> tuple[str, str]:
         """The error of a reply that only thought until it ran out of room, and the level its
@@ -3256,7 +3325,11 @@ class ChatManager:
             if outside and msg.get("content"):
                 msg["content"] = texts.strip_call_markup(msg["content"])  # (markup alone is no answer)
             if not (msg.get("content") or "").strip():
-                if result.get("problem") == "call-unreadable":
+                if result.get("problem") == "time-up":
+                    error, retry = self._time_up(gen)
+                    if retry:
+                        msg["retryEffort"] = retry
+                elif result.get("problem") == "call-unreadable":
                     error = CALL_UNREADABLE
                 elif result.get("problem") == "cut-in-call":
                     error = CONTEXT_FULL_IN_STEP.format(model=msg.get("modelName") or "your model")
@@ -3277,6 +3350,10 @@ class ChatManager:
             msg.pop("reasoning", None)
         if error:
             msg["error"] = error
+        try:
+            self._note_speed(gen)
+        except Exception:  # noqa: BLE001 - a figure must never keep a reply from ending
+            log.debug("Noting the speed of a reply failed", exc_info=True)
         waiting = len(gen.chat.get("queue") or [])
         if error and gen.no_model and waiting and gen.chat_id not in self._sending_now:
             # The waiting messages would fail the same way: they go, with a line saying so.
