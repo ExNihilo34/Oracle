@@ -149,6 +149,9 @@ class RunPlan:
     # (oracle.tools.prompt.stamp_text); ``now`` is the PC's local time when the reply began.
     stamps: bool = False
     now: Any = None  # datetime | None
+    # Oracle 2.7.1: how many tokens a second this model wrote lately (None: not known yet). A slow
+    # model's thinking is capped so that the reply can still be answered within max_seconds.
+    speed: float | None = None
 
 
 class ToolProvider(Protocol):

@@ -67,6 +67,13 @@ GUARD_MARGIN = 300  # ... and for what the template adds
 GUARD_SUMMARY_TOKENS = 1024  # max_tokens of the summary once that room is gone
 GUARD_SUMMARY_HEADROOM = 64
 MIN_MAX_TOKENS = 64  # max_tokens is never asked for below this
+# Oracle 2.7.1: a slow model (one that writes a few tokens a second because it doesn't fit in the
+# graphics card) may think for the whole reply's time and never answer. When the model's speed is
+# known, a step's thinking is capped at what it can write in this share of the time that is left,
+# so the rest of the time is there for the answer.
+THINK_TIME_SHARE = 0.5
+MIN_TIME_THINK = 256  # the time cap never goes below this many tokens
+MIN_SPEED_TOKENS = 32  # a turn that wrote fewer tokens than this says little about the speed
 # llama-server accepts a per-request thinking budget. None: nothing is sent (not every build
 # honours it); a number is sent as "reasoning_budget_tokens" with every step that offers tools.
 TOOL_REASONING_BUDGET: int | None = None
@@ -219,7 +226,8 @@ async def run_loop(*, complete: Complete, model_id: str, history: list[dict], pl
     was passed on, ``stats`` the figures of all steps together (``steps`` = model turns),
     ``toolCalls`` is empty. When the reply ends without any answer text because the model
     stumbled, ``problem`` says how: ``"call-unreadable"`` (it wrote a tool call nobody could
-    read) or ``"cut-in-call"`` (the context ended inside a call).
+    read), ``"cut-in-call"`` (the context ended inside a call) or ``"time-up"`` (the reply's time
+    ran out, and the last short request wrote no answer either).
 
     Raises what ``complete`` and ``before_step`` raise (a full context, an unreachable
     llama-server, a changed model: none of these is retried), ``asyncio.TimeoutError`` when the
@@ -285,6 +293,9 @@ class _Run:
         self.turn_tokens: int | None = None  # what the last turn wrote (it becomes a call message)
         self.pending = 0
         self.history_estimate = texts.est_messages_tokens(self.history) + texts.est_tools_tokens(self.specs)
+        speed = plan.speed
+        self.speed = float(speed) if isinstance(speed, (int, float)) and not isinstance(speed, bool) \
+            and math.isfinite(speed) and speed > 0 else None  # tokens a second
 
     # -- the loop ------------------------------------------------------------------------
 
@@ -380,6 +391,9 @@ class _Run:
             if budget is not None:
                 cap = max(cap, budget + ANSWER_ROOM)
             max_tokens = min(cap, free)
+            in_time = self._time_think() if thinks else None
+            if in_time is not None and in_time + ANSWER_ROOM < max_tokens and (budget is None or in_time < budget):
+                _set_budget(extra, in_time)  # (a slow model: thinking that fits in the time left)
         extra.update(tools=self.tools_array, tool_choice=self.choice, parallel_tool_calls=False,
                      max_tokens=max(MIN_MAX_TOKENS, max_tokens))
         if self.no_think:
@@ -391,6 +405,14 @@ class _Run:
               and not any(key in extra for key in EFFORT_FIELDS)):
             extra["reasoning_budget_tokens"] = TOOL_REASONING_BUDGET
         return extra
+
+    def _time_think(self) -> int | None:
+        """The most a step may think so that a model of the known speed can still answer in the
+        reply's time (None: the speed isn't known, or the clock stands still)."""
+        left = self.timer.left()
+        if self.speed is None or not math.isfinite(left):
+            return None
+        return max(MIN_TIME_THINK, int(self.speed * max(0.0, left) * THINK_TIME_SHARE))
 
     def _stumbled(self, futile: bool = False) -> bool:
         """The rescue ladder. True: the reply ends here. ``futile``: the same request would fail
@@ -418,6 +440,7 @@ class _Run:
             self.choice = "none"
         if has_answer:
             return self._result("stop")
+        self.problem = "time-up"  # (what the reply ends with when even the last request writes no answer)
         self.timer.restart(FINAL_SECONDS)
         await self._check_model()
         self.no_think = True
@@ -434,13 +457,10 @@ class _Run:
             raise asyncio.TimeoutError from None
         except ModelOutputError:
             self._end_turn()
-            self.problem = "call-unreadable"
             return self._result("stop")
         self._end_turn()
         raw = raw if isinstance(raw, dict) else {}
         self._add_stats(raw)
-        if not self.turn_content.strip() and self.gate.held():
-            self.problem = "call-unreadable"
         return self._result(raw.get("finishReason") if isinstance(raw.get("finishReason"), str) else "")
 
     # -- text ----------------------------------------------------------------------------
@@ -504,6 +524,8 @@ class _Run:
             rate = stats.get("tokensPerSecond")
             if isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate > 0:
                 self.generation_seconds += completion / rate
+                if completion >= MIN_SPEED_TOKENS and math.isfinite(rate):
+                    self.speed = float(rate)  # (the speed now, for the next step's thinking)
         thinking = _as_int(stats.get("thinkingMs"))
         if thinking is not None and thinking > 0:
             self.thinking_ms += thinking

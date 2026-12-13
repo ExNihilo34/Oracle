@@ -175,7 +175,7 @@ class Tool(Protocol):
 RunPlan(tools=[], system_text="", user_prefix="", notices=[], sources=[], error="", n_ctx=8192,
         budget_ctx=8192, reserve=1638, tool_tokens=0, history_tokens=None, max_rounds=8, max_actions=None,
         max_seconds=900.0, per_tool={}, step_max_tokens=None, step_extra={}, force_tool="", keep_images=3,
-        image_role="user", call_content="", compact=False, count=None, verify=None, refresh=None, session=None)
+        image_role="user", call_content="", compact=False, count=None, verify=None, refresh=None, session=None, speed=None)
     # everything the chat engine needs to write one reply; an empty plan is a plain reply as before
 class ToolProvider(Protocol):
     async def plan(self, chat: Chat, *, from_pc: bool, model_id: str, force: str = "") -> RunPlan
@@ -294,6 +294,13 @@ of Oracle but `oracle.schema`, `oracle.tools` and the error type `llamasrv.Model
   counted). The last call the limits allow is still run and its result ends with `LIMIT_REACHED`;
   a call beyond a limit is not run and is told why. After either, the next request has
   `tool_choice: "none"`. Each limit adds one notice.
+* **Slow models (2.7.1).** `plan.speed` is the model's recent tokens a second (`ChatManager`
+  remembers it per model, else reads it from the chat). While it is known, a step that may think
+  gets `thinking_budget_tokens` = speed × half the time left (at least 256), when that is less
+  than its own budget and its `max_tokens`; every turn that wrote 32 tokens or more updates the
+  speed. When the time runs out and even the last short request writes no answer, the result's
+  `problem` is `"time-up"` (`TIME_UP_NO_ANSWER`, with a Retry one thinking level lower), never
+  `"call-unreadable"`. A reply under 6 tokens a second adds `SLOW_MODEL` once per model and run.
 * **When the model stumbles** (llama.cpp could not read its output, an empty completion, only
   thinking or only held-back markup): the same request once more, then one request with
   `tool_choice: "none"`, thinking off and `max_tokens` at most 2,048, then the reply ends. From the

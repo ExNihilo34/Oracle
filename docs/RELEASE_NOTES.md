@@ -1,18 +1,17 @@
-# Oracle v2.7.0
+# Oracle v2.7.1
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7 makes Oracle
-**get better at answering you over time, by itself**. It learns from the thumbs up and down you
-give its replies, from replies you ask it to try again, and from your corrections, and writes
-short lessons that every reply then follows, whichever model is loaded. Everything still runs on
-your own PC, with no account and nothing to pay for. Nothing has to be set up again.
+Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7.1 fixes
+replies from **slow models** that thought until time ran out and then ended with a confusing
+error. Everything still runs on your own PC, with no account and nothing to pay for. Nothing has
+to be set up again.
 
 **Download**
-* `Oracle-Setup-v2.7.0.exe`: the installer (recommended). Oracle isn't signed with a paid
+* `Oracle-Setup-v2.7.1.exe`: the installer (recommended). Oracle isn't signed with a paid
   certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.7.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
+* `Oracle-v2.7.1-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
   copy tells you about new versions but doesn't install them: download the new zip when it says
   so.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
@@ -22,7 +21,20 @@ Updates** shows it). From an older version, run the new installer over it: there
 uninstall or quit Oracle first, and your chats, projects, models, settings and paired devices
 are kept. The native iPhone app doesn't need to be built again for this version.
 
-**What's new in 2.7**
+**What's fixed in 2.7.1**
+
+Slow models
+* A model that writes only a few words a second (usually because it doesn't fit in your graphics
+  card's memory) could think for the whole 15 minutes a reply with tools may take, and then end
+  with "The model tried to use a tool but wrote the request in a way Oracle couldn't read". The
+  real problem was the time, so the reply now says that, and its **Retry** offers less thinking.
+* Oracle now remembers how fast each model writes. When a model is slow, its thinking is kept
+  short enough that it still has time to answer, so replies finish instead of running out of
+  time.
+* The first time a model writes fewer than 6 tokens a second, a quiet line under the reply says
+  so and what usually helps: a smaller model, or a smaller **Context size**.
+
+**New in 2.7** (if you skipped it)
 
 Oracle learns from your feedback
 * When your PC has been quiet for a while (and at most every few hours), Oracle looks back at
