@@ -62,6 +62,7 @@ MAX_PROPOSED = 10
 MAX_LESSON_CHARS = 240
 MIN_LESSON_CHARS = 12
 MAX_HISTORY = 100
+MAX_RATED = 200  # chats rated since the last review, kept so the review reads them (Oracle 2.7.2)
 MAX_NEW_PER_REVIEW = 3
 MAX_CASES = 10  # shown to the model in one review
 MAX_UPS = 3  # ... of them thumbs up (what went right)
@@ -88,6 +89,8 @@ MSG_FULL = f"Oracle follows at most {MAX_LESSONS} lessons. Pause or delete one f
 MSG_NO_MODEL = "Load a model first: the loaded model reviews the replies."
 MSG_BUSY = "Oracle is busy right now. Try again when the reply or thread has finished."
 MSG_REVIEWING = "Oracle is already reviewing its replies."
+MSG_UNLOADED = "The model was unloaded before the review could start. Oracle tries again later."
+MSG_NO_ANSWER = "The model gave no answer to the review. Oracle tries again later with the same replies."
 MSG_OFF = "Learning from feedback is switched off (Settings → Learning)."
 
 HEAD = (
@@ -366,8 +369,9 @@ class Lessons:
                             "from": [f for f in item.get("from") or [] if isinstance(f, dict)][:6]})
         history = [h for h in raw.get("history") or [] if isinstance(h, dict) and isinstance(h.get("id"), str)]
         last = raw.get("lastReview") if isinstance(raw.get("lastReview"), dict) else {}
+        rated = [c for c in raw.get("rated") or [] if isinstance(c, str) and c][-MAX_RATED:]
         return {"lessons": lessons, "history": history[:MAX_HISTORY],
-                "since": str(raw.get("since") or ""), "lastReview": last}
+                "since": str(raw.get("since") or ""), "lastReview": last, "rated": rated}
 
     def _write(self) -> None:
         tmp = self._path.with_suffix(".tmp")
@@ -525,6 +529,16 @@ class Lessons:
     def reply_done(self) -> None:
         self._last_activity = self._clock()
 
+    def rated(self, chat_id: str) -> None:
+        """The person rated a reply in this chat. A rating doesn't move the chat up the list (its
+        ``updatedAt`` stays), so the chat is noted here for the next review to read (Oracle 2.7.2:
+        before, a thumbs given after the last review to a chat nobody wrote in since was never
+        seen)."""
+        if not isinstance(chat_id, str) or not chat_id or chat_id in self._state["rated"]:
+            return
+        self._state["rated"] = [*self._state["rated"], chat_id][-MAX_RATED:]
+        self._write()
+
     def request_review(self) -> None:
         """"Review now": starts a review as soon as the model is free (raises UserError when it
         can't be done now)."""
@@ -591,11 +605,13 @@ class Lessons:
                 self.reviewing = False
                 self._tell()
 
-    def _gather(self, summaries: list[dict], since: str) -> list[dict]:
+    def _gather(self, summaries: list[dict], since: str, rated: frozenset[str] = frozenset()) -> list[dict]:
+        """The cases since ``since``: from the chats written in since then, and the chats in
+        ``rated`` (where the person only rated a reply, which leaves ``updatedAt`` as it was)."""
         cases: list[dict] = []
         for summary in summaries:
-            if str(summary.get("updatedAt") or "") <= since:
-                break  # (newest first)
+            if str(summary.get("updatedAt") or "") <= since and str(summary.get("id") or "") not in rated:
+                continue
             try:
                 chat = self._load(str(summary.get("id") or ""))
             except Exception:  # noqa: BLE001 - a chat deleted meanwhile, or unreadable
@@ -607,7 +623,8 @@ class Lessons:
         """Look at what the person did about replies since the last review and learn from it.
         Returns the summary kept as ``lastReview``."""
         since = self._state["since"]
-        cases = await asyncio.to_thread(self._gather, self._chats(), since)
+        rated = frozenset(self._state["rated"])
+        cases = await asyncio.to_thread(self._gather, self._chats(), since, rated)
         tried = self._clock()
         if len(cases) < (1 if manual else MIN_CASES):
             summary = {"at": now_iso(), "tried": tried, "cases": len(cases), "learned": 0, "dropped": 0,
@@ -627,6 +644,14 @@ class Lessons:
             answer = await self._complete(model, [{"role": "system", "content": PROMPT},
                                                   {"role": "user", "content": body}],
                                           {"max_tokens": ANSWER_TOKENS, "temperature": 0.2})
+        if not str(answer or "").strip():
+            # The model was unloaded meanwhile, or wrote nothing: these cases wait for the next
+            # review instead of being passed over (Oracle 2.7.2).
+            summary = {"at": now_iso(), "tried": tried, "cases": len(shown), "learned": 0, "dropped": 0,
+                       "error": True, "summary": MSG_NO_ANSWER if model else MSG_UNLOADED}
+            self._state["lastReview"] = summary
+            await asyncio.to_thread(self._write)
+            return summary
         learned, dropped = parse_answer(answer, len(shown), len(lessons))
         auto = self._mode() != "ask"
         n_learned = n_dropped = 0
@@ -664,6 +689,7 @@ class Lessons:
             n_learned += 1
         newest = max((c["at"] for c in cases), default=since)
         self._state["since"] = max(since, newest)
+        self._state["rated"] = [c for c in self._state["rated"] if c not in rated]  # (read now)
         if n_learned or n_dropped:
             parts = []
             if n_learned:

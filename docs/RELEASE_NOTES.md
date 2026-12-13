@@ -1,17 +1,17 @@
-# Oracle v2.7.1
+# Oracle v2.7.2
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7.1 fixes
-replies from **slow models** that thought until time ran out and then ended with a confusing
-error. Everything still runs on your own PC, with no account and nothing to pay for. Nothing has
-to be set up again.
+Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7.2 makes sure
+**Oracle learns from every thumbs up and down you give**, including ones it used to miss.
+Everything still runs on your own PC, with no account and nothing to pay for. Nothing has to be
+set up again.
 
 **Download**
-* `Oracle-Setup-v2.7.1.exe`: the installer (recommended). Oracle isn't signed with a paid
+* `Oracle-Setup-v2.7.2.exe`: the installer (recommended). Oracle isn't signed with a paid
   certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.7.1-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
+* `Oracle-v2.7.2-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
   copy tells you about new versions but doesn't install them: download the new zip when it says
   so.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
@@ -21,7 +21,17 @@ Updates** shows it). From an older version, run the new installer over it: there
 uninstall or quit Oracle first, and your chats, projects, models, settings and paired devices
 are kept. The native iPhone app doesn't need to be built again for this version.
 
-**What's fixed in 2.7.1**
+**What's fixed in 2.7.2**
+
+Learning from your feedback
+* A thumbs up or down given to a reply in a chat you hadn't written in since Oracle's last look
+  back was never seen, so Oracle couldn't learn from it. That's the usual way to rate a reply:
+  read it, then rate it. Oracle now notes every chat you rate and reads it at its next look back.
+* When the model was unloaded during a look back, or gave no answer, the replies it was shown
+  counted as done and were never looked at again. Now they wait for the next look back, and
+  **Settings → Learning** says what happened.
+
+**Fixed in 2.7.1** (if you skipped it)
 
 Slow models
 * A model that writes only a few words a second (usually because it doesn't fit in your graphics
