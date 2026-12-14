@@ -844,25 +844,25 @@ async def test_a_project_chat_gets_the_promise_and_the_check_of_its_threads() ->
     kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768))
     kit.threads = runner = _Threads()
     plan = await kit.plan(project_chat(), from_pc=True, model_id=MODEL)
-    assert names(plan) == ["start_thread"] and plan.promise.tool == "start_thread"
+    assert names(plan) == ["start_thread"] and [p.tool for p in plan.promises] == ["start_thread"]
     assert plan.check("x", []) == ["checked"] and "Call start_thread for work." in plan.house_text
 
     # A model that can't use tools: no call can be asked for, the check stays.
     kit = make_toolkit(ModelCaps(tools=False, n_ctx=32_768))
     kit.threads = _Threads()
     plan = await kit.plan(project_chat(), from_pc=True, model_id=MODEL)
-    assert names(plan) == [] and plan.promise is None and plan.check is not None
+    assert names(plan) == [] and plan.promises == [] and plan.check is not None
     assert "You cannot start threads." in plan.house_text
 
     # No room for the tools: the model is no longer told to call start_thread.
     kit = make_toolkit(ModelCaps(tools=True, n_ctx=8_192))
     kit.threads = runner = _Threads()
     plan = await kit.plan(project_chat("Plan the whole house, room by room. " * 700), from_pc=True, model_id=MODEL)
-    assert names(plan) == [] and plan.promise is None and plan.check is not None and runner.no_room_asked == 1
+    assert names(plan) == [] and plan.promises == [] and plan.check is not None and runner.no_room_asked == 1
     assert "You cannot start threads." in plan.house_text and "Call start_thread" not in plan.house_text
 
     # An ordinary chat and a thread get neither.
     kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768))
     kit.threads = _Threads()
     plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
-    assert plan.promise is None and plan.check is None
+    assert plan.promises == [] and plan.check("Hello.", []) == []

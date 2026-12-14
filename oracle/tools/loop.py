@@ -35,7 +35,7 @@ from typing import Any
 
 from oracle.llamasrv import EFFORT_BUDGET_MESSAGE, EFFORT_FIELDS, ModelOutputError
 from oracle.schema import MAX_STEP_DETAIL
-from oracle.tools import RunPlan, StepSink, Tool, ToolContext, ToolResult, clean_name
+from oracle.tools import Promise, RunPlan, StepSink, Tool, ToolContext, ToolResult, clean_name
 from oracle.tools import prompt as texts
 
 log = logging.getLogger(__name__)
@@ -53,7 +53,8 @@ STEP_MAX_TOKENS = 8192  # max_tokens of one step, when that much is free
 SCREEN_STEP_MAX_TOKENS = 2048  # the same for a screen run (RunPlan.step_max_tokens)
 STEP_HEADROOM = 256  # tokens left free beside max_tokens
 FORCED_MAX_TOKENS = 512  # a forced first call: Qwen's grammar allows text before it ...
-CHASE_MAX_TOKENS = 1024  # the call a reply promised but did not make (RunPlan.promise): room for its task
+CHASE_MAX_TOKENS = 1024  # the call a reply promised but did not make (RunPlan.promises): room for its task
+MAX_CHASED = 8  # such calls per reply, whatever the promises allow
 FORCED_THINK_BUDGET = 256  # ... and thinking: a model that thinks gets this budget, and the room
 ANSWER_ROOM = 1024  # beside a thinking budget: room for the call or the answer after it
 LOW_ROOM = 4096  # an answer forced with less room than this may think a third of it at most
@@ -266,8 +267,10 @@ class _Run:
         self.last_call: tuple[str, str] | None = None
         self.used: Counter[str] = Counter()  # runs per tool
         self.worked: Counter[str] = Counter()  # runs per tool that ended well
-        self.chasing = False  # the reply said it used plan.promise's tool and did not: the call is asked for
+        self.chasing: Promise | None = None  # the reply said it used this tool and did not: the call is asked for
         self.chased = 0  # calls made while chasing
+        self.asked: set[str] = set()  # the tools that were chased
+        self.answer = ""  # the reply's own last turn, before the chase began
         self.used_tokens = 0  # tool results so far, against plan.tool_tokens
         self.no_think = False  # thinking is switched off for the requests that are left
         self.rescue = False  # the model stumbled twice: one short forced answer
@@ -315,10 +318,10 @@ class _Run:
                                                               self._on_delta, extra=self._extra()))
             except _TimeUp:
                 self._end_turn()
-                return await self._time_up(self.chasing or bool(self.turn_content.strip()))
+                return await self._time_up(self.chasing is not None or bool(self.turn_content.strip()))
             except ModelOutputError:
                 self._end_turn()
-                if self.chasing:
+                if self.chasing is not None:
                     return self._result("stop")
                 self.problem = "call-unreadable"
                 if self._stumbled():
@@ -331,16 +334,25 @@ class _Run:
             calls = [] if self.choice == "none" else [c for c in raw.get("toolCalls") or () if isinstance(c, dict)]
             wrote = bool(self.turn_content.strip())
             cut = bool(calls) and finish == "length"
-            if self.chasing:
-                # The answer is written; only the promised call was still asked for.
-                if not calls or cut:
+            if self.chasing is not None:
+                # The answer is written; only the promised calls are still asked for.
+                promise, forced = self.chasing, isinstance(self.choice, dict)
+                worked = False
+                if calls and not cut:
+                    before = self.worked[promise.tool]
+                    await self._call(calls[0])
+                    worked = self.worked[promise.tool] > before
+                elif forced or cut:
+                    return self._result("stop")  # (it does not call even when it must)
+                if self.choice == "none" or self.chased >= MAX_CHASED or self.timer.left() <= 0:
                     return self._result("stop")
-                before = self.worked[self.plan.promise.tool]
-                await self._call(calls[0])
-                if (self.worked[self.plan.promise.tool] == before or self.choice == "none"
-                        or self.chased >= max(1, self.plan.promise.limit) or self.timer.left() <= 0):
+                if worked and promise.again and self.worked[promise.tool] < max(1, promise.limit):
+                    self._ask_again()
+                    continue
+                following = self._owes()
+                if following is None:
                     return self._result("stop")
-                self._ask_again()
+                self._chase(following)
                 continue
             if not wrote and (not calls or cut):
                 # Nothing a reader can use: no text and no call (reported for small models right
@@ -351,8 +363,9 @@ class _Run:
                     return self._result(finish)
                 continue
             if not calls or cut:
-                if not cut and finish != "length" and self._owes():
-                    self._chase()
+                owed = self._owes() if not cut and finish != "length" else None
+                if owed is not None:
+                    self._chase(owed)
                     continue
                 return self._result(finish)  # the answer (a call that was cut off is never run)
             if await self._call(calls[0]):  # further calls of the same turn are dropped
@@ -360,35 +373,43 @@ class _Run:
 
     # -- a call the reply says it made (RunPlan.promise) -----------------------------------
 
-    def _owes(self) -> bool:
-        promise = self.plan.promise
-        if promise is None or self.screen or self.choice == "none" or promise.tool not in self.tools:
-            return False
-        if self.worked[promise.tool] or self.rounds >= max(1, self.plan.max_rounds):
-            return False
-        try:
-            return bool(promise.said(self.content))
-        except Exception:  # noqa: BLE001 - then the reply ends as it is
-            log.debug("A promise could not read the reply", exc_info=True)
-            return False
+    def _owes(self) -> Promise | None:
+        """The next promise the reply's text makes and no call kept."""
+        if self.screen or self.choice == "none" or self.rounds >= max(1, self.plan.max_rounds):
+            return None
+        for promise in self.plan.promises:
+            if promise.tool not in self.tools or promise.tool in self.asked or self.worked[promise.tool]:
+                continue
+            try:
+                if promise.said(self.content):
+                    return promise
+            except Exception:  # noqa: BLE001 - then the reply ends as it is
+                log.debug("A promise could not read the reply", exc_info=True)
+        return None
 
-    def _chase(self) -> None:
+    def _chase(self, promise: Promise) -> None:
         """Ask for the promised call: the model sees its reply and the nudge, and must call."""
-        promise = self.plan.promise
-        self.chasing = True
-        added = [{"role": "assistant", "content": self.turn_content}, {"role": "user", "content": promise.nudge}]
-        self.run += added
-        self.pending += texts.est_message_tokens(added[1])
-        if self.turn_tokens is None:
+        if self.chasing is None:
+            self.answer = self.turn_content
+            added = [{"role": "assistant", "content": self.answer}]
+            if self.turn_tokens is not None:
+                self.pending += self.turn_tokens
+                self.turn_tokens = None
+            else:
+                self.pending += texts.est_message_tokens(added[0])
+        else:  # (after another promise's call and its result: the reply once more, then the nudge)
+            added = [{"role": "assistant", "content": self.answer}]
             self.pending += texts.est_message_tokens(added[0])
-        else:
-            self.pending += self.turn_tokens
-            self.turn_tokens = None
+        added.append({"role": "user", "content": promise.nudge})
+        self.pending += texts.est_message_tokens(added[1])
+        self.run += added
+        self.chasing = promise
+        self.asked.add(promise.tool)
         self.choice = {"type": "function", "function": {"name": promise.tool}}
 
     def _ask_again(self) -> None:
         """After a promised call that worked: the model may make the next one, or end."""
-        again = self.plan.promise.again
+        again = self.chasing.again if self.chasing is not None else ""
         last = self.run[-1] if self.run else None
         if again and last is not None and last.get("role") == "tool" and isinstance(last.get("content"), str):
             last["content"] = f"{last['content'].rstrip()}\n\n{again}"
@@ -437,7 +458,7 @@ class _Run:
             if thinks:
                 budget = FORCED_THINK_BUDGET if budget is None else min(budget, FORCED_THINK_BUDGET)
                 _set_budget(extra, budget)
-            max_tokens = min((CHASE_MAX_TOKENS if self.chasing else FORCED_MAX_TOKENS) + (budget or 0), free)
+            max_tokens = min((CHASE_MAX_TOKENS if self.chasing is not None else FORCED_MAX_TOKENS) + (budget or 0), free)
         else:
             cap = plan.step_max_tokens or STEP_MAX_TOKENS
             if thinks and self.choice == "none" and free < LOW_ROOM:
@@ -535,7 +556,7 @@ class _Run:
                    reasoning if isinstance(reasoning, str) else "")
 
     def _emit(self, content: str, reasoning: str) -> None:
-        if self.chasing:  # (the answer is written: only the call counts, and its thinking goes back with it)
+        if self.chasing is not None:  # (the answer is written: only the call counts, and its thinking goes back with it)
             self.turn_reasoning += reasoning
             return
         if content:
@@ -672,7 +693,7 @@ class _Run:
             self.actions += 1
         if result.ok and tool is not None:
             self.worked[name] += 1
-        if self.chasing:
+        if self.chasing is not None:
             self.chased += 1
         self.bad = self.bad + 1 if result.invalid else 0
         if result.refused:

@@ -49,13 +49,14 @@ from datetime import date, datetime
 from typing import Any
 
 from oracle import artifacts as artifacts_mod
+from oracle import claims as claims_mod
 from oracle import memory as memory_mod
 from oracle import projects as projects_mod
 from oracle import screen as screen_mod
 from oracle import websearch
 from oracle.llamasrv import ModelCaps, parse_caps
 from oracle.schema import MAX_SOURCES, MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Chat, Message, NotFound, Source
-from oracle.tools import RunPlan, Tool, ToolContext, ToolResult, ToolSpec, clean_name, defang, est_tokens
+from oracle.tools import Promise, RunPlan, Tool, ToolContext, ToolResult, ToolSpec, clean_name, defang, est_tokens
 from oracle.tools import loop as loop_mod
 from oracle.tools import prompt as texts
 from oracle.tools.files import ReadFileTool, SearchFilesTool
@@ -701,14 +702,8 @@ class Toolkit:
                        own_only=own_only, stamps=clock, now=self._now() if clock else None)
         if project is not None:
             plan.sources = list(project.sources)
-        if self.threads is not None and not seat and chat.get("kind") == "project-chat":
-            # Oracle 2.7.3: a project chat that says it started a thread has to have started it.
-            try:
-                plan.check = self.threads.reply_check(chat)
-                if any(t.spec.name == "start_thread" for t in tools):
-                    plan.promise = self.threads.promise(chat)
-            except Exception:  # noqa: BLE001 - the reply is then written as before
-                log.exception("Planning the check of a project chat's reply failed")
+        if not seat:
+            self._hold_to_its_word(plan, chat, folders=bool(folder_list))
         if tools:
             plan.per_tool = dict(loop_mod.PER_TOOL)
             if folders_on:
@@ -753,6 +748,49 @@ class Toolkit:
             return bool(ctl.armed(chat_id)) and bool(ctl.enabled())
         except Exception:  # noqa: BLE001
             return False
+
+    def _hold_to_its_word(self, plan: RunPlan, chat: Chat, *, folders: bool) -> None:
+        """Oracle 2.7.4: a reply that says it did something has to have done it
+        (``oracle.claims``). Sets the calls the tool loop asks for when the reply only speaks of
+        them (``RunPlan.promises``) and the check of the finished reply (``RunPlan.check``)."""
+        try:
+            offered = {t.spec.name for t in plan.tools}
+            kind = chat.get("kind")
+            messages = chat.get("messages") if isinstance(chat.get("messages"), list) else []
+            recent = claims_mod.recent_tools(messages)
+            newest = _newest_user(chat)
+            attached = bool(newest and (newest.get("images") or newest.get("files") or newest.get("attachments")))
+            watch = {"reminder", "reminder-cancel", "memory", "web", "program", "screen"}
+            if kind == "project-chat":
+                watch.add("thread-message")
+            if folders:
+                watch.add("file-change")
+                if not plan.sources and not attached:
+                    watch.add("file-look")
+            if self._setting("artifacts") is True:
+                watch.add("artifact")
+            thread_check = None
+            if self.threads is not None and kind == "project-chat":
+                thread_check = self.threads.reply_check(chat)
+                if "start_thread" in offered:
+                    plan.promises.append(self.threads.promise(chat))
+            for claim in claims_mod.ALL:
+                if claim.chase and claim.chase in offered and claim.key in watch \
+                        and not recent.intersection(claim.tools):
+                    plan.promises.append(Promise(
+                        tool=claim.chase, nudge=claim.nudge,
+                        said=lambda text, claim=claim: bool(claims_mod.says(claim, text, soft=True))))
+
+            def check(text: str, steps: Sequence[dict]) -> list[str]:
+                lines = list(thread_check(text, steps)) if thread_check is not None else []
+                made = bool(artifacts_mod.parse(text)) if "artifact" in watch and "artifact" in text.lower() else False
+                lines += [claim.notice for claim in claims_mod.unmet(text, steps, watch=watch, recent=recent,
+                                                                     has_artifact=made)]
+                return lines
+
+            plan.check = check
+        except Exception:  # noqa: BLE001 - the reply is then written as before
+            log.exception("Planning the check of a reply failed")
 
     def _role_without_tools(self, chat: Chat, role_text: str) -> str:
         """The role text of a project chat or thread whose tools found no room in the context."""
