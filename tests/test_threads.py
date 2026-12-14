@@ -79,7 +79,7 @@ class Provider:
         if chat.get("kind") == "project-chat":  # (as the toolkit does it)
             plan.check = self.runner.reply_check(chat)
             if tools:
-                plan.promise = self.runner.promise(chat)
+                plan.promises = [self.runner.promise(chat)]
         return plan
 
 

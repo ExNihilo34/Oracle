@@ -291,3 +291,68 @@ async def test_a_once_question_is_not_answered_by_an_earlier_allow_all_and_leave
     once = asyncio.create_task(fresh.ask("c1", "s1", "run2", once=True))
     await _answer_when_asked(fresh, "s1", "allow-all")
     assert await once == "allow" and not fresh.allowed_all("run2")
+
+
+# ---------------------------------------------------------------------------
+# Oracle 2.7.3: a reply is held to its word (oracle.claims)
+# ---------------------------------------------------------------------------
+
+
+async def test_an_ordinary_reply_is_held_to_what_it_says_it_did() -> None:
+    from oracle import claims
+
+    plan = await _kit().plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    # What can be done afterwards is asked for; "I'll remember that" counts for the call only.
+    assert [p.tool for p in plan.promises] == ["set_reminder", "remember"]
+    reminder, memory = plan.promises
+    assert reminder.said("I've set a reminder for 3 PM.") and not reminder.said("I can set a reminder.")
+    assert memory.said("I'll remember that.") and "set_reminder" in reminder.nudge
+    # Everything else is pointed out under the reply.
+    text = "I searched the web. I ran the code and it prints 42. I've set a reminder for 3 PM. I'll remember that."
+    assert plan.check(text, []) == [claims.REMINDER.notice, claims.WEB.notice, claims.PROGRAM.notice]
+    done = [{"tool": name, "status": "done"} for name in ("web_search", "run_python", "set_reminder")]
+    assert plan.check(text, done) == [] and plan.check("Paris is the capital of France.", []) == []
+    # Files are only spoken of as the PC's when a folder is connected to the chat.
+    assert plan.check("I saved notes.txt and opened the folder.", []) == []
+
+    # A model that can't use tools: nothing can be asked for, and the reply is still checked.
+    plan = await _kit(tools=False).plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert plan.tools == [] and plan.promises == []
+    assert plan.check("I've set a reminder for 3 PM.", []) == [claims.REMINDER.notice]
+
+    # A deed of the last replies is the one a reply means: nothing is asked for twice.
+    chat = _chat(web=False)
+    chat["messages"][:0] = [{"id": "m0", "role": "user", "content": "Remind me at 3."},
+                            {"id": "m00", "role": "assistant", "content": "Done.",
+                             "steps": [{"id": "s1", "tool": "set_reminder", "status": "done"}]}]
+    plan = await _kit().plan(chat, from_pc=True, model_id=MODEL)
+    assert [p.tool for p in plan.promises] == ["remember"]
+    assert plan.check("As said, I've set a reminder for 3 PM.", []) == []
+
+    # A council seat's request is not a reply.
+    seat = await _kit().plan(_chat(web=False), from_pc=True, model_id=MODEL, seat=True)
+    assert seat.promises == [] and seat.check is None
+
+
+async def test_artifacts_and_folders_are_watched_when_they_are_on() -> None:
+    from oracle import claims
+
+    plan = await _kit(settings={"artifacts": True}).plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert plan.check("I've created an artifact with the plan.", []) == [claims.ARTIFACT.notice]
+    made = "I've created an artifact with the plan.\n\nArtifact: Plan\n```markdown\n# Plan\n```"
+    assert plan.check(made, []) == []
+    plan = await _kit().plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert plan.check("I've created an artifact with the plan.", []) == []
+
+    kit = _kit()
+    kit.folders = lambda chat: type("Kit", (), {"folders": [{"name": "Notes", "access": "edit"}]})()
+    monkey = toolkit_mod.make_folder_tools
+    toolkit_mod.make_folder_tools = lambda kit: [FakeTool("write_file", kind="folder"), FakeTool("open_file", kind="folder")]
+    try:
+        plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    finally:
+        toolkit_mod.make_folder_tools = monkey
+    assert plan.check("I saved notes.txt. I also opened the folder.", []) == [claims.FILE_CHANGE.notice,
+                                                                             claims.FILE_LOOK.notice]
+    assert plan.check("I saved notes.txt.", [{"tool": "write_file", "status": "done"}]) == []
+    assert all(p.tool != "write_file" for p in plan.promises)  # a file is never changed afterwards

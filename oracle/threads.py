@@ -36,6 +36,7 @@ from datetime import datetime, timedelta
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Optional
 
+from oracle import claims as claims_mod
 from oracle import council as council_mod
 from oracle.chats import INTERRUPTED, STOPPED, ChatStore, clean_checklist, now_iso
 from oracle.schema import (
@@ -154,31 +155,17 @@ _CLAIM_RES = tuple(re.compile(p, re.IGNORECASE) for p in (
     + r"|(?:is|are|was|were)\s+" + _DONE_VERBS + r")\b",
     r"^\W*(?:new\s+)?threads?\s+" + _DONE_VERBS + r"\b",
 ))
-# A sentence with one of these offers, asks, refuses or looks back: it is no claim.
-_NO_CLAIM_RE = re.compile(
-    r"\b(?:can|could|would|should|shall|may|might|must|if|whether|unless|want|wish|prefer|please|"
-    r"not|never|no|cannot|unable|without|instead|"
-    r"earlier|previous|previously|already|before|ago|last\s+time|yesterday|"
-    r"you\s+(?:can|could|may|need|should|must|will|would|have|start|press|open)|"
-    r"report\s+from)\b|n['’]t\b", re.IGNORECASE)
-_SENTENCE_RE = re.compile(r"[^.?!\n]*(?:[.?!]+|\n|$)")
 _QUOTED_RE = re.compile(r"[“\"]([^”\"\n]{2,120})[”\"]")
-_MARKUP_RE = re.compile(r"[*_`#>]+")
 
 
 def thread_claims(text: Any) -> list[str]:
     """The sentences of a reply that say a thread was, is being or will be started (the model
-    speaking of what it does now: offers, questions, refusals and looks back don't count)."""
-    out: list[str] = []
+    speaking of what it does now: offers, questions, refusals and looks back don't count, see
+    ``oracle.claims.sentences``)."""
     if not isinstance(text, str) or "thread" not in text.lower():
-        return out
-    for match in _SENTENCE_RE.finditer(_MARKUP_RE.sub("", text[:20_000])):
-        sentence = match.group(0).strip()
-        if "thread" not in sentence.lower() or sentence.endswith("?") or _NO_CLAIM_RE.search(sentence):
-            continue
-        if any(rx.search(sentence) for rx in _CLAIM_RES):
-            out.append(sentence)
-    return out
+        return []
+    return [sentence for sentence in claims_mod.sentences(text)
+            if "thread" in sentence.lower() and any(rx.search(sentence) for rx in _CLAIM_RES)]
 
 
 def _key(title: Any) -> str:
@@ -193,7 +180,7 @@ def says_thread_started(text: Any, existing: Sequence[str] = ()) -> bool:
         return False
     have = {_key(t) for t in existing if _key(t)}
     if have:
-        clean = _MARKUP_RE.sub("", text)
+        clean = claims_mod.MARKUP_RE.sub("", text)
         if any(_key(m.group(1)) in have for m in _QUOTED_RE.finditer(clean)):
             return False
     return True

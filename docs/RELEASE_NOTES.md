@@ -1,7 +1,7 @@
 # Oracle v2.7.3
 
 Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7.3 makes sure
-that **when a project chat says it started a thread, the thread really exists**.
+that **when Oracle says it did something, it really did it**, or tells you plainly that it didn't.
 Everything still runs on your own PC, with no account and nothing to pay for. Nothing has to be
 set up again.
 
@@ -23,17 +23,31 @@ are kept. The native iPhone app doesn't need to be built again for this version.
 
 **What's fixed in 2.7.3**
 
-Projects
-* In a project chat, a small model could write "I have started the thread" without actually
-  starting one, so no thread appeared. Oracle now notices when a reply says a thread was started
-  and none was, and makes the model start it for real before the reply ends. The thread shows up
-  on the project's page, and the reply gets its **Started a thread** line.
-* If the thread still can't be started (the model can't use tools, the project already has too
-  many unfinished threads, or the model's context is too small), a line under the reply says so
-  plainly and points you to **New thread** on the project's page. Oracle never leaves a "started
-  a thread" claim standing alone.
+Small models sometimes write "I have started the thread" or "I've set a reminder for 3 PM"
+without doing it: they describe the action instead of carrying it out. Until now Oracle showed
+that reply as it was, and nothing had happened.
+
+Threads in a project
+* When a project chat says it started a thread and none exists, Oracle now makes the model start
+  it for real before the reply ends. The thread shows up on the project's page, and the reply
+  gets its **Started a thread** line.
 * When the thread tools didn't fit in a small context, the model was still told to use them. Now
   it is told that it can't start threads itself, and suggests a title and task for you instead.
+
+Everything else a model can claim
+* **Done for real** when the reply only talks about it: setting a reminder, saving to memory,
+  and sending a message to a thread. These are safe to do afterwards and can be worked out from
+  what the reply says.
+* **Pointed out plainly** under the reply when it didn't happen: a web search, running a
+  program, reading or changing a file in a connected folder, cancelling a reminder, clicking or
+  typing on your screen, and making an artifact. For example: "No web search was made for this
+  reply, although it says so. What it says comes from the model itself and may be out of date."
+* Oracle never changes or deletes a file afterwards on the strength of a sentence: a misread
+  sentence must not be able to harm your files.
+* Models are now told from the start to say they did something only when they did, and to say
+  so when they can't.
+* If a thread, reminder or note still can't be made (the model can't use tools, or a limit is
+  reached), the line under the reply says so. A claim is never left standing alone.
 
 **Fixed in 2.7.2** (if you skipped it)
 
