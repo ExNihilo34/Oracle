@@ -38,6 +38,7 @@ const VC_REDIST_URL = 'https://aka.ms/vc14/vc_redist.x64.exe';
 
 export const TABS = [
   { id: 'general', label: 'General', icon: 'sliders' },
+  { id: 'personality', label: 'Personality', icon: 'chat' },
   { id: 'models', label: 'Models', icon: 'cube' },
   { id: 'council', label: 'Council', icon: 'council', feature: 'council' },
   { id: 'tools', label: 'Tools', icon: 'tool', feature: 'tools' },
@@ -281,6 +282,81 @@ function generalPage() {
     el.appendChild(group('This device', [row({ label: state.auth.device?.name || 'This device', desc: 'Connected to your PC with a pairing code.', control: out })]));
   }
   return el;
+}
+
+// ---- Personality (Oracle 2.8) ------------------------------------------------------------------
+// The words every model reads first, in every chat, project chat and thread (oracle/persona.py).
+// The setting "personality" is "" while it is Oracle's default (sent as personalityDefault).
+
+function personalityPage(ctx) {
+  const s = state.settings || {};
+  const def = typeof s.personalityDefault === 'string' ? s.personalityDefault : '';
+  const saved = () => (state.settings?.personality || '').trim() || def;
+  const text = h('textarea', { class: 'textarea persona-text', rows: '14', spellcheck: 'true', maxlength: '12000', 'aria-label': 'Oracle’s personality' });
+  text.value = saved();
+  const save = h('button', { type: 'button', class: 'btn btn-primary btn-sm', disabled: true }, 'Save');
+  const cancel = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: true }, 'Undo changes');
+  const reset = h('button', { type: 'button', class: 'link-btn' }, 'Reset to default');
+  const status = h('span', { class: 'foot-note', 'aria-live': 'polite' });
+  const norm = (v) => v.replace(/\r\n?/g, '\n').trim();
+  const dirty = () => norm(text.value) !== norm(saved());
+  const paint = () => {
+    const changed = dirty();
+    save.disabled = !changed;
+    cancel.disabled = !changed;
+    const isDefault = norm(text.value) === norm(def);
+    reset.hidden = isDefault;
+    status.textContent = changed ? 'Not saved yet.' : isDefault ? 'Oracle’s default personality.' : 'Your own personality.';
+  };
+  text.addEventListener('input', paint);
+
+  async function saveNow(value = text.value) {
+    const v = norm(value);
+    save.disabled = true;
+    try {
+      // The default is stored as "" so that a better default in a later Oracle reaches you too.
+      await saveSettings({ personality: v === norm(def) ? '' : v });
+      text.value = saved();
+      toast('Saved. The next reply uses it.', { kind: 'success' });
+      paint();
+      return true;
+    } catch {
+      paint();
+      return false;
+    }
+  }
+  save.addEventListener('click', () => saveNow());
+  cancel.addEventListener('click', () => { text.value = saved(); paint(); });
+  reset.addEventListener('click', async () => {
+    const ok = await confirmDialog({ title: 'Reset to the default personality?', message: 'Your own text is replaced by Oracle’s default.', confirm: 'Reset' });
+    if (!ok) return;
+    text.value = def;
+    await saveNow(def);
+  });
+  // Done, the X, Esc and Back would otherwise drop the changes without a word.
+  ctx.guard(async () => {
+    if (!dirty()) return true;
+    const choice = await choiceDialog({
+      title: 'Save your changes?',
+      message: 'You changed Oracle’s personality, but it isn’t saved yet.',
+      buttons: [{ label: 'Cancel', value: 'stay', cls: 'btn-ghost' }, { label: 'Discard', value: 'discard' }, { label: 'Save', value: 'save', cls: 'btn-primary' }],
+    });
+    if (choice === 'save') return saveNow();
+    return choice === 'discard';
+  });
+  ctx.watch('settings', () => { if (!dirty()) { text.value = saved(); paint(); } });
+  paint();
+
+  return h('div', {}, pageHead('Personality'),
+    h('p', { class: 'page-intro' }, 'How Oracle behaves, thinks and talks. Every model reads this first, in every chat, project chat and thread.'),
+    group('Personality', [
+      row({ label: 'Use this personality', desc: 'Off: models get only each chat’s own system prompt and Oracle’s tool instructions.', control: settingSwitch('personalityOn', 'Use this personality') }),
+      h('div', { class: 'row stack' },
+        h('div', { class: 'row-text' }, h('div', { class: 'row-label' }, 'Instructions'),
+          h('div', { class: 'row-desc' }, '{name} becomes your name from General. Short, clear lines work best with small models. A model’s own system prompt (Models) is added after this and wins where they differ.')),
+        text),
+    ], { action: reset }),
+    h('div', { class: 'settings-foot' }, status, h('div', { class: 'grow' }), cancel, save));
 }
 
 // ---- Models ---------------------------------------------------------------------------------
@@ -1751,6 +1827,7 @@ function reportButton() {
 
 const PAGES = {
   general: generalPage,
+  personality: personalityPage,
   models: modelsPage,
   council: (ctx, sub) => councilPage(ctx, sub, { row, group, pageHead, selectControl, saveSettings, settingSwitch }),
   tools: toolsPage,

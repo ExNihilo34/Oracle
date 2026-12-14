@@ -164,6 +164,10 @@ def default_model_folders() -> list[str]:
 def default_settings() -> dict[str, Any]:
     return {
         "userName": "",
+        # Personality (Oracle 2.8, oracle.persona): the words at the top of every reply's system
+        # message. "" = Oracle's default text; personalityOn False switches it off.
+        "personality": "",
+        "personalityOn": True,
         "startAtLogin": True,
         "openChatOnStartup": True,
         "openAs": "app",

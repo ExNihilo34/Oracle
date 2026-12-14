@@ -1,17 +1,18 @@
-# Oracle v2.7.4
+# Oracle v2.8.0
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7.4 makes sure
-that **when Oracle says it did something, it really did it**, or tells you plainly that it didn't.
+Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.8.0 gives Oracle
+a **personality**: one set of instructions every model follows, so any model you load behaves,
+thinks and talks the same way.
 Everything still runs on your own PC, with no account and nothing to pay for. Nothing has to be
 set up again.
 
 **Download**
-* `Oracle-Setup-v2.7.4.exe`: the installer (recommended). Oracle isn't signed with a paid
+* `Oracle-Setup-v2.8.0.exe`: the installer (recommended). Oracle isn't signed with a paid
   certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.7.4-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
+* `Oracle-v2.8.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
   copy tells you about new versions but doesn't install them: download the new zip when it says
   so.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
@@ -21,7 +22,22 @@ Updates** shows it). From an older version, run the new installer over it: there
 uninstall or quit Oracle first, and your chats, projects, models, settings and paired devices
 are kept. The native iPhone app doesn't need to be built again for this version.
 
-**What's fixed in 2.7.4**
+**New in 2.8**
+
+Oracle's personality
+* Every model now reads the same short set of instructions first, in every chat, project chat
+  and thread: be warm and direct, explain jargon in plain words, lead with the answer, think
+  hard problems through and keep simple answers simple, and above all be honest (never claim
+  to have done something it didn't, and say "I'm not sure" when it isn't).
+* See it and change it in **Settings → Personality**. `{name}` in the text becomes your name from
+  **Settings → General**. **Reset to default** puts Oracle's own text back, and a switch turns
+  the personality off.
+* It is kept short on purpose: small models follow a short, clear list better than a long one.
+* A model's own **System prompt** (Settings → Models) still works. It comes right after the
+  personality, so where the two differ, the model's own prompt wins. Oracle's tool, project and
+  memory instructions come after both, as before.
+
+**Fixed in 2.7.4** (if you skipped it)
 
 Small models sometimes write "I've set a reminder for 3 PM" or "I searched the web" without
 doing it: they describe the action instead of carrying it out. Version 2.7.3 fixed this for

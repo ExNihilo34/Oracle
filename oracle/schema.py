@@ -988,7 +988,13 @@ SCREEN_KEEP_DAYS = (0, 1, 7)  # Settings.screenKeepDays
 
 
 class Settings(TypedDict, total=False):
-    userName: str  # used in the greeting ("Good evening, Alex")
+    userName: str  # used in the greeting ("Good evening, Alex") and in the personality ({name})
+    # Personality (Oracle 2.8, oracle.persona): the top of every reply's system message, for every
+    # model and in every chat, project chat and thread. "" = the default (GET also sends it as
+    # personalityDefault, which is read-only); at most 12,000 characters.
+    personality: str
+    personalityOn: bool  # False: no personality text at all (default True)
+    personalityDefault: str  # read-only: Oracle's default personality ({name} not filled in)
     startAtLogin: bool
     openChatOnStartup: bool
     openAs: Literal["app", "browser"]  # app = chromeless Edge window

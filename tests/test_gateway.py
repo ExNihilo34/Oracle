@@ -1140,7 +1140,7 @@ def test_settings_schema_matches_the_api():
     from oracle.config import default_settings
     from oracle.schema import Settings
 
-    assert set(Settings.__annotations__) == set(default_settings()) | {"revision"}
+    assert set(Settings.__annotations__) == set(default_settings()) | {"revision", "personalityDefault"}
     assert "revision" in Settings.__optional_keys__ and not Settings.__required_keys__
 
 

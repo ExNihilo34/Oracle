@@ -39,6 +39,7 @@ from oracle import lessons as lessons_mod
 from oracle import memkeeper as memkeeper_mod
 from oracle import memory as memory_mod
 from oracle import models as models_mod
+from oracle import persona as persona_mod
 from oracle import projects as projects_mod
 from oracle import reminders as reminders_mod
 from oracle import remote as remote_mod
@@ -187,8 +188,10 @@ _SETTING_LABELS = {
     "councilDefault": "The council style of new chats", "councilLength": "How long a seat's answer may be",
     "councilSideBySide": "Run seats at the same time", "councilModelsAtOnce": "Models loaded at once",
     "folderAsk": "What Oracle asks about before changing files",
+    "personality": "Oracle's personality", "personalityOn": "Oracle's personality",
 }
 MSG_SCREEN_CONFIRM = "Oracle 2.0 asks before every action."
+MSG_PERSONALITY = (f"Oracle's personality must be text of at most {persona_mod.MAX_CHARS:,} characters.")
 MSG_SEARXNG_URL = (f"The address of your own search service must start with http:// or https:// and have no "
                    f"user name or password (at most {MAX_SEARXNG_URL} characters).")
 MSG_SCREEN_KEEP_DAYS = "Screenshots can be kept for 0 days (deleted after each run), 1 day or 7 days."
@@ -3739,7 +3742,8 @@ class App:
         loaded the defaults has only the fields it changed applied. The gateway's checks for
         paired devices start here too, so they compare against the real settings."""
         self.config.refresh()
-        return {**self.config.get()["settings"], "revision": self._settings_revision()}  # type: ignore[typeddict-item]
+        return {**self.config.get()["settings"], "personalityDefault": persona_mod.DEFAULT,  # type: ignore[typeddict-item]
+                "revision": self._settings_revision()}
 
     def _settings_revision(self) -> int:
         """The revision of the current settings, a new one whenever they changed (from any page,
@@ -3858,6 +3862,11 @@ class App:
                 if not isinstance(v, str):
                     raise UserError("Your name must be text.")
                 v = v[:40]
+            elif key == "personality":
+                cleaned = persona_mod.clean(v)
+                if cleaned is None:
+                    raise UserError(MSG_PERSONALITY)
+                v = cleaned
             elif key == "councilLineups":
                 # (a client may send only the styles it changes; the others keep their lineups)
                 v = council_mod.clean_lineups(v, strict=True, old=old.get("councilLineups"))

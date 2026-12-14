@@ -21,6 +21,7 @@ from oracle import app as app_mod
 from oracle import engine as engine_mod
 from oracle import llamasrv
 from oracle import models as models_mod
+from oracle import persona as persona_mod
 from oracle import websearch
 from oracle.app import (
     MSG_DOWNLOAD_INTERRUPTED,
@@ -1310,7 +1311,9 @@ async def test_a_chat_with_a_picture_goes_on_with_a_text_only_model(make_app, tm
         await app.send_message(chat["id"], "Thanks. Now tell me a joke.")
         second = await reply_of(app, chat["id"])
         assert second["type"] == "done" and second["message"]["content"].strip(), second
-        assert sent[-1][0] == {"role": "user", "content": "What is in this picture?\n\n[picture]"}
+        # (Oracle 2.8: the personality is the system message, oracle.persona)
+        assert sent[-1][0] == {"role": "system", "content": persona_mod.text(app.config.get()["settings"])}
+        assert sent[-1][1] == {"role": "user", "content": "What is in this picture?\n\n[picture]"}
         assert all(isinstance(m["content"], str) for m in sent[-1])
         await app.send_message(chat["id"], "One more, please.")
         assert (await reply_of(app, chat["id"]))["type"] == "done"
@@ -1769,7 +1772,8 @@ async def test_a_project_chat_gets_its_instructions_files_and_sources(make_app, 
         done = await reply_of(app, chat["id"])
         assert done["type"] == "done", done
         system = router.last_request["messages"][0]
-        assert system["role"] == "system" and system["content"].startswith("# Project: House\n\nAnswer briefly.")
+        assert system["role"] == "system" and system["content"].startswith(persona_mod.text(app.config.get()["settings"])
+                                                                           + "\n\n# Project: House\n\nAnswer briefly.")
         assert '<file name="notes.txt">\n' + ROOF_NOTES + "\n</file>" in system["content"]
         assert "tools" not in router.last_request  # (everything fits: no file tools)
         (source,) = done["message"]["sources"]
@@ -1838,7 +1842,9 @@ async def test_a_chat_whose_project_is_gone_is_an_ordinary_chat(make_app, tmp_pa
         await app.send_message(chat["id"], "What does the roof cost?", from_pc=True, via="pc")
         done = await reply_of(app, chat["id"])
     assert done["type"] == "done" and "sources" not in done["message"]
-    assert router.last_request["messages"][0]["role"] == "user"  # (no project block, no system message)
+    # (no project block: the system message is only the personality, Oracle 2.8)
+    assert router.last_request["messages"][0] == {"role": "system", "content": persona_mod.text(app.config.get()["settings"])}
+    assert router.last_request["messages"][1]["role"] == "user"
     # The next change of the chat clears the old id.
     assert app.chat_store.ids_in_project(project_id) == [chat["id"]]
     await app.update_chat(chat["id"], title="Renamed", by="pc", from_pc=True)
