@@ -52,6 +52,7 @@ from oracle import artifacts as artifacts_mod
 from oracle import claims as claims_mod
 from oracle import memory as memory_mod
 from oracle import projects as projects_mod
+from oracle import persona as persona_mod
 from oracle import screen as screen_mod
 from oracle import websearch
 from oracle.llamasrv import ModelCaps, parse_caps
@@ -573,6 +574,7 @@ class Toolkit:
         newest = _newest_user(chat)
         newest_text = newest.get("content") if newest is not None and isinstance(newest.get("content"), str) else ""
         notices: list[str] = []
+        persona = self._persona()
 
         if seat:
             screen_ok, screen_notice = False, ""
@@ -583,7 +585,7 @@ class Toolkit:
             # mouse and keyboard, even if somebody switched screen control on in that chat.
             screen_ok, screen_notice = False, ""
         if screen_ok and caps is not None:
-            return await self._screen_plan(chat, model_id=model_id, caps=caps, newest=newest)
+            return await self._screen_plan(chat, model_id=model_id, caps=caps, newest=newest, persona=persona)
         if screen_notice:
             notices.append(screen_notice)
 
@@ -664,7 +666,7 @@ class Toolkit:
                                       remember_tool=any(t.spec.name == "remember" for t in extra))
             section = texts.tools_section(today=self._today(), web=web, screen=False, folders=folders_on,
                                           own=[t.spec.name for t in extra])
-            trial = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(section, trial_house),
+            trial = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, section, trial_house),
                                                            [t.spec for t in offered]),
                                   user=user, tools_on=True, plain=only and project is None,
                                   tool_cap=min(OWN_TOOL_TOKENS, n_ctx // OWN_TOOL_SHARE) if only else None)
@@ -690,10 +692,11 @@ class Toolkit:
                 role_text = self._role_without_tools(chat, role_text)
             tools = []
             house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock)
-            budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, house, ()), user=user, tools_on=False,
-                                   plain=project is None)
+            budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, house), ()), user=user,
+                                   tools_on=False, plain=project is None)
 
-        plan = RunPlan(tools=tools, system_text=system_text, house_text=house, user_prefix=prefix, notices=notices,
+        plan = RunPlan(tools=tools, system_text=system_text, house_text=house, persona=persona, user_prefix=prefix,
+                       notices=notices,
                        n_ctx=n_ctx,
                        budget_ctx=budget.budget_ctx, reserve=budget.reserve, tool_tokens=budget.tool_tokens,
                        # The context size is not known: a plain reply keeps the old character limit.
@@ -722,6 +725,14 @@ class Toolkit:
             plan.verify = self._verifier(model_id)
             plan.refresh = self._refresher(model_id, n_ctx)
         return plan
+
+    def _persona(self) -> str:
+        """Oracle's personality for this reply (Oracle 2.8, ``oracle.persona``; "" when off)."""
+        try:
+            return persona_mod.text(self._settings())
+        except Exception:  # noqa: BLE001 - a reply never fails over its personality
+            log.debug("reading the personality failed", exc_info=True)
+            return ""
 
     def _tells_time(self) -> bool:
         """The setting ``tellTime`` (Oracle 2.6): the user's messages say when they were sent."""
@@ -875,7 +886,8 @@ class Toolkit:
             notice = owed
         return ok, notice
 
-    async def _screen_plan(self, chat: Chat, *, model_id: str, caps: ModelCaps, newest: Message | None) -> RunPlan:
+    async def _screen_plan(self, chat: Chat, *, model_id: str, caps: ModelCaps, newest: Message | None,
+                           persona: str = "") -> RunPlan:
         """The plan of a screen run: ``computer`` and nothing else, the run's own budget and
         limits (design 2.4, 2.5, 6.1), and the run itself as ``plan.session``."""
         ctl = self.screen
@@ -893,7 +905,7 @@ class Toolkit:
         section = texts.tools_section(today=self._today(), web=False, screen=True, coords=coords)
         block = project.block if project is not None else ""
         system_text = "\n\n".join(part for part in (block, section) if part)
-        budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, section, [tool.spec]),
+        budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, section), [tool.spec]),
                                user=_user_tokens(newest), tools_on=False, plain=False)
         max_actions = ctl.max_actions()
         minutes = self._setting("screenMaxMinutes")
@@ -906,7 +918,7 @@ class Toolkit:
         step_extra: dict[str, Any] = {"presence_penalty": 0}
         if caps.family == "qwen" and not self._changed_sampling(model_id):
             step_extra.update(SCREEN_QWEN_SAMPLING)  # the vendor's "precise" values (design 2.4)
-        plan = RunPlan(tools=[tool], system_text=system_text, notices=notices, n_ctx=n_ctx,
+        plan = RunPlan(tools=[tool], system_text=system_text, persona=persona, notices=notices, n_ctx=n_ctx,
                        budget_ctx=budget.budget_ctx, reserve=budget.reserve, tool_tokens=0,
                        history_tokens=min(budget.history_tokens, screen_mod.HISTORY_TOKENS),
                        max_rounds=2 * max_actions, max_actions=max_actions, max_seconds=float(minutes * 60),
@@ -950,7 +962,7 @@ class Toolkit:
         budget_ctx = min(max(1, int(n_ctx)), texts.BUDGET_CTX)
         specs = [WebSearchTool.spec, ReadPageTool.spec] if web_on else []
         section = texts.tools_section(today=self._today(), web=True, screen=False) if web_on else ""
-        other = _fixed_tokens({"systemPrompt": system_prompt}, "\n\n".join(p for p in (head, section) if p), specs)
+        other = _fixed_tokens({"systemPrompt": system_prompt}, _both(self._persona(), head, section), specs)
         knowledge = await store.knowledge(
             project_id, model_id=model_id,
             full_budget=projects_mod.full_budget(n_ctx, fixed_other=other, web_on=web_on),

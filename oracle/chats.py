@@ -1034,12 +1034,12 @@ RETRY_GUIDE = ("You are answering the newest message again. The person gave your
                "{feedback}. Write a better answer that fixes that.")
 
 
-def _system_text(chat: Chat, system_extra: str = "") -> str:
-    """The one system message of a request: the chat's own system prompt, then ``system_extra``."""
+def _system_text(chat: Chat, system_extra: str = "", persona: str = "") -> str:
+    """The one system message of a request: Oracle's personality (``oracle.persona``), the
+    chat's own system prompt, then ``system_extra``."""
     system = chat.get("systemPrompt") if isinstance(chat.get("systemPrompt"), str) else ""
-    system = system if system.strip() else ""
-    extra = system_extra if isinstance(system_extra, str) and system_extra.strip() else ""
-    return f"{system}\n\n{extra}" if system and extra else system or extra
+    parts = (persona, system, system_extra)
+    return "\n\n".join(p for p in parts if isinstance(p, str) and p.strip())
 
 
 def _old_artifacts_shortened(messages: Sequence[Any]) -> dict[int, str]:
@@ -1100,8 +1100,10 @@ def _stamp(msg: Message, now: Optional[datetime]) -> str:
 def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[int] = None, *,
                   old_pictures: bool = True, system_extra: str = "", user_prefix: str = "",
                   tags: Collection[str] = (), can_read_pages: bool = False,
-                  stamps: bool = False, now: Optional[datetime] = None) -> list[dict]:
+                  stamps: bool = False, now: Optional[datetime] = None, persona: str = "") -> list[dict]:
     """The OpenAI ``messages`` for a reply to ``chat["messages"][:upto]``.
+
+    * ``persona`` (Oracle 2.8): the personality, at the very top of the system message.
 
     * ``stamps`` (Oracle 2.6, the setting ``tellTime``): every user message begins with a line
       that says when it was sent, in the PC's local time (``oracle.tools.prompt.stamp_text``;
@@ -1198,7 +1200,7 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     while turns and turns[0][0] != "user":
         turns.pop(0)
 
-    system = _system_text(chat, system_extra)
+    system = _system_text(chat, system_extra, persona)
     if newest_user is not None and newest_user.get("spoken") is True:
         system = f"{system}\n\n{SPOKEN_GUIDE}" if system else SPOKEN_GUIDE
     retry_note = answering.get("retryNote") if isinstance(answering, dict) else None
@@ -1293,7 +1295,8 @@ async def fit_history(chat: Chat, upto: Optional[int], plan: RunPlan, *, old_pic
     extra = "\n\n".join(part for part in (plan.system_text, plan.house_text) if isinstance(part, str) and part.strip())
     build = {"old_pictures": old_pictures, "system_extra": extra, "user_prefix": plan.user_prefix,
              "tags": tags, "can_read_pages": any(spec.name == "read_page" for spec in specs),
-             "stamps": plan.stamps is True, "now": plan.now if isinstance(plan.now, datetime) else None}
+             "stamps": plan.stamps is True, "now": plan.now if isinstance(plan.now, datetime) else None,
+             "persona": plan.persona if isinstance(plan.persona, str) else ""}
     if plan.history_tokens is None:
         return build_history(chat, upto, **build)  # type: ignore[arg-type]
     plain = build_history(chat, upto, 0, **build)  # type: ignore[arg-type]  # (only what is always kept)

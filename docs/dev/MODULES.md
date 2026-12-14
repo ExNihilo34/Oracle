@@ -641,6 +641,19 @@ the pass.
 2.2: `feedback(chat_id, text)` hands over a thumbs up or down (`chats.reaction_text`, with the
 reasons and the note); the next pass looks at it like a message of the person's.
 
+## oracle/persona.py  (2.8)
+
+Oracle's personality: the words at the very top of every reply's system message, for every
+model and in every chat, project chat, thread and council seat (screen runs too).
+`DEFAULT` is the built-in text (short on purpose, for small models; `{name}` becomes
+Settings.userName, or "the person"). Settings: `personality` ("" = the default, so a better
+default in a later version reaches everybody who never changed it; `clean()` stores the default
+text as "", at most `MAX_CHARS`), `personalityOn` (False: none at all). GET /api/settings also
+sends the read-only `personalityDefault`. `text(settings)` is what a reply gets:
+`Toolkit._persona()` puts it in `RunPlan.persona`, counted in the budgets (F), and
+`chats.build_history(persona=...)` puts it first: personality, the chat's own system prompt,
+then the project block, the tools section and the house text.
+
 ## oracle/claims.py  (2.7.4)
 
 A reply that says it did something it did not do. `ALL` is the table of `Claim`s (reminder,

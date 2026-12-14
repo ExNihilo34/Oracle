@@ -134,6 +134,9 @@ class RunPlan:
     # artifact, what Oracle remembers about the person): appended after system_text, counted in
     # the budgets, but a reply that got nothing else is still a plain reply (its links stay).
     house_text: str = ""
+    # Oracle 2.8 (oracle.persona): the personality, the very top of the system message (before the
+    # chat's own system prompt). Like house_text it is Oracle's own words, not outside text.
+    persona: str = ""
     user_prefix: str = ""  # put before the newest user message, in the request only
     notices: list[str] = field(default_factory=list)
     sources: list[Source] = field(default_factory=list)  # known before the reply (project passages)

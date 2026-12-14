@@ -235,6 +235,7 @@ ul, ol { margin: 0; padding: 0; }
 .input.is-invalid { border-color: var(--danger); }
 .input.is-invalid:focus-visible, .input.is-invalid:focus { box-shadow: 0 0 0 2px var(--ring-gap), 0 0 0 4px color-mix(in srgb, var(--danger) 55%, transparent); }
 .textarea { height: auto; min-height: 88px; max-height: 280px; field-sizing: content; padding: var(--s2) var(--s3); resize: none; line-height: 1.5; display: block; }
+.textarea.persona-text { max-height: min(60vh, 560px); overflow-y: auto; resize: vertical; }
 
 .select-btn {
   display: inline-flex; align-items: center; justify-content: space-between; gap: var(--s2);

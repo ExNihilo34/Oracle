@@ -193,11 +193,12 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
     sys.path.insert(0, str(ROOT))
     from oracle.gateway.auth import add_security_headers
 
+from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.7.4"
-PREVIEW_NEXT_VERSION = "2.8.0"  # the newer release the preview's update check "finds"
-PREVIEW_NOTES = """## Oracle 2.8.0
+VERSION = "2.8.0"
+PREVIEW_NEXT_VERSION = "2.8.1"  # the newer release the preview's update check "finds"
+PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
 - Fixes and polish.
@@ -2593,6 +2594,8 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
         self.server_starting = False
         self.settings: dict[str, Any] = {
             "userName": "Alex",
+            "personality": "",  # Oracle 2.8: "" = the default (oracle.persona.DEFAULT)
+            "personalityOn": True,
             "startAtLogin": True,
             "openChatOnStartup": True,
             "openAs": "app",
@@ -2718,7 +2721,7 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
         return self.settings_rev
 
     def settings_out(self) -> dict[str, Any]:
-        return {**self.settings, "revision": self.settings_revision()}
+        return {**self.settings, "personalityDefault": persona_mod.DEFAULT, "revision": self.settings_revision()}
 
     # ---- seed data -------------------------------------------------------------------------
 
@@ -5531,6 +5534,11 @@ def create_app(fake: Fake) -> web.Application:
                     return err(MSG_SETTINGS_STALE, 409) if stale else err(MSG_PC_ONLY_FOLDERS, 403)
         if (problem := fake.council_settings_problem(changed)) is not None:
             return problem
+        if "personality" in changed:
+            cleaned = persona_mod.clean(changed["personality"])
+            if cleaned is None:
+                return err(f"Oracle's personality must be text of at most {persona_mod.MAX_CHARS:,} characters.")
+            changed["personality"] = cleaned
         if changed.get("screenControl") is True and not fake.settings.get("screenControl") and not fake.screen["checked"]:
             return err(MSG_CHECK_PC_FIRST, 409)  # (on the PC, Oracle then asks with a native question: Yes here)
         if changed.get("screenControl") is False and fake.settings.get("screenControl") is True:
