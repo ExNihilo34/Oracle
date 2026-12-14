@@ -30,9 +30,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from datetime import datetime, timedelta
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Optional
 
 from oracle import council as council_mod
@@ -53,7 +54,7 @@ from oracle.schema import (
     NotFound,
     UserError,
 )
-from oracle.tools import Tool, ToolContext, ToolResult, ToolSpec, clean_name, defang
+from oracle.tools import Promise, Tool, ToolContext, ToolResult, ToolSpec, clean_name, defang
 
 log = logging.getLogger(__name__)
 
@@ -101,6 +102,8 @@ COORDINATOR = (
     "separately, call start_thread once for each piece. Give it a short title and a task that says everything "
     "it needs to know: a thread cannot see this chat.\n"
     "- Answer simple questions yourself, without a thread.\n"
+    "- A thread exists only once you have called start_thread. Never write that you started, are starting or "
+    "will start a thread unless you called start_thread for it in this reply.\n"
     "- After starting threads, tell the person in a sentence or two what each one will do, then stop: do not do "
     "their work here.\n"
     "- A message that begins with “Report from the thread” comes from Oracle, not from the person. Tell the "
@@ -109,11 +112,91 @@ COORDINATOR = (
 )
 COORDINATOR_PLAIN = (
     "This chat is the project chat of the project “{project}”. The person talks to you here about the project as "
-    "a whole. The person can start threads on the project's page: separate chats that each work on one task. A "
-    "message that begins with “Report from the thread” comes from Oracle, not from the person: tell the person "
+    "a whole. The person can start threads on the project's page: separate chats that each work on one task. You "
+    "cannot start a thread yourself, so never write that you started or are starting one. When work should go to "
+    "a thread, say so, and give the person a short title and a task to put into “New thread” on the project's "
+    "page. A message that begins with “Report from the thread” comes from Oracle, not from the person: tell the person "
     "in plain words what came out of it."
 )
 THREADS_NOW = "The project's threads now:"
+
+# Oracle 2.7.3: a reply of the project chat that says it started a thread without having called
+# start_thread (small models do this often). The call is asked for once more, forced; when
+# there is still no thread, the person is told under the reply.
+NUDGE_START = (
+    "Oracle: your reply says that a thread is started, but no thread exists yet, because start_thread was not "
+    "called. Call start_thread now for the thread your reply names (the first one, if it names several). Give "
+    "it the title from your reply and a task that says everything the thread needs to know: it cannot see "
+    "this chat.")
+AGAIN_START = (
+    "If your reply named another thread that is not started yet, call start_thread for it now. If every thread "
+    "your reply named is started, answer with the one word: done.")
+NOTICE_NOT_STARTED = ("No thread was started, although the reply says so. Ask again, or start it yourself with "
+                      "“New thread” on the project's page.")
+NOTICE_CANT_START = ("No thread was started, although the reply says so: {why} You can start it yourself with "
+                     "“New thread” on the project's page.")
+WHY_NO_TOOLS = "this model can't use tools."
+WHY_NO_ROOM = "this model's context is too small for the thread tools beside everything else."
+
+_START_VERBS = (r"(?:start(?:ing|ed|s)?|creat(?:e|es|ing|ed)|open(?:ing|ed|s)?|launch(?:ing|ed|es)?|"
+                r"beg[iau]n(?:ning|s)?|kick(?:ing|ed|s)?\s+off|spin(?:ning|s)?\s+up|spun\s+up|"
+                r"set(?:ting|s)?\s+up|initiat(?:e|es|ing|ed)|spawn(?:ing|ed|s)?|dispatch(?:ing|ed|es)?)")
+_DONE_VERBS = r"(?:started|created|opened|launched|begun|kicked\s+off|spun\s+up|set\s+up|initiated|spawned|dispatched)"
+_CLAIM_RES = tuple(re.compile(p, re.IGNORECASE) for p in (
+    # "I am starting a new thread", "I have started the thread", "We'll kick off two threads"
+    r"\b(?:i|we|let\s+me|let\s+us|let's)\b[^.?!\n]{0,40}?\b" + _START_VERBS + r"\b[^.?!\n]{0,80}?\bthreads?\b",
+    # "Starting a thread: ...", "Now creating the thread"
+    r"^\W*(?:now\s+)?(?:starting|creating|opening|launching|beginning|kicking\s+off|spinning\s+up|"
+    r"setting\s+up|initiating|spawning|dispatching)\b[^.?!\n]{0,60}?\bthreads?\b",
+    # "The thread has been started", "A new thread is now running", "Thread created"
+    r"\bthreads?\b[^.?!\n]{0,80}?\b(?:(?:has|have)\s+(?:now\s+|just\s+)?been\s+" + _DONE_VERBS
+    + r"|(?:is|are)\s+now\s+(?:" + _DONE_VERBS + r"|running|underway|under\s+way|working|live|active)"
+    + r"|(?:is|are|was|were)\s+" + _DONE_VERBS + r")\b",
+    r"^\W*(?:new\s+)?threads?\s+" + _DONE_VERBS + r"\b",
+))
+# A sentence with one of these offers, asks, refuses or looks back: it is no claim.
+_NO_CLAIM_RE = re.compile(
+    r"\b(?:can|could|would|should|shall|may|might|must|if|whether|unless|want|wish|prefer|please|"
+    r"not|never|no|cannot|unable|without|instead|"
+    r"earlier|previous|previously|already|before|ago|last\s+time|yesterday|"
+    r"you\s+(?:can|could|may|need|should|must|will|would|have|start|press|open)|"
+    r"report\s+from)\b|n['’]t\b", re.IGNORECASE)
+_SENTENCE_RE = re.compile(r"[^.?!\n]*(?:[.?!]+|\n|$)")
+_QUOTED_RE = re.compile(r"[“\"]([^”\"\n]{2,120})[”\"]")
+_MARKUP_RE = re.compile(r"[*_`#>]+")
+
+
+def thread_claims(text: Any) -> list[str]:
+    """The sentences of a reply that say a thread was, is being or will be started (the model
+    speaking of what it does now: offers, questions, refusals and looks back don't count)."""
+    out: list[str] = []
+    if not isinstance(text, str) or "thread" not in text.lower():
+        return out
+    for match in _SENTENCE_RE.finditer(_MARKUP_RE.sub("", text[:20_000])):
+        sentence = match.group(0).strip()
+        if "thread" not in sentence.lower() or sentence.endswith("?") or _NO_CLAIM_RE.search(sentence):
+            continue
+        if any(rx.search(sentence) for rx in _CLAIM_RES):
+            out.append(sentence)
+    return out
+
+
+def _key(title: Any) -> str:
+    return " ".join(str(title or "").lower().split())
+
+
+def says_thread_started(text: Any, existing: Sequence[str] = ()) -> bool:
+    """A reply claims to have started a thread that does not exist. ``existing``: the titles of
+    the project's threads; a reply that names one of them in quotes speaks of that thread."""
+    claims = thread_claims(text)
+    if not claims:
+        return False
+    have = {_key(t) for t in existing if _key(t)}
+    if have:
+        clean = _MARKUP_RE.sub("", text)
+        if any(_key(m.group(1)) in have for m in _QUOTED_RE.finditer(clean)):
+            return False
+    return True
 THREAD_ROLE = (
     "This chat is a thread of the project “{project}”: it works on one task by itself. Nobody is watching while "
     "you work, so do not ask for confirmation and do not wait: do the work.\n"
@@ -518,6 +601,7 @@ class ThreadRunner:
         self._expected = ""  # the chat whose reply the runner itself is starting right now
         self._redo: set[str] = set()  # threads whose reply was interrupted for the person
         self._offered: dict[str, bool] = {}  # chat id -> the reply being written has the thread tools
+        self._why_not: dict[str, str] = {}  # project chat id -> why its reply cannot start threads ("": it can)
         self._idle: dict[str, int] = {}  # thread id -> replies in a row that used none of them
         self._manual: dict[str, dict] = {}  # thread id -> its record before the person wrote in it
         self._auto: dict[str, int] = {}  # project id -> threads its chat started since the person wrote
@@ -697,6 +781,49 @@ class ThreadRunner:
 
     # -- what a reply of such a chat gets ---------------------------------------
 
+    def no_room(self, chat: Chat) -> str:
+        """The toolkit found no room for the tools ``plan_part`` gave: the role text of a reply
+        without them ("" for a chat that has none). A project chat is then told that it cannot
+        start threads, so that it doesn't write that it did."""
+        chat_id = chat.get("id") or ""
+        try:
+            role, _tools = self.plan_part(chat, can_call=False)
+        except Exception:  # noqa: BLE001
+            log.exception("Planning a thread's part failed")
+            return ""
+        if chat.get("kind") == "project-chat":
+            self._why_not[chat_id] = WHY_NO_ROOM
+        return role
+
+    def promise(self, chat: Chat) -> Optional[Promise]:
+        """For a project chat's reply that has start_thread: the call it owes when its text
+        says a thread is started (``oracle.tools.Promise``)."""
+        if chat.get("kind") != "project-chat":
+            return None
+        project_id = chat.get("projectId") or ""
+        titles = [s.get("title") or "" for s in self._threads(project_id)]
+        return Promise(tool="start_thread", said=lambda text: says_thread_started(text, titles),
+                       nudge=NUDGE_START, again=AGAIN_START, limit=MAX_AUTO_THREADS)
+
+    def reply_check(self, chat: Chat) -> Optional[Callable[[str, Sequence[dict]], list[str]]]:
+        """For a project chat: the check of a finished reply (``RunPlan.check``). A reply that
+        says a thread is started although none was gets a line that says so."""
+        if chat.get("kind") != "project-chat":
+            return None
+        chat_id, project_id = chat.get("id") or "", chat.get("projectId") or ""
+        titles = [s.get("title") or "" for s in self._threads(project_id)]
+
+        def check(text: str, steps: Sequence[dict]) -> list[str]:
+            if any(isinstance(s, dict) and s.get("tool") == "start_thread" and s.get("status") == "done"
+                   for s in steps or ()):
+                return []
+            if not says_thread_started(text, titles):
+                return []
+            why = self._why_not.get(chat_id, "")
+            return [NOTICE_CANT_START.format(why=why) if why else NOTICE_NOT_STARTED]
+
+        return check
+
     def plan_part(self, chat: Chat, *, can_call: bool) -> tuple[str, list[Tool]]:
         """(the role text, the tools) for a reply in a project chat or a thread. Called by the
         toolkit for every reply of a chat with ``kind``."""
@@ -707,6 +834,7 @@ class ThreadRunner:
         project = clean_name(name, 80)
         if chat.get("kind") == "project-chat":
             self._offered[chat_id] = can_call
+            self._why_not[chat_id] = "" if can_call else WHY_NO_TOOLS
             lines = self.thread_lines(project_id)
             listing = "\n".join([THREADS_NOW, *lines]) if lines else ""
             if not can_call:
@@ -990,7 +1118,7 @@ class ThreadRunner:
         self._wake.set()
 
     def chat_deleted(self, chat_id: str) -> None:
-        for book in (self._offered, self._idle, self._manual):
+        for book in (self._offered, self._why_not, self._idle, self._manual):
             book.pop(chat_id, None)
         self._redo.discard(chat_id)
         turn = self._turn

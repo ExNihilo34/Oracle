@@ -17,7 +17,7 @@ import pytest
 
 from oracle.llamasrv import MSG_CONTEXT_FULL, ModelOutputError
 from oracle.schema import UserError
-from oracle.tools import RunPlan, ToolContext, ToolResult, ToolSpec
+from oracle.tools import Promise, RunPlan, ToolContext, ToolResult, ToolSpec
 from oracle.tools import loop as loop_mod
 from oracle.tools import prompt as texts
 from oracle.tools.loop import run_loop
@@ -1164,3 +1164,73 @@ async def test_an_answer_forced_with_little_room_thinks_little() -> None:
     last = script.extras()[-1]
     assert last["tool_choice"] == "none"
     assert 0 < last["thinking_budget_tokens"] <= last["max_tokens"] // 3 + 1
+
+
+# ---------------------------------------------------------------------------
+# Oracle 2.7.3: a call the reply says it made (RunPlan.promise)
+# ---------------------------------------------------------------------------
+
+
+def _promise(limit: int = 3) -> Promise:
+    return Promise(tool="start_thread", said=lambda text: "started the thread" in text, nudge="Call it now.",
+                   again="Another one?", limit=limit)
+
+
+def _thread_tool(*results: Any) -> Tool:
+    return Tool("start_thread", *results, kind="thread", required=("title", "task"))
+
+
+async def test_a_promised_call_is_asked_for_and_nothing_else_is_shown() -> None:
+    tool = _thread_tool("Started.")
+    script = Script(said("I have started the thread.", completion=9),
+                    said("Sure, calling.", reasoning="Hm.", calls=[call("start_thread", {"title": "A", "task": "Do a."})]),
+                    said("done"))
+    result, sink = await run(script, make_plan(tool, promise=_promise()))
+    assert result["content"] == sink.content == "I have started the thread." and result["finishReason"] == "stop"
+    assert sink.reasoning == "" and tool.calls == [{"title": "A", "task": "Do a."}]
+    assert sink.statuses() == ["done"] and sink.notices == []
+    first, forced, after = script.requests
+    assert first["extra"]["tool_choice"] == "auto"
+    assert forced["messages"][-2:] == [{"role": "assistant", "content": "I have started the thread."},
+                                       {"role": "user", "content": "Call it now."}]
+    assert forced["extra"]["tool_choice"] == {"type": "function", "function": {"name": "start_thread"}}
+    assert after["extra"]["tool_choice"] == "auto" and after["messages"][-1]["content"] == "Started.\n\nAnother one?"
+    assert after["messages"][-2]["reasoning_content"] == "Hm."
+    assert result["stats"]["steps"] == 3
+
+
+async def test_the_promised_calls_stop_at_the_limit_and_at_a_failure() -> None:
+    again = said(calls=[call("start_thread", {"title": "B", "task": "Do b."})])
+    tool = _thread_tool(lambda args, ctx: f"Started {args['title']}.")
+    script = Script(said("I have started the thread."), *[
+        said(calls=[call("start_thread", {"title": t, "task": "Do it."})]) for t in "ABCD"])
+    result, sink = await run(script, make_plan(tool, promise=_promise(limit=2)))
+    assert [c["title"] for c in tool.calls] == ["A", "B"] and len(script.requests) == 3
+    assert result["content"] == "I have started the thread."
+
+    tool = _thread_tool(ToolResult("Too many threads.", ok=False, refused=True, error="Too many"))
+    script = Script(said("I have started the thread."), again, again)
+    result, sink = await run(script, make_plan(tool, promise=_promise()))
+    assert len(tool.calls) == 1 and len(script.requests) == 2 and sink.statuses() == ["refused"]
+    assert result["content"] == "I have started the thread."
+
+
+async def test_no_promised_call_is_asked_for_when_it_was_made_or_not_said() -> None:
+    tool = _thread_tool("Started.")
+    script = Script(said(calls=[call("start_thread", {"title": "A", "task": "Do a."})]),
+                    said("I have started the thread."))
+    await run(script, make_plan(tool, promise=_promise()))
+    assert len(script.requests) == 2 and len(tool.calls) == 1
+
+    script = Script(said("Here is the answer."))
+    await run(script, make_plan(_thread_tool(), promise=_promise()))
+    assert len(script.requests) == 1
+
+    # A model that still does not call, or stumbles: the reply ends as it was written.
+    for second in (said("I did start it."), ModelOutputError("bad", 502),
+                   said(finish="length", calls=[call("start_thread", "{")])):
+        tool = _thread_tool()
+        script = Script(said("I have started the thread."), second)
+        result, sink = await run(script, make_plan(tool, promise=_promise()))
+        assert result["content"] == "I have started the thread." and tool.calls == [] and len(script.requests) == 2
+        assert "problem" not in result

@@ -74,8 +74,13 @@ class Provider:
 
     async def plan(self, chat: Any, *, from_pc: bool, model_id: str, force: str = "") -> RunPlan:
         role, tools = self.runner.plan_part(chat, can_call=self.can_call) if chat.get("kind") else ("", [])
-        return RunPlan(tools=list(tools), house_text=role, n_ctx=32_768, budget_ctx=32_768, reserve=4_096,
+        plan = RunPlan(tools=list(tools), house_text=role, n_ctx=32_768, budget_ctx=32_768, reserve=4_096,
                        tool_tokens=8_000 if tools else 0, per_tool=dict(loop_mod.PER_TOOL))
+        if chat.get("kind") == "project-chat":  # (as the toolkit does it)
+            plan.check = self.runner.reply_check(chat)
+            if tools:
+                plan.promise = self.runner.promise(chat)
+        return plan
 
 
 class World:
@@ -363,6 +368,116 @@ async def test_a_message_in_a_finished_thread_is_the_persons_own_turn(world: Any
 # ---------------------------------------------------------------------------
 # Models that do not play along
 # ---------------------------------------------------------------------------
+
+# What a small model wrote in the project chat (Oracle 2.7.3): talk of a thread, and no call.
+CLAIM = ("I am starting a new thread: **\"Transcription & Dictation UI\"**.\n\nThis thread will build the screen "
+         "for dictation.\n\nI have started the thread for core feature implementation.")
+
+
+def talker(view: dict) -> dict:
+    """A project chat's model that says it started a thread and only calls when it must."""
+    if view["thread"]:
+        return worker(view)
+    if view["text"].startswith("Report from the thread"):
+        return said("The thread is done.")
+    if isinstance(view["choice"], dict):  # the call is forced
+        return said("Calling it now.", calls=[call("start_thread", {
+            "title": "Transcription & Dictation UI", "task": "Build the dictation screen."})])
+    if view["role"] == "tool":
+        return said("done")
+    return said(CLAIM)
+
+
+async def test_a_project_chat_that_only_says_it_started_a_thread_is_made_to_start_it(world: Any) -> None:
+    w = world(talker)
+    chat = await w.runner.project_chat(PID)
+    await w.person(chat["id"], "Review the code for efficiency.")
+    await w.settle()
+    threads = w.runner.project_threads(PID)
+    assert [t["title"] for t in threads] == ["Transcription & Dictation UI"]
+    assert w.store.get(threads[0]["id"])["messages"][0]["content"] == "Build the dictation screen."
+    reply = w.store.get(chat["id"])["messages"][1]
+    assert reply["content"] == CLAIM  # nothing of the extra requests is shown
+    assert [(s["tool"], s["status"]) for s in reply["steps"]] == [("start_thread", "done")]
+    assert "notices" not in reply and "error" not in reply
+    asked = [r for r in w.brain.requests if r["coordinator"] and not r["text"].startswith("Report")]
+    assert asked[1]["text"] == th.NUDGE_START and asked[1]["choice"]["function"]["name"] == "start_thread"
+    assert asked[2]["role"] == "tool" and asked[2]["text"].endswith(th.AGAIN_START) and asked[2]["choice"] == "auto"
+
+
+async def test_a_claim_without_a_thread_is_pointed_out(world: Any) -> None:
+    # The model does not call even when it must (the request comes back without a call).
+    w = world(lambda view: said(CLAIM))
+    chat = await w.runner.project_chat(PID)
+    await w.person(chat["id"], "Review the code.")
+    await w.settle()
+    reply = w.store.get(chat["id"])["messages"][1]
+    assert w.runner.project_threads(PID) == [] and reply["content"] == CLAIM
+    assert reply["notices"] == [th.NOTICE_NOT_STARTED]
+
+    # A model that cannot use tools is told so in its role, and the person under the reply.
+    w.provider.can_call = False
+    await w.person(chat["id"], "Again, please.")
+    await w.settle()
+    reply = w.store.get(chat["id"])["messages"][3]
+    assert reply["notices"] == [th.NOTICE_CANT_START.format(why=th.WHY_NO_TOOLS)]
+    assert "never write that you started" in w.brain.requests[-1]["system"]
+
+    # The same when the tools found no room in the model's context.
+    assert "cannot start a thread yourself" in w.runner.no_room(chat)
+    check = w.runner.reply_check(chat)
+    assert check(CLAIM, []) == [th.NOTICE_CANT_START.format(why=th.WHY_NO_ROOM)]
+    assert check(CLAIM, [{"tool": "start_thread", "status": "done"}]) == []
+    assert check("Here is the answer.", []) == []
+
+
+async def test_a_thread_that_exists_is_not_started_twice(world: Any) -> None:
+    def think(view: dict) -> dict:
+        if view["thread"]:
+            return worker(view)
+        if view["text"].startswith("Report"):
+            return said("I have started the thread “Kitchen plan” and it has finished.")
+        assert not isinstance(view["choice"], dict), "the call must not be asked for"
+        return said("The thread “Kitchen plan” has been started.")
+
+    w = world(think)
+    chat = await w.runner.project_chat(PID)
+    await w.runner.start_thread(PID, "Kitchen plan", "Write the kitchen plan.")
+    await w.settle()
+    await w.person(chat["id"], "Is the kitchen thread going?")
+    await w.settle()
+    assert len(w.runner.project_threads(PID)) == 1
+    assert all("notices" not in m for m in w.store.get(chat["id"])["messages"])
+
+
+@pytest.mark.parametrize("text", [
+    "I am starting a new thread: \"Transcription & Dictation UI\".",
+    "I have started the thread for core feature implementation.",
+    "I've started two threads for this.",
+    "I'll start a thread for the review now.",
+    "I am now going to create a new thread called Review.",
+    "Let me kick off a thread for that.",
+    "Starting a thread: Code review",
+    "**Thread started:** Code review",
+    "A new thread has been created for the review.",
+    "The thread is now running.",
+    "We are launching a separate thread to handle deployment.",
+])
+def test_sentences_that_claim_a_thread(text: str) -> None:
+    assert th.says_thread_started(text) and th.thread_claims(text)
+
+
+@pytest.mark.parametrize("text", [
+    "", "Here is the plan you asked for.", "This thread will build the screen.",
+    "Should I start a thread for this?", "I can start a thread for the review if you like.",
+    "Would you like me to start a thread?", "You can start a thread with New thread on the project's page.",
+    "I have not started a thread yet.", "I couldn't start the thread.", "I cannot start threads myself.",
+    "The thread I started earlier has finished.", "The thread has finished and its plan is ready.",
+    "The thread is done.", "To start, read the thread's report.", "If needed, I will start a thread.",
+    "The thread was already started.", "Report from the thread: I started the work.",
+])
+def test_sentences_that_do_not(text: str) -> None:
+    assert not th.says_thread_started(text)
 
 
 async def test_a_model_without_tools_writes_one_reply(world: Any) -> None:
