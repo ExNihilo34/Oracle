@@ -16,6 +16,7 @@ from pathlib import Path
 import aiohttp
 import pytest
 
+from oracle import persona
 from oracle.config import Paths
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -646,7 +647,9 @@ async def test_a_project_in_each_mode(oracle_app, monkeypatch):
         final = (await _ask(c, chat["id"], "What does the roof cost?"))["message"]
         last = (await _mock_stats(app))["last_request"]
         system = last["messages"][0]
-        assert system["role"] == "system" and system["content"].startswith("# Project: House\n\nAnswer briefly.")
+        # (Oracle 2.8: the personality comes first, oracle.persona)
+        assert system["role"] == "system" and system["content"].startswith(
+            persona.text(app.config.get()["settings"]) + "\n\n# Project: House\n\nAnswer briefly.")
         assert '<file name="notes.txt">\n' + ROOF_NOTES + "\n</file>" in system["content"] and "tools" not in last
         assert [(x["n"], x["kind"], x["title"], x["read"]) for x in final["sources"]] == [(1, "file", "notes.txt", True)]
 
@@ -702,7 +705,9 @@ async def test_a_project_in_each_mode(oracle_app, monkeypatch):
         assert "projectId" not in await c.json("GET", f"/api/chats/{stale['id']}")
         final = (await _ask(c, stale["id"], "What does the car need?"))["message"]
         last = (await _mock_stats(app))["last_request"]
-        assert "sources" not in final and all(m["role"] != "system" for m in last["messages"])
+        # (no project block: the system message is only the personality, Oracle 2.8)
+        assert "sources" not in final and [m for m in last["messages"] if m["role"] == "system"] == [
+            {"role": "system", "content": persona.text(app.config.get()["settings"])}]
 
 
 # -- Oracle 2.1: artifacts, memory, the project chat and its threads --------------------------------

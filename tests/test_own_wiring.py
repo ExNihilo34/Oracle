@@ -55,8 +55,11 @@ async def test_an_ordinary_chat_gets_oracles_own_tools_and_stays_an_ordinary_rep
 
 
 async def test_a_small_context_gives_the_tools_a_fifth_at_most_and_a_tiny_one_none() -> None:
-    small = await _kit(12_000).plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    # (without the personality of Oracle 2.8, which takes some of the room of the history)
+    small = await _kit(12_000, settings={"personalityOn": False}).plan(_chat(web=False), from_pc=True, model_id=MODEL)
     assert small.own_only and small.tool_tokens == 2_400 and small.history_tokens > 5_000
+    small = await _kit(12_000).plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert small.own_only and small.tool_tokens == 2_400 and small.history_tokens > 4_500
     tiny = await _kit(8_192).plan(_chat(web=False), from_pc=True, model_id=MODEL)
     assert tiny.tools == [] and not tiny.own_only and tiny.system_text == "" and tiny.tool_tokens == 0
     assert toolkit_mod.OWN_MIN_CTX == 12_000
