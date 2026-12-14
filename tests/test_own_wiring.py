@@ -294,7 +294,7 @@ async def test_a_once_question_is_not_answered_by_an_earlier_allow_all_and_leave
 
 
 # ---------------------------------------------------------------------------
-# Oracle 2.7.3: a reply is held to its word (oracle.claims)
+# Oracle 2.7.4: a reply is held to its word (oracle.claims)
 # ---------------------------------------------------------------------------
 
 

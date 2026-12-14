@@ -1,17 +1,17 @@
-# Oracle v2.7.3
+# Oracle v2.7.4
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7.3 makes sure
+Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7.4 makes sure
 that **when Oracle says it did something, it really did it**, or tells you plainly that it didn't.
 Everything still runs on your own PC, with no account and nothing to pay for. Nothing has to be
 set up again.
 
 **Download**
-* `Oracle-Setup-v2.7.3.exe`: the installer (recommended). Oracle isn't signed with a paid
+* `Oracle-Setup-v2.7.4.exe`: the installer (recommended). Oracle isn't signed with a paid
   certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.7.3-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
+* `Oracle-v2.7.4-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
   copy tells you about new versions but doesn't install them: download the new zip when it says
   so.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
@@ -21,20 +21,12 @@ Updates** shows it). From an older version, run the new installer over it: there
 uninstall or quit Oracle first, and your chats, projects, models, settings and paired devices
 are kept. The native iPhone app doesn't need to be built again for this version.
 
-**What's fixed in 2.7.3**
+**What's fixed in 2.7.4**
 
-Small models sometimes write "I have started the thread" or "I've set a reminder for 3 PM"
-without doing it: they describe the action instead of carrying it out. Until now Oracle showed
-that reply as it was, and nothing had happened.
+Small models sometimes write "I've set a reminder for 3 PM" or "I searched the web" without
+doing it: they describe the action instead of carrying it out. Version 2.7.3 fixed this for
+threads in a project. This version covers everything else a model can claim.
 
-Threads in a project
-* When a project chat says it started a thread and none exists, Oracle now makes the model start
-  it for real before the reply ends. The thread shows up on the project's page, and the reply
-  gets its **Started a thread** line.
-* When the thread tools didn't fit in a small context, the model was still told to use them. Now
-  it is told that it can't start threads itself, and suggests a title and task for you instead.
-
-Everything else a model can claim
 * **Done for real** when the reply only talks about it: setting a reminder, saving to memory,
   and sending a message to a thread. These are safe to do afterwards and can be worked out from
   what the reply says.
@@ -46,8 +38,17 @@ Everything else a model can claim
   sentence must not be able to harm your files.
 * Models are now told from the start to say they did something only when they did, and to say
   so when they can't.
-* If a thread, reminder or note still can't be made (the model can't use tools, or a limit is
-  reached), the line under the reply says so. A claim is never left standing alone.
+* If a reminder or note still can't be made (the model can't use tools, or a limit is reached),
+  the line under the reply says so. A claim is never left standing alone.
+
+**Fixed in 2.7.3** (if you skipped it)
+
+Threads in a project
+* In a project chat, a small model could write "I have started the thread" without starting
+  one, so no thread appeared. Oracle now makes the model start it for real before the reply
+  ends, and says plainly under the reply when it still couldn't.
+* When the thread tools didn't fit in a small context, the model was still told to use them. Now
+  it is told that it can't start threads itself, and suggests a title and task for you instead.
 
 **Fixed in 2.7.2** (if you skipped it)
 

@@ -641,7 +641,7 @@ the pass.
 2.2: `feedback(chat_id, text)` hands over a thumbs up or down (`chats.reaction_text`, with the
 reasons and the note); the next pass looks at it like a message of the person's.
 
-## oracle/claims.py  (2.7.3)
+## oracle/claims.py  (2.7.4)
 
 A reply that says it did something it did not do. `ALL` is the table of `Claim`s (reminder,
 reminder-cancel, memory, thread-message, file-change, file-look, web, program, screen, artifact):

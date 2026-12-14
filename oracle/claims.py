@@ -1,4 +1,4 @@
-"""Claims without the deed (Oracle 2.7.3).
+"""Claims without the deed (Oracle 2.7.4).
 
 A small model often writes that it did something ("I've set a reminder for 3 PM", "I searched
 the web and found ...") without having called the tool for it. Nothing happened, and the

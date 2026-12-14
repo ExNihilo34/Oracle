@@ -1,4 +1,4 @@
-"""oracle.claims (Oracle 2.7.3): a reply that says it did something it did not do."""
+"""oracle.claims (Oracle 2.7.4): a reply that says it did something it did not do."""
 
 from __future__ import annotations
 

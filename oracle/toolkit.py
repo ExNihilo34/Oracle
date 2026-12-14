@@ -750,7 +750,7 @@ class Toolkit:
             return False
 
     def _hold_to_its_word(self, plan: RunPlan, chat: Chat, *, folders: bool) -> None:
-        """Oracle 2.7.3: a reply that says it did something has to have done it
+        """Oracle 2.7.4: a reply that says it did something has to have done it
         (``oracle.claims``). Sets the calls the tool loop asks for when the reply only speaks of
         them (``RunPlan.promises``) and the check of the finished reply (``RunPlan.check``)."""
         try:
