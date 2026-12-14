@@ -646,7 +646,7 @@ reasons and the note); the next pass looks at it like a message of the person's.
 The tools of the project chat (`start_thread`, `list_threads`, `read_thread`, `message_thread`,
 `remember`) and of a thread (`update_checklist`, `remember`, `finish`, `ask_user`), and the
 `ThreadRunner`. `plan_part(chat, can_call=)` gives the role text and tools for a chat with a
-`kind`. `project_chat`, `start_thread`, `action(chat_id, "stop"|"resume"|"done"|"answer")`,
+`kind`. Since 2.7.3 a project chat must really start the threads it speaks of: `promise(chat)` (`oracle.tools.Promise`, `RunPlan.promise`) makes the tool loop ask once more, with the `start_thread` call forced and its text hidden, when `says_thread_started(reply)` is true and no call worked; `reply_check(chat)` (`RunPlan.check`, run by the chat manager for every finished reply) puts a line under a reply whose claim is still untrue; `no_room(chat)` is the role text when the toolkit found no room for the tools. `project_chat`, `start_thread`, `action(chat_id, "stop"|"resume"|"done"|"answer")`,
 `person_writes` (the person's own message in a thread or project chat comes first),
 `reply_started` / `reply_done` (called by the chat manager), `status()` (`Status.threads`),
 `counts(project_id)`, `project_threads(project_id)`. One thread works at a time; a thread may

@@ -3079,6 +3079,7 @@ class ChatManager:
                 else:
                     raw = await self._run_tools(gen, model_id, history, plan, upto)
                 result = raw if isinstance(raw, dict) else {}
+                self._check_reply(gen, plan, result)
         except asyncio.CancelledError:
             # We are the only ones who cancel this task (stop, shutdown, delete,
             # or the loop closing); finish it properly instead of re-raising.
@@ -3247,6 +3248,24 @@ class ChatManager:
         except Exception:  # noqa: BLE001 - defang's own list still applies
             log.debug("control_tags() failed", exc_info=True)
             return ()
+
+    @staticmethod
+    def _check_reply(gen: _Generation, plan: RunPlan, result: dict) -> None:
+        """Oracle 2.7.3: let the plan look at the finished reply (``RunPlan.check``): what it
+        returns is shown under the reply, for example that no thread was started although
+        the text says so."""
+        if plan.check is None:
+            return
+        msg = gen.message
+        text = msg.get("content") if isinstance(msg.get("content"), str) and msg.get("content") else \
+            result.get("content")
+        try:
+            lines = plan.check(text if isinstance(text, str) else "", list(msg.get("steps") or ()))
+        except Exception:  # noqa: BLE001 - a check must never keep a reply from ending
+            log.exception("Checking the reply in chat %s failed", gen.chat_id)
+            return
+        for line in lines or ():
+            gen.notice(line)
 
     async def _run_tools(self, gen: _Generation, model_id: str, history: list[dict], plan: RunPlan,
                          upto: int) -> dict:

@@ -95,6 +95,22 @@ class ToolContext:
     earlier_tools: tuple[str, ...] = ()
 
 
+@dataclass
+class Promise:
+    """Oracle 2.7.3: a tool the reply must really have used when its text says so (the project
+    chat's ``start_thread``). When ``said(text)`` is true of a reply that never ran ``tool``
+    with success, the loop asks once more with the call forced: the model gets its own reply
+    and ``nudge``, and what it writes besides the call is not shown. After a call that worked,
+    ``again`` is added to the tool's result and the model may make up to ``limit`` such calls
+    in all."""
+
+    tool: str
+    said: Callable[[str], bool]
+    nudge: str
+    again: str = ""
+    limit: int = 1
+
+
 class Tool(Protocol):
     spec: ToolSpec
 
@@ -152,6 +168,10 @@ class RunPlan:
     # Oracle 2.7.1: how many tokens a second this model wrote lately (None: not known yet). A slow
     # model's thinking is capped so that the reply can still be answered within max_seconds.
     speed: float | None = None
+    # Oracle 2.7.3: see Promise. ``check(text, steps)`` is asked when the reply has ended, with
+    # or without tools: the quiet lines it returns are shown under the reply.
+    promise: Promise | None = None
+    check: Callable[[str, Sequence[dict]], Sequence[str]] | None = None
 
 
 class ToolProvider(Protocol):

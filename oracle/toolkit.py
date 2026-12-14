@@ -678,13 +678,17 @@ class Toolkit:
                     notices.append(NOTICE_FOLDERS_NO_ROOM.format(model=self._name(model_id)))
                     folders_on = []
                 tools, force_tool, max_rounds = [], "", loop_mod.MAX_ROUNDS
+                role_text = self._role_without_tools(chat, role_text)
                 if project is not None and project.tools:  # the passages stay, without the tools' lines
                     block = self._without_file_tools(project)
                     project.fixed += est_tokens(block) - est_tokens(project.block)
                     project.block = block
                 system_text = block
         if budget is None:
+            if tools:
+                role_text = self._role_without_tools(chat, role_text)
             tools = []
+            house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock)
             budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, house, ()), user=user, tools_on=False,
                                    plain=project is None)
 
@@ -697,6 +701,14 @@ class Toolkit:
                        own_only=own_only, stamps=clock, now=self._now() if clock else None)
         if project is not None:
             plan.sources = list(project.sources)
+        if self.threads is not None and not seat and chat.get("kind") == "project-chat":
+            # Oracle 2.7.3: a project chat that says it started a thread has to have started it.
+            try:
+                plan.check = self.threads.reply_check(chat)
+                if any(t.spec.name == "start_thread" for t in tools):
+                    plan.promise = self.threads.promise(chat)
+            except Exception:  # noqa: BLE001 - the reply is then written as before
+                log.exception("Planning the check of a project chat's reply failed")
         if tools:
             plan.per_tool = dict(loop_mod.PER_TOOL)
             if folders_on:
@@ -741,6 +753,17 @@ class Toolkit:
             return bool(ctl.armed(chat_id)) and bool(ctl.enabled())
         except Exception:  # noqa: BLE001
             return False
+
+    def _role_without_tools(self, chat: Chat, role_text: str) -> str:
+        """The role text of a project chat or thread whose tools found no room in the context."""
+        if not role_text or self.threads is None or not chat.get("kind"):
+            return role_text
+        no_room = getattr(self.threads, "no_room", None)
+        try:
+            return no_room(chat) if no_room is not None else role_text
+        except Exception:  # noqa: BLE001
+            log.exception("Planning a thread's part failed")
+            return role_text
 
     def _house(self, chat: Chat, *, n_ctx: int, newest_text: str, role_text: str = "", clock: bool = False,
                remember_tool: bool = False) -> str:

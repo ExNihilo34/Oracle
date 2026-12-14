@@ -1,17 +1,17 @@
-# Oracle v2.7.2
+# Oracle v2.7.3
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7.2 makes sure
-**Oracle learns from every thumbs up and down you give**, including ones it used to miss.
+Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.7.3 makes sure
+that **when a project chat says it started a thread, the thread really exists**.
 Everything still runs on your own PC, with no account and nothing to pay for. Nothing has to be
 set up again.
 
 **Download**
-* `Oracle-Setup-v2.7.2.exe`: the installer (recommended). Oracle isn't signed with a paid
+* `Oracle-Setup-v2.7.3.exe`: the installer (recommended). Oracle isn't signed with a paid
   certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.7.2-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
+* `Oracle-v2.7.3-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
   copy tells you about new versions but doesn't install them: download the new zip when it says
   so.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
@@ -21,7 +21,21 @@ Updates** shows it). From an older version, run the new installer over it: there
 uninstall or quit Oracle first, and your chats, projects, models, settings and paired devices
 are kept. The native iPhone app doesn't need to be built again for this version.
 
-**What's fixed in 2.7.2**
+**What's fixed in 2.7.3**
+
+Projects
+* In a project chat, a small model could write "I have started the thread" without actually
+  starting one, so no thread appeared. Oracle now notices when a reply says a thread was started
+  and none was, and makes the model start it for real before the reply ends. The thread shows up
+  on the project's page, and the reply gets its **Started a thread** line.
+* If the thread still can't be started (the model can't use tools, the project already has too
+  many unfinished threads, or the model's context is too small), a line under the reply says so
+  plainly and points you to **New thread** on the project's page. Oracle never leaves a "started
+  a thread" claim standing alone.
+* When the thread tools didn't fit in a small context, the model was still told to use them. Now
+  it is told that it can't start threads itself, and suggests a title and task for you instead.
+
+**Fixed in 2.7.2** (if you skipped it)
 
 Learning from your feedback
 * A thumbs up or down given to a reply in a chat you hadn't written in since Oracle's last look

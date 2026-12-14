@@ -17,7 +17,7 @@ from oracle.llamasrv import ModelCaps
 from oracle.schema import MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT
 from oracle.tools import loop as loop_mod
 from oracle.tools import prompt as texts
-from oracle.tools import wrap_untrusted
+from oracle.tools import Promise, ToolSpec, wrap_untrusted
 from oracle.toolkit import (
     MSG_NO_TOOLS, MSG_UPDATE_LLAMA, MSG_WEB_MASTER_OFF, NOTICE_WEB_SWITCHED, CapsCache, Toolkit, canned_web,
     in_test_mode, make_test_tools,
@@ -804,3 +804,65 @@ def test_availability_says_why_screen_control_is_greyed(tmp_path: Path) -> None:
     assert kit.availability(MODEL, from_pc=True)["screen"] == screen_mod.ARM_OFF
     kit, _, _ = screen_toolkit(tmp_path, model="")
     assert "Test this model" in kit.availability(MODEL, from_pc=True)["screen"]
+
+
+# ---------------------------------------------------------------------------
+# Oracle 2.7.3: a project chat must really start the threads it speaks of
+# ---------------------------------------------------------------------------
+
+
+class _Threads:
+    """The part of ``oracle.threads.ThreadRunner`` the toolkit uses."""
+
+    def __init__(self) -> None:
+        self.no_room_asked = 0
+
+    def plan_part(self, chat: dict, *, can_call: bool) -> tuple[str, list]:
+        if not can_call:
+            return "You cannot start threads.", []
+        class StartThread:
+            spec = ToolSpec(name="start_thread", description="Start a thread.", kind="thread", parameters={
+                "type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]})
+
+        return "Call start_thread for work.", [StartThread()]
+
+    def no_room(self, chat: dict) -> str:
+        self.no_room_asked += 1
+        return self.plan_part(chat, can_call=False)[0]
+
+    def promise(self, chat: dict) -> Promise:
+        return Promise(tool="start_thread", said=lambda text: True, nudge="Call it.")
+
+    def reply_check(self, chat: dict) -> Any:
+        return lambda text, steps: ["checked"]
+
+
+async def test_a_project_chat_gets_the_promise_and_the_check_of_its_threads() -> None:
+    def project_chat(text: str = "Plan it.") -> dict:
+        return {**_chat(text, web=False), "kind": "project-chat"}
+
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768))
+    kit.threads = runner = _Threads()
+    plan = await kit.plan(project_chat(), from_pc=True, model_id=MODEL)
+    assert names(plan) == ["start_thread"] and plan.promise.tool == "start_thread"
+    assert plan.check("x", []) == ["checked"] and "Call start_thread for work." in plan.house_text
+
+    # A model that can't use tools: no call can be asked for, the check stays.
+    kit = make_toolkit(ModelCaps(tools=False, n_ctx=32_768))
+    kit.threads = _Threads()
+    plan = await kit.plan(project_chat(), from_pc=True, model_id=MODEL)
+    assert names(plan) == [] and plan.promise is None and plan.check is not None
+    assert "You cannot start threads." in plan.house_text
+
+    # No room for the tools: the model is no longer told to call start_thread.
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=8_192))
+    kit.threads = runner = _Threads()
+    plan = await kit.plan(project_chat("Plan the whole house, room by room. " * 700), from_pc=True, model_id=MODEL)
+    assert names(plan) == [] and plan.promise is None and plan.check is not None and runner.no_room_asked == 1
+    assert "You cannot start threads." in plan.house_text and "Call start_thread" not in plan.house_text
+
+    # An ordinary chat and a thread get neither.
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768))
+    kit.threads = _Threads()
+    plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert plan.promise is None and plan.check is None
