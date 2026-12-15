@@ -533,7 +533,7 @@ async function desktopApp(browser, base) {
   await step(page, P, 'settings tabs', async () => {
     await page.locator('.account-row').click();
     await page.locator('.settings').waitFor();
-    for (const tab of ['general', 'models', 'iphone', 'remote', 'engine', 'logs', 'about']) {
+    for (const tab of ['general', 'personality', 'models', 'iphone', 'remote', 'engine', 'logs', 'about']) {
       await page.locator(`.settings-tab[data-tab="${tab}"]`).click();
       await page.waitForURL(new RegExp(`#/settings/${tab}`));
       await page.locator('.settings-page h1').first().waitFor();
@@ -1534,7 +1534,7 @@ async function desktopBehaviour(browser, base) {
     assert(info.scroll[0] === info.scroll[1], `General scrolls although it fits (${info.scroll[0]} of ${info.scroll[1]})`);
     await page.locator('.settings-tab[data-tab="general"]').focus();
     await page.keyboard.press('ArrowDown');
-    assert(await focusIs(page, '.settings-tab[data-tab="models"]'), 'Arrow Down does not move to the next tab');
+    assert(await focusIs(page, '.settings-tab[data-tab="personality"]'), 'Arrow Down does not move to the next tab');
     await page.keyboard.press('End');
     assert(await focusIs(page, '.settings-tab[data-tab="about"]'), 'End does not move to the last tab');
   });
@@ -2806,7 +2806,7 @@ async function phone(browser, base, P = 'phone') {
     await page2.locator('.settings').waitFor();
     await page2.waitForTimeout(350);
     await shot(page2, P, 'settings');
-    for (const tab of ['general', 'models', 'iphone', 'remote', 'engine', 'logs', 'about']) {
+    for (const tab of ['general', 'personality', 'models', 'iphone', 'remote', 'engine', 'logs', 'about']) {
       await page2.locator(`.settings-tab[data-tab="${tab}"]`).tap();
       await page2.locator('.settings.show-page .settings-page h1').first().waitFor();
       await page2.waitForTimeout(tab === 'iphone' || tab === 'logs' ? 700 : 300);
