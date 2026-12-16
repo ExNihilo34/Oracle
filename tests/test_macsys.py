@@ -16,6 +16,14 @@ def _done(stdout: str = "", returncode: int = 0) -> subprocess.CompletedProcess[
     return subprocess.CompletedProcess([], returncode, stdout, "")
 
 
+def test_every_other_test_runs_as_if_not_on_a_mac(request):
+    """On a Mac, a test about Windows or the plain fallback must not reach real Mac dialogs or
+    LaunchAgents: conftest's autouse fixture switches winsys.IS_MAC off (a test about the Mac
+    switches it on again itself)."""
+    assert "_not_a_mac_unless_asked" in request.fixturenames
+    assert winsys.IS_MAC is False
+
+
 def test_launch_agent_round_trip(tmp_path):
     cmd = "'/Applications/Oracle.app/Contents/MacOS/Oracle' --autostart"
     macsys.set_start_at_login(True, cmd, home=tmp_path)

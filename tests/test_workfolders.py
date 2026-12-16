@@ -9,8 +9,11 @@ import codecs
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -23,6 +26,22 @@ from oracle.tools.folders import FolderKit, make_folder_tools
 from tests.fakes_tools import tool_context
 
 ENV: dict[str, str] = {}  # no Windows folders in the tests' environment
+
+
+@pytest.fixture
+def tmp_path(tmp_path: Path) -> Iterator[Path]:
+    """The tests' folders, outside every system folder. On a Mac pytest puts its own under
+    /var/folders, and /var is a system folder that can't be shared, so there (and wherever else
+    that happens) they get a folder of their own in /tmp instead."""
+    real = os.path.realpath(tmp_path)
+    if not any(wf.is_inside(real, os.path.realpath(s)) for s in wf._system_folders(ENV)):
+        yield tmp_path
+        return
+    own = Path(tempfile.mkdtemp(prefix="oracle-folders-", dir="/tmp")).resolve()
+    try:
+        yield own
+    finally:
+        shutil.rmtree(own, ignore_errors=True)
 
 
 def _store(tmp_path: Path, **kw) -> wf.FolderStore:

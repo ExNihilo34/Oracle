@@ -77,10 +77,12 @@ MAX_DIFF_LINES = 400
 MSG_FOLDER_GONE = "That folder isn't in Oracle's list any more."
 MSG_TOO_MANY = f"You can add up to {MAX_FOLDERS} folders."
 MSG_NOT_A_FOLDER = "Oracle can't find that folder. Check the path and try again."
-MSG_NOT_ABSOLUTE = "Give the full path of the folder, for example C:\\Users\\Alex\\Documents\\Notes."
+_ON_WINDOWS = sys.platform == "win32"  # (the messages give this system's kind of path)
+MSG_NOT_ABSOLUTE = ("Give the full path of the folder, for example "
+                    + ("C:\\Users\\Alex\\Documents\\Notes." if _ON_WINDOWS else "/Users/Alex/Documents/Notes."))
 MSG_DRIVE = "Choose a folder, not a whole drive."
 MSG_HOME = "Choose a folder inside your user folder, not the whole user folder."
-MSG_SYSTEM = "Windows and program folders can't be shared with the model."
+MSG_SYSTEM = f"{'Windows' if _ON_WINDOWS else 'System'} and program folders can't be shared with the model."
 MSG_ORACLE = "Oracle's own folders can't be shared with the model."
 MSG_ALREADY = "This folder is already in the list."
 MSG_ACCESS = "“access” must be “read” or “edit”."
