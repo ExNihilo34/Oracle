@@ -180,6 +180,9 @@ def default_settings() -> dict[str, Any]:
         "engineBackend": "auto",
         "enginePath": "",
         "checkUpdates": True,  # look for a newer llama.cpp once a day
+        # ... and install it by itself: at most once a week, a build that has been out for a day,
+        # while Oracle has nothing to do; one that doesn't start is replaced by the one before.
+        "engineAutoUpdate": True,
         # Oracle's own updates from its GitHub releases: "auto" (download, and install when Oracle
         # has nothing to do), "ask" (download, install when asked) or "off" (don't look).
         "appUpdates": "auto",
@@ -232,6 +235,11 @@ def default_settings() -> dict[str, Any]:
         "councilLength": "normal",  # how long a seat's answer may be: "short", "normal" or "long"
         "councilSideBySide": False,  # run seats at the same time (needs a computer with plenty of memory)
         "councilModelsAtOnce": 1,  # models llama.cpp may keep loaded together (1 to 3)
+        # Machines (Oracle 2.9): this machine lends its memory to the user's other machines that
+        # paired with it (oracle.cluster), and the name they see it under ("" = the computer's name).
+        "lendMachine": False,
+        "machineName": "",
+        "lendMemory": False,
     }
 
 
@@ -249,6 +257,9 @@ def default_config() -> dict[str, Any]:
             "lastUpdateCheck": 0.0,
             "latest": "",
             "note": "",  # why another build than planned was installed (shown in the status)
+            "choice": "",  # the build type last asked for by hand ("auto", "cuda", ...): automatic updates keep it
+            "autoNextTry": 0.0,  # no automatic update is tried before this time (seconds since 1970)
+            "autoFailed": "",  # a build an automatic update installed that didn't start (not tried again)
         },
         "port": DEFAULT_PORT,
         "classicPort": DEFAULT_CLASSIC_PORT,

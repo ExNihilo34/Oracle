@@ -1,12 +1,9 @@
 # Oracle CI
 # * Every push and pull request: lint + unit/integration tests on Linux, web UI tests in Chromium.
-# * Pushes to main, version tags (v*), manual runs and once a day: Windows tests, a real end-to-end
-#   run with a real llama.cpp build and a tiny model, a check that llama.cpp's newest release has a
-#   download for every kind of graphics card, then the Windows installer (installed, upgraded and
-#   uninstalled on the runner) and the portable zip.
-# * Once a day (schedule), because Oracle always installs the newest llama.cpp: when llama.cpp
-#   renames a download, an option or an event, this run fails and GitHub mails the maintainer,
-#   without waiting for the next push. GitHub pauses schedules after 60 days without a commit.
+# * Releases, version tags (v*) and manual runs: Windows tests, a real end-to-end run with a real
+#   llama.cpp build and a tiny model, the Windows installer and portable zip; macOS tests and
+#   Oracle.app (with a Metal whisper-server for voice typing) as a disk image (.dmg: what people
+#   install from) and zipped (what Oracle downloads to update itself, oracle/selfupdate.py).
 # * A new version publishes itself: when a push to main raises the version in oracle/__init__.py
 #   (no release "v" + version exists yet) and every job passes, the last job creates that release
 #   and its tag, with the installer, the portable zip and SHA256SUMS.txt.
@@ -27,8 +24,6 @@ on:
     types: [published]
   pull_request:
   workflow_dispatch:
-  schedule:
-    - cron: "23 4 * * *"  # every day at 04:23 UTC
 
 permissions:
   contents: read
@@ -106,7 +101,7 @@ jobs:
         run: ruff check .
       - name: Python tests
         run: pytest -q
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       # Node 22 doesn't accept a folder here: list the test files (bash expands the glob).
@@ -138,21 +133,26 @@ jobs:
           ORACLE_SHOTS: ${{ runner.temp }}/oracle-shots/webkit
       - uses: actions/upload-artifact@v7
         if: always()
+        continue-on-error: true
         with:
           name: ui-screenshots
           path: ${{ runner.temp }}/oracle-shots/
           if-no-files-found: ignore
 
+  # The Windows and Mac builds take long (the Mac runner is the slowest), so they run only for a
+  # release, a version tag, or when started by hand (Actions → CI → Run workflow). Oracle's
+  # repository is public, so these minutes are free; a private copy counts Windows minutes twice
+  # and macOS minutes ten times against GitHub's free monthly allowance.
   windows:
     name: Windows (tests, real llama.cpp, installer)
     needs: linux
-    if: github.event_name != 'pull_request'
+    if: needs.linux.outputs.publish == 'true' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     runs-on: windows-latest
     # Each of the three steps that ask GitHub for llama.cpp's releases may wait once (up to 20
     # minutes) for GitHub's API rate limit to reset.
     timeout-minutes: 120
     permissions:
-      contents: read
+      contents: write  # only for the preview pre-release of a manual run
     steps:
       - uses: actions/checkout@v7
         with:
@@ -166,7 +166,11 @@ jobs:
             requirements-lock.txt
       # The versions in requirements-lock.txt are the ones that end up inside Oracle.exe.
       - run: pip install -r requirements-dev.txt -c requirements-lock.txt
+      # A manual run goes on to build the installer even when a test fails, so there is a test
+      # build to try, and ends red at its last step ("The Python tests passed"); a release doesn't.
       - name: Python tests (Windows code paths)
+        id: tests
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
         run: pytest -q
       # Screen control on a real desktop (design 8.5): the same checks as "Check this PC" (the
       # pointer, typing into a test window, a capture, the keyboard hook, the bar), with what the
@@ -186,6 +190,7 @@ jobs:
         env:
           ORACLE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/upload-artifact@v7
+        continue-on-error: true  # the account's artifact storage may be full
         if: always()
         with:
           name: e2e-logs
@@ -228,6 +233,7 @@ jobs:
         env:
           ORACLE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/upload-artifact@v7
+        continue-on-error: true  # the account's artifact storage may be full
         if: always()
         with:
           name: installer-logs
@@ -237,12 +243,154 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path dist\Oracle\* -DestinationPath "dist\Oracle-v${{ steps.ver.outputs.version }}-portable.zip"
       - uses: actions/upload-artifact@v7
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
         with:
           name: Oracle-v${{ steps.ver.outputs.version }}-windows
           path: |
             dist/Oracle-Setup-v${{ steps.ver.outputs.version }}.exe
             dist/Oracle-v${{ steps.ver.outputs.version }}-portable.zip
           if-no-files-found: error
+      # GitHub's artifact storage of this account can be full (it is shared with other projects):
+      # a manual run therefore also puts the build on a pre-release named "v<version>-preview",
+      # which doesn't count against that storage, so the owner can always download it.
+      - name: Share the build as a preview pre-release (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ steps.ver.outputs.version }}-preview
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+            --title "Oracle $TAG (test build)" --notes "Test build from a manual run. Not a release."
+          gh release upload "$TAG" "dist/Oracle-Setup-v${{ steps.ver.outputs.version }}.exe" "dist/Oracle-v${{ steps.ver.outputs.version }}-portable.zip" --clobber
+      # A manual run builds even when a Python test failed (above), but it doesn't end green then:
+      # otherwise a failed test would only show inside that step's log.
+      - name: The Python tests passed
+        if: steps.tests.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error::Python tests failed (see the \"Python tests\" step). The test build was made anyway."
+          exit 1
+
+  mac:
+    name: macOS (tests, Oracle.app)
+    needs: linux
+    if: needs.linux.outputs.publish == 'true' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: macos-15  # Apple silicon
+    timeout-minutes: 45
+    permissions:
+      contents: write  # only for the preview pre-release of a manual run
+    env:
+      WHISPER_TAG: v1.9.6  # whisper.cpp release built into the app for voice typing (Metal)
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            requirements-lock.txt
+      - run: pip install -r requirements-dev.txt -c requirements-lock.txt
+      # A test that hangs prints where it waits (faulthandler) after 90 seconds. A manual run goes on
+      # to build the app even when a test fails, so there is a test build to try, and ends red at its
+      # last step ("The Python tests passed"); a release doesn't.
+      - name: Python tests (macOS code paths)
+        id: tests
+        timeout-minutes: 20
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        run: pytest -q -o faulthandler_timeout=90 --durations=15
+      - name: Read version
+        id: ver
+        run: echo "version=$(python -c 'import oracle; print(oracle.__version__)')" >> "$GITHUB_OUTPUT"
+      - name: Build whisper-server (Metal)
+        run: |
+          git clone --depth 1 --branch "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp "$RUNNER_TEMP/whisper"
+          cmake -S "$RUNNER_TEMP/whisper" -B "$RUNNER_TEMP/whisper/build" -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DGGML_METAL_EMBED_LIBRARY=ON -DWHISPER_BUILD_EXAMPLES=ON \
+            -DWHISPER_BUILD_TESTS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+          cmake --build "$RUNNER_TEMP/whisper/build" --config Release -j 4 --target whisper-server
+          find "$RUNNER_TEMP/whisper/build" -name whisper-server -type f -perm -u+x | head -1 > "$RUNNER_TEMP/ws.txt"
+          test -s "$RUNNER_TEMP/ws.txt"
+      - name: Build Oracle.app (PyInstaller)
+        run: |
+          python -c "from PIL import Image; Image.open('oracle/web/icons/icon-512.png').save('packaging/oracle.icns')"
+          pyinstaller packaging/oracle-mac.spec --noconfirm --clean
+          mkdir -p dist/Oracle.app/Contents/Resources/whisper
+          cp "$(cat "$RUNNER_TEMP/ws.txt")" dist/Oracle.app/Contents/Resources/whisper/whisper-server
+          # Not notarized (that needs a paid Apple developer account): signed ad hoc, so macOS asks
+          # once (System Settings → Privacy & Security → Open Anyway). See docs/SETUP-MAC.md.
+          codesign --force --deep --sign - dist/Oracle.app
+      - name: Smoke-test the built app
+        run: |
+          export ORACLE_LOCALAI_HOME="$RUNNER_TEMP/smoke-home"
+          dist/Oracle.app/Contents/MacOS/Oracle --headless --port 8690 &
+          pid=$!
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8690/ >/dev/null; then echo "Oracle answered after ${i}s"; break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8690/ >/dev/null
+          kill "$pid"
+      # The zip is what Oracle.app downloads to update itself (oracle/selfupdate.py); its top
+      # folder must be Oracle.app.
+      - name: Zip
+        run: ditto -c -k --keepParent dist/Oracle.app "dist/Oracle-v${{ steps.ver.outputs.version }}-macOS.zip"
+      # The disk image people install from: Oracle.app next to a link to Applications, to drag
+      # it onto. Opened again afterwards, to check that it holds both.
+      - name: Disk image (.dmg)
+        run: |
+          dmg="dist/Oracle-v${{ steps.ver.outputs.version }}-macOS.dmg"
+          stage="$RUNNER_TEMP/dmg"
+          rm -rf "$stage" && mkdir -p "$stage"
+          ditto dist/Oracle.app "$stage/Oracle.app"
+          ln -s /Applications "$stage/Applications"
+          # hdiutil now and then finds a resource "busy" on GitHub's Mac runners: try a few times.
+          for i in 1 2 3 4 5; do
+            if hdiutil create -volname "Oracle" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"; then break; fi
+            if [ "$i" = 5 ]; then echo "::error::hdiutil couldn't make the disk image"; exit 1; fi
+            sleep $((i * 5))
+          done
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          test -x "$mnt/Oracle.app/Contents/MacOS/Oracle"
+          test -L "$mnt/Applications"
+          hdiutil detach "$mnt" || hdiutil detach -force "$mnt"
+          ls -la dist/*.dmg dist/*.zip
+      - uses: actions/upload-artifact@v7
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        with:
+          name: Oracle-v${{ steps.ver.outputs.version }}-macos
+          path: |
+            dist/Oracle-v${{ steps.ver.outputs.version }}-macOS.dmg
+            dist/Oracle-v${{ steps.ver.outputs.version }}-macOS.zip
+          if-no-files-found: error
+      # GitHub's artifact storage of this account can be full (it is shared with other projects):
+      # a manual run therefore also puts the build on a pre-release named "v<version>-preview",
+      # which doesn't count against that storage, so the owner can always download it.
+      - name: Share the build as a preview pre-release (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ steps.ver.outputs.version }}-preview
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+            --title "Oracle $TAG (test build)" --notes "Test build from a manual run. Not a release."
+          gh release upload "$TAG" "dist/Oracle-v${{ steps.ver.outputs.version }}-macOS.dmg" \
+            "dist/Oracle-v${{ steps.ver.outputs.version }}-macOS.zip" --clobber
+      # A manual run builds even when a Python test failed (above), but it doesn't end green then:
+      # otherwise a failed test would only show inside that step's log.
+      - name: The Python tests passed
+        if: steps.tests.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error::Python tests failed (see the \"Python tests\" step). The test build was made anyway."
+          exit 1
 
   # The iPhone app in ios/ is part of a release (owners build it with Xcode from the tagged
   # source), so a run that publishes also builds it, and the release waits for the result.
@@ -256,7 +404,7 @@ jobs:
 
   release:
     name: Publish release
-    needs: [linux, windows, ios]
+    needs: [linux, windows, mac, ios]
     if: needs.linux.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -270,7 +418,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          pattern: Oracle-v*-windows
+          pattern: Oracle-v*-*
           path: out
           merge-multiple: true
       - name: Create or update the release

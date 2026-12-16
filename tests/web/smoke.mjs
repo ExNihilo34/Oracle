@@ -533,7 +533,7 @@ async function desktopApp(browser, base) {
   await step(page, P, 'settings tabs', async () => {
     await page.locator('.account-row').click();
     await page.locator('.settings').waitFor();
-    for (const tab of ['general', 'personality', 'models', 'iphone', 'remote', 'engine', 'logs', 'about']) {
+    for (const tab of ['general', 'personality', 'models', 'iphone', 'machines', 'remote', 'engine', 'logs', 'about']) {
       await page.locator(`.settings-tab[data-tab="${tab}"]`).click();
       await page.waitForURL(new RegExp(`#/settings/${tab}`));
       await page.locator('.settings-page h1').first().waitFor();
@@ -555,6 +555,43 @@ async function desktopApp(browser, base) {
     await page.keyboard.press('Escape');
     await page.locator('.settings').waitFor({ state: 'detached' });
     assert(!/settings/.test(page.url()), 'closing settings should leave the settings URL');
+  });
+
+  await step(page, P, 'machines: add one with its code, lend this one', async () => {
+    await postJSON(base, '/__preview/machines?kind=none');
+    await openSettingsTab(page, 'machines');
+    await page.locator('.pool-card', { hasText: 'Only this machine' }).waitFor();
+    await page.getByRole('button', { name: 'Add a machine' }).click();
+    const dlg = page.locator('.add-machine');
+    await dlg.locator('.found-machine', { hasText: 'Mac mini' }).click();
+    assert(await dlg.locator('input').first().inputValue() === '192.168.1.31', 'picking a found machine fills in its address');
+    assert(await page.evaluate(() => document.activeElement?.classList.contains('mono')), 'the code field should have the keyboard next');
+    await page.keyboard.type('000000');
+    assert(await dlg.locator('input.mono').inputValue() === '000 000', 'the code is shown in two groups');
+    // A wrong code is a 403 from the PC (the browser reports the failed request): expected here.
+    const refused = /status of 403/;
+    con.allow.push(refused);
+    await dlg.getByRole('button', { name: 'Pair' }).click();
+    await dlg.locator('.form-error', { hasText: /That code isn.t right/ }).waitFor();
+    await page.waitForTimeout(200);
+    con.allow.splice(con.allow.indexOf(refused), 1);
+    await dlg.locator('input.mono').fill('482913');
+    await dlg.getByRole('button', { name: 'Pair' }).click();
+    await dlg.waitFor({ state: 'detached' });
+    await page.locator('.toast', { hasText: 'Mac mini added' }).waitFor();
+    await page.locator('.pool-total', { hasText: '56 GB' }).waitFor();
+    await page.getByRole('switch', { name: 'Use Mac mini' }).waitFor();
+    await shot(page, P, 'settings-machines');
+    // This machine lends itself: a code for the other one, counting down.
+    await page.getByRole('switch', { name: 'Let my other machines use this one' }).click();
+    await page.getByRole('button', { name: 'Show pairing code' }).click();
+    await page.locator('.machine-pairing .pair-code').waitFor();
+    assert(/^\d{3} \d{3}$/.test(await page.locator('.machine-pairing .pair-code').innerText()), 'the code is six digits in two groups');
+    await page.locator('.machine-pairing .pair-expiry', { hasText: /Works for 9:5\d more/ }).waitFor();
+    await page.getByRole('button', { name: 'Hide code' }).click();
+    await page.getByRole('button', { name: 'Show pairing code' }).waitFor();
+    await page.getByRole('switch', { name: 'Let my other machines use this one' }).click();
+    await page.getByRole('button', { name: 'Show pairing code' }).waitFor({ state: 'detached' });
   });
 
   await step(page, P, 'save a test report (About, on the PC)', async () => {
@@ -613,6 +650,16 @@ async function desktopApp(browser, base) {
     await openSettingsTab(page, 'engine');
     await page.locator('.settings-page').getByText('Install or update', { exact: true }).waitFor();
     assert(await page.locator('.settings-page .pc-only-note').count() === 0, 'llama.cpp page shows a PC-only note on the PC');
+    // llama.cpp updates itself (on by default), and the switch for it is on the PC.
+    const selfUpdate = page.getByRole('switch', { name: 'Install updates by itself' });
+    await selfUpdate.waitFor();
+    assert(await selfUpdate.getAttribute('aria-checked') === 'true', '"Install updates by itself" should be on by default');
+    // When an automatic update went back to the build from before, the page says so under the path.
+    await postJSON(base, '/__preview/engine-went-back');
+    await page.locator('.settings-page .engine-note', { hasText: 'went back to b12939' }).waitFor();
+    await shot(page, P, 'settings-engine-went-back');
+    await postJSON(base, '/__preview/engine-went-back?clear=1');
+    await page.locator('.settings-page .engine-note').waitFor({ state: 'detached' });
   });
 
   await step(page, P, 'create an API key (shown once)', async () => {
@@ -740,10 +787,21 @@ async function desktopPaired(browser, base) {
     assert(!/this PC/i.test(await page.locator('.settings-page .group', { hasText: 'Keep the PC awake' }).locator('.group-label, .row-label').allInnerTexts().then((t) => t.join(' '))), '"this PC" on a device that is not the PC');
     await shot(page, P, 'settings-remote');
 
+    await postJSON(base, '/__preview/machines?kind=paired');
+    await openSettingsTab(page, 'machines');
+    await page.locator('.settings-page .row', { hasText: 'Mac mini' }).waitFor();
+    assert(await page.getByRole('button', { name: 'Add a machine' }).count() === 0, '"Add a machine" is shown on a paired device');
+    assert(await page.getByRole('switch').count() === 0, 'a machine can be switched on or off on a paired device');
+    assert(await page.locator('.pair-code').count() === 0, 'a machine pairing code is shown on a paired device');
+    await page.locator('.settings-page .pc-only-note', { hasText: 'Machines can be added, removed and switched off on the computer that runs Oracle.' }).waitFor();
+    await shot(page, P, 'settings-machines');
+    await postJSON(base, '/__preview/machines?kind=none');
+
     await openSettingsTab(page, 'engine');
     await page.locator('.settings-page .pc-only-note', { hasText: 'You can install or update llama.cpp on the PC running Oracle.' }).waitFor();
     assert(await page.locator('.settings-page').getByText('Install or update', { exact: true }).count() === 0, 'install/update is shown on a paired device');
     assert(await page.getByRole('switch', { name: 'Check for updates' }).count() === 1, '"Check for updates" should still be there');
+    assert(await page.getByRole('switch', { name: 'Install updates by itself' }).count() === 0, '"Install updates by itself" is shown on a paired device');
     await shot(page, P, 'settings-engine');
 
     await openSettingsTab(page, 'about');

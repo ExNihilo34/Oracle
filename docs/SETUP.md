@@ -439,8 +439,7 @@ no chats and no file names, so you can attach it to a question or an issue on Gi
 
 ## 6. Updating Oracle
 
-Since version 2.1.1 Oracle updates itself, and it keeps llama.cpp up to date for you too
-(**Settings → llama.cpp**).
+Oracle updates itself, and it keeps llama.cpp up to date for you too.
 
 * **What happens.** A few minutes after it starts, and every few hours after that, Oracle asks
   GitHub whether a newer version is out. If one is, Oracle downloads it in the background and
@@ -457,11 +456,16 @@ Since version 2.1.1 Oracle updates itself, and it keeps llama.cpp up to date for
 * **If an update fails** half way, Windows Setup puts the old files back and Oracle opens again as
   it was; **Settings → About** says what went wrong, and the details are in Oracle's logs folder
   (`update-install.log`).
+* **llama.cpp updates itself too.** About once a week, while Oracle has nothing to do, it installs
+  a newer llama.cpp (one that has been out for at least a day), so models run faster and new kinds
+  of models work. If the new one doesn't start, Oracle goes back to the one before and says so in
+  **Settings → llama.cpp**. **Install updates by itself** there switches this off; **Update** there
+  installs the newest one right away.
 
 Everything is kept: your chats, settings, models, llama.cpp, your paired iPhone and other
 devices, API keys and remote access. Nothing has to be connected again.
 
-**Updating by hand** (Oracle 2.1.0 or older, which can't update itself yet):
+**Updating by hand** (when updates are switched off, or one couldn't be installed):
 
 1. See which version you have: **Settings → About**.
 2. Open the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest). If its number

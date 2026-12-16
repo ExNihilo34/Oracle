@@ -212,7 +212,7 @@ def _first_launch_setup(paths: Paths) -> None:
     cfg = store.get()
     if cfg.get("installedVersion") == __version__:
         return
-    if winsys.is_frozen() and sys.platform == "win32":
+    if winsys.is_frozen() and sys.platform in ("win32", "darwin"):
         try:
             enabled = bool(cfg["settings"].get("startAtLogin", True))
             winsys.set_start_at_login(enabled, winsys.app_command(autostart=True))
@@ -286,10 +286,23 @@ ES_SYSTEM_REQUIRED = 0x00000001
 ES_DISPLAY_REQUIRED = 0x00000002
 
 
+def _mac_display() -> Any:
+    from oracle import macsys
+    return macsys.Caffeinate("-d", "-i")
+
+
+_MAC_DISPLAY: Any = _mac_display()
+
+
 def keep_display_on(on: bool) -> bool:
     """Ask Windows to keep the display on (and the PC awake), or let it go again. The request
     belongs to the calling thread: call it from the one thread that keeps it (the event loop's).
     Does nothing on other systems."""
+    if sys.platform == "darwin":
+        if on:
+            return _MAC_DISPLAY.start()
+        _MAC_DISPLAY.stop()
+        return True
     if sys.platform != "win32":
         return False
     import ctypes
@@ -615,6 +628,22 @@ def run_code(argv: list[str]) -> int:
     from oracle import coderun
 
     return coderun.leave(coderun.main(argv))
+def use_system_certificates(platform: str = sys.platform) -> bool:
+    """On a Mac, check every download's certificate against the Mac's own list of trusted
+    certificates (the Keychain), through ``truststore``. Python on macOS doesn't read that list
+    by itself, so a packaged Oracle.app would call every site untrusted (llama.cpp, models,
+    voices, web search). True when it is in use. Windows and Linux keep Python's default, which
+    already reads the system's list (the web tools use truststore on Windows: netguard)."""
+    if platform != "darwin":
+        return False
+    try:
+        import truststore
+
+        truststore.inject_into_ssl()
+    except Exception:  # noqa: BLE001 - never worse than Python's default
+        log.warning("could not use the Mac's certificate list", exc_info=True)
+        return False
+    return True
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -631,6 +660,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     from oracle import winsys
 
     winsys.quiet_error_boxes()  # before any helper program is started: they inherit it
+    use_system_certificates()
     if args.home:
         os.environ[ENV_HOME] = str(Path(args.home).expanduser().resolve())
     if args.server_path:

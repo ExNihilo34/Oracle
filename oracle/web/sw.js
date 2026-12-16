@@ -39,6 +39,7 @@ const SHELL = [
   '/assets/ui/artifacts.js',
   '/assets/ui/threadstate.js',
   '/assets/ui/threads.js',
+  '/assets/ui/machinestate.js',
   '/assets/ui/memorystate.js',
   '/assets/ui/lessonsstate.js',
   '/assets/ui/lessons.js',

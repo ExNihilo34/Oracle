@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import shutil
 import sys
 import threading
@@ -19,6 +20,7 @@ from aiohttp import web
 
 from oracle.gateway import create_app
 from tests.fakes import FakeBackend
+from tests.test_cluster import RECORDING_RPC_SERVER
 from tests.test_llamasrv import KEY, free_port, mockllama
 
 
@@ -284,3 +286,109 @@ def test_the_code_runner_check_runs_a_real_program_from_the_source_tree():
 def test_the_code_runner_check_fails_when_the_program_cannot_run(tmp_path):
     with pytest.raises(e2e.Fail, match="--run-code ended with code"):
         e2e.check_code_runner(sys.executable)  # (python --run-code ...: not Oracle)
+# ---------------------------------------------------------------------------
+# check_rpc_server: the real rpc-server on the Windows runner, a stand-in here
+# ---------------------------------------------------------------------------
+
+
+def _installed_build(home: Path, *, rpc_server: bool = True) -> Path:
+    """A llama.cpp build in Oracle's data folder, as engine.Installer.list_installed() finds it,
+    with tests/test_cluster.py's recording stand-in for rpc-server."""
+    folder = home / "engine" / "b9000-cpu"
+    folder.mkdir(parents=True)
+    (folder / ("llama-server.exe" if sys.platform == "win32" else "llama-server")).write_text("", encoding="utf-8")
+    if rpc_server:
+        program = folder / "rpc-server"
+        program.write_text(f"#!{sys.executable}\n{RECORDING_RPC_SERVER}", encoding="utf-8")
+        program.chmod(0o755)
+    return folder
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in rpc-server is a Python script")
+def test_rpc_server_check_starts_it_as_oracle_does(tmp_path, monkeypatch):
+    _installed_build(tmp_path)
+    log = tmp_path / "args.jsonl"
+    monkeypatch.setenv("RPC_ARGS_LOG", str(log))
+    monkeypatch.setenv("RPC_KNOWS_DEVICE", "1")
+    got = e2e.check_rpc_server(tmp_path)
+    assert got["program"] == "rpc-server" and got["build"] == "b9000-cpu"
+    assert got["started"] == ["--device CPU -c", "-c"]  # "lend the memory too", then its own choice
+    runs = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert len(runs) == 2 and all(run[:2] == ["-H", "127.0.0.1"] for run in runs)  # (never on the network)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in rpc-server is a Python script")
+def test_rpc_server_check_fails_when_a_build_no_longer_takes_an_option(tmp_path, monkeypatch):
+    """Oracle itself falls back to a plainer command line; the check names the lost option."""
+    _installed_build(tmp_path)
+    monkeypatch.setenv("RPC_ARGS_LOG", str(tmp_path / "args.jsonl"))
+    monkeypatch.setenv("RPC_KNOWS_DEVICE", "0")
+    with pytest.raises(e2e.Fail, match=r"didn't take --device CPU -c: it only started with -c \(refused: "
+                                       r"--device CPU -c: "):
+        e2e.check_rpc_server(tmp_path)
+
+
+def test_rpc_server_check_fails_for_a_build_without_it(tmp_path):
+    _installed_build(tmp_path, rpc_server=False)
+    with pytest.raises(e2e.Fail, match="has no rpc-server: b9000-cpu"):
+        e2e.check_rpc_server(tmp_path)
+    with pytest.raises(e2e.Fail, match="has no rpc-server: no build installed"):
+        e2e.check_rpc_server(tmp_path / "elsewhere")
+
+
+# ---------------------------------------------------------------------------
+# send_now: "Send now" stops the reply in progress (check_queue)
+# ---------------------------------------------------------------------------
+
+
+class _QueueClient:
+    """Stands in for e2e_real.Client in send_now(): Oracle's chats as far as "Send now" goes.
+    ``long_reply``: how the long reply has ended when "Send now" comes ("Stopped" by it, or
+    "through" by itself just before, or another error)."""
+
+    def __init__(self, long_reply: str):
+        self.long_reply = long_reply
+        self.chats: dict[str, list[dict]] = {}
+
+    def ok(self, method: str, path: str, body: Any = None, timeout: float = 30.0) -> dict:
+        if (method, path) == ("POST", "/api/chats"):
+            self.chats[f"c{len(self.chats)}"] = []
+            return {"id": f"c{len(self.chats) - 1}"}
+        chat_id, *rest = path.removeprefix("/api/chats/").split("/")
+        msgs = self.chats[chat_id]
+        if rest == ["send"]:
+            msgs += [{"role": "user", "content": body["content"]},
+                     {"role": "assistant", "id": f"a{len(msgs)}", "content": "1\n2\n3", "pending": True}]
+            return {}
+        if rest == ["queue"]:
+            return {"queue": [{"id": "q1", "content": body["content"]}]}
+        if rest == ["queue", "q1", "send"]:
+            msgs[-1]["pending"] = False
+            if self.long_reply != "through":
+                msgs[-1]["error"] = self.long_reply
+            msgs += [{"role": "user", "content": "Say yes."}, {"role": "assistant", "id": "yes", "content": "Yes."}]
+            return {"assistantId": "yes"}
+        assert (method, rest) == ("GET", []), path
+        return {"messages": msgs}
+
+    def stream(self, path: str, timeout: float = 0) -> Any:
+        yield {"type": "done"}
+
+
+def test_send_now_stops_the_reply_in_progress():
+    c = _QueueClient("Stopped")
+    chat_id = e2e.new_chat(c)
+    assert e2e.send_now(c, chat_id, 0)["content"] == "Yes."
+    assert e2e.send_now(c, chat_id, 4)["content"] == "Yes."  # (after a chat's first messages)
+
+
+def test_send_now_after_the_reply_was_through_by_itself_is_told_apart():
+    """Nothing was left to stop: check_queue then tries once more in a new chat."""
+    c = _QueueClient("through")
+    assert e2e.send_now(c, e2e.new_chat(c), 0) is None
+
+
+def test_send_now_fails_when_the_reply_in_progress_ended_otherwise():
+    c = _QueueClient("The model stopped answering.")
+    with pytest.raises(e2e.Fail, match="Send now didn't stop the reply in progress"):
+        e2e.send_now(c, e2e.new_chat(c), 0)

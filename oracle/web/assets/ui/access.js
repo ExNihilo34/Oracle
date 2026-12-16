@@ -10,12 +10,13 @@
 
 /** Settings only the PC itself may change (server.py PC_ONLY_SETTINGS: keep the two the same). */
 export const PC_ONLY_SETTINGS = Object.freeze([
-  'enginePath', 'engineBackend', 'remoteMode', 'requireLoginOnPC', 'startAtLogin', 'appUpdates',
+  'enginePath', 'engineBackend', 'remoteMode', 'requireLoginOnPC', 'startAtLogin', 'appUpdates', 'engineAutoUpdate',
   'webSearch', 'webSearchDefault', 'searxngUrl',
   'screenControl', 'screenConfirm', 'screenMaxActions', 'screenMaxMinutes', 'screenKeepDays',
   'voiceDevice',
   'folderAsk',
   'codeRun',
+  'lendMachine', 'machineName', 'lendMemory',
 ]);
 
 /** The one line shown where a PC-only control would be. */

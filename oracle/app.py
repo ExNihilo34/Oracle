@@ -31,6 +31,7 @@ from oracle import chats as chats_mod
 from oracle import chatsearch as chatsearch_mod
 from oracle import coderun as coderun_mod
 from oracle import council as council_mod
+from oracle import cluster as cluster_mod
 from oracle import diagnose as diagnose_mod
 from oracle import engine as engine_mod
 from oracle import hardware as hardware_mod
@@ -104,6 +105,17 @@ APP_UPDATE_INTERVAL = 6 * 3600
 APP_UPDATE_TICK = 60.0
 APP_UPDATE_QUIET_SECONDS = 10 * 60
 APP_UPDATE_RETRY_SECONDS = 30 * 60
+# llama.cpp's automatic updates (the setting engineAutoUpdate, with checkUpdates): once the installed
+# build is ENGINE_UPDATE_EVERY old and the daily check knows a newer one, the newest build that has
+# been out for ENGINE_SETTLE_SECONDS (of the ENGINE_RELEASES_LOOKED_AT newest) is installed after
+# Oracle has been quiet for APP_UPDATE_QUIET_SECONDS. One try a day at most (an hour later when
+# Oracle got busy while it downloaded); a build that doesn't start is replaced by the one from
+# before and isn't tried again, and the next try waits ENGINE_UPDATE_EVERY.
+ENGINE_UPDATE_EVERY = 7 * 24 * 3600
+ENGINE_SETTLE_SECONDS = 24 * 3600
+ENGINE_UPDATE_RETRY_SECONDS = 24 * 3600
+ENGINE_BUSY_RETRY_SECONDS = 3600
+ENGINE_RELEASES_LOOKED_AT = 40
 # An unload Oracle asked for is remembered until llama.cpp reports the model as gone, at most this
 # long (after that Oracle shows whatever llama.cpp reports about the model).
 ORACLE_UNLOAD_GRACE = 60.0
@@ -169,9 +181,11 @@ MSG_REMINDER_GONE = "This reminder isn't in the list any more."
 _SETTINGS_KEYS = set(default_settings().keys())
 _SETTING_LABELS = {
     "openAs": "Open chats in", "remoteMode": "Remote access", "engineBackend": "The llama.cpp version",
-    "startAtLogin": "Start with Windows", "openChatOnStartup": "Open chat at startup",
+    "startAtLogin": "Open at login" if sys.platform == "darwin" else "Start with Windows",
+    "openChatOnStartup": "Open chat at startup",
     "autoLoadLastModel": "Load the last model at startup", "requireLoginOnPC": "Require pairing on this PC too",
-    "checkUpdates": "Check for updates", "appUpdates": "Oracle updates", "digitalRain": "Background animation", "rainStrength": "Background animation", "sendWithEnter": "Send with Enter",
+    "checkUpdates": "Check for updates", "engineAutoUpdate": "Install llama.cpp updates by itself",
+    "appUpdates": "Oracle updates", "digitalRain": "Background animation", "rainStrength": "Background animation", "sendWithEnter": "Send with Enter",
     "keepAwake": "Keep this PC awake", "artifacts": "Artifacts", "memory": "Memory",
     "memoryAuto": "Updating the memory", "selfImprove": "Learning from feedback",
     "voice": "Voice typing", "voiceQuality": "Voice typing quality", "voiceLanguage": "The language you speak",
@@ -189,6 +203,8 @@ _SETTING_LABELS = {
     "councilSideBySide": "Run seats at the same time", "councilModelsAtOnce": "Models loaded at once",
     "folderAsk": "What Oracle asks about before changing files",
     "personality": "Oracle's personality", "personalityOn": "Oracle's personality",
+    "lendMachine": "Let my other machines use this one", "machineName": "This machine's name",
+    "lendMemory": "Lend this computer's memory too",
 }
 MSG_SCREEN_CONFIRM = "Oracle 2.0 asks before every action."
 MSG_PERSONALITY = (f"Oracle's personality must be text of at most {persona_mod.MAX_CHARS:,} characters.")
@@ -222,8 +238,10 @@ SCREEN_TICK_SECONDS = 60.0  # how often switched-on chats are checked for their 
 SCREEN_PURGE_SECONDS = 24 * 3600.0  # screenshots past their keep-days are removed once a day
 _MODEL_SETTINGS_KEYS = {
     "contextSize", "gpuLayers", "thinking", "temperature", "topP", "topK", "minP",
-    "presencePenalty", "vision", "systemPrompt",
+    "presencePenalty", "vision", "systemPrompt", "placement",
 }
+PLACEMENTS = ("auto", "local", "pool")
+RPC_RETRY_SECONDS = 600.0  # a llama.cpp build a lending machine couldn't get is tried again after this
 
 
 async def _test_pointer(model_id: str, messages: list[dict], on_delta: Any, *, extra: Optional[dict] = None) -> dict:
@@ -352,12 +370,15 @@ class App:
 
         self.installer = engine_mod.Installer(self.paths.engine_dir, self.paths.temp_dir)
         # Oracle's own updates, from its GitHub releases (see oracle/selfupdate.py).
-        self.updater = selfupdate.AppUpdater(self.paths.data_dir, self.paths.logs_dir, on_change=self._emit)
+        # On a Mac it quits Oracle once the update helper runs (on Windows, Setup closes it).
+        self.updater = selfupdate.AppUpdater(self.paths.data_dir, self.paths.logs_dir, on_change=self._emit,
+                                             quit_app=self.quit)
         self._app_update_quiet_since: Optional[float] = None
         self._app_update_retry_at = 0.0
         # Changes that wait until no reply is using the model (_after_work): key -> action.
         self._deferred: OrderedDict[str, Callable[[], Any]] = OrderedDict()
         self._deferred_task: Optional[asyncio.Task] = None
+        self._engine_update_quiet_since: Optional[float] = None  # llama.cpp's own automatic updates
         self.supervisor: Optional[llamasrv.Supervisor] = None
         self._supervisor_lock = asyncio.Lock()
         self._install_task: Optional[asyncio.Task] = None
@@ -506,6 +527,22 @@ class App:
         # recognised as Oracle's own after the port changes (--port).
         self.remote = remote_mod.RemoteManager(remote_mod.Tailscale(), cfg["port"],
                                                state_path=self.paths.remote_state)
+        # Machines (Oracle 2.9): the user's other machines lend this one their memory, or this
+        # one lends its memory to them. See oracle/cluster.py.
+        self._rpc_task: Optional[asyncio.Task] = None
+        self._rpc_installing: Optional[dict[str, Any]] = None  # {"tag", "progress"} while getting a build
+        self._rpc_failed: dict[str, tuple[float, str]] = {}  # tag -> (when, why) for builds that failed
+        self._pool_sig = ""  # the --rpc values in presets.ini when it was last written
+        self._pooled: set[str] = set()  # models presets.ini lets use the other machines
+        self.cluster = cluster_mod.Cluster(
+            self.paths.data_dir / "machines.json", data_dir=self.paths.data_dir, version=__version__,
+            hardware=lambda: self._hw,
+            engine=cluster_mod.EngineHooks(tag=self._engine_tag, backend=self._engine_backend,
+                                           rpc_folder=self._rpc_folder, want_build=self._want_rpc_build,
+                                           installing=lambda: dict(self._rpc_installing)
+                                           if self._rpc_installing else None,
+                                           problem=self._rpc_problem),
+            settings=lambda: self.config.get()["settings"], on_change=self._pool_changed, on_status=self._emit)
         self.gateway = None  # created in start()
 
     # ------------------------------------------------------------------
@@ -539,8 +576,9 @@ class App:
             self.updater.startup()  # did an update that was being installed arrive?
         except Exception:  # noqa: BLE001
             log.exception("reading the update state failed")
-        if not os.environ.get(selfupdate.DISABLE_ENV):
+        if not os.environ.get(selfupdate.DISABLE_ENV):  # (also llama.cpp's automatic updates)
             self._spawn(self._app_update_loop())
+            self._spawn(self._engine_update_loop())
         try:
             await self.project_store.start()  # files left waiting at the last exit are read now
         except Exception:  # noqa: BLE001 - Projects still open; reading starts with the next upload
@@ -549,6 +587,11 @@ class App:
         self.threads.start()  # threads that were at work when Oracle was closed go on
         self.keeper.start()
         self.lesson_book.start()
+        try:
+            await self.cluster.start()
+        except Exception:  # noqa: BLE001 - everything else works without the other machines
+            log.exception("starting the machines feature failed")
+        self._spawn(self.cluster.refresh_addresses())
         self._emit()
 
     async def stop(self) -> None:
@@ -595,6 +638,10 @@ class App:
         # begun to start again.
         await self._cancel_background(STOP_TASKS_SECONDS)
         await self._stop_supervisor(stopped)
+        try:
+            await asyncio.wait_for(self.cluster.stop(), 10)
+        except Exception:  # noqa: BLE001
+            log.exception("stopping the machines feature failed")
         if self._emit_handle is not None:
             self._emit_handle.cancel()
             self._emit_handle = None
@@ -706,6 +753,7 @@ class App:
             "voice": self.voice.status(),
             "speech": self.speech.status(),
             "appUpdate": self.updater.status(cfg["settings"].get("appUpdates", "auto")),
+            "machines": self.cluster.summary(),
         }
 
     def _features(self) -> list[str]:
@@ -1112,11 +1160,22 @@ class App:
         self._emit()
         self._install_task = self._spawn(self._install(backend))
 
-    async def _install(self, backend: str) -> None:
+    async def _install(self, backend: str, rel: Optional[engine_mod.Release] = None, *, auto: bool = False) -> None:
+        """Install llama.cpp ``rel`` (None: the newest) as build type ``backend``, then start it.
+
+        ``auto``: an automatic update (_engine_update_round). The model in use is loaded again only if
+        one was loaded (and doesn't use other machines, which first get the same build), a problem
+        is only logged, and a build that doesn't start is replaced by the one from before."""
+        before = dict(self.config.get()["engine"])
+        mid = self.config.get()["lastModelId"]
+        in_use = any(rm.status in ("loading", "loaded", "sleeping") for rm in self._router_models.values())
+        load_again = (in_use and mid not in self._pooled) if auto else True
         try:
             if not self._hw:
                 await self._detect_hardware()
-            rel = await self.installer.latest()
+            if rel is None:
+                rel = await self.installer.latest()
+            got = rel
 
             def progress(done: int, total: int, msg: str) -> None:
                 self._engine_status = {"state": "installing",
@@ -1124,12 +1183,31 @@ class App:
                 self._emit()
 
             inst = await self.installer.install(rel, backend, self._hw, progress)
+            if auto and _tag_num(inst.tag) <= _tag_num(str(before.get("tag") or "")):
+                # (The chosen release had no build of this type, and the older ones aren't newer.)
+                log.info("no newer llama.cpp build of this type than %s yet", before.get("tag"))
+                self._engine_status = {}
+                self._refresh_engine_status()
+                return
+            if auto and not self._nothing_going_on():
+                # Oracle got busy while it downloaded: switch (which restarts llama.cpp) another time.
+                # The build stays in its folder, so the next try doesn't download it again.
+                log.info("llama.cpp %s is ready; Oracle switches to it when it has nothing to do", inst.tag)
+                self._engine_next_try(ENGINE_BUSY_RETRY_SECONDS)
+                self._engine_status = {}
+                self._refresh_engine_status()
+                return
 
             def save(c: dict) -> None:
+                e = c["engine"]
                 # note: why another build than planned was installed ("" clears an older one).
-                c["engine"].update(tag=inst.tag, backend=inst.backend, serverPath=str(inst.server_path),
-                                   installedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), latest=rel.tag,
-                                   note=inst.note)
+                e.update(tag=inst.tag, backend=inst.backend, serverPath=str(inst.server_path),
+                         installedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), note=inst.note,
+                         autoFailed="", autoNextTry=0.0)
+                if _tag_num(got.tag) > _tag_num(e.get("latest", "")):
+                    e["latest"] = got.tag  # (an automatic update may install a build a day older than the newest)
+                if not auto:
+                    e["choice"] = backend
                 s = c["settings"]
                 if s["engineBackend"] == "custom" and not os.path.isfile(models_mod.clean_folder(s["enginePath"])):
                     s["engineBackend"] = "auto"  # the program chosen earlier is gone: use the new install
@@ -1137,18 +1215,64 @@ class App:
             self.config.update(save)
             self._engine_status = {}  # let refresh recompute details
             self._refresh_engine_status()
+            keep = [*self._rpc_folders(), *([before["serverPath"]] if auto and before.get("serverPath") else [])]
             try:
-                await asyncio.to_thread(self.installer.prune, 2)
+                await asyncio.to_thread(self.installer.prune, 2, protect=keep)
             except Exception:  # noqa: BLE001
                 log.warning("could not remove old llama.cpp builds", exc_info=True)
             await self._until_model_free()  # (the new llama.cpp starts once no reply is using the old one)
-            await self._restart_server(load_last=True)
+            await self._restart_server(load_last=load_again)
+            if auto and not self._stopping:
+                if self._server_running():
+                    log.info("llama.cpp %s was installed by itself and runs", inst.tag)
+                else:
+                    await self._engine_go_back(before, inst, load_last=load_again)
         except UserError as e:
-            self._install_failed(e.message)
+            if auto:
+                log.info("the automatic llama.cpp update didn't finish: %s", e.message)
+                self._engine_status = {}
+                self._refresh_engine_status()
+            else:
+                self._install_failed(e.message)
         except Exception:  # noqa: BLE001
             log.exception("llama.cpp install failed")
-            self._install_failed("Installing llama.cpp failed. Check your internet connection and try again. "
-                                 "Details are in Settings → Logs.")
+            if auto:
+                self._engine_status = {}
+                self._refresh_engine_status()
+            else:
+                self._install_failed("Installing llama.cpp failed. Check your internet connection and try again. "
+                                     "Details are in Settings → Logs.")
+
+    def _server_running(self) -> bool:
+        sup = self.supervisor
+        return sup is not None and sup.state == "running"
+
+    async def _engine_go_back(self, before: dict[str, Any], failed: engine_mod.Installed, *, load_last: bool) -> None:
+        """An automatic update installed a llama.cpp that doesn't start on this computer: use the build
+        from before again, don't install this one automatically again, and wait a week to try a newer one."""
+        prev = str(before.get("serverPath") or "")
+        if not prev or not await asyncio.to_thread(os.path.isfile, prev):
+            log.warning("llama.cpp %s didn't start after an automatic update, and the build from before is gone",
+                        failed.tag)
+            self.config.update(lambda c: c["engine"].update(autoFailed=failed.tag))
+            self._engine_next_try(ENGINE_UPDATE_EVERY)
+            return
+        old = str(before.get("tag") or "")
+        log.warning("llama.cpp %s didn't start after an automatic update: going back to %s", failed.tag, old)
+        note = (f"Oracle updated llama.cpp to {failed.tag} by itself, but it didn't start on this computer, so "
+                f"Oracle went back to {old or 'the build from before'}. It tries a newer one in a week.")
+        self.config.update(lambda c: c["engine"].update(
+            tag=old, backend=str(before.get("backend") or ""), serverPath=prev,
+            installedAt=str(before.get("installedAt") or ""), note=note, autoFailed=failed.tag))
+        self._engine_next_try(ENGINE_UPDATE_EVERY)
+        self._engine_status = {}
+        self._refresh_engine_status()
+        await self._restart_server(load_last=load_last)
+        try:
+            await asyncio.to_thread(self.installer.remove, failed.tag, failed.backend,
+                                    protect=[*self._rpc_folders(), prev])
+        except Exception:  # noqa: BLE001
+            log.warning("could not remove llama.cpp %s", failed.tag, exc_info=True)
 
     def _install_failed(self, message: str) -> None:
         """After a failed install or update: an older llama.cpp that is still there keeps
@@ -1175,6 +1299,71 @@ class App:
                 except Exception:  # noqa: BLE001
                     log.info("update check failed", exc_info=True)
             await asyncio.sleep(3600)
+
+    async def _engine_update_loop(self) -> None:
+        await asyncio.sleep(APP_UPDATE_FIRST_CHECK)
+        while True:
+            try:
+                await self._engine_update_round()
+            except Exception:  # noqa: BLE001 - one bad round must not end the updates for good
+                log.exception("the llama.cpp update round failed")
+            await asyncio.sleep(APP_UPDATE_TICK)
+
+    def _engine_update_due(self, now: float) -> bool:
+        """Is it time for llama.cpp to update itself (once Oracle is quiet)? See ENGINE_UPDATE_EVERY.
+        Only a llama.cpp Oracle installed updates itself, not one chosen by hand."""
+        cfg = self.config.get()
+        s, e = cfg["settings"], cfg["engine"]
+        if not (s["checkUpdates"] and s["engineAutoUpdate"]) or s["engineBackend"] == "custom":
+            return False
+        if self._server_path_override or self._engine_status.get("state") != "ready":
+            return False
+        if self._install_task is not None and not self._install_task.done():
+            return False
+        if not e["tag"] or not e["serverPath"] or self._server_path() != e["serverPath"]:
+            return False
+        if _tag_num(e["latest"]) <= _tag_num(e["tag"]):
+            return False  # the daily check knows nothing newer
+        if now - engine_mod.iso_seconds(e["installedAt"]) < ENGINE_UPDATE_EVERY:
+            return False
+        # (A next try more than a week away means the clock was changed: don't wait for it.)
+        return not 0 < float(e["autoNextTry"]) - now <= ENGINE_UPDATE_EVERY
+
+    def _engine_next_try(self, seconds: float) -> None:
+        when = time.time() + seconds
+        self.config.update(lambda c: c["engine"].update(autoNextTry=when))
+
+    async def _engine_update_round(self, now: Optional[float] = None) -> None:
+        """One minute of llama.cpp's automatic updates: when it is time (_engine_update_due) and
+        Oracle has been quiet for APP_UPDATE_QUIET_SECONDS, install the newest build that has been
+        out for ENGINE_SETTLE_SECONDS, as the build type last chosen by hand (or the recommended one)."""
+        now = time.time() if now is None else now
+        if not self._engine_update_due(now) or not self._quiet_for_update() or self.updater.installing:
+            self._engine_update_quiet_since = None
+            return
+        if self._engine_update_quiet_since is None:
+            self._engine_update_quiet_since = now
+            return
+        if now - self._engine_update_quiet_since < APP_UPDATE_QUIET_SECONDS:
+            return
+        self._engine_update_quiet_since = None
+        self._engine_next_try(ENGINE_UPDATE_RETRY_SECONDS)
+        try:
+            newest = await self.installer.latest(ENGINE_RELEASES_LOOKED_AT)
+        except UserError as e:
+            log.info("no automatic llama.cpp update: %s", e.message)
+            return
+        e = self.config.get()["engine"]
+        rel = engine_mod.settled_release(newest, now - ENGINE_SETTLE_SECONDS)
+        if rel is None or _tag_num(rel.tag) <= _tag_num(e["tag"]) or rel.tag == e["autoFailed"]:
+            return  # nothing newer has been out for a day (the next try is tomorrow)
+        if (self._install_task is not None and not self._install_task.done()) or not self._quiet_for_update():
+            return
+        backend = e["choice"] if e["choice"] in ("cuda", "vulkan", "cpu", "hip", "sycl") else "auto"
+        log.info("updating llama.cpp from %s to %s by itself (Oracle has been quiet)", e["tag"], rel.tag)
+        self._engine_status = {"state": "installing", "progress": 0.0, "message": f"Updating llama.cpp to {rel.tag}…"}
+        self._emit()
+        self._install_task = self._spawn(self._install(backend, rel, auto=True))
 
     # ------------------------------------------------------------------
     # Oracle's own updates
@@ -1232,14 +1421,16 @@ class App:
 
     def _quiet_for_update(self) -> bool:
         """Nothing is going on that an update (which restarts Oracle) would cut short."""
+        return self._nothing_going_on() and self._engine_status.get("state") != "installing"
+
+    def _nothing_going_on(self) -> bool:
+        """No reply, thread, screen run or model download is under way."""
         if self.chat_manager.busy() or not self.threads.idle() or self.screen.locked():
             return False
         if self._model_busy() or self.voice.used_within(VOICE_RECENT_SECONDS) \
                 or self.speech.used_within(VOICE_RECENT_SECONDS):
             return False
-        if any(d.get("state") == "downloading" for d in self._downloads.values()):
-            return False
-        return self._engine_status.get("state") != "installing"
+        return not any(d.get("state") == "downloading" for d in self._downloads.values())
 
     async def _app_update_loop(self) -> None:
         await asyncio.sleep(APP_UPDATE_FIRST_CHECK)
@@ -1462,6 +1653,17 @@ class App:
         has_gpu = backend not in ("cpu", "")
         entries: list[llamasrv.PresetEntry] = []
         seen: set[str] = set()
+        # The user's other machines (oracle.cluster): a model that doesn't fit here well uses
+        # them through --rpc (or one the user put there, or kept here, by hand).
+        rpc = ",".join(self.cluster.endpoints())
+        lent = self.cluster.lent_bytes()
+        pooled: set[str] = set()
+
+        def pool(mid: str, s: ModelSettings, size: int, moe: bool, args: dict[str, str]) -> dict[str, str]:
+            if rpc and self._use_pool(s, size, moe, lent):
+                pooled.add(mid)
+                return {**args, "rpc": rpc}
+            return args
 
         def add(entry: llamasrv.PresetEntry) -> bool:
             try:
@@ -1478,6 +1680,7 @@ class App:
             s: ModelSettings = cfg["models"].get(m.id, {})
             args = llamasrv.build_args(s, backend, m.context_max, has_gpu,
                                        models_mod.auto_context(m.context_max, self._hw))
+            args = pool(m.id, s, m.size_bytes, m.moe, args)
             mmproj = m.mmproj if (m.mmproj and s.get("vision", True)) else ""
             # (llama.cpp finds the other shards of a split model itself from the first one's name.)
             if add(llamasrv.PresetEntry(id=m.id, model=m.path, mmproj=mmproj, args=args)):
@@ -1489,18 +1692,27 @@ class App:
                 m.usable = False
                 m.problem = ("llama.cpp can't read this model's file path. Rename the file or folder so the path "
                              "has no ; or # and no unusual characters, then rescan.")
-        for mid, s in cfg["models"].items():
-            if mid in seen or not _is_download_id(mid):
-                continue
+        downloads = [mid for mid in dict.fromkeys([*cfg["models"], *cfg.get("downloaded", []),
+                                                   *self._router_models])
+                     if mid not in seen and _is_download_id(mid)]
+        for mid in downloads:
+            s = cfg["models"].get(mid, {})
             # A downloaded model gets a section only for settings that must be set when it loads.
             # Such a section makes llama.cpp list it as a "preset" model from its next start on
             # (delete_model copes with that); sampling settings are sent with each request instead.
             args = _cache_load_args(s, backend, has_gpu, models_mod.auto_context(0, self._hw))
+            if rpc:
+                cat = models_mod.catalog_entry(mid)
+                hit = self._sizes.get(mid)
+                size = hit[1] if hit else int(cat.get("sizeBytes", 0)) if cat else 0
+                moe = "a3b" in mid.lower() or "moe" in mid.lower() or bool(cat and "moe" in cat.get("tags", []))
+                args = pool(mid, s, size, moe, args)
             if args:
                 add(llamasrv.PresetEntry(id=mid, args=args))
         global_args = self._global_preset_args(backend, has_gpu)
         sig = repr((sorted(global_args.items()), [(e.id, e.model, e.mmproj, sorted(e.args.items()))
                                                   for e in entries]))
+        self._pooled = {e.id for e in entries if e.id in pooled}
         try:
             llamasrv.write_preset(str(self.paths.preset), global_args, entries)
         except ValueError as e:
@@ -1770,9 +1982,11 @@ class App:
     async def models(self) -> list[Model]:
         cfg = self.config.get()
         current = cfg["lastModelId"]
+        lent = self.cluster.lent_bytes()
         out: dict[str, Model] = {}
         for m in self._local:
-            fit, fit_text = models_mod.fit_verdict(m.size_bytes, m.moe, self._hw) if self._hw else ("unknown", "")
+            fit, fit_text = (models_mod.fit_verdict(m.size_bytes, m.moe, self._hw, lent) if self._hw
+                             else ("unknown", ""))
             out[m.id] = {
                 "id": m.id, "name": m.name, "quant": m.quant, "params": m.params, "arch": m.arch,
                 "sizeBytes": m.size_bytes, "contextMax": m.context_max, "vision": bool(m.mmproj),
@@ -1789,7 +2003,8 @@ class App:
                 size = _file_size(rm.path) or await self._download_size(mid)
                 cat = models_mod.catalog_entry(mid)
                 moe = "a3b" in mid.lower() or "moe" in mid.lower() or bool(cat and "moe" in cat.get("tags", []))
-                fit, fit_text = models_mod.fit_verdict(size, moe, self._hw) if (self._hw and size) else ("unknown", "")
+                fit, fit_text = (models_mod.fit_verdict(size, moe, self._hw, lent) if (self._hw and size)
+                                 else ("unknown", ""))
                 # Downloads are "cache" models whatever the router's source says: a preset section
                 # with the same name (a setting that applies when the model loads) makes llama.cpp
                 # call it "preset", but it is still Oracle's download.
@@ -1809,6 +2024,7 @@ class App:
             if rm.context_length and not entry.get("contextMax"):
                 entry["contextMax"] = rm.context_length
         for mid, entry in out.items():
+            entry["pooled"] = mid in self._pooled  # type: ignore[typeddict-unknown-key]
             tools = self.caps.known_tools(mid)
             if tools is not None:
                 entry["tools"] = tools
@@ -2038,6 +2254,10 @@ class App:
                 log.warning("loading %s: the models before it didn't unload in time", model_id)
                 return False, None
             self._dismissed.pop(model_id, None)  # from here on, a failure of this model is a real one
+            # The other machines may have come or gone since presets.ini was written (it is not
+            # rewritten while a model runs: llama.cpp would unload it). Nothing runs now.
+            if await asyncio.to_thread(self._write_presets):
+                await self._refresh_router_models(reload=True)
             try:
                 started = await client.load(model_id)
             except llamasrv.ModelLimitReached:
@@ -2396,9 +2616,155 @@ class App:
                 await self._refresh_router_models(reload=True)
             self._emit()
 
+    # ------------------------------------------------------------------
+    # machines (oracle.cluster)
+    # ------------------------------------------------------------------
+
+    def _use_pool(self, s: ModelSettings, size: int, moe: bool, lent: int) -> bool:
+        """Does a model run across the other machines? "pool" and "local" say so; "auto" (the
+        default) uses them when it wouldn't run well on this machine alone. An MoE model that
+        fits here with its experts on the CPU stays here: that is quick, the network is not."""
+        placement = (s or {}).get("placement") or "auto"
+        if placement in ("local", "pool"):
+            return placement == "pool"
+        if not size or not self._hw or not lent:
+            return False
+        here, _ = models_mod.fit_verdict(size, moe, self._hw)
+        return not (here == "gpu" or (moe and here in ("partial", "cpu")))
+
+    def _pool_changed(self) -> None:
+        """The machines a model can use changed: write presets.ini again now, unless a model is
+        running (llama.cpp would unload one whose section changed); then it is done right before
+        the next load (_switch_to)."""
+        if not self._stopping:
+            self._spawn(self._apply_pool())
+
+    async def _apply_pool(self) -> None:
+        if any(rm.status in _RUNNING for rm in self._router_models.values()):
+            self._emit()
+            return
+        if await asyncio.to_thread(self._write_presets) and self._router_client() is not None:
+            await self._refresh_router_models(reload=True)
+        self._emit()
+
+    def _engine_tag(self) -> str:
+        """The llama.cpp build this machine runs ("b8492"), "" for a program chosen by hand."""
+        cfg = self.config.get()
+        if cfg["settings"].get("engineBackend") == "custom":
+            return ""
+        tag = str(cfg["engine"].get("tag") or "")
+        return tag if re.fullmatch(r"b\d+", tag) else ""
+
+    def _engine_backend(self) -> str:
+        return str(self.config.get()["engine"].get("backend") or "")
+
+    def _rpc_folder(self, tag: str) -> Optional[Path]:
+        """A folder of llama.cpp build ``tag`` here (one with rpc-server first, then this machine's
+        own build type), or None."""
+        try:
+            builds = [i for i in self.installer.list_installed() if i.tag == tag]
+        except OSError:
+            return None
+        backend = self._engine_backend()
+        builds.sort(key=lambda i: (cluster_mod.find_rpc_server(i.dir) is None, i.backend != backend))
+        return builds[0].dir if builds else None
+
+    def _rpc_folders(self) -> list[Path]:
+        """Builds the machines that use this one need (prune must keep them)."""
+        out = []
+        for tag in set(self.cluster.user_tags.values()):
+            folder = self._rpc_folder(tag)
+            if folder is not None:
+                out.append(folder)
+        return out
+
+    def _rpc_problem(self, tag: str) -> str:
+        failed = self._rpc_failed.get(tag)
+        if failed and time.monotonic() - failed[0] < RPC_RETRY_SECONDS:
+            return failed[1]
+        return ""
+
+    def _want_rpc_build(self, tag: str) -> None:
+        """A machine that uses this one runs llama.cpp ``tag``: get the same build (in the
+        background; this machine's own llama.cpp stays as it is)."""
+        if self._stopping or (self._rpc_task is not None and not self._rpc_task.done()):
+            return
+        if self._install_task is not None and not self._install_task.done():
+            return  # (this machine is installing its own llama.cpp: asked again in a few seconds)
+        if self._rpc_problem(tag):
+            return
+        self._rpc_task = self._spawn(self._get_rpc_build(tag))
+
+    async def _get_rpc_build(self, tag: str) -> None:
+        self._rpc_installing = {"tag": tag, "progress": 0.0}
+        self._emit()
+        try:
+            if not self._hw:
+                await self._detect_hardware()
+            rel = await self.installer.release(tag)
+
+            def progress(done: int, total: int, _msg: str) -> None:
+                self._rpc_installing = {"tag": tag, "progress": round(done / total, 3) if total else 0.0}
+                self._emit()
+
+            inst = await self.installer.install(rel, self._engine_backend() or "auto", self._hw, progress)
+            if cluster_mod.find_rpc_server(inst.dir) is None:
+                self._rpc_failed[tag] = (time.monotonic(), f"llama.cpp {tag} for this computer has no RPC helper "
+                                                           "program (rpc-server).")
+            log.info("llama.cpp %s is ready for the machines that use this one", tag)
+        except UserError as e:
+            self._rpc_failed[tag] = (time.monotonic(), e.message)
+            log.warning("getting llama.cpp %s for another machine failed: %s", tag, e.message)
+        except Exception:  # noqa: BLE001
+            log.exception("getting llama.cpp %s for another machine failed", tag)
+            self._rpc_failed[tag] = (time.monotonic(), "Getting llama.cpp failed. Details are in Settings → Logs.")
+        finally:
+            self._rpc_installing = None
+            self._emit()
+
+    def machines(self, *, from_pc: bool) -> dict[str, Any]:
+        out = self.cluster.view(from_pc=from_pc)
+        out["models"] = sorted(self._pooled)
+        return out
+
+    async def search_machines(self, *, from_pc: bool) -> dict[str, Any]:
+        await asyncio.gather(self.cluster.search(), self.cluster.refresh_addresses())
+        return self.machines(from_pc=from_pc)
+
+    async def add_machine(self, address: str, code: str) -> dict[str, Any]:
+        await self.cluster.add(address, code)
+        return self.machines(from_pc=True)
+
+    async def remove_machine(self, machine_id: str) -> dict[str, Any]:
+        await self.cluster.remove(machine_id)
+        return self.machines(from_pc=True)
+
+    async def set_machine_enabled(self, machine_id: str, enabled: bool) -> dict[str, Any]:
+        await self.cluster.set_enabled(machine_id, enabled)
+        return self.machines(from_pc=True)
+
+    async def open_machine_pairing(self) -> dict[str, Any]:
+        await self.cluster.refresh_addresses()
+        await self.cluster.open_pairing()
+        return self.machines(from_pc=True)
+
+    async def close_machine_pairing(self) -> dict[str, Any]:
+        self.cluster.close_pairing()
+        return self.machines(from_pc=True)
+
+    async def forget_machine_user(self, machine_id: str) -> dict[str, Any]:
+        if machine_id not in self.cluster.store.users:
+            raise NotFound("That machine can't use this one any more.")
+        await self.cluster.remove_user(machine_id)
+        return self.machines(from_pc=True)
+
+    async def clear_machine_cache(self) -> dict[str, Any]:
+        await self.cluster.clear_cache()
+        return self.machines(from_pc=True)
+
     async def catalog(self) -> list[CatalogEntry]:
         installed = {m["id"] for m in await self.models()}
-        return models_mod.catalog_for(self._hw, installed)
+        return models_mod.catalog_for(self._hw, installed, self.cluster.lent_bytes())
 
     async def download_model(self, model_id: str) -> None:
         model_id = (model_id or "").strip()
@@ -3657,8 +4023,8 @@ class App:
                 raise UserError("no model is loaded. Load one, then save the report again.")
 
         async def pc_check() -> list[str]:
-            if sys.platform != "win32" and not self.screen_testing:
-                raise UserError("screen control works on Windows only.")
+            if sys.platform not in ("win32", "darwin") and not self.screen_testing:
+                raise UserError("screen control works on Windows and macOS only.")
             result = await self.screen.check_pc()
             found["scaling"] = result.get("scaling") or 0
             return [result.get("message") or ("Pass" if result.get("ok") else "Fail"),
@@ -3666,8 +4032,8 @@ class App:
 
         async def model_test() -> list[str]:
             need_model()
-            if sys.platform != "win32" and not self.screen_testing:
-                raise UserError("screen control works on Windows only.")
+            if sys.platform not in ("win32", "darwin") and not self.screen_testing:
+                raise UserError("screen control works on Windows and macOS only.")
             result = await self.screen_test()
             return [str(result.get("message") or ""),
                     f"Hits: {result.get('hits', 0)} of {result.get('total', 0)} · "
@@ -3793,6 +4159,10 @@ class App:
             self.voice.settings_changed()
         if any(new.get(k) != old.get(k) for k in ("talk", "speakVoice", "speakSpeed")):
             self.speech.settings_changed()
+        if any(new.get(k) != old.get(k) for k in ("lendMachine", "machineName", "lendMemory")):
+            await self.cluster.apply_settings()
+            for link in self.cluster.links.values():
+                link.poke()  # (the other machines learn the new name with the next question)
         if (new["idleUnloadMinutes"] != old["idleUnloadMinutes"]
                 or (new["engineBackend"] == "custom") != (old["engineBackend"] == "custom")
                 or new.get("enginePath") != old.get("enginePath")
@@ -3870,6 +4240,10 @@ class App:
             elif key == "councilLineups":
                 # (a client may send only the styles it changes; the others keep their lineups)
                 v = council_mod.clean_lineups(v, strict=True, old=old.get("councilLineups"))
+            elif key == "machineName":
+                if not isinstance(v, str):
+                    raise UserError("This machine's name must be text.")
+                v = cluster_mod.clean_name(v)
             elif key == "enginePath":
                 if not isinstance(v, str):
                     raise UserError("The llama.cpp program path must be text.")
@@ -3893,8 +4267,9 @@ class App:
         """Show the real "start with Windows" state (the user can also switch it
         off in Task Manager → Startup apps, which Oracle must respect). When it is on but
         starts another copy of Oracle (e.g. one that was moved or deleted), it is pointed
-        at the command this copy registers."""
-        if sys.platform == "win32":
+        at the command this copy registers. On a Mac: the LaunchAgent, which the person can
+        also remove in System Settings → General → Login Items."""
+        if sys.platform in ("win32", "darwin"):
             from oracle import winsys
             try:
                 if winsys.is_frozen():
@@ -3907,7 +4282,7 @@ class App:
             self.tray.set_start_at_login(bool(self.config.get()["settings"]["startAtLogin"]))
 
     def _apply_start_at_login(self, enabled: bool) -> None:
-        if sys.platform != "win32":
+        if sys.platform not in ("win32", "darwin"):
             return
         from oracle import winsys
         try:
@@ -4142,5 +4517,11 @@ def _clean_model_settings(s: dict) -> ModelSettings:
             v = bool(v)
         elif k == "systemPrompt":
             v = str(v)[:20000]
+        elif k == "placement":
+            v = str(v).lower()
+            if v not in PLACEMENTS:
+                raise UserError('Where the model runs must be "auto", "local" or "pool".')
+            if v == "auto":
+                continue  # (the default)
         out[k] = v
     return out  # type: ignore[return-value]

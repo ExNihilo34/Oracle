@@ -140,6 +140,9 @@ Dev-only helpers for tests (all POST, except the two GETs above):
                                         missing). kind=fixed: the owner installed the runtime, so
                                         the next POST /api/server/restart ("Try again") starts
                                         llama.cpp; until then a restart ends in the same problem
+    /__preview/engine-went-back         llama.cpp updated itself to a build that didn't start here, so
+                                        Oracle went back to the one before (the note under the path);
+                                        ?clear=1 takes the note away again
     /__preview/remote-conflict?kind=K   Tailscale mode, with something else already shared on the
                                         PC's Tailscale address (RemoteStatus.conflict): leftover
                                         (nothing runs there any more), running (a program does),
@@ -147,6 +150,10 @@ Dev-only helpers for tests (all POST, except the two GETs above):
                                         window: can't be replaced), full (no port left to keep
                                         both), refuse (Tailscale refuses to remove it), changed
                                         (something else is there by the time "replace" arrives)
+    /__preview/machines?kind=K          Settings → Machines: none (no machines paired), paired (a Mac mini
+                                        ready and a MacBook Air that can't be reached), lending (this
+                                        machine lends itself and a PC uses it now). "Add a machine"
+                                        finds two machines; any six-digit code pairs except 000 000
     /__preview/web?state=S              how the search services did: ok, resting (DuckDuckGo turned
                                         Oracle away until 14:30) or offline (nothing answers)
     /__preview/find?kind=K&seconds=N    how the search for models on the PC ends from now on: found
@@ -243,6 +250,10 @@ def loud_seconds(pcm: bytes) -> float:
             loud += 1
     return loud * 0.03
 
+# What Oracle says when an automatic llama.cpp update went back (oracle/app.py, _engine_go_back).
+ENGINE_WENT_BACK = ("Oracle updated llama.cpp to b13020 by itself, but it didn't start on this computer, so "
+                    "Oracle went back to b12939. It tries a newer one in a week.")
+
 # What only the PC may do (the same words as oracle/gateway/server.py).
 PC_ONLY_SETTINGS = {
     "enginePath": "The llama.cpp program path",
@@ -251,6 +262,7 @@ PC_ONLY_SETTINGS = {
     "requireLoginOnPC": "“Require pairing on this PC”",
     "startAtLogin": "“Start with Windows”",
     "appUpdates": "How Oracle updates itself",
+    "engineAutoUpdate": "How llama.cpp updates itself",
     "webSearch": "Web search",
     "webSearchDefault": "“Web search in new chats”",
     "searxngUrl": "The address of your own search service",
@@ -262,7 +274,12 @@ PC_ONLY_SETTINGS = {
     "voiceDevice": "Where voice typing runs",
     "folderAsk": "What Oracle asks about before changing files",
     "codeRun": "“Run programs”",
+    "lendMachine": "Lending this machine to your other machines",
+    "machineName": "This machine's name",
+    "lendMemory": "Lending this computer's memory",
 }
+MSG_PC_ONLY_MACHINES = ("For your security, machines can only be added, removed or switched on and off on the "
+                        "machine itself.")
 MSG_PC_ONLY_APP_UPDATE = ("Installing an Oracle update restarts Oracle, so it can only be started on the PC "
                           "itself. With automatic updates on, Oracle installs it by itself when it isn't busy.")
 MSG_PC_ONLY_CODES = ("For your security, pairing codes can only be made on the PC itself: "
@@ -2569,9 +2586,87 @@ def add_own_routes(routes: web.RouteTableDef, fake: Any) -> None:
         return web.json_response({"reminder": fake.reminder_out(r) if r else None})
 
 
-class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
+class MachinesFake:
+    """Settings → Machines (oracle.cluster): this machine, the machines it uses, the ones using it."""
+
+    THIS_ID = "a" * 32
+
+    def machines_init(self) -> None:
+        self.machine_list: list[dict[str, Any]] = []
+        self.machine_users: list[dict[str, Any]] = []
+        self.machine_found: list[dict[str, Any]] = []
+        self.machine_pairing: dict[str, Any] = {"open": False}
+        self.machine_pairing_until = 0.0
+        self.machine_cache = 0
+        self.machine_used_by: list[str] = []
+
+    @staticmethod
+    def fake_machine(name: str, address: str, *, state: str = "ready", gb: int = 48,
+                     label: str = "Apple M5 Pro") -> dict[str, Any]:
+        texts = {"ready": "Ready", "offline": f"{name} doesn't answer.", "paused": "Not used: switched off here.",
+                 "busy": "Busy: another machine is using it."}
+        return {"id": uuid.uuid4().hex, "name": name, "os": "macos", "address": address, "enabled": state != "paused",
+                "online": state != "offline", "state": state, "stateText": texts.get(state, state), "rttMs": 1.2,
+                "memory": {"bytes": gb << 30, "kind": "apple", "label": label, "ramBytes": (gb * 4 // 3) << 30},
+                "installing": None, "version": VERSION, "pairedAt": now_iso(), "lastSeen": time.time()}
+
+    def machines_view(self, *, from_pc: bool) -> dict[str, Any]:
+        ready = [m for m in self.machine_list if m["state"] in ("ready", "working")]
+        mine = 8 << 30  # (the graphics card; lent: + 70% of the RAM with "Lend this computer's memory too")
+        lends = mine + (int((32 << 30) * 0.7) if self.settings.get("lendMemory") is True else 0)
+        lent = sum(m["memory"]["bytes"] for m in ready)
+        if self.machine_pairing.get("open"):
+            left = int(self.machine_pairing_until - time.time())
+            if left <= 0:
+                self.machine_pairing = {"open": False}
+            else:
+                self.machine_pairing["secondsLeft"] = left
+        out = {
+            "this": {"id": self.THIS_ID, "name": self.settings.get("machineName") or "GAMING-PC", "os": "windows",
+                     "memory": {"bytes": lends, "kind": "gpu+ram" if lends > mine else "gpu",
+                                "label": "NVIDIA GeForce RTX 4060" + (" + memory" if lends > mine else ""),
+                                "ramBytes": 32 << 30},
+                     "lending": self.settings.get("lendMachine") is True, "lendingError": "",
+                     "usedBy": list(self.machine_used_by), "port": 8486,
+                     "addresses": ["192.168.1.20"] if from_pc else [], "cacheBytes": self.machine_cache,
+                     "canLendMemory": True, "lendMemory": self.settings.get("lendMemory") is True,
+                     "ramBytes": 32 << 30},
+            "machines": copy.deepcopy(self.machine_list),
+            "users": copy.deepcopy(self.machine_users),
+            "found": copy.deepcopy(self.machine_found),
+            "pool": {"bytes": mine + lent, "thisBytes": mine, "lentBytes": lent, "ready": len(ready)},
+            "tag": "b12939",
+            "models": ["unsloth/Qwen3-235B-A22B-Instruct-2507-GGUF:Q3_K_M"] if ready else [],
+        }
+        if from_pc:
+            out["pairing"] = dict(self.machine_pairing)
+        return out
+
+    def machines_summary(self) -> dict[str, Any]:
+        ready = [m for m in self.machine_list if m["state"] in ("ready", "working")]
+        return {"lending": self.settings.get("lendMachine") is True, "usedBy": list(self.machine_used_by),
+                "paired": len(self.machine_list), "ready": len(ready),
+                "lentBytes": sum(m["memory"]["bytes"] for m in ready), "pairing": bool(self.machine_pairing.get("open"))}
+
+    def machines_scenario(self, kind: str) -> None:
+        self.machines_init()
+        if kind in ("paired", "lending"):
+            self.machine_list = [self.fake_machine("Mac mini", "192.168.1.31"),
+                                 self.fake_machine("MacBook Air", "192.168.1.32", state="offline", gb=16,
+                                                   label="Apple M4")]
+            self.machine_cache = 0
+        if kind == "lending":
+            self.settings["lendMachine"] = True
+            self.machine_users = [{"id": "c" * 32, "name": "Studio PC", "os": "windows", "pairedAt": now_iso(),
+                                   "active": True}]
+            self.machine_used_by = ["Studio PC"]
+            self.machine_cache = 23 << 30
+
+
+class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
     def __init__(self, *, first_run: bool, unauth: bool, remote: bool = False) -> None:
         self.remote_view = remote  # every browser is another device unless its page said ?as=pc
+        self.machines_init()
         self.tokens: dict[str, str] = {}  # token -> device id
         # code -> {"expires": unix time, "api": API keys only}
         self.pair_codes: dict[str, dict[str, Any]] = {PAIR_FIXED: {"expires": time.time() + 10 * 365 * 86400, "api": False}}
@@ -2603,11 +2698,15 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
             "modelFolders": ["C:\\Users\\Alex\\Models", "C:\\Users\\Alex\\.lmstudio\\models", "C:\\Users\\Alex\\Downloads"],
             "remoteMode": "off",
             "keepAwake": True,
+            "lendMachine": False,
+            "machineName": "",
+            "lendMemory": False,
             "requireLoginOnPC": unauth,
             "idleUnloadMinutes": 0,
             "engineBackend": "auto",
             "enginePath": "",
             "checkUpdates": True,
+            "engineAutoUpdate": True,
             "appUpdates": "auto",
             "digitalRain": True,
             "rainStrength": "quiet",
@@ -3255,6 +3354,7 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
             **({"speech": self.speech_status()} if "talk" in self.features else {}),
             **({"appUpdate": {**self.app_update, "mode": self.settings.get("appUpdates", "auto")}}
                if "appUpdate" in self.features else {}),
+            "machines": self.machines_summary(),
         }
 
     def speech_status(self) -> dict[str, Any]:
@@ -3320,7 +3420,9 @@ class Fake(ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFake):
             await asyncio.sleep(RESOLVE_SECONDS)
             if how == "replace" and kind == "refuse":
                 self.remote = before
-                self.emit()
+                # The refusal gets to the page before the news that the status is back to the
+                # choice (as it can with the real thing): "Turning on…" is still the latest there.
+                asyncio.get_running_loop().call_later(0.4, self.emit)
                 return err("Tailscale refused to remove the other share (access denied). "
                            "Try again from your own Windows account.")
             if how == "replace" and kind == "changed":  # not what the page showed any more: left alone
@@ -4084,6 +4186,14 @@ def create_app(fake: Fake) -> web.Application:
             fake.vc_runtime_ok = True  # (llama.cpp stays stopped until it is started again)
         else:
             fake.engine_problem = kind
+        return web.json_response({})
+
+    @routes.post("/__preview/engine-went-back")
+    async def engine_went_back(request):
+        fake.engine = {k: v for k, v in fake.engine.items() if k != "message"}
+        if not request.query.get("clear"):
+            fake.engine.update(state="ready", message=ENGINE_WENT_BACK)
+        fake.emit()
         return web.json_response({})
 
     @routes.post("/__preview/remote-conflict")
@@ -5545,7 +5655,10 @@ def create_app(fake: Fake) -> web.Application:
             fake.stop_screen("setting")
             fake.screen_armed.clear()
         fake.settings.update(changed)
-        if "screenControl" in changed or any(k.startswith(("voice", "speak", "talk")) for k in changed):
+        if ("screenControl" in changed or "lendMachine" in changed
+                or any(k.startswith(("voice", "speak", "talk")) for k in changed)):
+            if changed.get("lendMachine") is False:
+                fake.machine_pairing = {"open": False}
             fake.emit()
         if "modelFolders" in changed:  # as in Oracle: new folders are read at once
             fake.rescan_soon()
@@ -5670,6 +5783,134 @@ def create_app(fake: Fake) -> web.Application:
             fake.remote = {"mode": "off", "state": "off", "message": "Only this PC can use Oracle."}
         fake.emit()
         return web.json_response(fake.remote)
+
+    # ---- machines (oracle.cluster) ------------------------------------------------------
+
+    @routes.post("/__preview/machines")
+    async def preview_machines(request):
+        kind = request.query.get("kind", "paired")
+        if kind not in ("none", "paired", "lending"):
+            return err("kind: none, paired or lending")
+        fake.machines_scenario(kind)
+        fake.emit()
+        return web.json_response(fake.machines_view(from_pc=True))
+
+    @routes.get("/api/machines")
+    async def machines_get(request):
+        return web.json_response(fake.machines_view(from_pc=from_pc(request)))
+
+    @routes.post("/api/machines/search")
+    async def machines_search(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_MACHINES)) is not None:
+            return refused
+        await asyncio.sleep(1.0)
+        paired = {m["address"] for m in fake.machine_list}
+        fake.machine_found = [f for f in (
+            {"id": "d" * 32, "name": "Mac mini", "os": "macos", "address": "192.168.1.31", "pairing": True},
+            {"id": "e" * 32, "name": "MacBook Air", "os": "macos", "address": "192.168.1.32", "pairing": False},
+        ) if f["address"] not in paired]
+        return web.json_response(fake.machines_view(from_pc=True))
+
+    @routes.post("/api/machines")
+    async def machines_add(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_MACHINES)) is not None:
+            return refused
+        data = await body(request)
+        address = str(data.get("address") or "").strip()
+        digits = "".join(ch for ch in str(data.get("code") or "") if ch.isdigit())
+        if not address:
+            return err("Type the other machine's address, or pick it from the list.")
+        if len(digits) != 6:
+            return err("Type the six-digit code shown on the other machine.")
+        await asyncio.sleep(0.8)
+        found = next((f for f in fake.machine_found if f["address"] == address), None)
+        name = found["name"] if found else address.split(".")[0]
+        if found is None and not address.startswith("192.168."):
+            return err(f"Oracle couldn't reach {address}. Check that the other machine is on, runs Oracle "
+                       "and is on the same network.", 502)
+        if digits == "000000":
+            return err(f"That code isn't right. Check the code shown on {name} and try again.", 403)
+        gb, label = (16, "Apple M4") if "Air" in name else (48, "Apple M5 Pro")
+        fake.machine_list.append(fake.fake_machine(name, address, gb=gb, label=label))
+        fake.machine_found = [f for f in fake.machine_found if f["address"] != address]
+        fake.emit()
+        return web.json_response(fake.machines_view(from_pc=True), status=201)
+
+    def machine_named(mid: str) -> dict[str, Any] | None:
+        return next((m for m in fake.machine_list if m["id"] == mid), None)
+
+    @routes.patch("/api/machines/{mid}")
+    async def machines_update(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_MACHINES)) is not None:
+            return refused
+        m = machine_named(request.match_info["mid"])
+        if m is None:
+            return err("That machine isn't paired any more.", 404)
+        enabled = (await body(request)).get("enabled")
+        if not isinstance(enabled, bool):
+            return err("“enabled” must be true or false.")
+        m["enabled"] = enabled
+        if not enabled:
+            m["state"], m["stateText"] = "paused", "Not used: switched off here."
+        elif m["online"]:
+            m["state"], m["stateText"] = "ready", "Ready"
+        else:
+            m["state"], m["stateText"] = "offline", f"{m['name']} doesn't answer."
+        fake.emit()
+        return web.json_response(fake.machines_view(from_pc=True))
+
+    @routes.delete("/api/machines/pairing")
+    async def machines_pairing_end(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_MACHINES)) is not None:
+            return refused
+        fake.machine_pairing = {"open": False}
+        fake.emit()
+        return web.json_response(fake.machines_view(from_pc=True))
+
+    @routes.post("/api/machines/pairing")
+    async def machines_pairing(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_MACHINES)) is not None:
+            return refused
+        if fake.settings.get("lendMachine") is not True:
+            return err("Switch on “Let my other machines use this one” first.", 409)
+        code = f"{random.randrange(10 ** 6):06d}"
+        fake.machine_pairing = {"open": True, "code": f"{code[:3]} {code[3:]}", "secondsLeft": 600}
+        fake.machine_pairing_until = time.time() + 600
+        fake.emit()
+        return web.json_response(fake.machines_view(from_pc=True))
+
+    @routes.delete("/api/machines/cache")
+    async def machines_cache(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_MACHINES)) is not None:
+            return refused
+        if fake.machine_used_by:
+            return err("A machine is using this one right now. Try again when it is done.", 409)
+        fake.machine_cache = 0
+        return web.json_response(fake.machines_view(from_pc=True))
+
+    @routes.delete("/api/machines/users/{uid}")
+    async def machines_forget(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_MACHINES)) is not None:
+            return refused
+        uid = request.match_info["uid"]
+        gone = [u for u in fake.machine_users if u["id"] == uid]
+        if not gone:
+            return err("That machine can't use this one any more.", 404)
+        fake.machine_users = [u for u in fake.machine_users if u["id"] != uid]
+        fake.machine_used_by = [n for n in fake.machine_used_by if n != gone[0]["name"]]
+        fake.emit()
+        return web.json_response(fake.machines_view(from_pc=True))
+
+    @routes.delete("/api/machines/{mid}")
+    async def machines_remove(request):
+        if (refused := pc_only(request, MSG_PC_ONLY_MACHINES)) is not None:
+            return refused
+        m = machine_named(request.match_info["mid"])
+        if m is None:
+            return err("That machine isn't paired any more.", 404)
+        fake.machine_list.remove(m)
+        fake.emit()
+        return web.json_response(fake.machines_view(from_pc=True))
 
     @routes.route("*", "/v1/{tail:.*}")
     async def v1(_r):

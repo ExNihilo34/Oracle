@@ -1,4 +1,4 @@
-"""Oracle: a private, local AI app for llama.cpp on Windows, with an iPhone companion."""
+"""Oracle: join your computers into one private AI (Windows and macOS), with an iPhone companion."""
 
 __version__ = "2.8.0"
 APP_NAME = "Oracle"
