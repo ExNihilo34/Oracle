@@ -49,7 +49,7 @@ parses. The behaviour mirrors llama-server b12939 started without a model (route
   contain "qwen3.5" or "qwen3.6"; with the trained thinking levels for "qwen3.8"), an older
   Qwen-like one (every other id) and that one without its thinking block ("nothink" ids). With
   ``autoload=false`` a model that is not loaded answers 400 "model is not loaded", as llama.cpp
-  does. A sleeping model answers without waking up. A model id that contains "notools" reports no
+  does, and the request never loads it, also not a model that is on its way out. A sleeping model answers without waking up. A model id that contains "notools" reports no
   tool support and ignores ``tools``.
 * ``POST /tokenize`` (about one token per four characters; with ``parse_special`` true each control
   string of the model's template is one token, with false it is ordinary text) and
@@ -830,6 +830,15 @@ class MockRouter:
                     m.status = "sleeping"
                     self.notify_status(m, "sleeping")
 
+    def _wake(self, m: MockModel) -> None:
+        """A request for a sleeping model wakes it up."""
+        if m.status == "sleeping":
+            m.status = "loaded"
+            m.last_used = time.monotonic()
+            self.stats["wakes"] += 1
+            log_line(f"srv  wake: model '{m.id}' is waking up")
+            self.notify_status(m, "loaded")
+
     async def ensure_loaded(self, m: MockModel) -> None:
         """What a request for ``m`` waits for: the model being loaded. A model on its way out is
         started again once it is gone; a load that finds no room is tried again for a while (like
@@ -840,12 +849,7 @@ class MockRouter:
         tried = False
         while True:
             await self.wait_stopped(m)
-            if m.status == "sleeping":
-                m.status = "loaded"
-                m.last_used = time.monotonic()
-                self.stats["wakes"] += 1
-                log_line(f"srv  wake: model '{m.id}' is waking up")
-                self.notify_status(m, "loaded")
+            self._wake(m)
             if m.status == "loaded":
                 break
             if m.status == "unloaded":
@@ -1086,9 +1090,16 @@ class MockRouter:
         """A request that needs ``m``: load it or wake it up, unless the request says
         ``autoload=false`` and the model is not running (400, as llama.cpp answers)."""
         autoload = request.query.get("autoload", "").strip().lower() not in ("false", "0", "no", "off")
-        if not autoload and m.status not in ("loaded", "sleeping"):
+        if autoload:
+            await self.ensure_loaded(m)
+            return
+        if m.status not in ("loaded", "sleeping"):
             raise ApiError(400, MSG_NOT_LOADED)
-        await self.ensure_loaded(m)
+        # llama.cpp hands such a request to the model's process as it is and never loads the
+        # model again, also not when the model is on its way out (its process answers until
+        # it has exited). Only ensure_loaded() starts a model that is stopping once more.
+        self._wake(m)
+        m.last_used = time.monotonic()
 
     async def tokenize(self, request: web.Request) -> web.Response:
         body = await self.json_body(request)

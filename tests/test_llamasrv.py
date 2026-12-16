@@ -2182,6 +2182,22 @@ async def test_props_of_loaded_unloaded_and_unknown_models(mock_router):
     assert caps.family == "qwen" and "<|im_end|>" in caps.control_tags
 
 
+async def test_questions_with_autoload_false_never_bring_back_a_model_on_its_way_out(mock_router):
+    """llama.cpp hands a request with autoload=false to the model's process as it is: a model that
+    is stopping answers it (or not) and stays gone afterwards."""
+    m = await mock_router(speed=1.0, unload_seconds=0.4)
+    await m.client.load("alpha")
+    await eventually(lambda: m.router.models["alpha"].status == "loaded", what="alpha loaded")
+    assert await m.client.unload("alpha") is True
+    assert m.router.models["alpha"].stopping
+    props = await m.client.props("alpha")
+    assert props["model_alias"] == "alpha"  # (its process still answers)
+    assert await m.client.tokenize("alpha", "hello there") is not None
+    await eventually(lambda: m.router.models["alpha"].status == "unloaded", what="alpha gone")
+    await asyncio.sleep(0.3)
+    assert m.router.models["alpha"].status == "unloaded" and m.router.stats["loads"] == 1
+
+
 async def test_props_does_not_wake_a_sleeping_model(mock_router):
     m = await mock_router()
     await m.client.load("alpha")
