@@ -1178,6 +1178,22 @@ async def test_unload_pressed_during_a_switch_stops_the_switch(make_app, tmp_pat
         assert m["id"] == "beta" and m["state"] == "unloaded" and "message" not in m
 
 
+async def test_a_late_question_to_a_model_on_its_way_out_does_not_bring_it_back(make_app, monkeypatch,
+                                                                                 tmp_path: Path) -> None:
+    """What a model can do is asked (``/props``, autoload=false) as soon as it is loaded. On a slow
+    PC that question can reach llama.cpp after the model was asked to go: llama.cpp answers it
+    from the exiting process and never loads the model again (the fake llama.cpp once did, which
+    made the test above fail now and then on Windows)."""
+    real = mockllama.MockRouter.props
+
+    async def late(self, request):
+        await asyncio.sleep(0.15)  # handled once alpha is on its way out
+        return await real(self, request)
+
+    monkeypatch.setattr(mockllama.MockRouter, "props", late)
+    await test_unload_pressed_during_a_switch_stops_the_switch(make_app, tmp_path)
+
+
 async def test_unload_pressed_in_the_same_instant_as_a_pick_wins(make_app, tmp_path: Path) -> None:
     ns = await make_app(router=True, speed=4.0, local_models=three_models(tmp_path))
     app, router = ns.app, ns.router
