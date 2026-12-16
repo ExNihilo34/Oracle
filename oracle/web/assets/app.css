@@ -1857,6 +1857,9 @@ ul, ol { margin: 0; padding: 0; }
 .popover.mp-pop, .sheet.mp-pop { display: flex; flex-direction: column; overflow: hidden; }
 .model-picker { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .mp-list { display: flex; flex-direction: column; gap: 2px; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+/* "This PC" / "Mac mini": shown once another machine's models are in the list. */
+.mp-heading { padding: var(--s2) var(--s3) var(--s1); }
+.mp-heading:not(:first-child) { margin-top: var(--s2); }
 .mp-foot { flex: none; display: flex; flex-direction: column; margin: var(--s1) calc(-1 * var(--s1)) 0; padding: var(--s1) var(--s1) 0; border-top: 1px solid var(--border); }
 .sheet .mp-foot { margin: var(--s1) calc(-1 * var(--s2)) 0; padding: var(--s1) var(--s2) 0; }
 .mp-row {

@@ -32,6 +32,7 @@ from oracle import chatsearch as chatsearch_mod
 from oracle import coderun as coderun_mod
 from oracle import council as council_mod
 from oracle import cluster as cluster_mod
+from oracle import engines as engines_mod
 from oracle import diagnose as diagnose_mod
 from oracle import engine as engine_mod
 from oracle import hardware as hardware_mod
@@ -84,6 +85,7 @@ from oracle.schema import (
     WebStatus,
 )
 from oracle.gateway import proxy as gateway_proxy
+from oracle.gateway.routergate import RouterGate
 from oracle.tools import clean_name
 from oracle.tools.folders import FolderKit, TextCache
 from oracle.tools.own import OwnKit, make_own_tools
@@ -160,6 +162,8 @@ MSG_SWITCH_LATER = "Oracle will switch to {name} as soon as the reply it is writ
 MSG_CONTEXT_AFTER_REPLY = "The new context size applies as soon as the reply Oracle is writing is finished."
 MIN_CONTEXT = 1024  # the smallest context size the Context button accepts (tokens)
 MSG_UNLOAD_LATER = "Oracle will unload the model as soon as the reply it is writing is finished."
+MSG_MACHINE_FULL = ("{name} is using another model right now, so this one can't load there yet. Try again when "
+                    "it's done, or unload that model on {name}.")
 MSG_DELETE_BUSY = "Oracle is still writing a reply with this model. Delete it once the reply is finished."
 BUSY_POLL_SECONDS = 0.5  # how often a change that waits for a reply looks again
 VOICE_RECENT_SECONDS = 120.0  # a voice conversation counts as going on this long after its last sound
@@ -541,8 +545,15 @@ class App:
                                            rpc_folder=self._rpc_folder, want_build=self._want_rpc_build,
                                            installing=lambda: dict(self._rpc_installing)
                                            if self._rpc_installing else None,
-                                           problem=self._rpc_problem),
+                                           problem=self._rpc_problem, router=self._own_router),
             settings=lambda: self.config.get()["settings"], on_change=self._pool_changed, on_status=self._emit)
+        # Oracle 2.9: the models on those machines, used from here (oracle.engines), by machine key.
+        self._remotes: dict[str, engines_mod.Remote] = {}
+        # The models this machine loaded on the others (id -> when it asked): only those does it
+        # unload there. What that machine's own user loaded is theirs (it may be answering).
+        self._remote_mine: dict[str, float] = {}
+        # Where the machines this one lends itself to reach its llama-server (only what they need).
+        self._gate = RouterGate(self.upstream)
         self.gateway = None  # created in start()
 
     # ------------------------------------------------------------------
@@ -587,6 +598,10 @@ class App:
         self.threads.start()  # threads that were at work when Oracle was closed go on
         self.keeper.start()
         self.lesson_book.start()
+        try:
+            await self._gate.start()
+        except Exception:  # noqa: BLE001 - the other machines can still lend memory to this one
+            log.exception("starting the gate for the other machines failed")
         try:
             await self.cluster.start()
         except Exception:  # noqa: BLE001 - everything else works without the other machines
@@ -642,6 +657,10 @@ class App:
             await asyncio.wait_for(self.cluster.stop(), 10)
         except Exception:  # noqa: BLE001
             log.exception("stopping the machines feature failed")
+        try:
+            await asyncio.wait_for(self._gate.stop(), 5)
+        except Exception:  # noqa: BLE001
+            log.debug("stopping the gate for the other machines failed", exc_info=True)
         if self._emit_handle is not None:
             self._emit_handle.cancel()
             self._emit_handle = None
@@ -1374,7 +1393,8 @@ class App:
         a reply is using it ("reply", also a Council run, which happens inside a reply and
         counts from the moment the council convenes), the council holds a model ("council"),
         screen control is running ("screen"), or another app's request through /v1 is being
-        answered ("api"). llama.cpp itself never sleeps (Unload after idle) while it answers a
+        answered ("api"), or one of the user's other machines is using a model here ("machine",
+        Oracle 2.9). llama.cpp itself never sleeps (Unload after idle) while it answers a
         request. (The council's own loads, _bring_up, never ask: they would wait for themselves.)"""
         if self.chat_manager.answering():
             return "reply"
@@ -1384,6 +1404,8 @@ class App:
             return "screen"
         if gateway_proxy.requests_in_flight():
             return "api"
+        if self._gate.in_flight:
+            return "machine"
         return ""
 
     def _after_work(self, key: str, action: Callable[[], Any]) -> None:
@@ -1770,11 +1792,12 @@ class App:
     async def _refresh_router_models(self, reload: bool = False) -> bool:
         """Read llama.cpp's model list again. True if it could be read."""
         sup = self.supervisor
-        if not sup or not sup.client:
+        client = self._router_client()
+        if not sup or client is None:
             return False
         asked = time.monotonic()
         try:
-            rms = await sup.client.models(reload=reload)
+            rms = await client.models(reload=reload)
         except Exception:  # noqa: BLE001
             log.debug("listing router models failed", exc_info=True)
             return False
@@ -1788,6 +1811,14 @@ class App:
         for marks in (self._oracle_unloads, self._dismissed, self._load_sent):
             for mid in [m for m in marks if m not in listed]:
                 del marks[mid]
+        # A model this machine loaded on another one stops being "its" once it is gone there
+        # (unloaded over there, or that machine was removed).
+        by_id = {rm.id: rm for rm in rms}
+        for mid, t in list(self._remote_mine.items()):
+            rm = by_id.get(mid)
+            key = engines_mod.split_id(mid)[1]
+            if (rm is None and key not in self._remotes) or (rm is not None and rm.status not in _RUNNING and asked > t):
+                del self._remote_mine[mid]
         previous = self._router_models
         for rm in rms:
             self._apply_oracle_view(rm, asked, previous.get(rm.id))
@@ -1964,6 +1995,11 @@ class App:
         return sorted(out.items(), key=lambda kv: kv[1].lower())
 
     def _model_name(self, mid: str) -> str:
+        inner, key = engines_mod.split_id(mid)
+        if key:  # a model on another machine: "Qwen 3.6 35B · Mac mini"
+            name, quant = models_mod.friendly_from_router_id(inner)
+            name = f"{name} {quant}".strip() if quant and ":" in inner else name
+            return f"{name} · {self._machine_name(key) or 'another machine'}"
         for m in self._local:
             if m.id == mid:
                 return m.name
@@ -1998,6 +2034,21 @@ class App:
             if rm.status in ("downloading", "incomplete"):
                 continue
             entry = out.get(mid)
+            inner, key = engines_mod.split_id(mid)
+            if entry is None and key:
+                # A model on another machine (Oracle 2.9): it loads and runs there.
+                name, quant = models_mod.friendly_from_router_id(inner)
+                cat = models_mod.catalog_entry(inner)
+                entry = {
+                    "id": mid, "name": self._model_name(mid), "quant": quant,
+                    "sizeBytes": int(cat.get("sizeBytes", 0)) if cat else 0, "source": "machine",
+                    "path": "", "current": mid == current, "settings": cfg["models"].get(mid, {}),
+                    "fit": "unknown", "fitText": "", "usable": True, "contextMax": rm.context_length,
+                    "machine": {"id": key, "name": self._machine_name(key)},
+                }
+                if cat and cat.get("params"):
+                    entry["params"] = cat["params"]
+                out[mid] = entry
             if entry is None:
                 name, quant = models_mod.friendly_from_router_id(mid)
                 size = _file_size(rm.path) or await self._download_size(mid)
@@ -2071,6 +2122,8 @@ class App:
         so ("" when the switch starts now)."""
         model_id = (model_id or "").strip()
         if not model_id or not await self._known_model(model_id):
+            if engines_mod.is_remote(model_id):
+                raise UserError(self._machine_away(model_id), 503)
             raise NotFound("That model isn't on this PC any more. Try Rescan in Settings → Models.")
         if model_id != self.config.get()["lastModelId"] and self._model_busy():
             self._after_work("model", lambda: self.select_model(model_id))
@@ -2089,16 +2142,20 @@ class App:
                     and not self._booting:
                 self._spawn(self._restart_server(load_last=True))
             return ""
-        if model_id not in self._router_models:
+        if model_id not in self._router_models and not engines_mod.is_remote(model_id):
             # A model folder changed since the server started: rewrite presets and reload the list.
             await asyncio.to_thread(self._write_presets)
             await self._refresh_router_models(reload=True)
         self._begin_load(model_id)
         return ""
 
-    def _router_client(self) -> Optional[llamasrv.RouterClient]:
+    def _router_client(self) -> Optional[engines_mod.MultiClient]:
+        """llama.cpp, for the models of this machine and of the others (oracle.engines); None
+        while this machine's llama-server isn't there."""
         sup = self.supervisor
-        return sup.client if sup is not None else None
+        if sup is None or sup.client is None:
+            return None
+        return engines_mod.MultiClient(sup.client, lambda: self._remotes, self._machine_name)
 
     async def _ask_unload(self, client: llamasrv.RouterClient, mid: str) -> None:
         """Ask llama.cpp to unload a model. It answers at once, but the model stays "loaded" (and
@@ -2106,6 +2163,7 @@ class App:
         Oracle shows it as unloaded right away and remembers the request until llama.cpp reports
         the model as gone (see _apply_oracle_view and _wait_unloaded)."""
         self._oracle_unloads[mid] = time.monotonic()
+        self._remote_mine.pop(mid, None)
         try:
             stopping = await client.unload(mid)
         except Exception:  # noqa: BLE001
@@ -2188,7 +2246,8 @@ class App:
                 self._emit()
             return
         keep = frozenset(self._holds) - {model_id}
-        others = any(mid != model_id and r.status in _RUNNING and mid not in keep
+        # (Models on other machines don't take this one's room: they stay loaded there.)
+        others = any(mid != model_id and r.status in _RUNNING and mid not in keep and self._same_machine(mid, model_id)
                      for mid, r in self._router_models.items())
         started = rm is not None and (rm.status in ("loaded", "sleeping")
                                       or (rm.status == "loading" and self._loading_target != model_id))
@@ -2204,7 +2263,7 @@ class App:
         self._emit()
         accepted, error = False, None
         try:
-            accepted, error = await self._switch_to(model_id, wanted, gen, keep=keep, room=self._room())
+            accepted, error = await self._switch_to(model_id, wanted, gen, keep=keep, room=self._room(model_id))
         finally:
             if self._loading_target == model_id:
                 self._loading_target = ""
@@ -2235,11 +2294,16 @@ class App:
         ``keep`` (models the council is using), and the selected model last."""
         deadline = time.monotonic() + SWITCH_WAIT_SECONDS
         delay = 0.2
+        remote = engines_mod.is_remote(model_id)
         while True:
             client = self._router_client()
             if client is None or not wanted():
                 return False, None
-            others = [mid for mid, rm in list(self._router_models.items()) if mid != model_id and rm.status in _RUNNING]
+            # On another machine: only the models this one loaded there (see _remote_mine). Its
+            # own llama.cpp makes room among the rest itself, or says it has none.
+            others = [mid for mid, rm in list(self._router_models.items())
+                      if mid != model_id and rm.status in _RUNNING and self._same_machine(mid, model_id)
+                      and (not remote or mid in self._remote_mine)]
             selected = self.config.get()["lastModelId"]
             spare = sorted((mid for mid in others if mid not in keep), key=lambda mid: mid == selected)
             for mid in spare[:max(0, len(others) + 1 - max(1, room))]:
@@ -2255,16 +2319,21 @@ class App:
                 return False, None
             self._dismissed.pop(model_id, None)  # from here on, a failure of this model is a real one
             # The other machines may have come or gone since presets.ini was written (it is not
-            # rewritten while a model runs: llama.cpp would unload it). Nothing runs now.
-            if await asyncio.to_thread(self._write_presets):
+            # rewritten while a model runs: llama.cpp would unload it). Nothing runs now here;
+            # a model on another machine leaves this one's alone.
+            if not remote and await asyncio.to_thread(self._write_presets):
                 await self._refresh_router_models(reload=True)
             try:
                 started = await client.load(model_id)
             except llamasrv.ModelLimitReached:
                 # A model Oracle didn't know about is running (e.g. loaded through the API), or
-                # one is still on its way out: look again, unload, and try again.
+                # one is still on its way out: look again, unload, and try again. (On another
+                # machine: one its own user is using, which stays.)
                 if time.monotonic() >= deadline:
                     log.warning("loading %s: llama.cpp had no room for it in time", model_id)
+                    if remote:
+                        name = self._machine_name(engines_mod.split_id(model_id)[1]) or "The other machine"
+                        return False, UserError(MSG_MACHINE_FULL.format(name=name), 503)
                     return False, None
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 2.0)
@@ -2274,6 +2343,8 @@ class App:
                 return False, e
             if not started:
                 return False, None  # running already
+            if remote:
+                self._remote_mine[model_id] = time.monotonic()  # (this machine's load, not theirs)
             self._load_sent[model_id] = time.monotonic()
             if gen != self._unload_gen:
                 await self._ask_unload(client, model_id)  # Unload was pressed while llama.cpp took the load
@@ -2291,24 +2362,30 @@ class App:
         client = self._router_client()
         if client is None:
             return ""
+        selected = self.config.get()["lastModelId"]
         for mid, rm in list(self._router_models.items()):
-            if rm.status in _RUNNING:
+            # (On the other machines: the selected model and the ones this machine loaded there,
+            # not what their own user is using.)
+            if rm.status in _RUNNING and (not engines_mod.is_remote(mid) or mid == selected or mid in self._remote_mine):
                 await self._ask_unload(client, mid)
         await self._refresh_router_models()
         return ""
 
     # -- the council's models (Oracle 2.3, oracle.council) ------------------------------------
 
-    def _room(self) -> int:
-        """How many models the running llama.cpp may keep loaded together."""
+    def _room(self, model_id: str = "") -> int:
+        """How many models the llama.cpp of ``model_id``'s machine may keep loaded together. The
+        other machines: one at a time, as far as this machine knows (their own Oracle decides)."""
+        if engines_mod.is_remote(model_id):
+            return 1
         sup = self.supervisor
         n = getattr(sup, "models_max", 1) if sup is not None else 1
         return max(1, n) if isinstance(n, int) and not isinstance(n, bool) else 1
 
     def _holds_block(self, model_id: str) -> bool:
         """Loading ``model_id`` now would need the room of a model the council holds."""
-        held = [mid for mid in self._holds if mid != model_id]
-        return bool(held) and len(held) + 1 > self._room()
+        held = [mid for mid in self._holds if mid != model_id and self._same_machine(mid, model_id)]
+        return bool(held) and len(held) + 1 > self._room(model_id)
 
     async def _wait_change(self, seconds: float) -> None:
         """Wait until a model changes state or the council lets go of one (or ``seconds``)."""
@@ -2368,8 +2445,10 @@ class App:
                     continue
                 rm = self._router_models.get(model_id)
                 if rm is None:
-                    await self._refresh_router_models(reload=True)
+                    await self._refresh_router_models(reload=not engines_mod.is_remote(model_id))
                     rm = self._router_models.get(model_id)
+                    if rm is None and engines_mod.is_remote(model_id):
+                        raise UserError(self._machine_away(model_id), 503)
                     if rm is None:
                         raise UserError(MSG_COUNCIL_GONE.format(model=name))
                 if rm.status in ("loaded", "sleeping"):
@@ -2383,16 +2462,18 @@ class App:
                     async with self._load_lock:
                         rm = self._router_models.get(model_id)
                         if rm is not None and rm.status not in ("loaded", "sleeping"):
-                            running = {mid for mid, r in self._router_models.items() if r.status in _RUNNING}
-                            in_use = (set(self._holds) | (self.chat_manager.models_in_use() & running)) - {model_id}
-                            if len(in_use) + 1 <= self._room():
+                            running = {mid for mid, r in self._router_models.items()
+                                       if r.status in _RUNNING and self._same_machine(mid, model_id)}
+                            held_here = {mid for mid in self._holds if self._same_machine(mid, model_id)}
+                            in_use = (held_here | (self.chat_manager.models_in_use() & running)) - {model_id}
+                            if len(in_use) + 1 <= self._room(model_id):
                                 if hold and not held:
                                     self._holds[model_id] = self._holds.get(model_id, 0) + 1
                                     held = True
                                 if rm.status != "loading":
                                     rm.failed, rm.exit_code = False, None
                                     accepted, error = await self._switch_to(
-                                        model_id, wanted, gen, keep=frozenset(in_use), room=self._room())
+                                        model_id, wanted, gen, keep=frozenset(in_use), room=self._room(model_id))
                                     if error is not None:
                                         raise error
                                     if accepted and rm.status not in ("loaded", "sleeping"):
@@ -2436,12 +2517,17 @@ class App:
                 continue
             n = kicks.get(mid, 0)
             if rm and rm.failed and n and rm.status not in ("loading", "loaded"):
+                key = engines_mod.split_id(mid)[1]
+                where = (self._machine_name(key) or "that machine") if key else "your PC"
                 raise UserError(f"{self._model_name(mid)} couldn't be loaded. It may need more memory than "
-                                "your PC has free. Try a smaller model, or see Settings → Logs.")
+                                f"{where} has free. Try a smaller model, or see Settings → Logs.")
             if sup and sup.state == "running" and sup.client and (rm is None or rm.status != "loading"):
                 if rm is None:
-                    await self._refresh_router_models(reload=True)
+                    # (A model on another machine: only listed again, this machine's presets stay.)
+                    await self._refresh_router_models(reload=not engines_mod.is_remote(mid))
                     rm = self._router_models.get(mid)
+                    if rm is None and engines_mod.is_remote(mid):
+                        raise UserError(self._machine_away(mid), 503)
                     if rm is None:
                         raise UserError("The selected model can't be found any more. Pick another model.")
                 if rm.status not in ("loading", "loaded", "sleeping"):
@@ -2466,7 +2552,8 @@ class App:
         """Sampling settings sent with each chat request: the catalog's recommended values for a
         downloaded catalog model, overridden by the user's own settings for the model. (Folder
         models also have them in their preset; downloaded models don't, see _write_presets.)"""
-        s: dict[str, Any] = models_mod.catalog_defaults(model_id) if _is_download_id(model_id) else {}
+        inner = engines_mod.split_id(model_id)[0]  # (a model on another machine: its own id there)
+        s: dict[str, Any] = models_mod.catalog_defaults(inner) if _is_download_id(inner) else {}
         s.update(self.config.get()["models"].get(model_id, {}))
         out: dict[str, Any] = {}
         for key, field in (("temperature", "temperature"), ("topP", "top_p"), ("topK", "top_k"),
@@ -2481,13 +2568,13 @@ class App:
                         on_delta: Callable[[str, str], None], *, extra: Optional[dict] = None) -> dict:
         """One chat request. ``extra`` (fields of a step of the tool loop: tools, tool_choice,
         max_tokens, presence_penalty, ...) goes over the model's sampling settings."""
-        sup = self.supervisor
-        if not sup or not sup.client:
+        client = self._router_client()
+        if client is None:
             raise UserError("llama.cpp isn't running. Try Settings → llama.cpp → Restart.")
         options = self._request_options(model_id)
         if extra:
             options.update(extra)
-        return await sup.client.chat_stream(model_id, messages, options=options, on_delta=on_delta)
+        return await client.chat_stream(model_id, messages, options=options, on_delta=on_delta)
 
     async def set_model_settings(self, model_id: str, settings: ModelSettings) -> Model:
         if not isinstance(settings, dict):
@@ -2495,6 +2582,10 @@ class App:
         clean = _clean_model_settings(settings)
         if not await self._known_model(model_id):
             raise NotFound("That model isn't on this PC any more.")
+        if engines_mod.is_remote(model_id):
+            # (How it loads is set on its own machine; the sampling settings and the system prompt
+            # go with each request from here.)
+            clean = {k: v for k, v in clean.items() if k in _REMOTE_KEYS}  # type: ignore[assignment]
         self.config.update(lambda c: c["models"].__setitem__(model_id, clean))
         changed = await asyncio.to_thread(self._write_presets)
         if changed and self._router_client() is not None:
@@ -2512,6 +2603,10 @@ class App:
         keep its other settings. ``size``: 0 = Auto, -1 = the model's maximum, else 1024 or more
         tokens (no more than the model's maximum when that is known). A loaded model loads again
         with it: now, or once the reply that uses it is finished (``notice`` says so)."""
+        key = engines_mod.split_id(model_id)[1]
+        if key:
+            name = self._machine_name(key) or "that machine"
+            raise UserError(f"This model runs on {name}. Change its context size there (Settings → Models).")
         if not isinstance(size, int) or isinstance(size, bool) or not (size in (0, -1) or MIN_CONTEXT <= size <= llamasrv.INT_MAX):
             raise UserError(f"The context size must be Auto, Max or a number of tokens from {MIN_CONTEXT:,}.")
         if not await self._known_model(model_id):
@@ -2638,6 +2733,7 @@ class App:
         the next load (_switch_to)."""
         if not self._stopping:
             self._spawn(self._apply_pool())
+            self._spawn(self._sync_remotes())
 
     async def _apply_pool(self) -> None:
         if any(rm.status in _RUNNING for rm in self._router_models.values()):
@@ -2657,6 +2753,63 @@ class App:
 
     def _engine_backend(self) -> str:
         return str(self.config.get()["engine"].get("backend") or "")
+
+    # -- the models on the other machines (Oracle 2.9, oracle.engines) ------------------------
+
+    def _own_router(self) -> Optional[tuple[int, str]]:
+        """This machine's llama-server for the machines it lends itself to: (port of the gate in
+        front of it, its key) while it runs and is the one Oracle started (see upstream), else
+        None. The gate (oracle.gateway.routergate) lets through only what they need."""
+        up = self.upstream()
+        if up is None or not self._gate.port:
+            return None
+        return self._gate.port, up[1]
+
+    async def _sync_remotes(self) -> None:
+        """Keep one llama.cpp client per paired machine whose models can be used now."""
+        now: dict[str, engines_mod.Remote] = {}
+        stale: list[llamasrv.RouterClient] = []
+        for link in list(self.cluster.links.values()):
+            if not link.serves_models():
+                continue
+            key = engines_mod.machine_key(link.helper.id)
+            url = f"http://127.0.0.1:{link.router_port}"
+            old = self._remotes.get(key)
+            if old is not None and old.client.base_url == url and old.client.api_key == link.router_key:
+                old.name = link.helper.name
+                now[key] = old
+                continue
+            if old is not None:
+                stale.append(old.client)
+            now[key] = engines_mod.Remote(key=key, machine_id=link.helper.id, name=link.helper.name,
+                                          client=llamasrv.RouterClient(url, link.router_key))
+        for key, old in self._remotes.items():
+            if key not in now:
+                stale.append(old.client)
+        changed = set(now) != set(self._remotes) or bool(stale)
+        self._remotes = now
+        for client in stale:
+            with contextlib.suppress(Exception):
+                await client.close()
+        if changed and not self._stopping:
+            await self._refresh_router_models()
+
+    def _machine_name(self, key: str) -> str:
+        """The name of the paired machine whose key is ``key`` ("" if none)."""
+        r = self._remotes.get(key)
+        if r is not None:
+            return r.name
+        h = next((h for h in self.cluster.store.helpers.values() if engines_mod.machine_key(h.id) == key), None)
+        return h.name if h is not None else ""
+
+    def _machine_away(self, model_id: str) -> str:
+        """The sentence for a model whose machine can't be reached now."""
+        name = self._machine_name(engines_mod.split_id(model_id)[1]) or "The machine this model is on"
+        return engines_mod.MSG_MACHINE_AWAY.format(name=name)
+
+    @staticmethod
+    def _same_machine(a: str, b: str) -> bool:
+        return engines_mod.split_id(a)[1] == engines_mod.split_id(b)[1]
 
     def _rpc_folder(self, tag: str) -> Optional[Path]:
         """A folder of llama.cpp build ``tag`` here (one with rpc-server first, then this machine's
@@ -2811,6 +2964,9 @@ class App:
 
     async def delete_model(self, model_id: str) -> None:
         model_id = (model_id or "").strip()
+        if engines_mod.is_remote(model_id):
+            name = self._machine_name(engines_mod.split_id(model_id)[1]) or "that machine"
+            raise UserError(f"This model is on {name}. Delete it there (Settings → Models).")
         if not _is_download_id(model_id):
             raise UserError("Oracle only deletes models it downloaded. Delete your own files in File Explorer.")
         sup = self.supervisor
@@ -2915,9 +3071,13 @@ class App:
 
     def resolve_model_for_api(self, requested: str) -> str:
         requested = (requested or "").strip()
-        if requested and (requested in self._router_models or any(m.id == requested for m in self._local)):
+        if requested and not engines_mod.is_remote(requested) \
+                and (requested in self._router_models or any(m.id == requested for m in self._local)):
             return requested
-        return self.config.get()["lastModelId"] or requested
+        last = self.config.get()["lastModelId"]
+        if last and not engines_mod.is_remote(last):
+            return last
+        return "" if engines_mod.is_remote(requested) else requested
 
     def upstream(self) -> Optional[tuple[str, str]]:
         """Where the gateway may forward a request together with llama.cpp's key. None unless the
@@ -4425,10 +4585,12 @@ def _brief(message: str) -> str:
 def _is_download_id(mid: str) -> bool:
     """A model llama.cpp downloaded ("user/repo:QUANT"), as opposed to a model found in a folder
     (whose ids never contain "/"). llama.cpp may list either kind as a "preset" model."""
-    return isinstance(mid, str) and "/" in mid
+    return isinstance(mid, str) and "/" in mid and not engines_mod.is_remote(mid)
 
 
 _SAMPLING_KEYS = ("temperature", "topP", "topK", "minP", "presencePenalty")
+# The settings of a model on another machine that this one keeps (the rest are set over there).
+_REMOTE_KEYS = (*_SAMPLING_KEYS, "systemPrompt")
 
 
 def _cache_load_args(s: ModelSettings, backend: str, has_gpu: bool, auto_ctx: int) -> dict[str, str]:

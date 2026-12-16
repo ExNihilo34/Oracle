@@ -450,9 +450,11 @@ class Machine:
         self.rpc_folder = rpc_folder
         self.wanted: list[str] = []
         self.changes = 0
+        self.router: Optional[tuple[int, str]] = None  # this machine's llama-server: (port, key)
         hooks = c.EngineHooks(tag=lambda: self.tag, backend=lambda: "metal",
                               rpc_folder=lambda tag: self.rpc_folder if tag == self.tag else None,
-                              want_build=self.wanted.append, installing=lambda: None)
+                              want_build=self.wanted.append, installing=lambda: None,
+                              router=lambda: self.router)
         port = port or two_free_ports()
         self.cluster = c.Cluster(root / name / "machines.json", data_dir=root / name, version="0.2.0",
                                  hardware=lambda: HW_MAC, engine=hooks, settings=lambda: self.settings,
@@ -695,3 +697,121 @@ async def test_the_machines_page_shows_the_code_only_on_the_machine_itself(machi
     assert mine["pairing"]["open"] and len(mine["pairing"]["code"]) == 7
     assert "pairing" not in theirs and theirs["this"]["addresses"] == []
     assert mine["pool"] == {"bytes": 48 << 30, "thisBytes": 48 << 30, "lentBytes": 0, "ready": 0}
+
+
+# -- the models on another machine (Oracle 2.9) ---------------------------------------------------
+
+
+def test_the_router_key_is_sealed_with_the_pairing_secret() -> None:
+    secret = b"s" * 32
+    nonce, sealed = c.seal_router_key(secret, "the-key_123")
+    assert b"the-key_123".hex() != sealed
+    assert c.open_router_key(secret, nonce, sealed) == "the-key_123"
+    assert c.open_router_key(b"t" * 32, nonce, sealed) != "the-key_123"  # (another pairing can't read it)
+    nonce2, sealed2 = c.seal_router_key(secret, "the-key_123")
+    assert nonce2 != nonce and sealed2 != sealed  # (a new nonce every time)
+    for bad in ((None, sealed), (nonce, None), ("xyz", sealed), (nonce, "abc"), (nonce[:-2], sealed)):
+        assert c.open_router_key(secret, *bad) == ""
+
+
+async def fake_llama_server() -> tuple[asyncio.base_events.Server, int, list[bytes]]:
+    """A stand-in for llama-server on 127.0.0.1: answers every HTTP request with the request line
+    and the Authorization header it got."""
+    seen: list[bytes] = []
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        seen.append(head)
+        line = head.split(b"\r\n", 1)[0]
+        auth = next((h.split(b":", 1)[1].strip() for h in head.split(b"\r\n") if h.lower().startswith(b"authorization:")), b"")
+        body = line + b" | " + auth
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return server, int(server.sockets[0].getsockname()[1]), seen
+
+
+async def http_get(port: int, path: str, key: str) -> bytes:
+    r, w = await asyncio.open_connection("127.0.0.1", port)
+    w.write(f"GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {key}\r\nConnection: close\r\n\r\n".encode())
+    await w.drain()
+    data = await asyncio.wait_for(r.read(), 10.0)
+    w.close()
+    return data
+
+
+async def test_the_models_on_another_machine_are_reached_through_the_sealed_tunnel(machine) -> None:
+    mac = await machine("Mac mini", lend=True)
+    pc = await machine("Gaming PC")
+    server, port, seen = await fake_llama_server()
+    try:
+        await pair(pc, mac)
+        link = next(iter(pc.cluster.links.values()))
+        await link.poll()
+        assert not link.serves_models() and link.view(TAG)["models"] is False
+        assert "llama.cpp isn't running on Mac mini" in link.view(TAG)["modelsText"]
+
+        mac.router = (port, "mac-llama-key")
+        await link.poll()
+        assert link.serves_models() and link.router_key == "mac-llama-key"
+        assert pc.changes >= 1  # (the App then lists the Mac's models)
+        got = await http_get(link.router_port, "/models", link.router_key)
+        assert got.endswith(b"GET /models HTTP/1.1 | Bearer mac-llama-key")
+        assert len(seen) == 1
+        # Using the models doesn't make the Mac "busy" for lending its memory.
+        assert mac.cluster.used_by() == [] and link.view(TAG)["state"] != "busy"
+
+        mac.router = None  # llama.cpp stopped on the Mac
+        got = await http_get(link.router_port, "/models", "x")
+        assert got == b"" and "llama.cpp isn't running on Mac mini" in link.router_error
+        await link.poll()
+        assert not link.serves_models() and link.router_key == ""
+    finally:
+        server.close()
+
+
+async def test_the_models_of_a_machine_that_stopped_lending_or_was_removed_are_out_of_reach(machine) -> None:
+    mac = await machine("Mac mini", lend=True)
+    pc = await machine("Gaming PC")
+    server, port, seen = await fake_llama_server()
+    try:
+        mac.router = (port, "k")
+        await pair(pc, mac)
+        link = next(iter(pc.cluster.links.values()))
+        await link.poll()
+        assert link.serves_models()
+        mac.settings["lendMachine"] = False
+        await mac.cluster.apply_settings()
+        assert await http_get(link.router_port, "/models", "k") == b""
+        await link.poll()
+        assert not link.serves_models()
+        mac.settings["lendMachine"] = True
+        await mac.cluster.apply_settings()
+        await link.poll()
+        assert link.serves_models()
+        await mac.cluster.remove_user(pc.id)
+        assert await http_get(link.router_port, "/models", "k") == b""
+        assert seen == []
+    finally:
+        server.close()
+
+
+async def test_a_stranger_cannot_reach_the_models_and_the_service_cannot_be_swapped(machine) -> None:
+    mac = await machine("Mac mini", lend=True)
+    pc = await machine("Gaming PC")
+    server, port, seen = await fake_llama_server()
+    try:
+        mac.router = (port, "k")
+        await pair(pc, mac)
+        helper = next(iter(pc.cluster.links.values())).helper
+        stranger = c.Helper(id=helper.id, name="Mac mini", address=helper.address, port=helper.port,
+                            secret=b"x" * 32, os="macos", paired_at="", enabled=True)
+        with pytest.raises(c.PeerError):
+            await c.tunnel_open(stranger, pc.id, TAG, service="router")
+        with pytest.raises(c.PeerError):
+            await c.tunnel_open(helper, pc.id, TAG, service="anything else")
+        assert seen == []
+    finally:
+        server.close()

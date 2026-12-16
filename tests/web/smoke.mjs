@@ -203,6 +203,11 @@ async function openSettingsTab(page, tab) {
 
 const pageText = (page) => page.locator('.settings-page').innerText();
 
+/** The page's model list, fetched again now (as after a status event that changed the models). */
+async function refreshModelsNow(page) {
+  await page.evaluate(async () => { await (await import('/assets/ui/modelpicker.js')).refreshModels(); });
+}
+
 // ---------------------------------------------------------------------------------------------
 // Desktop: pairing + first run
 // ---------------------------------------------------------------------------------------------
@@ -592,6 +597,35 @@ async function desktopApp(browser, base) {
     await page.getByRole('button', { name: 'Show pairing code' }).waitFor();
     await page.getByRole('switch', { name: 'Let my other machines use this one' }).click();
     await page.getByRole('button', { name: 'Show pairing code' }).waitFor({ state: 'detached' });
+  });
+
+  await step(page, P, 'machines: the models on another machine', async () => {
+    await postJSON(base, '/__preview/machines?kind=models');
+    await refreshModelsNow(page);
+    await openSettingsTab(page, 'machines');
+    await page.locator('.settings-page .machine-models', { hasText: 'Its 2 models are in your model list.' }).waitFor();
+    await openSettingsTab(page, 'models');
+    const mac = page.locator('.settings-page .group', { hasText: 'On Mac mini' });
+    await mac.locator('.row', { hasText: 'Qwen 3.8 27B' }).waitFor();
+    assert(!/· Mac mini/.test(await mac.innerText()), 'the Mac mini group repeats the machine in each name');
+    await shot(page, P, 'settings-models-machines');
+    await mac.locator('.row', { hasText: 'Qwen 3.8 27B' }).click();
+    await page.locator('.settings-page .group', { hasText: 'Where it runs' }).locator('.row-label', { hasText: 'On Mac mini' }).waitFor();
+    assert(await page.locator('.settings-page .row-label', { hasText: 'Context size' }).count() === 0, 'a model on another machine offers its context size here');
+    assert(await page.locator('.settings-page .row-label', { hasText: 'Thinking' }).count() === 0, 'a model on another machine offers thinking here');
+    await page.locator('.settings-page .row-label', { hasText: 'Temperature' }).waitFor();
+    await page.locator('.settings-page .row-label', { hasText: 'System prompt' }).waitFor();
+    await shot(page, P, 'settings-model-machine');
+    await page.keyboard.press('Escape');
+    await page.locator('.settings').waitFor({ state: 'detached' });
+    await page.locator('.composer .model-btn').click();
+    await page.locator('.model-picker .mp-heading', { hasText: 'This PC' }).waitFor();
+    await page.locator('.model-picker .mp-heading', { hasText: 'Mac mini' }).waitFor();
+    await page.locator('.model-picker .mp-row', { hasText: 'Qwen 3.8 27B' }).waitFor();
+    await shot(page, P, 'model-picker-machines');
+    await page.keyboard.press('Escape');
+    await postJSON(base, '/__preview/machines?kind=none');
+    await refreshModelsNow(page);
   });
 
   await step(page, P, 'save a test report (About, on the PC)', async () => {

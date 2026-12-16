@@ -628,6 +628,8 @@ def run_code(argv: list[str]) -> int:
     from oracle import coderun
 
     return coderun.leave(coderun.main(argv))
+
+
 def use_system_certificates(platform: str = sys.platform) -> bool:
     """On a Mac, check every download's certificate against the Mac's own list of trusted
     certificates (the Keychain), through ``truststore``. Python on macOS doesn't read that list

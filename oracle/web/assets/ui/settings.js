@@ -14,7 +14,7 @@ import { h, icon, mark, iconButton, switchControl, segmented, radioKeys, progres
 import { state, set, on, navigate } from './store.js';
 import { openModal, openMenu, confirmDialog, promptDialog, choiceDialog } from './overlay.js';
 import { toast } from './toasts.js';
-import { refreshModels, unloadModel, sortedModels } from './modelpicker.js';
+import { refreshModels, unloadModel, sortedModels, machineOf, shortName, modelsByMachine } from './modelpicker.js';
 import { remindersSettings } from './reminders.js';
 import { ownSupported } from './ownstate.js';
 import { onPC, canManageDevice, reachableFromOtherDevices, remoteConflictView, PC_ONLY_NOTE, PC_ONLY_SETTINGS } from './access.js';
@@ -421,8 +421,8 @@ function modelsInstalled(ctx) {
     }
     const focused = listBox.contains(document.activeElement) ? document.activeElement.closest('[data-model]')?.dataset.model : null;
     names = new Map();
-    const rows = sortedModels(models).map((m) => {
-      const nameEl = h('div', { class: 'model-row-name' }, h('span', {}, m.name));
+    const modelRow = (m) => {
+      const nameEl = h('div', { class: 'model-row-name' }, h('span', {}, machineOf(m) ? shortName(m) : m.name));
       names.set(m.id, { model: m, nameEl, badge: null });
       const r = row({
         label: nameEl,
@@ -433,8 +433,13 @@ function modelsInstalled(ctx) {
       });
       r.dataset.model = m.id;
       return r;
-    });
-    listBox.replaceChildren(group('On this PC', rows.length ? rows : [row({ label: 'No models yet', desc: pc ? 'Download one from the Download tab, or add the folder your models are in below.' : 'Download one from the Download tab.' })]));
+    };
+    // This machine's models, then each other machine's (Settings → Machines) in a group of its own.
+    const [own, ...others] = modelsByMachine(models);
+    const rows = own.models.map(modelRow);
+    listBox.replaceChildren(
+      group(`On this ${hostWord()}`, rows.length ? rows : [row({ label: 'No models yet', desc: pc ? 'Download one from the Download tab, or add the folder your models are in below.' : 'Download one from the Download tab.' })]),
+      ...others.map((g) => group(`On ${g.machine.name}`, g.models.map(modelRow), { note: `These run on ${g.machine.name}, so your ${hostWord()}'s memory stays free. Download or delete them there.` })));
     renderBadges();
     if (focused) listBox.querySelector(`[data-model="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }
@@ -567,7 +572,7 @@ function modelSettingsView(ctx, modelId) {
   const m = (state.models?.models || []).find((x) => x.id === modelId);
   const backBtn = h('button', { type: 'button', class: 'icon-btn back-btn', 'aria-label': 'Back to models', 'data-tip': 'Back' }, icon('chevronLeft', 18));
   backBtn.addEventListener('click', () => ctx.show('models'));
-  if (!m) return h('div', {}, pageHead('Model', { back: backBtn }), errorBox('This model is no longer on your PC.', () => ctx.show('models')));
+  if (!m) return h('div', {}, pageHead('Model', { back: backBtn }), errorBox(String(modelId).includes('@') ? 'The machine this model is on can’t be reached right now.' : `This model is no longer on your ${hostWord()}.`, () => ctx.show('models')));
   const s = { ...(m.settings || {}) };
   const ctxOptions = CONTEXT_OPTIONS.map((o) => (o.value === -1 && m.contextMax ? { ...o, label: `Max (${Math.round(m.contextMax / 1024)}K)` } : o));
   const gpuMode = !s.gpuLayers || s.gpuLayers === 'auto' ? '' : s.gpuLayers === 'all' ? 'all' : 'custom';
@@ -579,7 +584,11 @@ function modelSettingsView(ctx, modelId) {
   const original = sig(Object.fromEntries(Object.entries(m.settings || {}).filter(([, v]) => v !== '' && v !== undefined && v !== null)));
   const save = h('button', { type: 'button', class: 'btn btn-primary btn-sm', disabled: true }, 'Save');
   const cancel = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, 'Cancel');
-  const note = h('span', { class: 'foot-note' }, m.state === 'loaded' ? 'Saving reloads the model.' : 'Changes apply the next time the model loads.');
+  // A model on another machine (Settings → Machines): how it loads is set over there, so this page
+  // keeps only what goes with each request from here (the sampling settings and the system prompt).
+  const away = machineOf(m);
+  const reloads = m.state === 'loaded' && !away;
+  const note = h('span', { class: 'foot-note' }, away ? 'Changes apply to the next reply.' : reloads ? 'Saving reloads the model.' : 'Changes apply the next time the model loads.');
   const changed = () => { save.disabled = sig(cleaned()) === original; };
 
   const layersInput = h('input', { class: 'input', type: 'number', min: '0', max: '999', value: gpuMode === 'custom' ? s.gpuLayers : '', placeholder: 'Layers', 'aria-label': 'Number of GPU layers', style: { width: '96px' }, hidden: gpuMode !== 'custom' });
@@ -608,7 +617,7 @@ function modelSettingsView(ctx, modelId) {
     save.disabled = true;
     try {
       await api.post('/api/models/settings', { id: m.id, settings: cleaned() });
-      toast(m.state === 'loaded' ? `Saved. Reloading ${m.name}…` : 'Saved', { kind: 'success' });
+      toast(reloads ? `Saved. Reloading ${m.name}…` : 'Saved', { kind: 'success' });
       await refreshModels();
       return true;
     } catch (err) {
@@ -633,7 +642,7 @@ function modelSettingsView(ctx, modelId) {
   // Where it runs (ModelSettings.placement): shown once there are other machines (Settings →
   // Machines), or when it was set before.
   function placementRow() {
-    if (!(state.status?.machines?.paired > 0) && !s.placement) return null;
+    if (away || (!(state.status?.machines?.paired > 0) && !s.placement)) return null;
     const desc = h('div', { class: 'row-desc' }, placementText(s.placement || ''));
     const seg = segmented(PLACEMENTS, s.placement || '', (v) => {
       s.placement = v;
@@ -662,14 +671,19 @@ function modelSettingsView(ctx, modelId) {
     pageHead(m.name, { back: backBtn, titleAttr: m.name }),
     modelMeta(m, 'page-intro meta-line'),
     m.usable === false && m.problem ? h('div', { class: 'warn-card', role: 'note' }, icon('warning', 16), h('div', {}, m.problem)) : null,
-    group('Performance', [
+    away ? group('Where it runs', [row({
+      label: `On ${away.name}`,
+      desc: `${away.name} does the work and your chats stay here. Its context size, GPU layers and thinking are set in Oracle on ${away.name} (Settings → Models).`,
+      control: h('span', { class: 'badge' }, 'Other machine'),
+    })]) : null,
+    away ? null : group('Performance', [
       row({ label: 'Context size', desc: 'How much of the conversation the model can see at once. Bigger uses more memory.', control: selectControl(ctxOptions, s.contextSize ?? 0, (v) => { s.contextSize = Number(v); changed(); }, 'Context size') }),
       row({ label: 'GPU layers', desc: 'How much of the model runs on the graphics card. Auto fits it for you.', control: h('div', { style: { display: 'flex', gap: '8px' } }, layersInput, gpuSelect) }),
       placementRow(),
     ]),
     group('Behavior', [
-      row({ label: 'Thinking', desc: 'Let models that support it think before answering.', control: segmented([{ value: '', label: 'Auto' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }], s.thinking === 'auto' ? '' : (s.thinking || ''), (v) => { s.thinking = v; changed(); }, { label: 'Thinking' }), cls: 'wrap-control' }),
-      m.vision ? row({ label: 'Images', desc: 'Let this model look at pictures you attach.', control: switchControl(s.vision !== false, (v) => { s.vision = v; changed(); }, 'Images') }) : null,
+      away ? null : row({ label: 'Thinking', desc: 'Let models that support it think before answering.', control: segmented([{ value: '', label: 'Auto' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }], s.thinking === 'auto' ? '' : (s.thinking || ''), (v) => { s.thinking = v; changed(); }, { label: 'Thinking' }), cls: 'wrap-control' }),
+      m.vision && !away ? row({ label: 'Images', desc: 'Let this model look at pictures you attach.', control: switchControl(s.vision !== false, (v) => { s.vision = v; changed(); }, 'Images') }) : null,
       h('div', { class: 'row stack' }, h('div', { class: 'row-text' }, h('div', { class: 'row-label' }, 'System prompt'), h('div', { class: 'row-desc' }, 'Instructions this model follows in new chats.')), prompt),
     ]),
     group('Sampling', sliders.map(({ spec, sl }) => row({ label: spec.label, desc: spec.desc, control: sl, cls: 'wrap-control' })), { action: reset }),
@@ -1137,7 +1151,9 @@ function machinesPage(ctx) {
     view = v;
     if (v.pairing?.open) deadline = Date.now() + (v.pairing.secondsLeft || 0) * 1000;
     // (The seconds left count down by themselves: they alone don't redraw the page.)
-    const sig = JSON.stringify({ ...v, pairing: v.pairing ? { ...v.pairing, secondsLeft: 0 } : null, s: state.settings?.lendMachine });
+    // (The model list comes on its own: how many models each machine has here is part of the page.)
+    const counts = (state.models?.models || []).map((m) => machineOf(m)?.id).filter(Boolean).sort();
+    const sig = JSON.stringify({ ...v, pairing: v.pairing ? { ...v.pairing, secondsLeft: 0 } : null, s: state.settings?.lendMachine, counts });
     if (sig === shown && !force) return;
     shown = sig;
     keepFocus(body, render);
@@ -1175,7 +1191,9 @@ function machinesPage(ctx) {
     const parts = [st.text];
     if (m.online && m.memory?.bytes) parts.push(memoryText(m.memory, fmtGB));
     if (m.state === 'installing' && m.installing?.progress) parts.push(pct(m.installing.progress));
-    const desc = h('div', { class: 'row-desc machine-state' }, h('span', { class: `dot ${st.dot}`.trim(), 'aria-hidden': 'true' }), h('span', {}, parts.join(' · ')));
+    const desc = h('div', {},
+      h('div', { class: 'row-desc machine-state' }, h('span', { class: `dot ${st.dot}`.trim(), 'aria-hidden': 'true' }), h('span', {}, parts.join(' · '))),
+      m.modelsText ? h('div', { class: 'row-desc machine-models' }, machineModelsText(m)) : null);
     let control = null;
     if (pc) {
       const sw = switchControl(m.enabled, async (v, el) => {
@@ -1191,6 +1209,15 @@ function machinesPage(ctx) {
       control = h('div', { class: 'row-actions' }, sw, remove);
     }
     return row({ label: m.name, desc, control });
+  }
+
+  /** Oracle 2.9: what the line about a machine's own models says ("3 models from Mac mini are…"). */
+  function machineModelsText(m) {
+    if (!m.models) return m.modelsText;
+    const key = String(m.id || '').slice(0, 12);
+    const n = (state.models?.models || []).filter((x) => machineOf(x)?.id === key).length;
+    if (!n) return m.modelsText;
+    return `${n === 1 ? 'Its model is' : `Its ${n} models are`} in your model list. They run there, so this ${hostWord()}’s memory stays free.`;
   }
 
   async function removeMachine(m) {
@@ -1216,7 +1243,7 @@ function machinesPage(ctx) {
     }
     return group('Machines this one uses', rows, {
       action: add,
-      note: pc ? 'A network cable between the machines is much faster than Wi-Fi.' : pcOnlyNote('Machines can be added, removed and switched off on the computer that runs Oracle.'),
+      note: pc ? 'Their models show up in your model list, and run there. A network cable between the machines is much faster than Wi-Fi.' : pcOnlyNote('Machines can be added, removed and switched off on the computer that runs Oracle.'),
     });
   }
 
@@ -1229,7 +1256,7 @@ function machinesPage(ctx) {
       const sw = switchControl(lending, (v, el) => {
         saveSettings({ lendMachine: v }).then(refresh).catch(() => el.setAttribute('aria-checked', String(!v)));
       }, 'Let my other machines use this one');
-      rows.push(row({ label: 'Let my other machines use this one', desc: 'They can run part of a big model here. Only machines you pair with a code can, one at a time.', control: sw }));
+      rows.push(row({ label: 'Let my other machines use this one', desc: 'They can use the models here (this machine does the work), or run part of a big model here (one machine at a time). Only machines you pair with a code can.', control: sw }));
     } else {
       rows.push(row({ label: 'Lends itself to your other machines', desc: lending ? 'On' : 'Off' }));
     }
@@ -1324,9 +1351,10 @@ function machinesPage(ctx) {
     if (now !== last) { last = now; refresh(); }
   });
   ctx.watch('settings', () => { if (view && !!state.settings?.lendMachine !== !!view.this?.lending) refresh(); });
+  ctx.watch('models', () => { if (view) paint(view); });
 
   return h('div', {}, pageHead('Machines'),
-    h('p', { class: 'page-intro' }, 'Join your computers so their memory adds up and bigger models fit. Every machine runs Oracle, on the same home network. A model too big for one machine runs across them.'),
+    h('p', { class: 'page-intro' }, 'Join your computers. Use the models on another machine as if they were here, run a model on each machine at once, or let a model too big for one machine run across them. Every machine runs Oracle.'),
     body);
 }
 

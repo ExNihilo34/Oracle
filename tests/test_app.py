@@ -111,6 +111,8 @@ async def make_app(tmp_path: Path):
             app._emit_handle.cancel()
         if isinstance(app.supervisor, FakeSupervisor):
             await app.supervisor.client.close()
+        for remote in app._remotes.values():
+            await remote.client.close()
         if ns.runner is not None:
             await ns.runner.cleanup()
 
@@ -2588,3 +2590,158 @@ async def test_no_update_during_a_voice_conversation(make_app, monkeypatch) -> N
     monkeypatch.setattr(app.voice, "used_within", lambda s: False)
     monkeypatch.setattr(app.chat_manager, "answering", lambda: True)
     assert not app._quiet_for_update()
+
+
+# ---------------------------------------------------------------------------
+# Oracle 2.9: the models on the user's other machines (oracle.engines)
+# ---------------------------------------------------------------------------
+
+MAC_ID = "3" * 32
+
+
+async def with_mac(pc: SimpleNamespace, mac: SimpleNamespace, name: str = "Mac mini") -> str:
+    """Let the PC's App use the Mac's llama.cpp (as a paired, lending Mac's relay would)."""
+    from oracle import engines
+
+    url = mac.app.supervisor.base_url
+    key = engines.machine_key(MAC_ID)
+    pc.app._remotes = {key: engines.Remote(key=key, machine_id=MAC_ID, name=name, client=RouterClient(url, KEY))}
+    await pc.app._refresh_router_models()
+    return key
+
+
+async def test_the_models_on_another_machine_are_listed_with_its_name(make_app) -> None:
+    from oracle import engines
+
+    pc = await make_app(router=True)
+    mac = await make_app(router=True)
+    key = await with_mac(pc, mac)
+    remote = engines.remote_id(CACHE, MAC_ID)
+    assert remote == f"{CACHE}@{key}" and engines.split_id(remote) == (CACHE, key)
+    models = {m["id"]: m for m in await pc.app.models()}
+    assert CACHE in models and remote in models
+    m = models[remote]
+    assert m["source"] == "machine" and m["machine"] == {"id": key, "name": "Mac mini"}
+    assert m["name"].endswith(" · Mac mini") and m["state"] == "unloaded"
+    # Nothing about it goes into this machine's presets.ini.
+    await pc.app.set_model_settings(remote, {"temperature": 0.3, "contextSize": 8192, "thinking": "off",
+                                             "systemPrompt": "Be brief."})
+    assert pc.app.config.get()["models"][remote] == {"temperature": 0.3, "systemPrompt": "Be brief."}
+    await asyncio.to_thread(pc.app._write_presets)
+    assert not any("@" in section for section in read_presets(pc.app))
+    with pytest.raises(UserError, match="runs on Mac mini. Change its context size there"):
+        await pc.app.set_model_context(remote, 8192)
+    with pytest.raises(UserError, match="is on Mac mini. Delete it there"):
+        await pc.app.delete_model(remote)
+    # Other apps on the /v1 API get this machine's models only.
+    assert pc.app.resolve_model_for_api(remote) != remote
+
+
+async def test_a_model_on_another_machine_loads_and_answers_there_while_this_one_keeps_its_own(make_app) -> None:
+    from oracle import engines
+
+    pc = await make_app(router=True)
+    mac = await make_app(router=True)
+    await with_mac(pc, mac)
+    remote = engines.remote_id(CACHE, MAC_ID)
+    await pc.app.select_model(CACHE)
+    await wait_for(lambda: pc.router.models[CACHE].status == "loaded", what="the PC's model")
+    await pc.app.select_model(remote)
+    await wait_for(lambda: mac.router.models[CACHE].status == "loaded", what="the Mac's model")
+    # Several models at once: the PC's model stays loaded, the Mac's runs on the Mac.
+    assert pc.router.models[CACHE].status == "loaded"
+    await pc.app._ensure_loaded()
+    got = await pc.app._complete(remote, [{"role": "user", "content": "Say hi."}], lambda c, r: None)
+    assert got["content"] and mac.router.last_request["model"] == CACHE
+    assert pc.router.last_request is None
+    await pc.app._refresh_router_models()
+    assert pc.app._router_models[remote].status == "loaded"
+
+
+async def test_a_machine_that_went_away_is_named_in_the_error(make_app) -> None:
+    from oracle import engines
+
+    pc = await make_app(router=True)
+    mac = await make_app(router=True)
+    await with_mac(pc, mac)
+    remote = engines.remote_id(CACHE, MAC_ID)
+    assert remote in pc.app._router_models
+    pc.app._remotes = {}
+    await pc.app._refresh_router_models()
+    assert remote not in pc.app._router_models
+    with pytest.raises(UserError, match="can't be reached right now"):
+        await pc.app._complete(remote, [{"role": "user", "content": "Hi"}], lambda c, r: None)
+    client = pc.app._router_client()
+    assert client is not None and await client.tokenize(remote, "hi") is None
+
+
+async def test_this_machine_offers_its_llama_server_to_the_machines_it_lends_itself_to(make_app) -> None:
+    pc = await make_app(router=True)
+    assert pc.app._own_router() is None  # (not before the gate in front of it is there)
+    await pc.app._gate.start()
+    try:
+        assert pc.app._own_router() == (pc.app._gate.port, KEY)
+        assert pc.app._gate.port != int(pc.app.supervisor.base_url.rsplit(":", 1)[1])
+        # A chat from another machine being answered here: no switch, unload or restart under it.
+        assert pc.app._model_busy() == ""
+        pc.app._gate.in_flight = 1
+        assert pc.app._model_busy() == "machine"
+        pc.app._gate.in_flight = 0
+        pc.app.supervisor.state = "stopped"
+        assert pc.app._own_router() is None
+    finally:
+        await pc.app._gate.stop()
+
+
+async def test_a_model_the_other_machine_uses_itself_is_left_alone(make_app, tmp_path: Path) -> None:
+    """Switching to a model on the Mac and pressing Unload on the PC unload only what the PC
+    loaded there: the model the Mac's own user loaded stays (it may be answering)."""
+    from oracle import engines
+
+    pc = await make_app(router=True)
+    mac = await make_app(router=True, local_models=three_models(tmp_path))
+    mac.router.models_max = 2
+    await with_mac(pc, mac)
+    await mac.app.select_model("alpha")  # (on the Mac, by its own user)
+    await wait_for(lambda: mac.router.models["alpha"].status == "loaded", what="the Mac's own model")
+    await pc.app._refresh_router_models()
+    writes: list[int] = []
+    real_write = pc.app._write_presets
+    pc.app._write_presets = lambda: writes.append(1) or real_write()  # type: ignore[method-assign]
+    beta = engines.remote_id("beta", MAC_ID)
+    await pc.app.select_model(beta)
+    await wait_for(lambda: mac.router.models["beta"].status == "loaded", what="the PC's model on the Mac")
+    assert mac.router.models["alpha"].status == "loaded"
+    assert beta in pc.app._remote_mine and engines.remote_id("alpha", MAC_ID) not in pc.app._remote_mine
+    assert not writes, "a model on another machine rewrote this machine's presets.ini"
+    # The PC switches to another model there: its own goes, the Mac user's stays.
+    gamma = engines.remote_id("gamma", MAC_ID)
+    await pc.app.select_model(gamma)
+    await wait_for(lambda: mac.router.models["gamma"].status == "loaded", what="the PC's next model on the Mac")
+    await wait_for(lambda: mac.router.models["beta"].status == "unloaded", what="the PC's first model there gone")
+    assert mac.router.models["alpha"].status == "loaded"
+    # Unload on the PC: the selected model goes, the Mac user's stays.
+    await pc.app.unload_model()
+    await wait_for(lambda: mac.router.models["gamma"].status == "unloaded", what="the selected model unloaded")
+    assert mac.router.models["alpha"].status == "loaded"
+    assert not pc.app._remote_mine
+
+
+async def test_a_machine_that_answers_slowly_keeps_its_models_listed(make_app, monkeypatch) -> None:
+    from oracle import engines
+
+    pc = await make_app(router=True)
+    mac = await make_app(router=True)
+    key = await with_mac(pc, mac)
+    remote = engines.remote_id(CACHE, MAC_ID)
+    assert remote in pc.app._router_models
+
+    async def slow(*_a: Any, **_k: Any) -> Any:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(engines, "REMOTE_LIST_TIMEOUT", 0.2)
+    monkeypatch.setattr(pc.app._remotes[key].client, "models", slow)
+    started = time.monotonic()
+    assert await pc.app._refresh_router_models()
+    assert time.monotonic() - started < 5
+    assert remote in pc.app._router_models and CACHE in pc.app._router_models

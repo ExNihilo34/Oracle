@@ -753,6 +753,32 @@ def tunnel_sealers(secret: bytes, data: bytes) -> tuple[Sealer, Sealer]:
     return Sealer(k[0:32], k[32:64]), Sealer(k[64:96], k[96:128])
 
 
+ROUTER_KEY_INFO = b"oracle router key"
+
+
+def seal_router_key(secret: bytes, key: str) -> tuple[str, str]:
+    """The API key of this machine's llama-server, for a paired machine's eyes only: (nonce,
+    hex of the key XOR a key stream from HKDF over the pairing secret and the nonce). It goes in
+    the signed status answer, which a listener on the network can read but not change."""
+    raw = key.encode("utf-8")
+    nonce = secrets.token_hex(16)
+    pad = hkdf(secret, bytes.fromhex(nonce), ROUTER_KEY_INFO, len(raw))
+    return nonce, _xor(raw, pad).hex()
+
+
+def open_router_key(secret: bytes, nonce: Any, sealed: Any) -> str:
+    """The other side of seal_router_key; "" when the fields aren't what it makes."""
+    if not isinstance(nonce, str) or not isinstance(sealed, str) or not _HEX_RE.match(nonce) \
+            or not _HEX_RE.match(sealed) or len(nonce) != 32 or len(sealed) % 2 or len(sealed) > 512:
+        return ""
+    raw = bytes.fromhex(sealed)
+    try:
+        key = _xor(raw, hkdf(secret, bytes.fromhex(nonce), ROUTER_KEY_INFO, len(raw))).decode("ascii")
+    except UnicodeDecodeError:
+        return ""
+    return key if key.isprintable() and key.strip() == key else ""
+
+
 def _end(writer: asyncio.StreamWriter) -> None:
     with contextlib.suppress(Exception):
         if writer.can_write_eof():
@@ -814,11 +840,12 @@ async def relay(plain: tuple[asyncio.StreamReader, asyncio.StreamWriter],
                 await asyncio.wait_for(w.wait_closed(), 2.0)
 
 
-async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = TUNNEL_HANDSHAKE_SECONDS
-                      ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, Sealer, Sealer]:
-    """Connect to ``helper``'s RPC tunnel and prove who we are: (reader, writer, sealer for what we
-    send, sealer for what we get). Raises PeerError (``code``: offline, busy, installing, off,
-    unknown, unsigned, rpc)."""
+async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = TUNNEL_HANDSHAKE_SECONDS,
+                      service: str = "rpc") -> tuple[asyncio.StreamReader, asyncio.StreamWriter, Sealer, Sealer]:
+    """Connect to ``helper``'s tunnel and prove who we are: (reader, writer, sealer for what we
+    send, sealer for what we get). ``service``: "rpc" (its rpc-server: its memory for a model
+    that runs here) or "router" (its llama-server: the models on that machine, Oracle 2.9).
+    Raises PeerError (``code``: offline, busy, installing, off, unknown, unsigned, rpc, engine)."""
     try:
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(helper.address, helper.port + TUNNEL_OFFSET, limit=TUNNEL_BUFFER), 8.0)
@@ -827,7 +854,10 @@ async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = 
     _nodelay(writer)
     try:
         mine = secrets.token_hex(16)
-        writer.write(TUNNEL_MAGIC + frame({"id": my_id, "nonce": mine, "tag": tag}))
+        hello: dict[str, Any] = {"id": my_id, "nonce": mine, "tag": tag}
+        if service != "rpc":
+            hello["service"] = service  # (a machine before 2.9 offers only rpc and ignores this)
+        writer.write(TUNNEL_MAGIC + frame(hello))
         await writer.drain()
         first = await asyncio.wait_for(read_frame(reader), 10.0)
         if first.get("error"):
@@ -836,6 +866,8 @@ async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = 
         if not isinstance(theirs, str) or not _HEX_RE.match(theirs) or first.get("id") != helper.id:
             raise PeerError(f"Something else answered at {helper.address}.", code="unsigned")
         data = f"{mine}|{theirs}|{helper.id}|{my_id}".encode("ascii")
+        if service != "rpc":
+            data += f"|{service}".encode("ascii")  # (so nobody on the way can swap the service)
         writer.write(frame({"proof": proof(helper.secret, "tunnel-user", data)}))
         await writer.drain()
         second = await asyncio.wait_for(read_frame(reader), timeout)
@@ -1058,7 +1090,13 @@ class HelperLink:
         self.last_seen = 0.0
         self.tunnels = 0  # open connections through the relay
         self.tunnel_error = ""
+        # Oracle 2.9: the models on that machine. A second relay passes this machine's requests to
+        # its llama-server (``router_port``), with the key from its last status (``router_key``).
+        self.router_port = 0
+        self.router_key = ""
+        self.router_error = ""
         self._server: Optional[asyncio.base_events.Server] = None
+        self._router_server: Optional[asyncio.base_events.Server] = None
         self._poller: Optional[asyncio.Task] = None
         self._wake = asyncio.Event()
         self._poll_lock = asyncio.Lock()
@@ -1066,6 +1104,8 @@ class HelperLink:
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
         self.relay_port = int(self._server.sockets[0].getsockname()[1])
+        self._router_server = await asyncio.start_server(self._router_relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
+        self.router_port = int(self._router_server.sockets[0].getsockname()[1])
         self._poller = asyncio.ensure_future(self._poll_loop())
 
     async def stop(self) -> None:
@@ -1074,11 +1114,13 @@ class HelperLink:
             with contextlib.suppress(BaseException):
                 await self._poller
             self._poller = None
-        if self._server is not None:
-            self._server.close()
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(self._server.wait_closed(), 2.0)
-            self._server = None
+        for attr in ("_server", "_router_server"):
+            server = getattr(self, attr)
+            if server is not None:
+                server.close()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(server.wait_closed(), 2.0)
+                setattr(self, attr, None)
 
     def poke(self) -> None:
         self._wake.set()
@@ -1089,6 +1131,13 @@ class HelperLink:
         busy = self.info.get("busy")
         return (self.online and self.helper.enabled and self.info.get("lend") is True and bool(tag)
                 and eng.get("readyTag") == tag and not busy)
+
+    def serves_models(self) -> bool:
+        """Can this machine use the models on that one now (Oracle 2.9)? It is on, used, lends
+        itself, its llama.cpp runs, and it sent the key of its llama-server."""
+        router = self.info.get("router") if isinstance(self.info.get("router"), dict) else {}
+        return (self.online and self.helper.enabled and self.info.get("lend") is True
+                and router.get("running") is True and bool(self.router_key) and bool(self.router_port))
 
     async def _poll_loop(self) -> None:
         while True:
@@ -1103,7 +1152,7 @@ class HelperLink:
             await self._poll_once()
 
     async def _poll_once(self) -> None:
-        before = (self.online, self.ready(self.cluster.tag()), self.helper.address)
+        before = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models())
         t0 = time.monotonic()
         try:
             info = await signed_call(self.cluster.session(), self.helper, self.cluster.store.id, "/cluster/status",
@@ -1124,11 +1173,14 @@ class HelperLink:
             self.rtt_ms = round((time.monotonic() - t0) * 1000, 1)
             self.last_seen = time.time()
             self.info = info
+            router = info.get("router") if isinstance(info.get("router"), dict) else {}
+            self.router_key = open_router_key(self.helper.secret, router.get("keyNonce"), router.get("key")) \
+                if router.get("running") is True else ""
             name = clean_name(info.get("name"))
             if name and name != self.helper.name:
                 self.helper.name = name
                 self.cluster.save()
-        after = (self.online, self.ready(self.cluster.tag()), self.helper.address)
+        after = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models())
         if after != before:
             self.cluster.changed()
         self.cluster.notify()
@@ -1151,6 +1203,26 @@ class HelperLink:
         finally:
             self.tunnels -= 1
             self.cluster.notify()
+
+    async def _router_relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """A request of this machine's to the llama-server on that one (Oracle 2.9)."""
+        _nodelay(writer)
+        try:
+            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(),
+                                                 timeout=15.0, service="router")
+        except PeerError as e:
+            if e.message != self.router_error:
+                self.router_error = e.message
+                log.warning("models on %s: %s", self.helper.name, e.message)
+                self.cluster.notify()
+            writer.close()
+            if e.code in ("off", "engine"):
+                self.poke()  # (ask how it is now: its models may be gone)
+            return
+        if self.router_error:
+            self.router_error = ""
+            self.cluster.notify()
+        await relay((reader, writer), (r, w), send, recv)
 
     def view(self, tag: str) -> dict[str, Any]:
         info = self.info
@@ -1191,7 +1263,24 @@ class HelperLink:
             if inst else None,
             "version": str(info.get("version") or ""), "pairedAt": self.helper.paired_at,
             "lastSeen": self.last_seen,
+            # Oracle 2.9: this machine can use the models on that one (see App's remote engines)
+            "models": self.serves_models(),
+            "modelsText": self._models_text(),
         }
+
+    def _models_text(self) -> str:
+        """Why that machine's models can or can't be used from here, in one sentence."""
+        name = self.helper.name
+        router = self.info.get("router") if isinstance(self.info.get("router"), dict) else {}
+        if self.serves_models():
+            return self.router_error or f"The models on {name} are in your model list."
+        if not self.online or not self.helper.enabled or self.info.get("lend") is not True:
+            return ""
+        if "router" not in self.info:
+            return f"{name} runs an older Oracle: update it there to use its models from here."
+        if router.get("running") is not True:
+            return f"llama.cpp isn't running on {name}: start it there to use its models from here."
+        return f"{name} didn't send what this machine needs to use its models. Remove it and add it again."
 
 
 # ---------------------------------------------------------------------------
@@ -1209,6 +1298,9 @@ class EngineHooks:
     want_build: Callable[[str], None]  # start getting that build (in the background)
     installing: Callable[[], Optional[dict[str, Any]]]  # {"tag", "progress"} while getting one
     problem: Callable[[str], str] = lambda tag: ""  # why that build can't be had ("" if none)
+    # This machine's own llama-server (Oracle 2.9: the models here, used from the user's other
+    # machines): (port on 127.0.0.1, its API key) while it runs, else None.
+    router: Callable[[], Optional[tuple[int, str]]] = lambda: None
 
 
 class Cluster:
@@ -1244,6 +1336,7 @@ class Cluster:
         self._udp: Optional[asyncio.DatagramTransport] = None
         self._active: dict[str, int] = {}  # user id -> open tunnels
         self._writers: dict[str, set[asyncio.StreamWriter]] = {}
+        self._router_writers: dict[str, set[asyncio.StreamWriter]] = {}  # tunnels to llama-server here
         self._idle: Optional[asyncio.TimerHandle] = None
         self._pair_lock = asyncio.Lock()
         self._last_pair = 0.0
@@ -1379,7 +1472,7 @@ class Cluster:
             self._udp = None
         if self._tunnel_server is not None:
             self._tunnel_server.close()
-            for writers in self._writers.values():
+            for writers in [*self._writers.values(), *self._router_writers.values()]:
                 for w in list(writers):
                     w.close()
             with contextlib.suppress(Exception):
@@ -1515,6 +1608,10 @@ class Cluster:
                "lend": self.lending(), "memory": mem, "busy": busy,
                "engine": {"tag": self.engine.tag(), "backend": self.engine.backend(), "readyTag": ready,
                           "installing": self.engine.installing(), "problem": problem}}
+        router = self.engine.router() if self.lending() else None
+        out["router"] = {"running": router is not None}
+        if router is not None:
+            out["router"]["keyNonce"], out["router"]["key"] = seal_router_key(user.secret, router[1])
         return self._signed(user, nonce, out)
 
     async def _h_forget(self, request: web.Request) -> web.Response:
@@ -1530,7 +1627,7 @@ class Cluster:
         if user is None:
             return
         self.save()
-        for w in list(self._writers.get(user_id, ())):
+        for w in [*self._writers.get(user_id, ()), *self._router_writers.pop(user_id, ())]:
             w.close()
         self.notify()
 
@@ -1546,6 +1643,7 @@ class Cluster:
             uid = hello.get("id") if isinstance(hello.get("id"), str) else ""
             theirs = hello.get("nonce")
             tag = hello.get("tag") if isinstance(hello.get("tag"), str) else ""
+            service = hello.get("service", "rpc")
             user = self.store.users.get(uid)
             if user is None or not isinstance(theirs, str) or not _HEX_RE.match(theirs) or len(theirs) > 64:
                 writer.write(frame({"error": "This machine doesn't know you.", "code": "unknown"}))
@@ -1556,9 +1654,19 @@ class Cluster:
             writer.write(frame({"nonce": mine, "id": self.store.id}))
             await writer.drain()
             data = f"{theirs}|{mine}|{self.store.id}|{uid}".encode("ascii")
+            if service != "rpc":
+                data += f"|{service}".encode("ascii") if service == "router" else b"|?"
             second = await asyncio.wait_for(read_frame(reader), 10.0)
             if not proof_ok(user.secret, "tunnel-user", data, second.get("proof")):
                 writer.write(frame({"error": "This machine doesn't know you.", "code": "unknown"}))
+                await writer.drain()
+                writer.close()
+                return
+            if service == "router":
+                await self._router_tunnel(user, data, reader, writer)
+                return
+            if service != "rpc":
+                writer.write(frame({"error": "Update Oracle on this machine.", "code": "unknown"}))
                 await writer.drain()
                 writer.close()
                 return
@@ -1597,6 +1705,40 @@ class Cluster:
                 self._tunnel_closed(uid, writer)
         except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             writer.close()
+
+    async def _router_tunnel(self, user: User, data: bytes, reader: asyncio.StreamReader,
+                             writer: asyncio.StreamWriter) -> None:
+        """A paired machine uses the models on this one (Oracle 2.9): its requests go to the gate
+        in front of this machine's own llama-server (oracle.gateway.routergate; both only listen
+        on 127.0.0.1), which lets through only what using the models needs. Any number of these
+        may be open, from any number of machines, next to one machine using the memory (rpc)."""
+        if not self.lending():
+            refusal: Optional[dict[str, Any]] = {"error": f"Lending is switched off on {self.name()}.", "code": "off"}
+        elif self.engine.router() is None:
+            refusal = {"error": f"llama.cpp isn't running on {self.name()}.", "code": "engine"}
+        else:
+            refusal = None
+        target = None
+        if refusal is None:
+            port, _key = self.engine.router() or (0, "")
+            try:
+                target = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port, limit=TUNNEL_BUFFER), 10.0)
+            except (OSError, asyncio.TimeoutError):
+                refusal = {"error": f"llama.cpp on {self.name()} didn't answer.", "code": "engine"}
+        if refusal is not None or target is None:
+            writer.write(frame(refusal or {"error": "llama.cpp didn't answer.", "code": "engine"}))
+            await writer.drain()
+            writer.close()
+            return
+        _nodelay(target[1])
+        self._router_writers.setdefault(user.id, set()).add(writer)
+        try:
+            writer.write(frame({"ok": True, "proof": proof(user.secret, "tunnel-helper", data)}))
+            await writer.drain()
+            from_user, to_user = tunnel_sealers(user.secret, data)
+            await relay(target, (reader, writer), to_user, from_user)
+        finally:
+            self._router_writers.get(user.id, set()).discard(writer)
 
     def _tunnel_refusal(self, uid: str, tag: str) -> Optional[dict[str, Any]]:
         if not self.lending():

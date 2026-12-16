@@ -25,7 +25,7 @@ ModelState = Literal["unloaded", "loading", "loaded", "sleeping", "failed", "dow
 RemoteMode = Literal["off", "tailscale", "lan"]
 # off | needs-install | needs-login | needs-https | starting | on | error
 RemoteStateName = str
-Fit = Literal["gpu", "partial", "cpu", "too-big", "unknown"]
+Fit = Literal["gpu", "partial", "cpu", "too-big", "unknown", "pool", "pool-partial"]
 
 BACKENDS = ("cuda", "vulkan", "cpu", "hip", "sycl")
 
@@ -282,8 +282,15 @@ class ModelSettings(TypedDict, total=False):
     systemPrompt: str  # used for new chats with this model
 
 
+class ModelMachine(TypedDict):
+    """Model.machine: the other machine a model runs on (Settings → Machines, Oracle 2.9)."""
+
+    id: str  # the machine's short key: the part of the model id after "@"
+    name: str  # how that machine calls itself, e.g. "Mac mini"
+
+
 class Model(TypedDict, total=False):
-    id: str  # router model id (unique)
+    id: str  # router model id (unique); "<id there>@<machine key>" for a model on another machine
     name: str  # friendly, e.g. "Gemma 4 12B"
     quant: str
     params: str  # "12B", "35B-A3B"
@@ -291,7 +298,8 @@ class Model(TypedDict, total=False):
     sizeBytes: int
     contextMax: int
     vision: bool
-    source: Literal["folder", "cache"]
+    source: Literal["folder", "cache", "machine"]  # "machine": runs on another machine (see machine)
+    machine: ModelMachine  # source "machine" only
     path: str
     state: ModelState
     progress: float

@@ -2608,7 +2608,12 @@ class MachinesFake:
         return {"id": uuid.uuid4().hex, "name": name, "os": "macos", "address": address, "enabled": state != "paused",
                 "online": state != "offline", "state": state, "stateText": texts.get(state, state), "rttMs": 1.2,
                 "memory": {"bytes": gb << 30, "kind": "apple", "label": label, "ramBytes": (gb * 4 // 3) << 30},
-                "installing": None, "version": VERSION, "pairedAt": now_iso(), "lastSeen": time.time()}
+                "installing": None, "version": VERSION, "pairedAt": now_iso(), "lastSeen": time.time(),
+                "models": False, "modelsText": ""}
+
+    # Oracle 2.9: the models on the Mac mini (kind "models"), as the PC lists them.
+    MAC_MODELS = (("qwen3.6-35b-a3b-Q8_0", "Qwen 3.6 35B A3B", "Q8_0", "35B-A3B", 36.9, "qwen3moe"),
+                  ("qwen3.8-27b-Q6_K", "Qwen 3.8 27B", "Q6_K", "27B", 22.4, "qwen3"))
 
     def machines_view(self, *, from_pc: bool) -> dict[str, Any]:
         ready = [m for m in self.machine_list if m["state"] in ("ready", "working")]
@@ -2650,11 +2655,25 @@ class MachinesFake:
 
     def machines_scenario(self, kind: str) -> None:
         self.machines_init()
-        if kind in ("paired", "lending"):
+        models = getattr(self, "models", {})
+        for mid_ in [k for k, m in models.items() if m.get("source") == "machine"]:
+            del models[mid_]
+            if self.current == mid_:
+                self.current = ""
+        if kind in ("paired", "lending", "models"):
             self.machine_list = [self.fake_machine("Mac mini", "192.168.1.31"),
                                  self.fake_machine("MacBook Air", "192.168.1.32", state="offline", gb=16,
                                                    label="Apple M4")]
             self.machine_cache = 0
+        if kind == "models":
+            mac = self.machine_list[0]
+            mac["models"], mac["modelsText"] = True, "The models on Mac mini are in your model list."
+            key = mac["id"][:12]
+            for inner, name, quant, params, size_gb, arch in self.MAC_MODELS:
+                mid_ = f"{inner}@{key}"
+                self._model(mid_, f"{name} · Mac mini", quant, params, size_gb, fit="unknown", fit_text="",
+                            source="machine", arch=arch, tools=True, thinking=True)
+                self.models[mid_]["machine"] = {"id": key, "name": "Mac mini"}
         if kind == "lending":
             self.settings["lendMachine"] = True
             self.machine_users = [{"id": "c" * 32, "name": "Studio PC", "os": "windows", "pairedAt": now_iso(),
@@ -5789,8 +5808,8 @@ def create_app(fake: Fake) -> web.Application:
     @routes.post("/__preview/machines")
     async def preview_machines(request):
         kind = request.query.get("kind", "paired")
-        if kind not in ("none", "paired", "lending"):
-            return err("kind: none, paired or lending")
+        if kind not in ("none", "paired", "lending", "models"):
+            return err("kind: none, paired, lending or models")
         fake.machines_scenario(kind)
         fake.emit()
         return web.json_response(fake.machines_view(from_pc=True))
