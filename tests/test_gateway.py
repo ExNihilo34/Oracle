@@ -2099,6 +2099,9 @@ async def test_v1_forwards_large_bodies(client, backend, echo):
         {"type": "image_url", "image_url": {"url": img}}]}]}).encode())
     r = await client.post("/v1/chat/completions", data=body, headers=bearer(token, **{"Content-Type": "application/json"}))
     assert r.status == 200
+    # Read the answer (the echo sends the 5 MB back, twice): left unread, it fills the smaller
+    # socket buffers of a Mac, and both servers wait a minute each to close.
+    assert len(await r.read()) > 10 * 1024 * 1024
     seen = echo.app[ECHO_REQUESTS][-1]
     assert seen["json"]["model"] == CURRENT_MODEL
     assert seen["json"]["messages"][0]["content"][0]["image_url"]["url"] == img
