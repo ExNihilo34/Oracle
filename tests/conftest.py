@@ -39,6 +39,9 @@ def _replies_as_before_oracle_26(request, monkeypatch):
     if request.node.get_closest_marker("oracle26") is None:
         monkeypatch.setattr(_toolkit.Toolkit, "_own_tools", lambda self, chat: [])
         monkeypatch.setattr(_toolkit.Toolkit, "_tells_time", lambda self: False)
+
+
+@pytest.fixture(autouse=True)
 def _not_a_mac_unless_asked(monkeypatch):
     """winsys takes its macOS branches when ``IS_MAC`` is True. The tests that are about the Mac
     set it themselves (tests/test_macsys.py); every other test describes Windows or the plain
