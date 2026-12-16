@@ -1,28 +1,82 @@
-# Oracle v2.8.0
+# Oracle v2.9.0
 
-Oracle is your own private AI on your Windows PC, powered by llama.cpp. Version 2.8.0 gives Oracle
-a **personality**: one set of instructions every model follows, so any model you load behaves,
-thinks and talks the same way.
-Everything still runs on your own PC, with no account and nothing to pay for. Nothing has to be
-set up again.
+Oracle is your own private AI on your own computers, powered by llama.cpp. Version 2.9.0 brings
+Oracle to the **Mac**, and lets your computers **work together**: chat on your PC while your Mac
+does the work, run different models on different machines at the same time, or add their memory
+up so a model too big for any one of them runs across them.
+Everything still runs on your own computers, with no account and nothing to pay for. Nothing has
+to be set up again on your PC.
 
 **Download**
-* `Oracle-Setup-v2.8.0.exe`: the installer (recommended). Oracle isn't signed with a paid
-  certificate, so you may see two warnings. If your browser says the file "isn't commonly
+* `Oracle-Setup-v2.9.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+  paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v2.8.0-portable.zip`: no installer; unzip anywhere and run `Oracle.exe`. The portable
-  copy tells you about new versions but doesn't install them: download the new zip when it says
-  so.
+* `Oracle-v2.9.0-portable.zip`: Windows without an installer; unzip anywhere and run
+  `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
+  download the new zip when it says so.
+* `Oracle-v2.9.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+  Applications. It isn't notarized by Apple (that needs a paid developer account), so the first
+  time macOS says it "could not verify" Oracle: click **Done**, then **System Settings → Privacy
+  & Security → Open Anyway**. Step by step: the
+  [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
+* `Oracle-v2.9.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
-Already have Oracle 2.1.1 or later? It installs this update by itself (**Settings → About →
-Updates** shows it). From an older version, run the new installer over it: there is no need to
-uninstall or quit Oracle first, and your chats, projects, models, settings and paired devices
-are kept. The native iPhone app doesn't need to be built again for this version.
+Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →
+About → Updates** shows it). From an older version, run the new installer over it: there is no
+need to uninstall or quit Oracle first, and your chats, projects, models, settings and paired
+devices are kept. The native iPhone app doesn't need to be built again for this version.
 
-**New in 2.8**
+**New in 2.9**
+
+Oracle on the Mac
+* The same chat app as on Windows, in its own window, with an icon in the menu bar. The first
+  start walks you through checking the Mac, installing llama.cpp and picking a model.
+* It can open when you log in (**Settings → General → Open at login**) and updates itself from
+  this page, as on Windows. It has the same features as on Windows; the microphone and screen
+  control ask for macOS's permission the first time you use them.
+* This is the first Mac version. It is built and tested on GitHub's Macs; if something doesn't
+  work on yours, **Settings → Logs** says what happened.
+
+Your computers together (**Settings → Machines**)
+* **Pair** two machines once with a six-digit code shown on the one that lends itself. Only
+  machines you paired this way can use each other, and everything between them is checked and
+  scrambled, so nobody else on your network can read or change it.
+* **Use the models on another machine.** The models on your Mac appear in your PC's model list
+  under the Mac's name. Pick one and the Mac does the work while your chats stay on the PC, and
+  the PC's own model stays loaded. Your PC can only use those models: it can't download, delete
+  or change anything on the Mac, and it never unloads a model the Mac is using for itself.
+* **Several models at once.** Each machine runs its own model. In a Council, seats whose models
+  are on different machines answer at the same time when **Run seats at the same time** is on.
+* **Add their memory up.** A model too big for any one machine runs across them, each holding a
+  part. Oracle decides by itself when that's needed (or choose per model: **Where it runs**).
+* **Both ways at once.** For your PC to use the Mac's models *and* the Mac to borrow the PC's
+  memory, pair in both directions (the [machines guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/MACHINES.md)
+  shows how).
+* A machine that lends itself stays awake while it's plugged in, so your other machines can
+  always reach it (**Settings → Remote access → Keep this PC awake**).
+* Good to know: all machines need Oracle 2.9 and the same home network, and a network cable is
+  much faster than Wi-Fi. A PC can lend its computer memory (RAM) as well as its graphics
+  card's only with an NVIDIA card. This is the first version with machines: if something
+  doesn't work, **Settings → Logs** on both machines says what happened.
+
+llama.cpp updates itself
+* About once a week, while Oracle has nothing to do, it installs the newest llama.cpp that has
+  been out for a day. If the new one doesn't start, Oracle goes back to the one from before by
+  itself. Switch it off in **Settings → llama.cpp**. Machines that lend themselves get the same
+  build as the machine using them, by themselves.
+
+For apps that use Oracle's API (2.9)
+* Nothing changed for existing apps. New: `"machines"` in `Status.features`, `Status.machines`,
+  `/api/machines` (and its pairing, search and cache routes, PC only for changes), the settings
+  `lendMachine`, `machineName`, `lendMemory` and `engineAutoUpdate`, `ModelSettings.placement`,
+  the fit verdicts `"pool"` and `"pool-partial"`, and models on another machine
+  (`"<id>@<machine>"`, `source: "machine"`, `machine`). See the
+  [API guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/API.md).
+
+**New in 2.8** (if you skipped it)
 
 Oracle's personality
 * Every model now reads the same short set of instructions first, in every chat, project chat
@@ -219,7 +273,10 @@ For apps that use Oracle's API (2.5)
   `folderAsk`, and folder steps (`kind` "folder", with `diff`, `change`, `undone`).
 
 **What's in it**
-* Starts with Windows and opens the chat window straight away; type while the model loads.
+* Windows PCs and Apple-silicon Macs. Pair your computers to use each other's models, run
+  several models at once, or run a model too big for one of them across them.
+* Starts with Windows (or when you log in on a Mac) and opens the chat window straight away;
+  type while the model loads.
 * Updates itself, and installs and updates llama.cpp for you, picking the right build for your
   graphics card.
 * Finds models already on your PC and suggests downloads that fit your hardware.

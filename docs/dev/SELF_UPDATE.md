@@ -8,9 +8,9 @@ same design can be copied into any other desktop app that is released through Gi
 
 | Part | Where | What it does |
 |---|---|---|
-| Releases | `.github/workflows/ci.yml` (job `release`) | Each version is a GitHub release `v<version>` with `Oracle-Setup-v<version>.exe`, the portable zip and `SHA256SUMS.txt`. Published only when every test, the real-installer check and the iPhone build pass. |
-| Updater | `oracle/selfupdate.py` (`AppUpdater`) | Check, download, verify, start Setup, read the result at the next start, go back. No UI, no settings: plain methods and a small status dict. |
-| Policy | `oracle/app.py` (`_app_update_round`) | When to look (90 s after start, then every 6 h), when to install (mode `auto`, downloaded, Oracle quiet for 10 min). |
+| Releases | `.github/workflows/ci.yml` (job `release`) | Each version is a GitHub release `v<version>` with `Oracle-Setup-v<version>.exe`, the portable zip, `Oracle-v<version>-macOS.dmg` (to install), `Oracle-v<version>-macOS.zip` (to update) and `SHA256SUMS.txt`. Published only when every test, the real-installer check and the iPhone build pass. |
+| Updater | `oracle/selfupdate.py` (`AppUpdater`) | Check, download, verify, start Setup (Mac: the update helper), read the result at the next start, go back. No UI, no settings: plain methods and a small status dict. Each kind of computer takes its own file (`installer_name`). |
+| Policy | `oracle/app.py` (`_app_update_round`; llama.cpp: `_engine_update_round`) | When to look (90 s after start, then every 6 h), when to install (mode `auto`, downloaded, Oracle quiet for 10 min). |
 | Installer | `packaging/installer.iss` | `/RELAUNCH=window|tray` starts Oracle again after a silent install; `DeinitializeSetup` starts the old Oracle again when Setup stopped it but failed before the new files were in. |
 | API | `oracle/gateway/server.py` | `GET /api/app-update`, `POST …/check|install|rollback|skip` (installing is PC-only). |
 | UI | `oracle/web/assets/ui/settings.js` (About → Updates), `ui/updates.js` | Version, what's new (release notes), Check now, mode, Install, Go back; one-time notices; reload of an open page once the PC runs another version. |
@@ -44,6 +44,49 @@ same design can be copied into any other desktop app that is released through Gi
 7. **Go back**: fetch `releases/tags/v<updatedFrom>`, install it the same way, and add the version
    being left to `skipped` so automatic mode doesn't reinstall it.
 
+### On a Mac (2.9)
+
+There is no Setup: the zipped Oracle.app is the update, and `MAC_HELPER` (a short /bin/sh
+script, run with `sh -c` so no script file sits in a writable folder) does what Setup does:
+
+1. Oracle starts it in a session of its own (`start_new_session`: it outlives Oracle, also
+   when a LaunchAgent started Oracle), then quits by itself a second later (`quit_app`).
+2. The helper waits until Oracle's process is gone (at most 2 minutes; otherwise it changes
+   nothing), unpacks the zip with `ditto` into a hidden folder next to Oracle.app (same disk,
+   so the moves below are renames), and checks that it holds `Oracle.app/Contents/MacOS/Oracle`.
+3. It moves the old app aside, moves the new one in place, deletes the old one, and opens
+   Oracle (`open … --args --no-window` for `relaunch=tray`). If the new one can't be put in
+   place, the old one goes back and is opened again.
+4. Its log, `update-install.log`, ends with `Log closed.` (as Inno Setup's does), so the next
+   start reads the result as on Windows.
+
+The app is signed ad hoc (not notarized), and files Oracle downloads itself carry no
+quarantine mark, so macOS doesn't ask again after an update. An Oracle.app that runs from
+the disk image, from App Translocation (a download that wasn't moved to Applications yet), or
+from a folder the account may not change, doesn't install updates and says why
+(`install_problem`).
+
+## llama.cpp updates itself too (2.9)
+
+`App._engine_update_round` (every minute, next to `_app_update_round`) keeps Oracle's own
+llama.cpp current with the setting `engineAutoUpdate` (on by default; needs `checkUpdates`, the
+daily look):
+
+* Due once the installed build is a week old (`engine.installedAt`) and the daily look knows a
+  newer one; never for a llama-server chosen by hand (`engineBackend` `custom`, `--server`).
+* Waits until Oracle has been quiet for 10 minutes, then installs the newest build that has
+  been out for a day (`engine.settled_release` over the 40 newest releases): a nightly with a
+  problem is usually followed by a fixed one within hours. The build type last chosen by hand
+  (`engine.choice`) is kept; otherwise "auto" picks one again.
+* The download happens with the old build still running. If Oracle got busy meanwhile, the
+  switch (a restart of llama.cpp) waits an hour; the downloaded build is reused.
+* After the switch, a llama.cpp that doesn't start (`Supervisor.start` fails its health check)
+  is replaced by the build from before (kept by `prune`), deleted, remembered in
+  `engine.autoFailed` (not installed automatically again), and the next try waits a week
+  (`engine.autoNextTry`). `EngineStatus.message` says what happened.
+* A model that was in use is loaded again, unless it runs across machines: those first get the
+  same build by themselves (the machines page shows them "getting llama.cpp b… to match").
+
 ## Rules worth keeping in any app
 
 * Only an installed copy installs updates. From source or a portable copy, only tell.
@@ -60,7 +103,9 @@ same design can be copied into any other desktop app that is released through Gi
 
 * `tests/test_selfupdate.py`: a stand-in GitHub on 127.0.0.1 (ETag, Range, a dropped connection,
   bad checksums, missing files, other hosts), Setup replaced by a recorder, the app's loop with a
-  fake clock.
+  fake clock. The Mac helper runs for real in /bin/sh with stand-ins for `ditto` and `open`: it
+  puts the new app in place, leaves the old one when the zip is unusable, and waits for
+  Oracle to quit.
 * `tests/test_packaging.py`: the installer script's `[Run]` entries; the real-installer check with
   a fake Windows.
 * `tools/e2e_real.py --installer`: on the Windows CI runner, a real silent Setup with

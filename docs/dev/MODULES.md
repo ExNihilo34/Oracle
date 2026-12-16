@@ -680,6 +680,31 @@ write 12 replies by itself and the project chat may start 6 threads between two 
 person. "Stop" wins also when it arrives just as a thread's turn begins. A finished thread's
 summary is saved in the project's memory under "Thread results".
 
+## oracle/cluster.py  (2.9)
+
+Machines: other computers that lend this one their memory ([MACHINES.md](MACHINES.md)).
+`Cluster(store_path, *, data_dir, version, hardware, settings, engine: EngineHooks, ...)`:
+`start()` / `stop()`, `apply_settings()` (lending on or off, `lendMemory`), `open_pairing()` /
+`close_pairing()`, `add(address, code)` (SPAKE2 pairing), `remove(id)`, `set_enabled(id, on)`,
+`remove_user(id)`, `search()` (UDP discovery), `clear_cache()`, `endpoints()` (the `--rpc` list for
+presets.ini), `lent_bytes()`, `summary()` (Status.machines), `view(from_pc=)` (GET /api/machines).
+`HelperLink`: one per paired machine: polls it (signed `/cluster/status`), keeps the local relay
+llama-server connects to. `RpcServer`: llama.cpp's `rpc-server` on 127.0.0.1. Pure helpers:
+`spake_half`, `spake_shared`, `pair_keys`, `sign_request`, `sign_reply`, `Sealer`,
+`tunnel_sealers`, `model_memory`, `parse_address`, `code_digits`, `seal_router_key` /
+`open_router_key`. Pairings are kept in `<data>/machines.json`. Each link also keeps a second
+relay (`router_port`, `router_key`) to the other machine's llama-server (the "router" service, 2.9).
+
+## oracle/engines.py  (2.9)
+
+The models on other machines. `MultiClient(local: Optional[RouterClient], remotes: Callable[[], dict[str, Remote]], names=)`
+looks like one `RouterClient` to the app: `models()` lists this machine's models and every ready
+remote's at once (`REMOTE_LIST_TIMEOUT`; a slow or missing remote keeps its last list,
+`Remote.listed`), and every other call goes to the machine a model id names. Ids:
+`remote_id(inner, key)` = `"<inner>@<key>"`, `split_id`, `is_remote`, `machine_key(machine_id)` (12
+hex characters). Download and delete refuse remote ids; an unknown remote is
+`UserError(MSG_MACHINE_AWAY, 503)`.
+
 ## oracle/voice.py  (2.2)
 
 Voice typing. `Voice(root, temp_dir, settings=, hardware=, changed=, log_sink=, ...)`:
@@ -1053,11 +1078,15 @@ rename to `engine_dir/<tag>-<backend>/`. On failure keep the old install and rai
 ## oracle/selfupdate.py  (2.1.1)
 
 `AppUpdater(data_dir, logs_dir, *, current, repo, api_base, session_factory, can_install, on_change,
-launcher, trusted_hosts)`: Oracle's own updates from its GitHub releases. `check()` (never raises;
-problems go to the status), `download(rel)`, `install(relaunch="window"|"tray")`, `rollback()`,
-`skip(v)` / `unskip(v)`, `startup()` (reads `update.json` after Setup), `status(mode)` (Status.appUpdate)
-and `info(mode)` (plus the release notes). `can_install_here()` is true only for an installed
-Oracle.exe (Setup's `unins*.exe` beside it). The policy (when to look and install) is in
+launcher, trusted_hosts, platform, quit_app)`: Oracle's own updates from its GitHub releases.
+`check()` (never raises; problems go to the status), `download(rel)`, `install(relaunch="window"|"tray")`,
+`rollback()`, `skip(v)` / `unskip(v)`, `startup()` (reads `update.json` after Setup or the Mac
+helper), `status(mode)` (Status.appUpdate) and `info(mode)` (plus the release notes).
+`installer_name(version, platform)`: Setup on Windows, `Oracle-v<version>-macOS.zip` on a Mac.
+`install_problem(platform)` is `""` only for an installed Oracle.exe (Setup's `unins*.exe` beside
+it) or an Oracle.app that may replace itself (`mac_bundle_problem`: not on the disk image, not
+translocated, a folder the account may change). On a Mac, `launch_mac_update` starts `MAC_HELPER`
+(/bin/sh) and the updater then calls `quit_app`. The policy (when to look and install) is in
 `App._app_update_round`. Design and the recipe for other apps: [SELF_UPDATE.md](SELF_UPDATE.md).
 
 ## oracle/gguf.py
@@ -1626,7 +1655,9 @@ class Gateway:
 ```
 Files: `oracle/gateway/__init__.py`, `server.py` (routes, static, SSE), `auth.py` (DeviceStore,
 pairing codes, local trust with the same-user check, Host check, CSRF, rate limits), `proxy.py`
-(`/v1/*` and classic UI). Implements every route in docs/API.md and the security model in
+(`/v1/*` and classic UI), `routergate.py` (2.9: `RouterGate(upstream)`, the gate on 127.0.0.1 that
+the user's other machines reach this machine's llama-server through; only what using the models
+needs, the key checked, `in_flight` counted; see docs/dev/MACHINES.md). Implements every route in docs/API.md and the security model in
 ARCHITECTURE.md, including the PC-only actions and API keys (devices of kind `"api"`: `/v1/*`,
 `GET /api/models`, `POST /api/logout` only). `Auth.on_paired: Callable[[Device], None] | None`
 is called on the event loop with a copy of the new Device after every successful pairing (e.g.

@@ -104,20 +104,22 @@ program folder. Linux/macOS run headless (no tray) for development and CI.
    `/health`, then `POST /models/load` the last-used model.
 6. In the background: refresh hardware info, rescan model folders (rewrite presets +
    `GET /models?reload=1` only if something changed), check Tailscale, check for llama.cpp
-   updates (once a day).
+   updates (once a day; a week after an install, the newest build out for a day is installed
+   while Oracle has nothing to do, see docs/API.md, "llama.cpp updates itself").
 
-Oracle only updates llama.cpp. A newer Oracle is installed by running its Setup over the old
-copy (README, "Updating Oracle"): Setup closes the running Oracle (`Oracle.exe --quit`, then
+Oracle also updates itself from its GitHub releases (docs/dev/SELF_UPDATE.md): on Windows its
+Setup runs over the old copy, closes the running Oracle (`Oracle.exe --quit`, then
 `taskkill`), removes the old `_internal` folder and copies the new files; the data folder is
 not touched.
 
 ## Staying reachable
 
 A phone can only reach a PC that is awake, and Windows counts only keyboard and mouse use as
-activity. While remote access is on and the PC runs on mains power, and while a reply is being
-written, Oracle therefore holds a Windows power request (`winsys.KeepAwake`, decided by
-`main.wants_awake`) so the idle timer doesn't put the PC to sleep. The remote-access part can be
-switched off (Settings → Remote access → "Keep this PC awake", setting `keepAwake`, on by
+activity. While remote access is on or the PC lends itself to the user's other machines
+(`lendMachine`) and it runs on mains power, and while a reply is being written or another
+machine is using it, Oracle therefore holds a power request (`winsys.KeepAwake`, decided by
+`main.wants_awake`; `caffeinate` on a Mac) so the idle timer doesn't put the PC to sleep. The
+remote-access and lending part can be switched off (Settings → Remote access → "Keep this PC awake", setting `keepAwake`, on by
 default). It never overrides the user: Start → Sleep, the power button and a closed laptop lid
 still put the PC to sleep. docs/SETUP.md, "Keeping the PC awake", tells owners what to change in
 Windows for those cases.

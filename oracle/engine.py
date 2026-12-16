@@ -26,6 +26,7 @@ graphics card (driver too old, missing runtime) falls back to the next build
 from __future__ import annotations
 
 import asyncio
+import calendar
 import hashlib
 import logging
 import math
@@ -146,14 +147,15 @@ class Installer:
 
     # -- releases ----------------------------------------------------------
 
-    async def latest(self) -> Release:
+    async def latest(self, count: int = 15) -> Release:
         """The newest ``bNNNN`` release that has a build for this computer (the
         other recent ones in its ``older`` list, for install() to fall back on).
+        ``count``: how many of the newest releases to look at (1 to 100).
 
         Raises UserError for network problems, GitHub rate limits and when
         no suitable release is found."""
         _require_supported(self.platform, self.machine)
-        url = f"{self.api_base}/repos/{self.repo}/releases?per_page=15"
+        url = f"{self.api_base}/repos/{self.repo}/releases?per_page={max(1, min(100, int(count)))}"
         headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json",
                    "X-GitHub-Api-Version": "2022-11-28"}
         token = os.environ.get(GITHUB_TOKEN_ENV, "").strip()
@@ -177,6 +179,43 @@ class Installer:
         except ValueError as e:
             raise UserError("GitHub sent an answer Oracle couldn't read. Please try again later.", 502) from e
         return pick_release(data, self.platform, self.machine)
+
+    async def release(self, tag: str) -> Release:
+        """The release ``tag`` ("b8492"), for installing exactly that build: a machine that lends
+        itself to another runs the other machine's llama.cpp build (their RPC protocol must match).
+
+        Raises UserError for network problems, an unknown tag and a release without a build for
+        this computer."""
+        _require_supported(self.platform, self.machine)
+        if not isinstance(tag, str) or not _TAG_RE.match(tag):
+            raise UserError(f"“{tag}” isn't a llama.cpp build name.", 400)
+        url = f"{self.api_base}/repos/{self.repo}/releases/tags/{tag}"
+        headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json",
+                   "X-GitHub-Api-Version": "2022-11-28"}
+        token = os.environ.get(GITHUB_TOKEN_ENV, "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            async with self._session_factory() as session, session.get(
+                    url, headers=headers, timeout=aiohttp.ClientTimeout(total=API_TIMEOUT)) as resp:
+                if resp.status == 404:
+                    raise UserError(f"llama.cpp {tag} isn't on GitHub any more.", 404)
+                if resp.status != 200:
+                    raise _github_error(resp.status, resp.headers)
+                data = await resp.json(content_type=None)
+        except UserError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            detail = f"{type(e).__name__}: {e}"
+            log.info("release lookup failed: %s", detail.replace(token, "***") if token else detail)
+            raise UserError("Oracle couldn't reach GitHub to get llama.cpp. Check your internet "
+                            "connection and try again.", 503) from e
+        except ValueError as e:
+            raise UserError("GitHub sent an answer Oracle couldn't read. Please try again later.", 502) from e
+        rel = pick_release([data] if isinstance(data, dict) else data, self.platform, self.machine)
+        if rel.tag != tag:
+            raise UserError(f"llama.cpp {tag} has no build for this computer.", 404)
+        return rel
 
     # -- install -------------------------------------------------------------
 
@@ -476,6 +515,26 @@ class Installer:
         found.sort(key=lambda t: (t[0], t[1]), reverse=True)
         return [t[2] for t in found]
 
+    def remove(self, tag: str, backend: str, *, protect: Iterable[os.PathLike | str] = ()) -> None:
+        """Delete the installed build ``tag`` of type ``backend`` (e.g. one that didn't start after an
+        automatic update), unless it is in ``protect`` (folders or server paths) or in use. Blocking:
+        call it with ``asyncio.to_thread``."""
+        protected: set[Path] = set()
+        for p in protect:
+            try:
+                protected.add(Path(p).resolve())
+            except OSError:
+                continue
+        for inst in self.list_installed():
+            if inst.tag != tag or inst.backend != backend:
+                continue
+            try:
+                if inst.dir.resolve() in protected or inst.server_path.resolve() in protected:
+                    continue
+            except OSError:
+                continue
+            _remove_tree(inst.dir)
+
     def prune(self, keep: int = 2, *, protect: Iterable[os.PathLike | str] = ()) -> None:
         """Delete all but the ``keep`` newest builds, plus leftovers of failed
         installs. Builds in ``protect`` (folders or server paths) and builds in
@@ -562,6 +621,30 @@ def pick_release(data: Any, platform: str, machine: str) -> Release:
     best = newest_first[0]
     best.older = newest_first[1:]
     return best
+
+
+def settled_release(rel: Release, before: float) -> Optional[Release]:
+    """Of ``rel`` and its ``older`` list (newest first, as latest() returns them), the newest release
+    published at or before ``before`` (seconds since 1970), with the releases older than it as its
+    ``older`` list; None if there is none. Automatic updates install a build that has been out for a
+    while: a nightly with a problem is usually followed by a fixed one within hours."""
+    chain = [rel, *rel.older]
+    for i, r in enumerate(chain):
+        t = iso_seconds(r.published_at)
+        if t and t <= before:
+            return Release(r.tag, r.published_at, r.assets, older=chain[i + 1:])
+    return None
+
+
+def iso_seconds(text: str) -> float:
+    """"2026-12-10T08:15:00Z" (GitHub's times, and the installedAt Oracle saves) -> seconds since
+    1970; 0.0 for anything else."""
+    if not isinstance(text, str):
+        return 0.0
+    try:
+        return float(calendar.timegm(time.strptime(text.strip(), "%Y-%m-%dT%H:%M:%SZ")))
+    except (ValueError, OverflowError):
+        return 0.0
 
 
 def select_assets(rel: Release, backend: str, hw: Hardware, platform: str, machine: str) -> tuple[list[Asset], str]:

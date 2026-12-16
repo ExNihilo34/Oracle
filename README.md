@@ -4,7 +4,7 @@
 
 <h1 align="center">Oracle</h1>
 
-<p align="center">Your own private AI, running on your PC. Chat from the PC, your iPhone, or anywhere.</p>
+<p align="center">Your own private AI, running on your own computers, joined together so bigger models fit. Chat from any of them, your iPhone, or anywhere.</p>
 
 <p align="center">
   <img src="docs/images/desktop.png" width="640" alt="Oracle on the PC">
@@ -12,11 +12,21 @@
   <img src="docs/images/phone.png" width="180" alt="Oracle on an iPhone">
 </p>
 
-Oracle makes [llama.cpp](https://github.com/ggml-org/llama.cpp) effortless on Windows. It installs
-and updates llama.cpp for you, finds the AI models already on your PC (or downloads good ones that
-fit your hardware), and gives you a calm, modern chat app that opens by itself when you sign in.
-Everything runs on your own computer: nothing you type is sent to an AI company.
+Oracle makes [llama.cpp](https://github.com/ggml-org/llama.cpp) effortless on Windows and on Macs,
+and joins your computers so that their memory adds up: a model too big for any one of them runs
+across them. It installs and updates llama.cpp for you, finds the AI models already on your
+computer (or downloads good ones that fit your hardware), and gives you a calm, modern chat app
+that opens by itself when you sign in. Everything runs on your own computers: nothing you type is
+sent to an AI company.
 
+* **Join your computers (2.9).** Pair your PCs and Macs with a six-digit code (**Settings →
+  Machines**). Chat on one and let another do the work: the models on your Mac show up in the
+  PC's model list and run on the Mac, so the PC's memory stays free. Or add their memory up, so
+  a model too big for any one of them runs across them. Different machines can run different
+  models at the same time, for example the seats of a Council. Any number of machines, Windows
+  and Mac mixed. See [docs/MACHINES.md](docs/MACHINES.md).
+* **On a Mac too (2.9).** Oracle runs on Apple-silicon Macs (macOS 13 or newer), with the same
+  chat app, and updates itself and llama.cpp there as on Windows.
 * **Chatting within a minute of turning on your PC.** Oracle starts with Windows, opens the chat
   window right away and loads your last model in the background. You can type immediately; your
   first message is answered as soon as the model is ready.
@@ -60,6 +70,9 @@ Everything runs on your own computer: nothing you type is sent to an AI company.
   each seat, and add or remove seats, in **Settings → Council**.
 
 ## Install (Windows 10 or 11)
+
+On a Mac (Apple silicon, macOS 13 or newer), download the file ending in **-macOS.dmg** instead
+and follow [docs/SETUP-MAC.md](docs/SETUP-MAC.md).
 
 1. Open the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest) and download
    the file whose name starts with **Oracle-Setup** and ends in `.exe`.

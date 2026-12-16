@@ -6,6 +6,8 @@ import { openPopover, closePopover, menuKeys } from './overlay.js';
 import { toast } from './toasts.js';
 import { onPC } from './access.js';
 
+const onMac = () => state.status?.app?.os === 'darwin';
+
 let pendingSwitch = null; // model id the user just picked; a toast follows when it is ready
 
 export async function refreshModels() {
@@ -80,6 +82,36 @@ export function sortedModels(models) {
   return [...(models || [])].sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id), undefined, { numeric: true, sensitivity: 'base' }));
 }
 
+/** The other machine a model runs on ({id, name}; Settings → Machines), or null for this one's. */
+export function machineOf(m) {
+  return m && m.source === 'machine' && m.machine && m.machine.id ? m.machine : null;
+}
+
+/** A model's name without " · Mac mini" (for lists that already say which machine it is on). */
+export function shortName(m) {
+  const mc = machineOf(m);
+  const name = String(m?.name || m?.id || '');
+  const tail = mc ? ` · ${mc.name}` : '';
+  return tail && name.endsWith(tail) ? name.slice(0, -tail.length) : name;
+}
+
+/**
+ * Models grouped by where they run: [{machine: null, models}] first (this machine's), then one
+ * group per other machine, each in sortedModels order. Machines are in name order.
+ */
+export function modelsByMachine(models) {
+  const own = [];
+  const others = new Map(); // machine id -> {machine, models}
+  for (const m of sortedModels(models)) {
+    const mc = machineOf(m);
+    if (!mc) { own.push(m); continue; }
+    if (!others.has(mc.id)) others.set(mc.id, { machine: mc, models: [] });
+    others.get(mc.id).models.push(m);
+  }
+  const rest = [...others.values()].sort((a, b) => String(a.machine.name).localeCompare(String(b.machine.name), undefined, { sensitivity: 'base' }));
+  return [{ machine: null, models: own }, ...rest];
+}
+
 /** Why a model can't be picked, or '' when it can. */
 function blockedReason(m) {
   const f = fitInfo(m);
@@ -110,30 +142,36 @@ export function openModelPicker(anchor, { placement = 'top-end' } = {}) {
       list.appendChild(h('div', { class: 'mp-empty' }, 'No models on this PC yet.', h('br'),
         onPC(state.auth) ? 'Use “Get more models…” to download one, or add the folder your models are in under Settings → Models.' : 'Use “Get more models…” to download one.'));
     } else {
-      for (const m of sortedModels(models)) {
-        const isCurrent = m.id === cur.id;
-        const loading = isCurrent ? cur.state === 'loading' : m.state === 'loading';
-        const progress = isCurrent ? cur.progress : m.progress;
-        const failed = isCurrent && cur.state === 'failed';
-        const blocked = blockedReason(m);
-        // Unavailable models stay in the list (and reachable by keyboard) with the reason as a tooltip.
-        const row = h('button', {
-          type: 'button', class: `mp-row${isCurrent ? ' is-current' : ''}`, role: 'menuitemradio', 'aria-checked': String(isCurrent),
-          'aria-disabled': blocked ? 'true' : undefined, 'data-tip': blocked || undefined,
-          'aria-description': blocked || undefined, 'data-model-id': m.id, 'data-menu-item': '',
-        },
-        h('div', { class: 'mp-text' },
-          h('div', { class: 'mp-name' }, m.name),
-          metaLine(m, { cls: 'mp-detail', tools: true }),
-          loading ? h('div', { class: 'mp-progress' }, progressBar(progress, 'warning', `Loading ${m.name}`), h('span', { class: 'tnum' }, `Loading · ${pct(progress)}`)) : null,
-          failed ? h('div', { class: 'mp-failed' }, "Couldn't load. It may need more memory than your PC has free.") : null),
-        isCurrent && !loading && !failed ? icon('check', 16, 'menu-check') : null);
-        row.addEventListener('click', () => {
-          if (blocked) return;
-          closePopover();
-          if (!isCurrent || failed || cur.state === 'unloaded') selectModel(m);
-        });
-        list.appendChild(row);
+      const groups = modelsByMachine(models);
+      // Headings only once another machine's models are in the list (Settings → Machines).
+      const headed = groups.length > 1;
+      for (const g of groups) {
+        if (headed && g.models.length) list.appendChild(h('div', { class: 'menu-heading mp-heading', role: 'presentation' }, g.machine ? g.machine.name : `This ${onMac() ? 'Mac' : 'PC'}`));
+        for (const m of g.models) {
+          const isCurrent = m.id === cur.id;
+          const loading = isCurrent ? cur.state === 'loading' : m.state === 'loading';
+          const progress = isCurrent ? cur.progress : m.progress;
+          const failed = isCurrent && cur.state === 'failed';
+          const blocked = blockedReason(m);
+          // Unavailable models stay in the list (and reachable by keyboard) with the reason as a tooltip.
+          const row = h('button', {
+            type: 'button', class: `mp-row${isCurrent ? ' is-current' : ''}`, role: 'menuitemradio', 'aria-checked': String(isCurrent),
+            'aria-disabled': blocked ? 'true' : undefined, 'data-tip': blocked || undefined,
+            'aria-description': blocked || undefined, 'data-model-id': m.id, 'data-menu-item': '',
+          },
+          h('div', { class: 'mp-text' },
+            h('div', { class: 'mp-name' }, headed ? shortName(m) : m.name),
+            metaLine(m, { cls: 'mp-detail', tools: true }),
+            loading ? h('div', { class: 'mp-progress' }, progressBar(progress, 'warning', `Loading ${m.name}`), h('span', { class: 'tnum' }, `Loading · ${pct(progress)}`)) : null,
+            failed ? h('div', { class: 'mp-failed' }, `Couldn't load. It may need more memory than ${machineOf(m) ? machineOf(m).name : `your ${onMac() ? 'Mac' : 'PC'}`} has free.`) : null),
+          isCurrent && !loading && !failed ? icon('check', 16, 'menu-check') : null);
+          row.addEventListener('click', () => {
+            if (blocked) return;
+            closePopover();
+            if (!isCurrent || failed || cur.state === 'unloaded') selectModel(m);
+          });
+          list.appendChild(row);
+        }
       }
     }
     unload.disabled = !(cur.id && (cur.state === 'loaded' || cur.state === 'loading' || cur.state === 'sleeping'));

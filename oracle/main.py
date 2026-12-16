@@ -62,8 +62,9 @@ MSG_CRASHED = "Oracle stopped because of an unexpected error. Details are in the
 WINDOW_RETURN_SECONDS = 20.0
 PROBE_TIMEOUT = 2.0  # seconds to wait for whatever holds Oracle's port to say what it is
 
-# The PC is kept awake while a reply is being written and, unless the "keepAwake" setting is
-# off or the PC runs on battery, while remote access is on (see winsys.KeepAwake).
+# The PC is kept awake while a reply is being written or another machine uses it and, unless
+# the "keepAwake" setting is off or the PC runs on battery, while remote access is on or it lends
+# itself to the user's other machines (see winsys.KeepAwake).
 KEEP_AWAKE_CHECK_SECONDS = 5.0
 KEEP_AWAKE_REASON = "Oracle is answering, or can be reached from your other devices"
 
@@ -212,7 +213,7 @@ def _first_launch_setup(paths: Paths) -> None:
     cfg = store.get()
     if cfg.get("installedVersion") == __version__:
         return
-    if winsys.is_frozen() and sys.platform == "win32":
+    if winsys.is_frozen() and sys.platform in ("win32", "darwin"):
         try:
             enabled = bool(cfg["settings"].get("startAtLogin", True))
             winsys.set_start_at_login(enabled, winsys.app_command(autostart=True))
@@ -265,10 +266,27 @@ def wants_awake(app: Any, on_battery: bool = False) -> bool:
     busy = getattr(getattr(app, "chat_manager", None), "busy", None)
     if callable(busy) and busy():
         return True  # a reply is being written: let it finish
+    if _machine_at_work(app):
+        return True  # one of the user's other machines is using this one: let it finish
     settings = app.config.get()["settings"]
-    if on_battery or not settings.get("keepAwake", True) or settings.get("remoteMode", "off") == "off":
+    if on_battery or not settings.get("keepAwake", True):
+        return False
+    if settings.get("lendMachine") is True:
+        return True  # the user's other machines may need it at any time (Settings → Machines)
+    if settings.get("remoteMode", "off") == "off":
         return False
     return (app.status().get("remote") or {}).get("state") == "on"  # other devices can reach Oracle
+
+
+def _machine_at_work(app: Any) -> bool:
+    """A paired machine is chatting with a model here, or running part of a model here (2.9)."""
+    if getattr(getattr(app, "_gate", None), "in_flight", 0):
+        return True
+    used_by = getattr(getattr(app, "cluster", None), "used_by", None)
+    try:
+        return bool(callable(used_by) and used_by())
+    except Exception:  # noqa: BLE001 - never worth stopping Oracle for
+        return False
 
 
 def wants_display(app: Any) -> bool:
@@ -286,10 +304,23 @@ ES_SYSTEM_REQUIRED = 0x00000001
 ES_DISPLAY_REQUIRED = 0x00000002
 
 
+def _mac_display() -> Any:
+    from oracle import macsys
+    return macsys.Caffeinate("-d", "-i")
+
+
+_MAC_DISPLAY: Any = _mac_display()
+
+
 def keep_display_on(on: bool) -> bool:
     """Ask Windows to keep the display on (and the PC awake), or let it go again. The request
     belongs to the calling thread: call it from the one thread that keeps it (the event loop's).
     Does nothing on other systems."""
+    if sys.platform == "darwin":
+        if on:
+            return _MAC_DISPLAY.start()
+        _MAC_DISPLAY.stop()
+        return True
     if sys.platform != "win32":
         return False
     import ctypes
@@ -617,6 +648,24 @@ def run_code(argv: list[str]) -> int:
     return coderun.leave(coderun.main(argv))
 
 
+def use_system_certificates(platform: str = sys.platform) -> bool:
+    """On a Mac, check every download's certificate against the Mac's own list of trusted
+    certificates (the Keychain), through ``truststore``. Python on macOS doesn't read that list
+    by itself, so a packaged Oracle.app would call every site untrusted (llama.cpp, models,
+    voices, web search). True when it is in use. Windows and Linux keep Python's default, which
+    already reads the system's list (the web tools use truststore on Windows: netguard)."""
+    if platform != "darwin":
+        return False
+    try:
+        import truststore
+
+        truststore.inject_into_ssl()
+    except Exception:  # noqa: BLE001 - never worse than Python's default
+        log.warning("could not use the Mac's certificate list", exc_info=True)
+        return False
+    return True
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == [EXTRACT_FLAG]:  # before argparse: the mode has arguments of its own
@@ -631,6 +680,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     from oracle import winsys
 
     winsys.quiet_error_boxes()  # before any helper program is started: they inherit it
+    use_system_certificates()
     if args.home:
         os.environ[ENV_HOME] = str(Path(args.home).expanduser().resolve())
     if args.server_path:

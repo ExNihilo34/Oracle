@@ -1,0 +1,143 @@
+# Using your computers together
+
+Oracle can join your computers, Windows PCs and Macs mixed, small or large:
+
+* **Use the models on another machine** as if they were on this one. That machine does the
+  work, your chats stay here, and the model on this machine stays loaded meanwhile: several
+  models run at once, one on each machine.
+* **Add up their memory.** A model that is too big for any one of them runs across them,
+  and you chat with it from one machine as usual.
+
+
+## How it works, in one minute
+
+* The machine you chat on **uses** the others. Every other machine **lends** itself.
+* A model is made of layers. When it doesn't fit on the machine you chat on, llama.cpp (the
+  engine inside Oracle) puts some layers on each machine, in proportion to the memory each
+  one lends. Each message then flows through the machines in turn.
+* The model file stays on the machine you chat on. It sends each machine its part the first
+  time, and every machine keeps its parts for next time ("Model parts kept here").
+
+## What you need
+
+* Oracle on every machine (Windows 10/11 PC, or a Mac with Apple silicon), the same
+  version on all of them.
+* All machines on the same home network. **A network cable is much faster than Wi-Fi.**
+* llama.cpp installed on the machine you chat on (Settings → llama.cpp). The other machines get
+  the matching llama.cpp by themselves.
+* The lending machines awake. While a machine lends itself and is plugged in, Oracle keeps it
+  from going to sleep by itself (Settings → Remote access → **Keep this PC awake**, on unless
+  you switch it off). A machine you put to sleep can't be reached until it wakes up.
+
+## Setting it up
+
+**On each machine that will lend itself:**
+
+1. Open Oracle, then **Settings → Machines**.
+2. Switch on **Let my other machines use this one**.
+   * On Windows, a firewall window may ask whether Oracle may use the network: tick
+     **Private networks** and press **Allow**.
+   * On a Mac, allow incoming connections if asked, and allow **Local Network** access
+     (System Settings → Privacy & Security → Local Network).
+3. Press **Show pairing code**. A six-digit code appears for 10 minutes.
+
+**On the machine you chat on:**
+
+4. Open **Settings → Machines** and press **Add a machine**. The lending machine appears under
+   **Found on your network** (if it doesn't, type its address, for example `192.168.1.20` or
+   `mac-mini.local`).
+5. Pick it, type the code it shows, and press **Pair**.
+6. The page now shows the memory of all your machines together, and the other machine's
+   models are in your model list under its name (see below). The model picker marks the
+   models that need several machines ("Across your machines").
+
+That's all. A model that wouldn't run well on this machine alone now runs across them by
+itself. To choose for one model, open **Settings → Models**, pick the model, and set
+**Where it runs**:
+
+| Choice | What it does |
+|---|---|
+| Auto | Across your machines only when it wouldn't run well on this machine alone. |
+| This machine | Always on this machine alone, even when it doesn't fit well. |
+| All machines | Always across your machines that are ready. |
+
+## Use the models on another machine
+
+Every model a machine that lends itself has is in your model list too, in a group with that
+machine's name (in the model picker and in **Settings → Models**). Pick one, and that machine
+does the work while your chats stay on this one. This machine's own model stays loaded, so
+switching back is instant.
+
+* **Several models at once.** Each machine runs its own model. In a Council, members whose
+  models are on different machines answer at the same time when **Run seats at the same
+  time** is on (Settings → Council).
+* **Set them up over there.** A model is downloaded, deleted and loaded (context size, GPU
+  layers, thinking) on its own machine. Here you choose its sampling settings and its system
+  prompt.
+* **What runs there stays there.** Oracle only unloads a model on another machine that it
+  loaded there itself: a model that machine is using for its own chats stays.
+* **Look, don't touch.** A machine using the models of another can list, load, unload and
+  chat with them, nothing else: it can't download, delete or change anything there.
+* llama.cpp must be running on the other machine (it is whenever Oracle runs there).
+
+**Both ways at once.** To chat on your PC with the Mac's models *and* let the Mac borrow the
+PC's memory for a model too big for it alone, pair twice: once with the Mac lending itself and
+the PC adding it, once the other way round. The PC then sees the Mac's models, and a big model
+the Mac spreads over both machines is in that list too: the Mac runs it, with part of it on
+the PC. (The PC's own model needs memory there as well: unload it first if the big one
+doesn't start.)
+
+## Which machine to chat on
+
+Where you chat doesn't change the speed: what counts is the machine that runs the model.
+Oracle keeps your chats, projects and memory on the machine it runs on, and its folder
+access and screen control work on that machine.
+
+For a model spread across machines, the machine that runs it should be the one with the most
+memory for models, so the fewest layers travel over the network. A Mac can use about three quarters of its memory for models; a PC counts its graphics
+card (or, without one, part of its memory).
+
+A PC with an NVIDIA graphics card can also lend its regular memory: switch on
+**Lend this computer's memory too** on that PC. Much bigger models fit, but answers come more
+slowly. Best when nobody needs that computer for other work.
+
+**Example.** A Mac mini with 64 GB, a PC with an 8 GB graphics card and 32 GB of memory, and a
+MacBook Air with 24 GB. Chat on the Mac mini, which offers about 48 GB. The PC lends its 8 GB
+graphics card, the MacBook Air about 18 GB: about 74 GB together, enough for GPT-OSS 120B
+(about 65 GB). With "Lend this computer's memory too" on the PC (about 22 GB more), Qwen 3.5
+122B-A10B (about 77 GB) fits as well.
+
+## What to expect
+
+* **Speed.** Across machines, answers come more slowly than on one machine, because every
+  word travels over the network. Wi-Fi is much slower than a cable. Models that fit on one
+  machine stay there (Auto does that).
+* **Best models to spread.** "Mixture of experts" models such as GPT-OSS 120B and Qwen 3.5
+  122B-A10B only use a small part of themselves for each word, so they stay reasonably quick.
+* **The first time** a big model runs across your machines, sending its parts takes a few
+  minutes. After that, each machine has them.
+* **One at a time, for memory.** A machine lends its memory to one machine at a time; another
+  one sees it as "Busy". Using its models has no such limit.
+
+## Is it safe?
+
+* Only machines you pair with the code may use a machine. The code works once, for
+  10 minutes, and five wrong codes close it. Pairing uses a method (SPAKE2) that lets
+  nobody listening on the network learn the code or the key it creates.
+* Everything the machines send each other is encrypted and signed with the key they agreed
+  on when they paired.
+* llama.cpp's helper program on a lending machine only listens inside that machine; Oracle
+  passes the network traffic to it after checking who is asking.
+* You can stop it at any time: switch off "Let my other machines use this one", press
+  **Stop … using this machine**, or **Remove** a machine.
+
+## When something doesn't work
+
+| What you see | What to do |
+|---|---|
+| Doesn't answer | Check that the other machine is on, runs Oracle and is on the same network. A VPN can hide machines from each other. |
+| Lending is switched off on … | On that machine: Settings → Machines → Let my other machines use this one. |
+| Getting llama.cpp … to match this machine | Wait: the other machine downloads the llama.cpp version this machine runs. |
+| Busy: … is using it | Another machine is using it. Wait, or stop it on that machine. |
+| Too big even for all your machines together | Pick a smaller model, add a machine, or (on a PC with an NVIDIA card) lend its memory too. |
+| None found | Type the other machine's address. On Windows, allow Oracle through the firewall for Private networks. |

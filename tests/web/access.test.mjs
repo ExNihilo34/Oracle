@@ -33,7 +33,7 @@ test('canManageDevice: the PC manages every device, a paired device only itself'
 
 test('PC-only settings match the gateway', () => {
   assert.deepEqual([...PC_ONLY_SETTINGS].sort(), [
-    'appUpdates', 'codeRun', 'engineBackend', 'enginePath', 'folderAsk', 'remoteMode', 'requireLoginOnPC', 'screenConfirm', 'screenControl', 'screenKeepDays',
+    'appUpdates', 'codeRun', 'engineAutoUpdate', 'engineBackend', 'enginePath', 'folderAsk', 'lendMachine', 'lendMemory', 'machineName', 'remoteMode', 'requireLoginOnPC', 'screenConfirm', 'screenControl', 'screenKeepDays',
     'screenMaxActions', 'screenMaxMinutes', 'searxngUrl', 'startAtLogin', 'voiceDevice', 'webSearch', 'webSearchDefault',
   ]);
   assert.ok(Object.isFrozen(PC_ONLY_SETTINGS));

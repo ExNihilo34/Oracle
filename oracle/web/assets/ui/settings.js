@@ -5,7 +5,7 @@
 // Folders (the folders Oracle may work in, ui/workfolders.js; only with "folders" there), Memory
 // (only with "memory" there; the notes open in ui/memory.js), Learning (the lessons Oracle learns from
 // how replies were rated, ui/lessons.js; only with "lessons" there), Connect iPhone (called Devices on
-// other devices), Remote access, llama.cpp, Logs, About.
+// other devices), Machines (ui/machinestate.js), Remote access, llama.cpp, Logs, About.
 //
 // On a paired device (not the PC itself) the controls only the PC may use are left out, with one
 // short line saying where to change them instead (see access.js for the list).
@@ -14,7 +14,7 @@ import { h, icon, mark, iconButton, switchControl, segmented, radioKeys, progres
 import { state, set, on, navigate } from './store.js';
 import { openModal, openMenu, confirmDialog, promptDialog, choiceDialog } from './overlay.js';
 import { toast } from './toasts.js';
-import { refreshModels, unloadModel, sortedModels } from './modelpicker.js';
+import { refreshModels, unloadModel, sortedModels, machineOf, shortName, modelsByMachine } from './modelpicker.js';
 import { remindersSettings } from './reminders.js';
 import { ownSupported } from './ownstate.js';
 import { onPC, canManageDevice, reachableFromOtherDevices, remoteConflictView, PC_ONLY_NOTE, PC_ONLY_SETTINGS } from './access.js';
@@ -31,6 +31,12 @@ import { fmtMB } from './voicestate.js';
 import { Speaker } from './speaker.js';
 import { renderMarkdown } from '../markdown.js';
 import { UPDATE_MODES, updateLine, updateKey } from './updates.js';
+import { machineState, memoryText, osName, poolLine, poolSegments, countdown, codeDigits, formatCodeInput, PLACEMENTS, placementText } from './machinestate.js';
+
+/** Oracle runs on a Mac (status.app.os): the few words that differ from a Windows PC. */
+const hostIsMac = () => state.status?.app?.os === 'darwin';
+const hostWord = () => (hostIsMac() ? 'Mac' : 'PC');
+const loginLabel = () => (hostIsMac() ? 'Open at login' : 'Start with Windows');
 
 const REPO_URL = 'https://github.com/ExNihilo34/oracle';
 const DOCS_URL = 'https://github.com/ExNihilo34/oracle/tree/main/docs';
@@ -47,6 +53,7 @@ export const TABS = [
   { id: 'learning', label: 'Learning', icon: 'lightbulb', feature: 'lessons' },
   { id: 'voice', label: 'Voice', icon: 'mic', feature: 'voice' },
   { id: 'iphone', label: 'Connect iPhone', remoteLabel: 'Devices', icon: 'phone' },
+  { id: 'machines', label: 'Machines', icon: 'machines' },
   { id: 'remote', label: 'Remote access', icon: 'globe' },
   { id: 'engine', label: 'llama.cpp', icon: 'chip' },
   { id: 'logs', label: 'Logs', icon: 'terminal' },
@@ -258,11 +265,11 @@ function generalPage() {
 
   const el = h('div', {}, pageHead('General'),
     group('Profile', [row({ label: 'Your name', id: 'set-name', desc: 'Used in the greeting on a new chat.', control: nameInput, cls: 'wrap-control' })]),
-    group('On your PC', [
-      isRemoteClient() ? null : row({ label: 'Start with Windows', desc: 'Oracle starts quietly when you sign in, so it’s ready in seconds.', control: settingSwitch('startAtLogin', 'Start with Windows') }),
+    group(`On your ${hostWord()}`, [
+      isRemoteClient() ? null : row({ label: loginLabel(), desc: hostIsMac() ? 'Oracle starts quietly when you log in to your Mac, so it’s ready in seconds.' : 'Oracle starts quietly when you sign in, so it’s ready in seconds.', control: settingSwitch('startAtLogin', loginLabel()) }),
       row({ label: 'Open chat at startup', desc: 'Show the chat window when Oracle starts.', control: settingSwitch('openChatOnStartup', 'Open chat at startup') }),
       row({ label: 'Open Oracle as', desc: 'An app window has no browser toolbars.', control: openAs, cls: 'wrap-control' }),
-    ], { note: isRemoteClient() ? pcOnlyNote('You can change “Start with Windows” on the PC running Oracle.') : undefined }),
+    ], { note: isRemoteClient() ? pcOnlyNote(`You can change “${loginLabel()}” on the ${hostWord()} running Oracle.`) : undefined }),
     group('Chat', [
       row({ label: 'Enter to send', desc: s.sendWithEnter === false ? 'Press Ctrl+Enter to send. Enter adds a new line.' : 'Shift+Enter adds a new line.', control: switchControl(s.sendWithEnter !== false, (v, sw) => {
         saveSettings({ sendWithEnter: v }).then(() => { sw.closest('.row').querySelector('.row-desc').textContent = v ? 'Shift+Enter adds a new line.' : 'Press Ctrl+Enter to send. Enter adds a new line.'; }).catch(() => sw.setAttribute('aria-checked', String(!v)));
@@ -414,8 +421,8 @@ function modelsInstalled(ctx) {
     }
     const focused = listBox.contains(document.activeElement) ? document.activeElement.closest('[data-model]')?.dataset.model : null;
     names = new Map();
-    const rows = sortedModels(models).map((m) => {
-      const nameEl = h('div', { class: 'model-row-name' }, h('span', {}, m.name));
+    const modelRow = (m) => {
+      const nameEl = h('div', { class: 'model-row-name' }, h('span', {}, machineOf(m) ? shortName(m) : m.name));
       names.set(m.id, { model: m, nameEl, badge: null });
       const r = row({
         label: nameEl,
@@ -426,8 +433,13 @@ function modelsInstalled(ctx) {
       });
       r.dataset.model = m.id;
       return r;
-    });
-    listBox.replaceChildren(group('On this PC', rows.length ? rows : [row({ label: 'No models yet', desc: pc ? 'Download one from the Download tab, or add the folder your models are in below.' : 'Download one from the Download tab.' })]));
+    };
+    // This machine's models, then each other machine's (Settings → Machines) in a group of its own.
+    const [own, ...others] = modelsByMachine(models);
+    const rows = own.models.map(modelRow);
+    listBox.replaceChildren(
+      group(`On this ${hostWord()}`, rows.length ? rows : [row({ label: 'No models yet', desc: pc ? 'Download one from the Download tab, or add the folder your models are in below.' : 'Download one from the Download tab.' })]),
+      ...others.map((g) => group(`On ${g.machine.name}`, g.models.map(modelRow), { note: `These run on ${g.machine.name}, so your ${hostWord()}'s memory stays free. Download or delete them there.` })));
     renderBadges();
     if (focused) listBox.querySelector(`[data-model="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }
@@ -560,7 +572,7 @@ function modelSettingsView(ctx, modelId) {
   const m = (state.models?.models || []).find((x) => x.id === modelId);
   const backBtn = h('button', { type: 'button', class: 'icon-btn back-btn', 'aria-label': 'Back to models', 'data-tip': 'Back' }, icon('chevronLeft', 18));
   backBtn.addEventListener('click', () => ctx.show('models'));
-  if (!m) return h('div', {}, pageHead('Model', { back: backBtn }), errorBox('This model is no longer on your PC.', () => ctx.show('models')));
+  if (!m) return h('div', {}, pageHead('Model', { back: backBtn }), errorBox(String(modelId).includes('@') ? 'The machine this model is on can’t be reached right now.' : `This model is no longer on your ${hostWord()}.`, () => ctx.show('models')));
   const s = { ...(m.settings || {}) };
   const ctxOptions = CONTEXT_OPTIONS.map((o) => (o.value === -1 && m.contextMax ? { ...o, label: `Max (${Math.round(m.contextMax / 1024)}K)` } : o));
   const gpuMode = !s.gpuLayers || s.gpuLayers === 'auto' ? '' : s.gpuLayers === 'all' ? 'all' : 'custom';
@@ -572,7 +584,11 @@ function modelSettingsView(ctx, modelId) {
   const original = sig(Object.fromEntries(Object.entries(m.settings || {}).filter(([, v]) => v !== '' && v !== undefined && v !== null)));
   const save = h('button', { type: 'button', class: 'btn btn-primary btn-sm', disabled: true }, 'Save');
   const cancel = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, 'Cancel');
-  const note = h('span', { class: 'foot-note' }, m.state === 'loaded' ? 'Saving reloads the model.' : 'Changes apply the next time the model loads.');
+  // A model on another machine (Settings → Machines): how it loads is set over there, so this page
+  // keeps only what goes with each request from here (the sampling settings and the system prompt).
+  const away = machineOf(m);
+  const reloads = m.state === 'loaded' && !away;
+  const note = h('span', { class: 'foot-note' }, away ? 'Changes apply to the next reply.' : reloads ? 'Saving reloads the model.' : 'Changes apply the next time the model loads.');
   const changed = () => { save.disabled = sig(cleaned()) === original; };
 
   const layersInput = h('input', { class: 'input', type: 'number', min: '0', max: '999', value: gpuMode === 'custom' ? s.gpuLayers : '', placeholder: 'Layers', 'aria-label': 'Number of GPU layers', style: { width: '96px' }, hidden: gpuMode !== 'custom' });
@@ -601,7 +617,7 @@ function modelSettingsView(ctx, modelId) {
     save.disabled = true;
     try {
       await api.post('/api/models/settings', { id: m.id, settings: cleaned() });
-      toast(m.state === 'loaded' ? `Saved. Reloading ${m.name}…` : 'Saved', { kind: 'success' });
+      toast(reloads ? `Saved. Reloading ${m.name}…` : 'Saved', { kind: 'success' });
       await refreshModels();
       return true;
     } catch (err) {
@@ -623,6 +639,18 @@ function modelSettingsView(ctx, modelId) {
     if (choice === 'save') return saveNow();
     return choice === 'discard';
   });
+  // Where it runs (ModelSettings.placement): shown once there are other machines (Settings →
+  // Machines), or when it was set before.
+  function placementRow() {
+    if (away || (!(state.status?.machines?.paired > 0) && !s.placement)) return null;
+    const desc = h('div', { class: 'row-desc' }, placementText(s.placement || ''));
+    const seg = segmented(PLACEMENTS, s.placement || '', (v) => {
+      s.placement = v;
+      desc.textContent = placementText(v);
+      changed();
+    }, { label: 'Where it runs' });
+    return row({ label: 'Where it runs', desc, control: seg, cls: 'wrap-control' });
+  }
   let removeGroup = null;
   if (m.source === 'cache') {
     const del = h('button', { type: 'button', class: 'btn btn-danger btn-sm' }, icon('trash', 14), 'Delete');
@@ -643,13 +671,19 @@ function modelSettingsView(ctx, modelId) {
     pageHead(m.name, { back: backBtn, titleAttr: m.name }),
     modelMeta(m, 'page-intro meta-line'),
     m.usable === false && m.problem ? h('div', { class: 'warn-card', role: 'note' }, icon('warning', 16), h('div', {}, m.problem)) : null,
-    group('Performance', [
+    away ? group('Where it runs', [row({
+      label: `On ${away.name}`,
+      desc: `${away.name} does the work and your chats stay here. Its context size, GPU layers and thinking are set in Oracle on ${away.name} (Settings → Models).`,
+      control: h('span', { class: 'badge' }, 'Other machine'),
+    })]) : null,
+    away ? null : group('Performance', [
       row({ label: 'Context size', desc: 'How much of the conversation the model can see at once. Bigger uses more memory.', control: selectControl(ctxOptions, s.contextSize ?? 0, (v) => { s.contextSize = Number(v); changed(); }, 'Context size') }),
       row({ label: 'GPU layers', desc: 'How much of the model runs on the graphics card. Auto fits it for you.', control: h('div', { style: { display: 'flex', gap: '8px' } }, layersInput, gpuSelect) }),
+      placementRow(),
     ]),
     group('Behavior', [
-      row({ label: 'Thinking', desc: 'Let models that support it think before answering.', control: segmented([{ value: '', label: 'Auto' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }], s.thinking === 'auto' ? '' : (s.thinking || ''), (v) => { s.thinking = v; changed(); }, { label: 'Thinking' }), cls: 'wrap-control' }),
-      m.vision ? row({ label: 'Images', desc: 'Let this model look at pictures you attach.', control: switchControl(s.vision !== false, (v) => { s.vision = v; changed(); }, 'Images') }) : null,
+      away ? null : row({ label: 'Thinking', desc: 'Let models that support it think before answering.', control: segmented([{ value: '', label: 'Auto' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }], s.thinking === 'auto' ? '' : (s.thinking || ''), (v) => { s.thinking = v; changed(); }, { label: 'Thinking' }), cls: 'wrap-control' }),
+      m.vision && !away ? row({ label: 'Images', desc: 'Let this model look at pictures you attach.', control: switchControl(s.vision !== false, (v) => { s.vision = v; changed(); }, 'Images') }) : null,
       h('div', { class: 'row stack' }, h('div', { class: 'row-text' }, h('div', { class: 'row-label' }, 'System prompt'), h('div', { class: 'row-desc' }, 'Instructions this model follows in new chats.')), prompt),
     ]),
     group('Sampling', sliders.map(({ spec, sl }) => row({ label: spec.label, desc: spec.desc, control: sl, cls: 'wrap-control' })), { action: reset }),
@@ -1015,6 +1049,7 @@ function remotePage(ctx) {
   async function settle(choice, btn) {
     if (busy) return;
     busy = true;
+    const before = remote();
     for (const b of statusBox.querySelectorAll('.remote-choice .btn')) b.setAttribute('aria-disabled', 'true');
     btn.replaceChildren(h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Working…');
     statusBox.querySelector('.remote-wait')?.replaceChildren('Setting things up. This can take up to half a minute.');
@@ -1026,9 +1061,12 @@ function remotePage(ctx) {
       toast(err.message, { kind: 'error' });
     }
     busy = false;
+    // A refusal leaves things as they were. The answer can arrive before the PC's own news that
+    // it stopped "Setting things up"; until that news comes, the card shows the choice again.
+    const now = rs || (remote().state === 'starting' ? before : remote());
     const hadFocus = statusBox.contains(document.activeElement);
-    keepFocus(statusBox, () => renderStatus(rs || remote()));
-    seg?.setValue((rs || remote()).mode || 'off');
+    keepFocus(statusBox, () => renderStatus(now));
+    seg?.setValue(now.mode || 'off');
     if (rs?.state === 'on' && rs.url) toast(`Oracle is now at ${rs.url}`, { kind: 'success' });
     else if (rs?.conflict && choice.id === 'replace') toast('What is shared there changed in the meantime, so nothing was removed.', { kind: 'info' });
     // The buttons are gone once it is settled: the keyboard goes on from the mode switch above.
@@ -1080,7 +1118,338 @@ function remotePage(ctx) {
     seg ? h('div', { style: { marginBottom: '24px' } }, seg) : null,
     statusBox,
     // On a phone "this PC" would be the wrong word for the computer at home.
-    group(pc ? 'This PC' : 'Your PC', [row({ label: pc ? 'Keep this PC awake' : 'Keep the PC awake', desc: 'While remote access is on and the PC is plugged in, Windows won’t put it to sleep by itself. Closing a laptop’s lid or choosing Sleep still stops access.', control: settingSwitch('keepAwake', pc ? 'Keep this PC awake' : 'Keep the PC awake') })]));
+    group(pc ? `This ${hostWord()}` : `Your ${hostWord()}`, [row({ label: pc ? `Keep this ${hostWord()} awake` : `Keep the ${hostWord()} awake`, desc: hostIsMac() ? 'While remote access is on, or your other machines may use this one, and the Mac is plugged in, it won’t go to sleep by itself. Closing a laptop’s lid or choosing Sleep still stops access.' : 'While remote access is on, or your other machines may use this one, and the PC is plugged in, Windows won’t put it to sleep by itself. Closing a laptop’s lid or choosing Sleep still stops access.', control: settingSwitch('keepAwake', pc ? `Keep this ${hostWord()} awake` : `Keep the ${hostWord()} awake`) })]));
+}
+
+// ---- Machines -------------------------------------------------------------------------------
+
+/**
+ * Settings → Machines (oracle.cluster): your other computers lend this one their memory, so
+ * bigger models fit. Here: the memory models can use in all, the machines this one uses ("Add a
+ * machine" pairs one with the code it shows), and this machine's own side: whether it lends
+ * itself, its pairing code, and who may use it. A paired phone sees it all without the controls.
+ */
+function machinesPage(ctx) {
+  const pc = !isRemoteClient();
+  const body = h('div', {}, h('div', { class: 'page-loading' },
+    h('div', { class: 'skeleton-block', style: { height: '112px' } }), h('div', { class: 'skeleton-block', style: { height: '56px' } })));
+  let view = null;
+  let shown = '';
+  let deadline = 0; // when the pairing code shown stops working (Date.now() ms)
+  let codeLeft = null; // the countdown under the code, while one is shown
+
+  async function refresh() {
+    try {
+      paint(await api.get('/api/machines'));
+    } catch (err) {
+      if (!view) body.replaceChildren(errorBox(err.message, refresh));
+    }
+  }
+  /** Show a view from the PC; the page is drawn again only when something in it changed. */
+  function paint(v, force = false) {
+    if (!v || typeof v !== 'object' || !v.this) return;
+    view = v;
+    if (v.pairing?.open) deadline = Date.now() + (v.pairing.secondsLeft || 0) * 1000;
+    // (The seconds left count down by themselves: they alone don't redraw the page.)
+    // (The model list comes on its own: how many models each machine has here is part of the page.)
+    const counts = (state.models?.models || []).map((m) => machineOf(m)?.id).filter(Boolean).sort();
+    const sig = JSON.stringify({ ...v, pairing: v.pairing ? { ...v.pairing, secondsLeft: 0 } : null, s: state.settings?.lendMachine, counts });
+    if (sig === shown && !force) return;
+    shown = sig;
+    keepFocus(body, render);
+  }
+
+  function render() {
+    body.replaceChildren(poolGroup(), useGroup(), lendGroup());
+    tick();
+  }
+
+  function tick() {
+    if (!codeLeft) return;
+    const left = Math.round((deadline - Date.now()) / 1000);
+    if (left <= 0) { codeLeft.replaceChildren(icon('clock', 14), 'This code has expired. Show a new one.'); return; }
+    codeLeft.replaceChildren(icon('clock', 14), `Works for ${countdown(left)} more, once.`);
+  }
+
+  function poolGroup() {
+    const { total, segments } = poolSegments(view);
+    const label = (s) => (s.mine ? `${s.name} (this one)` : s.name);
+    const bar = h('div', { class: 'pool-bar', role: 'img', 'aria-label': `Memory for models: ${segments.map((s) => `${label(s)} ${fmtGB(s.bytes)}`).join(', ')}` },
+      segments.map((s, i) => h('span', { class: `pool-seg pool-c${s.mine ? 0 : 1 + ((i - 1) % 4)}`, style: { flexGrow: String(Math.max(s.share, 0.015)) } })));
+    const keys = h('div', { class: 'pool-keys' }, segments.map((s, i) => h('span', { class: 'pool-key' },
+      h('span', { class: `pool-swatch pool-c${s.mine ? 0 : 1 + ((i - 1) % 4)}` }), `${label(s)} · ${fmtGB(s.bytes)}`)));
+    const names = (view.models || []).map((id) => (state.models?.models || []).find((m) => m.id === id)?.name || id);
+    return group('Memory for models', [h('div', { class: 'pool-card' },
+      h('div', { class: 'pool-total' }, fmtGB(total)),
+      h('div', { class: 'row-desc' }, poolLine(view, fmtGB)),
+      segments.length > 1 ? bar : null, segments.length > 1 ? keys : null)],
+    { note: names.length ? `Runs across your machines: ${names.join(', ')}. Choose per model in Models → its settings → “Where it runs”.` : undefined });
+  }
+
+  function machineRow(m) {
+    const st = machineState(m);
+    const parts = [st.text];
+    if (m.online && m.memory?.bytes) parts.push(memoryText(m.memory, fmtGB));
+    if (m.state === 'installing' && m.installing?.progress) parts.push(pct(m.installing.progress));
+    const desc = h('div', {},
+      h('div', { class: 'row-desc machine-state' }, h('span', { class: `dot ${st.dot}`.trim(), 'aria-hidden': 'true' }), h('span', {}, parts.join(' · '))),
+      m.modelsText ? h('div', { class: 'row-desc machine-models' }, machineModelsText(m)) : null);
+    let control = null;
+    if (pc) {
+      const sw = switchControl(m.enabled, async (v, el) => {
+        try {
+          paint(await api.patch(`/api/machines/${encodeURIComponent(m.id)}`, { enabled: v }), true);
+        } catch (err) {
+          toast(err.message, { kind: 'error' });
+          el.setAttribute('aria-checked', String(!v));
+        }
+      }, `Use ${m.name}`);
+      const remove = iconButton('trash', `Remove ${m.name}`, { tip: 'Remove', attrs: { 'data-focus-key': `remove-${m.id}` } });
+      remove.addEventListener('click', () => removeMachine(m));
+      control = h('div', { class: 'row-actions' }, sw, remove);
+    }
+    return row({ label: m.name, desc, control });
+  }
+
+  /** Oracle 2.9: what the line about a machine's own models says ("3 models from Mac mini are…"). */
+  function machineModelsText(m) {
+    if (!m.models) return m.modelsText;
+    const key = String(m.id || '').slice(0, 12);
+    const n = (state.models?.models || []).filter((x) => machineOf(x)?.id === key).length;
+    if (!n) return m.modelsText;
+    return `${n === 1 ? 'Its model is' : `Its ${n} models are`} in your model list. They run there, so this ${hostWord()}’s memory stays free.`;
+  }
+
+  async function removeMachine(m) {
+    const ok = await confirmDialog({ title: `Remove ${m.name}?`, message: `Models stop using ${m.name}, and it forgets this machine too. You can add it again later with a new code.`, confirm: 'Remove', danger: true });
+    if (!ok) return;
+    try {
+      paint(await api.del(`/api/machines/${encodeURIComponent(m.id)}`), true);
+      toast(`${m.name} removed`, { kind: 'success' });
+    } catch (err) { toast(err.message, { kind: 'error' }); }
+  }
+
+  function useGroup() {
+    const rows = (view.machines || []).map(machineRow);
+    if (!rows.length) {
+      rows.push(row({ label: 'No other machines yet', desc: pc
+        ? 'Add your other Mac or PC. It needs Oracle too, with “Let my other machines use this one” switched on.'
+        : 'Machines are added on the computer that runs Oracle.' }));
+    }
+    let add = null;
+    if (pc) {
+      add = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-focus-key': 'add-machine' }, icon('plus', 14), 'Add a machine');
+      add.addEventListener('click', () => openAddMachine(view, (v) => paint(v, true)));
+    }
+    return group('Machines this one uses', rows, {
+      action: add,
+      note: pc ? 'Their models show up in your model list, and run there. A network cable between the machines is much faster than Wi-Fi.' : pcOnlyNote('Machines can be added, removed and switched off on the computer that runs Oracle.'),
+    });
+  }
+
+  function lendGroup() {
+    const me = view.this || {};
+    const lending = !!me.lending;
+    const rows = [];
+    if (pc) {
+      // (What the PC says, not this page's copy of the settings: it may have changed elsewhere.)
+      const sw = switchControl(lending, (v, el) => {
+        saveSettings({ lendMachine: v }).then(refresh).catch(() => el.setAttribute('aria-checked', String(!v)));
+      }, 'Let my other machines use this one');
+      rows.push(row({ label: 'Let my other machines use this one', desc: 'They can use the models here (this machine does the work), or run part of a big model here (one machine at a time). Only machines you pair with a code can.', control: sw }));
+    } else {
+      rows.push(row({ label: 'Lends itself to your other machines', desc: lending ? 'On' : 'Off' }));
+    }
+    if (lending && me.lendingError) rows.push(h('div', { class: 'warn-card', role: 'note' }, icon('warning', 16), h('div', {}, me.lendingError)));
+    if (lending && pc && view.pairing) rows.push(pairingRow(me));
+    for (const u of view.users || []) rows.push(userRow(u));
+    if (pc && lending && me.canLendMemory) rows.push(memoryRow(me));
+    if (pc) rows.push(nameRow(me));
+    if (pc && (me.cacheBytes || lending)) rows.push(cacheRow(me));
+    return group('This machine', rows, { note: lending ? `Others see it as “${me.name}”, ${memoryText(me.memory, fmtGB)}.` : undefined });
+  }
+
+  function pairingRow(me) {
+    codeLeft = null;
+    if (!view.pairing.open) {
+      const show = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-focus-key': 'show-code' }, 'Show pairing code');
+      show.addEventListener('click', async () => {
+        show.disabled = true;
+        try { paint(await api.post('/api/machines/pairing', {}), true); } catch (err) { toast(err.message, { kind: 'error' }); show.disabled = false; }
+      });
+      return row({ label: 'Pair a machine', desc: 'Shows a code to type on the machine that will use this one.', control: show });
+    }
+    const hide = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'data-focus-key': 'hide-code' }, 'Hide code');
+    hide.addEventListener('click', async () => {
+      try { paint(await api.del('/api/machines/pairing'), true); } catch (err) { toast(err.message, { kind: 'error' }); }
+    });
+    codeLeft = h('div', { class: 'pair-expiry' });
+    const where = (me.addresses || []).map((a) => (me.port && me.port !== 8486 ? `${a}:${me.port}` : a));
+    return h('div', { class: 'row machine-pairing' }, h('div', { class: 'row-text' },
+      h('div', { class: 'row-label' }, 'Type this code on your other machine'),
+      h('div', { class: 'pair-code', 'aria-live': 'polite' }, view.pairing.code),
+      codeLeft,
+      h('div', { class: 'row-desc' }, `There: Settings → Machines → Add a machine${where.length ? `. If this one isn’t listed, its address is ${where.join(' or ')}` : ''}.`)),
+    h('div', { class: 'row-control' }, hide));
+  }
+
+  function userRow(u) {
+    const desc = u.active ? 'Using this machine now' : `May use this machine · paired ${timeAgo(u.pairedAt)}`;
+    let control = null;
+    if (pc) {
+      control = iconButton('trash', `Stop ${u.name} using this machine`, { tip: 'Remove', attrs: { 'data-focus-key': `forget-${u.id}` } });
+      control.addEventListener('click', async () => {
+        const ok = await confirmDialog({ title: `Stop ${u.name} using this machine?`, message: `${u.name} can’t use this machine any more until you pair them again.`, confirm: 'Remove', danger: true });
+        if (!ok) return;
+        try { paint(await api.del(`/api/machines/users/${encodeURIComponent(u.id)}`), true); } catch (err) { toast(err.message, { kind: 'error' }); }
+      });
+    }
+    return row({ label: u.name, desc, control });
+  }
+
+  function memoryRow(me) {
+    // With an NVIDIA card, rpc-server can offer the computer's memory as well as the card's.
+    const sw = switchControl(!!me.lendMemory, (v, el) => {
+      saveSettings({ lendMemory: v }).then(refresh).catch(() => el.setAttribute('aria-checked', String(!v)));
+    }, 'Lend this computer’s memory too');
+    const extra = me.ramBytes ? ` (about ${fmtGB(me.ramBytes * 0.7)})` : '';
+    return row({ label: 'Lend this computer’s memory too', desc: `Besides the graphics card, your other machines can use this computer’s memory${extra} for a model. Much bigger models fit, but answers come more slowly. Best when nobody needs this computer for other work.`, control: sw });
+  }
+
+  function nameRow(me) {
+    const input = h('input', { class: 'input', type: 'text', value: state.settings?.machineName || '', placeholder: me.name || 'This computer', maxlength: '60', 'aria-labelledby': 'set-machine-name', autocomplete: 'off', 'data-focus-key': 'machine-name' });
+    let t = null;
+    const save = () => {
+      clearTimeout(t);
+      const v = input.value.trim();
+      if (v !== (state.settings?.machineName || '')) saveSettings({ machineName: v }).then(refresh).catch(() => {});
+    };
+    input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(save, 800); });
+    input.addEventListener('blur', save);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); input.blur(); } });
+    return row({ label: 'This machine’s name', id: 'set-machine-name', desc: 'How your other machines show it.', control: input, cls: 'wrap-control' });
+  }
+
+  function cacheRow(me) {
+    const del = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', disabled: !me.cacheBytes, 'data-focus-key': 'clear-cache' }, 'Delete');
+    del.addEventListener('click', async () => {
+      const ok = await confirmDialog({ title: 'Delete the model parts kept here?', message: `This frees ${fmtBytes(me.cacheBytes)}. The next time another machine uses this one, it sends them again (slower once).`, confirm: 'Delete', danger: true });
+      if (!ok) return;
+      try { paint(await api.del('/api/machines/cache'), true); toast('Deleted', { kind: 'success' }); } catch (err) { toast(err.message, { kind: 'error' }); }
+    });
+    return row({ label: 'Model parts kept here', desc: me.cacheBytes ? `${fmtBytes(me.cacheBytes)}. Kept so a model starts faster the next time.` : 'None yet.', control: del });
+  }
+
+  refresh();
+  const timer = setInterval(() => { tick(); }, 1000);
+  const poll = setInterval(refresh, 5000);
+  ctx.cleanup(() => { clearInterval(timer); clearInterval(poll); });
+  // News from the PC (a machine became ready, lending was switched on): look again at once.
+  let last = JSON.stringify(state.status?.machines || {});
+  ctx.watch('status', () => {
+    const now = JSON.stringify(state.status?.machines || {});
+    if (now !== last) { last = now; refresh(); }
+  });
+  ctx.watch('settings', () => { if (view && !!state.settings?.lendMachine !== !!view.this?.lending) refresh(); });
+  ctx.watch('models', () => { if (view) paint(view); });
+
+  return h('div', {}, pageHead('Machines'),
+    h('p', { class: 'page-intro' }, 'Join your computers. Use the models on another machine as if they were here, run a model on each machine at once, or let a model too big for one machine run across them. Every machine runs Oracle.'),
+    body);
+}
+
+/**
+ * "Add a machine": pick one found on the network (or type its address) and type the code it
+ * shows. done(view) gets the Machines page's new view once it is paired.
+ */
+function openAddMachine(view, done) {
+  const id = `dlg-${Math.random().toString(36).slice(2, 8)}`;
+  const address = h('input', { class: 'input', type: 'text', placeholder: 'For example 192.168.1.20 or mac-mini.local', maxlength: '255', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' });
+  const code = h('input', { class: 'input mono', type: 'text', inputmode: 'numeric', placeholder: '123 456', maxlength: '7', autocomplete: 'one-time-code', spellcheck: 'false' });
+  const error = h('p', { class: 'form-error', role: 'alert', hidden: true });
+  const foundBox = h('div', { class: 'found-list', 'aria-live': 'polite' });
+  const okBtn = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Pair');
+  const cancelBtn = h('button', { type: 'button', class: 'btn btn-secondary' }, 'Cancel');
+  const form = h('form', { class: 'dialog add-machine', 'aria-labelledby': id, novalidate: true },
+    h('h2', { id }, 'Add a machine'),
+    h('ol', { class: 'add-machine-steps' },
+      h('li', {}, 'On the other machine, open Oracle, then Settings → Machines.'),
+      h('li', {}, 'Switch on “Let my other machines use this one”, then press “Show pairing code”.'),
+      h('li', {}, 'Pick it below (or type its address), and type the code it shows.')),
+    h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Found on your network'), foundBox),
+    h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Its address'), address),
+    h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Pairing code'), code),
+    error,
+    h('div', { class: 'dialog-actions' }, cancelBtn, okBtn));
+  let added = null;
+  const before = new Set((view.machines || []).map((m) => m.id));
+  const modal = openModal(form, {
+    initialFocus: address,
+    onClose: () => {
+      if (!added) return;
+      done(added);
+      const m = (added.machines || []).find((x) => !before.has(x.id));
+      toast(m ? `${m.name} added` : 'Added', { kind: 'success' });
+    },
+  });
+  const showError = (text) => { error.textContent = text; error.hidden = !text; };
+
+  function paintFound(list) {
+    const again = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, icon('refresh', 14), 'Search again');
+    again.addEventListener('click', search);
+    if (!list.length) {
+      foundBox.replaceChildren(h('p', { class: 'row-desc' }, 'None found. Check that the other machine lends itself, or type its address below.'), again);
+      return;
+    }
+    const buttons = list.map((f) => {
+      const b = h('button', { type: 'button', class: 'found-machine', 'aria-pressed': String(address.value === f.address) },
+        icon('monitor', 16), h('span', { class: 'found-name' }, f.name),
+        h('span', { class: 'row-desc' }, `${osName(f.os)} · ${f.address}${f.pairing ? ' · showing a code' : ''}`));
+      b.addEventListener('click', () => {
+        address.value = f.address;
+        for (const x of buttons) x.setAttribute('aria-pressed', String(x === b));
+        showError('');
+        code.focus();
+      });
+      return b;
+    });
+    foundBox.replaceChildren(...buttons, again);
+  }
+  async function search() {
+    foundBox.replaceChildren(h('p', { class: 'row-desc' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), ' Looking for your machines…'));
+    try {
+      const v = await api.post('/api/machines/search', {});
+      paintFound(v.found || []);
+    } catch (err) {
+      foundBox.replaceChildren(h('p', { class: 'row-desc' }, err.message));
+    }
+  }
+  code.addEventListener('input', () => { code.value = formatCodeInput(code.value); showError(''); });
+  address.addEventListener('input', () => {
+    showError('');
+    for (const x of foundBox.querySelectorAll('.found-machine')) x.setAttribute('aria-pressed', 'false');
+  });
+  cancelBtn.addEventListener('click', () => modal.close());
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const where = address.value.trim();
+    const digits = codeDigits(code.value);
+    if (!where) { showError('Pick the machine above, or type its address.'); address.focus(); return; }
+    if (!digits) { showError('Type the six-digit code the other machine shows.'); code.focus(); return; }
+    okBtn.disabled = true;
+    okBtn.replaceChildren(h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Pairing…');
+    try {
+      added = await api.post('/api/machines', { address: where, code: digits });
+      modal.close();
+    } catch (err) {
+      showError(err.message);
+      okBtn.disabled = false;
+      okBtn.replaceChildren('Pair');
+      code.focus();
+      code.select();
+    }
+  });
+  search();
 }
 
 // ---- Tools ----------------------------------------------------------------------------------
@@ -1531,7 +1900,12 @@ function enginePage(ctx) {
     const versionLabel = ready ? `${es.version || 'Installed'}${es.backend ? ` · ${BACKEND_LABELS[es.backend] || es.backend}` : ''}` : es.state === 'missing' ? 'Not installed' : es.state === 'error' ? 'Problem' : 'Installing';
     const versionRow = row({
       label: h('div', { class: 'model-row-name engine-version' }, h('span', {}, versionLabel), es.updateAvailable ? h('span', { class: 'badge accent' }, `Update available: ${es.updateAvailable}`) : null),
-      desc: es.state === 'error' ? h('span', { style: { color: 'var(--danger)' } }, es.message || 'llama.cpp has a problem.') : es.path ? h('div', { class: 'row-desc mono row-path', title: es.path }, es.path) : (info.latest ? `Latest version: ${info.latest}` : ''),
+      // (Ready with a message: why another build than planned is installed, or that an automatic
+      // update went back to the build from before.)
+      desc: es.state === 'error' ? h('span', { style: { color: 'var(--danger)' } }, es.message || 'llama.cpp has a problem.')
+        : es.path ? (ready && es.message ? h('div', {}, h('div', { class: 'row-desc mono row-path', title: es.path }, es.path), h('div', { class: 'row-desc engine-note' }, es.message))
+          : h('div', { class: 'row-desc mono row-path', title: es.path }, es.path))
+          : (info.latest ? `Latest version: ${info.latest}` : ''),
     });
     const installRow = !pc ? null : row({
       label: 'Install or update',
@@ -1559,7 +1933,8 @@ function enginePage(ctx) {
           h('a', { class: 'link-btn', href: VC_REDIST_URL, target: '_blank', rel: 'noopener noreferrer' }, 'Download it from Microsoft'), ', run it, then restart Oracle.')
         : h('div', {}, 'llama.cpp needs the Microsoft Visual C++ runtime, which isn’t installed on the PC running Oracle. Install it on the PC, then restart Oracle.')));
     }
-    parts.push(group('Engine', [versionRow, installRow, row({ label: 'Check for updates', desc: 'Look for a newer llama.cpp once a day.', control: settingSwitch('checkUpdates', 'Check for updates') })],
+    const autoRow = !pc ? null : row({ label: 'Install updates by itself', desc: 'At most once a week, while you aren’t using Oracle. If a new version doesn’t start, Oracle goes back to the one before.', control: settingSwitch('engineAutoUpdate', 'Install updates by itself') });
+    parts.push(group('Engine', [versionRow, installRow, row({ label: 'Check for updates', desc: 'Look for a newer llama.cpp once a day.', control: settingSwitch('checkUpdates', 'Check for updates') }), autoRow],
       { note: pc ? undefined : pcOnlyNote('You can install or update llama.cpp on the PC running Oracle.') }));
     parts.push(group('Server', [row({ label: h('div', { class: 'model-row-name' }, h('span', { class: `dot ${sDot}` }), h('span', {}, sLabel)), desc: serverState.message || 'The background program that runs the model.', control: restart })]));
     parts.push(group('Graphics devices', deviceRows.length ? deviceRows : [row({ label: 'No graphics card found', desc: 'Models will run on the processor, which is slower.' })]));
@@ -1635,7 +2010,7 @@ function logsView(cleanup, first = 'server') {
   const timer = setInterval(() => load(), 2000);
   cleanup(() => clearInterval(timer));
   // People paste logs into public bug reports: say what is in them before they copy.
-  const note = h('p', { class: 'logs-note' }, 'The log can contain your Windows user name, folder names, network addresses and device names. Read it through before posting it publicly.');
+  const note = h('p', { class: 'logs-note' }, `The log can contain your ${hostIsMac() ? 'Mac' : 'Windows'} user name, folder names, network addresses and device names. Read it through before posting it publicly.`);
   return [h('div', { class: 'logs-toolbar' }, seg, copy, live), pre, note];
 }
 
@@ -1836,6 +2211,7 @@ const PAGES = {
   learning: (ctx) => lessonsPage(ctx, { row, group, pageHead, selectControl, saveSettings }),
   voice: voicePage,
   iphone: iphonePage,
+  machines: machinesPage,
   remote: remotePage,
   engine: enginePage,
   logs: logsPage,

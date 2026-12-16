@@ -24,6 +24,10 @@ from oracle import models as models_mod
 from oracle import persona as persona_mod
 from oracle import websearch
 from oracle.app import (
+    APP_UPDATE_QUIET_SECONDS,
+    ENGINE_BUSY_RETRY_SECONDS,
+    ENGINE_RELEASES_LOOKED_AT,
+    ENGINE_UPDATE_EVERY,
     MSG_DOWNLOAD_INTERRUPTED,
     MSG_DOWNLOAD_UNFINISHED,
     App,
@@ -107,6 +111,8 @@ async def make_app(tmp_path: Path):
             app._emit_handle.cancel()
         if isinstance(app.supervisor, FakeSupervisor):
             await app.supervisor.client.close()
+        for remote in app._remotes.values():
+            await remote.client.close()
         if ns.runner is not None:
             await ns.runner.cleanup()
 
@@ -1545,6 +1551,221 @@ async def test_the_daily_check_for_a_newer_llama_cpp(make_app, monkeypatch) -> N
     assert app.status()["engine"].get("updateAvailable") == "b99999"
 
 
+def _iso(t: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+async def engine_updating_itself(make_app, monkeypatch, starts: list[str]) -> SimpleNamespace:
+    """An app whose llama.cpp b9000 was installed 8 days ago, while the daily check knows b9100.
+    GitHub has b9100 (out for 2 hours), b9090 (30 hours) and b9080 (2 days). ``starts``: how each
+    start of llama.cpp ends ("running" or "error")."""
+    app = (await make_app(server=None)).app
+    app._hw = {"os": "linux", "cpu": "Test CPU", "ramBytes": 16 << 30, "gpus": []}
+    now = time.time()
+
+    def build(tag: str, backend: str = "cpu") -> engine_mod.Installed:
+        exe = app.paths.engine_dir / f"{tag}-{backend}" / engine_mod.server_binary_name()
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("")
+        return engine_mod.Installed(tag, backend, exe.parent, exe)
+
+    old = build("b9000")
+    app.config.update(lambda c: c["engine"].update(tag="b9000", backend="cpu", serverPath=str(old.server_path),
+                                                   installedAt=_iso(now - 8 * 24 * 3600), latest="b9100"))
+    app._refresh_engine_status()
+    ns = SimpleNamespace(app=app, now=now, old=old, asked=[], installs=[], pruned=[], removed=[], restarts=[])
+
+    async def latest(count: int = 15) -> engine_mod.Release:
+        ns.asked.append(count)
+        rel = engine_mod.Release("b9100", _iso(now - 2 * 3600), [])
+        rel.older = [engine_mod.Release("b9090", _iso(now - 30 * 3600), []),
+                     engine_mod.Release("b9080", _iso(now - 48 * 3600), [])]
+        return rel
+
+    async def install(rel: engine_mod.Release, backend: str, hw: dict, progress: Any) -> engine_mod.Installed:
+        ns.installs.append((rel.tag, backend))
+        progress(1, 2, f"Downloading llama.cpp {rel.tag}…")
+        return build(rel.tag)
+
+    def prune(keep: int, protect: Any = ()) -> None:
+        ns.pruned.append([str(p) for p in protect])
+
+    def remove(tag: str, backend: str, protect: Any = ()) -> None:
+        ns.removed.append((tag, backend))
+
+    async def restart(load_last: bool) -> None:
+        ns.restarts.append(load_last)
+        app.supervisor = SimpleNamespace(state=starts.pop(0), message="")  # type: ignore[assignment]
+
+    monkeypatch.setattr(app.installer, "latest", latest)
+    monkeypatch.setattr(app.installer, "install", install)
+    monkeypatch.setattr(app.installer, "prune", prune)
+    monkeypatch.setattr(app.installer, "remove", remove)
+    monkeypatch.setattr(app, "_restart_server", restart)
+    return ns
+
+
+async def quiet_rounds(ns: SimpleNamespace, start: float) -> None:
+    """Rounds of llama.cpp's automatic updates while Oracle has nothing to do, for 10 minutes."""
+    app = ns.app
+    await app._engine_update_round(start)
+    await app._engine_update_round(start + APP_UPDATE_QUIET_SECONDS - 1)
+    await app._engine_update_round(start + APP_UPDATE_QUIET_SECONDS)
+    if app._install_task is not None:
+        await app._install_task
+
+
+async def test_llama_cpp_updates_itself_a_week_after_its_install(make_app, monkeypatch) -> None:
+    ns = await engine_updating_itself(make_app, monkeypatch, ["running"])
+    app = ns.app
+    for key in ("engineAutoUpdate", "checkUpdates"):  # either switched off: nothing happens
+        app.config.update(lambda c, key=key: c["settings"].__setitem__(key, False))
+        await quiet_rounds(ns, ns.now)
+        assert ns.asked == []
+        app.config.update(lambda c, key=key: c["settings"].__setitem__(key, True))
+    assert app.settings()["engineAutoUpdate"] is True  # on by default
+
+    await app._engine_update_round(ns.now)  # quiet from now on...
+    await app._engine_update_round(ns.now + APP_UPDATE_QUIET_SECONDS - 1)
+    assert ns.asked == [] and ns.installs == []
+    await app._engine_update_round(ns.now + APP_UPDATE_QUIET_SECONDS)  # ... for 10 minutes
+    assert app.status()["engine"]["state"] == "installing"
+    await app._install_task
+    # The newest build out for a day (not the 2 hours old one), as the recommended build type. No model
+    # was in use, so none is loaded; the build from before is kept (to go back to).
+    assert ns.asked == [ENGINE_RELEASES_LOOKED_AT] and ns.installs == [("b9090", "auto")]
+    assert ns.restarts == [False] and str(ns.old.server_path) in ns.pruned[0] and ns.removed == []
+    e = app.config.get()["engine"]
+    assert (e["tag"], e["latest"], e["choice"], e["autoFailed"], e["autoNextTry"]) == ("b9090", "b9100", "", "", 0.0)
+    st = app.status()["engine"]
+    assert st["state"] == "ready" and st["version"] == "b9090" and "message" not in st
+
+    # Installed just now: the next automatic update is a week away.
+    await quiet_rounds(ns, ns.now + 3600)
+    assert ns.asked == [ENGINE_RELEASES_LOOKED_AT]
+    app.config.update(lambda c: c["engine"].update(installedAt=_iso(ns.now - ENGINE_UPDATE_EVERY - 60), tag="b9080"))
+    app._engine_status = {}
+    app._refresh_engine_status()
+    await quiet_rounds(ns, ns.now + 3600)
+    assert ns.asked == [ENGINE_RELEASES_LOOKED_AT] * 2
+
+
+async def test_an_automatic_llama_cpp_update_waits_for_quiet_and_keeps_the_chosen_build_type(make_app,
+                                                                                                monkeypatch) -> None:
+    ns = await engine_updating_itself(make_app, monkeypatch, ["running", "running"])
+    app = ns.app
+    busy = [True]
+    monkeypatch.setattr(app, "_nothing_going_on", lambda: not busy[0])
+    await quiet_rounds(ns, ns.now)
+    await quiet_rounds(ns, ns.now + 3600)
+    assert ns.asked == []  # a reply (or download, thread, screen run) is under way all the time
+
+    # Chosen by hand earlier: the Vulkan build (an install by hand remembers the choice).
+    await app._install("vulkan")
+    assert ns.installs == [("b9100", "vulkan")] and ns.restarts == [True]
+    assert app.config.get()["engine"]["choice"] == "vulkan"
+    app.config.update(lambda c: c["engine"].update(tag="b9000", backend="vulkan", installedAt=_iso(ns.now - 8 * 24 * 3600),
+                                                   serverPath=str(ns.old.server_path)))
+    app._engine_status = {}
+    app._refresh_engine_status()
+
+    # Quiet for 10 minutes, but busy again by the time the download is done: no switch for now
+    # (that would restart llama.cpp); another try in an hour.
+    busy[0] = False
+
+    async def install(rel: engine_mod.Release, backend: str, hw: dict, progress: Any) -> engine_mod.Installed:
+        ns.installs.append((rel.tag, backend))
+        busy[0] = True
+        exe = app.paths.engine_dir / f"{rel.tag}-{backend}" / engine_mod.server_binary_name()
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("")
+        return engine_mod.Installed(rel.tag, backend, exe.parent, exe)
+
+    monkeypatch.setattr(app.installer, "install", install)
+    await quiet_rounds(ns, ns.now)
+    assert ns.installs[-1] == ("b9090", "vulkan") and ns.restarts == [True]
+    e = app.config.get()["engine"]
+    assert e["tag"] == "b9000" and 0 < e["autoNextTry"] - time.time() <= ENGINE_BUSY_RETRY_SECONDS
+    assert app.status()["engine"]["state"] == "ready"
+    busy[0] = False
+    await quiet_rounds(ns, ns.now + 600)
+    assert len(ns.installs) == 2  # not before the hour is up
+    monkeypatch.setattr(app.installer, "install", lambda *a: (_ for _ in ()).throw(AssertionError("no")))
+
+    async def reuse(rel: engine_mod.Release, backend: str, hw: dict, progress: Any) -> engine_mod.Installed:
+        ns.installs.append((rel.tag, backend))
+        exe = app.paths.engine_dir / f"{rel.tag}-{backend}" / engine_mod.server_binary_name()
+        return engine_mod.Installed(rel.tag, backend, exe.parent, exe)  # (already there: no download)
+
+    monkeypatch.setattr(app.installer, "install", reuse)
+    await quiet_rounds(ns, time.time() + ENGINE_BUSY_RETRY_SECONDS + 60)
+    assert ns.installs[-1] == ("b9090", "vulkan") and ns.restarts == [True, False]
+    assert app.config.get()["engine"]["tag"] == "b9090"
+
+
+async def test_a_llama_cpp_that_does_not_start_after_an_automatic_update_makes_way_for_the_one_before(
+        make_app, monkeypatch) -> None:
+    starts = ["error", "running"]
+    ns = await engine_updating_itself(make_app, monkeypatch, starts)
+    app = ns.app
+    # A model is loaded (one that runs on this machine alone): it is loaded again after the switch.
+    app.config.update(lambda c: c.__setitem__("lastModelId", "m"))
+    app._router_models = {"m": llamasrv.RouterModel(id="m", status="loaded")}
+    await quiet_rounds(ns, ns.now)
+    assert ns.installs == [("b9090", "auto")] and ns.restarts == [True, True]
+    assert ns.removed == [("b9090", "cpu")]
+    e = app.config.get()["engine"]
+    assert (e["tag"], e["serverPath"], e["autoFailed"]) == ("b9000", str(ns.old.server_path), "b9090")
+    assert ENGINE_UPDATE_EVERY - 60 < e["autoNextTry"] - time.time() <= ENGINE_UPDATE_EVERY
+    app._router_models = {}
+    st = app.status()["engine"]
+    assert st["state"] == "ready" and st["version"] == "b9000"
+    assert st["message"] == ("Oracle updated llama.cpp to b9090 by itself, but it didn't start on this computer, so "
+                             "Oracle went back to b9000. It tries a newer one in a week.")
+
+    # Not tried again the next day (although the installed build is old)...
+    await quiet_rounds(ns, ns.now + 24 * 3600)
+    assert ns.asked == [ENGINE_RELEASES_LOOKED_AT]
+    # ... and a week later not the same build again, while it is the newest one out for a day...
+    newest = app.installer.latest
+
+    async def still_b9090(count: int = 15) -> engine_mod.Release:
+        ns.asked.append(count)
+        return engine_mod.Release("b9090", _iso(ns.now - 30 * 3600), [])
+
+    monkeypatch.setattr(app.installer, "latest", still_b9090)
+    await quiet_rounds(ns, time.time() + ENGINE_UPDATE_EVERY + 60)
+    assert ns.asked == [ENGINE_RELEASES_LOOKED_AT] * 2 and len(ns.installs) == 1
+    # ... but the next one, once it has been out for a day.
+    monkeypatch.setattr(app.installer, "latest", newest)
+    starts.append("running")
+    await quiet_rounds(ns, time.time() + ENGINE_UPDATE_EVERY + 2 * 24 * 3600)
+    assert ns.installs[-1] == ("b9100", "auto") and app.config.get()["engine"]["tag"] == "b9100"
+    assert app.config.get()["engine"]["autoFailed"] == "" and app.status()["engine"].get("message") is None
+
+
+async def test_llama_cpp_does_not_update_itself_when_it_was_chosen_by_hand(make_app, monkeypatch, tmp_path: Path) -> None:
+    ns = await engine_updating_itself(make_app, monkeypatch, [])
+    app = ns.app
+    own = tmp_path / "mine" / engine_mod.server_binary_name()
+    own.parent.mkdir()
+    own.write_text("")
+    app.config.update(lambda c: c["settings"].update(engineBackend="custom", enginePath=str(own)))
+    app._engine_status = {}
+    app._refresh_engine_status()
+    await quiet_rounds(ns, ns.now)
+    assert ns.asked == []
+    app.config.update(lambda c: c["settings"].update(engineBackend="auto", enginePath=""))
+    app.config.update(lambda c: c["engine"].update(latest="b9000"))  # nothing newer known
+    app._engine_status = {}
+    app._refresh_engine_status()
+    await quiet_rounds(ns, ns.now)
+    assert ns.asked == []
+    # A program given on the command line (--server) isn't updated either.
+    started = (await make_app()).app
+    assert started._server_path_override and not started._engine_update_due(time.time())
+
+
 # ---------------------------------------------------------------------------
 # The toolkit: what each model can do, tools in replies, web search
 # ---------------------------------------------------------------------------
@@ -2369,3 +2590,158 @@ async def test_no_update_during_a_voice_conversation(make_app, monkeypatch) -> N
     monkeypatch.setattr(app.voice, "used_within", lambda s: False)
     monkeypatch.setattr(app.chat_manager, "answering", lambda: True)
     assert not app._quiet_for_update()
+
+
+# ---------------------------------------------------------------------------
+# Oracle 2.9: the models on the user's other machines (oracle.engines)
+# ---------------------------------------------------------------------------
+
+MAC_ID = "3" * 32
+
+
+async def with_mac(pc: SimpleNamespace, mac: SimpleNamespace, name: str = "Mac mini") -> str:
+    """Let the PC's App use the Mac's llama.cpp (as a paired, lending Mac's relay would)."""
+    from oracle import engines
+
+    url = mac.app.supervisor.base_url
+    key = engines.machine_key(MAC_ID)
+    pc.app._remotes = {key: engines.Remote(key=key, machine_id=MAC_ID, name=name, client=RouterClient(url, KEY))}
+    await pc.app._refresh_router_models()
+    return key
+
+
+async def test_the_models_on_another_machine_are_listed_with_its_name(make_app) -> None:
+    from oracle import engines
+
+    pc = await make_app(router=True)
+    mac = await make_app(router=True)
+    key = await with_mac(pc, mac)
+    remote = engines.remote_id(CACHE, MAC_ID)
+    assert remote == f"{CACHE}@{key}" and engines.split_id(remote) == (CACHE, key)
+    models = {m["id"]: m for m in await pc.app.models()}
+    assert CACHE in models and remote in models
+    m = models[remote]
+    assert m["source"] == "machine" and m["machine"] == {"id": key, "name": "Mac mini"}
+    assert m["name"].endswith(" · Mac mini") and m["state"] == "unloaded"
+    # Nothing about it goes into this machine's presets.ini.
+    await pc.app.set_model_settings(remote, {"temperature": 0.3, "contextSize": 8192, "thinking": "off",
+                                             "systemPrompt": "Be brief."})
+    assert pc.app.config.get()["models"][remote] == {"temperature": 0.3, "systemPrompt": "Be brief."}
+    await asyncio.to_thread(pc.app._write_presets)
+    assert not any("@" in section for section in read_presets(pc.app))
+    with pytest.raises(UserError, match="runs on Mac mini. Change its context size there"):
+        await pc.app.set_model_context(remote, 8192)
+    with pytest.raises(UserError, match="is on Mac mini. Delete it there"):
+        await pc.app.delete_model(remote)
+    # Other apps on the /v1 API get this machine's models only.
+    assert pc.app.resolve_model_for_api(remote) != remote
+
+
+async def test_a_model_on_another_machine_loads_and_answers_there_while_this_one_keeps_its_own(make_app) -> None:
+    from oracle import engines
+
+    pc = await make_app(router=True)
+    mac = await make_app(router=True)
+    await with_mac(pc, mac)
+    remote = engines.remote_id(CACHE, MAC_ID)
+    await pc.app.select_model(CACHE)
+    await wait_for(lambda: pc.router.models[CACHE].status == "loaded", what="the PC's model")
+    await pc.app.select_model(remote)
+    await wait_for(lambda: mac.router.models[CACHE].status == "loaded", what="the Mac's model")
+    # Several models at once: the PC's model stays loaded, the Mac's runs on the Mac.
+    assert pc.router.models[CACHE].status == "loaded"
+    await pc.app._ensure_loaded()
+    got = await pc.app._complete(remote, [{"role": "user", "content": "Say hi."}], lambda c, r: None)
+    assert got["content"] and mac.router.last_request["model"] == CACHE
+    assert pc.router.last_request is None
+    await pc.app._refresh_router_models()
+    assert pc.app._router_models[remote].status == "loaded"
+
+
+async def test_a_machine_that_went_away_is_named_in_the_error(make_app) -> None:
+    from oracle import engines
+
+    pc = await make_app(router=True)
+    mac = await make_app(router=True)
+    await with_mac(pc, mac)
+    remote = engines.remote_id(CACHE, MAC_ID)
+    assert remote in pc.app._router_models
+    pc.app._remotes = {}
+    await pc.app._refresh_router_models()
+    assert remote not in pc.app._router_models
+    with pytest.raises(UserError, match="can't be reached right now"):
+        await pc.app._complete(remote, [{"role": "user", "content": "Hi"}], lambda c, r: None)
+    client = pc.app._router_client()
+    assert client is not None and await client.tokenize(remote, "hi") is None
+
+
+async def test_this_machine_offers_its_llama_server_to_the_machines_it_lends_itself_to(make_app) -> None:
+    pc = await make_app(router=True)
+    assert pc.app._own_router() is None  # (not before the gate in front of it is there)
+    await pc.app._gate.start()
+    try:
+        assert pc.app._own_router() == (pc.app._gate.port, KEY)
+        assert pc.app._gate.port != int(pc.app.supervisor.base_url.rsplit(":", 1)[1])
+        # A chat from another machine being answered here: no switch, unload or restart under it.
+        assert pc.app._model_busy() == ""
+        pc.app._gate.in_flight = 1
+        assert pc.app._model_busy() == "machine"
+        pc.app._gate.in_flight = 0
+        pc.app.supervisor.state = "stopped"
+        assert pc.app._own_router() is None
+    finally:
+        await pc.app._gate.stop()
+
+
+async def test_a_model_the_other_machine_uses_itself_is_left_alone(make_app, tmp_path: Path) -> None:
+    """Switching to a model on the Mac and pressing Unload on the PC unload only what the PC
+    loaded there: the model the Mac's own user loaded stays (it may be answering)."""
+    from oracle import engines
+
+    pc = await make_app(router=True)
+    mac = await make_app(router=True, local_models=three_models(tmp_path))
+    mac.router.models_max = 2
+    await with_mac(pc, mac)
+    await mac.app.select_model("alpha")  # (on the Mac, by its own user)
+    await wait_for(lambda: mac.router.models["alpha"].status == "loaded", what="the Mac's own model")
+    await pc.app._refresh_router_models()
+    writes: list[int] = []
+    real_write = pc.app._write_presets
+    pc.app._write_presets = lambda: writes.append(1) or real_write()  # type: ignore[method-assign]
+    beta = engines.remote_id("beta", MAC_ID)
+    await pc.app.select_model(beta)
+    await wait_for(lambda: mac.router.models["beta"].status == "loaded", what="the PC's model on the Mac")
+    assert mac.router.models["alpha"].status == "loaded"
+    assert beta in pc.app._remote_mine and engines.remote_id("alpha", MAC_ID) not in pc.app._remote_mine
+    assert not writes, "a model on another machine rewrote this machine's presets.ini"
+    # The PC switches to another model there: its own goes, the Mac user's stays.
+    gamma = engines.remote_id("gamma", MAC_ID)
+    await pc.app.select_model(gamma)
+    await wait_for(lambda: mac.router.models["gamma"].status == "loaded", what="the PC's next model on the Mac")
+    await wait_for(lambda: mac.router.models["beta"].status == "unloaded", what="the PC's first model there gone")
+    assert mac.router.models["alpha"].status == "loaded"
+    # Unload on the PC: the selected model goes, the Mac user's stays.
+    await pc.app.unload_model()
+    await wait_for(lambda: mac.router.models["gamma"].status == "unloaded", what="the selected model unloaded")
+    assert mac.router.models["alpha"].status == "loaded"
+    assert not pc.app._remote_mine
+
+
+async def test_a_machine_that_answers_slowly_keeps_its_models_listed(make_app, monkeypatch) -> None:
+    from oracle import engines
+
+    pc = await make_app(router=True)
+    mac = await make_app(router=True)
+    key = await with_mac(pc, mac)
+    remote = engines.remote_id(CACHE, MAC_ID)
+    assert remote in pc.app._router_models
+
+    async def slow(*_a: Any, **_k: Any) -> Any:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(engines, "REMOTE_LIST_TIMEOUT", 0.2)
+    monkeypatch.setattr(pc.app._remotes[key].client, "models", slow)
+    started = time.monotonic()
+    assert await pc.app._refresh_router_models()
+    assert time.monotonic() - started < 5
+    assert remote in pc.app._router_models and CACHE in pc.app._router_models

@@ -59,7 +59,7 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/app-update/install`, `/rollback`, `/skip` | installing (or going back to) a version of Oracle restarts it; looking (`/check`) is fine |
 | `POST /api/remote` with a different mode | sending the current mode again is fine |
 | `POST /api/remote` with `resolve` or `target` | always, also when the mode stays the same: it changes what Tailscale shares |
-| `PUT /api/settings` changing `enginePath`, `engineBackend`, `remoteMode`, `requireLoginOnPC`, `startAtLogin` or `appUpdates` | values sent back unchanged are fine |
+| `PUT /api/settings` changing `enginePath`, `engineBackend`, `remoteMode`, `requireLoginOnPC`, `startAtLogin`, `appUpdates` or `engineAutoUpdate` | values sent back unchanged are fine |
 | `PUT /api/settings` changing `webSearch`, `webSearchDefault`, `searxngUrl`, `screenControl`, `screenConfirm`, `screenMaxActions`, `screenMaxMinutes` or `screenKeepDays` | what leaves the PC, and what may act on it; values sent back unchanged are fine |
 | `PUT /api/settings` adding to `modelFolders` | removing folders is fine |
 | `POST /api/models/find`, `POST /api/models/find/cancel` | looking for models on the PC's disks |
@@ -75,6 +75,8 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `PATCH /api/workfolders/{id}` with `"access": "edit"` | `For your security, Oracle can only be allowed to change files on the PC itself. …` Lowering to `read`, renaming and `DELETE` are fine. |
 | `PUT /api/settings` changing `folderAsk` | when Oracle asks before it changes a file |
 | `PUT /api/settings` changing `codeRun` | whether a model may run programs on the PC (2.6) |
+| `PUT /api/settings` changing `lendMachine`, `machineName` or `lendMemory` | what this machine lends to the user's other machines |
+| `POST /api/machines`, `POST /api/machines/search`, `POST` / `DELETE /api/machines/pairing`, `PATCH` / `DELETE /api/machines/{id}`, `DELETE /api/machines/users/{id}`, `DELETE /api/machines/cache` | `For your security, machines can only be added, removed or switched on and off on the machine itself.` Reading (`GET /api/machines`) is fine. |
 
 The settings list is `PC_ONLY_SETTINGS` in `oracle/gateway/server.py`, and the web app keeps the
 same list in `assets/ui/access.js` (a test compares them).
@@ -136,7 +138,8 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
   (the Council button and a reply's council, [The council](#the-council-23)). Oracle 2.4 adds
   `"context"` (the Context button, [Context size](#context-size-24)). Oracle 2.6 adds
   `"ownTools"` (searching the text of chats, reminders, running programs and the date and time,
-  [Oracle's own tools](#oracles-own-tools-26)).
+  [Oracle's own tools](#oracles-own-tools-26)). Oracle 2.9 adds `"machines"`
+  ([Machines](#machines-29)).
 * `model.tools`: present once the loaded model was asked whether it can use tools; absent = not
   known yet (leave the switches usable; the PC decides when a message is sent).
   `model.contextSize`: the real context size of the loaded model. `model.contextSetting` (2.4):
@@ -386,15 +389,20 @@ in `features`):
 
 * `state`: `"current"` (nothing newer), `"checking"`, `"available"` (a newer version is out),
   `"downloading"` (with `progress` 0..1), `"ready"` (downloaded and checked) or `"installing"`
-  (Setup has started; it closes Oracle and starts the new version).
+  (Windows: Setup has started; it closes Oracle and starts the new version. Mac, 0.2: the
+  update helper has started and Oracle quits a second later; the helper puts the new
+  Oracle.app in place and opens it).
 * `latest`: the newer version, when there is one. `skipped`: true when the owner went back from
   it (or skipped it): it is then not installed automatically.
-* `canInstall`: false for Oracle run from source and for the portable copy; they only say that a
-  new version is out (`message` says what to do instead).
+* `canInstall`: false for Oracle run from source and for the portable copy, and on a Mac for an
+  Oracle.app that can't change its own files (on the disk image, not yet moved to Applications,
+  or an account that may not change Applications); they only say that a new version is out
+  (`message` says what to do instead).
 * `mode`: the setting `appUpdates`: `"auto"` (download, and install once Oracle has had nothing to
   do for 10 minutes), `"ask"` (download; install when asked) or `"off"` (no automatic checks).
 * `message`: the last problem in plain English (GitHub unreachable, a damaged download that was
-  deleted, an update that didn't finish).
+  deleted, an update that didn't finish, or (2.9) GitHub not showing the releases because the
+  project is private).
 * `updatedFrom`, `updatedAt`, `updateKind` (`"update"` or `"rollback"`): set after Oracle was
   updated (or went back), so a page can say so once and offer to go back.
 
@@ -402,7 +410,7 @@ in `features`):
 |---|---|---|
 | GET | `/api/app-update` | The status above plus `notes` (the new version's release notes, Markdown), `url` (its page on GitHub), `publishedAt`, `size` (bytes) and `releasesUrl`. |
 | POST | `/api/app-update/check` | `{}` → as GET, after asking GitHub now. |
-| POST | `/api/app-update/install` | PC only. `{}` → 202 once Setup has started (it downloads and checks the installer first if needed). 409 when there is nothing to install or this Oracle can't install updates. |
+| POST | `/api/app-update/install` | PC only. `{}` → 202 once Setup (Mac: the update helper) has started (it downloads and checks the file first if needed: `Oracle-Setup-v<version>.exe`, or `Oracle-v<version>-macOS.zip` on a Mac). 409 when there is nothing to install or this Oracle can't install updates. |
 | POST | `/api/app-update/rollback` | PC only. `{}` → 202 `{"ok":true,"version":"2.1.1"}`: installs the version Oracle was updated from; the version left is skipped. |
 | POST | `/api/app-update/skip` | PC only. `{"version":"2.2.0"}` → as GET: that version isn't installed automatically. Installing it by hand undoes this. |
 
@@ -413,11 +421,13 @@ in `features`):
 | GET | `/api/settings` | `Settings`, including `revision` (a number that changes whenever the settings change, on any device, the tray icon or Oracle itself) |
 | PUT | `/api/settings` | `Settings` → `Settings` (applies start-at-login, remote mode, folders, etc.). See below. 503 while Oracle can't read its settings file (another program has it open): it runs on default settings until it can, and saves nothing over the file. |
 | GET | `/api/engine` | `EngineInfo`. `classicUrl` is the address of llama.cpp's own chat page on the PC (`http://127.0.0.1:8485/`), or `""` when Oracle isn't serving it (its port is taken by another program). |
-| POST | `/api/engine/install` | `{"backend":"auto"}` → 202 (also used to update) |
+| POST | `/api/engine/install` | `{"backend":"auto"}` → 202 (also used to update). The build type asked for is remembered: automatic updates keep it. |
 | POST | `/api/server/restart` | → 202 |
 | GET | `/api/remote` | `RemoteStatus` |
 | POST | `/api/remote` | `{"mode":"off"\|"tailscale"\|"lan"}` → `RemoteStatus`. A change of mode waits for a Yes on the PC while screen control is switched on ([Confirmed on the PC](#confirmed-on-the-pc)). |
 | POST | `/api/remote` | PC only. `{"mode":"tailscale","resolve":"replace","target":"<conflict.target>"}` or `{"mode":"tailscale","resolve":"keep-both"}` → `RemoteStatus`. Settles a Tailscale conflict, see below. Can take up to 25 seconds. |
+
+**llama.cpp updates itself (2.9).** With `checkUpdates` (look once a day) and `engineAutoUpdate` (PC only, default `true`) both on, a llama.cpp that Oracle installed (not one chosen with `engineBackend` `"custom"` or `--server`) is replaced once it is a week old: Oracle installs the newest build that has been out for a day, after it has had nothing to do for 10 minutes (no reply, thread, screen run or model download). While it works, `EngineStatus.state` is `"installing"`. If the new build doesn't start, Oracle uses the build from before again, doesn't install that one automatically again, waits a week before the next try, and `EngineStatus.message` says so. Machines lending their memory get the same build by themselves. Switched off by the environment variable `ORACLE_NO_SELF_UPDATE` (as Oracle's own updates).
 
 **Settings revisions.** A page sends the whole `Settings` object back with the `revision` it
 loaded. Only the fields that differ from the settings at that revision are applied, so a page
@@ -461,9 +471,10 @@ anything else (`resolve` without `mode: "tailscale"`, an unknown `resolve`, `rep
 refuses (the reason is in `error`); `403` for a paired device, always. When there is nothing to
 settle any more the request simply turns Tailscale mode on.
 
-`keepAwake` (on by default; any device may change it): while remote access is on and the PC runs
-on mains power, Oracle keeps Windows from putting the PC to sleep by itself. While a reply is
-being written it does so whatever the setting says.
+`keepAwake` (on by default; any device may change it): while remote access is on, or the PC
+lends itself to the user's other machines (`lendMachine`), and it runs on mains power, Oracle
+keeps the system from putting it to sleep by itself. While a reply is being written, or another
+machine is using this one, it does so whatever the setting says.
 
 **Settings of web search and screen control** (all only changeable on the PC itself):
 
@@ -481,6 +492,52 @@ being written it does so whatever the setting says.
 A value of the wrong kind or outside its range gets 400 with a plain sentence. An old page sends
 the whole settings object back with its revision, so keys it echoes unchanged are harmless, and it
 does not send keys it doesn't know.
+
+## Machines (2.9)
+
+The user's other computers. A paired machine that lends itself can be used in two ways: its
+models show up in this machine's model list and run there, and its memory can hold part of a
+big model that runs here (`oracle/cluster.py`; how it works:
+[docs/dev/MACHINES.md](dev/MACHINES.md)). `Status.machines`:
+
+```json
+"machines": { "lending": false, "usedBy": [], "paired": 2, "ready": 2, "lentBytes": 34359738368,
+              "pairing": false }
+```
+
+`lending`: this machine lends itself (setting `lendMachine`); `usedBy`: names of the machines using
+it now; `paired` / `ready`: machines this one may use, and how many a model can use now;
+`lentBytes`: the memory they lend; `pairing`: a pairing code is showing.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/machines` | The Machines page: `this` (`id`, `name`, `os` `"windows"`/`"macos"`/`"linux"`, `memory` `{bytes, kind, label}`, `lending`, `lendingError`, `usedBy`, `port`, `addresses`, `cacheBytes`, `canLendMemory`, `lendMemory`, `ramBytes`), `machines` (each: `id`, `name`, `os`, `address`, `enabled`, `online`, `state` `ready`/`working`/`busy`/`installing`/`problem`/`off`/`paused`/`offline`/`waiting` with `stateText`, `rttMs`, `memory`, `installing` `{tag, progress}`, `version`, `pairedAt`, `lastSeen`, `models` (true when its models are in this machine's model list), `modelsText` (a sentence about them)), `users` (machines that may use this one: `id`, `name`, `os`, `pairedAt`, `active`), `found` (machines answering on the network, not paired yet), `pool` `{bytes, thisBytes, lentBytes, ready}`, `tag` (this machine's llama.cpp build) and, on the machine itself only, `pairing` (`open`, and while open `code` and `secondsLeft`). |
+| POST | `/api/machines/search` | → `found` after asking the network (about 2 s). |
+| POST | `/api/machines` | `{"address":"192.168.1.20","code":"123456"}` → 201, the new machine. 409 with a plain reason when it doesn't lend itself or shows no code, 403 for a wrong code, 502 when it can't be reached. |
+| PATCH | `/api/machines/{id}` | `{"enabled":false}`: stop (or start again) using it, without forgetting it. |
+| DELETE | `/api/machines/{id}` | Forget it (it is asked to forget this one too). |
+| POST / DELETE | `/api/machines/pairing` | Show a new six-digit code for 10 minutes / hide it. |
+| DELETE | `/api/machines/users/{id}` | Stop that machine using this one (it must pair again). |
+| DELETE | `/api/machines/cache` | Delete the model parts other machines sent this one. |
+
+Settings: `lendMachine` (bool), `machineName` (`""` = the computer's name), `lendMemory` (bool; a
+PC with an NVIDIA card also lends its RAM). Per model, `ModelSettings.placement`: `"auto"` (default:
+across the machines only when the model wouldn't run well on this one alone), `"local"` or `"pool"`.
+Models get the fit verdicts `"pool"` and `"pool-partial"` when the machines together hold them.
+
+**Models on another machine.** `GET /api/models` also lists the models of every paired machine
+that lends itself. Their ids are `"<id there>@<machine key>"` (the key: 12 hex characters of that
+machine's id), with `source: "machine"` and `machine: {"id": "<machine key>", "name": "Mac mini"}`.
+Select, unload, settings and chats take these ids like any other; the model then loads and runs
+on that machine, and this machine's memory stays free. Differences:
+
+* Download and delete refuse them (they belong to the other machine).
+* `POST /api/models/settings` keeps only the sampling settings and `systemPrompt` for them;
+  memory, thinking, context and placement are set on the machine itself.
+* While that machine can't be reached, select and chats get 503 with a sentence naming it.
+  A machine that answers slowly keeps its models in the list.
+* 503 too when that machine is busy with another model it can't unload for us (only models
+  this machine loaded there are ever unloaded).
 
 ## Projects
 

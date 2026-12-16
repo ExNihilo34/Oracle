@@ -25,7 +25,7 @@ ModelState = Literal["unloaded", "loading", "loaded", "sleeping", "failed", "dow
 RemoteMode = Literal["off", "tailscale", "lan"]
 # off | needs-install | needs-login | needs-https | starting | on | error
 RemoteStateName = str
-Fit = Literal["gpu", "partial", "cpu", "too-big", "unknown"]
+Fit = Literal["gpu", "partial", "cpu", "too-big", "unknown", "pool", "pool-partial"]
 
 BACKENDS = ("cuda", "vulkan", "cpu", "hip", "sycl")
 
@@ -173,6 +173,18 @@ class Status(_StatusBase, total=False):
     voice: VoiceStatus  # voice typing (Oracle 2.2)
     speech: SpeechStatus  # Oracle's own voice, for voice conversations (Oracle 2.2)
     appUpdate: AppUpdateStatus  # Oracle's own updates (Oracle 2.1.1)
+    machines: MachinesSummary  # the machines feature (Oracle 2.9): counts for the menus and badges
+
+
+class MachinesSummary(TypedDict, total=False):
+    """Status.machines: enough for a badge; GET /api/machines has the rest."""
+
+    lending: bool  # Settings.lendMachine: this machine lends itself to the user's other machines
+    usedBy: list[str]  # names of the machines using this one right now
+    paired: int  # machines this one may use
+    ready: int  # of those, the ones a model can use now
+    lentBytes: int  # memory those lend (what they report)
+    pairing: bool  # a pairing code is showing
 
 
 # Voice typing (Oracle 2.2): Settings.voiceQuality, voiceDevice and voiceLanguage.
@@ -257,6 +269,7 @@ class Hardware(TypedDict, total=False):
 class ModelSettings(TypedDict, total=False):
     """Per-model knobs. Missing keys mean "let Oracle / llama.cpp decide"."""
 
+    placement: str  # "auto" | "local" | "pool": this machine only, or across the paired machines
     contextSize: int  # 0 = Auto, -1 = model maximum, >0 = exact
     gpuLayers: str  # "" | "auto" | "all" | "<number>"
     thinking: str  # "" | "auto" | "on" | "off"
@@ -269,8 +282,15 @@ class ModelSettings(TypedDict, total=False):
     systemPrompt: str  # used for new chats with this model
 
 
+class ModelMachine(TypedDict):
+    """Model.machine: the other machine a model runs on (Settings → Machines, Oracle 2.9)."""
+
+    id: str  # the machine's short key: the part of the model id after "@"
+    name: str  # how that machine calls itself, e.g. "Mac mini"
+
+
 class Model(TypedDict, total=False):
-    id: str  # router model id (unique)
+    id: str  # router model id (unique); "<id there>@<machine key>" for a model on another machine
     name: str  # friendly, e.g. "Gemma 4 12B"
     quant: str
     params: str  # "12B", "35B-A3B"
@@ -278,7 +298,8 @@ class Model(TypedDict, total=False):
     sizeBytes: int
     contextMax: int
     vision: bool
-    source: Literal["folder", "cache"]
+    source: Literal["folder", "cache", "machine"]  # "machine": runs on another machine (see machine)
+    machine: ModelMachine  # source "machine" only
     path: str
     state: ModelState
     progress: float
@@ -988,6 +1009,9 @@ SCREEN_KEEP_DAYS = (0, 1, 7)  # Settings.screenKeepDays
 
 
 class Settings(TypedDict, total=False):
+    lendMachine: bool  # this machine lends its memory to the user's paired machines (oracle.cluster)
+    machineName: str  # how the other machines name this one ("" = the computer's own name)
+    lendMemory: bool  # with an NVIDIA card: lend the computer's memory (RAM) as well (rpc-server --device CUDA0,CPU)
     userName: str  # used in the greeting ("Good evening, Alex") and in the personality ({name})
     # Personality (Oracle 2.8, oracle.persona): the top of every reply's system message, for every
     # model and in every chat, project chat and thread. "" = the default (GET also sends it as
@@ -1001,12 +1025,13 @@ class Settings(TypedDict, total=False):
     autoLoadLastModel: bool
     modelFolders: list[str]
     remoteMode: RemoteMode
-    keepAwake: bool  # keep the PC from going to sleep by itself while remote access is on (default True)
+    keepAwake: bool  # keep the PC from going to sleep by itself while remote access is on or it lends itself (default True)
     requireLoginOnPC: bool  # False: the PC's own browser is trusted without pairing
     idleUnloadMinutes: int  # free GPU memory after idle minutes (0 = never)
     engineBackend: str  # auto | cuda | vulkan | cpu | hip | sycl | custom
     enginePath: str  # used when engineBackend == "custom"
     checkUpdates: bool  # look for a newer llama.cpp once a day
+    engineAutoUpdate: bool  # install a newer llama.cpp by itself (weekly at most, when quiet; default True; PC only)
     appUpdates: Literal["auto", "ask", "off"]  # Oracle's own updates (default "auto"; only the PC may change it)
     digitalRain: bool  # the falling-glyph background animation is on (main pane, sign-in, setup)
     rainStrength: str  # "quiet" | "full": how strong the animation is
@@ -1351,6 +1376,18 @@ class Backend(Protocol):
         """Settle a RemoteStatus.conflict as the person at the PC chose: ``"replace"`` (remove the
         share named by ``target`` and put Oracle there) or ``"keep-both"`` (Oracle gets its own port)."""
     async def remote_urls(self) -> list[str]: ...
+
+    # Machines (oracle.cluster): the user's other computers that lend this one their memory.
+    def machines(self, *, from_pc: bool) -> dict[str, Any]:
+        """Everything Settings → Machines shows; the pairing code only for the PC itself."""
+    async def search_machines(self, *, from_pc: bool) -> dict[str, Any]: ...
+    async def add_machine(self, address: str, code: str) -> dict[str, Any]: ...
+    async def remove_machine(self, machine_id: str) -> dict[str, Any]: ...
+    async def set_machine_enabled(self, machine_id: str, enabled: bool) -> dict[str, Any]: ...
+    async def open_machine_pairing(self) -> dict[str, Any]: ...
+    async def close_machine_pairing(self) -> dict[str, Any]: ...
+    async def forget_machine_user(self, machine_id: str) -> dict[str, Any]: ...
+    async def clear_machine_cache(self) -> dict[str, Any]: ...
 
     def logs(self, source: str, tail: int) -> str: ...
 

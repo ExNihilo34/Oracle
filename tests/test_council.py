@@ -487,6 +487,37 @@ async def test_seats_are_grouped_by_model_the_final_model_last() -> None:
     assert [call[0] for call in hooks.calls] == ["m3", "m2", "m2", "m1"]
 
 
+async def test_seats_on_different_machines_run_at_the_same_time() -> None:
+    """Oracle 2.9: "Run seats at the same time" with one model at a time per machine: the seat on
+    the Mac answers while the PC's seats take their turns here."""
+    mac = "m2@" + "3" * 12
+    lineup = {"seats": seats(("A", "analyst", "m1"), ("B", "creative", mac), ("C", "skeptic", "m3")), "chair": "m1"}
+    hooks = FakeHooks({}, models=("m1", mac, "m3"))
+    hooks.gate = asyncio.Event()
+    settings = settings_with(merge=lineup)
+    settings["councilSideBySide"] = True
+    run = Run("merge", hooks, settings=settings)
+    task = asyncio.ensure_future(run.go())
+    for _ in range(200):
+        if len(hooks.calls) >= 2:
+            break
+        await asyncio.sleep(0.01)
+    started = [call[0] for call in hooks.calls]
+    assert sorted(started) == sorted(["m3", mac]), started  # (one here, the Mac's at the same time)
+    hooks.gate.set()
+    await task
+    assert sorted(call[0] for call in hooks.calls[:3]) == sorted(["m1", mac, "m3"])
+
+
+async def test_without_side_by_side_seats_on_other_machines_still_take_turns() -> None:
+    mac = "m2@" + "3" * 12
+    lineup = {"seats": seats(("A", "analyst", "m1"), ("B", "creative", mac)), "chair": "m1"}
+    hooks = FakeHooks({}, models=("m1", mac))
+    run = Run("merge", hooks, settings=settings_with(merge=lineup))
+    await run.go()
+    assert hooks.held == [mac, "m1"]
+
+
 async def test_debate_rounds_show_each_seat_the_others() -> None:
     lineup = {"seats": seats(("A", "analyst", ""), ("B", "skeptic", "")), "chair": "", "rounds": 2}
     hooks = FakeHooks({"draft": {"A": "A1", "B": "B1"}, "revision": {"A": "A-better", "B": "B-better"}})

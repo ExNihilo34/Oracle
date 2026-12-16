@@ -42,7 +42,8 @@ comes. Seats are grouped by model, the model that is loaded already goes first a
 the final answer goes last, so a council whose seats share one model never switches. With
 "Run seats at the same time" (``councilSideBySide``) seats that share a model run together, and
 seats of different models run together as far as ``councilModelsAtOnce`` allows (a computer with
-a lot of memory, like a 64 GB Mac).
+a lot of memory, like a 64 GB Mac). That limit is per machine: seats whose models are on the
+user's other machines (Oracle 2.9, oracle.engines) run there at the same time as the ones here.
 
 Each seat's request is sized for its model's context: the room for what the seat writes, the
 council's material for it (a draft to review, a contract, a diff) and the conversation, whose
@@ -1271,11 +1272,15 @@ class Deliberation:
             return (last, first, min(j.seat.n for j in groups[model]))
 
         models = sorted(groups, key=order)
-        if self.setup.side_by_side and self.setup.models_at_once > 1 and len(models) > 1:
-            gate = asyncio.Semaphore(self.setup.models_at_once)
+        from oracle.engines import split_id  # (not at the top: oracle.config imports this module)
+
+        machines = {split_id(m)[1] for m in models}  # ("" = this machine)
+        if self.setup.side_by_side and len(models) > 1 and (self.setup.models_at_once > 1 or len(machines) > 1):
+            # (Each machine holds as many models at once as the setting says; they take turns there.)
+            gates = {key: asyncio.Semaphore(self.setup.models_at_once) for key in machines}
 
             async def gated(model: str) -> None:
-                async with gate:
+                async with gates[split_id(model)[1]]:
                     await self._group(model, groups[model])
 
             await asyncio.gather(*(gated(m) for m in models))
