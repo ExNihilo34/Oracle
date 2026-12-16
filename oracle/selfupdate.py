@@ -486,6 +486,12 @@ class AppUpdater:
         """Setup was started for an update whose result isn't known yet."""
         return isinstance(self._state.get("pending"), dict)
 
+    @property
+    def installing(self) -> bool:
+        """An update of Oracle is being installed (Oracle is about to restart), or was started
+        and its result isn't known yet: llama.cpp's own automatic update waits."""
+        return self._activity == "installing" or self.pending
+
     # -- start ------------------------------------------------------------
 
     def startup(self) -> None:

@@ -39,7 +39,9 @@ Oracle updates itself from its GitHub releases, as on Windows (Settings → Abou
 automatically, ask me, or off). On a Mac it downloads the new `Oracle.app`, checks it, quits,
 puts the new app in place of the old one, and opens again; your chats, settings and models stay
 where they are. It only does this from the Applications folder: an Oracle opened straight
-from the disk image or from Downloads says so in Settings → About.
+from the disk image or from Downloads says so in Settings → About. llama.cpp updates itself too,
+about once a week, while Oracle has nothing to do (Settings → llama.cpp → Install updates by
+itself).
 
 ## Where things are
 
