@@ -175,9 +175,13 @@ def test_a_repeated_nonce_is_refused_until_it_is_long_forgotten() -> None:
     cache = c.NonceCache(limit=3)
     assert cache.fresh("a", 0.0) and not cache.fresh("a", 1.0)
     assert cache.fresh("a", 2 * c.SIGN_WINDOW + 1.0)
-    for n in "bcde":
-        assert cache.fresh(n, 2 * c.SIGN_WINDOW + 2.0)
-    assert len(cache._seen) <= 4
+    assert cache.fresh("b", 2 * c.SIGN_WINDOW + 2.0) and cache.fresh("c", 2 * c.SIGN_WINDOW + 2.0)
+    # Full of nonces that are still valid: none of them is forgotten early (its request could be
+    # sent again); a new request waits until the oldest have run out.
+    assert not cache.fresh("d", 2 * c.SIGN_WINDOW + 3.0)
+    assert not cache.fresh("a", 2 * c.SIGN_WINDOW + 3.0)
+    assert cache.fresh("d", 4 * c.SIGN_WINDOW + 2.0)
+    assert len(cache._seen) <= 3
 
 
 # ---------------------------------------------------------------------------
@@ -191,9 +195,10 @@ async def test_the_tunnel_seals_every_chunk_and_notices_any_change() -> None:
     recv, _ = c.tunnel_sealers(secret, b"n1|n2|helper|user")
     chunks = [b"x", os.urandom(1000), os.urandom(c.RELAY_CHUNK)]
     sealed = [send.seal(ch) for ch in chunks]
+    end = send.end()
     assert chunks[1] not in sealed[1]  # encrypted
     reader = asyncio.StreamReader(limit=c.TUNNEL_BUFFER)
-    for blob in sealed:
+    for blob in [*sealed, end]:
         reader.feed_data(blob)
     reader.feed_eof()
     assert [await recv.read(reader) for _ in range(4)] == [*chunks, b""]
@@ -211,10 +216,12 @@ async def test_the_tunnel_seals_every_chunk_and_notices_any_change() -> None:
     for blobs in ([sealed[0], bytes(changed)],  # a changed byte
                   [sealed[1]],  # one dropped
                   [sealed[0], sealed[0]],  # one repeated
-                  [sealed[0], sealed[1][:50]]):  # cut short
+                  [sealed[0], sealed[1][:50]],  # cut short
+                  [sealed[0], sealed[1]],  # cut short between two chunks (no end)
+                  [sealed[0], end]):  # an end that isn't the next chunk
         r, reader = opened(blobs)
         with pytest.raises(ValueError):
-            for _ in blobs:
+            for _ in range(len(blobs) + 1):
                 await r.read(reader)
     # Keys differ from tunnel to tunnel (fresh nonces), and from direction to direction.
     a, b = c.tunnel_sealers(secret, b"n1|n2|helper|user")
@@ -296,6 +303,33 @@ def test_machines_json_keeps_the_keys_and_a_broken_one_is_set_aside(tmp_path: Pa
     broken.load()
     assert broken.helpers == {} and c._is_id(broken.id)
     assert (tmp_path / "machines.json.broken").read_text(encoding="utf-8") == "{ not json"
+    # Valid JSON that isn't the file's shape is set aside too, not just overwritten.
+    path.write_text("[]", encoding="utf-8")
+    c.Store(path).load()
+    assert (tmp_path / "machines.json.broken").read_text(encoding="utf-8") == "[]"
+
+
+def test_a_machines_json_that_cant_be_read_right_now_is_left_alone(tmp_path: Path, monkeypatch) -> None:
+    """Another program holding the file (antivirus on Windows) must not cost every pairing."""
+    path = tmp_path / "machines.json"
+    store = c.Store(path)
+    store.load()
+    store.helpers["4" * 32] = c.Helper(id="4" * 32, name="Mac mini", address="192.168.1.20", port=8486,
+                                       secret=b"k" * 32)
+    store.save()
+    before = path.read_bytes()
+    real = Path.read_text
+
+    def locked(self: Path, *a: Any, **k: Any) -> str:
+        if self == path:
+            raise PermissionError(13, "in use")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    monkeypatch.setattr(c.time, "sleep", lambda s: None)
+    with pytest.raises(OSError):
+        c.Store(path).load()
+    assert path.read_bytes() == before and not (tmp_path / "machines.json.broken").exists()
 
 
 def test_what_a_machine_can_lend() -> None:
@@ -625,6 +659,64 @@ async def test_strangers_cannot_open_the_tunnel(machine) -> None:
     await writer.drain()
     assert await asyncio.wait_for(reader.read(), 15) == b""
     writer.close()
+
+
+async def test_a_search_answer_moves_a_machine_only_where_it_proves_itself(machine) -> None:
+    """Anyone on the network can answer a search with a paired machine's id (it is no secret):
+    the new address is taken only once the machine answers a signed question there."""
+    mac = await machine("Mac mini", lend=True)
+    pc = await machine("Gaming PC")
+    await pair(pc, mac)
+    helper = pc.cluster.store.helpers[mac.id]
+    real = (helper.address, helper.port)
+    # A stranger's answer (a port where nothing of Mac's listens) arrives first: not taken.
+    fake = {"id": mac.id, "address": "127.0.0.1", "port": c._free_port(), "name": "Mac mini"}
+    fake["candidates"] = [(fake["address"], fake["port"])]
+    assert not await pc.cluster._move_if_proven(helper, fake)
+    assert (helper.address, helper.port) == real
+    # The machine moved (its old address is dead now): of two answers, the one it proves is taken.
+    helper.address, helper.port = "127.0.0.1", c._free_port()
+    moved = {**fake, "candidates": [(fake["address"], fake["port"]), real]}
+    assert await pc.cluster._move_if_proven(helper, moved)
+    assert (helper.address, helper.port) == real
+    assert (pc.cluster.store.helpers[mac.id].address, pc.cluster.store.helpers[mac.id].port) == real
+
+
+async def test_no_machine_starts_using_this_one_while_its_cache_is_deleted(machine) -> None:
+    mac = await machine("Mac mini", lend=True)
+    pc = await machine("Gaming PC")
+    await pair(pc, mac)
+    mac.cluster._clearing = True
+    with pytest.raises(c.PeerError) as e:
+        await c.tunnel_open(pc.cluster.store.helpers[mac.id], pc.id, TAG)
+    assert e.value.code == "busy"
+    with pytest.raises(UserError):
+        await mac.cluster.clear_cache()  # (one at a time)
+    mac.cluster._clearing = False
+
+
+async def test_rpc_server_is_stopped_when_idle_only_if_still_idle(tmp_path: Path) -> None:
+    rpc = c.RpcServer(tmp_path / "cache")
+    stopped: list[int] = []
+
+    async def stop_locked() -> None:
+        stopped.append(1)
+
+    rpc._stop_locked = stop_locked  # type: ignore[method-assign]
+    await rpc.stop_if(lambda: False)  # (a machine began to use it again meanwhile)
+    assert not stopped
+    await rpc.stop_if(lambda: True)
+    assert stopped == [1]
+
+
+async def test_switching_lending_on_and_off_quickly_leaves_it_off(machine) -> None:
+    mac = await machine("Mac mini")
+    mac.settings["lendMachine"] = True
+    first = asyncio.ensure_future(mac.cluster.apply_settings())
+    await asyncio.sleep(0)
+    mac.settings["lendMachine"] = False
+    await asyncio.gather(first, mac.cluster.apply_settings())
+    assert mac.cluster._runner is None and mac.cluster._tunnel_server is None and mac.cluster._udp is None
 
 
 async def test_lending_switched_off_means_no_tunnel_and_no_answers(machine) -> None:

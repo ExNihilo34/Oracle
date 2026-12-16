@@ -197,12 +197,12 @@ def parse_address(text: Any, default_port: int = CLUSTER_PORT) -> tuple[str, int
             raise UserError(MSG_BAD_ADDRESS)
         host, rest = t[1:end], t[end + 1:]
         if rest:
-            if not rest.startswith(":") or not rest[1:].isdigit():
+            if not rest.startswith(":") or not (rest[1:].isascii() and rest[1:].isdigit()):
                 raise UserError(MSG_BAD_ADDRESS)
             port = int(rest[1:])
     elif t.count(":") == 1:
         host, _, p = t.partition(":")
-        if not p.isdigit():
+        if not (p.isascii() and p.isdigit()):
             raise UserError(MSG_BAD_ADDRESS)
         port = int(p)
     if not (0 < port < 65536):
@@ -323,9 +323,13 @@ class NonceCache:
 
     def fresh(self, nonce: str, now: float) -> bool:
         horizon = now - 2 * SIGN_WINDOW
-        while self._seen and (next(iter(self._seen.values())) < horizon or len(self._seen) > self.limit):
+        while self._seen and next(iter(self._seen.values())) < horizon:
             self._seen.popitem(last=False)
         if nonce in self._seen:
+            return False
+        if len(self._seen) >= self.limit:
+            # Full of nonces that are still valid: forgetting one would let its request be sent
+            # again, so this request waits for a quieter moment instead (the sender retries).
             return False
         self._seen[nonce] = now
         return True
@@ -379,17 +383,40 @@ class Store:
         self.id = ""
         self.helpers: dict[str, Helper] = {}
         self.users: dict[str, User] = {}
+        # True when machines.json is there but couldn't be read at the start: nothing is written
+        # to it in this run (the pairings in it come back with the next start).
+        self.frozen = False
 
     def load(self) -> None:
+        """Read machines.json. A file that is there but can't be read now (another program has it
+        open) raises OSError after a few tries: it is never replaced then, since that would
+        forget every pairing and give this machine a new id. A file whose content is broken is
+        set aside (machines.json.broken) and Oracle starts without paired machines."""
         raw: Any = None
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            raw = None
-        except (OSError, ValueError) as e:
-            log.warning("machines.json can't be read (%s); starting without paired machines", e)
-            with contextlib.suppress(OSError):
-                os.replace(self.path, self.path.with_suffix(".json.broken"))
+        text: Optional[str] = None
+        for attempt in range(5):
+            try:
+                text = self.path.read_text(encoding="utf-8")
+                break
+            except FileNotFoundError:
+                break
+            except UnicodeDecodeError:
+                text = "\ufffd"  # (broken content: set aside below)
+                break
+            except OSError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.2)
+        if text is not None:
+            try:
+                raw = json.loads(text)
+            except (ValueError, RecursionError) as e:
+                raw = e
+            if not isinstance(raw, dict):
+                log.warning("machines.json can't be read (%s); starting without paired machines",
+                            raw if isinstance(raw, Exception) else "not an object")
+                with contextlib.suppress(OSError):
+                    os.replace(self.path, self.path.with_suffix(".json.broken"))
         data = raw if isinstance(raw, dict) else {}
         self.id = data.get("id") if _is_id(data.get("id")) else new_id()
         self.helpers, self.users = {}, {}
@@ -411,6 +438,9 @@ class Store:
             self.save()
 
     def save(self) -> None:
+        if self.frozen:
+            log.warning("machines.json couldn't be read at the start: not writing it in this run")
+            return
         data = {"version": 1, "id": self.id,
                 "helpers": {k: v.as_json() for k, v in sorted(self.helpers.items())},
                 "users": {k: v.as_json() for k, v in sorted(self.users.items())}}
@@ -521,9 +551,11 @@ def broadcast_addresses(ipv4s: list[str]) -> list[str]:
 
 def parse_answer(data: bytes, source: str) -> Optional[dict[str, Any]]:
     """A lending machine's answer to ASK as listed: id, name, os, version, address, port."""
+    if len(data) > MAX_FRAME:
+        return None
     try:
         obj = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or obj.get("oracle") != PROTOCOL or not _is_id(obj.get("id")):
         return None
@@ -559,11 +591,18 @@ class _Responder(asyncio.DatagramProtocol):
 class _Collector(asyncio.DatagramProtocol):
     def __init__(self) -> None:
         self.found: dict[str, dict[str, Any]] = {}
+        # Every (address, port) that answered for an id: anyone on the network can answer with a
+        # paired machine's id (it is no secret), so a new address is only taken once that
+        # machine's signature proves it (Cluster._proven_at).
+        self.seen: dict[str, list[tuple[str, int]]] = {}
 
     def datagram_received(self, data: bytes, addr: tuple) -> None:
         answer = parse_answer(data, addr[0])
         if answer is not None:
             self.found.setdefault(answer["id"], answer)
+            where = self.seen.setdefault(answer["id"], [])
+            if (answer["address"], answer["port"]) not in where and len(where) < 8:
+                where.append((answer["address"], answer["port"]))
 
     def error_received(self, exc: Exception) -> None:  # e.g. ICMP "port unreachable"
         log.debug("machine search: %s", exc)
@@ -590,6 +629,8 @@ async def discover(port: int = CLUSTER_PORT, *, seconds: float = 1.5,
             await asyncio.sleep(seconds / 2)
     finally:
         transport.close()
+    for a in proto.found.values():
+        a["candidates"] = list(proto.seen.get(a["id"]) or [(a["address"], a["port"])])
     return sorted(proto.found.values(), key=lambda a: (a["name"].lower(), a["id"]))
 
 
@@ -677,7 +718,10 @@ async def read_frame(reader: asyncio.StreamReader) -> dict[str, Any]:
     (size,) = struct.unpack(">I", head)
     if size > MAX_FRAME:
         raise ValueError("frame too large")
-    obj = json.loads((await reader.readexactly(size)).decode("utf-8"))
+    try:
+        obj = json.loads((await reader.readexactly(size)).decode("utf-8"))
+    except RecursionError as e:  # (nested too deeply: not a frame of ours)
+        raise ValueError("frame too deep") from e
     if not isinstance(obj, dict):
         raise ValueError("frame is not an object")
     return obj
@@ -706,7 +750,8 @@ class Sealer:
     """One direction of a tunnel after its handshake: every chunk is encrypted (a SHAKE-256 key
     stream) and signed (HMAC-SHA256) with keys only these two machines have, and numbered, so
     nothing can be read, changed, added, dropped or replayed on the way unnoticed. (Only Python's
-    own hashlib/hmac: no extra library.)"""
+    own hashlib/hmac: no extra library.) The end is a signed chunk of its own (``end()``): a
+    stream cut short on the way, even between two chunks, is noticed too."""
 
     def __init__(self, enc_key: bytes, mac_key: bytes):
         self.enc_key, self.mac_key, self.seq = enc_key, mac_key, 0
@@ -724,16 +769,24 @@ class Sealer:
         self.seq += 1
         return out
 
+    def end(self) -> bytes:
+        """The signed end of this direction (a chunk with nothing in it)."""
+        return self.seal(b"")
+
     async def read(self, reader: asyncio.StreamReader) -> bytes:
-        """The next chunk, opened; b"" at the end. Raises ValueError if anything was changed."""
+        """The next chunk, opened; b"" at the signed end. Raises ValueError if anything was
+        changed, or if the stream stops without its end (cut short on the way)."""
         try:
             head = await reader.readexactly(SEAL_HEAD)
         except asyncio.IncompleteReadError as e:
-            if not e.partial:
-                return b""
-            raise ValueError("cut short") from e
+            raise ValueError("ended without its end mark" if not e.partial else "cut short") from e
         (n,) = struct.unpack(">I", head[:4])
-        if not 0 < n <= RELAY_CHUNK:
+        if n == 0:
+            if not hmac.compare_digest(head[4:], self._tag(b"")):
+                raise ValueError("chunk not signed")
+            self.seq += 1
+            return b""
+        if not n <= RELAY_CHUNK:
             raise ValueError("bad chunk size")
         try:
             ct = await reader.readexactly(n)
@@ -793,6 +846,8 @@ async def _seal_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                 break
             writer.write(sealer.seal(data))
             await writer.drain()
+        writer.write(sealer.end())  # (only a real end: after a broken connection the other side sees it cut)
+        await writer.drain()
     except (ConnectionError, OSError, asyncio.IncompleteReadError):
         pass
     _end(writer)
@@ -809,7 +864,7 @@ async def _open_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
             writer.write(data)
             await writer.drain()
     except ValueError as e:
-        log.warning("RPC tunnel: data from the other machine was changed on the way (%s); closed", e)
+        log.warning("Tunnel: what came from the other machine was cut short or changed on the way (%s); closed", e)
         return False
     except (ConnectionError, OSError, asyncio.IncompleteReadError):
         pass
@@ -868,6 +923,8 @@ async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = 
         data = f"{mine}|{theirs}|{helper.id}|{my_id}".encode("ascii")
         if service != "rpc":
             data += f"|{service}".encode("ascii")  # (so nobody on the way can swap the service)
+        else:
+            data += f"|{tag}".encode("ascii")  # (... or the llama.cpp build the memory is lent with)
         writer.write(frame({"proof": proof(helper.secret, "tunnel-user", data)}))
         await writer.drain()
         second = await asyncio.wait_for(read_frame(reader), timeout)
@@ -1008,6 +1065,13 @@ class RpcServer:
     async def stop(self) -> None:
         async with self._lock:
             await self._stop_locked()
+
+    async def stop_if(self, idle: Callable[[], bool]) -> None:
+        """Stop it if ``idle()`` still says so once no start is under way (a machine may have
+        begun to use it again meanwhile)."""
+        async with self._lock:
+            if idle():
+                await self._stop_locked()
 
     async def _stop_locked(self) -> None:
         proc, job = self.proc, self.job
@@ -1152,7 +1216,10 @@ class HelperLink:
             await self._poll_once()
 
     async def _poll_once(self) -> None:
-        before = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models())
+        # (The key and port of its llama-server are part of it: App._sync_remotes makes a new client
+        # when they change, e.g. after llama.cpp got a new key over there.)
+        before = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models(),
+                  self.router_key, self.router_port)
         t0 = time.monotonic()
         try:
             info = await signed_call(self.cluster.session(), self.helper, self.cluster.store.id, "/cluster/status",
@@ -1180,7 +1247,8 @@ class HelperLink:
             if name and name != self.helper.name:
                 self.helper.name = name
                 self.cluster.save()
-        after = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models())
+        after = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models(),
+                 self.router_key, self.router_port)
         if after != before:
             self.cluster.changed()
         self.cluster.notify()
@@ -1332,6 +1400,7 @@ class Cluster:
         self.lending_error = ""
         self._session: Optional[aiohttp.ClientSession] = None
         self._runner: Optional[web.AppRunner] = None
+        self._apply_lock = asyncio.Lock()  # (apply_settings: one start or stop of lending at a time)
         self._tunnel_server: Optional[asyncio.base_events.Server] = None
         self._udp: Optional[asyncio.DatagramTransport] = None
         self._active: dict[str, int] = {}  # user id -> open tunnels
@@ -1347,11 +1416,17 @@ class Cluster:
         self._cache_size = 0
         self._cache_measured = -1e9
         self._cache_task: Optional[asyncio.Future] = None
+        self._clearing = False  # the model parts kept here are being deleted (clear_cache)
 
     # -- lifecycle -------------------------------------------------------------
 
     async def start(self) -> None:
-        await asyncio.to_thread(self.store.load)
+        try:
+            await asyncio.to_thread(self.store.load)
+        except OSError as e:
+            # (Left as it is: the next start reads it. Until then, no paired machines.)
+            log.warning("machines.json can't be read now (%s): no paired machines until Oracle starts again", e)
+            self.store.id, self.store.helpers, self.store.users, self.store.frozen = new_id(), {}, {}, True
         self._started = True
         for h in self.store.helpers.values():
             await self._add_link(h)
@@ -1419,13 +1494,22 @@ class Cluster:
             self.on_status()
 
     async def apply_settings(self) -> None:
-        """Start or stop lending after the setting changed (also at start)."""
+        """Start or stop lending after the setting changed (also at start). One change at a time;
+        a change made while one was under way is applied right after it (so switching lending on
+        and quickly off again never leaves the ports open)."""
         if not self._started:
             return
-        if self.lending() and self._runner is None:
-            await self._start_lending()
-        elif not self.lending() and self._runner is not None:
-            await self._stop_lending()
+        async with self._apply_lock:
+            for _ in range(3):
+                want = self.lending()
+                if want and self._runner is None:
+                    await self._start_lending()
+                    if self._runner is None:
+                        break  # (couldn't open the ports: lending_error says why)
+                elif not want and self._runner is not None:
+                    await self._stop_lending()
+                if self.lending() == want:
+                    break
         self.notify()
 
     # -- lending ---------------------------------------------------------------
@@ -1554,7 +1638,9 @@ class Cluster:
         nonce = request.headers.get("X-Oracle-Nonce", "")
         given = request.headers.get("X-Oracle-Proof", "")
         user = self.store.users.get(uid)
-        if user is None or not stamp.isdigit() or not nonce or len(nonce) > 64 or not _HEX_RE.match(nonce):
+        if user is None or not (stamp.isascii() and stamp.isdigit()) or len(stamp) > 20:
+            return None, body, nonce
+        if not nonce or len(nonce) > 64 or not _HEX_RE.match(nonce):
             return None, body, nonce
         now = time.time()
         if abs(now - int(stamp)) > SIGN_WINDOW:
@@ -1656,6 +1742,8 @@ class Cluster:
             data = f"{theirs}|{mine}|{self.store.id}|{uid}".encode("ascii")
             if service != "rpc":
                 data += f"|{service}".encode("ascii") if service == "router" else b"|?"
+            else:
+                data += f"|{tag}".encode("ascii")  # (a tag that isn't ASCII ends here: ValueError)
             second = await asyncio.wait_for(read_frame(reader), 10.0)
             if not proof_ok(user.secret, "tunnel-user", data, second.get("proof")):
                 writer.write(frame({"error": "This machine doesn't know you.", "code": "unknown"}))
@@ -1725,6 +1813,10 @@ class Cluster:
                 target = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port, limit=TUNNEL_BUFFER), 10.0)
             except (OSError, asyncio.TimeoutError):
                 refusal = {"error": f"llama.cpp on {self.name()} didn't answer.", "code": "engine"}
+        # (Forgotten, or lending switched off, while llama-server was being reached: no relay.)
+        if refusal is None and target is not None and (user.id not in self.store.users or not self.lending()):
+            target[1].close()
+            refusal, target = {"error": "This machine doesn't know you.", "code": "unknown"}, None
         if refusal is not None or target is None:
             writer.write(frame(refusal or {"error": "llama.cpp didn't answer.", "code": "engine"}))
             await writer.drain()
@@ -1743,6 +1835,9 @@ class Cluster:
     def _tunnel_refusal(self, uid: str, tag: str) -> Optional[dict[str, Any]]:
         if not self.lending():
             return {"error": f"Lending is switched off on {self.name()}.", "code": "off"}
+        if self._clearing:
+            return {"error": f"{self.name()} is deleting the model parts kept there. Try again in a moment.",
+                    "code": "busy"}
         other = next((u for u, n in self._active.items() if n > 0 and u != uid), "")
         if other:
             who = self.store.users[other].name if other in self.store.users else "another machine"
@@ -1769,8 +1864,13 @@ class Cluster:
             loop = asyncio.get_running_loop()
             if self._idle is not None:
                 self._idle.cancel()
-            self._idle = loop.call_later(RPC_IDLE_SECONDS, lambda: asyncio.ensure_future(self.rpc.stop()))
+            self._idle = loop.call_later(RPC_IDLE_SECONDS, self._idle_fired)
         self.notify()
+
+    def _idle_fired(self) -> None:
+        self._idle = None
+        # (Checked again under rpc-server's lock: a tunnel may open in this very moment.)
+        asyncio.ensure_future(self.rpc.stop_if(lambda: not any(self._active.values()) and self._idle is None))
 
     def cache_bytes(self) -> int:
         """The size of rpc-server's model cache here, as last measured (measured again in the
@@ -1794,13 +1894,21 @@ class Cluster:
         return [self.store.users[u].name for u, n in self._active.items() if n > 0 and u in self.store.users]
 
     async def clear_cache(self) -> None:
-        """Delete the model parts other machines left here (they are sent again when needed)."""
-        if any(self._active.values()):
+        """Delete the model parts other machines left here (they are sent again when needed).
+        No machine may start to use this one meanwhile (_tunnel_refusal)."""
+        if any(self._active.values()) or self._clearing:
             raise UserError("A machine is using this one right now. Try again when it is done.", 409)
         import shutil
-        await self.rpc.stop()  # (rpc-server may hold files open, which Windows can't delete)
-        await asyncio.to_thread(shutil.rmtree, self.data_dir / "rpc-cache", True)
-        self._cache_size, self._cache_measured = 0, time.monotonic()
+        self._clearing = True
+        try:
+            await self.rpc.stop()  # (rpc-server may hold files open, which Windows can't delete)
+            await asyncio.to_thread(shutil.rmtree, self.data_dir / "rpc-cache", True)
+            if self._cache_task is not None:
+                self._cache_task.cancel()  # (a measurement from before would bring the old size back)
+                self._cache_task = None
+            self._cache_size, self._cache_measured = 0, time.monotonic()
+        finally:
+            self._clearing = False
         self.notify()
 
     # -- using -------------------------------------------------------------------
@@ -1907,12 +2015,34 @@ class Cluster:
         self.found = {a["id"]: a for a in found if a["id"] != self.store.id}
         for a in found:
             link = self.links.get(a["id"])
-            if link is not None and (link.helper.address != a["address"] or link.helper.port != a["port"]):
-                link.helper.address, link.helper.port = a["address"], a["port"]
-                self.save()
+            if link is not None and await self._move_if_proven(link.helper, a):
                 link.poke()
         self.notify()
         return self.found_view()
+
+    async def _move_if_proven(self, helper: Helper, answer: dict[str, Any]) -> bool:
+        """Take a paired machine's new address from a search answer, but only one where that
+        machine answers a signed question with its own signature. True if it moved."""
+        for address, port in answer.get("candidates") or [(answer["address"], answer["port"])]:
+            if (address, port) == (helper.address, helper.port):
+                return False  # (it answered where it already is)
+        for address, port in answer.get("candidates") or [(answer["address"], answer["port"])]:
+            if await self._proven_at(helper, address, port):
+                log.info("%s moved to %s", helper.name, address)
+                helper.address, helper.port = address, port
+                self.save()
+                return True
+        return False
+
+    async def _proven_at(self, helper: Helper, address: str, port: int) -> bool:
+        candidate = Helper(id=helper.id, name=helper.name, address=address, port=port, secret=helper.secret,
+                           os=helper.os, paired_at=helper.paired_at, enabled=helper.enabled)
+        try:
+            await signed_call(self.session(), candidate, self.store.id, "/cluster/status",
+                              {"tag": self.tag(), "name": self.name()}, timeout=3.0)
+        except PeerError:
+            return False
+        return True
 
     async def find_again(self, helper: Helper) -> bool:
         """A paired machine that doesn't answer may have a new address: look for it (at most every
@@ -1922,11 +2052,8 @@ class Cluster:
             return False
         self._finding[helper.id] = now
         for a in await discover(self.discover_port, seconds=1.0):
-            if a["id"] == helper.id and (a["address"], a["port"]) != (helper.address, helper.port):
-                log.info("%s moved to %s", helper.name, a["address"])
-                helper.address, helper.port = a["address"], a["port"]
-                self.save()
-                return True
+            if a["id"] == helper.id:
+                return await self._move_if_proven(helper, a)
         return False
 
     def found_view(self) -> list[dict[str, Any]]:
