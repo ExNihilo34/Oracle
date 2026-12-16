@@ -4,8 +4,10 @@ Oracle runs on Macs with Apple silicon (M1 or newer) and macOS 13 or newer.
 
 ## Install
 
-1. Download `Oracle-v<version>-macOS.zip` from the latest release and double-click it to unzip.
-2. Drag **Oracle** into your **Applications** folder, then open it.
+1. Download `Oracle-v<version>-macOS.dmg` from the latest release and double-click it.
+2. In the window that opens, drag **Oracle** onto **Applications**. Then eject the disk
+   image (the ⏏ next to "Oracle" in Finder's sidebar) and open Oracle from Applications.
+   (Oracle can only update itself from there.)
 3. macOS says *"Apple could not verify Oracle is free of malware"*: Oracle isn't notarized
    (that needs a paid Apple developer account). Click **Done**, open **System Settings → Privacy &
    Security**, scroll down to the message about Oracle and click **Open Anyway**, then
@@ -21,14 +23,23 @@ macOS asks before an app may use some things. Oracle asks only when you use the 
 * **Microphone**: voice typing and voice conversations.
 * **Accessibility** and **Screen Recording**: screen control only (System Settings → Privacy &
   Security). Screen control stays off until you switch it on, and asks before every action.
-* **Local Network**: talking to your other computers running Oracle (coming in the next
-  version).
+* **Local Network**: talking to your other computers running Oracle (Settings → Machines,
+  see [MACHINES.md](MACHINES.md)). macOS may also ask whether Oracle may accept incoming
+  network connections when you let your other machines use this Mac: allow it.
 
 ## Open at login
 
-Settings → General → "Start Oracle when I sign in" adds Oracle to your login items (a
-LaunchAgent in `~/Library/LaunchAgents`). You can also remove it in System Settings → General →
-Login Items.
+Settings → General → **Open at login** (or **Open at Login** in the menu bar icon's menu) starts
+Oracle quietly when you log in (a LaunchAgent in `~/Library/LaunchAgents`). You can also
+remove it in System Settings → General → Login Items.
+
+## Updates
+
+Oracle updates itself from its GitHub releases, as on Windows (Settings → About → Updates:
+automatically, ask me, or off). On a Mac it downloads the new `Oracle.app`, checks it, quits,
+puts the new app in place of the old one, and opens again; your chats, settings and models stay
+where they are. It only does this from the Applications folder: an Oracle opened straight
+from the disk image or from Downloads says so in Settings → About.
 
 ## Where things are
 
