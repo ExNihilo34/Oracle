@@ -1094,6 +1094,29 @@ def test_wants_awake_while_other_devices_can_reach_oracle():
     assert m.wants_awake(_awake_app(remote_on, on), on_battery=True) is False
 
 
+def test_wants_awake_while_it_lends_itself_to_the_other_machines():
+    off = {"mode": "off", "state": "off"}
+    lending = {"lendMachine": True}
+    assert m.wants_awake(_awake_app(lending, off)) is True  # (a Mac mini as the PC's engine)
+    assert m.wants_awake(_awake_app({**lending, "keepAwake": False}, off)) is False
+    assert m.wants_awake(_awake_app(lending, off), on_battery=True) is False
+    assert m.wants_awake(_awake_app({"lendMachine": False}, off)) is False
+
+
+def test_wants_awake_while_another_machine_is_using_this_one():
+    off = {"mode": "off", "state": "off"}
+    for settings in ({}, {"keepAwake": False}):
+        app = _awake_app(settings, off)
+        app._gate = types.SimpleNamespace(in_flight=1)  # a chat with a model here
+        assert m.wants_awake(app, on_battery=True) is True
+        app._gate.in_flight = 0
+        assert m.wants_awake(app) is False
+        app.cluster = types.SimpleNamespace(used_by=lambda: ["My PC"])  # part of a model here
+        assert m.wants_awake(app, on_battery=True) is True
+        app.cluster.used_by = lambda: []
+        assert m.wants_awake(app) is False
+
+
 def test_wants_awake_while_a_reply_is_being_written():
     assert m.wants_awake(_awake_app(busy=True)) is True
     assert m.wants_awake(_awake_app(busy=True), on_battery=True) is True

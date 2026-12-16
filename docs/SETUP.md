@@ -114,7 +114,9 @@ wake it up.
 
 * While remote access is on and the PC is plugged in, Oracle asks Windows not to put the PC to
   sleep by itself. The screen may still turn off; that is fine. The switch for this is
-  **Settings → Remote access → Keep this PC awake**; it is on unless you turn it off.
+  **Settings → Remote access → Keep this PC awake**; it is on unless you turn it off. The same
+  goes while the PC lends itself to your other computers (**Settings → Machines**), so they
+  can always reach it.
 * Oracle does not stop a sleep you ask for: **Sleep** in the Start menu, the power button, or
   closing a laptop's lid. On battery, Oracle lets Windows sleep as usual so the battery isn't
   drained.

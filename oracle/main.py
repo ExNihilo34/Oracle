@@ -62,8 +62,9 @@ MSG_CRASHED = "Oracle stopped because of an unexpected error. Details are in the
 WINDOW_RETURN_SECONDS = 20.0
 PROBE_TIMEOUT = 2.0  # seconds to wait for whatever holds Oracle's port to say what it is
 
-# The PC is kept awake while a reply is being written and, unless the "keepAwake" setting is
-# off or the PC runs on battery, while remote access is on (see winsys.KeepAwake).
+# The PC is kept awake while a reply is being written or another machine uses it and, unless
+# the "keepAwake" setting is off or the PC runs on battery, while remote access is on or it lends
+# itself to the user's other machines (see winsys.KeepAwake).
 KEEP_AWAKE_CHECK_SECONDS = 5.0
 KEEP_AWAKE_REASON = "Oracle is answering, or can be reached from your other devices"
 
@@ -265,10 +266,27 @@ def wants_awake(app: Any, on_battery: bool = False) -> bool:
     busy = getattr(getattr(app, "chat_manager", None), "busy", None)
     if callable(busy) and busy():
         return True  # a reply is being written: let it finish
+    if _machine_at_work(app):
+        return True  # one of the user's other machines is using this one: let it finish
     settings = app.config.get()["settings"]
-    if on_battery or not settings.get("keepAwake", True) or settings.get("remoteMode", "off") == "off":
+    if on_battery or not settings.get("keepAwake", True):
+        return False
+    if settings.get("lendMachine") is True:
+        return True  # the user's other machines may need it at any time (Settings → Machines)
+    if settings.get("remoteMode", "off") == "off":
         return False
     return (app.status().get("remote") or {}).get("state") == "on"  # other devices can reach Oracle
+
+
+def _machine_at_work(app: Any) -> bool:
+    """A paired machine is chatting with a model here, or running part of a model here (2.9)."""
+    if getattr(getattr(app, "_gate", None), "in_flight", 0):
+        return True
+    used_by = getattr(getattr(app, "cluster", None), "used_by", None)
+    try:
+        return bool(callable(used_by) and used_by())
+    except Exception:  # noqa: BLE001 - never worth stopping Oracle for
+        return False
 
 
 def wants_display(app: Any) -> bool:

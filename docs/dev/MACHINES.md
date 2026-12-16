@@ -14,14 +14,21 @@ The user guide is [docs/MACHINES.md](../MACHINES.md). This page is for people ch
 Any machine can be both. Nothing assumes a number of machines: `Store.helpers` and
 `Store.users` are maps, and every view is built from them.
 
+A paired user can use a helper in two ways (the tunnel's `service`):
+
+* **rpc**: the helper's memory, for a model that runs on the user (above).
+* **router** (2.9): the helper's own llama-server and its models. The user lists them as
+  `<model id>@<12 hex of the helper's id>` (`oracle.engines`), and each chat with such a model
+  runs there. See "Models on another machine" below.
+
 ## Ports
 
 | Port | What |
 |---|---|
 | UDP 8486 (`CLUSTER_PORT`) | Discovery: a broadcast `{"oracle": 1, "ask": true}` gets `{oracle, id, name, os, version, port, pairing}` back (`_answer`). Only answered while lending. |
 | TCP 8486 | The machines API, `/cluster/...` (JSON, aiohttp). |
-| TCP 8487 (`CLUSTER_PORT + 1`) | The RPC tunnel. |
-| 127.0.0.1:<free port> | On the helper: `rpc-server -H 127.0.0.1 -p <port>`. On the user: one relay per helper, which llama-server's `--rpc` connects to. |
+| TCP 8487 (`CLUSTER_PORT + 1`) | The tunnel (both services). |
+| 127.0.0.1:<free port> | On the helper: `rpc-server -H 127.0.0.1 -p <port>`, and the router gate in front of llama-server. On the user: per helper, one relay that llama-server's `--rpc` connects to and one that `engines.MultiClient` sends that helper's model requests to. |
 
 ## Pairing (SPAKE2 with a six-digit code)
 
@@ -50,21 +57,35 @@ Every request after pairing (`/cluster/status`, `/cluster/forget`) carries:
 
 The answer is signed too (`X-Oracle-Proof` = `HMAC(secret, "reply" | nonce | sha256(body))`).
 
+`NonceCache` never forgets a nonce before its time is up: when it is full of unexpired ones it
+refuses new requests instead (a flood can't make room for a replay).
+
+A search answer can't move a paired machine by itself: discovery is not signed. `search()` and
+`find_again()` call `_move_if_proven`, which tries the answer's `candidates` (up to 8 addresses
+a machine answered from, `_Collector.seen`) and keeps one only where a signed
+`/cluster/status` comes back with that machine's signature (`_proven_at`, 3 s).
+
 ## The tunnel
 
 The user's relay connects to the helper's port 8487 and sends `TUNNEL_MAGIC`, then a framed
-JSON hello `{id, nonce, tag}` (`tag`: the llama.cpp build it runs; the RPC protocol changes
-between builds). The helper answers with its nonce; the user proves it holds the secret
+JSON hello `{id, nonce, tag}` plus `service: "router"` for the router (`tag`: the llama.cpp
+build it runs; the RPC protocol changes between builds). Both sides add `|tag` (rpc) or
+`|router` to the data the proofs cover, so nobody on the way can swap the build or the
+service. The helper answers with its nonce; the user proves it holds the secret
 (label "tunnel-user" over both nonces and ids); the helper starts `rpc-server` of that build
 and proves itself ("tunnel-helper"). (The helper gets that build by itself as soon as a
 user's signed `/cluster/status` names it: `EngineHooks.want_build`; until then the user shows
 "Getting llama.cpp … to match this machine".) From then on, every chunk in each direction is sealed (`Sealer`): XOR with a
 SHAKE-256 key stream, HMAC-SHA256 over the sequence number, length and ciphertext. Keys come
 from HKDF over the secret and both nonces, so each tunnel has its own. Only hashlib and hmac
-are used: no extra library.
+are used: no extra library. Each direction ends with `Sealer.end()`, a signed empty chunk;
+`Sealer.read` raises if a stream stops without it, so a connection cut on the way can't pass
+for a finished answer.
 
-A helper serves one user at a time (`_tunnel_refusal` → "busy"). `rpc-server` is stopped after
-`RPC_IDLE_SECONDS` (600) without a tunnel.
+For rpc, a helper serves one user at a time (`_tunnel_refusal` → "busy", also while its cache
+is being emptied). `rpc-server` is stopped after `RPC_IDLE_SECONDS` (600) without a tunnel,
+and only if it is still idle when the timer fires (`RpcServer.stop_if`). Router tunnels have
+no such limit: any number, from any number of machines, next to one rpc user.
 
 ## rpc-server
 
@@ -72,6 +93,42 @@ A helper serves one user at a time (`_tunnel_refusal` → "busy"). `rpc-server` 
 works: `--device CUDA0,CPU -c` (Settings.lendMemory on a PC with an NVIDIA card: lend the RAM
 too), `-c` (keep received model parts in `LLAMA_CACHE`, `<data>/rpc-cache`), then no options
 (older builds). The cache can be emptied from Settings → Machines.
+
+## Models on another machine (2.9)
+
+* **The key.** The helper's llama-server needs its API key. A user's signed `/cluster/status`
+  gets `router: {running, keyNonce, key}`: the key XOR an HKDF stream over the pairing secret
+  and the nonce (`seal_router_key` / `open_router_key`). A listener can read the answer but
+  not the key, and can't change it (the answer is signed).
+* **The gate** (`oracle/gateway/routergate.py`, `RouterGate`). A router tunnel ends at the
+  gate on 127.0.0.1 (`EngineHooks.router` → `App._own_router()` → (gate port, key)), never at
+  llama-server itself. It lets through only `GET /health`, `GET /models`,
+  `POST /models/load`, `POST /models/unload`, `GET /props`, `POST /tokenize`,
+  `POST /v1/chat/completions` and `.../input_tokens`; anything else is 403
+  ("…can use the models here, but not change them"). It checks the key, allows images only
+  as `data:` URLs, and counts chats in flight (`in_flight`), which makes this machine's own
+  `_model_busy()` say "machine" so it doesn't switch models under someone.
+* **The list.** `engines.MultiClient.models()` lists this machine's models and every ready
+  helper's at once (`REMOTE_LIST_TIMEOUT` 4 s each). A helper that is slow or away keeps its
+  last list (`Remote.listed`) instead of vanishing from the picker. Download and delete refuse
+  remote ids.
+* **Loading.** `App._switch_to` loads a remote model with `POST /models/load` there, never
+  writes `presets.ini` for it, and unloads on that machine only models this machine loaded
+  there itself (`App._remote_mine`), so it never stops a model the other machine's person is
+  using. When the helper's llama-server says "model limit reached" past the deadline, the
+  person gets `MSG_MACHINE_FULL`. A remote model's settings keep only sampling and the system
+  prompt (`_REMOTE_KEYS`): memory, thinking and placement are the other machine's business.
+* **Council.** Seats on different machines run at the same time with "Run seats at the same
+  time" (`councilSideBySide`); `councilModelsAtOnce` limits each machine on its own.
+
+## machines.json
+
+`Store.load` retries a file it can't read right now (5 times, 0.2 s apart) and then raises
+rather than start empty; `Cluster.start` then runs with a new id and `Store.frozen`, so
+`save()` never overwrites the real file. A file that isn't JSON (or isn't an object) is set
+aside as `machines.json.broken` and Oracle starts empty. `apply_settings` is serialized
+(`_apply_lock`) and catches up with the latest setting, so switching lending on and off fast
+ends where the person left it.
 
 ## How much memory, and what fits
 
@@ -97,8 +154,20 @@ too), `-c` (keep received model parts in `LLAMA_CACHE`, `<data>/rpc-cache`), the
 
 ## Tests
 
-`tests/test_cluster.py`: the SPAKE2 group and key agreement, pairing (right and wrong codes,
-expiry, five failures), signed requests (unsigned, changed, old and repeated ones are
-refused), the sealed tunnel (any change is noticed), machines on 127.0.0.1 pairing and
-using each other through the tunnel with a stand-in for `rpc-server` (its command lines),
-lending switched off, removing a machine, and the views.
+* `tests/test_cluster.py`: the SPAKE2 group and key agreement, pairing (right and wrong codes,
+  expiry, five failures), signed requests (unsigned, changed, old and repeated ones are
+  refused; a full nonce cache refuses), the sealed tunnel (any change, and a stream cut short
+  without its end mark, is noticed), machines on 127.0.0.1 pairing and using each other
+  through the tunnel with a stand-in for `rpc-server` (its command lines), the router service
+  and its key, lending switched off (also switched quickly on and off), removing a machine,
+  `machines.json` that can't be read or isn't JSON, a search answer that moves a machine only
+  where it proves itself, no new user while the cache is being emptied, and the views.
+* `tests/test_routergate.py`: what the gate lets through and refuses, the key, images,
+  streaming, and the in-flight count.
+* `tests/test_app.py` (`with_mac`): a paired machine's models in the list, loading there,
+  a machine that goes away or answers slowly, a model the other machine uses itself is left
+  alone, remote settings.
+* `tests/test_council.py`: seats on different machines run at once, and take turns without
+  "Run seats at the same time".
+* `tests/web/smoke.mjs`: "machines: the models on another machine" (the grouped picker and
+  the model page).

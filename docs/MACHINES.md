@@ -1,8 +1,12 @@
 # Using your computers together
 
-Oracle can join your computers so that their memory adds up. A model that is too big for
-any one of them then runs across them, and you chat with it from one machine as usual. This
-works with any number of machines, Windows PCs and Macs mixed, small or large.
+Oracle can join your computers, Windows PCs and Macs mixed, small or large:
+
+* **Use the models on another machine** as if they were on this one. That machine does the
+  work, your chats stay here, and the model on this machine stays loaded meanwhile: several
+  models run at once, one on each machine.
+* **Add up their memory.** A model that is too big for any one of them runs across them,
+  and you chat with it from one machine as usual.
 
 
 ## How it works, in one minute
@@ -21,6 +25,9 @@ works with any number of machines, Windows PCs and Macs mixed, small or large.
 * All machines on the same home network. **A network cable is much faster than Wi-Fi.**
 * llama.cpp installed on the machine you chat on (Settings → llama.cpp). The other machines get
   the matching llama.cpp by themselves.
+* The lending machines awake. While a machine lends itself and is plugged in, Oracle keeps it
+  from going to sleep by itself (Settings → Remote access → **Keep this PC awake**, on unless
+  you switch it off). A machine you put to sleep can't be reached until it wakes up.
 
 ## Setting it up
 
@@ -36,12 +43,13 @@ works with any number of machines, Windows PCs and Macs mixed, small or large.
 
 **On the machine you chat on:**
 
-4. Open **Settings → Machines**. The lending machine appears under **Found on your network**
-   (if it doesn't, type its address, for example `192.168.1.20` or `mac-mini.local`).
-5. Pick it, type the code it shows, and press **Pair a machine**.
-6. The page now shows the memory of all your machines together. The model picker sorts
-   models by what fits, and marks the ones that need several machines
-   ("Fits across your machines").
+4. Open **Settings → Machines** and press **Add a machine**. The lending machine appears under
+   **Found on your network** (if it doesn't, type its address, for example `192.168.1.20` or
+   `mac-mini.local`).
+5. Pick it, type the code it shows, and press **Pair**.
+6. The page now shows the memory of all your machines together, and the other machine's
+   models are in your model list under its name (see below). The model picker marks the
+   models that need several machines ("Across your machines").
 
 That's all. A model that wouldn't run well on this machine alone now runs across them by
 itself. To choose for one model, open **Settings → Models**, pick the model, and set
@@ -53,10 +61,40 @@ itself. To choose for one model, open **Settings → Models**, pick the model, a
 | This machine | Always on this machine alone, even when it doesn't fit well. |
 | All machines | Always across your machines that are ready. |
 
+## Use the models on another machine
+
+Every model a machine that lends itself has is in your model list too, in a group with that
+machine's name (in the model picker and in **Settings → Models**). Pick one, and that machine
+does the work while your chats stay on this one. This machine's own model stays loaded, so
+switching back is instant.
+
+* **Several models at once.** Each machine runs its own model. In a Council, members whose
+  models are on different machines answer at the same time when **Run seats at the same
+  time** is on (Settings → Council).
+* **Set them up over there.** A model is downloaded, deleted and loaded (context size, GPU
+  layers, thinking) on its own machine. Here you choose its sampling settings and its system
+  prompt.
+* **What runs there stays there.** Oracle only unloads a model on another machine that it
+  loaded there itself: a model that machine is using for its own chats stays.
+* **Look, don't touch.** A machine using the models of another can list, load, unload and
+  chat with them, nothing else: it can't download, delete or change anything there.
+* llama.cpp must be running on the other machine (it is whenever Oracle runs there).
+
+**Both ways at once.** To chat on your PC with the Mac's models *and* let the Mac borrow the
+PC's memory for a model too big for it alone, pair twice: once with the Mac lending itself and
+the PC adding it, once the other way round. The PC then sees the Mac's models, and a big model
+the Mac spreads over both machines is in that list too: the Mac runs it, with part of it on
+the PC. (The PC's own model needs memory there as well: unload it first if the big one
+doesn't start.)
+
 ## Which machine to chat on
 
-Chat on the machine with the most memory for models, so the fewest layers travel over the
-network. A Mac can use about three quarters of its memory for models; a PC counts its graphics
+Where you chat doesn't change the speed: what counts is the machine that runs the model.
+Oracle keeps your chats, projects and memory on the machine it runs on, and its folder
+access and screen control work on that machine.
+
+For a model spread across machines, the machine that runs it should be the one with the most
+memory for models, so the fewest layers travel over the network. A Mac can use about three quarters of its memory for models; a PC counts its graphics
 card (or, without one, part of its memory).
 
 A PC with an NVIDIA graphics card can also lend its regular memory: switch on
@@ -78,8 +116,8 @@ graphics card, the MacBook Air about 18 GB: about 74 GB together, enough for GPT
   122B-A10B only use a small part of themselves for each word, so they stay reasonably quick.
 * **The first time** a big model runs across your machines, sending its parts takes a few
   minutes. After that, each machine has them.
-* **One at a time.** A lending machine serves one machine at a time. Another one sees it as
-  "Busy".
+* **One at a time, for memory.** A machine lends its memory to one machine at a time; another
+  one sees it as "Busy". Using its models has no such limit.
 
 ## Is it safe?
 

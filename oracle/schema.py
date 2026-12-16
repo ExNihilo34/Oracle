@@ -1025,7 +1025,7 @@ class Settings(TypedDict, total=False):
     autoLoadLastModel: bool
     modelFolders: list[str]
     remoteMode: RemoteMode
-    keepAwake: bool  # keep the PC from going to sleep by itself while remote access is on (default True)
+    keepAwake: bool  # keep the PC from going to sleep by itself while remote access is on or it lends itself (default True)
     requireLoginOnPC: bool  # False: the PC's own browser is trusted without pairing
     idleUnloadMinutes: int  # free GPU memory after idle minutes (0 = never)
     engineBackend: str  # auto | cuda | vulkan | cpu | hip | sycl | custom

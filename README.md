@@ -19,13 +19,14 @@ computer (or downloads good ones that fit your hardware), and gives you a calm, 
 that opens by itself when you sign in. Everything runs on your own computers: nothing you type is
 sent to an AI company.
 
-* **Join your computers.** Pair your PCs and Macs with a six-digit code (**Settings → Machines**)
-  and their memory adds up, so models too big for one of them, like GPT-OSS 120B, run across
-  them. Any number of machines, of any size, Windows and Mac mixed. See
-  [docs/MACHINES.md](docs/MACHINES.md).
-* **A council of models.** Switch on **Council** in a chat (the **+** next to the message box):
-  up to four models answer first, then your chosen model reads their answers and writes the
-  reply from the best of them.
+* **Join your computers (2.9).** Pair your PCs and Macs with a six-digit code (**Settings →
+  Machines**). Chat on one and let another do the work: the models on your Mac show up in the
+  PC's model list and run on the Mac, so the PC's memory stays free. Or add their memory up, so
+  a model too big for any one of them runs across them. Different machines can run different
+  models at the same time, for example the seats of a Council. Any number of machines, Windows
+  and Mac mixed. See [docs/MACHINES.md](docs/MACHINES.md).
+* **On a Mac too (2.9).** Oracle runs on Apple-silicon Macs (macOS 13 or newer), with the same
+  chat app, and updates itself and llama.cpp there as on Windows.
 * **Chatting within a minute of turning on your PC.** Oracle starts with Windows, opens the chat
   window right away and loads your last model in the background. You can type immediately; your
   first message is answered as soon as the model is ready.

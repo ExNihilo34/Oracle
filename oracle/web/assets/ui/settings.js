@@ -1118,7 +1118,7 @@ function remotePage(ctx) {
     seg ? h('div', { style: { marginBottom: '24px' } }, seg) : null,
     statusBox,
     // On a phone "this PC" would be the wrong word for the computer at home.
-    group(pc ? `This ${hostWord()}` : `Your ${hostWord()}`, [row({ label: pc ? `Keep this ${hostWord()} awake` : `Keep the ${hostWord()} awake`, desc: hostIsMac() ? 'While remote access is on and the Mac is plugged in, it won’t go to sleep by itself. Closing a laptop’s lid or choosing Sleep still stops access.' : 'While remote access is on and the PC is plugged in, Windows won’t put it to sleep by itself. Closing a laptop’s lid or choosing Sleep still stops access.', control: settingSwitch('keepAwake', pc ? `Keep this ${hostWord()} awake` : `Keep the ${hostWord()} awake`) })]));
+    group(pc ? `This ${hostWord()}` : `Your ${hostWord()}`, [row({ label: pc ? `Keep this ${hostWord()} awake` : `Keep the ${hostWord()} awake`, desc: hostIsMac() ? 'While remote access is on, or your other machines may use this one, and the Mac is plugged in, it won’t go to sleep by itself. Closing a laptop’s lid or choosing Sleep still stops access.' : 'While remote access is on, or your other machines may use this one, and the PC is plugged in, Windows won’t put it to sleep by itself. Closing a laptop’s lid or choosing Sleep still stops access.', control: settingSwitch('keepAwake', pc ? `Keep this ${hostWord()} awake` : `Keep the ${hostWord()} awake`) })]));
 }
 
 // ---- Machines -------------------------------------------------------------------------------

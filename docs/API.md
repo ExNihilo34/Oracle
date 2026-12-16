@@ -471,9 +471,10 @@ anything else (`resolve` without `mode: "tailscale"`, an unknown `resolve`, `rep
 refuses (the reason is in `error`); `403` for a paired device, always. When there is nothing to
 settle any more the request simply turns Tailscale mode on.
 
-`keepAwake` (on by default; any device may change it): while remote access is on and the PC runs
-on mains power, Oracle keeps Windows from putting the PC to sleep by itself. While a reply is
-being written it does so whatever the setting says.
+`keepAwake` (on by default; any device may change it): while remote access is on, or the PC
+lends itself to the user's other machines (`lendMachine`), and it runs on mains power, Oracle
+keeps the system from putting it to sleep by itself. While a reply is being written, or another
+machine is using this one, it does so whatever the setting says.
 
 **Settings of web search and screen control** (all only changeable on the PC itself):
 
@@ -494,8 +495,10 @@ does not send keys it doesn't know.
 
 ## Machines (2.9)
 
-The user's other computers, which lend their memory so that bigger models fit
-(`oracle/cluster.py`; how it works: [docs/dev/MACHINES.md](dev/MACHINES.md)). `Status.machines`:
+The user's other computers. A paired machine that lends itself can be used in two ways: its
+models show up in this machine's model list and run there, and its memory can hold part of a
+big model that runs here (`oracle/cluster.py`; how it works:
+[docs/dev/MACHINES.md](dev/MACHINES.md)). `Status.machines`:
 
 ```json
 "machines": { "lending": false, "usedBy": [], "paired": 2, "ready": 2, "lentBytes": 34359738368,
@@ -508,7 +511,7 @@ it now; `paired` / `ready`: machines this one may use, and how many a model can 
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/machines` | The Machines page: `this` (`id`, `name`, `os` `"windows"`/`"macos"`/`"linux"`, `memory` `{bytes, kind, label}`, `lending`, `lendingError`, `usedBy`, `port`, `addresses`, `cacheBytes`, `canLendMemory`, `lendMemory`, `ramBytes`), `machines` (each: `id`, `name`, `os`, `address`, `enabled`, `online`, `state` `ready`/`working`/`busy`/`installing`/`problem`/`off`/`paused`/`offline`/`waiting` with `stateText`, `rttMs`, `memory`, `installing` `{tag, progress}`, `version`, `pairedAt`, `lastSeen`), `users` (machines that may use this one: `id`, `name`, `os`, `pairedAt`, `active`), `found` (machines answering on the network, not paired yet), `pool` `{bytes, thisBytes, lentBytes, ready}`, `tag` (this machine's llama.cpp build) and, on the machine itself only, `pairing` (`open`, and while open `code` and `secondsLeft`). |
+| GET | `/api/machines` | The Machines page: `this` (`id`, `name`, `os` `"windows"`/`"macos"`/`"linux"`, `memory` `{bytes, kind, label}`, `lending`, `lendingError`, `usedBy`, `port`, `addresses`, `cacheBytes`, `canLendMemory`, `lendMemory`, `ramBytes`), `machines` (each: `id`, `name`, `os`, `address`, `enabled`, `online`, `state` `ready`/`working`/`busy`/`installing`/`problem`/`off`/`paused`/`offline`/`waiting` with `stateText`, `rttMs`, `memory`, `installing` `{tag, progress}`, `version`, `pairedAt`, `lastSeen`, `models` (true when its models are in this machine's model list), `modelsText` (a sentence about them)), `users` (machines that may use this one: `id`, `name`, `os`, `pairedAt`, `active`), `found` (machines answering on the network, not paired yet), `pool` `{bytes, thisBytes, lentBytes, ready}`, `tag` (this machine's llama.cpp build) and, on the machine itself only, `pairing` (`open`, and while open `code` and `secondsLeft`). |
 | POST | `/api/machines/search` | → `found` after asking the network (about 2 s). |
 | POST | `/api/machines` | `{"address":"192.168.1.20","code":"123456"}` → 201, the new machine. 409 with a plain reason when it doesn't lend itself or shows no code, 403 for a wrong code, 502 when it can't be reached. |
 | PATCH | `/api/machines/{id}` | `{"enabled":false}`: stop (or start again) using it, without forgetting it. |
@@ -521,6 +524,20 @@ Settings: `lendMachine` (bool), `machineName` (`""` = the computer's name), `len
 PC with an NVIDIA card also lends its RAM). Per model, `ModelSettings.placement`: `"auto"` (default:
 across the machines only when the model wouldn't run well on this one alone), `"local"` or `"pool"`.
 Models get the fit verdicts `"pool"` and `"pool-partial"` when the machines together hold them.
+
+**Models on another machine.** `GET /api/models` also lists the models of every paired machine
+that lends itself. Their ids are `"<id there>@<machine key>"` (the key: 12 hex characters of that
+machine's id), with `source: "machine"` and `machine: {"id": "<machine key>", "name": "Mac mini"}`.
+Select, unload, settings and chats take these ids like any other; the model then loads and runs
+on that machine, and this machine's memory stays free. Differences:
+
+* Download and delete refuse them (they belong to the other machine).
+* `POST /api/models/settings` keeps only the sampling settings and `systemPrompt` for them;
+  memory, thinking, context and placement are set on the machine itself.
+* While that machine can't be reached, select and chats get 503 with a sentence naming it.
+  A machine that answers slowly keeps its models in the list.
+* 503 too when that machine is busy with another model it can't unload for us (only models
+  this machine loaded there are ever unloaded).
 
 ## Projects
 

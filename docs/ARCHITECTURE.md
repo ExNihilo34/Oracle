@@ -115,10 +115,11 @@ not touched.
 ## Staying reachable
 
 A phone can only reach a PC that is awake, and Windows counts only keyboard and mouse use as
-activity. While remote access is on and the PC runs on mains power, and while a reply is being
-written, Oracle therefore holds a Windows power request (`winsys.KeepAwake`, decided by
-`main.wants_awake`) so the idle timer doesn't put the PC to sleep. The remote-access part can be
-switched off (Settings → Remote access → "Keep this PC awake", setting `keepAwake`, on by
+activity. While remote access is on or the PC lends itself to the user's other machines
+(`lendMachine`) and it runs on mains power, and while a reply is being written or another
+machine is using it, Oracle therefore holds a power request (`winsys.KeepAwake`, decided by
+`main.wants_awake`; `caffeinate` on a Mac) so the idle timer doesn't put the PC to sleep. The
+remote-access and lending part can be switched off (Settings → Remote access → "Keep this PC awake", setting `keepAwake`, on by
 default). It never overrides the user: Start → Sleep, the power button and a closed laptop lid
 still put the PC to sleep. docs/SETUP.md, "Keeping the PC awake", tells owners what to change in
 Windows for those cases.

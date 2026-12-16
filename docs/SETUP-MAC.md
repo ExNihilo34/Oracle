@@ -16,6 +16,22 @@ Oracle runs on Macs with Apple silicon (M1 or newer) and macOS 13 or newer.
    opens. It walks you through the same three steps as on Windows: check the Mac, install
    llama.cpp, pick a model.
 
+## Use this Mac as your PC's engine
+
+To chat on your PC while the Mac does the work (see [MACHINES.md](MACHINES.md) for more):
+
+1. On the Mac, download a model or two in Oracle (**Settings → Models**). Models run where they
+   are kept, so the Mac needs its own copies.
+2. Still on the Mac: **Settings → Machines** → switch on **Let my other machines use this one**
+   → **Show pairing code**.
+3. On the PC: **Settings → Machines** → **Add a machine** → pick the Mac → type the code →
+   **Pair**.
+
+The Mac's models now appear in the PC's model list under the Mac's name. While the Mac lends
+itself and is plugged in, Oracle keeps it from going to sleep by itself (**Settings → Remote
+access → Keep this Mac awake**). Choosing Sleep from the Apple menu still puts it to sleep, and
+then the PC can't reach it.
+
 ## Permissions
 
 macOS asks before an app may use some things. Oracle asks only when you use the feature:
