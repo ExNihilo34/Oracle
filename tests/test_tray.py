@@ -920,3 +920,65 @@ def test_an_icon_without_notifications_is_left_alone(fake_pystray, callbacks, tm
     finally:
         tray.stop()
         th.join(5)
+
+
+# -- Mac: native icon updates go to the main thread (macOS 27 stops the app otherwise) -----------
+
+class MacIcon:
+    def __init__(self):
+        self.calls: list[str] = []
+
+    def _show(self):
+        self.calls.append("show")
+
+    def _update_menu(self):
+        self.calls.append("menu")
+
+    def _update_title(self):
+        self.calls.append("title")
+
+
+def test_on_a_mac_icon_updates_are_sent_to_the_main_thread():
+    icon = MacIcon()
+    queued = []
+    tray_mod._native_calls_on_main_thread(icon, platform="darwin", dispatch=queued.append)
+    icon._update_menu()
+    icon._update_title()
+    icon._show()
+    assert icon.calls == []  # nothing ran on this thread
+    for fn in queued:
+        fn()
+    assert icon.calls == ["menu", "title", "show"]
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_elsewhere_icon_updates_run_where_they_are_called(platform):
+    icon = MacIcon()
+    tray_mod._native_calls_on_main_thread(icon, platform=platform, dispatch=lambda fn: None)
+    icon._update_menu()
+    assert icon.calls == ["menu"]
+
+
+def test_on_the_main_thread_the_update_runs_at_once():
+    ran = []
+    tray_mod._call_on_main_thread(lambda: ran.append(1))
+    assert ran == [1]
+
+
+def test_from_another_thread_the_update_is_queued_for_the_main_thread(monkeypatch):
+    queued = []
+    helper = types.SimpleNamespace(callAfter=queued.append)
+    monkeypatch.setitem(sys.modules, "PyObjCTools", types.SimpleNamespace(AppHelper=helper))
+    monkeypatch.setitem(sys.modules, "PyObjCTools.AppHelper", helper)
+    ran = []
+
+    def boom():
+        ran.append("ran")
+        raise RuntimeError("AppKit said no")
+
+    t = threading.Thread(target=tray_mod._call_on_main_thread, args=(boom,))
+    t.start()
+    t.join()
+    assert ran == [] and len(queued) == 1
+    queued[0]()  # the main thread runs it; an error is logged, never raised into the run loop
+    assert ran == ["ran"]

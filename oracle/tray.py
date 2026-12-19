@@ -298,6 +298,48 @@ def _load_pystray() -> Any:
     return pystray
 
 
+# On a Mac every change to the menu bar icon (its menu, tooltip, image, showing it) must happen
+# on the main thread: macOS 27 stops the app the moment one comes from another thread. Oracle
+# changes the menu from its event loop's thread (new models, screen control) and pystray shows
+# the icon from its setup thread, so these pystray methods are sent to the main thread there.
+_MAC_MAIN_THREAD_METHODS = ("_show", "_hide", "_update_icon", "_update_title", "_update_menu", "_stop")
+
+
+def _call_on_main_thread(fn: Callable[[], None]) -> None:
+    """Run ``fn`` now if this is the main thread, otherwise queue it for the main thread's run
+    loop (AppKit's) without waiting. Mac only."""
+    if threading.current_thread() is threading.main_thread():
+        fn()
+        return
+    from PyObjCTools import AppHelper  # noqa: PLC0415 - Mac only, comes with pyobjc
+
+    def run() -> None:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - one failed update must not end the main loop
+            log.debug("tray update on the main thread failed", exc_info=True)
+
+    AppHelper.callAfter(run)
+
+
+def _native_calls_on_main_thread(icon: Any, platform: str = sys.platform,
+                                 dispatch: Callable[[Callable[[], None]], None] = _call_on_main_thread) -> None:
+    """On a Mac, make pystray's native icon updates run on the main thread (see above)."""
+    if platform != "darwin":
+        return
+    for name in _MAC_MAIN_THREAD_METHODS:
+        native = getattr(icon, name, None)
+        if native is None:
+            continue
+
+        def on_main(native: Callable[[], None] = native) -> None:
+            dispatch(native)
+        try:
+            setattr(icon, name, on_main)
+        except Exception:  # noqa: BLE001
+            log.debug("could not move %s to the main thread", name, exc_info=True)
+
+
 class Tray:
     """Oracle's notification-area icon and menu.
 
@@ -356,6 +398,7 @@ class Tray:
                     title = self._title()
                 icon = pystray.Icon("oracle", image, title, menu=pystray.Menu(self._menu_items))
                 self._serialize_menu_updates(icon)
+                _native_calls_on_main_thread(icon)
             except Exception:  # noqa: BLE001
                 log.exception("could not create the tray icon")
                 icon = None
