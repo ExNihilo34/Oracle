@@ -19,7 +19,8 @@ How a lesson comes about:
   quoted in a reply can't teach Oracle anything. One that says what a lesson already says is
   skipped.
 * **The setting ``selfImprove``.** "auto": new lessons are followed at once. "ask": they wait in
-  Settings → Learning until the person keeps them. "off": Oracle doesn't review its replies (the
+  Settings → Learning until the person keeps them, and a review never drops a lesson being
+  followed. "off": Oracle doesn't review its replies (the
   lessons it has are still followed; each can be paused or deleted).
 
 Everything is visible and can be undone: every change (learned, dropped, kept, edited, paused,
@@ -286,6 +287,22 @@ def pick_cases(cases: list[dict]) -> list[dict]:
         if len(out) >= MAX_CASES:
             break
     return out
+
+
+def backlog(cases: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Split the cases into those one review takes now and those left for the next.
+
+    One review shows the model at most ``MAX_CASES``. With more than that many thumbs down,
+    corrections and retries, the oldest go first and the newer ones wait for the next review
+    (before Oracle 2.9.5 they were passed over for good)."""
+    ordered = sorted(cases, key=lambda c: c["at"])
+    wrong = [c for c in ordered if c["kind"] != "up"]
+    if len(wrong) <= MAX_CASES:
+        return cases, []
+    cutoff = wrong[MAX_CASES - 1]["at"]
+    now = [c for c in ordered if c["at"] <= cutoff]
+    rest = [c for c in ordered if c["at"] > cutoff]
+    return now, rest
 
 
 def describe(n: int, case: dict) -> str:
@@ -633,6 +650,7 @@ class Lessons:
             self._state["lastReview"] = summary
             await asyncio.to_thread(self._write)
             return summary
+        cases, rest = backlog(cases)
         shown = pick_cases(cases)
         lessons = [x for x in self._state["lessons"] if x["status"] in ("on", "proposed")]
         listed = "\n".join(f"{n}. {x['text']}" for n, x in enumerate(lessons, 1)) or "(none yet)"
@@ -659,6 +677,8 @@ class Lessons:
             lesson = lessons[n - 1]
             if lesson["by"] == "you" or lesson not in self._state["lessons"]:
                 continue  # (the person's own lessons are theirs to drop)
+            if not auto and lesson["status"] != "proposed":
+                continue  # ("ask": a lesson being followed stays until the person drops it; Oracle 2.9.5)
             self._state["lessons"].remove(lesson)
             self._note("dropped", lesson, None, why=why)
             n_dropped += 1
@@ -689,7 +709,10 @@ class Lessons:
             n_learned += 1
         newest = max((c["at"] for c in cases), default=since)
         self._state["since"] = max(since, newest)
-        self._state["rated"] = [c for c in self._state["rated"] if c not in rated]  # (read now)
+        # The chats read now are done with, except those with cases left for the next review.
+        waiting = list(dict.fromkeys(c["chatId"] for c in rest if c["chatId"]))
+        self._state["rated"] = ([c for c in self._state["rated"] if c not in rated and c not in waiting]
+                                + waiting)[-MAX_RATED:]
         if n_learned or n_dropped:
             parts = []
             if n_learned:
@@ -701,8 +724,11 @@ class Lessons:
                    " and ".join(parts) + "."
         else:
             text = f"Looked at {len(shown)} rated {'reply' if len(shown) == 1 else 'replies'}: nothing new to learn."
-        summary = {"at": now_iso(), "tried": tried, "cases": len(shown), "learned": n_learned, "dropped": n_dropped,
-                   "proposed": not auto and n_learned > 0, "summary": text}
+        if rest:
+            text += f" {len(rest)} more {'waits' if len(rest) == 1 else 'wait'} for the next review."
+        # With cases left over, the next review comes when it is quiet, not hours later.
+        summary = {"at": now_iso(), "tried": None if rest else tried, "cases": len(shown), "learned": n_learned,
+                   "dropped": n_dropped, "proposed": not auto and n_learned > 0, "summary": text}
         self._state["lastReview"] = summary
         await asyncio.to_thread(self._write)
         return summary

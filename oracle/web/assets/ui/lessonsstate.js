@@ -18,7 +18,7 @@ export const T = Object.freeze({
   reportLabel: 'How replies were rated',
   reportEmpty: 'No rated replies yet.',
   offNote: 'Oracle isn’t learning new lessons. The ones below are still followed; pause or delete any of them.',
-  askNote: 'New lessons wait here until you keep them.',
+  askNote: 'New lessons wait here until you keep them, and Oracle never drops a lesson you follow.',
   deleteTitle: 'Delete this lesson?',
   deleteMessage: 'Oracle stops following it. You can undo this under “What changed”.',
   full: (n) => `Oracle follows at most ${n} lessons.`,
