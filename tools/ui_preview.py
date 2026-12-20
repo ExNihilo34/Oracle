@@ -203,8 +203,8 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.0.0"
-PREVIEW_NEXT_VERSION = "3.0.1"  # the newer release the preview's update check "finds"
+VERSION = "3.1.0"
+PREVIEW_NEXT_VERSION = "3.1.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -2609,6 +2609,9 @@ class MachinesFake:
                  "busy": "Busy: another machine is using it."}
         return {"id": uuid.uuid4().hex, "name": name, "os": "macos", "address": address, "enabled": state != "paused",
                 "online": state != "offline", "state": state, "stateText": texts.get(state, state), "rttMs": 1.2,
+                # Oracle 3.1, the connection check (cluster.py link_text)
+                "link": "quick" if state != "offline" else "", "delayMs": 0.4 if state != "offline" else None,
+                "linkText": "Quick connection (0.4 ms there and back)." if state != "offline" else "",
                 "memory": {"bytes": gb << 30, "kind": "apple", "label": label, "ramBytes": (gb * 4 // 3) << 30},
                 "installing": None, "version": VERSION, "pairedAt": now_iso(), "lastSeen": time.time(),
                 "models": False, "modelsText": ""}
@@ -2740,6 +2743,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "lendMachine": False,
             "machineName": "",
             "lendMemory": False,
+            "smartSplit": True,  # Oracle 3.1 (oracle.split)
             "chatsHome": "",  # Oracle 3.0 (oracle.sync): "" = this machine's own chats
             "shareChats": True,
             "requireLoginOnPC": unauth,

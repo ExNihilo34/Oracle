@@ -32,7 +32,7 @@ import { fmtMB } from './voicestate.js';
 import { Speaker } from './speaker.js';
 import { renderMarkdown } from '../markdown.js';
 import { UPDATE_MODES, updateLine, updateKey } from './updates.js';
-import { machineState, memoryText, osName, poolLine, poolSegments, countdown, codeDigits, formatCodeInput, PLACEMENTS, placementText } from './machinestate.js';
+import { machineState, memoryText, osName, poolLine, poolSegments, countdown, codeDigits, formatCodeInput, PLACEMENTS, placementDetail, linkLine } from './machinestate.js';
 import { appearance, setAppearance, TEXT_SIZES, CHAT_WIDTHS, CODE_WRAPS } from './appearance.js';
 import { clearDrafts } from './drafts.js';
 import { openShortcuts } from './shortcuts.js';
@@ -684,10 +684,21 @@ function modelSettingsView(ctx, modelId) {
   // Machines), or when it was set before.
   function placementRow() {
     if (away || (!(state.status?.machines?.paired > 0) && !s.placement)) return null;
-    const desc = h('div', { class: 'row-desc' }, placementText(s.placement || ''));
+    // (Oracle 3.1: with the saved choice shown, also which machines it uses now, and a warning
+    // when one of them is on a slow connection.)
+    const line = h('div', {});
+    const warn = h('div', { class: 'row-desc placement-warning', role: 'note' });
+    const show = (v) => {
+      const d = placementDetail(m, v);
+      line.textContent = d.text;
+      warn.replaceChildren(...(d.warning ? [icon('warning', 14), h('span', {}, d.warning)] : []));
+      warn.hidden = !d.warning;
+    };
+    show(s.placement || '');
+    const desc = h('div', { class: 'row-desc' }, line, warn);
     const seg = segmented(PLACEMENTS, s.placement || '', (v) => {
       s.placement = v;
-      desc.textContent = placementText(v);
+      show(v);
       changed();
     }, { label: 'Where it runs' });
     return row({ label: 'Where it runs', desc, control: seg, cls: 'wrap-control' });
@@ -1194,7 +1205,7 @@ function machinesPage(ctx) {
     // (The seconds left count down by themselves: they alone don't redraw the page.)
     // (The model list comes on its own: how many models each machine has here is part of the page.)
     const counts = (state.models?.models || []).map((m) => machineOf(m)?.id).filter(Boolean).sort();
-    const sig = JSON.stringify({ ...v, pairing: v.pairing ? { ...v.pairing, secondsLeft: 0 } : null, s: state.settings?.lendMachine, counts,
+    const sig = JSON.stringify({ ...v, pairing: v.pairing ? { ...v.pairing, secondsLeft: 0 } : null, s: state.settings?.lendMachine, smart: state.settings?.smartSplit, counts,
       home: state.settings?.chatsHome, share: state.settings?.shareChats });
     if (sig === shown && !force) return;
     shown = sig;
@@ -1286,8 +1297,10 @@ function machinesPage(ctx) {
     const parts = [st.text];
     if (m.online && m.memory?.bytes) parts.push(memoryText(m.memory, fmtGB));
     if (m.state === 'installing' && m.installing?.progress) parts.push(pct(m.installing.progress));
+    const link = linkLine(m); // (Oracle 3.1: how quick the connection to it is)
     const desc = h('div', {},
       h('div', { class: 'row-desc machine-state' }, h('span', { class: `dot ${st.dot}`.trim(), 'aria-hidden': 'true' }), h('span', {}, parts.join(' · '))),
+      link.text ? h('div', { class: `row-desc machine-link${link.slow ? ' slow' : ''}` }, link.slow ? icon('warning', 14) : null, h('span', {}, link.text)) : null,
       m.modelsText ? h('div', { class: 'row-desc machine-models' }, machineModelsText(m)) : null);
     let control = null;
     if (pc) {
@@ -1330,6 +1343,13 @@ function machinesPage(ctx) {
       rows.push(row({ label: 'No other machines yet', desc: pc
         ? 'Add your other Mac or PC. It needs Oracle too, with “Let my other machines use this one” switched on.'
         : 'Machines are added on the computer that runs Oracle.' }));
+    }
+    if (pc && (view.machines || []).length) {
+      // Oracle 3.1, smart split (oracle/split.py): on unless switched off.
+      const sw = switchControl(state.settings?.smartSplit !== false, (v, el) => {
+        saveSettings({ smartSplit: v }).then(refresh).catch(() => el.setAttribute('aria-checked', String(!v)));
+      }, 'Use my other machines sparingly');
+      rows.push(row({ label: 'Use my other machines sparingly', desc: 'A model too big for this machine uses only what it needs of the others: this machine first, then their graphics memory, and their ordinary memory (the slowest) only for what is left. Off: it spreads over everything they lend.', control: sw }));
     }
     let add = null;
     if (pc) {

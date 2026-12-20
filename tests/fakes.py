@@ -1573,8 +1573,10 @@ class FakeBackend:
              "online": state != "offline", "state": state,
              "stateText": {"ready": "Ready", "offline": f"{name} doesn't answer.",
                            "working": "Working on a model for this machine."}.get(state, state.capitalize()),
-             "rttMs": 1.4, "memory": {"bytes": gb << 30, "kind": "apple", "label": "Apple M5 Pro",
-                                      "ramBytes": 64 << 30},
+             "rttMs": 1.4, "link": "quick" if state != "offline" else "",
+             "delayMs": 0.4 if state != "offline" else None,
+             "linkText": "Quick connection (0.4 ms there and back)." if state != "offline" else "",
+             "memory": {"bytes": gb << 30, "kind": "apple", "label": "Apple M5 Pro", "ramBytes": 64 << 30},
              "installing": None, "version": "0.2.0", "pairedAt": _now(), "lastSeen": 0.0}
         self.machines_view["machines"].append(m)
         self.publish()

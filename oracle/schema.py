@@ -1017,7 +1017,8 @@ SCREEN_KEEP_DAYS = (0, 1, 7)  # Settings.screenKeepDays
 class Settings(TypedDict, total=False):
     lendMachine: bool  # this machine lends its memory to the user's paired machines (oracle.cluster)
     machineName: str  # how the other machines name this one ("" = the computer's own name)
-    lendMemory: bool  # with an NVIDIA card: lend the computer's memory (RAM) as well (rpc-server --device CUDA0,CPU)
+    lendMemory: bool  # with an NVIDIA card: lend the computer's memory (RAM) as well (rpc-server --device CPU,CUDA0)
+    smartSplit: bool  # Oracle 3.1: a model across machines uses only what it needs, quickest first (oracle.split)
     # Oracle 3.0 (oracle.sync): the paired machine whose chats this one shows ("" = its own), and
     # whether the machines that paired with this one may show its chats.
     chatsHome: str

@@ -361,13 +361,16 @@ def test_a_pc_lends_its_memory_too_only_when_asked_and_only_with_an_nvidia_card(
     assert pc.nvidia_cards() == 1 and pc.rpc_devices() == []  # (rpc-server's own choice: the card)
     assert pc.lent_memory()["bytes"] == 8 << 30
     settings["lendMemory"] = True
-    assert pc.rpc_devices() == ["CUDA0", "CPU"]
+    assert pc.rpc_devices() == ["CPU", "CUDA0"] and pc.rpc_gpu_devices() == ["CUDA0"]
     assert pc.lent_memory() == {"bytes": (8 << 30) + int((32 << 30) * 0.7), "kind": "gpu+ram",
-                                "label": "NVIDIA GeForce RTX 4060 + memory", "ramBytes": 32 << 30}
+                                "label": "NVIDIA GeForce RTX 4060 + memory", "ramBytes": 32 << 30,
+                                # Oracle 3.1: what of it is which, for the machine that plans with it
+                                "gpuBytes": 8 << 30, "lentRamBytes": int((32 << 30) * 0.7),
+                                "gpuOnly": True, "ramFirst": True}
     two = dict(HW_PC, gpus=[*HW_PC["gpus"], {"vendor": "nvidia", "name": "NVIDIA GeForce RTX 3060",
                                               "vramBytes": 12 << 30}])
     hw[0] = two
-    assert pc.rpc_devices() == ["CUDA0", "CUDA1", "CPU"]
+    assert pc.rpc_devices() == ["CPU", "CUDA0", "CUDA1"] and pc.rpc_gpu_devices() == ["CUDA0", "CUDA1"]
     backend[0] = "vulkan"  # (only llama.cpp's CUDA build is asked for both)
     assert pc.rpc_devices() == [] and pc.nvidia_cards() == 0
     backend[0], hw[0] = "metal", HW_MAC
@@ -489,20 +492,21 @@ class Machine:
     """One Oracle's machines side, with a fake llama.cpp."""
 
     def __init__(self, root: Path, name: str, *, lend: bool = False, rpc_folder: Optional[Path] = None,
-                 port: Optional[int] = None):
-        self.settings: dict[str, Any] = {"lendMachine": lend, "machineName": name}
+                 port: Optional[int] = None, hw: Optional[dict[str, Any]] = None, backend: str = "metal",
+                 lend_memory: bool = False):
+        self.settings: dict[str, Any] = {"lendMachine": lend, "machineName": name, "lendMemory": lend_memory}
         self.tag = TAG
         self.rpc_folder = rpc_folder
         self.wanted: list[str] = []
         self.changes = 0
         self.router: Optional[tuple[int, str]] = None  # this machine's llama-server: (port, key)
-        hooks = c.EngineHooks(tag=lambda: self.tag, backend=lambda: "metal",
+        hooks = c.EngineHooks(tag=lambda: self.tag, backend=lambda: backend,
                               rpc_folder=lambda tag: self.rpc_folder if tag == self.tag else None,
                               want_build=self.wanted.append, installing=lambda: None,
                               router=lambda: self.router)
         port = port or two_free_ports()
         self.cluster = c.Cluster(root / name / "machines.json", data_dir=root / name, version="0.2.0",
-                                 hardware=lambda: HW_MAC, engine=hooks, settings=lambda: self.settings,
+                                 hardware=lambda: hw or HW_MAC, engine=hooks, settings=lambda: self.settings,
                                  on_change=self._changed, port=port, host="127.0.0.1", discover_port=port)
         self.cluster.poll_seconds = 3600.0  # (the tests poll when they want to)
 
@@ -981,3 +985,105 @@ async def test_the_live_monitor_refuses_a_machine_it_doesnt_know(machine) -> Non
         await c.signed_call(pc.cluster.session(), dataclasses.replace(helper, secret=b"x" * 32), pc.id,
                             "/cluster/live", {})
     assert e.value.status == 401
+
+
+# ---------------------------------------------------------------------------
+# Oracle 3.1: graphics memory alone, and the connection check
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake rpc-server is a Python script")
+async def test_a_model_can_ask_for_a_pcs_graphics_card_alone(machine, tmp_path: Path, monkeypatch) -> None:
+    """A PC that lends its card and its memory: a model that fits in the card (next to the machine
+    it runs on) leaves the PC's ordinary memory, the slowest place there is, alone."""
+    folder = tmp_path / "llama-b12939-rpc"
+    folder.mkdir()
+    program = folder / "rpc-server"
+    program.write_text(f"#!{sys.executable}\n{RECORDING_RPC_SERVER}", encoding="utf-8")
+    program.chmod(0o755)
+    log = tmp_path / "args.jsonl"
+    monkeypatch.setenv("RPC_ARGS_LOG", str(log))
+    monkeypatch.setenv("RPC_KNOWS_DEVICE", "1")
+    pc = await machine("Gaming PC", lend=True, rpc_folder=folder, hw=HW_PC, backend="cuda", lend_memory=True)
+    mac = await machine("Mac mini")
+    assert (await pair(mac, pc))["state"] == "ready"
+    link = mac.cluster.links[pc.id]
+    lender = link.lender()
+    assert lender.gpu_bytes == 8 << 30 and lender.ram_bytes == int((32 << 30) * 0.7) and lender.ram_first
+    assert lender.endpoint == f"127.0.0.1:{link.relay_port}" and lender.gpu_endpoint == f"127.0.0.1:{link.gpu_port}"
+    assert mac.cluster.lenders() == [lender]
+
+    def devices() -> list[str]:
+        if not log.exists():
+            return []
+        runs = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        return [run[run.index("--device") + 1] for run in runs]
+
+    _, writer = await asyncio.open_connection("127.0.0.1", link.gpu_port)
+    await wait_for(lambda: devices() == ["CUDA0"])
+    assert pc.cluster.rpc_gpu.running() and not pc.cluster.rpc.running()
+    # Another model of the same machine uses everything: its own rpc-server, next to the first.
+    _, writer2 = await asyncio.open_connection("127.0.0.1", link.relay_port)
+    await wait_for(lambda: devices() == ["CUDA0", "CPU,CUDA0"])
+    assert pc.cluster.rpc.running() and pc.cluster.rpc_gpu.running()
+    writer.close()
+    writer2.close()
+    await wait_for(lambda: not pc.cluster.used_by())
+
+    # Which memory is asked for is part of what both sides sign: it can't be swapped on the way.
+    helper = mac.cluster.store.helpers[pc.id]
+    with pytest.raises(c.PeerError) as e:
+        await c.tunnel_open(helper, mac.id, TAG, only="everything")
+    assert e.value.code == "unknown"  # (a kind this Oracle doesn't know never proves itself)
+
+
+async def test_what_a_machine_with_an_older_oracle_lends_is_still_understood(machine) -> None:
+    mac = await machine("Mac mini", lend=True)
+    pc = await machine("Gaming PC")
+    await pair(pc, mac)
+    link = pc.cluster.links[mac.id]
+    assert link.lender().gpu_bytes == 48 << 30 and link.lender().ram_bytes == 0 and not link.lender().gpu_endpoint
+    # Oracle 3.0 on a PC that lends its card and its memory: no word on which is which.
+    link.info = dict(link.info, memory={"bytes": (8 << 30) + int((32 << 30) * 0.7), "kind": "gpu+ram",
+                                        "label": "RTX 4060 + memory", "ramBytes": 32 << 30})
+    old = link.lender()
+    assert old.gpu_bytes == 8 << 30 and old.ram_bytes == int((32 << 30) * 0.7)
+    assert not old.gpu_endpoint and not old.ram_first  # (it can only lend both, in its own order)
+    link.info = dict(link.info, memory={"bytes": 22 << 30, "kind": "cpu", "label": "processor and memory"})
+    assert link.lender().gpu_bytes == 0 and link.lender().ram_bytes == 22 << 30
+
+
+def test_a_connection_is_called_slow_only_after_a_few_measurements() -> None:
+    assert c.link_class(None, 0) == "" and c.link_class(0.4, 1) == "quick"
+    assert c.link_class(6.0, 1) == "" and c.link_class(6.0, 2, "quick") == "quick"  # (too early to say)
+    assert c.link_class(6.0, c.PING_MIN) == "slow"
+    # Between the two marks it keeps the class it had (no flapping).
+    assert c.link_class(2.0, 8, "slow") == "slow" and c.link_class(2.0, 8, "quick") == "quick"
+    assert c.link_class(2.0, 8) == "quick" and c.link_class(1.0, 8, "slow") == "quick"
+    assert "Wi-Fi" in c.link_text("PC", "slow", 6.24) and "6.2 ms" in c.link_text("PC", "slow", 6.24)
+    assert c.link_text("PC", "quick", 0.42) == "Quick connection (0.4 ms there and back)."
+    assert c.link_text("PC", "", 3.0) == "" and c.link_text("PC", "slow", None) == ""
+
+
+async def test_the_connection_to_a_machine_is_measured_and_a_slow_one_changes_the_plan(machine, monkeypatch) -> None:
+    mac = await machine("Mac mini", lend=True)
+    pc = await machine("Gaming PC")
+    await pair(pc, mac)
+    link = pc.cluster.links[mac.id]
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+    assert c.connect_ms("127.0.0.1", closed, tries=2, timeout=0.5) is None
+    took = c.connect_ms("127.0.0.1", mac.cluster.port)
+    assert took is not None and 0 <= took < 500
+    await wait_for(lambda: link._ping_task is None and link.pings)  # (the first poll measured it)
+    assert link.view(TAG)["link"] == "quick" and link.view(TAG)["delayMs"] == link.delay_ms
+    assert link.view(TAG)["linkText"].startswith("Quick connection")
+    # Wi-Fi: every measurement from now on takes 6 ms.
+    monkeypatch.setattr(c, "connect_ms", lambda *a, **k: 6.0)
+    before = pc.changes
+    for _ in range(c.PING_KEEP):
+        await link._ping()
+    assert link.link == "slow" and link.delay_ms == 6.0 and link.lender().slow_link
+    assert pc.changes == before + 1  # (told once: the models' settings are written again)
+    assert "Wi-Fi" in link.view(TAG)["linkText"]
