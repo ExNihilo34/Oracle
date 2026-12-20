@@ -58,10 +58,11 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
   });
 
   const searchInput = h('input', { type: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search' });
-  const clearBtn = iconButton('x', 'Clear search', { size: 14, cls: 'xs search-clear', onClick: () => { searchInput.value = ''; set({ search: '' }); searchInput.focus(); } });
+  const clearBtn = iconButton('x', 'Clear search', { size: 14, cls: 'xs search-clear', onClick: () => { searchInput.value = ''; search.classList.remove('has-text'); set({ search: '' }); searchInput.focus(); } });
   clearBtn.hidden = true;
   searchInput.addEventListener('input', () => {
     clearBtn.hidden = !searchInput.value;
+    search.classList.toggle('has-text', !!searchInput.value);
     set({ search: searchInput.value });
   });
   searchInput.addEventListener('keydown', (e) => {
@@ -69,10 +70,13 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
       e.stopPropagation();
       searchInput.value = '';
       clearBtn.hidden = true;
+      search.classList.remove('has-text');
       set({ search: '' });
     }
   });
-  const search = h('div', { class: 'search', role: 'search' }, icon('search', 16), searchInput, clearBtn);
+  // (Ctrl+K opens the quick jump, which finds chats too: its keys show in the empty box. Oracle 3.0)
+  const search = h('div', { class: 'search', role: 'search' }, icon('search', 16), searchInput,
+    h('span', { class: 'search-kbd', 'aria-hidden': 'true' }, kbd('mod', 'K')), clearBtn);
 
   // The names of chats are searched here, at once. The words inside them are searched by the PC
   // (Oracle 2.6), a moment after the last key: {q, hits}, or null while nothing was asked.
@@ -374,7 +378,6 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
 
   return {
     el,
-    focusSearch() { searchInput.focus(); },
     setCollapsedLabel(collapsed) {
       collapseBtn.setAttribute('aria-label', collapsed ? 'Open sidebar' : 'Close sidebar');
       collapseBtn.dataset.tip = collapsed ? 'Open sidebar' : 'Close sidebar';

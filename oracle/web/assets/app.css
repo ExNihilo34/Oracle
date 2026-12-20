@@ -37,6 +37,8 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
   --fs-12: 12px; --fs-13: 13px; --fs-14: 14px; --fs-15: 15px; --fs-16: 16px; --fs-20: 20px; --fs-24: 24px; --fs-30: 30px;
+  /* Message text: 16 px, or 15 / 18 px with Settings → Appearance → Text size (ui/appearance.js). */
+  --fs-msg: var(--fs-16);
 
   /* Space (4 px grid) */
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px; --s12: 48px; --s16: 64px;
@@ -66,6 +68,11 @@
 
   color-scheme: dark;
 }
+
+/* Settings → Appearance (Oracle 3.0, ui/appearance.js): classes on <html>, kept per device. */
+:root.text-small { --fs-msg: var(--fs-15); }
+:root.text-large { --fs-msg: 18px; }
+:root.chat-wide { --content-w: 960px; }
 
 @media (prefers-contrast: more) {
   :root {
@@ -430,6 +437,12 @@ ul, ol { margin: 0; padding: 0; }
 .search input:focus-visible { box-shadow: none; }
 .search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
 .search .search-clear { position: absolute; right: 4px; }
+/* The quick jump's keys (Oracle 3.0), quietly at the end of an empty, unfocused search box. */
+.search-kbd { position: absolute; right: 10px; pointer-events: none; font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); letter-spacing: 0.02em; opacity: 0.8; }
+.search:focus-within .search-kbd, .search.has-text .search-kbd { display: none; }
+@media (max-width: 899px), (hover: none) {
+  .search-kbd { display: none; }
+}
 
 .chat-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--s2) var(--s3); }
 .list-label {
@@ -910,12 +923,18 @@ ul, ol { margin: 0; padding: 0; }
 
 .msg { position: relative; }
 .msg + .msg { margin-top: var(--s6); }
+/* A message that arrives in a chat already on screen fades in (Oracle 3.0); a chat that opens shows at once. */
+.msg.is-entering { animation: msg-in var(--t-panel) var(--ease) both; }
+@keyframes msg-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .msg.is-entering { animation: none; }
+}
 .msg-user { display: flex; flex-direction: column; align-items: flex-end; gap: var(--s2); }
 .msg-user + .msg-assistant { margin-top: var(--s5); }
 .msg-assistant + .msg-user { margin-top: var(--s4); }
 .bubble {
   max-width: 80%; padding: 10px var(--s4); border-radius: 20px; background: var(--surface);
-  font-size: var(--fs-16); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text);
+  font-size: var(--fs-msg); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text);
 }
 .msg-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); max-width: 80%; }
 .msg-images img { width: 120px; height: 120px; object-fit: cover; border-radius: var(--r-lg); box-shadow: inset 0 0 0 1px var(--border); background: var(--surface); }
@@ -967,6 +986,10 @@ ul, ol { margin: 0; padding: 0; }
 }
 .msg-actions .icon-btn { width: 28px; height: 28px; border-radius: var(--r-sm); }
 .msg-actions .icon-btn .icon { width: 16px; height: 16px; }
+.msg-time { margin-left: var(--s2); flex: none; font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); font-feature-settings: "tnum"; white-space: nowrap; }
+.msg-time:empty { display: none; }
+.msg-time:not(:empty) + .msg-stats { margin-left: 0; }
+.msg-time:not(:empty) + .msg-stats:not(:empty)::before { content: "·"; margin: 0 0.5em; }
 .msg-stats { margin-left: var(--s2); font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); font-feature-settings: "tnum"; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 .msg-pending-dots { height: 26px; display: flex; align-items: center; }
@@ -985,14 +1008,14 @@ ul, ol { margin: 0; padding: 0; }
 
 /* Markdown ---------------------------------------------------------------------------------- */
 
-.md { font-size: var(--fs-16); line-height: 1.65; color: var(--text); overflow-wrap: anywhere; }
+.md { font-size: var(--fs-msg); line-height: 1.65; color: var(--text); overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p { margin: 0 0 var(--s4); }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-weight: 600; line-height: 1.35; margin: var(--s6) 0 var(--s3); color: var(--text); }
-.md h1 { font-size: var(--fs-20); }
-.md h2 { font-size: 17px; }
-.md h3, .md h4, .md h5, .md h6 { font-size: var(--fs-16); }
+.md h1 { font-size: calc(var(--fs-msg) + 4px); }
+.md h2 { font-size: calc(var(--fs-msg) + 1px); }
+.md h3, .md h4, .md h5, .md h6 { font-size: var(--fs-msg); }
 .md strong { font-weight: 600; }
 .md em { font-style: italic; }
 .md del { color: var(--text-secondary); }
@@ -1041,6 +1064,15 @@ ul, ol { margin: 0; padding: 0; }
   box-shadow: inset 0 -1px 0 var(--border);
 }
 .md-code-lang { font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); letter-spacing: 0.02em; }
+.md-code-tools { display: inline-flex; align-items: center; gap: 2px; }
+.md-code-wrap {
+  display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-sm); color: var(--text-tertiary);
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+@media (hover: hover) {
+  .md-code-wrap:hover { background: var(--hover); color: var(--text); }
+}
+.md-code-wrap[aria-pressed="true"] { color: var(--accent); }
 .md-code-copy {
   display: inline-flex; align-items: center; gap: var(--s1); height: 28px; padding: 0 var(--s2); border-radius: var(--r-sm);
   font-size: var(--fs-12); color: var(--text-secondary); font-weight: 500;
@@ -1055,6 +1087,8 @@ ul, ol { margin: 0; padding: 0; }
   display: block; padding: 0; background: none; box-shadow: none; border-radius: 0;
   font-size: 13.5px; line-height: 1.6; color: var(--text); white-space: pre; tab-size: 4; overflow-wrap: normal;
 }
+/* Long lines wrap: this device's choice (Settings → Appearance), or one block's own (its Wrap button). */
+:root.code-wrap .md-code:not([data-wrap="off"]) pre code, .md-code[data-wrap="on"] pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tk-k { color: var(--syntax-keyword); }
 .tk-s { color: var(--syntax-string); }
 .tk-n { color: var(--syntax-number); }
@@ -1130,6 +1164,82 @@ ul, ol { margin: 0; padding: 0; }
   box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--border);
   animation: dialog-in var(--t-panel) var(--ease);
 }
+/* Quick jump (Ctrl+K, Oracle 3.0, ui/palette.js): one search box for chats, projects and actions. */
+.palette {
+  position: fixed; z-index: 30; left: 50%; top: max(12vh, calc(var(--safe-top) + 24px)); transform: translateX(-50%);
+  width: min(620px, calc(100vw - 32px)); max-height: min(560px, calc(100% - 12vh - 32px));
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: var(--r-xl); background: var(--surface-raised); box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--border);
+  --ring-gap: var(--surface-raised);
+  animation: palette-in var(--t-menu) var(--ease);
+}
+@keyframes palette-in { from { opacity: 0; transform: translate(-50%, 4px); } to { opacity: 1; transform: translateX(-50%); } }
+.palette-search { flex: none; display: flex; align-items: center; gap: var(--s3); height: 56px; padding: 0 var(--s5); box-shadow: inset 0 -1px 0 var(--border); color: var(--text-tertiary); }
+.palette-input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; color: var(--text); font-size: var(--fs-16); }
+.palette-input::placeholder { color: var(--text-tertiary); }
+.palette-input:focus-visible { box-shadow: none; }
+.palette-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s1) var(--s2) var(--s2); overscroll-behavior: contain; scroll-padding: var(--s2); }
+.palette-group-label { padding: var(--s3) var(--s3) var(--s1); font-size: var(--fs-12); font-weight: 500; color: var(--text-tertiary); }
+.palette-item {
+  display: flex; align-items: center; gap: var(--s3); min-height: 40px; padding: 6px var(--s3); border-radius: var(--r-md);
+  cursor: pointer; font-size: var(--fs-14); color: var(--text-secondary);
+}
+.palette-item.is-active { background: var(--active); color: var(--text); }
+.palette-item-icon { flex: none; display: grid; place-items: center; width: 16px; color: var(--text-tertiary); }
+.palette-item.is-active .palette-item-icon { color: var(--text-secondary); }
+.palette-item-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: var(--s2); }
+.palette-item-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-item-meta { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-12); color: var(--text-tertiary); }
+.palette-item-tag { flex: none; padding: 1px var(--s2); border-radius: var(--r-pill); background: var(--accent-subtle); font-size: var(--fs-12); color: var(--accent); }
+.palette-item .kbd { flex: none; }
+.palette-empty { padding: var(--s8) var(--s4); text-align: center; font-size: var(--fs-14); color: var(--text-tertiary); }
+.palette-status { flex: none; padding: 0 var(--s5) var(--s2); font-size: var(--fs-12); color: var(--text-tertiary); }
+.palette-foot { flex: none; display: flex; gap: var(--s5); padding: var(--s2) var(--s5); box-shadow: inset 0 1px 0 var(--border); font-size: var(--fs-12); color: var(--text-tertiary); }
+.palette-foot > span { display: inline-flex; align-items: center; gap: var(--s1); }
+.palette-foot .kbd-key { min-width: 18px; height: 18px; padding: 0 4px; font-size: 11px; }
+@media (hover: none) {
+  .palette-item .kbd { display: none; }
+}
+@media (max-width: 899px) {
+  .palette { top: calc(var(--safe-top) + 8px); width: calc(100vw - 16px); max-height: min(70%, calc(100% - var(--safe-top) - 16px)); }
+  .palette-item { min-height: 48px; font-size: var(--fs-16); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .palette { animation: none; }
+}
+
+/* A key on the keyboard, drawn as a small keycap (keyboard shortcuts, the quick jump's foot). */
+.kbd-key {
+  display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: var(--r-sm);
+  background: var(--surface); box-shadow: inset 0 0 0 1px var(--border-strong), inset 0 -1px 0 var(--border-strong);
+  font-family: var(--font-mono); font-size: var(--fs-12); font-weight: 500; line-height: 1; color: var(--text-secondary);
+}
+
+/* Keyboard shortcuts (Ctrl+/, Oracle 3.0, ui/shortcuts.js). */
+.dialog.shortcuts { width: min(560px, calc(100vw - 32px)); }
+.dialog.shortcuts:focus-visible { box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--border); }
+.dialog.shortcuts .dialog-head > .icon { color: var(--text-secondary); }
+.shortcut-groups { display: grid; gap: var(--s5); margin-top: var(--s3); }
+.shortcut-group-label { margin-bottom: var(--s1); font-size: var(--fs-12); font-weight: 500; color: var(--text-tertiary); }
+.shortcut-rows { margin: 0; }
+.shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); min-height: 40px; box-shadow: inset 0 -1px 0 var(--border); }
+.shortcut-row:last-child { box-shadow: none; }
+.shortcut-row dt { min-width: 0; font-size: var(--fs-14); color: var(--text); }
+.shortcut-row dd { flex: none; display: inline-flex; align-items: center; gap: var(--s2); margin: 0; }
+.shortcut-combo { display: inline-flex; gap: var(--s1); }
+.shortcut-or { font-size: var(--fs-12); color: var(--text-tertiary); }
+
+/* Settings → Appearance: a small conversation that shows the text size and code lines as chosen. */
+.appearance-preview {
+  display: flex; flex-direction: column; gap: var(--s3); margin: 0 0 var(--s6); padding: var(--s4) var(--s5);
+  border-radius: var(--r-lg); background: var(--bg); box-shadow: inset 0 0 0 1px var(--border); overflow: hidden;
+}
+.appearance-preview-user { display: flex; justify-content: flex-end; }
+.appearance-preview .md p { margin: 0; }
+.appearance-preview-code { margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r-md); background: var(--code-bg); box-shadow: inset 0 0 0 1px var(--border); overflow-x: auto; }
+.appearance-preview-code code { font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--text-secondary); white-space: pre; }
+:root.code-wrap .appearance-preview-code code { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 @keyframes dialog-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)) scale(0.98); } to { opacity: 1; transform: translate(-50%, -50%); } }
 .dialog h2 { font-size: 17px; font-weight: 600; line-height: 1.35; margin-bottom: var(--s2); }
 .dialog p { font-size: var(--fs-14); color: var(--text-secondary); line-height: 1.55; overflow-wrap: anywhere; }
@@ -1725,6 +1835,10 @@ ul, ol { margin: 0; padding: 0; }
   .msg-actions .icon-btn::before { content: ""; position: absolute; inset: -4px; }
   .switch::before, .model-btn::before { content: ""; position: absolute; inset: -12px -4px; }
   .md-code-copy::before { content: ""; position: absolute; inset: -8px 0; }
+  /* (A code block clips what sticks out of it: its head is tall enough for the 44 px areas of Wrap and Copy.) */
+  .md-code-head { height: 44px; }
+  .md-code-wrap { position: relative; width: 44px; }
+  .md-code-wrap::before { content: ""; position: absolute; inset: -8px 0; }
   .settings-page .row .icon-btn.sm::before, .dl-slot .icon-btn.sm::before { content: ""; position: absolute; inset: -8px; }
   /* (Cancel download and Delete partial files on a model card; the wider gap keeps the area of
      "Delete partial files" off "Continue download".) */

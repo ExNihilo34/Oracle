@@ -604,10 +604,15 @@ function artifactCardHtml(title, lang, body, writing) {
     `<span class="art-card-open">Open</span></button></div>`;
 }
 
+// Long lines wrap when Settings → Appearance says so (the class "code-wrap" on <html>, ui/appearance.js);
+// the Wrap button of one block turns it the other way for that block (data-wrap, ui/appearance.js).
+const wrapsByDefault = () => !!globalThis.document?.documentElement?.classList?.contains('code-wrap');
+
 function codeBlockHtml(code, lang) {
   const label = lang ? escapeHtml(lang.toLowerCase()) : 'text';
   return `<div class="md-code"><div class="md-code-head"><span class="md-code-lang">${label}</span>` +
-    `<button type="button" class="md-code-copy" aria-label="Copy code">${icon('copy', 14)}<span>Copy</span></button></div>` +
+    `<span class="md-code-tools"><button type="button" class="md-code-wrap" aria-label="Wrap long lines" aria-pressed="${wrapsByDefault()}" data-tip="Wrap long lines">${icon('wrap', 14)}</button>` +
+    `<button type="button" class="md-code-copy" aria-label="Copy code">${icon('copy', 14)}<span>Copy</span></button></span></div>` +
     `<pre><code>${highlight(code, lang)}</code></pre></div>`;
 }
 

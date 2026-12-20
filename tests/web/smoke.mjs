@@ -28,7 +28,7 @@
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
 // (setup, elsewhere, app, behaviour, reveal, conflict, updates, problems, paired, phone, tools, projects,
-// effort, queue, v21, voice, actions, talk, council, folders, own, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// effort, queue, v21, voice, actions, talk, council, folders, own, polish, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
 // ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
 // and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px;
 // ORACLE_EFFORT_DESKTOP and ORACLE_EFFORT_PHONE for the thinking part; ORACLE_SCREEN_DESKTOP and
@@ -538,7 +538,7 @@ async function desktopApp(browser, base) {
   await step(page, P, 'settings tabs', async () => {
     await page.locator('.account-row').click();
     await page.locator('.settings').waitFor();
-    for (const tab of ['general', 'personality', 'models', 'iphone', 'machines', 'remote', 'engine', 'logs', 'about']) {
+    for (const tab of ['general', 'appearance', 'personality', 'models', 'iphone', 'machines', 'remote', 'engine', 'logs', 'about']) {
       await page.locator(`.settings-tab[data-tab="${tab}"]`).click();
       await page.waitForURL(new RegExp(`#/settings/${tab}`));
       await page.locator('.settings-page h1').first().waitFor();
@@ -1643,7 +1643,7 @@ async function desktopBehaviour(browser, base) {
     assert(info.scroll[0] === info.scroll[1], `General scrolls although it fits (${info.scroll[0]} of ${info.scroll[1]})`);
     await page.locator('.settings-tab[data-tab="general"]').focus();
     await page.keyboard.press('ArrowDown');
-    assert(await focusIs(page, '.settings-tab[data-tab="personality"]'), 'Arrow Down does not move to the next tab');
+    assert(await focusIs(page, '.settings-tab[data-tab="appearance"]'), 'Arrow Down does not move to the next tab');
     await page.keyboard.press('End');
     assert(await focusIs(page, '.settings-tab[data-tab="about"]'), 'End does not move to the last tab');
   });
@@ -1670,11 +1670,14 @@ async function desktopBehaviour(browser, base) {
     await page.locator('.banner').waitFor({ state: 'hidden', timeout: 15000 });
     con.allow.pop();
     await page.waitForTimeout(300);
+    // (Since 3.0 the background animation is in Settings → Appearance.)
+    await openSettingsTab(page, 'appearance');
     await page.getByRole('radiogroup', { name: 'Background animation' }).getByRole('radio', { name: 'Off' }).click();
     await page.waitForFunction(() => fetch('/api/settings').then((r) => r.json()).then((s) => s.digitalRain === false));
     assert(stale.length === 0, 'after reconnecting the page still sent settings the PC no longer knew');
     // (b) A restart the page did not notice: the change is made to the settings as they are now.
     con.allow.push(/status of 409/);
+    await openSettingsTab(page, 'general');
     await previewHelper(base, 'restart');
     await page.getByRole('switch', { name: 'Open chat at startup' }).click();
     await page.waitForFunction(() => fetch('/api/settings').then((r) => r.json()).then((s) => s.openChatOnStartup === true), null, { timeout: 5000 });
@@ -2738,7 +2741,8 @@ async function realGateway(browser, python) {
   await step(page, P, 'the chat and a changed setting are still there after a reload', async () => {
     await page.locator('.account-row').click();
     await page.locator('.settings').waitFor();
-    // The background animation: Quiet at first, and its canvas is in the main pane.
+    // The background animation: Quiet at first, and its canvas is in the main pane (Settings → Appearance since 3.0).
+    await page.locator('.settings-tab[data-tab="appearance"]').click();
     assert(await page.locator('.main').getAttribute('data-rain') === 'quiet', 'the background animation is not at Quiet at first');
     await page.getByRole('radiogroup', { name: 'Background animation' }).getByRole('radio', { name: 'Full' }).click();
     await page.waitForFunction(() => fetch('/api/settings').then((r) => r.json()).then((s) => s.digitalRain === true && s.rainStrength === 'full'));
@@ -2915,7 +2919,7 @@ async function phone(browser, base, P = 'phone') {
     await page2.locator('.settings').waitFor();
     await page2.waitForTimeout(350);
     await shot(page2, P, 'settings');
-    for (const tab of ['general', 'personality', 'models', 'iphone', 'remote', 'engine', 'logs', 'about']) {
+    for (const tab of ['general', 'appearance', 'personality', 'models', 'iphone', 'remote', 'engine', 'logs', 'about']) {
       await page2.locator(`.settings-tab[data-tab="${tab}"]`).tap();
       await page2.locator('.settings.show-page .settings-page h1').first().waitFor();
       await page2.waitForTimeout(tab === 'iphone' || tab === 'logs' ? 700 : 300);
@@ -6368,6 +6372,381 @@ async function ownPart(browser, base, P) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Oracle 3.0 look and usability: the quick jump (Ctrl+K), the keyboard shortcuts, Alt+↑/↓, a draft
+// per chat, Settings → Appearance, Download as Markdown, wrapping code, the time of each reply
+// ---------------------------------------------------------------------------------------------
+
+const paletteBox = (page) => page.locator('.palette');
+const paletteLabels = (page) => page.locator('.palette .palette-item-label').allInnerTexts();
+const paletteGroups = (page) => page.locator('.palette .palette-group-label').allInnerTexts();
+const paletteActive = (page) => page.locator('.palette .palette-item.is-active .palette-item-label').innerText();
+const storedDrafts = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('oracle.drafts') || '{}'));
+const chatTitleShown = async (page) => (await page.locator('.topbar-title').innerText()).trim();
+
+/** Open a chat from the sidebar (the drawer on a phone) and wait until it is shown. */
+async function openChatNamed(page, title, phone) {
+  if (phone) {
+    await page.locator('.topbar').getByRole('button', { name: 'Open chats' }).tap();
+    await page.locator('.app.drawer-open').waitFor();
+    await page.waitForTimeout(350);
+    await page.locator('.chat-link', { hasText: title }).first().tap();
+    await page.locator('.app:not(.drawer-open)').waitFor();
+  } else {
+    await page.locator('.chat-link', { hasText: title }).first().click();
+  }
+  await until(async () => (await chatTitleShown(page)) === title, `“${title}” to open`);
+  await composer(page).waitFor();
+}
+
+/** A new chat with its button: the sidebar's on a computer, the top bar's on a phone. */
+async function newChatButton(page, phone) {
+  if (phone) await page.locator('.topbar').getByRole('button', { name: 'New chat' }).tap();
+  else await page.locator('.sidebar .nav-row', { hasText: 'New chat' }).click();
+  await page.waitForURL(/#\/new/);
+  await until(async () => (await chatTitleShown(page)) === '', 'the new chat to be shown');
+  await composer(page).waitFor();
+}
+
+/** One page of Settings, the way a person gets there (the drawer's account row on a phone). */
+async function toSettingsPage(page, tab, phone) {
+  if (!phone) {
+    await openSettingsTab(page, tab);
+    return;
+  }
+  await page.locator('.topbar').getByRole('button', { name: 'Open chats' }).tap();
+  await page.locator('.app.drawer-open').waitFor();
+  await page.waitForTimeout(350);
+  await page.locator('.account-row').tap();
+  await page.locator(`.settings-tab[data-tab="${tab}"]`).tap();
+  await page.locator('.settings.show-page .settings-page h1').first().waitFor();
+}
+
+async function leaveSettings(page, phone) {
+  if (phone) await page.locator('.settings').getByRole('button', { name: 'Done' }).tap();
+  else await page.keyboard.press('Escape');
+  await page.locator('.settings').waitFor({ state: 'hidden' });
+  await composer(page).waitFor();
+}
+
+/** From now on the page counts the messages drawn fading in (class is-entering), in window.__entering. */
+async function countEntering(page) {
+  await page.evaluate(() => {
+    window.__entering = 0;
+    const seen = new WeakSet();
+    const note = (el) => {
+      if (el.nodeType === 1 && el.matches('.msg.is-entering') && !seen.has(el)) { seen.add(el); window.__entering++; }
+    };
+    new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.type === 'attributes') note(r.target);
+        for (const n of r.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          note(n);
+          n.querySelectorAll('.msg.is-entering').forEach(note);
+        }
+      }
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+  });
+}
+
+async function polishPart(browser, base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = effortSizes();
+  const ctx = await browser.newContext({ ...(phone ? sizes.phone : sizes.desktop), acceptDownloads: true });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const S = `${P}-polish`;
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const LISBON = 'Plan a weekend in Lisbon';
+  const TRANSFORMERS = 'Explain how transformers work';
+
+  await selectModel(base, GEMMA);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+
+  if (!phone) {
+    await step(page, P, 'polish: Ctrl+K opens the quick jump (recent chats, actions); a few letters find a chat; Enter opens it', async () => {
+      const hint = page.locator('.sidebar .search-kbd');
+      assert(await hint.isVisible() && (await hint.innerText()).trim() === 'Ctrl K', 'the sidebar\'s search box doesn\'t show “Ctrl K”');
+      await page.keyboard.press('Control+k');
+      await paletteBox(page).waitFor();
+      assert(await focusIs(page, '.palette-input'), 'the quick jump\'s box doesn\'t have the keyboard');
+      const groups = await paletteGroups(page);
+      assert(groups[0] === 'Recent chats' && groups.includes('Actions'), `the quick jump opens with ${groups.join(', ')}`);
+      const labels = await paletteLabels(page);
+      assert(labels.includes(TRANSFORMERS) && labels.includes('New chat') && labels.includes('Keyboard shortcuts'), `the quick jump lists ${labels.join(', ')}`);
+      await shot(page, S, '1-quick-jump');
+      await page.keyboard.type('lisb');
+      await until(async () => (await paletteActive(page)) === LISBON, 'the Lisbon chat to come first');
+      await shot(page, S, '2-typed');
+      await page.keyboard.press('Enter');
+      await paletteBox(page).waitFor({ state: 'detached' });
+      await until(async () => (await chatTitleShown(page)) === LISBON, 'the Lisbon chat to open');
+      // The same keys close it again, and so does Esc.
+      await page.keyboard.press('Control+k');
+      await paletteBox(page).waitFor();
+      await page.keyboard.press('Control+k');
+      await paletteBox(page).waitFor({ state: 'detached' });
+      await page.keyboard.press('Control+k');
+      await paletteBox(page).waitFor();
+      await page.keyboard.press('Escape');
+      await paletteBox(page).waitFor({ state: 'detached' });
+    });
+
+    await step(page, P, 'polish: the quick jump finds words inside chats, and lists actions, models and pages of Settings', async () => {
+      await page.keyboard.press('Control+k');
+      await paletteBox(page).waitFor();
+      await until(() => focusIs(page, '.palette-input'), 'the quick jump\'s box to have the keyboard');
+      await page.keyboard.type('chickpea');
+      await page.locator('.palette .palette-group-label', { hasText: 'Found in your chats' }).waitFor({ timeout: 8000 });
+      const found = page.locator('.palette .palette-item', { hasText: 'Recipe ideas for dinner' });
+      assert((await found.locator('.palette-item-meta').innerText()).toLowerCase().includes('chickpea'), 'the passage shown has no “chickpea” in it');
+      await shot(page, S, '3-found-inside');
+      const box = page.locator('.palette-input');
+      await box.fill('appearance');
+      await until(async () => (await paletteLabels(page)).includes('Settings: Appearance'), '“Settings: Appearance” to be listed');
+      assert((await paletteLabels(page)).includes('Change text size or chat width'), 'the Appearance action is missing');
+      await box.fill('gemma');
+      const inUse = page.locator('.palette .palette-item', { hasText: 'Use Gemma 4 12B' });
+      await inUse.waitFor();
+      assert((await inUse.locator('.palette-item-tag').innerText()).trim() === 'In use', 'the model in use is not marked');
+      await box.fill('zzqx');
+      await page.locator('.palette .palette-empty', { hasText: 'Nothing matches “zzqx”.' }).waitFor({ timeout: 8000 });
+      await page.keyboard.press('Escape');
+      await paletteBox(page).waitFor({ state: 'detached' });
+    });
+
+    await step(page, P, 'polish: Ctrl+/ lists the keyboard shortcuts; the quick jump and Settings → General open the list too', async () => {
+      const sheet = page.locator('.dialog.shortcuts');
+      await page.keyboard.press('Control+/');
+      await sheet.waitFor();
+      const text = await sheet.innerText();
+      for (const words of ['Quick jump', 'New chat', 'Previous or next chat', 'Message box', 'Stop the reply']) {
+        assert(text.includes(words), `the list has no “${words}”`);
+      }
+      await shot(page, S, '4-shortcuts');
+      await page.keyboard.press('Control+/');
+      await sheet.waitFor({ state: 'detached' });
+      await page.keyboard.press('Control+k');
+      await paletteBox(page).waitFor();
+      await until(() => focusIs(page, '.palette-input'), 'the quick jump\'s box to have the keyboard');
+      await page.keyboard.type('shortcuts');
+      await until(async () => (await paletteActive(page)) === 'Keyboard shortcuts', '“Keyboard shortcuts” to come first');
+      await page.keyboard.press('Enter');
+      await sheet.waitFor();
+      assert(!(await paletteBox(page).count()), 'the quick jump stayed open');
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'detached' });
+      await openSettingsTab(page, 'general');
+      await page.locator('.settings-page .row', { hasText: 'Keyboard shortcuts' }).getByRole('button', { name: 'Show' }).click();
+      await sheet.waitFor();
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'detached' });
+      await leaveSettings(page, false);
+      await openChatNamed(page, LISBON, false);
+    });
+
+    await step(page, P, 'polish: Alt+↓ and Alt+↑ open the next and the previous chat of the list, without the messages fading in', async () => {
+      const ids = await page.evaluate(() => [...new Set([...document.querySelectorAll('.sidebar .chat-list .chat-row[data-id]')].map((r) => r.dataset.id))]);
+      const here = chatIdOf(page);
+      const at = ids.indexOf(here);
+      assert(at >= 0 && at < ids.length - 1, `the open chat is number ${at} of ${ids.length} in the list`);
+      await countEntering(page);
+      await page.keyboard.press('Alt+ArrowDown');
+      await until(async () => chatIdOf(page) === ids[at + 1], 'the next chat to open');
+      await page.keyboard.press('Alt+ArrowUp');
+      await until(async () => chatIdOf(page) === here, 'the chat before to open again');
+      await until(async () => (await chatTitleShown(page)) === LISBON, 'the Lisbon chat to be shown');
+      const entered = await page.evaluate(() => window.__entering);
+      assert(entered === 0, `opening a chat faded ${entered} of its messages in`);
+    });
+  } else {
+    await step(page, P, 'polish: a phone shows no keyboard hints, also in the quick jump (a keyboard on an iPad)', async () => {
+      await page.locator('.topbar').getByRole('button', { name: 'Open chats' }).tap();
+      await page.locator('.app.drawer-open').waitFor();
+      await page.waitForTimeout(350);
+      assert(!(await page.locator('.sidebar .search-kbd').isVisible()), 'the search box shows “Ctrl K” on a phone');
+      const { width, height } = page.viewportSize();
+      await page.locator('.drawer-scrim').click({ position: { x: width - 20, y: height / 2 } });
+      await page.locator('.app:not(.drawer-open)').waitFor();
+      await page.keyboard.press('Control+k');
+      await paletteBox(page).waitFor();
+      assert(!(await page.locator('.palette .palette-foot').count()), 'the quick jump explains its keys on a phone');
+      assert(!(await page.locator('.palette .palette-item .kbd').first().isVisible()), 'the quick jump shows keys on a phone');
+      const h = await page.locator('.palette .palette-item').first().evaluate((el) => el.getBoundingClientRect().height);
+      assert(h >= 44, `a row of the quick jump is ${Math.round(h)} px high`);
+      await shot(page, S, '1-quick-jump');
+      await page.keyboard.press('Escape');
+      await paletteBox(page).waitFor({ state: 'detached' });
+      await toSettingsPage(page, 'general', true);
+      assert(!(await page.locator('.settings-page .row', { hasText: 'Keyboard shortcuts' }).count()), 'Settings → General offers keyboard shortcuts on a phone');
+      await leaveSettings(page, true);
+      await openChatNamed(page, LISBON, true);
+    });
+  }
+
+  await step(page, P, 'polish: what is typed in the box stays with its chat, also after a reload, and goes once it is sent', async () => {
+    const lisbon = chatIdOf(page);
+    const words = 'Add a fado evening on Saturday';
+    await composer(page).fill(words);
+    await openChatNamed(page, TRANSFORMERS, phone); // (at once: leaving the chat keeps what was typed)
+    assert(await composer(page).inputValue() === '', `the other chat's box holds “${await composer(page).inputValue()}”`);
+    await openChatNamed(page, LISBON, phone);
+    assert(await composer(page).inputValue() === words, 'the words typed were not kept with their chat');
+    assert((await storedDrafts(page))[`chat:${lisbon}`]?.t === words, 'the draft is not kept on this device');
+    await page.reload();
+    await composer(page).waitFor();
+    await until(async () => (await composer(page).inputValue()) === words, 'the draft to come back after a reload');
+    await shot(page, S, '5-draft');
+    await countEntering(page);
+    await tap(page.locator(SEND));
+    await waitReplyDone(page);
+    assert(await composer(page).inputValue() === '', 'the box still holds the message that was sent');
+    assert(!(`chat:${lisbon}` in await storedDrafts(page)), 'the message that was sent is still kept as a draft');
+    const entered = await page.evaluate(() => window.__entering);
+    assert(entered >= 1 && entered <= 2, `${entered} messages faded in (the question and its reply should)`);
+    await page.waitForFunction(() => !document.querySelector('.msg.is-entering'), null, { timeout: 3000 });
+  });
+
+  await step(page, P, 'polish: a new chat keeps a draft of its own, and the chat it becomes keeps the next one', async () => {
+    const words = 'Ideas for a birthday dinner';
+    await newChatButton(page, phone);
+    await composer(page).fill(words);
+    await openChatNamed(page, LISBON, phone);
+    assert(await composer(page).inputValue() === '', 'a chat shows the new chat\'s draft');
+    await newChatButton(page, phone);
+    assert(await composer(page).inputValue() === words, 'the new chat\'s draft was lost');
+    await tap(page.locator(SEND));
+    await page.waitForURL(/#\/chat\//);
+    await waitReplyDone(page);
+    assert(await composer(page).inputValue() === '', 'the box still holds the message that was sent');
+    assert(!('new' in await storedDrafts(page)), 'the message that was sent is still kept as the new chat\'s draft');
+    const made = chatIdOf(page);
+    await composer(page).fill('And a cake?');
+    await newChatButton(page, phone);
+    assert(await composer(page).inputValue() === '', 'a new chat starts with words in its box');
+    await page.goBack();
+    await until(async () => chatIdOf(page) === made, 'the chat that was just made to open again');
+    await until(async () => (await composer(page).inputValue()) === 'And a cake?', 'its draft to come back');
+    await composer(page).fill('');
+  });
+
+  await step(page, P, 'polish: Download as Markdown (in the chat\'s menu) saves the conversation as a file', async () => {
+    await openChatNamed(page, TRANSFORMERS, phone);
+    if (phone) await page.locator('.topbar-title').tap();
+    else await page.locator('.topbar').getByRole('button', { name: 'Chat options' }).click();
+    const item = page.locator('.popover, .sheet').getByRole('menuitem', { name: 'Download as Markdown' });
+    await item.waitFor();
+    await shot(page, S, '6-menu');
+    const [file] = await Promise.all([page.waitForEvent('download'), tap(item)]);
+    assert(file.suggestedFilename() === `${TRANSFORMERS}.md`, `the file is called “${file.suggestedFilename()}”`);
+    const text = fs.readFileSync(await file.path(), 'utf8');
+    assert(text.startsWith(`# ${TRANSFORMERS}\n`), `the file starts ${JSON.stringify(text.slice(0, 60))}`);
+    for (const want of ['**You**', 'Can you explain how transformers work, in simple words?', '**Oracle** (Gemma 4 12B)', '**Attention.**']) {
+      assert(text.includes(want), `the file has no ${JSON.stringify(want)}`);
+    }
+    assert(!text.includes('The user wants me to think this through'), 'the file has the model\'s thinking in it');
+    if (!phone) {
+      // The quick jump offers it for the open chat too.
+      await page.keyboard.press('Control+k');
+      await paletteBox(page).waitFor();
+      await until(() => focusIs(page, '.palette-input'), 'the quick jump\'s box to have the keyboard');
+      await page.keyboard.type('download');
+      await until(async () => (await paletteActive(page)) === 'Download this chat as Markdown', 'the download to come first');
+      const [again] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Enter')]);
+      assert(again.suggestedFilename() === `${TRANSFORMERS}.md`, `the quick jump's file is called “${again.suggestedFilename()}”`);
+    }
+  });
+
+  await step(page, P, 'polish: each reply shows when it was written', async () => {
+    const time = page.locator('.msg-assistant .msg-time').first();
+    const text = (await time.innerText()).trim();
+    assert(/\d{1,2}:\d{2}/.test(text), `the time reads “${text}”`);
+    const full = (await time.getAttribute('data-tip')) || '';
+    assert(full.length > text.length && /\d{4}/.test(full), `the time's full date reads “${full}”`);
+    assert(!Number.isNaN(Date.parse(await time.getAttribute('datetime'))), 'the time has no machine-readable date');
+  });
+
+  await step(page, P, 'polish: Settings → Appearance makes the text larger and the chat wider, on this device only', async () => {
+    await toSettingsPage(page, 'appearance', phone);
+    const settingsPage = page.locator('.settings-page');
+    assert(await settingsPage.locator('.appearance-preview').count() === 1, 'there is no preview');
+    const everywhere = settingsPage.locator('.group', { hasText: 'On all your devices' });
+    assert(await everywhere.locator('[role="radiogroup"][aria-label="Background animation"]').count() === 1, 'Background animation is not under Appearance');
+    await tap(page.getByRole('radiogroup', { name: 'Text size' }).getByRole('radio', { name: 'Large' }));
+    if (!phone) await tap(page.getByRole('radiogroup', { name: 'Chat width' }).getByRole('radio', { name: 'Wide' }));
+    assert(await page.evaluate(() => document.documentElement.classList.contains('text-large')), 'Large is not shown at once');
+    if (phone) {
+      const h = await page.getByRole('radiogroup', { name: 'Text size' }).evaluate((el) => el.getBoundingClientRect().height);
+      assert(h >= 44, `the Text size buttons are ${Math.round(h)} px high`);
+    }
+    await shot(page, S, '7-appearance');
+    await leaveSettings(page, phone);
+    await openChatNamed(page, TRANSFORMERS, phone);
+    const size = await page.locator('.msg-assistant .msg-body').first().evaluate((el) => getComputedStyle(el).fontSize);
+    assert(size === '18px', `the replies are ${size} with Large text`);
+    if (!phone) {
+      const w = await page.locator('.thread').evaluate((el) => el.getBoundingClientRect().width);
+      assert(Math.round(w) === 960, `the chat is ${Math.round(w)} px wide with Wide`);
+    }
+    await shot(page, S, '8-larger');
+    await page.reload();
+    await composer(page).waitFor();
+    assert(await page.evaluate(() => document.documentElement.classList.contains('text-large')), 'Large text was gone after a reload');
+    const settings = await (await fetch(`${base}/api/settings`)).json();
+    assert(!('textSize' in settings) && !('chatWidth' in settings), 'the text size went to the PC');
+    const other = await browser.newContext(sizes.desktop);
+    const page2 = await other.newPage();
+    await page2.goto(`${base}/?as=pc`);
+    await composer(page2).waitFor();
+    assert(!(await page2.evaluate(() => document.documentElement.classList.contains('text-large'))), 'another device got the larger text too');
+    await other.close();
+    await page.evaluate(() => { localStorage.removeItem('oracle.textSize'); localStorage.removeItem('oracle.chatWidth'); });
+    await page.reload();
+    await composer(page).waitFor();
+  });
+
+  await step(page, P, 'polish: Wrap on a code block wraps its long lines; Appearance makes wrapping the default', async () => {
+    await openChatNamed(page, 'Fix the bug in my Python script', phone);
+    const blocks = page.locator('.msg-assistant .md-code');
+    await blocks.first().waitFor();
+    assert(await blocks.count() === 2, `the reply has ${await blocks.count()} code blocks`);
+    const ws = (i) => blocks.nth(i).locator('pre code').evaluate((el) => getComputedStyle(el).whiteSpace);
+    const pressed = (i) => blocks.nth(i).locator('.md-code-wrap').getAttribute('aria-pressed');
+    assert(await ws(0) === 'pre' && await pressed(0) === 'false', 'a code block wraps before anyone asked');
+    await blocks.nth(0).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    if (phone) {
+      const hit = await hitSize(page, '.md-code-wrap');
+      assert(hit && hit.w >= 44 && hit.h >= 44, `the Wrap button reacts to ${hit?.w}x${hit?.h} px`);
+    }
+    await tap(blocks.nth(0).locator('.md-code-wrap'));
+    assert(await ws(0) === 'pre-wrap' && await pressed(0) === 'true', 'Wrap did not wrap the block');
+    assert(await ws(1) === 'pre', 'Wrap changed the other block too');
+    await shot(page, S, '9-code');
+    await tap(blocks.nth(0).locator('.md-code-wrap'));
+    assert(await ws(0) === 'pre' && await pressed(0) === 'false', 'a second press did not undo it');
+    await toSettingsPage(page, 'appearance', phone);
+    await tap(page.getByRole('radiogroup', { name: 'Long code lines' }).getByRole('radio', { name: 'Wrap' }));
+    await leaveSettings(page, phone);
+    await openChatNamed(page, 'Fix the bug in my Python script', phone);
+    await blocks.first().waitFor();
+    assert(await ws(0) === 'pre-wrap' && await ws(1) === 'pre-wrap', 'Wrap in Appearance did not wrap the code blocks');
+    assert(await pressed(1) === 'true', 'the Wrap buttons don\'t say that their blocks wrap');
+    await blocks.nth(1).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await tap(blocks.nth(1).locator('.md-code-wrap'));
+    assert(await ws(1) === 'pre' && await ws(0) === 'pre-wrap', 'one block could not be set back to scrolling');
+    await page.evaluate(() => localStorage.removeItem('oracle.codeWrap'));
+  });
+
+  if (con.errors.length) failures.push(`${P} polish: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
   for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real|screen)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
@@ -6492,6 +6871,11 @@ async function main() {
       log('Oracle\'s own tools (the PC and a paired phone): the switches, a program that asks first, reminders, search inside chats');
       await ownPart(browser, await preview([]), 'desktop');
       await ownPart(browser, await preview([]), 'phone');
+    }
+    if (wanted('polish')) {
+      log('Oracle 3.0 look and usability (desktop and paired phone): quick jump, shortcuts, drafts, Appearance, download, code wrap');
+      await polishPart(browser, await preview([]), 'desktop');
+      await polishPart(browser, await preview([]), 'phone');
     }
     if (wanted('screen')) {
       log('Screen control (the PC\'s app window and a paired device, desktop and phone): Settings, the switch, a run');

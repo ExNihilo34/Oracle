@@ -1,5 +1,6 @@
 // Settings: a centred dialog with a left nav on desktop; a full-screen sheet with a grouped list on
-// phones. Pages: General, Models (installed, per-model settings, folders, Download), Council (the
+// phones. Pages: General, Appearance (text size, chat width, long code lines and the background
+// animation; ui/appearance.js), Models (installed, per-model settings, folders, Download), Council (the
 // seats of each council style, ui/councilsettings.js; only with "council" in Status.features), Tools
 // (web search, and screen control from ui/screenbar.js; only with "tools" in Status.features),
 // Folders (the folders Oracle may work in, ui/workfolders.js; only with "folders" there), Memory
@@ -10,7 +11,7 @@
 // On a paired device (not the PC itself) the controls only the PC may use are left out, with one
 // short line saying where to change them instead (see access.js for the list).
 import { api } from '../api.js';
-import { h, icon, mark, iconButton, switchControl, segmented, radioKeys, progressBar, setProgress, keepFocus, fmtBytes, fmtGB, timeAgo, copyText, pct, isPhone, metaLine, fitInfo, storage } from './dom.js';
+import { h, icon, mark, iconButton, switchControl, segmented, radioKeys, progressBar, setProgress, keepFocus, fmtBytes, fmtGB, timeAgo, copyText, pct, isPhone, metaLine, fitInfo, storage, isMac, coarsePointer } from './dom.js';
 import { state, set, on, navigate } from './store.js';
 import { openModal, openMenu, confirmDialog, promptDialog, choiceDialog } from './overlay.js';
 import { toast } from './toasts.js';
@@ -32,6 +33,9 @@ import { Speaker } from './speaker.js';
 import { renderMarkdown } from '../markdown.js';
 import { UPDATE_MODES, updateLine, updateKey } from './updates.js';
 import { machineState, memoryText, osName, poolLine, poolSegments, countdown, codeDigits, formatCodeInput, PLACEMENTS, placementText } from './machinestate.js';
+import { appearance, setAppearance, TEXT_SIZES, CHAT_WIDTHS, CODE_WRAPS } from './appearance.js';
+import { clearDrafts } from './drafts.js';
+import { openShortcuts } from './shortcuts.js';
 
 /** Oracle runs on a Mac (status.app.os): the few words that differ from a Windows PC. */
 const hostIsMac = () => state.status?.app?.os === 'darwin';
@@ -44,6 +48,7 @@ const VC_REDIST_URL = 'https://aka.ms/vc14/vc_redist.x64.exe';
 
 export const TABS = [
   { id: 'general', label: 'General', icon: 'sliders' },
+  { id: 'appearance', label: 'Appearance', icon: 'appearance' },
   { id: 'personality', label: 'Personality', icon: 'chat' },
   { id: 'models', label: 'Models', icon: 'cube' },
   { id: 'council', label: 'Council', icon: 'council', feature: 'council' },
@@ -257,12 +262,6 @@ function generalPage() {
   const openAs = segmented([{ value: 'app', label: 'App window' }, { value: 'browser', label: 'Browser tab' }], s.openAs || 'app',
     (v) => saveSettings({ openAs: v }).catch(() => openAs.setValue(state.settings?.openAs || 'app')), { label: 'Open Oracle as' });
 
-  const rainNow = () => (state.settings?.digitalRain === false ? 'off' : state.settings?.rainStrength === 'full' ? 'full' : 'quiet');
-  const rain = segmented([{ value: 'off', label: 'Off' }, { value: 'quiet', label: 'Quiet' }, { value: 'full', label: 'Full' }], rainNow(),
-    (v) => saveSettings(v === 'off' ? { digitalRain: false } : { digitalRain: true, rainStrength: v })
-      .then(() => { storage('digitalRain', v === 'off' ? '0' : '1'); if (v !== 'off') storage('rainStrength', v); })
-      .catch(() => rain.setValue(rainNow())), { label: 'Background animation' });
-
   const el = h('div', {}, pageHead('General'),
     group('Profile', [row({ label: 'Your name', id: 'set-name', desc: 'Used in the greeting on a new chat.', control: nameInput, cls: 'wrap-control' })]),
     group(`On your ${hostWord()}`, [
@@ -271,10 +270,10 @@ function generalPage() {
       row({ label: 'Open Oracle as', desc: 'An app window has no browser toolbars.', control: openAs, cls: 'wrap-control' }),
     ], { note: isRemoteClient() ? pcOnlyNote(`You can change “${loginLabel()}” on the ${hostWord()} running Oracle.`) : undefined }),
     group('Chat', [
+      coarsePointer() ? null : row({ label: 'Keyboard shortcuts', desc: `Press ${shortcutWords('/')} any time to see them, or ${shortcutWords('K')} to jump anywhere.`, control: shortcutsButton() }),
       row({ label: 'Enter to send', desc: s.sendWithEnter === false ? 'Press Ctrl+Enter to send. Enter adds a new line.' : 'Shift+Enter adds a new line.', control: switchControl(s.sendWithEnter !== false, (v, sw) => {
         saveSettings({ sendWithEnter: v }).then(() => { sw.closest('.row').querySelector('.row-desc').textContent = v ? 'Shift+Enter adds a new line.' : 'Press Ctrl+Enter to send. Enter adds a new line.'; }).catch(() => sw.setAttribute('aria-checked', String(!v)));
       }, 'Enter to send') }),
-      row({ label: 'Background animation', desc: 'Falling green glyphs around the chat, never behind text.', control: rain }),
     ]));
 
   if (isRemoteClient()) {
@@ -283,12 +282,53 @@ function generalPage() {
       const ok = await confirmDialog({ title: 'Sign out of this device?', message: 'You’ll need a new pairing code from your PC to use Oracle here again.', confirm: 'Sign out', danger: true });
       if (!ok) return;
       try { await api.post('/api/logout', {}); } catch { /* signed out anyway */ }
+      clearDrafts(); // (words typed on this device and not sent go with it)
       location.hash = '';
       location.reload();
     });
     el.appendChild(group('This device', [row({ label: state.auth.device?.name || 'This device', desc: 'Connected to your PC with a pairing code.', control: out })]));
   }
   return el;
+}
+
+/** A shortcut with the modifier key, as written in a sentence: "Ctrl+K", or "⌘K" on a Mac. */
+const shortcutWords = (key) => (isMac ? `⌘${key}` : `Ctrl+${key}`);
+
+function shortcutsButton() {
+  const btn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, icon('keyboard', 14), 'Show');
+  btn.addEventListener('click', () => openShortcuts());
+  return btn;
+}
+
+// ---- Appearance (Oracle 3.0) -------------------------------------------------------------------
+// Text size, chat width and long code lines are this device's own (ui/appearance.js, localStorage):
+// a phone and a big monitor want different things. The background animation is a setting of the
+// PC, as before (and the page keeps a copy in localStorage for the sign-in screen).
+
+function appearancePage() {
+  const a = appearance();
+  const preview = h('div', { class: 'appearance-preview', 'aria-hidden': 'true' },
+    h('div', { class: 'appearance-preview-user' }, h('span', { class: 'bubble' }, 'What should I cook tonight?')),
+    h('div', { class: 'md' }, h('p', {}, 'Something quick: a ', h('strong', {}, 'lemon and garlic pasta'), ' takes about 15 minutes and needs only what most kitchens have.')),
+    h('pre', { class: 'appearance-preview-code' }, h('code', {}, 'boil(water); add(pasta); zest(lemon); fry(garlic, olive_oil); toss(everything, parmesan, black_pepper);')));
+  const choice = (name, options, label) => segmented(options, a[name], (v) => setAppearance(name, v), { label });
+
+  const rainNow = () => (state.settings?.digitalRain === false ? 'off' : state.settings?.rainStrength === 'full' ? 'full' : 'quiet');
+  const rain = segmented([{ value: 'off', label: 'Off' }, { value: 'quiet', label: 'Quiet' }, { value: 'full', label: 'Full' }], rainNow(),
+    (v) => saveSettings(v === 'off' ? { digitalRain: false } : { digitalRain: true, rainStrength: v })
+      .then(() => { storage('digitalRain', v === 'off' ? '0' : '1'); if (v !== 'off') storage('rainStrength', v); })
+      .catch(() => rain.setValue(rainNow())), { label: 'Background animation' });
+
+  return h('div', {}, pageHead('Appearance'),
+    preview,
+    group('On this device', [
+      row({ label: 'Text size', desc: 'The size of the messages in a chat.', control: choice('textSize', TEXT_SIZES, 'Text size'), cls: 'wrap-control' }),
+      row({ label: 'Chat width', desc: 'Wide gives replies more room on a big screen.', control: choice('chatWidth', CHAT_WIDTHS, 'Chat width'), cls: 'wrap-control' }),
+      row({ label: 'Long code lines', desc: 'Wrap shows each line in full instead of scrolling sideways.', control: choice('codeWrap', CODE_WRAPS, 'Long code lines'), cls: 'wrap-control' }),
+    ], { note: 'These are kept on this device only, so your phone and your computer can differ.' }),
+    group('On all your devices', [
+      row({ label: 'Background animation', desc: 'Falling green glyphs around the chat, never behind text.', control: rain }),
+    ]));
 }
 
 // ---- Personality (Oracle 2.8) ------------------------------------------------------------------
@@ -2263,6 +2303,7 @@ function reportButton() {
 
 const PAGES = {
   general: generalPage,
+  appearance: appearancePage,
   personality: personalityPage,
   models: modelsPage,
   council: (ctx, sub) => councilPage(ctx, sub, { row, group, pageHead, selectControl, saveSettings, settingSwitch }),
