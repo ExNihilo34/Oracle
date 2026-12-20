@@ -44,7 +44,7 @@ import struct
 import sys
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -66,6 +66,8 @@ PAIR_SECONDS = 600  # how long a pairing code works
 PAIR_FAILURES = 5  # wrong codes before the window closes
 POLL_SECONDS = 5.0  # how often the machine you chat on asks the others how they are
 POLL_TIMEOUT = 4.0
+LIVE_TIMEOUT = 3.0  # Oracle 3.0: a live monitor reading from another machine
+LIVE_CACHE = 1.0  # (seconds a reading of another machine is handed out again)
 SIGN_WINDOW = 300  # seconds a signed request is good for (machines' clocks may differ a little)
 TUNNEL_HANDSHAKE_SECONDS = 60.0  # the lending machine may first have to start rpc-server
 RPC_START_SECONDS = 30.0
@@ -1164,6 +1166,9 @@ class HelperLink:
         self._poller: Optional[asyncio.Task] = None
         self._wake = asyncio.Event()
         self._poll_lock = asyncio.Lock()
+        self._live: Optional[dict[str, Any]] = None  # the last live reading (Oracle 3.0)
+        self._live_at = -1e9
+        self._live_lock = asyncio.Lock()
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
@@ -1292,6 +1297,36 @@ class HelperLink:
             self.cluster.notify()
         await relay((reader, writer), (r, w), send, recv)
 
+    async def live(self) -> dict[str, Any]:
+        """That machine's live monitor reading (Cluster.live_all says what comes back)."""
+        h = self.helper
+        out: dict[str, Any] = {"id": h.id, "name": h.name, "os": h.os or str(self.info.get("os") or "")}
+        if not h.enabled:
+            return {**out, "state": "paused", "text": "Not used: switched off on the Machines page."}
+        if not self.online:
+            return {**out, "state": "offline", "text": self.error or f"{h.name} doesn't answer."}
+        if self.info.get("lend") is not True:
+            return {**out, "state": "offline", "text": f"Lending is switched off on {h.name}."}
+        now = time.monotonic()
+        if self._live is not None and now - self._live_at < LIVE_CACHE:
+            return self._live
+        async with self._live_lock:
+            if self._live is not None and time.monotonic() - self._live_at < LIVE_CACHE:
+                return self._live
+            try:
+                snap = await signed_call(self.cluster.session(), h, self.cluster.store.id, "/cluster/live",
+                                         {}, timeout=LIVE_TIMEOUT)
+                res = {**out, "state": "ok", "live": snap}
+            except PeerError as e:
+                if e.status == 404 and e.code != "none":
+                    res = {**out, "state": "old", "text": f"Update Oracle on {h.name} to see it here."}
+                elif e.code == "offline":
+                    res = {**out, "state": "offline", "text": e.message}
+                else:
+                    res = {**out, "state": "failed", "text": e.message}
+            self._live, self._live_at = res, time.monotonic()
+            return res
+
     def view(self, tag: str) -> dict[str, Any]:
         info = self.info
         mem = info.get("memory") if isinstance(info.get("memory"), dict) else {}
@@ -1417,6 +1452,9 @@ class Cluster:
         self._cache_measured = -1e9
         self._cache_task: Optional[asyncio.Future] = None
         self._clearing = False  # the model parts kept here are being deleted (clear_cache)
+        # Oracle 3.0: this machine's live monitor reading, for the machines that use it
+        # (``/cluster/live``); set by App. None = it has none to give.
+        self.live: Optional[Callable[[], Awaitable[dict[str, Any]]]] = None
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -1521,6 +1559,7 @@ class Cluster:
         app.router.add_post("/cluster/pair", self._h_pair)
         app.router.add_post("/cluster/status", self._h_status)
         app.router.add_post("/cluster/forget", self._h_forget)
+        app.router.add_post("/cluster/live", self._h_live)
         runner = web.AppRunner(app, handle_signals=False, access_log=None)
         await runner.setup()
         try:
@@ -1699,6 +1738,28 @@ class Cluster:
         if router is not None:
             out["router"]["keyNonce"], out["router"]["key"] = seal_router_key(user.secret, router[1])
         return self._signed(user, nonce, out)
+
+    async def _h_live(self, request: web.Request) -> web.Response:
+        """This machine's live monitor reading (Oracle 3.0), for a machine paired with it."""
+        user, _body, nonce = await self._verify(request)
+        if user is None:
+            return web.json_response({"error": "This machine doesn't know you.", "code": "unknown"}, status=401)
+        if self.live is None:
+            return self._signed(user, nonce, {"error": "No live reading here.", "code": "none"}, status=404)
+        try:
+            snap = await asyncio.wait_for(self.live(), LIVE_TIMEOUT)
+        except Exception as e:  # noqa: BLE001 - the asking machine shows the sentence
+            log.info("live reading for %s failed: %r", user.name, e)
+            return self._signed(user, nonce, {"error": "The reading failed here.", "code": "failed"}, status=500)
+        return self._signed(user, nonce, snap)
+
+    async def live_all(self) -> list[dict[str, Any]]:
+        """The live readings of the machines this one is paired with (Oracle 3.0), asked at the
+        same time: {"id", "name", "os", "state": "ok" | "offline" | "paused" | "old" | "failed",
+        "text" (why there is no reading), "live" (the reading, with "ok")}. A reading younger
+        than LIVE_CACHE seconds is handed out again."""
+        links = sorted(self.links.values(), key=lambda x: x.helper.name.lower())
+        return list(await asyncio.gather(*(link.live() for link in links)))
 
     async def _h_forget(self, request: web.Request) -> web.Response:
         user, _body, nonce = await self._verify(request)

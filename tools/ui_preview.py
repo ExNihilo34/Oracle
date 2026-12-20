@@ -204,7 +204,7 @@ from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
 VERSION = "2.9.7"
-PREVIEW_NEXT_VERSION = "2.9.8"  # the newer release the preview's update check "finds"
+PREVIEW_NEXT_VERSION = "3.0.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -2784,7 +2784,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.file_bytes: dict[tuple[str, str], bytes] = {}
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
-                         "talk", "messages", "council", "context", "folders", "ownTools", "lessons"]  # see /__preview/features
+                         "talk", "messages", "council", "context", "folders", "ownTools", "lessons",
+                         "monitor"]  # see /__preview/features
         self.init_folders()
         self.init_own()
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
@@ -4232,6 +4233,40 @@ def create_app(fake: Fake) -> web.Application:
                       "driver": "581.29", "cuda": "13.0", "computeCap": "8.9", "integrated": False}],
             "recommendedBackend": "cuda", "detectedAt": now_iso()})
 
+    @routes.get("/api/monitor")
+    async def monitor(_r):
+        """The live monitor (3.0): this PC, a Mac mini that answers and a laptop that is away.
+        The numbers drift with the clock so the graphs move."""
+        t = time.time()
+
+        def wave(base: float, span: float, period: float) -> float:
+            return base + span * math.sin(t / period)
+
+        writing = int(t) % 20 < 12  # a reply is written on the Mac mini 12 s of every 20
+        pc = {"at": t, "v": 1, "name": "my-pc", "os": "windows", "version": VERSION,
+              "ram": {"totalBytes": 32 * GIB, "usedBytes": int(wave(14.5, 1.2, 7) * GIB)},
+              "cpu": {"percent": round(wave(18, 9, 3), 1), "threads": 16},
+              "gpus": [{"name": "NVIDIA GeForce RTX 4070", "vendor": "nvidia", "shared": False, "totalBytes": 12 * GIB,
+                        "usedBytes": int(wave(9.1, 0.3, 11) * GIB), "percent": round(wave(35, 30, 2), 0)}],
+              "models": {"loaded": [{"id": "gemma-4-12b", "name": "Gemma 4 12B", "state": "loaded"}],
+                         "replies": [{"model": "qwen4@abcdef012345", "name": "Qwen 4 35B-A3B · Mac mini",
+                                      "machine": "Mac mini", "phase": "writing", "tokens": int(t * 41) % 900,
+                                      "seconds": 6.2, "tokensPerSecond": round(wave(41, 3, 2), 1)}] if writing else [],
+                         "forOthers": 0, "lentTo": [], "last": {"model": "gemma-4-12b", "name": "Gemma 4 12B",
+                                                               "tokensPerSecond": 38.4, "at": t - 300}}}
+        mini = {"at": t, "v": 1, "name": "Mac mini", "os": "macos", "version": VERSION,
+                "ram": {"totalBytes": 64 * GIB, "usedBytes": int(wave(47, 0.8, 9) * GIB)},
+                "cpu": {"percent": round(wave(12, 6, 4), 1), "threads": 18},
+                "gpus": [{"name": "Apple M5 Pro GPU", "vendor": "apple", "shared": True, "totalBytes": 56 * GIB,
+                          "usedBytes": int(38.2 * GIB), "percent": round(wave(78, 15, 2), 0) if writing else 2}],
+                "models": {"loaded": [{"id": "qwen4", "name": "Qwen 4 35B-A3B", "state": "loaded"}],
+                           "replies": [], "forOthers": 1 if writing else 0, "lentTo": [], "last": None}}
+        return web.json_response({"machines": [
+            {"id": "pc", "name": "my-pc", "os": "windows", "self": True, "state": "ok", "live": pc},
+            {"id": "mini", "name": "Mac mini", "os": "macos", "state": "ok", "live": mini},
+            {"id": "air", "name": "MacBook Air", "os": "macos", "state": "offline",
+             "text": "MacBook Air doesn't answer."}]})
+
     @routes.get("/api/logs")
     async def logs(request):
         src = request.query.get("source", "server")
@@ -5406,7 +5441,7 @@ def create_app(fake: Fake) -> web.Application:
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
         known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council", "folders",
-                 "ownTools", "lessons")
+                 "ownTools", "lessons", "monitor")
         fake.features = [f for f in request.query.get("list", "").split(",") if f in known]
         fake.emit()
         return web.json_response({"features": fake.features})

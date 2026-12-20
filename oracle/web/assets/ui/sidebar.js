@@ -1,6 +1,6 @@
 // Sidebar: brand, New chat, Projects, search, starred projects, Starred + Recents grouped by date,
 // model status, account.
-import { h, icon, mark, iconButton, clear, dateGroup, DATE_GROUPS, kbd, isPhone } from './dom.js';
+import { h, icon, mark, iconButton, clear, dateGroup, DATE_GROUPS, kbd, isPhone, storage } from './dom.js';
 import { state, set, on, navigate } from './store.js';
 import { openMenu } from './overlay.js';
 import { chatTitle, setStarred, renameChat, deleteChat } from './chatops.js';
@@ -9,6 +9,8 @@ import { openMoveDialog, renameProject, deleteProject, setProjectStarred } from 
 import { plainChats, threadsSupported, stateOf } from './threadstate.js';
 import { api } from '../api.js';
 import { ownSupported, searchable, searchPlan, SEARCH_DELAY_MS } from './ownstate.js';
+import { createMonitor } from './monitor.js';
+import { monitorSupported } from './monitorstate.js';
 
 /** "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM" → "RTX 4070 (12 GB) · 32 GB RAM" (fits the row). */
 function shortHardware(text) {
@@ -36,6 +38,24 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
 
   const projectsNav = h('a', { class: 'nav-row projects-nav', href: '#/projects', hidden: true }, icon('folder', 18), h('span', {}, 'Projects'));
   projectsNav.addEventListener('click', () => closeDrawer());
+
+  // Oracle 2.10: the live Monitor (memory, processor, graphics, what the models do), shown
+  // above the model status while switched on here; remembered on this device.
+  const monitor = createMonitor();
+  const monitorNav = h('button', { type: 'button', class: 'nav-row monitor-nav', hidden: true, 'aria-expanded': 'false',
+    'data-tip': 'Live memory, processor and model activity' }, icon('monitor', 18), h('span', {}, 'Monitor'));
+  let monitorOpen = storage('monitor') === 'open';
+  function applyMonitor() {
+    const show = monitorOpen && monitorSupported(state.status);
+    monitor.setOpen(show);
+    monitorNav.setAttribute('aria-expanded', String(show));
+    monitorNav.classList.toggle('is-current', show);
+  }
+  monitorNav.addEventListener('click', () => {
+    monitorOpen = !monitorOpen;
+    storage('monitor', monitorOpen ? 'open' : null);
+    applyMonitor();
+  });
 
   const searchInput = h('input', { type: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search' });
   const clearBtn = iconButton('x', 'Clear search', { size: 14, cls: 'xs search-clear', onClick: () => { searchInput.value = ''; set({ search: '' }); searchInput.focus(); } });
@@ -102,8 +122,9 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
 
   const el = h('aside', { class: 'sidebar', id: 'sidebar', 'aria-label': 'Chats' },
     head,
-    h('div', { class: 'sidebar-nav' }, newChat, projectsNav, search),
+    h('div', { class: 'sidebar-nav' }, newChat, projectsNav, monitorNav, search),
     list,
+    monitor.el,
     h('div', { class: 'sidebar-foot' }, statusRow, accountRow));
 
   // ---- chat list -------------------------------------------------------------------------
@@ -302,6 +323,9 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
 
   function renderNav() {
     projectsNav.hidden = !projectsSupported();
+    const hadMonitor = !monitorNav.hidden;
+    monitorNav.hidden = !monitorSupported(state.status);
+    if (hadMonitor !== !monitorNav.hidden) applyMonitor();
     const here = state.route.name === 'projects';
     projectsNav.classList.toggle('is-current', here);
     if (here) projectsNav.setAttribute('aria-current', 'page');
