@@ -59,7 +59,7 @@ FORWARDED: Any = web.RequestKey("oracle_forwarded", dict) if hasattr(web, "Reque
 _HOPS_RE = re.compile(r"^[0-9]{1,2}$")
 
 MSG_LOOP = ("Your machines pass this request around in a circle: each one is set to show another one's chats. "
-            "Switch Sync off on the machine that should be home.")
+            "On the machine that should keep the chats, set “Show the chats of” to “This machine”.")
 
 
 def shared(method: str, path: str) -> bool:

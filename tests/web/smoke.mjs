@@ -6676,7 +6676,7 @@ async function polishPart(browser, base, P) {
     await toSettingsPage(page, 'appearance', phone);
     const settingsPage = page.locator('.settings-page');
     assert(await settingsPage.locator('.appearance-preview').count() === 1, 'there is no preview');
-    const everywhere = settingsPage.locator('.group', { hasText: 'On all your devices' });
+    const everywhere = settingsPage.locator('.group', { hasText: 'On every device connected to' });
     assert(await everywhere.locator('[role="radiogroup"][aria-label="Background animation"]').count() === 1, 'Background animation is not under Appearance');
     await tap(page.getByRole('radiogroup', { name: 'Text size' }).getByRole('radio', { name: 'Large' }));
     if (!phone) await tap(page.getByRole('radiogroup', { name: 'Chat width' }).getByRole('radio', { name: 'Wide' }));

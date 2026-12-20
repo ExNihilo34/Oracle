@@ -2899,7 +2899,7 @@ class App:
     async def _home_for_machine(self, user: cluster_mod.User) -> Optional[tuple[int, str]]:
         """For a machine that paired with this one: (port of the gate in front of this Oracle's
         API, the token of the paired device it uses here), or None while this machine doesn't
-        share its chats with it (Settings → Sync, or its device was removed on the Devices page).
+        share its chats with it (Settings → Machines, or its device was removed on the Devices page).
         The device is made the first time that machine asks."""
         settings = self.config.get()["settings"]
         if settings.get("shareChats") is not True or not self._home_gate.port or self.gateway is None:
@@ -2918,6 +2918,19 @@ class App:
             self.cluster.save()
             log.info("sharing this machine's chats with %s", user.name)
             return self._home_gate.port, token
+
+    def _reshare(self) -> None:
+        """“Share this machine's chats” was switched on: a machine whose device here was removed on
+        the Devices page gets a new one the next time it asks (switching sharing off and on again
+        is how the user shares the chats with it again)."""
+        devices = self.gateway.auth.devices if self.gateway is not None else None
+        if devices is None or devices.read_only:
+            return
+        gone = [u for u in self.cluster.store.users.values() if u.home_device and u.home_device not in devices]
+        for user in gone:
+            user.home_token = user.home_device = ""
+        if gone:
+            self.cluster.save()
 
     def _home_forget(self, user: cluster_mod.User) -> None:
         """A machine was removed here: the device it used for the chats goes too."""
@@ -4611,6 +4624,8 @@ class App:
             self.speech.settings_changed()
         if new.get("chatsHome") != old.get("chatsHome"):
             self.sync.poke()  # (shows the home's chats, or this machine's own again, at once)
+        if new.get("shareChats") is True and old.get("shareChats") is not True:
+            self._reshare()
         if any(new.get(k) != old.get(k) for k in ("lendMachine", "machineName", "lendMemory")):
             await self.cluster.apply_settings()
             for link in self.cluster.links.values():

@@ -1,7 +1,7 @@
 """This Oracle's chats and projects as the user's other machines see them (Oracle 3.0).
 
 A paired machine's Oracle can show the chats, projects, artifacts and memory of this one instead
-of its own (Settings → Sync on that machine, docs/dev/SYNC.md). Its requests come through a
+of its own (Settings → Machines on that machine, docs/dev/SYNC.md). Its requests come through a
 sealed tunnel (``oracle.cluster``, service "home") and end at this gate on 127.0.0.1, which passes
 them on to this Oracle's own gateway as requests of a paired device: never as this machine's own.
 
@@ -67,7 +67,7 @@ class HomeGate:
 
     def __init__(self, gateway: Callable[[], int], sharing: Callable[[], bool] = lambda: True) -> None:
         self._gateway = gateway
-        self._sharing = sharing  # Settings → Sync → "Share this machine's chats" is on
+        self._sharing = sharing  # Settings → Machines → "Share this machine's chats" is on
         self._runner: Optional[web.AppRunner] = None
         self._session: Optional[aiohttp.ClientSession] = None
         self.port = 0

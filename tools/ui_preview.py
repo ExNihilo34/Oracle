@@ -2664,7 +2664,7 @@ class MachinesFake:
         if m is None:
             return {"state": "missing", "home": hid, "name": "your other machine", "sharing": [], "moving": 0,
                     "text": "Your other machine isn't paired with this machine any more. Pair it again on the "
-                            "Machines page, or switch Sync off."}
+                            "Machines page, or set “Show the chats of” to “This machine”."}
         name = m["name"]
         if m["state"] in ("ready", "working"):
             return {"state": "linked", "home": hid, "name": name, "sharing": [], "moving": 0,

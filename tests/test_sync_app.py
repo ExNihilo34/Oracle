@@ -114,8 +114,17 @@ async def test_the_pc_shows_the_mac_minis_chats_and_its_own_move_there(pair) -> 
     assert (copies / f"{mine['id']}.json").exists()
 
     # Removing the PC's device on the Mac mini stops the sharing.
-    await mac.gateway.auth.devices.revoke(pair.user.home_device)
+    old_device = pair.user.home_device
+    await mac.gateway.auth.devices.revoke(old_device)
     assert await mac._home_for_machine(pair.user) is None and mac._sharing_with() == []
+
+    # Switching “Share this machine's chats” off and on again shares them again, with a new device.
+    await mac.update_settings({"shareChats": False})
+    assert await mac._home_for_machine(pair.user) is None
+    await mac.update_settings({"shareChats": True})
+    again = await mac._home_for_machine(pair.user)
+    assert again is not None and pair.user.home_device and pair.user.home_device != old_device
+    assert mac._sharing_with() == ["Gaming PC"]
 
 
 async def test_a_mac_mini_that_doesnt_share_gives_no_device(pair) -> None:

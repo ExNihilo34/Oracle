@@ -326,7 +326,7 @@ function appearancePage() {
       row({ label: 'Chat width', desc: 'Wide gives replies more room on a big screen.', control: choice('chatWidth', CHAT_WIDTHS, 'Chat width'), cls: 'wrap-control' }),
       row({ label: 'Long code lines', desc: 'Wrap shows each line in full instead of scrolling sideways.', control: choice('codeWrap', CODE_WRAPS, 'Long code lines'), cls: 'wrap-control' }),
     ], { note: 'These are kept on this device only, so your phone and your computer can differ.' }),
-    group('On all your devices', [
+    group(`On every device connected to ${isRemoteClient() ? 'your' : 'this'} ${hostWord()}`, [
       row({ label: 'Background animation', desc: 'Falling green glyphs around the chat, never behind text.', control: rain }),
     ]));
 }

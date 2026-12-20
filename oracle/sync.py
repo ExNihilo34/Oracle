@@ -1,6 +1,6 @@
 """One set of chats on every machine (Oracle 3.0): this Oracle shows the chats of a "home" Oracle.
 
-The user picks one of the machines this one paired with (Settings → Sync, setting ``chatsHome``;
+The user picks one of the machines this one paired with (Settings → Machines, setting ``chatsHome``;
 the Machines page pairs them, oracle.cluster). From then on, while that machine can be reached:
 
 * The chats, projects, artifacts, memory, lessons and reminders shown here are the home's.
@@ -70,12 +70,25 @@ class HomeLink:
         return {"Authorization": f"Bearer {self.token}"}
 
 
+MAX_CHAIN = 8  # machines named in Status.sync.chain
+
+
 def merge_status(local: dict[str, Any], home: Optional[dict[str, Any]], sync: dict[str, Any]) -> dict[str, Any]:
-    """This machine's status, with the home's parts about the chats when there is one."""
+    """This machine's status, with the home's parts about the chats when there is one.
+
+    ``sync.chain`` (while linked) names the machines whose chats this one shows, the home first
+    and then the home's own home and so on: a machine that finds itself in its home's chain
+    doesn't follow it (``_shows``), so machines set to show each other's chats in a circle of any
+    size stop instead of passing their status round forever."""
     out = dict(local)
     out["sync"] = sync
     if home is None:
         return out
+    theirs_sync = home.get("sync") if isinstance(home.get("sync"), dict) else {}
+    chain = theirs_sync.get("chain") if isinstance(theirs_sync.get("chain"), list) else []
+    hid = sync.get("home")
+    out["sync"] = {**sync, "chain": ([hid] if isinstance(hid, str) and hid else [])
+                   + [c for c in chain if isinstance(c, str)][:MAX_CHAIN - 1]}
     for key in HOME_KEYS:
         if key in home:
             out[key] = home[key]
@@ -140,16 +153,19 @@ class HomeSync:
         name = link.helper.name if link is not None else "your other machine"
         out: dict[str, Any] = {"home": hid, "name": name}
         if link is None:
-            out.update(state="missing", text=f"{name} isn't paired with this machine any more. "
-                                             "Pair it again on the Machines page, or switch Sync off.")
+            out.update(state="missing", text=f"{name} isn't paired with this machine any more. Pair it again "
+                                             "on the Machines page, or set “Show the chats of” to “This machine”.")
         elif self.link() is not None:
             out.update(state="linked", text=f"Your chats and projects live on {name}.")
         elif self.loop:
-            out.update(state="loop", text=f"{name} is set to show this machine's chats, and this machine to show "
-                                          f"{name}'s. Switch Sync off on one of them (on the one that isn't home).")
+            out.update(state="loop", text=f"{name} shows this machine's chats itself (or those of a machine that "
+                                          "does), so showing its chats here would go round in a circle. On the "
+                                          "machine that should keep the chats, set “Show the chats of” to "
+                                          "“This machine”.")
         elif link.online and link.info and not link.home_token:
-            out.update(state="refused", text=f"{name} doesn't share its chats. On {name}, switch on "
-                                             "Settings → Sync → “Share this machine's chats”.")
+            out.update(state="refused", text=f"{name} doesn't share its chats with this machine. On {name}, "
+                                             "switch on “Share this machine’s chats” in Settings → Machines (if "
+                                             "it is on, switch it off and on again).")
         else:
             out.update(state="offline", text=f"{name} can't be reached right now, so you see this machine's own "
                                              f"chats. New ones move to {name} when it's back.")
@@ -254,13 +270,15 @@ class HomeSync:
                             if isinstance(status, dict):
                                 self.loop = False
                                 first = self.home_status is None
+                                same = status == self.home_status and self._following == link.id
                                 self.home_status = status
                                 self._following = link.id
                                 self.error = ""
                                 got = True
                                 if first:
                                     log.info("showing the chats on %s", link.name)
-                                self._changed()
+                                if not same:  # (the same status again changes nothing here)
+                                    self._changed()
                         event, data = "", []
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             self.error = f"{link.name} can't be reached."
@@ -283,9 +301,11 @@ class HomeSync:
 
 
 def _shows(status: dict[str, Any], machine_id: str) -> bool:
-    """Whether a home's status says that it shows this machine's chats itself."""
+    """Whether a home's status says that it shows this machine's chats itself, or the chats of a
+    machine that shows this one's (``sync.chain``, see merge_status)."""
     sync = status.get("sync") if isinstance(status.get("sync"), dict) else {}
-    return bool(machine_id) and sync.get("home") == machine_id
+    chain = sync.get("chain") if isinstance(sync.get("chain"), list) else []
+    return bool(machine_id) and (sync.get("home") == machine_id or machine_id in chain)
 
 
 class MoveError(Exception):

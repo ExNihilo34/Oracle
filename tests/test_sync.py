@@ -124,7 +124,7 @@ def test_the_home_status_replaces_only_what_is_about_the_chats() -> None:
     # control isn't offered (it would act on the home).
     assert out["features"] == ["tools", "projects", "folders", "voice", "monitor"]
     assert out["app"] == local["app"] and out["engine"] == local["engine"] and out["appUpdate"] == local["appUpdate"]
-    assert out["firstRun"] is False and out["sync"] == {"state": "linked"}
+    assert out["firstRun"] is False and out["sync"] == {"state": "linked", "chain": []}
     alone = sync_mod.merge_status(local, None, {"state": "offline"})
     assert alone["model"] == {"id": "small"} and alone["sync"]["state"] == "offline" and alone["firstRun"] is True
 
@@ -521,6 +521,19 @@ async def test_this_machine_follows_the_homes_status_and_shows_its_chats(fake_ho
         assert sync.view() == {"state": "off"}
     finally:
         await sync.close()
+
+
+def test_the_chain_of_homes_names_each_machine_once_and_finds_circles() -> None:
+    # The Air shows the PC's chats, which shows the Mac mini's: the Air's chain is [pc, mac].
+    mac = sync_mod.merge_status({"features": []}, None, {"state": "off"})
+    pc = sync_mod.merge_status({"features": []}, mac, {"state": "linked", "home": "mac"})
+    air = sync_mod.merge_status({"features": []}, pc, {"state": "linked", "home": "pc"})
+    assert pc["sync"]["chain"] == ["mac"] and air["sync"]["chain"] == ["pc", "mac"]
+    # A Mac mini set to show the Air's chats would find itself in the Air's chain: a circle.
+    assert sync_mod._shows(air, "mac") and sync_mod._shows(air, "pc") and not sync_mod._shows(air, "phone")
+    long = {"sync": {"chain": [f"m{i}" for i in range(20)]}}
+    deep = sync_mod.merge_status({}, long, {"state": "linked", "home": "x"})
+    assert len(deep["sync"]["chain"]) == sync_mod.MAX_CHAIN and deep["sync"]["chain"][0] == "x"
 
 
 async def test_a_home_that_shows_this_machines_chats_is_not_followed(fake_home: FakeHome) -> None:

@@ -1416,7 +1416,7 @@ class HelperLink:
             # Oracle 2.9: this machine can use the models on that one (see App's remote engines)
             "models": self.serves_models(),
             "modelsText": self._models_text(),
-            # Oracle 3.0: that machine shares its chats with this one (Settings → Sync)
+            # Oracle 3.0: that machine shares its chats with this one (Settings → Machines)
             "chats": bool(self.home_token),
         }
 

@@ -60,7 +60,8 @@ can conflict: there is one copy of each chat, on the home, and every device look
 * **Offline.** While the home can't be reached, this machine shows its own chats again (a toast
   and Settings say so), and what is made meanwhile moves home when it is back.
 * **Loops.** A request passes at most 3 Oracles (`X-Oracle-Hops`); a home whose status says it
-  shows this machine's chats is not followed (state "loop": switch Sync off on one of them).
+  shows this machine's chats, directly or through others (`Status.sync.chain`), is not followed
+  (state "loop": on the machine that should keep the chats, set *Show the chats of* to *This machine*).
 
 ## Limits (honest list)
 
