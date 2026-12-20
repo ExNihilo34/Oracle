@@ -41,6 +41,7 @@ from oracle import lessons as lessons_mod
 from oracle import memkeeper as memkeeper_mod
 from oracle import memory as memory_mod
 from oracle import models as models_mod
+from oracle import monitor as monitor_mod
 from oracle import persona as persona_mod
 from oracle import projects as projects_mod
 from oracle import reminders as reminders_mod
@@ -553,6 +554,10 @@ class App:
                                            problem=self._rpc_problem, router=self._own_router,
                                            home=self._home_for_machine, home_forget=self._home_forget),
             settings=lambda: self.config.get()["settings"], on_change=self._pool_changed, on_status=self._emit)
+        # Oracle 3.0: the live monitor (oracle/monitor.py), measured only while someone looks.
+        self.activity = monitor_mod.Activity()
+        self.sampler = monitor_mod.Sampler(lambda: self._hw)
+        self.cluster.live = self.live_reading
         # Oracle 2.9: the models on those machines, used from here (oracle.engines), by machine key.
         self._remotes: dict[str, engines_mod.Remote] = {}
         # The models this machine loaded on the others (id -> when it asked): only those does it
@@ -823,7 +828,7 @@ class App:
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
-            "context", "folders", "ownTools", "lessons"]
+            "context", "folders", "ownTools", "lessons", "monitor"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -2651,7 +2656,16 @@ class App:
         options = self._request_options(model_id)
         if extra:
             options.update(extra)
-        return await client.chat_stream(model_id, messages, options=options, on_delta=on_delta)
+        # (counted for the live monitor: one streamed piece is about one token)
+        with monitor_mod.tracking(model_id, self.activity) as (tick, done):
+            def counted(content: str, reasoning: str) -> None:
+                tick()
+                if on_delta is not None:
+                    on_delta(content, reasoning)
+
+            result = await client.chat_stream(model_id, messages, options=options, on_delta=counted)
+            done(result.get("stats") if isinstance(result, dict) else None)
+            return result
 
     async def set_model_settings(self, model_id: str, settings: ModelSettings) -> Model:
         if not isinstance(settings, dict):
@@ -3104,6 +3118,57 @@ class App:
         out = self.cluster.view(from_pc=from_pc)
         out["models"] = sorted(self._pooled)
         return out
+
+    # -- the live monitor (Oracle 3.0) ----------------------------------------
+
+    async def live_reading(self) -> dict[str, Any]:
+        """This machine now: memory, processor, graphics cards (monitor.Sampler) and what its
+        models are doing. Also what the machines paired with this one are told."""
+        snap = dict(await self.sampler.sample())
+        snap.update(v=monitor_mod.LIVE_VERSION, name=self.cluster.name(), os=cluster_mod.os_key(),
+                    version=__version__)
+        loaded = []
+        for mid, rm in self._router_models.items():
+            if engines_mod.is_remote(mid):
+                continue
+            state = _router_state(rm)
+            if state in ("loaded", "loading", "sleeping"):
+                item: dict[str, Any] = {"id": mid, "name": self._model_name(mid), "state": state}
+                if state == "loading":
+                    item["progress"] = round(rm.load_progress, 3)
+                loaded.append(item)
+        replies = []
+        for r in self.activity.view():
+            r = dict(r, name=self._model_name(r["model"]))
+            key = engines_mod.split_id(r["model"])[1]
+            r["machine"] = (self._machine_name(key) or "another machine") if key else ""
+            replies.append(r)
+        last = self.activity.last
+        snap["models"] = {
+            "loaded": loaded,
+            "replies": replies,
+            # requests from the user's other machines to the models here, and machines using
+            # this one's memory for a split model
+            "forOthers": int(getattr(self._gate, "in_flight", 0) or 0),
+            "lentTo": self.cluster.used_by(),
+            "last": dict(last, name=self._model_name(last["model"])) if last else None,
+        }
+        return snap
+
+    async def monitor(self) -> dict[str, Any]:
+        """The Monitor panel: this machine first, then each paired machine (Cluster.live_all)."""
+        async def own() -> dict[str, Any]:
+            try:
+                live = await self.live_reading()
+            except Exception as e:  # noqa: BLE001 - the panel shows the sentence
+                log.warning("monitor: reading this machine failed: %r", e)
+                return {"state": "failed", "text": "Oracle couldn't read this machine just now."}
+            return {"state": "ok", "live": live}
+
+        mine, others = await asyncio.gather(own(), self.cluster.live_all())
+        first = {"id": self.cluster.store.id, "name": self.cluster.name(), "os": cluster_mod.os_key(), "self": True,
+                 **mine}
+        return {"machines": [first, *others]}
 
     async def search_machines(self, *, from_pc: bool) -> dict[str, Any]:
         await asyncio.gather(self.cluster.search(), self.cluster.refresh_addresses())

@@ -694,6 +694,22 @@ llama-server connects to. `RpcServer`: llama.cpp's `rpc-server` on 127.0.0.1. Pu
 `tunnel_sealers`, `model_memory`, `parse_address`, `code_digits`, `seal_router_key` /
 `open_router_key`. Pairings are kept in `<data>/machines.json`. Each link also keeps a second
 relay (`router_port`, `router_key`) to the other machine's llama-server (the "router" service, 2.9).
+3.0: `live` (set by App: this machine's monitor reading) answers signed `/cluster/live`;
+`live_all()` asks every paired machine at once (`HelperLink.live()`, kept 1 s; states ok, offline,
+paused, old, failed).
+
+## oracle/monitor.py  (3.0)
+
+The live monitor. `Sampler(hardware).sample()`: memory in use, processor load (from two readings),
+graphics cards (NVML via ctypes, else nvidia-smi; `ioreg` on Apple silicon; name and size only for
+other cards); measured only when asked, kept 1 s. macOS reads `host_statistics64` /
+`host_statistics` through ctypes (`_Mach`), as Activity Monitor counts "Memory Used". `Activity`:
+the replies being written through this Oracle (one streamed piece ≈ one token) with their speed;
+`tracking(model)` wraps `App._complete`. Pure helpers: `parse_proc_stat`, `cpu_percent`,
+`parse_meminfo_used`, `mac_used_bytes`, `parse_ioreg_gpu`, `parse_smi_live`. App: `live_reading()`
+(this machine plus its models: loaded, replies, `forOthers` = RouterGate requests, `lentTo`, `last`)
+and `monitor()` (GET /api/monitor). Web: `ui/monitorstate.js` (words, rows, graph paths) and
+`ui/monitor.js` (the sidebar panel; polls every 2 s only while open, on screen and visible).
 
 ## oracle/engines.py  (2.9)
 

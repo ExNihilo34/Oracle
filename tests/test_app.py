@@ -2824,3 +2824,42 @@ async def test_reload_model_waits_for_the_reply_being_written(make_app, monkeypa
     monkeypatch.setattr(app, "_model_busy", lambda: "reply")
     assert await app.reload_model() == app_mod.MSG_RELOAD_LATER
     assert "model" in app._deferred
+
+
+# ---------------------------------------------------------------------------
+# The live monitor (Oracle 3.0)
+# ---------------------------------------------------------------------------
+
+
+async def test_the_monitor_shows_this_machine_and_the_reply_being_written(make_app) -> None:
+    ns = await make_app(router=True, local_models=[local("alpha", "/m/alpha.gguf")])
+    app = ns.app
+    seen: list[dict] = []
+    gate = asyncio.Event()
+
+    async def chat_stream(model: str, messages: list, *, options: dict, on_delta: Any) -> dict:
+        for _ in range(5):
+            on_delta("x", "")
+        seen.append((await app.monitor())["machines"][0])
+        await gate.wait()
+        return {"content": "xxxxx", "stats": {"tokensPerSecond": 31.5}}
+
+    real = app.supervisor
+    app.supervisor = SimpleNamespace(client=SimpleNamespace(chat_stream=chat_stream))  # type: ignore[assignment]
+    got: list[str] = []
+    task = asyncio.ensure_future(app._complete("alpha", [{"role": "user", "content": "hi"}],
+                                               lambda c, r: got.append(c)))
+    await wait_for(lambda: seen, what="a reading while the reply is written")
+    me = seen[0]
+    assert me["self"] is True and me["state"] == "ok" and got == ["x"] * 5
+    live = me["live"]
+    assert live["ram"]["totalBytes"] > 0 and live["v"] == 1
+    [reply] = live["models"]["replies"]
+    assert reply["model"] == "alpha" and reply["tokens"] == 5 and reply["phase"] == "writing"
+    assert reply["machine"] == ""
+    gate.set()
+    await task
+    app.supervisor = real
+    after = (await app.monitor())["machines"][0]["live"]["models"]
+    assert after["replies"] == [] and after["last"]["tokensPerSecond"] == 31.5 and after["forOthers"] == 0
+    assert "monitor" in app.status()["features"]

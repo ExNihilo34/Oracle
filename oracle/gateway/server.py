@@ -1224,6 +1224,10 @@ class _Api:
     async def hardware(self, request: web.Request) -> web.Response:
         return json_response(await self.backend.hardware())
 
+    async def monitor(self, request: web.Request) -> web.Response:
+        """The live monitor (Oracle 3.0): asked every two seconds while its panel is open."""
+        return json_response(await self.backend.monitor())
+
     async def logs(self, request: web.Request) -> web.Response:
         source = request.query.get("source", "server")
         if source not in ("server", "app", "voice"):
@@ -2219,6 +2223,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_get("/api/status", api.status)
     r.add_get("/api/events", api.events, allow_head=False)
     r.add_get("/api/hardware", api.hardware)
+    r.add_get("/api/monitor", api.monitor)
     r.add_get("/api/logs", api.logs)
 
     r.add_get("/api/models", api.models)

@@ -114,6 +114,7 @@ screenshots of a screen run, and text that was typed during one. See
 | GET | `/api/status` | `Status` |
 | GET | `/api/events` | Server-Sent Events. `event: status` with `data: <Status JSON>` immediately, then on every change; `: ping` comment every 20 s. |
 | GET | `/api/hardware` | `Hardware` |
+| GET | `/api/monitor` | Oracle 3.0, `features` has `"monitor"`. The live monitor: `{"machines": [{"id", "name", "os", "self"?, "state": "ok"\|"offline"\|"paused"\|"old"\|"failed", "text"?, "live"?}]}`, this machine first. `live`: `{"at", "ram": {"totalBytes", "usedBytes"}, "cpu": {"percent"\|null, "threads"}, "gpus": [{"name", "vendor", "shared", "totalBytes", "usedBytes"\|null, "percent"\|null}], "models": {"loaded": [{"id", "name", "state", "progress"?}], "replies": [{"model", "name", "machine", "phase": "reading"\|"writing", "tokens", "seconds", "tokensPerSecond"\|null}], "forOthers", "lentTo": [names], "last": {"model", "name", "tokensPerSecond", "at"}\|null}}`. Measured only when asked; readings are reused for 1 s. Paired machines are asked over `POST /cluster/live` (signed, like `/cluster/status`). |
 | GET | `/api/logs?source=server\|app\|voice&tail=500` | `text/plain` (`voice`: whisper.cpp's output, 2.2) |
 
 New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):

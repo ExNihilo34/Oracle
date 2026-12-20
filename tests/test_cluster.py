@@ -918,3 +918,66 @@ async def test_a_stranger_cannot_reach_the_models_and_the_service_cannot_be_swap
         assert seen == []
     finally:
         server.close()
+
+
+# -- the live monitor (Oracle 3.0) ------------------------------------------------------------
+
+
+async def test_a_paired_machine_answers_the_live_monitor_and_an_old_one_says_to_update(machine) -> None:
+    mac = await machine("Mac mini", lend=True)
+    pc = await machine("Gaming PC")
+    await pair(pc, mac)
+    link = pc.cluster.links[mac.id]
+    await link.poll()
+    # An Oracle without the monitor (before 3.0) has no /cluster/live: "update it there".
+    mac.cluster.live = None
+    [got] = await pc.cluster.live_all()
+    assert got["state"] == "failed" and got["name"] == "Mac mini"  # (it has the route but no reading)
+    link._live = None
+    calls = []
+
+    async def reading() -> dict:
+        calls.append(1)
+        return {"v": 1, "ram": {"totalBytes": 64 << 30, "usedBytes": 40 << 30}}
+
+    mac.cluster.live = reading
+    [got] = await pc.cluster.live_all()
+    assert got["state"] == "ok" and got["live"]["ram"]["usedBytes"] == 40 << 30 and got["id"] == mac.id
+    # A second panel asking within the second gets the same reading (the Mac measures once).
+    await pc.cluster.live_all()
+    assert len(calls) == 1
+    # Before 3.0 the route isn't there at all (aiohttp's plain 404).
+    link._live = None
+    real = c.signed_call
+
+    async def old_oracle(session, helper, my_id, path, payload=None, **kw):
+        if path == "/cluster/live":
+            raise c.PeerError("Mac mini answered 404.", status=404)
+        return await real(session, helper, my_id, path, payload, **kw)
+
+    c.signed_call = old_oracle
+    try:
+        [got] = await pc.cluster.live_all()
+    finally:
+        c.signed_call = real
+    assert got["state"] == "old" and got["text"] == "Update Oracle on Mac mini to see it here."
+    # Switched off here, or away: no question at all, and a plain sentence.
+    pc.cluster.store.helpers[mac.id].enabled = False
+    [got] = await pc.cluster.live_all()
+    assert got["state"] == "paused" and "switched off" in got["text"]
+
+
+async def test_the_live_monitor_refuses_a_machine_it_doesnt_know(machine) -> None:
+    mac = await machine("Mac mini", lend=True)
+    pc = await machine("Gaming PC")
+    await pair(pc, mac)
+    helper = pc.cluster.store.helpers[mac.id]
+
+    async def reading() -> dict:
+        return {"v": 1}
+
+    mac.cluster.live = reading
+    with pytest.raises(c.PeerError) as e:
+        await c.signed_call(pc.cluster.session(), dataclasses.replace(helper, secret=b"x" * 32), pc.id,
+                            "/cluster/live", {})
+    assert e.value.status == 401
