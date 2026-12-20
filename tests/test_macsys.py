@@ -243,3 +243,38 @@ def test_mac_lan_addresses_from_ifconfig():
             "utun4: flags=8051<UP> mtu 1280\n\tinet 100.101.102.103 --> 100.101.102.103 netmask 0xffffffff\n")
     assert remote.parse_ifconfig_ipv4s(text) == ["127.0.0.1", "192.168.1.20", "100.101.102.103"]
     assert remote.order_lan_addresses(None, remote.parse_ifconfig_ipv4s(text)) == ["192.168.1.20"]
+
+
+def test_apple_gpu_memory_follows_wired_limit():
+    from oracle import hardware
+
+    gib = 1024 ** 3
+    ram = 64 * gib
+    assert hardware.apple_gpu_bytes(ram, "") == 48 * gib  # macOS default: 3/4
+    assert hardware.apple_gpu_bytes(ram, "0") == 48 * gib  # 0 = the default
+    assert hardware.apple_gpu_bytes(ram, "57344\n") == 56 * gib  # sudo sysctl iogpu.wired_limit_mb=57344
+    assert hardware.apple_gpu_bytes(ram, 999999) == ram  # never more than the memory
+    assert hardware.apple_gpu_bytes(ram, "junk") == 48 * gib
+
+
+def test_mac_system_info_reads_wired_limit(monkeypatch):
+    from types import SimpleNamespace
+
+    from oracle import hardware, procutil
+
+    gib = 1024 ** 3
+    answers = {"hw.memsize": str(64 * gib), "iogpu.wired_limit_mb": "57344",
+               "machdep.cpu.brand_string": "Apple M5 Pro", "hw.physicalcpu": "18"}
+
+    def run(args, timeout=None):
+        if args[0] == "sysctl":
+            v = answers.get(args[-1])
+            return SimpleNamespace(returncode=0 if v else 1, stdout=v or "", stderr="")
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(procutil, "run", run)
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    info = hardware._system_info_macos()
+    assert info["gpus"][0]["vramBytes"] == 56 * gib
+    del answers["iogpu.wired_limit_mb"]
+    assert hardware._system_info_macos()["gpus"][0]["vramBytes"] == 48 * gib
