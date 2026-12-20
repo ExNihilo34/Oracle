@@ -60,3 +60,13 @@ export const MODEL_LINE_TEXT = {
 
 /** Settings → Models and the model picker while llama.cpp is stopped. */
 export const MODELS_HIDDEN_TEXT = 'llama.cpp isn’t running, so Oracle can’t list the models it downloaded or the ones on your other machines. Nothing was deleted.';
+
+/**
+ * The other machine a model runs on ({id, name}; Settings → Machines), or null for this one's.
+ * `where` (Oracle 3.1.1) comes with the list of a machine that shows another one's chats: there the
+ * list is the other one's, so its own models run on that machine and this machine's run here.
+ */
+export function machineOf(m) {
+  if (m && 'where' in m) return m.where && m.where.id ? m.where : null;
+  return m && m.source === 'machine' && m.machine && m.machine.id ? m.machine : null;
+}

@@ -5,7 +5,7 @@ import { state, set, on, navigate } from './store.js';
 import { openPopover, closePopover, menuKeys } from './overlay.js';
 import { toast } from './toasts.js';
 import { onPC } from './access.js';
-import { serverProblem, MODELS_HIDDEN_TEXT } from './modelline.js';
+import { serverProblem, MODELS_HIDDEN_TEXT, machineOf } from './modelline.js';
 
 const onMac = () => state.status?.app?.os === 'darwin';
 
@@ -96,10 +96,7 @@ export function sortedModels(models) {
   return [...(models || [])].sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id), undefined, { numeric: true, sensitivity: 'base' }));
 }
 
-/** The other machine a model runs on ({id, name}; Settings → Machines), or null for this one's. */
-export function machineOf(m) {
-  return m && m.source === 'machine' && m.machine && m.machine.id ? m.machine : null;
-}
+export { machineOf };
 
 /** A model's name without " · Mac mini" (for lists that already say which machine it is on). */
 export function shortName(m) {

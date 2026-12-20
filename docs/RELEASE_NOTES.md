@@ -1,4 +1,34 @@
-# Oracle v3.1.0
+# Oracle v3.1.1
+
+**Oracle says when your model is unloaded, and models in a moved folder work again.**
+
+## What's new in 3.1.1
+
+* **The message box says when the model isn't loaded.** A line under it reads "Model unloaded ·
+  loads when you send" with a **Load now** button, or "unloaded while idle" when llama.cpp freed
+  the memory because the model wasn't used for a while. It also says when llama.cpp is starting,
+  or has stopped (with **See why**). The model button shows a hollow dot meanwhile.
+* **Model folders that are links work after an update.** If you moved models to another drive and
+  left a folder link (a junction) behind, llama.cpp couldn't open it after Oracle had updated
+  itself, and Oracle then listed no models at all. The cause was a Windows protection that the
+  installer turned on and passed on to Oracle and llama.cpp. The installer no longer does that.
+  If you updated from an earlier version, quit Oracle once (its icon next to the clock → Quit)
+  and open it again.
+* **Plain words instead of "exit code 1".** When Windows blocks such a link, Oracle names the
+  folder and says how to fix it. Settings → Models and the model picker say "llama.cpp isn't
+  running" instead of "No models yet", and that nothing was deleted.
+* **No more stale copies of moved models.** A downloaded model whose files are gone (moved or
+  deleted by hand) is no longer kept in llama.cpp's list, where loading it would have quietly
+  downloaded it all again.
+* **Chats on every machine:** "Shown now on" (Settings → Machines) now lists only the machines
+  that really show this machine's chats, not every machine that uses its memory or models. A
+  machine that shows another one's chats lists that machine's models under its name, and its
+  own under "This PC" or "This Mac" (before, the two were the wrong way round). Update both
+  machines for these.
+* **Honest limits.** The link fix was found on a real PC, but the installer change and the
+  new message box were tested with Oracle's own tests only, not on your machines yet.
+
+# What came in 3.1.0
 
 **Big models across your machines use the fast memory first, and Oracle tells you when a
 connection is slow.**
@@ -49,20 +79,20 @@ the fewer machines and the less slow memory a model uses, the quicker it answers
   itself, so a slow wired network (or a VPN) reads as "looks like Wi-Fi" too.
 
 **Download**
-* `Oracle-Setup-v3.1.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.1.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.1.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.1.1-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.1.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.1.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.1.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.1.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

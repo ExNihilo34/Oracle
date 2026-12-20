@@ -37,6 +37,7 @@ async def pair(make_app):  # noqa: F811
     mac.cluster.store.id, pc.cluster.store.id = MAC_ID, PC_ID  # (as machines.json gives them)
     user = cluster_mod.User(id=PC_ID, name="Gaming PC", secret=b"s" * 32)
     mac.cluster.store.users[user.id] = user
+    mac.cluster.user_chats[user.id] = True  # (the PC's status questions say it shows the Mac mini's chats)
     yield SimpleNamespace(mac=mac, pc=pc, user=user)
     for app in (pc, mac):
         await app.sync.close()
@@ -125,6 +126,9 @@ async def test_the_pc_shows_the_mac_minis_chats_and_its_own_move_there(pair) -> 
     again = await mac._home_for_machine(pair.user)
     assert again is not None and pair.user.home_device and pair.user.home_device != old_device
     assert mac._sharing_with() == ["Gaming PC"]
+    # A machine that only uses the Mac mini (its memory or models) isn't listed as showing its chats.
+    mac.cluster.user_chats[pair.user.id] = False
+    assert mac._sharing_with() == []
 
 
 async def test_a_mac_mini_that_doesnt_share_gives_no_device(pair) -> None:

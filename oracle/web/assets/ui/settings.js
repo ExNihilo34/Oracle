@@ -646,7 +646,9 @@ function modelSettingsView(ctx, modelId) {
   const cancel = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, 'Cancel');
   // A model on another machine (Settings → Machines): how it loads is set over there, so this page
   // keeps only what goes with each request from here (the sampling settings and the system prompt).
-  const away = machineOf(m);
+  // (`source` too: a model of this machine in the list of the machine whose chats it shows is
+  // another machine's over there, where its settings are saved.)
+  const away = machineOf(m) || (m.source === 'machine' ? m.machine : null);
   const reloads = m.state === 'loaded' && !away;
   const note = h('span', { class: 'foot-note' }, away ? 'Changes apply to the next reply.' : reloads ? 'Saving reloads the model.' : 'Changes apply the next time the model loads.');
   const changed = () => { save.disabled = sig(cleaned()) === original; };

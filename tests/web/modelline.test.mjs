@@ -70,3 +70,15 @@ test('model lists explain that llama.cpp stopped, so its models are missing, not
   assert.equal(serverProblem(null), '');
   assert.match(MODELS_HIDDEN_TEXT, /Nothing was deleted/);
 });
+
+// Oracle 3.1.1: on a machine that shows another one's chats, the list is that machine's, and
+// `where` says where each model runs as seen from here.
+test('the models of the machine whose chats are shown run there, and this one\'s here', async () => {
+  const { machineOf } = await import('../../oracle/web/assets/ui/modelline.js');
+  const mac = { id: 'mac000000000', name: 'Mac mini' };
+  const home = { id: 'gemma', name: 'Gemma', source: 'folder', where: mac };
+  const mine = { id: 'qwen@badc0de01234', name: 'Qwen', source: 'machine', machine: { id: 'badc0de01234', name: 'Gaming PC' }, where: null };
+  assert.deepEqual(machineOf(home), mac);
+  assert.equal(machineOf(mine), null);
+  assert.deepEqual(machineOf({ id: 'x', source: 'machine', machine: mac }), mac);  // (no `where`: as before)
+});
