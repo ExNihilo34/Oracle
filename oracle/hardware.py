@@ -667,7 +667,7 @@ def _system_info_macos() -> dict[str, Any]:
     return {"cpu": cpu, "cores": cores, "ramBytes": ram, "ramFreeBytes": free, "gpus": gpus}
 
 
-def apple_gpu_bytes(ram: int, wired_limit_mb: "str | int | None") -> int:
+def apple_gpu_bytes(ram: int, wired_limit_mb: str | int | None) -> int:
     """How much of an Apple chip's shared memory the GPU (and so llama.cpp) may use.
 
     macOS lets the GPU use about 3/4 of the memory by default. ``sudo sysctl
