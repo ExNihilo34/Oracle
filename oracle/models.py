@@ -1960,6 +1960,16 @@ _TIGHT_EXTRA = 3 * GiB // 2  # the least a model needs next to itself: a 16K con
 _EXTRA_CAP = 4 * GiB  # the most the "+15%" part adds: llama.cpp's --fit shrinks the context to fit
 
 
+def own_bytes(hw: Hardware) -> int:
+    """The memory for models this machine counts as its own when a model runs across machines:
+    its best graphics card (a Mac: the GPU's share), or 70% of its RAM without one (as
+    fit_verdict's "pool" does)."""
+    if not isinstance(hw, dict):
+        return 0
+    vram = _best_gpu_vram(hw)
+    return vram if vram else int(0.7 * _num(hw.get("ramBytes")))
+
+
 def needed_bytes(size_bytes: int) -> int:
     """Memory a model needs to run: its size + 15% (at most 4 GiB) + 1 GiB, for the context and
     llama.cpp's buffers. The extra stops growing with big models: their context doesn't need 15%

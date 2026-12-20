@@ -194,7 +194,8 @@ function tooBigText(detail) {
 export function fitInfo(m) {
   if (m && m.usable === false) return { text: 'Can’t load', cls: 'fit-broken', detail: m.problem || '', blocked: true };
   const f = FIT[m?.fit] || { text: '', cls: 'fit-unknown' };
-  const detail = m?.fitText || '';
+  // (Oracle 3.1: a model that runs across machines also says which ones, and warns of Wi-Fi.)
+  const detail = [m?.fitText, m?.pooled ? m.poolText : '', m?.pooled ? m.poolWarning : ''].filter(Boolean).join(' ');
   let text = m?.fit === 'too-big' ? tooBigText(detail) : f.text;
   if (m?.fit === 'partial' && /only just/i.test(detail)) text = 'Only just fits'; // (a short context)
   return { ...f, text, detail, blocked: m?.fit === 'too-big' };

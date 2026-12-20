@@ -13,8 +13,15 @@ Oracle can join your computers, Windows PCs and Macs mixed, small or large:
 
 * The machine you chat on **uses** the others. Every other machine **lends** itself.
 * A model is made of layers. When it doesn't fit on the machine you chat on, llama.cpp (the
-  engine inside Oracle) puts some layers on each machine, in proportion to the memory each
-  one lends. Each message then flows through the machines in turn.
+  engine inside Oracle) puts some layers on other machines. Each message then flows through
+  the machines in turn, like a relay race: more machines hold a bigger model, they don't make
+  it faster.
+* **Only what the model needs (Oracle 3.1).** The machine you chat on comes first. Of the
+  others, a model gets the graphics memory first (one machine if one is enough, and a machine
+  on a quick connection before one on Wi-Fi), and a PC's ordinary memory, the slowest place
+  there is, only for what is still left. Settings → Machines → **Use my other machines
+  sparingly** switches this off (then a model spreads over everything that is lent, as before
+  3.1). A model's settings show which machines it uses under **Where it runs**.
 * The model file stays on the machine you chat on. It sends each machine its part the first
   time, and every machine keeps its parts for next time ("Model parts kept here").
 
@@ -23,6 +30,9 @@ Oracle can join your computers, Windows PCs and Macs mixed, small or large:
 * Oracle on every machine (Windows 10/11 PC, or a Mac with Apple silicon), the same
   version on all of them.
 * All machines on the same home network. **A network cable is much faster than Wi-Fi.**
+  Oracle measures the connection to each machine (Settings → Machines shows "Quick connection"
+  or "Slow connection … looks like Wi-Fi" under its name) and a model that runs over a slow
+  one says so.
 * llama.cpp installed on the machine you chat on (Settings → llama.cpp). The other machines get
   the matching llama.cpp by themselves.
 * The lending machines awake. While a machine lends itself and is plugged in, Oracle keeps it

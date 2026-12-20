@@ -65,6 +65,29 @@ export function memoryText(mem, fmt) {
   return `${kind} · ${fmt(mem.bytes)}`;
 }
 
+/**
+ * Oracle 3.1, the connection check: {text, slow} for the line about the connection to a paired
+ * machine (cluster.py link_text); text is '' until it was measured or while it can't be reached.
+ */
+export function linkLine(m) {
+  const text = (m && m.online !== false && typeof m.linkText === 'string') ? m.linkText : '';
+  return { text, slow: !!text && m.link === 'slow' };
+}
+
+/**
+ * Oracle 3.1, smart split: what the model's settings say under "Where it runs" once the choice
+ * shown is the one saved: which machines it uses now (Model.poolText), and whether one of them
+ * is on a slow connection (Model.poolWarning). {text, warning}.
+ */
+export function placementDetail(model, value) {
+  const saved = (model?.settings?.placement || '') === (value || '');
+  const pooled = saved && !!model?.pooled;
+  return {
+    text: [placementText(value), pooled ? model.poolText : ''].filter(Boolean).join(' '),
+    warning: pooled && model.poolWarning ? model.poolWarning : '',
+  };
+}
+
 /** "9:58" for a pairing code's time left. */
 export function countdown(seconds) {
   const s = Math.max(0, Math.floor(Number(seconds) || 0));

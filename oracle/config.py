@@ -240,6 +240,9 @@ def default_settings() -> dict[str, Any]:
         "lendMachine": False,
         "machineName": "",
         "lendMemory": False,
+        # Oracle 3.1 (oracle.split): a model that runs across machines uses only the machines and
+        # the kind of memory it needs, quickest first, instead of everything that is lent.
+        "smartSplit": True,
         # One set of chats on every machine (Oracle 3.0, oracle.sync): the id of the paired machine
         # whose chats this one shows ("" = its own), and whether this machine lets the machines
         # that paired with it show its chats.
