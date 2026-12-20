@@ -20,6 +20,8 @@
 * **No more stale copies of moved models.** A downloaded model whose files are gone (moved or
   deleted by hand) is no longer kept in llama.cpp's list, where loading it would have quietly
   downloaded it all again.
+* **"Can't reach Oracle" no longer blames your PC on a Mac.** The screen now says to check the
+  computer that runs Oracle (your PC or Mac).
 * **Chats on every machine:** "Shown now on" (Settings → Machines) now lists only the machines
   that really show this machine's chats, not every machine that uses its memory or models. A
   machine that shows another one's chats lists that machine's models under its name, and its

@@ -440,7 +440,7 @@ function showBootError(err) {
     h('div', { class: 'screen-inner boot-error' },
       mark(40),
       h('h1', {}, offline ? 'Can’t reach Oracle' : 'Oracle couldn’t start'),
-      h('p', {}, offline ? 'Make sure your PC is on and not asleep, Oracle is running on it, and this device is online.' : err.message),
+      h('p', {}, offline ? 'Make sure the computer that runs Oracle (your PC or Mac) is on and not asleep, Oracle is running on it, and this device is online.' : err.message),
       retry,
       offline ? note : null));
   appEl.replaceChildren(view);
