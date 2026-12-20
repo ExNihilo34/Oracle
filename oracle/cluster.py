@@ -65,6 +65,16 @@ ASK = {"oracle": PROTOCOL, "ask": True}
 PAIR_SECONDS = 600  # how long a pairing code works
 PAIR_FAILURES = 5  # wrong codes before the window closes
 POLL_SECONDS = 5.0  # how often the machine you chat on asks the others how they are
+# Oracle 3.1, the connection check: how long a paired machine takes to answer a bare TCP
+# connection (one trip there and back, no work on either side).
+PING_SECONDS = 30.0  # how often it is measured
+PING_TRIES = 3  # connections per measurement: the quickest counts (the others met a busy moment)
+PING_KEEP = 8  # measurements kept: their median is "the delay"
+PING_MIN = 3  # measurements before a connection is called slow
+# A cable between two machines at home answers in well under a millisecond; Wi-Fi rarely under
+# two, and unevenly. Between the two marks a connection keeps the class it had.
+SLOW_MS = 2.5
+QUICK_MS = 1.5
 POLL_TIMEOUT = 4.0
 LIVE_TIMEOUT = 3.0  # Oracle 3.0: a live monitor reading from another machine
 LIVE_CACHE = 1.0  # (seconds a reading of another machine is handed out again)
@@ -752,6 +762,44 @@ def _nodelay(writer: asyncio.StreamWriter) -> None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
 
+def connect_ms(address: str, port: int, tries: int = PING_TRIES, timeout: float = 2.0) -> Optional[float]:
+    """Milliseconds until ``address``:``port`` accepts a TCP connection: the quickest of ``tries``
+    (blocking: call it in a thread). None if it never did."""
+    best: Optional[float] = None
+    for _ in range(max(1, tries)):
+        t0 = time.perf_counter()
+        try:
+            with socket.create_connection((address, port), timeout=timeout):
+                took = (time.perf_counter() - t0) * 1000.0
+        except OSError:
+            continue
+        best = took if best is None else min(best, took)
+    return best
+
+
+def link_class(delay_ms: Optional[float], samples: int, before: str = "") -> str:
+    """"quick" | "slow" | "" (not known yet) for a connection whose delay (median) is
+    ``delay_ms`` after ``samples`` measurements; ``before``: the class it had."""
+    if delay_ms is None or samples < 1:
+        return before
+    if delay_ms >= SLOW_MS:
+        return "slow" if samples >= PING_MIN else before
+    if delay_ms <= QUICK_MS:
+        return "quick"
+    return before or "quick"
+
+
+def link_text(name: str, kind: str, delay_ms: Optional[float]) -> str:
+    """The Machines page's sentence about the connection to ``name``."""
+    if delay_ms is None or not kind:
+        return ""
+    ms = f"{delay_ms:.1f} ms" if delay_ms < 10 else f"{delay_ms:.0f} ms"
+    if kind == "slow":
+        return (f"Slow connection ({ms} there and back): this looks like Wi-Fi. A model that runs across both "
+                f"machines answers noticeably faster with a network cable between them.")
+    return f"Quick connection ({ms} there and back)."
+
+
 def _xor(data: bytes, pad: bytes) -> bytes:
     return (int.from_bytes(data, "little") ^ int.from_bytes(pad[:len(data)], "little")).to_bytes(len(data), "little")
 
@@ -910,10 +958,13 @@ async def relay(plain: tuple[asyncio.StreamReader, asyncio.StreamWriter],
 
 
 async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = TUNNEL_HANDSHAKE_SECONDS,
-                      service: str = "rpc") -> tuple[asyncio.StreamReader, asyncio.StreamWriter, Sealer, Sealer]:
+                      service: str = "rpc", only: str = "") -> tuple[asyncio.StreamReader, asyncio.StreamWriter,
+                                                                    Sealer, Sealer]:
     """Connect to ``helper``'s tunnel and prove who we are: (reader, writer, sealer for what we
     send, sealer for what we get). ``service``: "rpc" (its rpc-server: its memory for a model
     that runs here) or "router" (its llama-server: the models on that machine, Oracle 2.9).
+    ``only`` = "gpu" (service "rpc", Oracle 3.1): its graphics memory alone, not its ordinary
+    memory; only for a machine whose status says it has that choice (``memory.gpuOnly``).
     Raises PeerError (``code``: offline, busy, installing, off, unknown, unsigned, rpc, engine)."""
     try:
         reader, writer = await asyncio.wait_for(
@@ -926,6 +977,8 @@ async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = 
         hello: dict[str, Any] = {"id": my_id, "nonce": mine, "tag": tag}
         if service != "rpc":
             hello["service"] = service  # (a machine before 2.9 offers only rpc and ignores this)
+        elif only:
+            hello["only"] = only
         writer.write(TUNNEL_MAGIC + frame(hello))
         await writer.drain()
         first = await asyncio.wait_for(read_frame(reader), 10.0)
@@ -939,6 +992,8 @@ async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = 
             data += f"|{service}".encode("ascii")  # (so nobody on the way can swap the service)
         else:
             data += f"|{tag}".encode("ascii")  # (... or the llama.cpp build the memory is lent with)
+            if only:
+                data += f"|{only}".encode("ascii")  # (... or which of its memory)
         writer.write(frame({"proof": proof(helper.secret, "tunnel-user", data)}))
         await writer.drain()
         second = await asyncio.wait_for(read_frame(reader), timeout)
@@ -1165,6 +1220,13 @@ class HelperLink:
         self.error = ""
         self.error_code = ""
         self.rtt_ms: Optional[float] = None
+        # Oracle 3.1, the connection check: the last measurements (``connect_ms``), their median
+        # and what that says about the connection ("quick" | "slow" | "": not known yet).
+        self.pings: list[float] = []
+        self.delay_ms: Optional[float] = None
+        self.link = ""
+        self._pinged = -1e9
+        self._ping_task: Optional[asyncio.Task] = None
         self.last_seen = 0.0
         self.tunnels = 0  # open connections through the relay
         self.tunnel_error = ""
@@ -1180,6 +1242,8 @@ class HelperLink:
         self.home_token = ""
         self.home_error = ""
         self._server: Optional[asyncio.base_events.Server] = None
+        self._gpu_server: Optional[asyncio.base_events.Server] = None
+        self.gpu_port = 0
         self._router_server: Optional[asyncio.base_events.Server] = None
         self._home_server: Optional[asyncio.base_events.Server] = None
         self._poller: Optional[asyncio.Task] = None
@@ -1192,6 +1256,9 @@ class HelperLink:
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
         self.relay_port = int(self._server.sockets[0].getsockname()[1])
+        # Oracle 3.1: a second door to the same machine, for its graphics memory alone.
+        self._gpu_server = await asyncio.start_server(self._gpu_relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
+        self.gpu_port = int(self._gpu_server.sockets[0].getsockname()[1])
         self._router_server = await asyncio.start_server(self._router_relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
         self.router_port = int(self._router_server.sockets[0].getsockname()[1])
         self._home_server = await asyncio.start_server(self._home_relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
@@ -1204,7 +1271,12 @@ class HelperLink:
             with contextlib.suppress(BaseException):
                 await self._poller
             self._poller = None
-        for attr in ("_server", "_router_server", "_home_server"):
+        if self._ping_task is not None:
+            self._ping_task.cancel()
+            with contextlib.suppress(BaseException):
+                await self._ping_task
+            self._ping_task = None
+        for attr in ("_server", "_gpu_server", "_router_server", "_home_server"):
             server = getattr(self, attr)
             if server is not None:
                 server.close()
@@ -1245,7 +1317,7 @@ class HelperLink:
         # (The key and port of its llama-server are part of it: App._sync_remotes makes a new client
         # when they change, e.g. after llama.cpp got a new key over there.)
         before = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models(),
-                  self.router_key, self.router_port, self.home_token)
+                  self.router_key, self.router_port, self.home_token, self._lends())
         t0 = time.monotonic()
         try:
             info = await signed_call(self.cluster.session(), self.helper, self.cluster.store.id, "/cluster/status",
@@ -1277,15 +1349,66 @@ class HelperLink:
                 self.helper.name = name
                 self.cluster.save()
         after = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models(),
-                 self.router_key, self.router_port, self.home_token)
+                 self.router_key, self.router_port, self.home_token, self._lends())
         if after != before:
             self.cluster.changed()
         self.cluster.notify()
+        if self.online and self._ping_task is None and time.monotonic() - self._pinged >= self.cluster.ping_seconds:
+            self._ping_task = asyncio.ensure_future(self._ping())
 
-    async def _relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    def _lends(self) -> tuple[Any, ...]:
+        """What oracle.split plans with: a change here changes which machines a model uses."""
+        x = self.lender()
+        return (x.gpu_bytes, x.ram_bytes, bool(x.gpu_endpoint), x.ram_first)
+
+    async def _ping(self) -> None:
+        """Measure the connection once (off the event loop: the timing must not wait for it)."""
+        try:
+            self._pinged = time.monotonic()
+            took = await asyncio.to_thread(connect_ms, self.helper.address, self.helper.port)
+            if took is None:
+                return
+            self.pings = [*self.pings, took][-PING_KEEP:]
+            ordered = sorted(self.pings)
+            self.delay_ms = round(ordered[len(ordered) // 2], 2)
+            kind = link_class(self.delay_ms, len(self.pings), self.link)
+            if kind != self.link:
+                was, self.link = self.link, kind
+                if "slow" in (was, kind):  # (quick <-> slow changes the order machines are used in)
+                    self.cluster.changed()
+            self.cluster.notify()
+        finally:
+            self._ping_task = None
+
+    def lender(self) -> Any:
+        """This machine as oracle.split sees it (from its last status; one before Oracle 3.1 says
+        less: then its ordinary memory can't be left out or kept mostly free)."""
+        from oracle import split
+        mem = self.info.get("memory") if isinstance(self.info.get("memory"), dict) else {}
+
+        def num(key: str) -> int:
+            v = mem.get(key)
+            return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0
+
+        total, kind = num("bytes"), str(mem.get("kind") or "")
+        if "gpuBytes" in mem or "lentRamBytes" in mem:
+            gpu, ram = num("gpuBytes"), num("lentRamBytes")
+            gpu_only, ram_first = mem.get("gpuOnly") is True, mem.get("ramFirst") is True
+        else:
+            ram = total if kind == "cpu" else min(total, int(num("ramBytes") * 0.7)) if kind == "gpu+ram" else 0
+            gpu, gpu_only, ram_first = total - ram, False, False
+        return split.Lender(
+            id=self.helper.id, name=self.helper.name, endpoint=f"127.0.0.1:{self.relay_port}",
+            gpu_endpoint=f"127.0.0.1:{self.gpu_port}" if gpu_only and gpu and ram and self.gpu_port else "",
+            gpu_bytes=gpu, ram_bytes=ram, ram_first=bool(ram_first and ram), slow_link=self.link == "slow")
+
+    async def _gpu_relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await self._relay(reader, writer, only="gpu")
+
+    async def _relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, only: str = "") -> None:
         _nodelay(writer)
         try:
-            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag())
+            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(), only=only)
         except PeerError as e:
             self.tunnel_error = e.message
             log.warning("RPC tunnel to %s: %s", self.helper.name, e.message)
@@ -1407,6 +1530,9 @@ class HelperLink:
             "id": self.helper.id, "name": self.helper.name, "os": self.helper.os or str(info.get("os") or ""),
             "address": self.helper.address, "enabled": self.helper.enabled, "online": self.online,
             "state": state, "stateText": text, "rttMs": self.rtt_ms,
+            # Oracle 3.1, the connection check: "quick" | "slow" | "" (not measured yet)
+            "link": self.link if self.online else "", "delayMs": self.delay_ms if self.online else None,
+            "linkText": link_text(self.helper.name, self.link, self.delay_ms) if self.online else "",
             "memory": {"bytes": int(mem.get("bytes") or 0), "kind": str(mem.get("kind") or ""),
                        "label": str(mem.get("label") or ""), "ramBytes": int(mem.get("ramBytes") or 0)},
             "installing": {"tag": str(inst.get("tag") or ""), "progress": float(inst.get("progress") or 0.0)}
@@ -1483,10 +1609,14 @@ class Cluster:
         self.host = host
         self.discover_port = discover_port if discover_port is not None else port
         self.poll_seconds = POLL_SECONDS
+        self.ping_seconds = PING_SECONDS
         self.window = PairingWindow()
         self.links: dict[str, HelperLink] = {}
         self.found: dict[str, dict[str, Any]] = {}
         self.rpc = RpcServer(self.data_dir / "rpc-cache", self.data_dir / "logs" / "rpc-server.log")
+        # Oracle 3.1: a second one that offers the graphics cards alone (same cache: its files
+        # are named after their content).
+        self.rpc_gpu = RpcServer(self.data_dir / "rpc-cache", self.data_dir / "logs" / "rpc-server-gpu.log")
         self.nonces = NonceCache()
         self.lending_error = ""
         self._session: Optional[aiohttp.ClientSession] = None
@@ -1558,12 +1688,22 @@ class Cluster:
 
     def rpc_devices(self) -> list[str]:
         """What rpc-server offers here when its default isn't right: with Settings.lendMemory and
-        NVIDIA cards (CUDA), the cards *and* the processor with the computer's memory; [] = its
-        default (every graphics card, or the processor when there is none)."""
+        NVIDIA cards (CUDA), the processor with the computer's memory *and* the cards; [] = its
+        default (every graphics card, or the processor when there is none).
+
+        The processor comes first (Oracle 3.1): the machine that runs the model lists these
+        devices in this order before its own, and llama.cpp's --fit fills that list from the
+        back, so the cards fill before the (much slower) ordinary memory. It is also how that
+        machine knows which device to keep mostly free (oracle.split, ``memory.ramFirst``)."""
         n = self.nvidia_cards()
         if self.settings().get("lendMemory") is not True or not n:
             return []
-        return [*(f"CUDA{i}" for i in range(n)), "CPU"]
+        return ["CPU", *(f"CUDA{i}" for i in range(n))]
+
+    def rpc_gpu_devices(self) -> list[str]:
+        """The graphics cards alone, for a model that doesn't need this computer's ordinary memory
+        (Oracle 3.1); [] when rpc-server's default already is just that (``rpc_devices`` is [])."""
+        return [d for d in self.rpc_devices() if d != "CPU"]
 
     def nvidia_cards(self) -> int:
         """NVIDIA cards llama.cpp runs on here (CUDA): only then can the memory be lent as well."""
@@ -1575,8 +1715,21 @@ class Cluster:
     def lent_memory(self) -> dict[str, Any]:
         """What this machine offers a model, as the others are told."""
         hw = self.hardware() or {}
-        mem = model_memory(hw, with_ram=bool(self.rpc_devices()))
+        both = bool(self.rpc_devices())
+        mem = model_memory(hw, with_ram=both)
         mem["ramBytes"] = int(hw.get("ramBytes") or 0)
+        # Oracle 3.1 (oracle.split): how much of it is graphics memory and how much ordinary
+        # memory, whether a model can ask for the graphics memory alone, and whether the ordinary
+        # memory is the first device rpc-server offers.
+        if both:
+            mem["gpuBytes"] = int(model_memory(hw)["bytes"])
+            mem["lentRamBytes"] = max(0, int(mem["bytes"]) - mem["gpuBytes"])
+        elif mem["kind"] == "cpu":
+            mem["gpuBytes"], mem["lentRamBytes"] = 0, int(mem["bytes"])
+        else:
+            mem["gpuBytes"], mem["lentRamBytes"] = int(mem["bytes"]), 0
+        mem["gpuOnly"] = both
+        mem["ramFirst"] = both or mem["kind"] == "cpu"
         return mem
 
     def changed(self) -> None:
@@ -1664,6 +1817,7 @@ class Cluster:
             self._idle.cancel()
             self._idle = None
         await self.rpc.stop()
+        await self.rpc_gpu.stop()
 
     def _answer(self) -> dict[str, Any]:
         return {"oracle": PROTOCOL, "id": self.store.id, "name": self.name(), "os": os_key(),
@@ -1865,6 +2019,7 @@ class Cluster:
             theirs = hello.get("nonce")
             tag = hello.get("tag") if isinstance(hello.get("tag"), str) else ""
             service = hello.get("service", "rpc")
+            only = hello.get("only") if isinstance(hello.get("only"), str) else ""
             user = self.store.users.get(uid)
             if user is None or not isinstance(theirs, str) or not _HEX_RE.match(theirs) or len(theirs) > 64:
                 writer.write(frame({"error": "This machine doesn't know you.", "code": "unknown"}))
@@ -1879,6 +2034,8 @@ class Cluster:
                 data += f"|{service}".encode("ascii") if service in ("router", "home") else b"|?"
             else:
                 data += f"|{tag}".encode("ascii")  # (a tag that isn't ASCII ends here: ValueError)
+                if only:
+                    data += b"|gpu" if only == "gpu" else b"|?"
             second = await asyncio.wait_for(read_frame(reader), 10.0)
             if not proof_ok(user.secret, "tunnel-user", data, second.get("proof")):
                 writer.write(frame({"error": "This machine doesn't know you.", "code": "unknown"}))
@@ -1891,7 +2048,7 @@ class Cluster:
             if service == "home":
                 await self._home_tunnel(user, data, reader, writer)
                 return
-            if service != "rpc":
+            if service != "rpc" or only not in ("", "gpu"):
                 writer.write(frame({"error": "Update Oracle on this machine.", "code": "unknown"}))
                 await writer.drain()
                 writer.close()
@@ -1913,7 +2070,14 @@ class Cluster:
                     writer.close()
                     return
                 try:
-                    port = await self.rpc.ensure(program, self.rpc_devices())
+                    # (Oracle 3.1: a model that doesn't need this computer's ordinary memory asks
+                    # for the graphics cards alone; its own rpc-server, so a model that uses both
+                    # keeps running next to it.)
+                    cards = self.rpc_gpu_devices() if only == "gpu" else []
+                    if cards:
+                        port = await self.rpc_gpu.ensure(program, cards)
+                    else:
+                        port = await self.rpc.ensure(program, self.rpc_devices())
                     target = await asyncio.wait_for(
                         asyncio.open_connection("127.0.0.1", port, limit=TUNNEL_BUFFER), 10.0)
                 except (UserError, OSError, asyncio.TimeoutError) as e:
@@ -2043,7 +2207,8 @@ class Cluster:
     def _idle_fired(self) -> None:
         self._idle = None
         # (Checked again under rpc-server's lock: a tunnel may open in this very moment.)
-        asyncio.ensure_future(self.rpc.stop_if(lambda: not any(self._active.values()) and self._idle is None))
+        for rpc in (self.rpc, self.rpc_gpu):
+            asyncio.ensure_future(rpc.stop_if(lambda: not any(self._active.values()) and self._idle is None))
 
     def cache_bytes(self) -> int:
         """The size of rpc-server's model cache here, as last measured (measured again in the
@@ -2075,6 +2240,7 @@ class Cluster:
         self._clearing = True
         try:
             await self.rpc.stop()  # (rpc-server may hold files open, which Windows can't delete)
+            await self.rpc_gpu.stop()
             await asyncio.to_thread(shutil.rmtree, self.data_dir / "rpc-cache", True)
             if self._cache_task is not None:
                 self._cache_task.cancel()  # (a measurement from before would bring the old size back)
@@ -2240,6 +2406,11 @@ class Cluster:
         """``--rpc`` value parts for the machines a model can use now (sorted by id: stable)."""
         tag = self.tag()
         return [f"127.0.0.1:{link.relay_port}" for _hid, link in sorted(self.links.items()) if link.ready(tag)]
+
+    def lenders(self) -> list[Any]:
+        """The machines a model can use now, as oracle.split plans with them (sorted by id)."""
+        tag = self.tag()
+        return [link.lender() for _hid, link in sorted(self.links.items()) if link.ready(tag)]
 
     def lent_bytes(self) -> int:
         """Memory the usable machines lend (what they report), for "does it fit?"."""

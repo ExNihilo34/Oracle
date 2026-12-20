@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MACHINE_STATES, machineState, machineUsable, osName, poolSegments, poolLine, memoryText, countdown, codeDigits,
-  formatCodeInput, PLACEMENTS, placementText,
+  formatCodeInput, PLACEMENTS, placementText, linkLine, placementDetail,
 } from '../../oracle/web/assets/ui/machinestate.js';
 
 const GB = 1024 ** 3;
@@ -71,4 +71,33 @@ test('where a model runs: Auto first, and each choice explained', () => {
   assert.match(placementText(''), /only when it wouldn’t run well/);
   assert.match(placementText('local'), /this machine alone/);
   assert.match(placementText('pool'), /across your machines/);
+});
+
+test('Oracle 3.1: the connection to a machine, and a slow one stands out', () => {
+  assert.deepEqual(linkLine({ online: true, link: 'quick', linkText: 'Quick connection (0.4 ms there and back).' }),
+    { text: 'Quick connection (0.4 ms there and back).', slow: false });
+  const slow = linkLine({ online: true, link: 'slow', linkText: 'Slow connection (6.2 ms there and back): this looks like Wi-Fi.' });
+  assert.equal(slow.slow, true);
+  assert.match(slow.text, /Wi-Fi/);
+  // Not measured yet, a machine with an older Oracle, or one that can't be reached: no line.
+  assert.deepEqual(linkLine({ online: true, link: '', linkText: '' }), { text: '', slow: false });
+  assert.deepEqual(linkLine({ online: true }), { text: '', slow: false });
+  assert.deepEqual(linkLine({ online: false, link: 'slow', linkText: 'Slow connection' }), { text: '', slow: false });
+  assert.deepEqual(linkLine(null), { text: '', slow: false });
+});
+
+test('Oracle 3.1: a model across machines says which ones it uses, for the saved choice only', () => {
+  const model = {
+    pooled: true, settings: {},
+    poolText: 'Uses this machine first, then Gaming PC’s graphics memory.',
+    poolWarning: 'The connection to Gaming PC is slow (it looks like Wi-Fi).',
+  };
+  const auto = placementDetail(model, '');
+  assert.equal(auto.text, `${placementText('')} Uses this machine first, then Gaming PC’s graphics memory.`);
+  assert.match(auto.warning, /slow/);
+  // A choice picked but not saved yet: only what that choice means.
+  assert.deepEqual(placementDetail(model, 'local'), { text: placementText('local'), warning: '' });
+  // A model that runs here alone.
+  assert.deepEqual(placementDetail({ pooled: false, settings: {}, poolText: 'x' }, ''), { text: placementText(''), warning: '' });
+  assert.deepEqual(placementDetail(null, 'pool'), { text: placementText('pool'), warning: '' });
 });

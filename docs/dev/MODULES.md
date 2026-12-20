@@ -697,6 +697,17 @@ relay (`router_port`, `router_key`) to the other machine's llama-server (the "ro
 3.0: `live` (set by App: this machine's monitor reading) answers signed `/cluster/live`;
 `live_all()` asks every paired machine at once (`HelperLink.live()`, kept 1 s; states ok, offline,
 paused, old, failed).
+3.1: `lenders()` (each ready helper as a `split.Lender`, from `HelperLink.lender()`), a second
+relay per link (`gpu_port`: the helper's graphics cards alone, `tunnel_open(only="gpu")`,
+`Cluster.rpc_gpu` / `rpc_gpu_devices()` there), and the connection check (`connect_ms`,
+`link_class`, `link_text`, `HelperLink._ping`; `link`, `delayMs`, `linkText` in the view).
+
+## oracle/split.py  (3.1)
+
+Smart split: which of the other machines a model uses and in what order
+([MACHINES.md](MACHINES.md)). Pure: `Lender`, `Use`, `Plan` (`args()` → preset options `rpc`
+and `fit-target`, `text()`, `slow()`), `plan(need, own, lenders, everything=)`, `plain(lenders)`
+(smart split off), `usable(lender)`, `roomy(context_size)`.
 
 ## oracle/monitor.py  (3.0)
 

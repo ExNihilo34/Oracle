@@ -52,6 +52,7 @@ from oracle import selfupdate
 from oracle import threads as threads_mod
 from oracle import toolkit as toolkit_mod
 from oracle import speech as speech_mod
+from oracle import split as split_mod
 from oracle import sync as sync_mod
 from oracle import voice as voice_mod
 from oracle import websearch
@@ -216,6 +217,7 @@ _SETTING_LABELS = {
     "lendMachine": "Let my other machines use this one", "machineName": "This machine's name",
     "chatsHome": "Show the chats of", "shareChats": "Share this machine's chats",
     "lendMemory": "Lend this computer's memory too",
+    "smartSplit": "Use my other machines sparingly",
 }
 MSG_SCREEN_CONFIRM = "Oracle 2.0 asks before every action."
 MSG_PERSONALITY = (f"Oracle's personality must be text of at most {persona_mod.MAX_CHARS:,} characters.")
@@ -545,6 +547,7 @@ class App:
         self._rpc_failed: dict[str, tuple[float, str]] = {}  # tag -> (when, why) for builds that failed
         self._pool_sig = ""  # the --rpc values in presets.ini when it was last written
         self._pooled: set[str] = set()  # models presets.ini lets use the other machines
+        self._plans: dict[str, split_mod.Plan] = {}  # ... and which of them each one uses (Oracle 3.1)
         self.cluster = cluster_mod.Cluster(
             self.paths.data_dir / "machines.json", data_dir=self.paths.data_dir, version=__version__,
             hardware=lambda: self._hw,
@@ -1729,14 +1732,23 @@ class App:
         seen: set[str] = set()
         # The user's other machines (oracle.cluster): a model that doesn't fit here well uses
         # them through --rpc (or one the user put there, or kept here, by hand).
-        rpc = ",".join(self.cluster.endpoints())
+        # Oracle 3.1 (oracle.split): each such model gets the machines and the kind of memory it
+        # needs, slowest first in --rpc (llama.cpp fills from the back), not everything on offer.
+        lenders = self.cluster.lenders()
+        rpc = bool(lenders)
         lent = self.cluster.lent_bytes()
+        smart = cfg["settings"].get("smartSplit") is not False
+        own = models_mod.own_bytes(self._hw)
         pooled: set[str] = set()
+        plans: dict[str, split_mod.Plan] = {}
 
         def pool(mid: str, s: ModelSettings, size: int, moe: bool, args: dict[str, str]) -> dict[str, str]:
             if rpc and self._use_pool(s, size, moe, lent):
                 pooled.add(mid)
-                return {**args, "rpc": rpc}
+                plans[mid] = (split_mod.plan(models_mod.needed_bytes(size), own, lenders,
+                                             everything=split_mod.roomy((s or {}).get("contextSize")))
+                              if smart and size else split_mod.plain(lenders))
+                return {**args, **plans[mid].args()}
             return args
 
         def add(entry: llamasrv.PresetEntry) -> bool:
@@ -1787,6 +1799,7 @@ class App:
         sig = repr((sorted(global_args.items()), [(e.id, e.model, e.mmproj, sorted(e.args.items()))
                                                   for e in entries]))
         self._pooled = {e.id for e in entries if e.id in pooled}
+        self._plans = {mid: p for mid, p in plans.items() if mid in self._pooled}
         try:
             llamasrv.write_preset(str(self.paths.preset), global_args, entries)
         except ValueError as e:
@@ -2128,6 +2141,15 @@ class App:
                 entry["contextMax"] = rm.context_length
         for mid, entry in out.items():
             entry["pooled"] = mid in self._pooled  # type: ignore[typeddict-unknown-key]
+            plan = self._plans.get(mid)
+            if plan is not None and plan.uses:
+                # Oracle 3.1: which machines it uses, and a warning when one is on a slow link.
+                entry["poolText"] = plan.text()  # type: ignore[typeddict-unknown-key]
+                slow = plan.slow()
+                if slow:
+                    entry["poolWarning"] = (  # type: ignore[typeddict-unknown-key]
+                        f"The connection to {split_mod._join(slow)} is slow (it looks like Wi-Fi). This model will "
+                        "answer noticeably faster with a network cable between the machines.")
             tools = self.caps.known_tools(mid)
             if tools is not None:
                 entry["tools"] = tools
@@ -4631,6 +4653,8 @@ class App:
             self.sync.poke()  # (shows the home's chats, or this machine's own again, at once)
         if new.get("shareChats") is True and old.get("shareChats") is not True:
             self._reshare()
+        if new.get("smartSplit") != old.get("smartSplit"):
+            self._pool_changed()  # (presets.ini is written again, at once or before the next load)
         if any(new.get(k) != old.get(k) for k in ("lendMachine", "machineName", "lendMemory")):
             await self.cluster.apply_settings()
             for link in self.cluster.links.values():

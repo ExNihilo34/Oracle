@@ -2863,3 +2863,65 @@ async def test_the_monitor_shows_this_machine_and_the_reply_being_written(make_a
     after = (await app.monitor())["machines"][0]["live"]["models"]
     assert after["replies"] == [] and after["last"]["tokensPerSecond"] == 31.5 and after["forOthers"] == 0
     assert "monitor" in app.status()["features"]
+
+
+async def test_presets_give_each_model_only_the_machines_it_needs(make_app, monkeypatch) -> None:
+    from oracle import split
+    from oracle.split import GiB, Lender
+
+    MINI = 56 * GiB  # Jake's Mac mini; his PC lends its card (8 GB) and its memory
+    PC = Lender(id="pc", name="Gaming PC", endpoint="127.0.0.1:1", gpu_endpoint="127.0.0.1:2",
+                gpu_bytes=8 * GiB, ram_bytes=22 * GiB, ram_first=True)
+    assert split.plan(60 * GiB, MINI, [PC]).rpc == "127.0.0.1:2"
+    big = local("mistral-5-nano-Q8", "/m/mistral-5-nano-Q8.gguf")
+    big.size_bytes, big.moe, big.name = 54 * GiB, False, "Mistral 5 Nano"
+    huge = local("gpt-oss-120b-F16", "/m/gpt-oss-120b-F16.gguf")
+    huge.size_bytes, huge.moe, huge.name = 61 * GiB, False, "GPT OSS 120B"
+    small = local("qwen", "/m/qwen.gguf")
+    ns = await make_app(local_models=[big, huge, small])
+    app = ns.app
+    app._hw = {"ramBytes": 64 * GiB, "gpus": [{"name": "Apple M5 Pro GPU", "vendor": "apple",
+                                               "vramBytes": MINI, "integrated": True}]}
+    assert models_mod.own_bytes(app._hw) == MINI
+    assert models_mod.own_bytes({"ramBytes": 32 * GiB, "gpus": []}) == int(0.7 * 32 * GiB)
+    monkeypatch.setattr(app.cluster, "lenders", lambda: [PC])
+    monkeypatch.setattr(app.cluster, "lent_bytes", lambda: PC.gpu_bytes + PC.ram_bytes)
+
+    def sections() -> dict[str, dict[str, str]]:
+        app._write_presets()
+        out: dict[str, dict[str, str]] = {}
+        name = ""
+        for line in app.paths.preset.read_text(encoding="utf-8").splitlines():
+            if line.startswith("["):
+                name = line.strip("[]")
+                out[name] = {}
+            elif "=" in line and name:
+                key, _, value = line.partition("=")
+                out[name][key.strip()] = value.strip()
+        return out
+
+    got = sections()
+    assert "rpc" not in got[small.id]  # (fits here: no other machine)
+    assert got[big.id]["rpc"] == "127.0.0.1:2" and "fit-target" not in got[big.id]
+    assert got[huge.id]["rpc"] == "127.0.0.1:1" and got[huge.id]["fit-target"].endswith(",1024")
+    assert app._pooled == {big.id, huge.id}
+    listed: dict[str, Any] = {m["id"]: m for m in await app.models()}
+    assert listed[big.id]["poolText"] == "Uses this machine first, then Gaming PC’s graphics memory."
+    assert "poolWarning" not in listed[big.id] and "poolText" not in listed[small.id]
+    # Over Wi-Fi the model says so.
+    slow = Lender(**{**PC.__dict__, "slow_link": True})
+    monkeypatch.setattr(app.cluster, "lenders", lambda: [slow])
+    sections()
+    listed = {m["id"]: m for m in await app.models()}
+    assert "Gaming PC is slow" in listed[big.id]["poolWarning"] and "network cable" in listed[big.id]["poolWarning"]
+    # A context set large by hand needs room nobody can count: everything, in the better order.
+    monkeypatch.setattr(app.cluster, "lenders", lambda: [PC])
+    app.config.update(lambda c: c["models"].setdefault(big.id, {}).update(contextSize=131072))
+    got = sections()
+    assert got[big.id]["rpc"] == "127.0.0.1:1" and "fit-target" not in got[big.id]
+    app.config.update(lambda c: c["models"][big.id].update(contextSize=32768))
+    assert sections()[big.id]["rpc"] == "127.0.0.1:2"
+    # Switched off (Settings → Machines): everything that is lent, as in Oracle 3.0.
+    app.config.update(lambda c: c["settings"].update(smartSplit=False))
+    got = sections()
+    assert got[big.id]["rpc"] == "127.0.0.1:1" and "fit-target" not in got[big.id]

@@ -90,9 +90,59 @@ no such limit: any number, from any number of machines, next to one rpc user.
 ## rpc-server
 
 `RpcServer.ensure(program, devices)` starts it with, in order, the first command line that
-works: `--device CUDA0,CPU -c` (Settings.lendMemory on a PC with an NVIDIA card: lend the RAM
+works: `--device CPU,CUDA0 -c` (Settings.lendMemory on a PC with an NVIDIA card: lend the RAM
 too), `-c` (keep received model parts in `LLAMA_CACHE`, `<data>/rpc-cache`), then no options
 (older builds). The cache can be emptied from Settings → Machines.
+
+3.1: such a PC runs a second rpc-server when asked (`Cluster.rpc_gpu`, `--device CUDA0`, same
+cache): the cards alone. The user asks for it with `"only": "gpu"` in the tunnel's hello,
+which both sides sign (`…|<tag>|gpu`), and only when the status says the helper has the
+choice (`memory.gpuOnly`). `CPU` comes first in the list of both on purpose, see below.
+
+## Smart split (3.1, `oracle/split.py`)
+
+What llama.cpp does by itself (read in its source, `src/llama.cpp`, `src/llama-model.cpp`,
+`common/fit.cpp`, December 2026; none of it measured on real machines here):
+
+* Devices are listed RPC servers first (in `--rpc` order, each server's devices in its
+  `--device` order), then this machine's own.
+* If the model fits when spread **in proportion to each device's free memory**, that is the
+  split (`--fit` returns "no changes needed"). With the context on Auto, `--fit` first grows
+  the context until everything offered is used.
+* Otherwise `--fit` fills the list **from the back**: this machine, then the last RPC device,
+  and so on, each up to its free memory less `--fit-target` (1024 MiB by default, one value
+  per device in list order).
+
+So a model that needed 6 GB more than the Mac mini had put about a quarter of itself in the
+PC's RAM just because it was offered. `split.plan(need, own, lenders)` offers only what the
+model needs (`models.needed_bytes` less `models.own_bytes`):
+
+1. graphics memory: one machine if its `usable()` share (90% less 1 GiB) is enough, machines
+   on a quick link before slow ones, bigger before smaller;
+2. ordinary memory for what is left, with `fit-target = "<MiB>,1024"`: the first device (the
+   PC's `CPU`, hence its place in `--device`) keeps free all but 1.5 × what the plan needs
+   there + 3 GiB. Only with exactly one machine's RAM, and only when its status says
+   `memory.ramFirst`;
+3. everything, when even that isn't enough by this count, or when the context was set by hand
+   above 32K or to the model's maximum (`split.roomy`: that room can't be counted, and `--fit`
+   doesn't shrink a context set by hand).
+
+`--rpc` is ordered slowest first, so `--fit`'s fill from the back reaches the slowest last.
+`App._write_presets_locked` writes each pooled model's plan (`rpc`, `fit-target`) and keeps it
+in `App._plans` for `Model.poolText` / `Model.poolWarning`. Settings.smartSplit false =
+`split.plain` (everything, in id order, as in 3.0). A helper with Oracle 3.0 reports no
+`gpuBytes`/`lentRamBytes`: `HelperLink.lender()` works them out from `kind`, with no graphics-only
+door and no target. The plan uses only sizes, kinds and the link's class, never a measured
+delay: llama.cpp unloads a model whose preset section changed.
+
+## Connection check (3.1)
+
+`HelperLink._ping` (every `PING_SECONDS` = 30 s, after a poll, in a thread) times a bare TCP
+connection to the helper's machines port: the quickest of 3 (`connect_ms`). The median of the
+last 8 is `delayMs`; `link_class` calls it "slow" at ≥ 2.5 ms (after 3 measurements), "quick"
+at ≤ 1.5 ms, and in between it keeps its class. The two marks are a judgement (a cable at home
+answers well under 1 ms, Wi-Fi rarely under 2), not something measured on many networks. A
+change between quick and slow calls `Cluster.changed()` (the plans prefer quick links).
 
 ## Models on another machine (2.9)
 
@@ -133,7 +183,9 @@ ends where the person left it.
 ## How much memory, and what fits
 
 * `model_memory(hw)`: what a machine offers: its graphics cards; on a Mac, 3/4 of its memory;
-  without a graphics card, 70% of its RAM; with `lendMemory`, cards + 70% of RAM.
+  without a graphics card, 70% of its RAM; with `lendMemory`, cards + 70% of RAM. 3.1:
+  `Cluster.lent_memory()` adds `gpuBytes`, `lentRamBytes`, `gpuOnly` and `ramFirst` for the
+  user's plan.
 * The user adds up what the ready helpers report (`lent_bytes`), and `models.fit_verdict(size,
   moe, hw, lent)` says `pool` / `pool-partial` / `too-big` (shown in the model picker).
 * `App._use_pool`: placement "pool" or "local" decides; "auto" uses the machines only when the
