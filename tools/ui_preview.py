@@ -203,7 +203,7 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.9.7"
+VERSION = "3.0.0"
 PREVIEW_NEXT_VERSION = "3.0.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
@@ -277,6 +277,8 @@ PC_ONLY_SETTINGS = {
     "lendMachine": "Lending this machine to your other machines",
     "machineName": "This machine's name",
     "lendMemory": "Lending this computer's memory",
+    "chatsHome": "Whose chats this machine shows",
+    "shareChats": "Sharing this machine's chats",
 }
 MSG_PC_ONLY_MACHINES = ("For your security, machines can only be added, removed or switched on and off on the "
                         "machine itself.")
@@ -2653,6 +2655,24 @@ class MachinesFake:
                 "paired": len(self.machine_list), "ready": len(ready),
                 "lentBytes": sum(m["memory"]["bytes"] for m in ready), "pairing": bool(self.machine_pairing.get("open"))}
 
+    def sync_status(self) -> dict[str, Any]:
+        """Status.sync (Oracle 3.0): a paired machine that is ready shows as the home answering."""
+        hid = self.settings.get("chatsHome") or ""
+        if not hid:
+            return {"state": "off", "sharing": []}
+        m = next((m for m in self.machine_list if m["id"] == hid), None)
+        if m is None:
+            return {"state": "missing", "home": hid, "name": "your other machine", "sharing": [], "moving": 0,
+                    "text": "Your other machine isn't paired with this machine any more. Pair it again on the "
+                            "Machines page, or set “Show the chats of” to “This machine”."}
+        name = m["name"]
+        if m["state"] in ("ready", "working"):
+            return {"state": "linked", "home": hid, "name": name, "sharing": [], "moving": 0,
+                    "text": f"Your chats and projects live on {name}."}
+        return {"state": "offline", "home": hid, "name": name, "sharing": [], "moving": 0,
+                "text": f"{name} can't be reached right now, so you see this machine's own chats. "
+                        f"New ones move to {name} when it's back."}
+
     def machines_scenario(self, kind: str) -> None:
         self.machines_init()
         models = getattr(self, "models", {})
@@ -2720,6 +2740,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "lendMachine": False,
             "machineName": "",
             "lendMemory": False,
+            "chatsHome": "",  # Oracle 3.0 (oracle.sync): "" = this machine's own chats
+            "shareChats": True,
             "requireLoginOnPC": unauth,
             "idleUnloadMinutes": 0,
             "engineBackend": "auto",
@@ -3375,6 +3397,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             **({"appUpdate": {**self.app_update, "mode": self.settings.get("appUpdates", "auto")}}
                if "appUpdate" in self.features else {}),
             "machines": self.machines_summary(),
+            "sync": self.sync_status(),
         }
 
     def speech_status(self) -> dict[str, Any]:
@@ -5714,8 +5737,14 @@ def create_app(fake: Fake) -> web.Application:
         if changed.get("screenControl") is False and fake.settings.get("screenControl") is True:
             fake.stop_screen("setting")
             fake.screen_armed.clear()
+        if "chatsHome" in changed:  # (Oracle 3.0: one of the machines this one uses, or "")
+            home = changed["chatsHome"]
+            if not isinstance(home, str):
+                return err("Pick one of your paired machines, or this machine.")
+            if home and not any(m["id"] == home for m in fake.machine_list):
+                return err("That machine isn't paired with this one. Add it on the Machines page first.")
         fake.settings.update(changed)
-        if ("screenControl" in changed or "lendMachine" in changed
+        if ("screenControl" in changed or "lendMachine" in changed or "chatsHome" in changed
                 or any(k.startswith(("voice", "speak", "talk")) for k in changed)):
             if changed.get("lendMachine") is False:
                 fake.machine_pairing = {"open": False}

@@ -240,6 +240,11 @@ def default_settings() -> dict[str, Any]:
         "lendMachine": False,
         "machineName": "",
         "lendMemory": False,
+        # One set of chats on every machine (Oracle 3.0, oracle.sync): the id of the paired machine
+        # whose chats this one shows ("" = its own), and whether this machine lets the machines
+        # that paired with it show its chats.
+        "chatsHome": "",
+        "shareChats": True,
     }
 
 

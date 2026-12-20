@@ -33,8 +33,8 @@ test('canManageDevice: the PC manages every device, a paired device only itself'
 
 test('PC-only settings match the gateway', () => {
   assert.deepEqual([...PC_ONLY_SETTINGS].sort(), [
-    'appUpdates', 'codeRun', 'engineAutoUpdate', 'engineBackend', 'enginePath', 'folderAsk', 'lendMachine', 'lendMemory', 'machineName', 'remoteMode', 'requireLoginOnPC', 'screenConfirm', 'screenControl', 'screenKeepDays',
-    'screenMaxActions', 'screenMaxMinutes', 'searxngUrl', 'startAtLogin', 'voiceDevice', 'webSearch', 'webSearchDefault',
+    'appUpdates', 'chatsHome', 'codeRun', 'engineAutoUpdate', 'engineBackend', 'enginePath', 'folderAsk', 'lendMachine', 'lendMemory', 'machineName', 'remoteMode', 'requireLoginOnPC', 'screenConfirm', 'screenControl', 'screenKeepDays',
+    'screenMaxActions', 'screenMaxMinutes', 'searxngUrl', 'shareChats', 'startAtLogin', 'voiceDevice', 'webSearch', 'webSearchDefault',
   ]);
   assert.ok(Object.isFrozen(PC_ONLY_SETTINGS));
   assert.equal(PC_ONLY_NOTE, 'You can change this on the PC running Oracle.');

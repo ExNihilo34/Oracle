@@ -10,6 +10,7 @@ import asyncio
 import importlib.util
 import json
 import shutil
+import socket
 import sys
 import threading
 from pathlib import Path
@@ -21,7 +22,7 @@ from aiohttp import web
 from oracle.gateway import create_app
 from tests.fakes import FakeBackend
 from tests.test_cluster import RECORDING_RPC_SERVER
-from tests.test_llamasrv import KEY, free_port, mockllama
+from tests.test_llamasrv import KEY, mockllama
 
 
 def _load_e2e() -> Any:
@@ -41,6 +42,14 @@ e2e = _load_e2e()
 WEB_DIR = Path(__file__).resolve().parents[1] / "oracle" / "web"
 
 
+def bound_socket() -> socket.socket:
+    """A socket bound to a free port, kept until the server listens on it: a port number found
+    free and bound later can be taken in between (CI saw “address already in use”)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    return s
+
+
 @pytest.fixture
 def gateway(tmp_path, monkeypatch):
     """(port, backend) of a gateway running in a background thread."""
@@ -50,10 +59,11 @@ def gateway(tmp_path, monkeypatch):
     state: dict[str, Any] = {}
 
     async def start() -> None:
-        mock_port, port = free_port(), free_port()
+        mock_sock, sock = bound_socket(), bound_socket()
+        mock_port, port = mock_sock.getsockname()[1], sock.getsockname()[1]
         runners = [web.AppRunner(mockllama.create_app(None, KEY, 4))]
         await runners[0].setup()
-        await web.TCPSite(runners[0], "127.0.0.1", mock_port).start()
+        await web.SockSite(runners[0], mock_sock).start()
         backend = FakeBackend(upstream=(f"http://127.0.0.1:{mock_port}", KEY))
         backend.resolve_model_for_api = lambda requested: mockllama.CACHE_MODEL_ID  # type: ignore[method-assign]
         web_dir = tmp_path / "web"  # a copy, so a test can take files away
@@ -61,7 +71,7 @@ def gateway(tmp_path, monkeypatch):
         runners.append(web.AppRunner(create_app(backend, port=port, devices_path=tmp_path / "devices.json",
                                                 web_dir=web_dir, version="1.0.0")))
         await runners[1].setup()
-        await web.TCPSite(runners[1], "127.0.0.1", port).start()
+        await web.SockSite(runners[1], sock).start()
         state.update(port=port, backend=backend, runners=runners)
 
     def run() -> None:

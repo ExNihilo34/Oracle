@@ -982,6 +982,14 @@ def _summary(chat: Chat) -> ChatSummary:
     return summary
 
 
+def _list_sig(summary: Any) -> tuple:
+    """What of a chat's summary the chat list shows, apart from the preview of a reply being
+    written (which changes with every word)."""
+    thread = summary.get("thread") if isinstance(summary.get("thread"), dict) else {}
+    return (summary.get("title"), summary.get("messages"), summary.get("starred"), summary.get("projectId"),
+            summary.get("kind"), json.dumps(thread, sort_keys=True, default=str))
+
+
 def _encode(record: Chat) -> bytes:
     try:
         return json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8")
@@ -1382,6 +1390,14 @@ class ChatStore:
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._delete_hooks: list[Callable[[str], None]] = []
+        # Oracle 3.0: a number that changes whenever the chat list does (a chat added, removed,
+        # renamed, starred, moved, given a message, or a reply started or ended), so every
+        # device showing the list can ask for it again at once (Status.chats). ``on_change`` is
+        # called after each such change.
+        self.version = 0
+        self.on_change: Optional[Callable[[], None]] = None
+        # Chats that came from another machine (Oracle 3.0, ``import_chat``): where from -> id.
+        self._imported: dict[str, str] = {}
         self._load_all()
 
     # -- public API ----------------------------------------------------------
@@ -1466,6 +1482,53 @@ class ChatStore:
         result = copy.deepcopy(chat)
         result["generating"] = False
         return result
+
+    def import_chat(self, raw: Any, *, origin: str, project_id: str = "") -> tuple[Chat, bool]:
+        """Oracle 3.0: keep a chat another machine made while it couldn't reach this one (or had
+        before it showed this one's chats), under a new id. ``origin`` says where it came from
+        ("<machine id>:<chat id>"): the same chat sent twice (an answer lost on the way) is kept
+        once. ``project_id``: the project it belongs to here ("" for none; its own projectId,
+        that machine's, is never kept). Returns (the chat, whether it is new). Raises UserError
+        for anything that isn't a chat."""
+        if not isinstance(origin, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}:[a-f0-9]{8,32}", origin):
+            raise UserError("A chat from another machine must say where it came from.")
+        known = self._imported.get(origin)
+        if known is not None and known not in self._deleted and self._exists(known):
+            return self.get(known), False
+        if not isinstance(raw, dict) or not isinstance(raw.get("messages"), list):
+            raise UserError("That isn't a chat.")
+        if project_id and not valid_id(project_id):
+            raise UserError("That project id isn't valid.")
+        while True:
+            chat_id = new_chat_id()
+            if chat_id not in self._summaries and chat_id not in self._deleted and not self._path(chat_id).exists():
+                break
+        clean = {k: copy.deepcopy(v) for k, v in raw.items() if k in _CHAT_KEYS and k not in ("id", "generating")}
+        clean.pop("projectId", None)
+        clean.pop("queue", None)  # (messages waiting to be sent there: not sent here by surprise)
+        if project_id:
+            clean["projectId"] = project_id
+        else:
+            clean.pop("kind", None)
+            clean.pop("thread", None)
+        try:
+            chat = _clean_chat(clean, chat_id)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise UserError("That isn't a chat Oracle can read.") from exc
+        _recover_pending(chat)
+        thread = chat.get("thread")
+        if isinstance(thread, dict) and thread.get("state") in ("working", "queued"):
+            thread["state"] = "stopped"  # (it was at work over there: it goes on only when asked)
+        chat["importedFrom"] = origin
+        try:
+            self.save(chat)
+        except OSError as exc:
+            self._summaries.pop(chat_id, None)
+            raise _disk_error("save the chat from your other machine", exc) from exc
+        self._imported[origin] = chat_id
+        result = copy.deepcopy(chat)
+        result["generating"] = False
+        return result, True
 
     def update(self, chat_id: str, title: Optional[str] = None, system_prompt: Optional[str] = None,
                starred: Optional[bool] = None, *, project_id: Optional[str] = None,
@@ -1603,6 +1666,9 @@ class ChatStore:
                                 500) from exc
         self._summaries.pop(chat_id, None)
         self._maybe_drop(chat_id)
+        for origin in [k for k, v in self._imported.items() if v == chat_id]:
+            del self._imported[origin]
+        self._bump()
         for hook in list(self._delete_hooks):
             try:
                 hook(chat_id)
@@ -1700,6 +1766,17 @@ class ChatStore:
             self._generating.add(chat_id)
         else:
             self._generating.discard(chat_id)
+        self._bump()
+
+    def _bump(self) -> None:
+        """The chat list changed (see ``version``)."""
+        self.version += 1
+        hook = self.on_change
+        if hook is not None:
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 - telling the devices must never break a save
+                log.exception("A chat list change hook failed")
 
     def _is_deleted(self, chat_id: str) -> bool:
         return chat_id in self._deleted
@@ -1871,7 +1948,11 @@ class ChatStore:
         record = _clean_chat(chat, chat_id)
         seq = next(self._seq)
         self._latest[chat_id] = seq
-        self._summaries[chat_id] = _summary(record)
+        before = self._summaries.get(chat_id)
+        after = _summary(record)
+        self._summaries[chat_id] = after
+        if before is None or _list_sig(before) != _list_sig(after):
+            self._bump()
         return seq, record
 
     def _write(self, chat_id: str, seq: int, record: Chat) -> None:
@@ -1924,6 +2005,9 @@ class ChatStore:
                 except OSError as exc:
                     log.warning("Couldn't save recovered chat %s: %s", path, exc)
             self._summaries[path.stem] = _summary(chat)
+            origin = chat.get("importedFrom")
+            if isinstance(origin, str) and origin:
+                self._imported[origin] = path.stem
 
 
 # ---------------------------------------------------------------------------

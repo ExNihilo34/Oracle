@@ -555,6 +555,9 @@ class ProjectStore:
         self._current: tuple[str, str] | None = None
         self._current_task: asyncio.Future | None = None
         self._closed = False
+        # Oracle 3.0: counts every change of any project; ``on_list_change`` hears of each.
+        self.changes = 0
+        self.on_list_change: Callable[[], None] | None = None
         self._load_all()
 
     # -- loading -----------------------------------------------------------
@@ -642,6 +645,13 @@ class ProjectStore:
         """Call with the lock held after any change: caches of checked text and, for a change
         of the files, the search index and the texts are thrown away."""
         self._versions[project_id] = self._versions.get(project_id, 0) + 1
+        self.changes += 1  # (Oracle 3.0: every device showing projects asks again at once)
+        hook = self.on_list_change
+        if hook is not None:
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 - telling the devices must never break a change
+                log.exception("A project change hook failed")
         if files:
             self._indexes.pop(project_id, None)
             for key in [k for k in self._texts if k[0] == project_id]:

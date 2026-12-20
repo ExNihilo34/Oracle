@@ -39,7 +39,7 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
   const projectsNav = h('a', { class: 'nav-row projects-nav', href: '#/projects', hidden: true }, icon('folder', 18), h('span', {}, 'Projects'));
   projectsNav.addEventListener('click', () => closeDrawer());
 
-  // Oracle 2.10: the live Monitor (memory, processor, graphics, what the models do), shown
+  // Oracle 3.0: the live Monitor (memory, processor, graphics, what the models do), shown
   // above the model status while switched on here; remembered on this device.
   const monitor = createMonitor();
   const monitorNav = h('button', { type: 'button', class: 'nav-row monitor-nav', hidden: true, 'aria-expanded': 'false',

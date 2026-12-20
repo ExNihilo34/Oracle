@@ -632,6 +632,44 @@ function buildShell() {
         loadProjects();
       }, 500);
     });
+    // Oracle 3.0: any device changed the list of chats or projects (a new chat, a message, a reply
+    // that started or ended, a rename): ask again at once instead of at the next quarter minute.
+    let chatsSeen = null;
+    let chatsTimer = 0;
+    on('status', () => {
+      const v = state.status?.chats?.version ?? null;
+      if (v === chatsSeen) return;
+      const first = chatsSeen === null;
+      chatsSeen = v;
+      if (first || chatsTimer) return;
+      chatsTimer = setTimeout(() => {
+        chatsTimer = 0;
+        caughtUp = Date.now();
+        refreshChats();
+        loadProjects();
+      }, 250);
+    });
+    // Oracle 3.0: this machine shows the chats of another one (Settings → Machines), or its own
+    // again because that one can't be reached. The lists come from somewhere else then.
+    let syncSeen = null;
+    on('status', () => {
+      const sync = state.status?.sync;
+      const now = sync ? `${sync.state}|${sync.home || ''}` : '';
+      if (now === syncSeen) return;
+      const first = syncSeen === null;
+      const was = syncSeen;
+      syncSeen = now;
+      if (first) return;
+      refreshChats().then(() => {
+        const r = parseRoute();
+        if (r.name === 'chat' && !state.chats.some((c) => c.id === r.id)) navigate('#/new');
+      });
+      loadProjects();
+      if (sync?.state === 'linked') toast(sync.text || 'Showing the chats of your other machine.', { kind: 'success', key: 'sync' });
+      else if (['offline', 'loop', 'missing', 'refused'].includes(sync?.state) && was?.startsWith('linked')) {
+        toast(sync.text, { kind: 'warning', duration: 10000, key: 'sync' });
+      }
+    });
     window.addEventListener('hashchange', applyRoute);
     document.addEventListener('keydown', onKeyDown);
   }

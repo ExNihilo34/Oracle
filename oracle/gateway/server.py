@@ -42,7 +42,7 @@ import re
 import sys
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 from collections.abc import AsyncIterator, Callable
@@ -52,6 +52,7 @@ import segno
 from aiohttp import web
 
 from oracle.config import clean_searxng_url
+from oracle.gateway import linked as linked_mod
 from oracle.gateway import proxy
 from oracle.gateway.auth import (
     AUTH_RESULT, DEVICE_KINDS, GENERIC_ERROR, MSG_API_ONLY, MSG_CSRF, MSG_DEVICES_UNREADABLE, MSG_NEED_JSON,
@@ -72,6 +73,7 @@ log = logging.getLogger(__name__)
 
 SSE_PING_SECONDS = 20.0
 MAX_JSON_BODY = 1024 * 1024
+MAX_IMPORT_BODY = 64 * 1024 * 1024  # a chat moved from another machine, with its pictures (Oracle 3.0)
 MAX_SEND_BODY = 66 * 1024 * 1024  # up to 8 images of ≤ 8 MB as data URLs, plus text
 MAX_PAIR_BODY = 4 * 1024
 # A project file of 20 MB as base64 inside JSON, with room for the name. Checked against
@@ -118,6 +120,8 @@ class GatewayState:
     port: int
     # Oracle's app windows on this PC (pages opened with ?w=app) that have /api/events open now.
     app_windows: int = 0
+    # Oracle 3.0: passes requests about the chats on to the home's Oracle (oracle.gateway.linked).
+    forwarder: linked_mod.Forwarder = field(default_factory=linked_mod.Forwarder)
 
     def local_url(self) -> str:
         return f"http://{LOOPBACK}:{self.port}/"
@@ -142,6 +146,9 @@ PC_ONLY_SETTINGS = {
     "lendMachine": "Lending this machine to your other machines",
     "machineName": "This machine's name",
     "lendMemory": "Lending this computer's memory",
+    # Oracle 3.0: whose chats this machine shows, and who may show its chats.
+    "chatsHome": "Whose chats this machine shows",
+    "shareChats": "Sharing this machine's chats",
     "screenControl": "Screen control",
     "screenConfirm": "How screen control asks",
     "screenMaxActions": "The limits of screen control",
@@ -425,6 +432,12 @@ async def _auth_middleware(request: web.Request, handler: Callable) -> web.Strea
         reason = state.backend.locked_reason(from_pc=result.from_pc)
         if reason:
             raise UserError(reason, 423)
+    if result.ok and linked_mod.shared(request.method, request.path):
+        # Oracle 3.0: while this machine shows the chats of another one, that one answers.
+        home_link = getattr(state.backend, "home_link", None)
+        link = home_link() if home_link is not None else None
+        if link is not None:
+            return await state.forwarder.forward(request, link, on_down=getattr(state.backend, "home_down", None))
     return await handler(request)
 
 
@@ -444,6 +457,12 @@ ARTIFACT_CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-i
 
 async def _on_prepare(request: web.Request, response: web.StreamResponse) -> None:
     add_security_headers(response, csp=True)
+    kept = request.get(linked_mod.FORWARDED)
+    if kept:
+        # The home's answer (Oracle 3.0): its own policy stays (an artifact's preview, a file).
+        for name, value in kept.items():
+            response.headers[name] = value
+        return
     if request.get(SANDBOXED):
         # A file somebody added to a project: never a page of Oracle, whatever it contains.
         response.headers["Content-Security-Policy"] = "sandbox"
@@ -456,6 +475,7 @@ async def _on_prepare(request: web.Request, response: web.StreamResponse) -> Non
 
 
 async def _on_cleanup(app: web.Application) -> None:
+    await app[STATE_KEY].forwarder.close()
     await app[STATE_KEY].auth.close()
 
 
@@ -1317,6 +1337,26 @@ class _Api:
 
     async def get_chat(self, request: web.Request) -> web.Response:
         return self._chat(request, await self.backend.get_chat(_chat_id(request)))
+
+    async def import_chat(self, request: web.Request) -> web.Response:
+        """Oracle 3.0: a chat another of the user's machines made (before it showed this one's
+        chats, or while it couldn't reach this one) is kept here. Only that machine's Oracle may
+        send one: the paired device this machine made for it (see oracle.cluster)."""
+        r: AuthResult = request[AUTH_RESULT]
+        is_machine = getattr(self.backend, "is_machine_device", None)
+        if r.from_pc or not r.device_id or is_machine is None or not is_machine(r.device_id):
+            raise UserError("Only your other machines' Oracle can send chats here.", 403)
+        body = await read_json_object(request, MAX_IMPORT_BODY)
+        project_id = body.get("projectId") or ""
+        if not isinstance(project_id, str):
+            raise UserError("“projectId” must be text.", 400)
+        origin = body.get("origin")
+        reminders = body.get("reminders") or []
+        if not isinstance(reminders, list):
+            raise UserError("“reminders” must be a list.", 400)
+        chat, new = await self.backend.import_chat(body.get("chat"), origin=origin, project_id=project_id,
+                                                   reminders=reminders)
+        return self._chat(request, chat, status=201 if new else 200)
 
     async def update_chat(self, request: web.Request) -> web.Response:
         r: AuthResult = request[AUTH_RESULT]
@@ -2203,6 +2243,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
 
     r.add_get("/api/chats", api.chats)
     r.add_post("/api/chats", api.create_chat)
+    r.add_post("/api/chats/import", api.import_chat)  # (Oracle 3.0: from the user's other machines)
     r.add_get("/api/chats/search", api.search_chats)  # (before "/api/chats/{id}": "search" is no chat id)
     r.add_get("/api/chats/{id}", api.get_chat)
     r.add_patch("/api/chats/{id}", api.update_chat)

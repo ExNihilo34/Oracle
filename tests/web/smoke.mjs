@@ -599,6 +599,23 @@ async function desktopApp(browser, base) {
     await page.getByRole('button', { name: 'Show pairing code' }).waitFor({ state: 'detached' });
   });
 
+  await step(page, P, 'machines: one set of chats, from the Mac mini', async () => {
+    await postJSON(base, '/__preview/machines?kind=paired');
+    await openSettingsTab(page, 'machines');
+    const group = page.locator('.settings-page .group', { hasText: 'Your chats on every machine' });
+    await group.getByRole('switch', { name: 'Share this machine’s chats' }).waitFor();
+    await group.getByRole('button', { name: 'Show the chats of' }).click();
+    await page.getByRole('menuitemradio', { name: 'Mac mini' }).click();
+    await page.getByRole('button', { name: 'Show them' }).click();
+    await group.locator('.sync-state', { hasText: 'Your chats and projects live on Mac mini.' }).waitFor();
+    await page.locator('.toast', { hasText: 'Your chats and projects live on Mac mini.' }).waitFor();
+    await shot(page, P, 'settings-machines-sync');
+    await group.getByRole('button', { name: 'Show the chats of' }).click();
+    await page.getByRole('menuitemradio', { name: 'This machine (its own chats)' }).click();
+    await group.locator('.sync-state').waitFor({ state: 'detached' });
+    await postJSON(base, '/__preview/machines?kind=none');
+  });
+
   await step(page, P, 'machines: the models on another machine', async () => {
     await postJSON(base, '/__preview/machines?kind=models');
     await refreshModelsNow(page);
@@ -6659,7 +6676,7 @@ async function polishPart(browser, base, P) {
     await toSettingsPage(page, 'appearance', phone);
     const settingsPage = page.locator('.settings-page');
     assert(await settingsPage.locator('.appearance-preview').count() === 1, 'there is no preview');
-    const everywhere = settingsPage.locator('.group', { hasText: 'On all your devices' });
+    const everywhere = settingsPage.locator('.group', { hasText: 'On every device connected to' });
     assert(await everywhere.locator('[role="radiogroup"][aria-label="Background animation"]').count() === 1, 'Background animation is not under Appearance');
     await tap(page.getByRole('radiogroup', { name: 'Text size' }).getByRole('radio', { name: 'Large' }));
     if (!phone) await tap(page.getByRole('radiogroup', { name: 'Chat width' }).getByRole('radio', { name: 'Wide' }));

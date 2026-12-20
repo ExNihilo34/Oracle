@@ -91,7 +91,8 @@ doesn't start.)
 
 Where you chat doesn't change the speed: what counts is the machine that runs the model.
 Oracle keeps your chats, projects and memory on the machine it runs on, and its folder
-access and screen control work on that machine.
+access and screen control work on that machine. Since Oracle 3.0 your machines can share one
+set of chats instead (below).
 
 For a model spread across machines, the machine that runs it should be the one with the most
 memory for models, so the fewest layers travel over the network. A Mac can use about three quarters of its memory for models; a PC counts its graphics
@@ -106,6 +107,25 @@ MacBook Air with 24 GB. Chat on the Mac mini, which offers about 48 GB. The PC l
 graphics card, the MacBook Air about 18 GB: about 74 GB together, enough for GPT-OSS 120B
 (about 65 GB). With "Lend this computer's memory too" on the PC (about 22 GB more), Qwen 3.5
 122B-A10B (about 77 GB) fits as well.
+
+## One set of chats on every machine (Oracle 3.0)
+
+Pick the machine that is on most of the time as the **home** of your chats, for example the
+Mac mini. On each other machine: **Settings → Machines → Your chats on every machine → Show the
+chats of** → that machine. Every machine, and every phone connected to any of them, then shows
+the same chats and projects as they happen, and replies are written on the home with the models
+it can use.
+
+* The chats and projects already on a machine move to the home the first time (a copy stays).
+  Memory stays on each machine, and what it learns is added to the home's notes.
+* While the home can't be reached, a machine shows its own chats again; new ones move home
+  when it's back.
+* On the home, "Let my other machines use this one" must be on, and "Share this machine's
+  chats" (on by default). Every machine needs Oracle 3.0 or newer.
+* Settings stay per machine: the ones used for a reply (personality, web search…) are the
+  home's. Screen control isn't offered on a machine that shows another one's chats.
+
+How it works inside: [dev/SYNC.md](dev/SYNC.md).
 
 ## What to expect
 
