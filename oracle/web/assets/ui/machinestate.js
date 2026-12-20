@@ -33,8 +33,8 @@ export const osName = (os) => OS_NAMES[os] || 'Computer';
  */
 export function poolSegments(view) {
   const me = view?.this || {};
-  // This machine counts what a model run here uses (pool.thisBytes: its graphics memory), not
-  // what it lends the others (this.memory, which can include its RAM).
+  // This machine counts what a model run here can use (pool.thisBytes: its graphics memory plus,
+  // on a PC, 70% of its RAM), not what it lends the others (this.memory).
   const own = Number.isFinite(view?.pool?.thisBytes) ? view.pool.thisBytes : me.memory?.bytes || 0;
   const list = [{ id: me.id || 'this', name: me.name || 'This machine', bytes: Math.max(0, own), mine: true }];
   for (const m of view?.machines || []) {
@@ -53,7 +53,9 @@ export function poolLine(view, fmt) {
     return `This machine plus ${n} other machine${n === 1 ? '' : 's'}. A model too big for this machine alone runs across them.`;
   }
   if (paired) return 'None of your other machines can help right now (see below). Models run on this machine alone.';
-  return `Only this machine (${fmt(segments[0].bytes)}) so far. Add your other computers to run bigger models.`;
+  const ram = Number(view?.pool?.thisRamBytes) || 0;
+  const parts = ram > 0 ? `: ${fmt(segments[0].bytes - ram)} graphics card + ${fmt(ram)} memory` : '';
+  return `Only this machine (${fmt(segments[0].bytes)}${parts}) so far. Add your other computers to run bigger models.`;
 }
 
 /** "Apple M5 Pro · 48 GB" for what a machine lends (cluster.py model_memory). */

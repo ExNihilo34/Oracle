@@ -1,5 +1,5 @@
 """Oracle: join your computers into one private AI (Windows and macOS), with an iPhone companion."""
 
-__version__ = "2.9.3"
+__version__ = "2.9.4"
 APP_NAME = "Oracle"
 APP_ID = "oracle"

@@ -374,6 +374,17 @@ def test_a_pc_lends_its_memory_too_only_when_asked_and_only_with_an_nvidia_card(
     assert pc.rpc_devices() == [] and pc.lent_memory()["kind"] == "apple"
 
 
+async def test_the_machines_page_counts_a_pcs_ram_for_models_run_there(tmp_path: Path) -> None:
+    """A model run on the PC itself can use its card and 70% of its RAM: the Machines page says so."""
+    hooks = c.EngineHooks(tag=lambda: TAG, backend=lambda: "cuda", rpc_folder=lambda tag: None,
+                          want_build=lambda tag: None, installing=lambda: None)
+    pc = c.Cluster(tmp_path / "machines.json", data_dir=tmp_path, version="0.2.0", hardware=lambda: HW_PC,
+                   engine=hooks, settings=lambda: {}, host="127.0.0.1")
+    ram_part = int((32 << 30) * 0.7)
+    pool = pc.view(from_pc=True)["pool"]
+    assert pool["thisBytes"] == (8 << 30) + ram_part and pool["thisRamBytes"] == ram_part
+
+
 RECORDING_RPC_SERVER = '''
 import json, os, socket, sys
 args = sys.argv[1:]
@@ -788,7 +799,7 @@ async def test_the_machines_page_shows_the_code_only_on_the_machine_itself(machi
     mine, theirs = mac.cluster.view(from_pc=True), mac.cluster.view(from_pc=False)
     assert mine["pairing"]["open"] and len(mine["pairing"]["code"]) == 7
     assert "pairing" not in theirs and theirs["this"]["addresses"] == []
-    assert mine["pool"] == {"bytes": 48 << 30, "thisBytes": 48 << 30, "lentBytes": 0, "ready": 0}
+    assert mine["pool"] == {"bytes": 48 << 30, "thisBytes": 48 << 30, "thisRamBytes": 0, "lentBytes": 0, "ready": 0}
 
 
 # -- the models on another machine (Oracle 2.9) ---------------------------------------------------
