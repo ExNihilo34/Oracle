@@ -157,6 +157,8 @@ are listed under **Paired devices**, where you can remove one at any time.
 | Start a new chat | **New chat** at the top of the sidebar, or `Ctrl+Shift+O` |
 | Jump to any chat, project or action | `Ctrl+K` (`⌘K` on a Mac): type a few letters, then `Enter`. `Ctrl+/` lists every keyboard shortcut |
 | Make the text bigger or the chat wider | **Settings → Appearance** (each device keeps its own choice) |
+| See the same chats on all your computers | On each one but the home: **Settings → Machines → Show the chats of** → the computer that is on most of the time ([how](docs/MACHINES.md#one-set-of-chats-on-every-machine-oracle-30)) |
+| See how busy your computers are | **Monitor** in the sidebar: memory, processor, graphics and what the models are doing |
 | Keep a chat as a file | The arrow next to the chat's name at the top (on a phone, tap the name) → **Download as Markdown** |
 | Switch models | Click the model name in the message box |
 | Free your graphics card (e.g. for a game) | Model picker → **Unload model**, or right-click the tray icon |

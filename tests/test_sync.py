@@ -540,9 +540,9 @@ def test_a_home_with_an_older_oracle_says_so_instead_of_asking_for_a_switch_it_l
     link = FakeHelperLink(1, token="")
     sync = sync_mod.HomeSync(links=lambda: {"mac": link}, settings=lambda: {"chatsHome": "mac"},
                              changed=lambda: None, machine_id=lambda: "pc")
-    link.info = {"name": "Mac mini", "version": "2.9.7"}
+    link.info = {"name": "Mac mini", "version": "2.9.4"}
     view = sync.view()
-    assert view["state"] == "old" and "Oracle 2.9.7" in view["text"] and "Update Oracle on Mac mini" in view["text"]
+    assert view["state"] == "old" and "Oracle 2.9.4" in view["text"] and "Update Oracle on Mac mini" in view["text"]
     link.info = {"name": "Mac mini", "version": "3.0.0"}
     assert sync.view()["state"] == "refused"
     link.info = {"name": "Mac mini", "version": "a test build"}  # (unknown: the switch is the likely cause)
