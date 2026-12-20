@@ -30,7 +30,7 @@ async def with_gateway(app: app_mod.App) -> app_mod.App:
 
 
 @pytest.fixture
-async def pair(make_app):
+async def pair(make_app):  # noqa: F811
     mac = await with_gateway((await make_app(server=None)).app)
     pc = await with_gateway((await make_app(server=None)).app)
     await mac._home_gate.start()
