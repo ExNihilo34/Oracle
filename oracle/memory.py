@@ -96,6 +96,12 @@ def _key(text: str) -> str:
     return re.sub(r"[\s.!;,:]+$", "", _SPACE_RE.sub(" ", unicodedata.normalize("NFKC", text)).strip()).casefold()
 
 
+def fact_key(line: str) -> str:
+    """What makes two remembered lines the same fact (as ``MemoryStore.remember`` sees it: no
+    bullet, letter case, spacing and the full stop at the end don't count)."""
+    return _key(clean_fact(line))
+
+
 def _words(text: str) -> set[str]:
     return {w.casefold() for w in _WORD_RE.findall(text or "")}
 

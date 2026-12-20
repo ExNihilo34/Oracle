@@ -44,7 +44,7 @@ import struct
 import sys
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -367,9 +367,16 @@ class User:
     secret: bytes
     os: str = ""
     paired_at: str = ""
+    # Oracle 3.0, chats from here: the token of the paired device that machine's Oracle uses for
+    # this machine's chats ("" until it first asks), and that device's id in devices.json.
+    home_token: str = ""
+    home_device: str = ""
 
     def as_json(self) -> dict[str, Any]:
-        return {"name": self.name, "secret": _b64(self.secret), "os": self.os, "pairedAt": self.paired_at}
+        out = {"name": self.name, "secret": _b64(self.secret), "os": self.os, "pairedAt": self.paired_at}
+        if self.home_token and self.home_device:
+            out["homeToken"], out["homeDevice"] = self.home_token, self.home_device
+        return out
 
 
 class Store:
@@ -432,8 +439,12 @@ class Store:
             secret = _unb64(u.get("secret")) if isinstance(u, dict) else b""
             if not _is_id(uid) or len(secret) != 32:
                 continue
+            token, device = u.get("homeToken"), u.get("homeDevice")
+            ok = isinstance(token, str) and isinstance(device, str) and token.isascii() and device.isascii() \
+                and 0 < len(token) <= 128 and 0 < len(device) <= 64
             self.users[uid] = User(id=uid, name=clean_name(u.get("name")) or "Machine", secret=secret,
-                                   os=str(u.get("os") or ""), paired_at=str(u.get("pairedAt") or ""))
+                                   os=str(u.get("os") or ""), paired_at=str(u.get("pairedAt") or ""),
+                                   home_token=token if ok else "", home_device=device if ok else "")
         if not isinstance(raw, dict) or raw.get("id") != self.id:
             self.save()
 
@@ -807,26 +818,27 @@ def tunnel_sealers(secret: bytes, data: bytes) -> tuple[Sealer, Sealer]:
 
 
 ROUTER_KEY_INFO = b"oracle router key"
+HOME_KEY_INFO = b"oracle home token"  # (Oracle 3.0: the token for the chats on that machine)
 
 
-def seal_router_key(secret: bytes, key: str) -> tuple[str, str]:
+def seal_router_key(secret: bytes, key: str, info: bytes = ROUTER_KEY_INFO) -> tuple[str, str]:
     """The API key of this machine's llama-server, for a paired machine's eyes only: (nonce,
     hex of the key XOR a key stream from HKDF over the pairing secret and the nonce). It goes in
     the signed status answer, which a listener on the network can read but not change."""
     raw = key.encode("utf-8")
     nonce = secrets.token_hex(16)
-    pad = hkdf(secret, bytes.fromhex(nonce), ROUTER_KEY_INFO, len(raw))
+    pad = hkdf(secret, bytes.fromhex(nonce), info, len(raw))
     return nonce, _xor(raw, pad).hex()
 
 
-def open_router_key(secret: bytes, nonce: Any, sealed: Any) -> str:
+def open_router_key(secret: bytes, nonce: Any, sealed: Any, info: bytes = ROUTER_KEY_INFO) -> str:
     """The other side of seal_router_key; "" when the fields aren't what it makes."""
     if not isinstance(nonce, str) or not isinstance(sealed, str) or not _HEX_RE.match(nonce) \
             or not _HEX_RE.match(sealed) or len(nonce) != 32 or len(sealed) % 2 or len(sealed) > 512:
         return ""
     raw = bytes.fromhex(sealed)
     try:
-        key = _xor(raw, hkdf(secret, bytes.fromhex(nonce), ROUTER_KEY_INFO, len(raw))).decode("ascii")
+        key = _xor(raw, hkdf(secret, bytes.fromhex(nonce), info, len(raw))).decode("ascii")
     except UnicodeDecodeError:
         return ""
     return key if key.isprintable() and key.strip() == key else ""
@@ -1159,8 +1171,15 @@ class HelperLink:
         self.router_port = 0
         self.router_key = ""
         self.router_error = ""
+        # Oracle 3.0: the chats on that machine (when it shares them). A third relay passes this
+        # Oracle's requests to that Oracle's API (``home_port``), with the token from its last
+        # status (``home_token``: a paired device's over there).
+        self.home_port = 0
+        self.home_token = ""
+        self.home_error = ""
         self._server: Optional[asyncio.base_events.Server] = None
         self._router_server: Optional[asyncio.base_events.Server] = None
+        self._home_server: Optional[asyncio.base_events.Server] = None
         self._poller: Optional[asyncio.Task] = None
         self._wake = asyncio.Event()
         self._poll_lock = asyncio.Lock()
@@ -1170,6 +1189,8 @@ class HelperLink:
         self.relay_port = int(self._server.sockets[0].getsockname()[1])
         self._router_server = await asyncio.start_server(self._router_relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
         self.router_port = int(self._router_server.sockets[0].getsockname()[1])
+        self._home_server = await asyncio.start_server(self._home_relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
+        self.home_port = int(self._home_server.sockets[0].getsockname()[1])
         self._poller = asyncio.ensure_future(self._poll_loop())
 
     async def stop(self) -> None:
@@ -1178,7 +1199,7 @@ class HelperLink:
             with contextlib.suppress(BaseException):
                 await self._poller
             self._poller = None
-        for attr in ("_server", "_router_server"):
+        for attr in ("_server", "_router_server", "_home_server"):
             server = getattr(self, attr)
             if server is not None:
                 server.close()
@@ -1219,7 +1240,7 @@ class HelperLink:
         # (The key and port of its llama-server are part of it: App._sync_remotes makes a new client
         # when they change, e.g. after llama.cpp got a new key over there.)
         before = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models(),
-                  self.router_key, self.router_port)
+                  self.router_key, self.router_port, self.home_token)
         t0 = time.monotonic()
         try:
             info = await signed_call(self.cluster.session(), self.helper, self.cluster.store.id, "/cluster/status",
@@ -1243,12 +1264,15 @@ class HelperLink:
             router = info.get("router") if isinstance(info.get("router"), dict) else {}
             self.router_key = open_router_key(self.helper.secret, router.get("keyNonce"), router.get("key")) \
                 if router.get("running") is True else ""
+            home = info.get("home") if isinstance(info.get("home"), dict) else {}
+            self.home_token = open_router_key(self.helper.secret, home.get("keyNonce"), home.get("key"),
+                                              HOME_KEY_INFO) if home.get("on") is True else ""
             name = clean_name(info.get("name"))
             if name and name != self.helper.name:
                 self.helper.name = name
                 self.cluster.save()
         after = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models(),
-                 self.router_key, self.router_port)
+                 self.router_key, self.router_port, self.home_token)
         if after != before:
             self.cluster.changed()
         self.cluster.notify()
@@ -1289,6 +1313,29 @@ class HelperLink:
             return
         if self.router_error:
             self.router_error = ""
+            self.cluster.notify()
+        await relay((reader, writer), (r, w), send, recv)
+
+    def shares_chats(self) -> bool:
+        """Oracle 3.0: that machine lets this one show its chats (and is reachable now)."""
+        return self.online and bool(self.home_token) and bool(self.home_port)
+
+    async def _home_relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """A request of this Oracle's to the chats on that machine (Oracle 3.0)."""
+        _nodelay(writer)
+        try:
+            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(),
+                                                 timeout=15.0, service="home")
+        except PeerError as e:
+            if e.message != self.home_error:
+                self.home_error = e.message
+                log.warning("chats on %s: %s", self.helper.name, e.message)
+                self.cluster.notify()
+            writer.close()
+            self.poke()
+            return
+        if self.home_error:
+            self.home_error = ""
             self.cluster.notify()
         await relay((reader, writer), (r, w), send, recv)
 
@@ -1334,6 +1381,8 @@ class HelperLink:
             # Oracle 2.9: this machine can use the models on that one (see App's remote engines)
             "models": self.serves_models(),
             "modelsText": self._models_text(),
+            # Oracle 3.0: that machine shares its chats with this one (Settings → Sync)
+            "chats": bool(self.home_token),
         }
 
     def _models_text(self) -> str:
@@ -1369,6 +1418,13 @@ class EngineHooks:
     # This machine's own llama-server (Oracle 2.9: the models here, used from the user's other
     # machines): (port on 127.0.0.1, its API key) while it runs, else None.
     router: Callable[[], Optional[tuple[int, str]]] = lambda: None
+    # Oracle 3.0: this machine's chats, for a paired machine's Oracle (docs/dev/SYNC.md). Given
+    # that machine, returns the port on 127.0.0.1 of the gate in front of this Oracle's own API
+    # (oracle.gateway.homegate) and the token of the paired device that machine uses there, or
+    # None while this machine doesn't share its chats with it.
+    home: Optional[Callable[[User], Awaitable[Optional[tuple[int, str]]]]] = None
+    # Called when that machine is removed here: the device it used for the chats goes too.
+    home_forget: Callable[[User], None] = lambda user: None
 
 
 class Cluster:
@@ -1698,7 +1754,21 @@ class Cluster:
         out["router"] = {"running": router is not None}
         if router is not None:
             out["router"]["keyNonce"], out["router"]["key"] = seal_router_key(user.secret, router[1])
+        home = await self._home_for(user)
+        out["home"] = {"on": home is not None}
+        if home is not None:
+            out["home"]["keyNonce"], out["home"]["key"] = seal_router_key(user.secret, home[1], HOME_KEY_INFO)
         return self._signed(user, nonce, out)
+
+    async def _home_for(self, user: User) -> Optional[tuple[int, str]]:
+        """(gate port, device token) for that machine's use of the chats here, or None."""
+        if self.engine.home is None or not self.lending():
+            return None
+        try:
+            return await self.engine.home(user)
+        except Exception:  # noqa: BLE001 - never let the status answer fail over it
+            log.exception("Sharing chats with %s", user.name)
+            return None
 
     async def _h_forget(self, request: web.Request) -> web.Response:
         user, _body, nonce = await self._verify(request)
@@ -1715,6 +1785,10 @@ class Cluster:
         self.save()
         for w in [*self._writers.get(user_id, ()), *self._router_writers.pop(user_id, ())]:
             w.close()
+        try:
+            self.engine.home_forget(user)
+        except Exception:  # pragma: no cover - defensive
+            log.exception("Forgetting the chats device of %s", user.name)
         self.notify()
 
     async def _h_tunnel(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -1741,7 +1815,7 @@ class Cluster:
             await writer.drain()
             data = f"{theirs}|{mine}|{self.store.id}|{uid}".encode("ascii")
             if service != "rpc":
-                data += f"|{service}".encode("ascii") if service == "router" else b"|?"
+                data += f"|{service}".encode("ascii") if service in ("router", "home") else b"|?"
             else:
                 data += f"|{tag}".encode("ascii")  # (a tag that isn't ASCII ends here: ValueError)
             second = await asyncio.wait_for(read_frame(reader), 10.0)
@@ -1752,6 +1826,9 @@ class Cluster:
                 return
             if service == "router":
                 await self._router_tunnel(user, data, reader, writer)
+                return
+            if service == "home":
+                await self._home_tunnel(user, data, reader, writer)
                 return
             if service != "rpc":
                 writer.write(frame({"error": "Update Oracle on this machine.", "code": "unknown"}))
@@ -1819,6 +1896,41 @@ class Cluster:
             refusal, target = {"error": "This machine doesn't know you.", "code": "unknown"}, None
         if refusal is not None or target is None:
             writer.write(frame(refusal or {"error": "llama.cpp didn't answer.", "code": "engine"}))
+            await writer.drain()
+            writer.close()
+            return
+        _nodelay(target[1])
+        self._router_writers.setdefault(user.id, set()).add(writer)
+        try:
+            writer.write(frame({"ok": True, "proof": proof(user.secret, "tunnel-helper", data)}))
+            await writer.drain()
+            from_user, to_user = tunnel_sealers(user.secret, data)
+            await relay(target, (reader, writer), to_user, from_user)
+        finally:
+            self._router_writers.get(user.id, set()).discard(writer)
+
+    async def _home_tunnel(self, user: User, data: bytes, reader: asyncio.StreamReader,
+                           writer: asyncio.StreamWriter) -> None:
+        """A paired machine's Oracle shows the chats and projects of this one (Oracle 3.0): its
+        requests go to the gate in front of this Oracle's own API (oracle.gateway.homegate), which
+        makes them count as a paired device's (never as this machine's own), with the token of
+        the device this machine made for it."""
+        home = await self._home_for(user)
+        target = None
+        refusal: Optional[dict[str, Any]] = None
+        if home is None:
+            refusal = {"error": f"{self.name()} doesn't share its chats with this machine.", "code": "off"}
+        else:
+            try:
+                target = await asyncio.wait_for(
+                    asyncio.open_connection("127.0.0.1", home[0], limit=TUNNEL_BUFFER), 10.0)
+            except (OSError, asyncio.TimeoutError):
+                refusal = {"error": f"Oracle on {self.name()} didn't answer.", "code": "engine"}
+        if refusal is None and target is not None and user.id not in self.store.users:
+            target[1].close()
+            refusal, target = {"error": "This machine doesn't know you.", "code": "unknown"}, None
+        if refusal is not None or target is None:
+            writer.write(frame(refusal or {"error": "Oracle didn't answer.", "code": "engine"}))
             await writer.drain()
             writer.close()
             return

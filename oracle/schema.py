@@ -174,6 +174,12 @@ class Status(_StatusBase, total=False):
     speech: SpeechStatus  # Oracle's own voice, for voice conversations (Oracle 2.2)
     appUpdate: AppUpdateStatus  # Oracle's own updates (Oracle 2.1.1)
     machines: MachinesSummary  # the machines feature (Oracle 2.9): counts for the menus and badges
+    # Oracle 3.0: {"version": int}, changes whenever the list of chats or projects does
+    chats: dict
+    # Oracle 3.0 (oracle.sync): {"state": "off" | "linked" | "offline" | "refused" | "loop" | "missing",
+    # "home", "name", "text", "moving": int, "problem", "sharing": [names of machines showing this
+    # one's chats]}
+    sync: dict
 
 
 class MachinesSummary(TypedDict, total=False):
@@ -1012,6 +1018,10 @@ class Settings(TypedDict, total=False):
     lendMachine: bool  # this machine lends its memory to the user's paired machines (oracle.cluster)
     machineName: str  # how the other machines name this one ("" = the computer's own name)
     lendMemory: bool  # with an NVIDIA card: lend the computer's memory (RAM) as well (rpc-server --device CUDA0,CPU)
+    # Oracle 3.0 (oracle.sync): the paired machine whose chats this one shows ("" = its own), and
+    # whether the machines that paired with this one may show its chats.
+    chatsHome: str
+    shareChats: bool
     userName: str  # used in the greeting ("Good evening, Alex") and in the personality ({name})
     # Personality (Oracle 2.8, oracle.persona): the top of every reply's system message, for every
     # model and in every chat, project chat and thread. "" = the default (GET also sends it as

@@ -1154,15 +1154,69 @@ function machinesPage(ctx) {
     // (The seconds left count down by themselves: they alone don't redraw the page.)
     // (The model list comes on its own: how many models each machine has here is part of the page.)
     const counts = (state.models?.models || []).map((m) => machineOf(m)?.id).filter(Boolean).sort();
-    const sig = JSON.stringify({ ...v, pairing: v.pairing ? { ...v.pairing, secondsLeft: 0 } : null, s: state.settings?.lendMachine, counts });
+    const sig = JSON.stringify({ ...v, pairing: v.pairing ? { ...v.pairing, secondsLeft: 0 } : null, s: state.settings?.lendMachine, counts,
+      home: state.settings?.chatsHome, share: state.settings?.shareChats });
     if (sig === shown && !force) return;
     shown = sig;
     keepFocus(body, render);
   }
 
   function render() {
-    body.replaceChildren(poolGroup(), useGroup(), lendGroup());
+    body.replaceChildren(...[syncGroup(), poolGroup(), useGroup(), lendGroup()].filter(Boolean));
     tick();
+  }
+
+  /**
+   * Oracle 3.0 (oracle.sync): one set of chats on every machine. This machine shows the chats of
+   * one of the machines it uses (its "home"), or its own; and it may share its own with the
+   * machines that use it.
+   */
+  function syncGroup() {
+    const sync = state.status?.sync || { state: 'off' };
+    const home = state.settings?.chatsHome || '';
+    const machines = view.machines || [];
+    const rows = [];
+    const options = [{ value: '', label: 'This machine (its own chats)' },
+      ...machines.map((m) => ({ value: m.id, label: m.name }))];
+    if (home && !machines.some((m) => m.id === home)) options.push({ value: home, label: sync.name || 'A removed machine' });
+    if (pc) {
+      const pick = selectControl(options, home, async (v) => {
+        if (v === home) return;
+        const m = machines.find((x) => x.id === v);
+        if (v) {
+          const ok = await confirmDialog({
+            title: `Show the chats of ${m?.name || 'that machine'}?`,
+            message: `This ${hostWord()} will show the chats and projects of ${m?.name || 'that machine'}, live, on every device connected to it. The chats and projects on this ${hostWord()} move to ${m?.name || 'it'} (a copy stays here). Replies are written there, with the models it can use.`,
+            confirm: 'Show them',
+          });
+          if (!ok) { pick.setValue(home); return; }
+        }
+        saveSettings({ chatsHome: v }).then(refresh).catch(() => pick.setValue(home));
+      }, 'Show the chats of');
+      rows.push(row({ label: 'Show the chats of', desc: 'Pick the machine that is on most of the time. Every machine that shows its chats sees the same chats and projects, as they happen.', control: pick, cls: 'wrap-control' }));
+    } else if (home) {
+      rows.push(row({ label: 'Shows the chats of', desc: sync.name || 'Another machine' }));
+    }
+    if (home && sync.text) {
+      const dot = { linked: 'ok', offline: 'warn', refused: 'warn', loop: 'err', missing: 'err' }[sync.state] || '';
+      const parts = [sync.text];
+      if (sync.state === 'linked' && sync.moving) parts.push(`Moving ${sync.moving} ${sync.moving === 1 ? 'chat or project' : 'chats and projects'} there…`);
+      rows.push(h('div', { class: 'row sync-state', role: 'status' }, h('div', { class: 'row-text' },
+        h('div', { class: 'row-desc machine-state' }, h('span', { class: `dot ${dot}`.trim(), 'aria-hidden': 'true' }), h('span', {}, parts.join(' '))),
+        sync.problem ? h('div', { class: 'row-desc' }, sync.problem) : null)));
+    }
+    if (pc) {
+      const sharing = sync.sharing || [];
+      const sw = switchControl(state.settings?.shareChats !== false, (v, el) => {
+        saveSettings({ shareChats: v }).then(refresh).catch(() => el.setAttribute('aria-checked', String(!v)));
+      }, 'Share this machine’s chats');
+      const desc = sharing.length
+        ? `Shown now on ${sharing.join(', ')}. Removing a machine below, or its device in Settings → Devices, stops it.`
+        : 'Machines that use this one can show its chats (each one chooses it there). Needs “Let my other machines use this one”.';
+      rows.push(row({ label: 'Share this machine’s chats', desc, control: sw }));
+    }
+    // (A paired device of a machine that shows its own chats has nothing to see or change here.)
+    return rows.length ? group('Your chats on every machine', rows) : null;
   }
 
   function tick() {
@@ -1353,6 +1407,12 @@ function machinesPage(ctx) {
   });
   ctx.watch('settings', () => { if (view && !!state.settings?.lendMachine !== !!view.this?.lending) refresh(); });
   ctx.watch('models', () => { if (view) paint(view); });
+  // Oracle 3.0: how showing the home's chats is going (Status.sync) is part of the page.
+  let lastSync = JSON.stringify(state.status?.sync || {});
+  ctx.watch('status', () => {
+    const now = JSON.stringify(state.status?.sync || {});
+    if (now !== lastSync && view) { lastSync = now; paint(view, true); }
+  });
 
   return h('div', {}, pageHead('Machines'),
     h('p', { class: 'page-intro' }, 'Join your computers. Use the models on another machine as if they were here, run a model on each machine at once, or let a model too big for one machine run across them. Every machine runs Oracle.'),

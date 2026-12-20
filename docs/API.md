@@ -539,6 +539,41 @@ on that machine, and this machine's memory stays free. Differences:
 * 503 too when that machine is busy with another model it can't unload for us (only models
   this machine loaded there are ever unloaded).
 
+## One set of chats on every machine (3.0)
+
+How it works: [docs/dev/SYNC.md](dev/SYNC.md). Settings: `chatsHome` (the id of a paired
+machine, from `GET /api/machines`, whose chats this one shows; `""` = its own) and `shareChats`
+(bool, default true: the machines that paired with this one may show its chats). Both PC-only.
+
+While this machine shows another one's chats, these requests are answered by that machine
+(the "home"), exactly as it answers them: everything under `/api/chats`, `/api/projects`,
+`/api/artifacts`, `/api/memory`, `/api/lessons`, `/api/reminders` and `/api/workfolders`, plus
+`GET` / `DELETE /api/models` and `POST /api/models/select|unload|reload|settings|context`. All
+other routes stay this machine's. 503 with a sentence naming the home when it stopped answering
+in the middle; 508 when a request has passed three Oracles (machines set to show each other's
+chats in a circle).
+
+`Status.chats`: `{"version": 12}`, changes whenever the list of chats or projects does (a chat
+added, removed, renamed, starred, moved, given a message; a reply started or ended; any project
+change). Clients ask for the lists again when it changes.
+
+`Status.sync`:
+
+```json
+"sync": { "state": "linked", "home": "<machine id>", "name": "Mac mini",
+          "text": "Your chats and projects live on Mac mini.", "moving": 0, "sharing": ["Gaming PC"] }
+```
+
+`state`: `off` (this machine shows its own chats), `linked`, `offline` (the home can't be reached:
+this machine's own chats are shown, and move home later), `refused` (the home doesn't share its
+chats), `loop` (the home shows this machine's chats itself), `missing` (the home isn't paired any
+more). `moving`: chats and projects of this machine still to move home; `problem`: why one stays;
+`sharing`: the machines that show this one's chats.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/chats/import` | Only for another machine's Oracle (the paired device this machine made for it; 403 for anyone else). `{"chat": Chat, "origin": "<machine id>:<chat id>", "projectId"?, "reminders"?: [{"message", "at"}]}` → 201 with the chat kept here under a new id, or 200 with the one kept before for the same `origin` (then nothing else is added). The chat's own project, queue and unknown keys are dropped; a reply that was being written is marked interrupted; its artifacts are kept again here; `reminders` (at most 50, `at` in seconds since 1970) wait here from then on, in that chat. |
+
 ## Projects
 
 Chats grouped under instructions and files. Listed in `Status.features` as `"projects"`. Paired

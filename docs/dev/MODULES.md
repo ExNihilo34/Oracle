@@ -705,6 +705,18 @@ remote's at once (`REMOTE_LIST_TIMEOUT`; a slow or missing remote keeps its last
 hex characters). Download and delete refuse remote ids; an unknown remote is
 `UserError(MSG_MACHINE_AWAY, 503)`.
 
+## oracle/sync.py, oracle/gateway/linked.py, oracle/gateway/homegate.py  (3.0)
+
+One set of chats on every machine ([SYNC.md](SYNC.md)). `sync.HomeSync` follows the home's
+`/api/events` while setting `chatsHome` names a paired machine that shares its chats
+(`HelperLink.shares_chats`), gives the gateway the `HomeLink` (`link()`), and `Status.sync`
+(`view()`); `merge_status` puts the home's parts about the chats into this machine's status.
+`sync.Mover` moves this machine's own chats, projects and memory home (copies in `sync/moved/`).
+`gateway.linked` says which requests the home answers (`shared`) and streams them there
+(`Forwarder`, at most `MAX_HOPS` Oracles); the home's own security headers are kept on its
+answers. `gateway.homegate.HomeGate` is the home's end: requests from the tunnel (service "home")
+reach the gateway as the paired device made for that machine, never as local trust.
+
 ## oracle/voice.py  (2.2)
 
 Voice typing. `Voice(root, temp_dir, settings=, hardware=, changed=, log_sink=, ...)`:

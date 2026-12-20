@@ -50,6 +50,7 @@ from oracle import selfupdate
 from oracle import threads as threads_mod
 from oracle import toolkit as toolkit_mod
 from oracle import speech as speech_mod
+from oracle import sync as sync_mod
 from oracle import voice as voice_mod
 from oracle import websearch
 from oracle import workfolders as folders_mod
@@ -64,6 +65,7 @@ from oracle.schema import (
     MSG_PROJECT_GONE,
     MSG_SETTINGS_STALE,
     CatalogEntry,
+    THREAD_OPEN_STATES,
     Chat,
     ChatSummary,
     EngineInfo,
@@ -85,6 +87,7 @@ from oracle.schema import (
     WebStatus,
 )
 from oracle.gateway import proxy as gateway_proxy
+from oracle.gateway.homegate import HomeGate
 from oracle.gateway.routergate import RouterGate
 from oracle.tools import clean_name
 from oracle.tools.folders import FolderKit, TextCache
@@ -209,6 +212,7 @@ _SETTING_LABELS = {
     "folderAsk": "What Oracle asks about before changing files",
     "personality": "Oracle's personality", "personalityOn": "Oracle's personality",
     "lendMachine": "Let my other machines use this one", "machineName": "This machine's name",
+    "chatsHome": "Show the chats of", "shareChats": "Share this machine's chats",
     "lendMemory": "Lend this computer's memory too",
 }
 MSG_SCREEN_CONFIRM = "Oracle 2.0 asks before every action."
@@ -546,7 +550,8 @@ class App:
                                            rpc_folder=self._rpc_folder, want_build=self._want_rpc_build,
                                            installing=lambda: dict(self._rpc_installing)
                                            if self._rpc_installing else None,
-                                           problem=self._rpc_problem, router=self._own_router),
+                                           problem=self._rpc_problem, router=self._own_router,
+                                           home=self._home_for_machine, home_forget=self._home_forget),
             settings=lambda: self.config.get()["settings"], on_change=self._pool_changed, on_status=self._emit)
         # Oracle 2.9: the models on those machines, used from here (oracle.engines), by machine key.
         self._remotes: dict[str, engines_mod.Remote] = {}
@@ -555,6 +560,21 @@ class App:
         self._remote_mine: dict[str, float] = {}
         # Where the machines this one lends itself to reach its llama-server (only what they need).
         self._gate = RouterGate(self.upstream, check_load=self._prepare_load_for_machine)
+        # Oracle 3.0, one set of chats on every machine (oracle.sync, docs/dev/SYNC.md): the gate
+        # through which the machines that show this one's chats reach its API, and the part that
+        # shows another machine's chats here (and moves this one's own there).
+        self._home_gate = HomeGate(lambda: self.gateway.port if self.gateway is not None else 0,
+                                   sharing=lambda: self.config.get()["settings"].get("shareChats") is True)
+        self._home_locks: dict[str, asyncio.Lock] = {}
+        self.sync = sync_mod.HomeSync(
+            links=lambda: self.cluster.links, settings=lambda: self.config.get()["settings"], changed=self._emit,
+            machine_id=lambda: self.cluster.store.id,
+            mover=sync_mod.Mover(chats=self.chat_store, projects=self.project_store, memory=self.memory_store,
+                                 reminders=self.reminder_store, busy=self._busy_for_moving,
+                                 machine_id=lambda: self.cluster.store.id, machine_name=self.cluster.name,
+                                 folder=self.paths.data_dir / "sync"))
+        self.chat_store.on_change = self._emit
+        self.project_store.on_list_change = self._emit
         self.gateway = None  # created in start()
 
     # ------------------------------------------------------------------
@@ -604,10 +624,15 @@ class App:
         except Exception:  # noqa: BLE001 - the other machines can still lend memory to this one
             log.exception("starting the gate for the other machines failed")
         try:
+            await self._home_gate.start()
+        except Exception:  # noqa: BLE001 - the other machines just can't show this one's chats
+            log.exception("starting the gate for the chats failed")
+        try:
             await self.cluster.start()
         except Exception:  # noqa: BLE001 - everything else works without the other machines
             log.exception("starting the machines feature failed")
         self._spawn(self.cluster.refresh_addresses())
+        self.sync.start()
         self._emit()
 
     async def stop(self) -> None:
@@ -654,6 +679,14 @@ class App:
         # begun to start again.
         await self._cancel_background(STOP_TASKS_SECONDS)
         await self._stop_supervisor(stopped)
+        try:
+            await asyncio.wait_for(self.sync.close(), 5)
+        except Exception:  # noqa: BLE001
+            log.exception("stopping the sync of chats failed")
+        try:
+            await asyncio.wait_for(self._home_gate.stop(), 5)
+        except Exception:  # noqa: BLE001
+            log.exception("stopping the gate for the chats failed")
         try:
             await asyncio.wait_for(self.cluster.stop(), 10)
         except Exception:  # noqa: BLE001
@@ -754,7 +787,7 @@ class App:
         cfg = self.config.get()
         engine_ready = self._engine_present or self._engine_status.get("state") == "ready"
         has_models = self._has_models(cfg)
-        return {
+        out: Status = {
             "app": {"name": APP_NAME, "version": __version__, "os": sys.platform},
             "engine": dict(self._engine_status),
             "server": dict(self._server_status),
@@ -774,7 +807,15 @@ class App:
             "speech": self.speech.status(),
             "appUpdate": self.updater.status(cfg["settings"].get("appUpdates", "auto")),
             "machines": self.cluster.summary(),
+            # Oracle 3.0: changes whenever the list of chats or projects does (every page asks again)
+            "chats": {"version": self.chat_store.version + self.project_store.changes},
         }
+        # Oracle 3.0: while this machine shows another one's chats, what is about the chats is
+        # that machine's (oracle.sync.merge_status); Status.sync says how it is going.
+        sync = self.sync.view()
+        sync["sharing"] = self._sharing_with()
+        link = self.sync.link()
+        return sync_mod.merge_status(out, self.sync.home_status if link is not None else None, sync)  # type: ignore[return-value]
 
     def _features(self) -> list[str]:
         """Status.features: the parts of the toolkit this Oracle really has. Clients show
@@ -2839,6 +2880,116 @@ class App:
             return None
         return self._gate.port, up[1]
 
+    # -- Oracle 3.0: one set of chats on every machine (oracle.sync) -------------------------
+
+    async def _home_for_machine(self, user: cluster_mod.User) -> Optional[tuple[int, str]]:
+        """For a machine that paired with this one: (port of the gate in front of this Oracle's
+        API, the token of the paired device it uses here), or None while this machine doesn't
+        share its chats with it (Settings → Sync, or its device was removed on the Devices page).
+        The device is made the first time that machine asks."""
+        settings = self.config.get()["settings"]
+        if settings.get("shareChats") is not True or not self._home_gate.port or self.gateway is None:
+            return None
+        devices = self.gateway.auth.devices
+        if devices.read_only:
+            return None
+        lock = self._home_locks.setdefault(user.id, asyncio.Lock())
+        async with lock:
+            if user.home_token and user.home_device:
+                if user.home_device in devices:
+                    return self._home_gate.port, user.home_token
+                return None  # (removed on the Devices page: that machine no longer sees the chats)
+            token, device = await devices.add(f"{user.name} (Oracle)", "app", "linked machine")
+            user.home_token, user.home_device = token, device["id"]
+            self.cluster.save()
+            log.info("sharing this machine's chats with %s", user.name)
+            return self._home_gate.port, token
+
+    def _home_forget(self, user: cluster_mod.User) -> None:
+        """A machine was removed here: the device it used for the chats goes too."""
+        if user.home_device and self.gateway is not None and user.home_device in self.gateway.auth.devices:
+            self._spawn(self.gateway.auth.devices.revoke(user.home_device))
+
+    def _sharing_with(self) -> list[str]:
+        """Names of the machines that can show this one's chats (their device is still paired)."""
+        devices = self.gateway.auth.devices if self.gateway is not None else None
+        if devices is None or self.config.get()["settings"].get("shareChats") is not True:
+            return []
+        return sorted(u.name for u in self.cluster.store.users.values()
+                      if u.home_token and u.home_device and u.home_device in devices)
+
+    def is_machine_device(self, device_id: str) -> bool:
+        """The gateway: is this paired device one that another machine's Oracle uses here?"""
+        return bool(device_id) and any(u.home_device == device_id and u.home_token
+                                       for u in self.cluster.store.users.values())
+
+    def home_link(self) -> Optional[sync_mod.HomeLink]:
+        """The gateway: the home whose chats this machine shows now (it answers the requests
+        about them, see oracle.gateway.linked), or None."""
+        return self.sync.link()
+
+    def home_down(self) -> None:
+        """The gateway: the home didn't answer a request (look again at once)."""
+        link = self.cluster.links.get(self.sync.home_id())
+        if link is not None:
+            link.poke()
+        self.sync.poke()
+
+    def _busy_for_moving(self, chat_id: str) -> bool:
+        """A chat that can't move to the home now: a reply is being written in it, or it is a
+        thread still at work here."""
+        if self.chat_manager.generating(chat_id):
+            return True
+        try:
+            summary = next((c for c in self.chat_store.list() if c["id"] == chat_id), None)
+        except Exception:  # noqa: BLE001
+            return True
+        thread = summary.get("thread") if summary else None
+        return isinstance(thread, dict) and thread.get("state") in THREAD_OPEN_STATES
+
+    async def import_chat(self, raw: Any, *, origin: Any, project_id: str = "",
+                          reminders: Any = ()) -> tuple[Chat, bool]:
+        """A chat from another machine (see ChatStore.import_chat): its artifacts are kept again
+        here, under the new chat, and the reminders that wait in it (``reminders``: [{"message",
+        "at"}]) come due here."""
+        if project_id and not self.project_store.exists(project_id):
+            raise NotFound(MSG_PROJECT_GONE)
+        chat, new = self.chat_store.import_chat(raw, origin=origin if isinstance(origin, str) else "",
+                                                project_id=project_id)
+        if not new:
+            return chat, False
+        for item in list(reminders or ())[:sync_mod.MAX_MOVED_REMINDERS]:
+            at = item.get("at") if isinstance(item, dict) else None
+            if isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 < at < 4e10:
+                continue
+            try:
+                await asyncio.to_thread(self.reminder_store.add, item.get("message"), float(at),
+                                        chat_id=chat["id"], chat_title=chat.get("title") or "")
+            except UserError as exc:  # (an empty one, or too many wait here)
+                log.warning("a reminder of a chat from another machine wasn't kept: %s", exc)
+        sealed: dict[str, list] = {}
+        for msg in chat.get("messages") or ():
+            text = msg.get("content")
+            if msg.get("role") == "assistant" and isinstance(text, str) and "artifact" in text.lower():
+                sealed[msg.get("id") or ""] = await asyncio.to_thread(
+                    self.artifact_store.seal, chat["id"], msg.get("id") or "", text,
+                    model_name=msg.get("modelName") or "", ended_well=not msg.get("error"))
+
+        def change(c: Chat) -> bool:
+            changed = False
+            for msg in c.get("messages") or ():
+                refs = sealed.get(msg.get("id") or "")
+                if refs:
+                    msg["artifacts"] = refs  # type: ignore[typeddict-unknown-key]
+                    changed = True
+                elif msg.get("artifacts"):
+                    msg.pop("artifacts", None)  # type: ignore[misc]
+                    changed = True
+            return changed
+
+        chat = await self.chat_store.patch_async(chat["id"], change)
+        return chat, True
+
     async def _sync_remotes(self) -> None:
         """Keep one llama.cpp client per paired machine whose models can be used now."""
         now: dict[str, engines_mod.Remote] = {}
@@ -4393,6 +4544,8 @@ class App:
             self.voice.settings_changed()
         if any(new.get(k) != old.get(k) for k in ("talk", "speakVoice", "speakSpeed")):
             self.speech.settings_changed()
+        if new.get("chatsHome") != old.get("chatsHome"):
+            self.sync.poke()  # (shows the home's chats, or this machine's own again, at once)
         if any(new.get(k) != old.get(k) for k in ("lendMachine", "machineName", "lendMemory")):
             await self.cluster.apply_settings()
             for link in self.cluster.links.values():
@@ -4478,6 +4631,11 @@ class App:
                 if not isinstance(v, str):
                     raise UserError("This machine's name must be text.")
                 v = cluster_mod.clean_name(v)
+            elif key == "chatsHome":
+                if not isinstance(v, str):
+                    raise UserError("Pick one of your paired machines, or this machine.")
+                if v and v != old.get("chatsHome") and v not in self.cluster.store.helpers:
+                    raise UserError("That machine isn't paired with this one. Add it on the Machines page first.")
             elif key == "enginePath":
                 if not isinstance(v, str):
                     raise UserError("The llama.cpp program path must be text.")
