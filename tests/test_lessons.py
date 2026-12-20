@@ -197,6 +197,70 @@ async def test_in_ask_mode_lessons_wait_until_kept(book: Book) -> None:
     assert "Keep answers" in book.book.prompt_text(32_768)
 
 
+async def test_in_ask_mode_a_review_never_drops_a_lesson_being_followed(book: Book) -> None:
+    """Oracle 2.9.5: in "ask" mode a review used to drop lessons the person kept, without asking.
+    It may still drop one of its own suggestions nobody kept yet."""
+    book.chat([("q", "a", DOWN_LONG), ("q2", "b", DOWN_LONG)])
+    book.answer = "LESSON [1]: Keep answers under 150 words unless the user asks for detail."
+    await book.book.review()
+    followed = book.book.view()["lessons"][0]
+    assert followed["status"] == "on"
+    book.mode = "ask"
+    book.chat([("q3", "c", {"value": "down", "reasons": ["Too short"]}), ("q4", "d", {"value": "down"})])
+    for c in book.chats.list():
+        chat = book.chats.get(c["id"])
+        for m in chat["messages"]:
+            if m.get("reaction") and m["content"] in ("c", "d"):
+                m["reaction"]["at"] = "2026-12-10T12:00:00.000Z"
+        chat["updatedAt"] = "2026-12-10T12:00:00.000Z"
+        book.chats.save(chat)
+    book.answer = "LESSON [1]: Give a short example with every answer about settings.\nDROP 1: they want more"
+    summary = await book.book.review()
+    assert summary["dropped"] == 0 and followed["text"] in book.book.active()
+    proposed = next(x for x in book.book.view()["lessons"] if x["status"] == "proposed")
+    # Its own suggestion, not kept yet, it may drop.
+    for c in book.chats.list():
+        chat = book.chats.get(c["id"])
+        for m in chat["messages"]:
+            if m.get("reaction"):
+                m["reaction"]["at"] = "2026-12-10T14:00:00.000Z"
+        chat["updatedAt"] = "2026-12-10T14:00:00.000Z"
+        book.chats.save(chat)
+    book.answer = "DROP 1: still wanted\nDROP 2: not what they meant"
+    summary = await book.book.review()
+    assert summary["dropped"] == 1
+    assert [x["id"] for x in book.book.view()["lessons"]] == [followed["id"]] and proposed["id"] != followed["id"]
+
+
+async def test_more_wrong_replies_than_one_review_shows_wait_for_the_next(book: Book) -> None:
+    """Oracle 2.9.5: one review shows the model at most MAX_CASES replies; the others used to be
+    passed over for good. Now the oldest go first and the rest wait, and the next review comes
+    as soon as Oracle is quiet."""
+    n = ls.MAX_CASES + 4
+    chat_id = book.chat([(f"question {i}", f"reply number {i:02d}", DOWN_LONG) for i in range(n)])
+    chat = book.chats.get(chat_id)
+    for i, m in enumerate(x for x in chat["messages"] if x["role"] == "assistant"):
+        m["reaction"]["at"] = f"2026-12-10T10:{i:02d}:00.000Z"
+    chat["updatedAt"] = "2026-12-10T09:00:00.000Z"  # (rated only: the chat itself is older)
+    book.chats.save(chat)
+    book.book.rated(chat_id)
+    summary = await book.book.review()
+    assert summary["cases"] == ls.MAX_CASES and "4 more wait for the next review" in summary["summary"]
+    first = book.asked[-1]["user"]
+    assert "reply number 00" in first and f"reply number {ls.MAX_CASES - 1:02d}" in first
+    assert f"reply number {ls.MAX_CASES:02d}" not in first
+    # The chat stays noted, and the next review is due once it is quiet (not hours later).
+    assert book.new()._state["rated"] == [chat_id] and summary["tried"] is None
+    assert book.book._due() is False  # (not quiet yet)
+    book.clock.t += ls.IDLE_SECONDS + 1
+    assert book.book._due() is True
+    summary = await book.book.review()
+    assert summary["cases"] == 4 and "wait" not in summary["summary"]
+    later = book.asked[-1]["user"]
+    assert f"reply number {ls.MAX_CASES:02d}" in later and "reply number 00" not in later
+    assert book.book._state["rated"] == [] and isinstance(summary["tried"], float)
+
+
 async def test_a_review_drops_a_learned_lesson_but_never_the_persons_own(book: Book) -> None:
     mine = book.book.add("Always answer in British English.")
     book.chat([("q", "a", {"value": "down", "reasons": ["Too short"]}), ("q2", "b", {"value": "down"})])

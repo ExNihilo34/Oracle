@@ -203,8 +203,8 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.9.4"
-PREVIEW_NEXT_VERSION = "2.9.5"  # the newer release the preview's update check "finds"
+VERSION = "2.9.5"
+PREVIEW_NEXT_VERSION = "2.9.6"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
