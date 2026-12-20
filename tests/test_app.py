@@ -2787,3 +2787,40 @@ async def test_a_model_too_big_for_this_machine_is_refused_before_loading(make_a
     assert app._load_refusal(big.id)
     app.config.update(lambda c: c["models"].setdefault(big.id, {}).update(placement="local"))
     assert app._load_refusal(big.id) is None
+
+
+async def test_reload_model_unloads_and_loads_the_selected_model_again(make_app, monkeypatch,
+                                                                       tmp_path: Path) -> None:
+    """Settings → Models / the model picker: "Reload model" (Jake, 2026-12-20: after pairing the
+    PC, GPT-OSS 120B kept running on the Mac mini alone until it loaded afresh)."""
+    ns = await make_app(router=True, speed=4.0, local_models=three_models(tmp_path))
+    app = ns.app
+    loads: list[str] = []
+    real_load = llamasrv.RouterClient.load
+
+    async def spy(self: Any, model_id: str) -> bool:
+        loads.append(model_id)
+        return await real_load(self, model_id)
+
+    monkeypatch.setattr(llamasrv.RouterClient, "load", spy)
+    async with watching(app):
+        await app.select_model("alpha")
+        await loaded_in_oracle_and_llama(ns, "alpha")
+        assert await app.reload_model() == ""
+        await loaded_in_oracle_and_llama(ns, "alpha")
+    assert loads == ["alpha", "alpha"]
+
+
+async def test_reload_model_needs_a_selected_model(make_app) -> None:
+    app = (await make_app()).app
+    app.config.update(lambda c: c.update(lastModelId=""))
+    with pytest.raises(UserError, match="No model is selected"):
+        await app.reload_model()
+
+
+async def test_reload_model_waits_for_the_reply_being_written(make_app, monkeypatch) -> None:
+    app = (await make_app()).app
+    app.config.update(lambda c: c.update(lastModelId="alpha"))
+    monkeypatch.setattr(app, "_model_busy", lambda: "reply")
+    assert await app.reload_model() == app_mod.MSG_RELOAD_LATER
+    assert "model" in app._deferred

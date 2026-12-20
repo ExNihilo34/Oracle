@@ -1149,6 +1149,7 @@ class Backend(Protocol):
     async def models(self) -> list[Model]: ...
     async def select_model(self, model_id: str) -> str: ...  # "" or a sentence: the switch waits for a reply
     async def unload_model(self) -> str: ...  # "" or a sentence: Unload waits for a reply
+    async def reload_model(self) -> str: ...  # "" or a sentence: Reload waits for a reply
     async def set_model_settings(self, model_id: str, settings: ModelSettings) -> Model: ...
     async def set_model_context(self, model_id: str, size: int) -> dict[str, Any]:
         """Change only the context size of a model (the message box's Context button); its other

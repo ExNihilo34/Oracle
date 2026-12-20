@@ -203,8 +203,8 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "2.9.6"
-PREVIEW_NEXT_VERSION = "2.9.7"  # the newer release the preview's update check "finds"
+VERSION = "2.9.7"
+PREVIEW_NEXT_VERSION = "2.9.8"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -4283,6 +4283,12 @@ def create_app(fake: Fake) -> web.Application:
             m["state"] = "unloaded"
             m["progress"] = 0.0
         fake.emit()
+        return web.json_response({}, status=202)
+
+    @routes.post("/api/models/reload")
+    async def reload(_r):
+        if fake.current in fake.models:
+            asyncio.ensure_future(fake.load(fake.current))
         return web.json_response({}, status=202)
 
     @routes.post("/api/models/settings")

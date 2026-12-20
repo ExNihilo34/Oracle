@@ -20,7 +20,7 @@ import hmac
 import io
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
 import aiohttp
@@ -57,9 +57,10 @@ class RouterGate:
     llama-server is now ((base URL, key), or None while it isn't running)."""
 
     def __init__(self, upstream: Callable[[], Optional[tuple[str, str]]],
-                 check_load: Optional[Callable[[str], Optional[str]]] = None) -> None:
+                 check_load: Optional[Callable[[str], Awaitable[Optional[str]]]] = None) -> None:
         self._upstream = upstream
-        # Why this machine won't load a model another machine asks for (too big for it), or None.
+        # Run before a model loads for another machine: brings presets.ini up to date and says
+        # why this machine won't load it (too big for it), or None.
         self._check_load = check_load
         self._runner: Optional[web.AppRunner] = None
         self._session: Optional[aiohttp.ClientSession] = None
@@ -120,7 +121,7 @@ class RouterGate:
             else:
                 _loads_checked(body, False)
         if path == "/models/load" and self._check_load is not None:
-            refusal = self._check_load(_model_of(body))
+            refusal = await self._check_load(_model_of(body))
             if refusal:
                 log.info("refused to load a model too big for this machine for another machine")
                 return json_error(409, refusal)
