@@ -13,20 +13,6 @@
   the machine most likely ran out of memory (or a machine lending memory dropped off the
   network), and what to try.
 
-Also in this version, from 2.9.5 (not released on its own):
-
-Two fixes to how Oracle learns from your thumbs up and down (Settings → Learning):
-
-* **Nothing you rate is skipped any more.** Oracle looks at no more than 10 rated replies at a
-  time. When you had given more thumbs down (or retries or corrections) than that since its last
-  look, the extra ones were quietly passed over and never learned from. Now the oldest go first,
-  the rest wait, and Oracle looks at them the next time it is quiet instead of hours later.
-* **"Suggest, I decide" really lets you decide.** With Learning set to "Suggest, I decide", new
-  lessons already waited for you to keep them, but Oracle could still throw out a lesson you were
-  following without asking.
-  Now it only ever drops its own suggestions that you haven't kept; the lessons you follow stay
-  until you pause or delete them.
-
 **Download**
 * `Oracle-Setup-v2.9.6.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
