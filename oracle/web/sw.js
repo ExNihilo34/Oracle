@@ -9,7 +9,7 @@
 //  * each page takes all its files from one place: the page that opened from the PC gets every
 //    file from the PC (waiting for a slow one rather than mixing in the older copy), the page
 //    that opened from the copy (the PC was away or slow) gets every file from the copy.
-const CACHE = 'oracle-shell-v25';
+const CACHE = 'oracle-shell-v26';
 // Every file under /assets must be listed (tests/web/sw.test.mjs checks): a module missing here
 // isn't there offline, and then the app can't start at all.
 const SHELL = [
@@ -74,6 +74,12 @@ const SHELL = [
   '/assets/ui/folderpicker.js',
   '/assets/ui/projectops.js',
   '/assets/ui/projects.js',
+  '/assets/ui/drafts.js',
+  '/assets/ui/exportchat.js',
+  '/assets/ui/appearance.js',
+  '/assets/ui/paletterank.js',
+  '/assets/ui/palette.js',
+  '/assets/ui/shortcuts.js',
   '/manifest.webmanifest',
   '/icons/favicon.svg',
   '/icons/icon-192.png',

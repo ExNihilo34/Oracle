@@ -75,7 +75,7 @@ const isImage = (f) => !!f && typeof f.type === 'string' && f.type.startsWith('i
  * busy(): true while a message is on its way and another can't be sent yet (see chat.js).
  * onFiles(files): files that are not pictures were dropped or pasted (left out: they are ignored).
  */
-export function createComposer({ onSend, onStop, openModelPicker, busy = () => false, placeholder = 'How can I help you today?', onFiles = null, onQueue = null, onTalk = null }) {
+export function createComposer({ onSend, onStop, openModelPicker, busy = () => false, placeholder = 'How can I help you today?', onFiles = null, onQueue = null, onTalk = null, onCleared = null }) {
   let attachments = []; // {id, data, el}
   let dragDepth = 0;
 
@@ -259,6 +259,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     renderThumbs();
     autosize();
     updateButtons();
+    onCleared?.(); // (the message went out: its place keeps no draft, ui/drafts.js)
   }
 
   // ---- attachments -----------------------------------------------------------------------
@@ -682,6 +683,22 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
       updateButtons();
       textarea.focus();
       textarea.setSelectionRange(text.length, text.length);
+    },
+    /** What is in the box now ({text, images}; pictures still being read are left out), for ui/drafts.js. */
+    draft() {
+      return { text: textarea.value, images: attachments.filter((a) => a.data).map((a) => a.data) };
+    },
+    /**
+     * Show the draft of the place just opened (another chat, the new-chat screen) in place of what
+     * was there. Not while someone is speaking into the box: voice typing keeps its words.
+     */
+    setDraft(text = '', images = []) {
+      if (dict) return;
+      textarea.value = text;
+      attachments = images.filter((data) => typeof data === 'string' && data).slice(0, MAX_IMAGES).map((data) => ({ data }));
+      renderThumbs();
+      autosize();
+      updateButtons();
     },
     /** A message that couldn't be sent comes back: its text and its pictures, unless something new was started meanwhile. */
     restore(content, images = []) {

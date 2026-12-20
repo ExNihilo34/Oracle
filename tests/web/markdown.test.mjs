@@ -12,7 +12,8 @@ const text = (html) => html.replace(/<[^>]*>/g, '');
 const TAGS = new Set(['p', 'br', 'strong', 'em', 'del', 'code', 'pre', 'a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'ul', 'ol', 'li', 'blockquote', 'hr', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'div', 'span', 'button',
   'svg', 'path', 'circle', 'rect']);
-const ATTRS = new Set(['class', 'href', 'target', 'rel', 'title', 'start', 'type', 'aria-label', 'aria-hidden', 'role',
+// (aria-pressed and data-tip: the Wrap button of a code block, Oracle 3.0; fixed values, never from the input.)
+const ATTRS = new Set(['class', 'href', 'target', 'rel', 'title', 'start', 'type', 'aria-label', 'aria-hidden', 'aria-pressed', 'data-tip', 'role',
   'width', 'height', 'viewbox', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'focusable',
   'd', 'cx', 'cy', 'r', 'x', 'y', 'rx']);
 function assertInert(html) {
@@ -158,6 +159,8 @@ test('fenced code blocks: language label, copy button, highlighting, unclosed fe
   const h = md('```python\ndef f(x):\n    return "hi" # note\n```');
   assert.match(h, /class="md-code-lang">python</);
   assert.match(h, /class="md-code-copy"/);
+  // Oracle 3.0: a Wrap button beside Copy; it says it is off when the page doesn't wrap code (no page here).
+  assert.match(h, /<button type="button" class="md-code-wrap" aria-label="Wrap long lines" aria-pressed="false"/);
   assert.match(h, /<span class="tk-k">def<\/span>/);
   assert.match(h, /<span class="tk-s">&quot;hi&quot;<\/span>/);
   assert.match(h, /<span class="tk-c"># note<\/span>/);

@@ -115,8 +115,8 @@ Dark appearance only. Define these as CSS custom properties on `:root` and use n
   tile, readable on light and dark taskbars).
 * **Background animation** (`rain.js`, `<canvas>`): columns of half-width katakana and digits
   falling in `--accent`. Since 2.1 it runs in the main pane too (the owner asked for it back), in
-  two strengths chosen in Settings → General → "Background animation" (Off / Quiet / Full; the
-  settings `digitalRain` and `rainStrength`, see `rainLevel()`):
+  two strengths chosen in Settings → Appearance → "Background animation" (Settings → General
+  before 3.0; Off / Quiet / Full; the settings `digitalRain` and `rainStrength`, see `rainLevel()`):
   * **Quiet** (the default): sparse, slow, very low alpha (overall ≈ 6–8% visibility), heads only
     slightly brighter.
   * **Full**: denser and faster, clear trails with a bright head, as in the film. Still flat: no
@@ -146,16 +146,19 @@ Desktop (≥ 900 px):
   border; collapsible with a button and `Ctrl+B`/`Cmd+B`; collapsed state remembered): mark +
   wordmark at top with the collapse button on the right, **New chat** row (icon + label, shortcut
   `Ctrl+Shift+O` / `Cmd+Shift+O` shown as a mono hint on hover), a compact search field filtering
-  chat titles, **Starred** section, then **Recents** grouped by Today, Yesterday, Previous 7 days,
+  chat titles (since 3.0 with a quiet `Ctrl K` / `⌘ K` hint at its right end for the quick jump,
+  hidden while the field has focus or text, on phones and without a mouse), **Starred** section, then **Recents** grouped by Today, Yesterday, Previous 7 days,
   Previous 30 days, Older (section labels 12 px weight 500 `--text-tertiary`). Rows: 34 px high,
   radius 8, 14 px title in `--text-secondary` (current chat: `--active` fill and `--text`),
   ellipsis, a small pulsing accent dot when that chat is generating, and a "…" button revealed on
   hover/focus opening a menu (Star/Unstar, Rename, Delete with a confirm dialog). Bottom: a quiet
   status row (model name, a 6 px state dot, hardware summary in 12 px tertiary; click = model
   picker) and an account/settings row (circle with the user's initial, name, gear icon).
-* **Main column** (content max width 768 px, centered):
+* **Main column** (content max width `--content-w`: 768 px, or 960 px with Settings → Appearance →
+  Chat width → Wide; centered):
   * Top bar (52 px, no border; a hairline appears only once content scrolls under it): chat title
-    (14 px, weight 500; click to rename inline) with a chevron menu (Star, Rename, Delete); on the
+    (14 px, weight 500; click to rename inline) with a chevron menu (Star, Rename, Move to
+    project…, Download as Markdown, Delete); on the
     right a small connection indicator (only visible when not perfectly connected, or as a remote
     badge when signed in from another device).
   * **New chat / empty state**: the background animation around the edges, never behind the
@@ -409,7 +412,8 @@ sheets.
 * Markdown (`markdown.js`): escape ALL HTML first, then render: headings, paragraphs, bold,
   italic, strikethrough, inline code (`--surface` fill, radius 6, 0.9em mono), fenced code blocks
   (`--code-bg`, 1 px border, radius 12, a header row with the language label in 12 px mono
-  tertiary and a ghost Copy button that briefly shows "Copied"; light keyword highlighting for
+  tertiary, a 28 px **Wrap** icon button (`.md-code-wrap`, `aria-pressed`, accent while on; since
+  3.0) and a ghost Copy button that briefly shows "Copied"; light keyword highlighting for
   common languages in muted, harmonious colours is optional), block quotes, ordered/unordered/task
   lists (nested), tables (GFM; hairline borders, header row on `--surface`, horizontally
   scrollable), horizontal rules, links (accent, underline on hover; only http/https/mailto;
@@ -731,8 +735,8 @@ builds the DOM. Every module is in `sw.js`'s `SHELL`.
 
 * **Background animation** (`rain.js`): the falling glyphs run in the main app too, around the
   chat column and on the new-chat screen, never behind text, and stop under
-  `prefers-reduced-motion`. `.main[data-rain]` is `quiet` or `full`; Settings → General →
-  Background animation: Off / Quiet / Full (`digitalRain`, `rainStrength`). This relaxes the
+  `prefers-reduced-motion`. `.main[data-rain]` is `quiet` or `full`; Settings → Appearance (General
+  before 3.0) → Background animation: Off / Quiet / Full (`digitalRain`, `rainStrength`). This relaxes the
   earlier "setup screens only" rule on the owner's request; text contrast is unchanged.
 * **Artifacts** (`ui/artifactparse.js`, `ui/artifacts.js`): a reply's `Artifact: <title>` + code
   block is drawn as a card (`.md-artifact .art-card`), also while it is still being written.
@@ -972,6 +976,69 @@ beside the project's name). The PC counts the word being typed from its first le
 results appear while typing. A chat already listed by its title is not listed twice; a chat the
 PC found by its title with the words in another order (`inTitle`) joins the titles. The empty
 state ("No chats match") waits until the text search has answered.
+
+## Oracle 3.0: quick jump, keyboard shortcuts, drafts, Appearance
+
+Look and everyday comfort; nothing here needs anything new from the PC. As everywhere, the words
+and decisions are in pure modules (no DOM; `tests/web/polish.test.mjs`) and the page parts build
+on them. All new files are in `sw.js`'s `SHELL`.
+
+* **Quick jump** (`ui/palette.js`, ranking in `ui/paletterank.js`): `Ctrl+K` / `⌘K` from anywhere
+  (it used to put the keyboard in the sidebar's search; the same keys close it again, as does Esc).
+  A 620 px dialog high on the screen (`.palette`, the usual scrim) with one search box
+  (`role="combobox"`, `aria-activedescendant`) and a `listbox` in groups. Empty: **Recent chats**
+  (6, not the open one) and the common actions. Typing: **Chats** by name, **Found in your chats**
+  (the PC's text search, `GET /api/chats/search`, after the sidebar's 250 ms pause, with the
+  passage as the row's second text), **Projects**, **Actions** (New chat, Go to Projects, Download
+  this chat as Markdown, Copy the last reply, Star / Unstar this chat, Keyboard shortcuts, Show /
+  Hide the sidebar, Change text size or chat width), **Models** ("Use …", models that can't run
+  here left out, the loaded one tagged **In use**) and **Settings: …** for every page this device
+  has. Each word typed must match: exact, start of the text, start of a word, anywhere, then (for
+  two letters or more) the letters in order close together; the name counts more than keywords.
+  ↑/↓, PageUp/PageDown move (the pointer too), Enter opens. The box takes the keyboard at once, so
+  letters typed right after `Ctrl+K` are not lost. Rows are 40 px (48 px under 900 px, where the
+  dialog sits at the top and the foot line with the keys is left out); without a mouse the rows'
+  key hints are hidden too.
+* **Keyboard shortcuts** (`ui/shortcuts.js`): `Ctrl+/` / `⌘/`, the quick jump, or Settings →
+  General → **Keyboard shortcuts → Show** (desktop only) open one calm dialog listing every
+  shortcut in three groups (Anywhere, Message box, Lists and menus) with keycaps (`.kbd-key`); the
+  keys follow the computer (⌘ ⌥ on a Mac) and the "Enter to send" setting. The dialog itself takes
+  the keyboard when it opens, so nothing looks pressed; `Ctrl+/` again or Esc closes it.
+* **Previous / next chat**: `Alt+↑` / `Alt+↓` (`⌥` on a Mac) open the chat above or below the open
+  one in the sidebar's order (from the new-chat screen, ↓ opens the first). Not while a dialog or
+  menu is open, nor while the keyboard is in a field that has text (the keys move through it there).
+* **A draft per chat** (`ui/drafts.js`): before 3.0 the words left in the message box went along
+  into every other chat. Now they belong to the place they were typed in (`chat:<id>`, or `new`
+  for the new-chat screen), kept on this device in `localStorage` (`oracle.drafts`; at most 40
+  places, 20,000 characters each, forgotten after 30 days) 400 ms after the last key, and at once
+  when the chat is left or the page hidden. They come back when the chat is opened again, after a
+  reload too; sending clears them. A new chat's draft moves to its address with its first message.
+  Pictures in the box come back only while the page stays open. Signing out clears every draft.
+* **Settings → Appearance** (`ui/appearance.js`, a page between General and Personality): a small
+  preview (a question, a reply, a long code line), then **On this device**: **Text size** (Small
+  15 px / Default 16 px / Large 18 px, the token `--fs-msg` for message text and its headings),
+  **Chat width** (Standard 768 px / Wide 960 px, `--content-w`, which also moves the composer and
+  the background animation's clear column) and **Long code lines** (Scroll / Wrap); kept in
+  `localStorage` (`oracle.textSize`, `oracle.chatWidth`, `oracle.codeWrap`) as classes on `<html>`
+  (`text-small`, `text-large`, `chat-wide`, `code-wrap`) set as soon as `app.js` runs, so a phone
+  and a big monitor can differ. **On all your devices**: **Background animation**, moved here from
+  General.
+* **Wrap on a code block**: the icon button left of Copy wraps that block's long lines
+  (`data-wrap="on"/"off"` on `.md-code` when it differs from the device's choice; one click
+  listener for every block, `initCodeBlocks`). On a phone the button is 44 px wide with a 44 px
+  tall area (the code head is 44 px there, since the block clips what sticks out).
+* **Download as Markdown** (`ui/exportchat.js`): in the chat's title menu and the quick jump. The
+  file (`<title>.md`, a name safe on Windows and macOS) has the title, when it was saved, then each
+  message under **You** or **Oracle** (model name, date and time), pictures as "[2 pictures]", and
+  the web pages a reply cited; thinking and tool steps stay out. Made in the page from the chat it
+  has (a `Blob` and `a[download]`); on an iPhone's Home Screen app iOS shows the file first, and
+  Share → Save to Files keeps it.
+* **When a reply was written**: the time in the reply's actions row (`time.msg-time`: "9:41 AM",
+  or "Dec 18, 9:41 AM" on another day, with the year when it differs), the full date as its
+  tooltip.
+* **New messages ease in**: the question and the reply that a send adds fade in over
+  `--t-panel` (`.msg.is-entering`, removed when the animation ends). Opening a chat draws it at
+  once, and nothing moves under `prefers-reduced-motion`.
 
 ## Quality bar (check before calling it done)
 

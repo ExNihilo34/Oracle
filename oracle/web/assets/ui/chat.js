@@ -32,6 +32,8 @@ import { T as TALK_T, sentences, scriptLanguage, readAloudShown, speechAction } 
 import { Speaker } from './speaker.js';
 import { createTalk } from './talk.js';
 import { screenRunning, T as SCREEN_T } from './screenstate.js';
+import { placeKey, loadDraft, saveDraft } from './drafts.js';
+import { downloadChat } from './exportchat.js';
 
 const SUGGESTIONS = [
   { icon: 'book', label: 'Explain a concept', text: 'Explain this concept in simple terms: ' },
@@ -106,6 +108,20 @@ function patch(old, fresh, caret) {
   }
 }
 
+/**
+ * When a reply was written, for the line under it: {short: "9:41 AM" (today), "Dec 18, 9:41 AM"
+ * (this year) or "Dec 18, 2025, 9:41 AM"; full: the whole date for the tooltip}. Empty when unknown.
+ */
+export function replyTime(iso, now = new Date()) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return { short: '', full: '' };
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const sameDay = d.toDateString() === now.toDateString();
+  const day = d.toLocaleDateString(undefined, d.getFullYear() === now.getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+  const full = d.toLocaleString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return { short: sameDay ? time : `${day}, ${time}`, full };
+}
+
 export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip }) {
   // ---- top bar ---------------------------------------------------------------------------
   const menuBtn = iconButton('menu', 'Open chats', { cls: 'only-phone', onClick: () => openDrawer() });
@@ -150,7 +166,46 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const foot = h('div', { class: 'empty-foot' });
 
   // ---- composer dock ---------------------------------------------------------------------
-  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending, onFiles: (files) => filesOnChat(files), onQueue: queueMessage, onTalk: startTalk });
+  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending, onFiles: (files) => filesOnChat(files), onQueue: queueMessage, onTalk: startTalk, onCleared: () => dropDraft() });
+
+  // Drafts (Oracle 3.0, ui/drafts.js): the words in the box belong to the place they were typed
+  // in (a chat, or the new-chat screen) and come back when it is opened again, after a reload too.
+  // Pictures come back only while the page is open.
+  let draftAt = ''; // the place whose words are in the box ('' while no box is shown)
+  let draftTimer = 0;
+  const draftPics = new Map(); // place -> the pictures in its box
+  function keepDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = 0;
+    if (!draftAt) return;
+    const d = composer.draft();
+    saveDraft(draftAt, d.text);
+    if (d.images.length) draftPics.set(draftAt, d.images);
+    else draftPics.delete(draftAt);
+  }
+  function showDraft(key) {
+    draftAt = key || '';
+    composer.setDraft(draftAt ? loadDraft(draftAt) : '', draftAt ? draftPics.get(draftAt) || [] : []);
+  }
+  function dropDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = 0;
+    if (!draftAt) return;
+    saveDraft(draftAt, '');
+    draftPics.delete(draftAt);
+  }
+  composer.textarea.addEventListener('input', () => {
+    // A new chat that just got its address (its first message went out): what is typed now is its own.
+    const here = placeKey(state.route);
+    if (here && here !== draftAt && state.chat && state.chat.id && here === `chat:${state.chat.id}`) {
+      if (draftAt === 'new') saveDraft('new', '');
+      draftAt = here;
+    }
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(keepDraft, 400);
+  });
+  window.addEventListener('pagehide', keepDraft);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) keepDraft(); });
   // Messages waiting to be sent after the reply (docs/API.md, "Waiting messages"), above the box.
   const queueRows = createQueue({ onSendNow: sendQueuedNow, onEdit: editQueued, onRemove: removeQueued, onLeave: () => composer.focus() });
   // A voice conversation (ui/talk.js): while one is going on, its panel takes the message box's place.
@@ -301,6 +356,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       { label: chat.starred ? 'Unstar' : 'Star', icon: chat.starred ? 'starFilled' : 'star', onSelect: () => setStarred(chat.id, !chat.starred) },
       { label: 'Rename', icon: 'pencil', keepFocus: true, onSelect: () => startRenameTitle() },
       projectsSupported() && !chatKind(chat) ? { label: 'Move to project…', icon: 'folder', onSelect: () => openMoveDialog(chat) } : null,
+      { label: 'Download as Markdown', icon: 'download', onSelect: () => downloadChat(state.chat?.id === chat.id ? state.chat : chat) },
       { sep: true },
       { label: 'Delete', icon: 'trash', danger: true, onSelect: () => deleteChat(chat.id) },
     ].filter(Boolean), { placement: 'bottom-start', title: chatTitle(chat) });
@@ -581,11 +637,23 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const offset = all.length - msgs.length;
     for (let i = 0; i < offset; i++) if (all[i].role === 'assistant' && all[i].modelName) prevModel = all[i].modelName;
     const wanted = [];
+    // (Messages that arrive in a chat already on screen ease in; a chat that opens shows at once.)
+    const easeIn = (nodes.size > 0 || !!chat._draft) && !reducedMotion();
     msgs.forEach((m, i) => {
       let node = nodes.get(m.id);
       if (!node || node.role !== m.role) {
         node = m.role === 'user' ? userNode(m) : assistantNode(m);
         nodes.set(m.id, node);
+        if (easeIn && i >= msgs.length - 2) {
+          const el = node.el;
+          el.classList.add('is-entering');
+          const done = (e) => {
+            if (e.target !== el) return; // (an animation inside the message)
+            el.classList.remove('is-entering');
+            el.removeEventListener('animationend', done);
+          };
+          el.addEventListener('animationend', done);
+        }
       }
       if (m.role === 'assistant') {
         const showModel = !!(prevModel && m.modelName && m.modelName !== prevModel);
@@ -717,14 +785,15 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const retryBtn = iconButton('retry', 'Retry', { size: 16, tip: 'Retry' });
     const delBtn = iconButton('trash', 'Delete reply', { size: 16, tip: MSG_T.delete });
     const searchBtn = h('button', { type: 'button', class: 'msg-search', hidden: true }, icon('globe', 16), 'Search the web for this');
+    const time = h('time', { class: 'msg-time' });
     const stats = h('span', { class: 'msg-stats' });
-    const actions = h('div', { class: 'msg-actions', hidden: true }, versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, stats);
+    const actions = h('div', { class: 'msg-actions', hidden: true }, versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, time, stats);
     // A reply written by a council (ui/councilpanel.js): its own row above the work row.
     const council = councilCard();
     const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, council.el, thinking, body, sources, notes, notice, actions);
     const node = {
       el, role: 'assistant', modelEl, council, thinking, thinkToggle, thinkIcon, thinkLabel, thinkBody, workBody, body, dot, sources, notes, notice, actions,
-      versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
+      versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, time, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
     };
     thinkToggle.addEventListener('click', () => {
       const id = node.msg.id;
@@ -1193,6 +1262,15 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         L.stats = line;
         node.stats.textContent = line;
       }
+      // When the reply was written (Oracle 3.0): the time, with the day when it wasn't today.
+      const at = m.pending ? '' : String(m.createdAt || '');
+      if (L.time !== at) {
+        L.time = at;
+        const t = replyTime(at);
+        node.time.textContent = t.short;
+        node.time.hidden = !t.short;
+        if (t.short) { node.time.dateTime = at; node.time.dataset.tip = t.full; } else { node.time.removeAttribute('datetime'); delete node.time.dataset.tip; }
+      }
     }
   }
 
@@ -1603,6 +1681,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     stopStream();
     endTyping();
     leaveChat();
+    showDraft(`chat:${id}`);
     instant = false;
     nodes.clear();
     gates.clear();
@@ -1635,6 +1714,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
 
   /** Another chat (or none) is shown: what belonged to the open one ends with it. */
   function leaveChat() {
+    keepDraft();
+    draftAt = '';
     talk.end();
     if (readingId) stopReading();
     editing = null;
@@ -1648,6 +1729,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     stopStream();
     endTyping();
     leaveChat();
+    showDraft('new');
     instant = false;
     nodes.clear();
     gates.clear();
@@ -1703,6 +1785,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     gates.clear();
     clear(thread);
     const chat = { ...created, messages: Array.isArray(created.messages) ? created.messages : [] };
+    showDraft(`chat:${chat.id}`);
     if (!payload) {
       adoptLevel(chat, level);
       if (councilBody(style).council) adoptStyle(chat, style);

@@ -248,7 +248,8 @@ there and it stops working at once.
   the memory off; **Learn from chats** only stops Oracle from adding to it by itself. The
   notes are plain text files on your PC and never leave it.
 * **Background animation**: the falling green glyphs are back around the chat, never behind
-  text. **Settings → General → Background animation**: **Off**, **Quiet** or **Full**.
+  text. **Settings → Appearance → Background animation** (under General before 3.0): **Off**,
+  **Quiet** or **Full**.
 
 ### 5a-3. Voice typing (new in 2.2)
 
