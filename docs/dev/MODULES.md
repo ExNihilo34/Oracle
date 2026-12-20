@@ -1196,7 +1196,7 @@ and `_is_link`. Listings and searches wait on at most `FILE_THREADS` threads at 
 `MSG_FILES_BUSY` past that), so a drive that hangs can't use up the event loop's thread pool.
 `Backend.find_models()` (one search at a time: later callers get the same answer),
 `Backend.cancel_find_models()` and `Backend.list_folder(path)` are what the gateway calls.
-Fit: needs ≈ size × 1.15 + 1 GiB of memory. "gpu" if the best GPU's VRAM ≥ that; "partial" if
+Fit: needs ≈ size + 15% (at most 4 GiB) + 1 GiB of memory. "gpu" if the best GPU's VRAM ≥ that; "partial" if
 VRAM + 70% of RAM ≥ that (MoE models get a friendlier text: experts run on the CPU, still
 quick); "cpu" when there's no usable GPU but RAM is enough; else "too-big".
 

@@ -638,6 +638,18 @@ LARGE = (GPT_OSS, QWEN122, QWEN397)
 
 def test_needed_bytes_formula() -> None:
     assert models.needed_bytes(10 * GiB) == int(10 * GiB * 1.15) + GiB
+    # Big models: the extra stops at 4 GiB (+1 GiB), llama.cpp's --fit sizes the context.
+    assert models.needed_bytes(48 * GiB) == 53 * GiB
+    assert models.needed_bytes(100 * GiB) == 105 * GiB
+
+
+def test_fit_big_model_on_a_mac_with_a_raised_gpu_limit() -> None:
+    """Qwen 4 35B-A3B Q6_K (48.3 GiB) on a 64 GB Mac mini with iogpu.wired_limit_mb=57344."""
+    mac = {"ramBytes": 64 * GiB, "gpus": [{"name": "Apple M5 Pro GPU", "vendor": "apple",
+                                           "vramBytes": 56 * GiB, "integrated": True}]}
+    assert fit_verdict(int(48.3 * GiB), True, mac)[0] == "gpu"
+    mac["gpus"][0]["vramBytes"] = 48 * GiB  # the macOS default limit
+    assert fit_verdict(int(48.3 * GiB), True, mac)[0] == "partial"  # part of it on the CPU
 
 
 @pytest.mark.parametrize("hw, model, fit", [
@@ -793,7 +805,9 @@ def test_catalog_for_hardware(hw: dict[str, Any], expected: dict[str, str]) -> N
     assert [e["id"] for e in out] == [e["id"] for e in CATALOG]  # curated order kept
     assert {e["id"]: e["fit"] for e in out if e["id"] not in LARGE} == {
         k: v for k, v in expected.items() if k not in LARGE}
-    assert all(e["fit"] in ("too-big", "unknown") for e in out if e["id"] in LARGE)  # (on one such PC)
+    # (on one such PC; gpt-oss-120b, 61 GiB, does run partly on the CPU with a 24 GB card + 64 GB)
+    assert all(e["fit"] in ("too-big", "unknown") or (e["id"] == GPT_OSS and hw is GPU24 and e["fit"] == "partial")
+               for e in out if e["id"] in LARGE)
     assert all(e["installed"] is False for e in out)
     assert all(bool(e["fitText"]) == (e["fit"] != "unknown") for e in out)
 
@@ -1005,8 +1019,9 @@ def test_large_models_run_across_the_machines_that_lend_memory() -> None:
     assert together[QWEN397]["fit"] == "too-big" and together[QWEN397]["fitText"] == \
         "Too big even for all your machines together"
     assert together[GEMMA12]["fit"] == "gpu"  # what fits here stays here
-    # Qwen 3.5 122B (~77 GB) needs more than the three graphics chips hold...
-    assert together[QWEN122]["fit"] == "too-big"
+    # Qwen 3.5 122B (~72 GiB, ~77 GiB to run) needs more than the three graphics chips hold, so
+    # part of it runs on the Mac's processor...
+    assert together[QWEN122]["fit"] == "pool-partial"
     # ...but fits once the PC lends its memory too (70% of 32 GB next to its graphics card).
     with_pc_ram = {e["id"]: e["fit"] for e in catalog_for(mini, set(), int((16 + 8 + 0.7 * 32) * GiB))}
     assert with_pc_ram[QWEN122] == "pool" and with_pc_ram[QWEN397] == "too-big"

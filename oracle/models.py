@@ -1955,9 +1955,14 @@ def _is_mac(hw: Hardware) -> bool:
     return isinstance(gpus, list) and any(isinstance(g, dict) and g.get("vendor") == "apple" for g in gpus)
 
 
+_EXTRA_CAP = 4 * GiB  # the most the "+15%" part adds: llama.cpp's --fit shrinks the context to fit
+
+
 def needed_bytes(size_bytes: int) -> int:
-    """Memory a model needs to run: about its size x 1.15 + 1 GiB (context and buffers)."""
-    return int(size_bytes * 1.15) + GiB
+    """Memory a model needs to run: its size + 15% (at most 4 GiB) + 1 GiB, for the context and
+    llama.cpp's buffers. The extra stops growing with big models: their context doesn't need 15%
+    more (a 48 GiB model needs about 53 GiB, not 56.5), and --fit picks a context that fits."""
+    return int(size_bytes) + min(int(size_bytes * 0.15), _EXTRA_CAP) + GiB
 
 
 def fit_verdict(size_bytes: int, moe: bool, hw: Hardware, lent_bytes: int = 0) -> tuple[str, str]:
