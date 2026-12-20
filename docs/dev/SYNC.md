@@ -38,7 +38,9 @@ can conflict: there is one copy of each chat, on the home, and every device look
   the home's chats through the PC and a stranger reaches nothing.
 * **Live status.** `HomeSync` follows the home's `/api/events` and `App.status()` takes the parts
   about the chats from it (`merge_status`: model, threads, memory, lessons, reminders, work
-  folders, features without screen control, and the new `chats.version`). `Status.sync` says how
+  folders and the new `chats.version`; of `features`, what the chats can do there, while this
+  machine's own updates, voice typing, Oracle's voice and the monitor stay this machine's, and
+  screen control isn't offered). `Status.sync` says how
   it is going. A page that sees `chats.version` change asks for the chat list again at once
   (before 3.0 it asked every 15 seconds), on every Oracle, linked or not.
 * **Replies** are written on the home with the models it can use: its own and, through the 2.9

@@ -47,9 +47,13 @@ EVENT_TIMEOUT = aiohttp.ClientTimeout(total=None, connect=10, sock_connect=10, s
 CALL_TIMEOUT = aiohttp.ClientTimeout(total=300, connect=10, sock_connect=10)
 
 # What of the home's status is about the chats (the rest is about this machine).
-HOME_KEYS = ("model", "memory", "lessons", "reminders", "threads", "chats", "features", "workFolders")
-# Features of the home that aren't offered here: screen control acts on the machine that runs it.
-LOCAL_ONLY_FEATURES = ("screen",)
+HOME_KEYS = ("model", "memory", "lessons", "reminders", "threads", "chats", "workFolders")
+# Status.features that are about this machine itself (its updates, voice typing, Oracle's voice,
+# the live monitor): this machine's own, not the home's. The rest say what the chats can do there.
+MACHINE_FEATURES = ("appUpdate", "voice", "talk", "monitor", "screen")
+# ...and of those, what isn't offered while the home's chats are shown: screen control would act on
+# the machine that writes the reply (the home), not on this one.
+NOT_WHILE_LINKED = ("screen",)
 
 
 @dataclass(frozen=True)
@@ -75,8 +79,10 @@ def merge_status(local: dict[str, Any], home: Optional[dict[str, Any]], sync: di
     for key in HOME_KEYS:
         if key in home:
             out[key] = home[key]
-    if isinstance(out.get("features"), list):
-        out["features"] = [f for f in out["features"] if f not in LOCAL_ONLY_FEATURES]
+    theirs = home.get("features") if isinstance(home.get("features"), list) else []
+    mine = local.get("features") if isinstance(local.get("features"), list) else []
+    out["features"] = ([f for f in theirs if f not in MACHINE_FEATURES]
+                       + [f for f in mine if f in MACHINE_FEATURES and f not in NOT_WHILE_LINKED])
     out["firstRun"] = False  # (the home answers: this machine needs no model of its own)
     return out
 

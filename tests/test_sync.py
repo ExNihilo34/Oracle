@@ -113,14 +113,16 @@ def test_what_passes_the_gate(path: str, ok: bool) -> None:
 
 def test_the_home_status_replaces_only_what_is_about_the_chats() -> None:
     local = {"app": {"version": "3.0.0"}, "engine": {"state": "ready"}, "model": {"id": "small"},
-             "threads": {"version": 1}, "features": ["tools", "screen", "projects"], "firstRun": True,
-             "chats": {"version": 3}, "appUpdate": {"state": "idle"}}
+             "threads": {"version": 1}, "features": ["tools", "screen", "projects", "voice", "monitor"],
+             "firstRun": True, "chats": {"version": 3}, "appUpdate": {"state": "idle"}}
     home = {"app": {"version": "3.0.0", "os": "darwin"}, "model": {"id": "big"}, "threads": {"version": 9},
-            "features": ["tools", "screen", "projects", "folders"], "chats": {"version": 70},
+            "features": ["tools", "screen", "projects", "folders", "talk"], "chats": {"version": 70},
             "appUpdate": {"state": "downloading"}}
     out = sync_mod.merge_status(local, home, {"state": "linked"})
     assert out["model"] == {"id": "big"} and out["threads"] == {"version": 9} and out["chats"] == {"version": 70}
-    assert out["features"] == ["tools", "projects", "folders"]  # (screen control acts where it runs)
+    # What the chats can do is the home's; voice typing and the monitor are this machine's; screen
+    # control isn't offered (it would act on the home).
+    assert out["features"] == ["tools", "projects", "folders", "voice", "monitor"]
     assert out["app"] == local["app"] and out["engine"] == local["engine"] and out["appUpdate"] == local["appUpdate"]
     assert out["firstRun"] is False and out["sync"] == {"state": "linked"}
     alone = sync_mod.merge_status(local, None, {"state": "offline"})

@@ -557,6 +557,11 @@ chats in a circle).
 added, removed, renamed, starred, moved, given a message; a reply started or ended; any project
 change). Clients ask for the lists again when it changes.
 
+While linked, `Status` takes `model`, `threads`, `memory`, `lessons`, `reminders`, `workFolders`
+and `chats` from the home, and `firstRun` is false. `features` is the home's (what the chats can
+do there) except `appUpdate`, `voice`, `talk` and `monitor`, which are this machine's; `screen`
+is left out (screen control would act on the home).
+
 `Status.sync`:
 
 ```json
