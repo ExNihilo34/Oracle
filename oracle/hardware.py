@@ -659,11 +659,27 @@ def _system_info_macos() -> dict[str, Any]:
     cores = _try("processor cores", lambda: int(sysctl("hw.physicalcpu") or 0), 0)
     gpus: list[GPU] = []
     if platform.machine().lower() == "arm64":
-        # Apple silicon: the GPU shares memory with the CPU; Metal can use about 3/4 of it.
+        # Apple silicon: the GPU shares memory with the CPU (see apple_gpu_bytes).
+        wired = _try("GPU memory limit", lambda: sysctl("iogpu.wired_limit_mb"), "")
         gpus.append({"name": f"{cpu or 'Apple silicon'} GPU", "vendor": "apple",
-                     "vramBytes": ram * 3 // 4, "freeBytes": 0, "integrated": True})
+                     "vramBytes": apple_gpu_bytes(ram, wired), "freeBytes": 0, "integrated": True})
     free = _try("free memory", lambda: parse_vm_stat(procutil.run(["vm_stat"], timeout=5).stdout), 0)
     return {"cpu": cpu, "cores": cores, "ramBytes": ram, "ramFreeBytes": free, "gpus": gpus}
+
+
+def apple_gpu_bytes(ram: int, wired_limit_mb: "str | int | None") -> int:
+    """How much of an Apple chip's shared memory the GPU (and so llama.cpp) may use.
+
+    macOS lets the GPU use about 3/4 of the memory by default. ``sudo sysctl
+    iogpu.wired_limit_mb=N`` changes that (the usual tip to fit bigger models); 0 or a missing
+    key means the default. A limit above the memory itself is capped at the memory."""
+    try:
+        mb = int(str(wired_limit_mb or "0").strip() or 0)
+    except ValueError:
+        mb = 0
+    if mb > 0 and ram > 0:
+        return min(mb * 1024 * 1024, ram)
+    return ram * 3 // 4
 
 
 def parse_vm_stat(text: str) -> int:
