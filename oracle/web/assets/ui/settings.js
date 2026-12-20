@@ -1238,7 +1238,7 @@ function machinesPage(ctx) {
       rows.push(row({ label: 'Shows the chats of', desc: sync.name || 'Another machine' }));
     }
     if (home && sync.text) {
-      const dot = { linked: 'ok', offline: 'warn', refused: 'warn', loop: 'err', missing: 'err' }[sync.state] || '';
+      const dot = { linked: 'ok', offline: 'warn', refused: 'warn', old: 'warn', loop: 'err', missing: 'err' }[sync.state] || '';
       const parts = [sync.text];
       if (sync.state === 'linked' && sync.moving) parts.push(`Moving ${sync.moving} ${sync.moving === 1 ? 'chat or project' : 'chats and projects'} there…`);
       rows.push(h('div', { class: 'row sync-state', role: 'status' }, h('div', { class: 'row-text' },

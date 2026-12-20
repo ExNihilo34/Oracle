@@ -36,6 +36,7 @@ import aiohttp
 
 from oracle.config import read_json, write_json_atomic
 from oracle.memory import fact_key
+from oracle.selfupdate import parse_version, version_text
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +72,7 @@ class HomeLink:
 
 
 MAX_CHAIN = 8  # machines named in Status.sync.chain
+SHARES_SINCE = (3, 0, 0)  # the first Oracle that can share its chats with another machine
 
 
 def merge_status(local: dict[str, Any], home: Optional[dict[str, Any]], sync: dict[str, Any]) -> dict[str, Any]:
@@ -163,9 +165,14 @@ class HomeSync:
                                           "machine that should keep the chats, set “Show the chats of” to "
                                           "“This machine”.")
         elif link.online and link.info and not link.home_token:
-            out.update(state="refused", text=f"{name} doesn't share its chats with this machine. On {name}, "
-                                             "switch on “Share this machine’s chats” in Settings → Machines (if "
-                                             "it is on, switch it off and on again).")
+            theirs = parse_version(link.info.get("version"))
+            if theirs is not None and theirs < SHARES_SINCE:
+                out.update(state="old", text=f"{name} has Oracle {version_text(theirs)}, which can't share its "
+                                             f"chats yet. Update Oracle on {name} to show its chats here.")
+            else:
+                out.update(state="refused", text=f"{name} doesn't share its chats with this machine. On {name}, "
+                                                 "switch on “Share this machine’s chats” in Settings → Machines (if "
+                                                 "it is on, switch it off and on again).")
         else:
             out.update(state="offline", text=f"{name} can't be reached right now, so you see this machine's own "
                                              f"chats. New ones move to {name} when it's back.")

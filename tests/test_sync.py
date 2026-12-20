@@ -536,6 +536,19 @@ def test_the_chain_of_homes_names_each_machine_once_and_finds_circles() -> None:
     assert len(deep["sync"]["chain"]) == sync_mod.MAX_CHAIN and deep["sync"]["chain"][0] == "x"
 
 
+def test_a_home_with_an_older_oracle_says_so_instead_of_asking_for_a_switch_it_lacks() -> None:
+    link = FakeHelperLink(1, token="")
+    sync = sync_mod.HomeSync(links=lambda: {"mac": link}, settings=lambda: {"chatsHome": "mac"},
+                             changed=lambda: None, machine_id=lambda: "pc")
+    link.info = {"name": "Mac mini", "version": "2.9.7"}
+    view = sync.view()
+    assert view["state"] == "old" and "Oracle 2.9.7" in view["text"] and "Update Oracle on Mac mini" in view["text"]
+    link.info = {"name": "Mac mini", "version": "3.0.0"}
+    assert sync.view()["state"] == "refused"
+    link.info = {"name": "Mac mini", "version": "a test build"}  # (unknown: the switch is the likely cause)
+    assert sync.view()["state"] == "refused"
+
+
 async def test_a_home_that_shows_this_machines_chats_is_not_followed(fake_home: FakeHome) -> None:
     link = FakeHelperLink(fake_home.server.port)
     sync = sync_mod.HomeSync(links=lambda: {"mac": link}, settings=lambda: {"chatsHome": "mac"},

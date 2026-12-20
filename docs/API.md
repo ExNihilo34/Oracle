@@ -572,7 +572,7 @@ is left out (screen control would act on the home).
 
 `state`: `off` (this machine shows its own chats), `linked`, `offline` (the home can't be reached:
 this machine's own chats are shown, and move home later), `refused` (the home doesn't share its
-chats), `loop` (the home shows this machine's chats itself, or those of a machine that does),
+chats), `old` (the home runs an Oracle older than 3.0, which can't share them), `loop` (the home shows this machine's chats itself, or those of a machine that does),
 `missing` (the home isn't paired any more). `moving`: chats and projects of this machine still to
 move home; `problem`: why one stays; `sharing`: the machines that show this one's chats. While
 linked, `chain` lists the ids of the machines whose chats this one shows, the home first, then

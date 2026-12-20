@@ -70,8 +70,14 @@ can conflict: there is one copy of each chat, on the home, and every device look
 * Reminders pop up as a notification on the home (and in Oracle's window on every machine).
 * Lessons (2.7) learned on this machine before it showed the home's chats stay here.
 * While the home can't be reached, this machine shows its own chats, not a copy of the home's.
-  If Sync is switched off later, the chats that moved home aren't brought back (their copies
-  are in `<data>/sync/moved/`).
+  If *Show the chats of* is set back to *This machine* later, the chats that moved home aren't
+  brought back (their copies are in `<data>/sync/moved/`).
+* The home must let other machines use it ("Let my other machines use this one": the Machines
+  API only runs then) and run Oracle 3.0 or later; with an older one the state is "old" and
+  says to update it.
+* The iPhone and Android apps ask for the chat list every 20 seconds (and when they open), so a
+  chat made on another machine shows up there within 20 seconds; a browser page asks at once.
+  An open chat's reply streams live everywhere.
 * Screen control and running programs act on the machine that writes the reply (the home), so
   screen control isn't offered on a machine that shows another one's chats.
 * The iPhone app's offline (on-phone model) chats are not moved home yet; they stay on the phone.
