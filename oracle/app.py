@@ -553,7 +553,7 @@ class App:
         # unload there. What that machine's own user loaded is theirs (it may be answering).
         self._remote_mine: dict[str, float] = {}
         # Where the machines this one lends itself to reach its llama-server (only what they need).
-        self._gate = RouterGate(self.upstream)
+        self._gate = RouterGate(self.upstream, check_load=self._load_refusal)
         self.gateway = None  # created in start()
 
     # ------------------------------------------------------------------
@@ -2323,6 +2323,9 @@ class App:
             # a model on another machine leaves this one's alone.
             if not remote and await asyncio.to_thread(self._write_presets):
                 await self._refresh_router_models(reload=True)
+            refusal = self._load_refusal(model_id)
+            if refusal:
+                return False, UserError(refusal, 409)
             try:
                 started = await client.load(model_id)
             except llamasrv.ModelLimitReached:
@@ -2726,6 +2729,44 @@ class App:
             return False
         here, _ = models_mod.fit_verdict(size, moe, self._hw)
         return not (here == "gpu" or (moe and here in ("partial", "cpu")))
+
+    def _load_refusal(self, model_id: str) -> Optional[str]:
+        """Why this machine won't load ``model_id`` ("" / None: it may): the model is too big for
+        it, with the memory its other machines lend it now. llama.cpp would load it anyway and stop
+        partway through an answer with "Compute error" when the memory runs out (GPT-OSS 120B,
+        65 GB, on a 64 GB Mac mini, 2026-12-20). "This machine" (placement "local") in the model's
+        settings tries anyway; a model on another machine is that machine's to check."""
+        if engines_mod.is_remote(model_id) or not self._hw:
+            return None
+        s = self.config.get()["models"].get(model_id, {}) or {}
+        if s.get("placement") == "local":
+            return None
+        size, moe, name = 0, False, ""
+        for m in self._local:
+            if m.id == model_id:
+                size, moe, name = m.size_bytes, m.moe, m.name
+                break
+        else:
+            rm = self._router_models.get(model_id)
+            if rm is None:
+                return None
+            size = _file_size(rm.path)
+            cat = models_mod.catalog_entry(model_id)
+            low = model_id.lower()
+            moe = "a3b" in low or "moe" in low or bool(cat and "moe" in cat.get("tags", []))
+            name = models_mod.friendly_from_router_id(model_id)[0]
+        if not size:
+            return None
+        lent = self.cluster.lent_bytes() if self.cluster.endpoints() else 0
+        fit, _ = models_mod.fit_verdict(size, moe, self._hw, lent)
+        if fit != "too-big":
+            return None
+        need = round(models_mod.needed_bytes(size) / 1e9)
+        where = "these machines together" if lent else ("this Mac" if models_mod._is_mac(self._hw) else "this PC")
+        return (f"{name or 'This model'} is {llamasrv.TOO_BIG_MARK} on {where}: it needs about {need} GB of "
+                "memory for models. Pick a smaller model, or let your other machines lend their memory "
+                "(Settings \u2192 Machines). To try anyway, set \"Where it runs\" to \"This machine\" in "
+                "Settings \u2192 Models.")
 
     def _pool_changed(self) -> None:
         """The machines a model can use changed: write presets.ini again now, unless a model is

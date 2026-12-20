@@ -1699,6 +1699,11 @@ MSG_NO_VISION = "This model can't read images. Pick a model with vision, or send
 MSG_LOAD_FAILED = ("llama.cpp couldn't load this model. Try a smaller context size in the model's settings, or "
                    "check the server log in Settings.")
 MSG_MODEL_LIMIT = "llama.cpp is still unloading another model. Try again in a moment."
+MSG_COMPUTE_ERROR = ("The model stopped partway: llama.cpp couldn't finish a calculation (\"Compute error\"). "
+                     "This almost always means the machine ran out of memory for this model, or a machine "
+                     "lending it memory dropped off the network. Pick a smaller model or a smaller context, "
+                     "or check Settings \u2192 Machines.")
+TOO_BIG_MARK = "too big to run"  # in Oracle's own refusal to load a model (App._load_refusal)
 
 
 class ModelOutputError(UserError):
@@ -1745,6 +1750,10 @@ def _special_error(msg: str, kind: str) -> UserError | None:
         return UserError(MSG_NO_VISION, 400)
     if re.search(r"model name=.* failed to load", msg):
         return UserError(MSG_LOAD_FAILED, 502)
+    if low.rstrip(".") == "compute error":
+        return UserError(MSG_COMPUTE_ERROR, 502)
+    if TOO_BIG_MARK in low:
+        return UserError(msg, 409)
     return None
 
 
