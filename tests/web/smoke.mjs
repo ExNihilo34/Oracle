@@ -477,6 +477,42 @@ async function desktopApp(browser, base) {
     await shot(page, P, 'model-switched');
   });
 
+  await step(page, P, 'message box shows an unloaded model', async () => {
+    // (Oracle 3.1.1: an unloaded model used to look loaded; the next reply just took long.)
+    await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 12000 });
+    await postJSON(base, '/api/models/unload', {});
+    const line = page.locator('.composer-status');
+    await line.filter({ hasText: 'Model unloaded · loads when you send' }).waitFor({ timeout: 3000 });
+    await page.locator('.composer .model-btn.is-idle .model-btn-dot').waitFor({ state: 'visible', timeout: 3000 });
+    assert(/not loaded/.test(await page.locator('.composer .model-btn').getAttribute('aria-label')), 'the model button should say the model is not loaded');
+    await shot(page, P, 'model-unloaded');
+    await line.locator('.link-btn', { hasText: 'Load now' }).click();
+    await line.filter({ hasText: /Loading/ }).waitFor({ timeout: 3000 });
+    await page.waitForFunction(() => !document.querySelector('.composer-status')?.textContent, null, { timeout: 8000 });
+    assert(await page.locator('.composer .model-btn.is-idle').count() === 0, 'the model button still looks unloaded');
+    assert(await page.locator('.toast', { hasText: 'Switched to' }).count() === 0, '"Load now" should not say "Switched to"');
+    // Unloaded by llama.cpp after a while unused (Free GPU memory when idle).
+    await postJSON(base, '/__preview/model-state?state=sleeping');
+    await line.filter({ hasText: 'Model unloaded while idle · loads when you send' }).waitFor({ timeout: 3000 });
+    assert(await line.locator('.link-btn').count() === 0, 'no "Load now" for a model llama.cpp reloads by itself');
+    await shot(page, P, 'model-unloaded-idle');
+    // llama.cpp stopped: the line says so (not "unloaded"), and Settings → Models says why models are missing.
+    await postJSON(base, '/__preview/server-problem?message=' + encodeURIComponent('llama.cpp stopped while starting (exit code 1).'));
+    await line.filter({ hasText: 'llama.cpp stopped, so no model can load' }).waitFor({ timeout: 3000 });
+    await shot(page, P, 'llama-stopped');
+    await line.locator('.link-btn', { hasText: 'See why' }).click();
+    await page.waitForURL(/#\/settings\/engine/);
+    await page.locator('.settings-page', { hasText: 'Stopped with a problem' }).waitFor({ timeout: 3000 });
+    await page.locator('.settings-tab[data-tab="models"]').click();
+    await page.locator('.settings-page .warn-card', { hasText: 'Nothing was deleted' }).waitFor({ timeout: 3000 });
+    await shot(page, P, 'settings-models-llama-stopped');
+    await page.keyboard.press('Escape');
+    await page.locator('.settings').waitFor({ state: 'detached' });
+    await postJSON(base, '/__preview/server-problem');
+    await postJSON(base, '/__preview/model-state?state=loaded');
+    await page.waitForFunction(() => !document.querySelector('.composer-status')?.textContent, null, { timeout: 8000 });
+  });
+
   await step(page, P, 'sidebar search', async () => {
     await page.locator('.search input').fill('lisbon');
     await page.waitForTimeout(150);

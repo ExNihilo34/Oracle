@@ -5,6 +5,7 @@ import { state, set, on, navigate } from './store.js';
 import { openPopover, closePopover, menuKeys } from './overlay.js';
 import { toast } from './toasts.js';
 import { onPC } from './access.js';
+import { serverProblem, MODELS_HIDDEN_TEXT } from './modelline.js';
 
 const onMac = () => state.status?.app?.os === 'darwin';
 
@@ -17,8 +18,10 @@ export async function refreshModels() {
   } catch { /* keep the last list */ }
 }
 
-export async function selectModel(model) {
-  pendingSwitch = model.id;
+/** Choose (and load) a model. ``quiet``: no "Switched to" toast when it is ready (the message box's
+ * "Load now" for the model that is chosen already: its line shows the loading instead). */
+export async function selectModel(model, { quiet = false } = {}) {
+  pendingSwitch = quiet ? null : model.id;
   // Optimistic: show loading at once in the button and the status line.
   const st = state.status;
   if (st) set({ status: { ...st, model: { id: model.id, name: model.name, state: 'loading', progress: 0, vision: !!model.vision } } });
@@ -151,6 +154,11 @@ export function openModelPicker(anchor, { placement = 'top-end' } = {}) {
     list.replaceChildren();
     if (!models) {
       for (let i = 0; i < 3; i++) list.appendChild(h('div', { class: 'mp-row is-skeleton', 'aria-hidden': 'true' }, h('div', { class: 'mp-text' }, h('div', { class: 'skeleton-line', style: { width: `${60 - i * 10}%` } }), h('div', { class: 'skeleton-line', style: { width: '40%', marginTop: '8px', height: '8px' } }))));
+    } else if (!models.length && serverProblem(state.status)) {
+      // (Its downloads and the other machines' models are listed by llama.cpp: they aren't gone.)
+      const why = h('button', { type: 'button', class: 'link-btn' }, 'See why');
+      why.addEventListener('click', () => { closePopover(); navigate('#/settings/engine'); });
+      list.appendChild(h('div', { class: 'mp-empty' }, MODELS_HIDDEN_TEXT, ' ', why));
     } else if (!models.length) {
       list.appendChild(h('div', { class: 'mp-empty' }, 'No models on this PC yet.', h('br'),
         onPC(state.auth) ? 'Use “Get more models…” to download one, or add the folder your models are in under Settings → Models.' : 'Use “Get more models…” to download one.'));

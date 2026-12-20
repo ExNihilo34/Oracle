@@ -424,6 +424,28 @@ _START_HINTS = (
                                  "in Settings."),
     ("invalid argument", "This llama.cpp build doesn't know an option Oracle uses. Update llama.cpp in Settings."),
 )
+# llama.cpp couldn't open a folder link (a junction) in its download folder or a model folder:
+# "...: The path cannot be traversed because it contains an untrusted mount point.: "C:\...\models--a--b""
+# (Windows' RedirectionGuard: procutil.redirection_guard).
+_UNTRUSTED_LINK = re.compile(r"untrusted mount point[.:\s]*\"?([^\"\r\n]*)", re.I)
+
+
+def untrusted_link_hint(text: str) -> str:
+    """Plain words for llama.cpp's "untrusted mount point" ("" when ``text`` isn't about that)."""
+    m = _UNTRUSTED_LINK.search(text or "")
+    if not m:
+        return ""
+    path = m.group(1).strip().strip("'\"").strip()
+    where = f" at {path}" if path and len(path) <= 400 else ""
+    msg = f"Windows didn't let llama.cpp open a folder link (a junction){where}."
+    other = ("move that folder's files back to where the link is, or delete the link and add the folder it "
+             "points to in Settings → Models.")
+    if procutil.redirection_guard():
+        return (msg + " Windows blocks such links for Oracle after it has updated itself: quit Oracle (its "
+                "icon next to the clock → Quit) and open it again, and the link works again. Or " + other)
+    return msg + " To fix it, " + other
+
+
 # Windows NTSTATUS exit codes seen when a build can't run on this PC.
 _EXIT_HINTS = {
     0xC0000135: "A file llama.cpp needs is missing (often the Microsoft Visual C++ runtime or a CUDA file). "
@@ -1146,6 +1168,8 @@ class Supervisor:
         msg = f"llama.cpp stopped while starting (exit code {code})."
         hint = _EXIT_HINTS.get(code & 0xFFFFFFFF) if isinstance(code, int) else None
         if hint is None:
+            hint = untrusted_link_hint("\n".join(lines)) or None
+        if hint is None:
             joined = "\n".join(lines).lower()
             hint = next((h for needle, h in _START_HINTS if needle in joined), None)
         if hint:
@@ -1763,6 +1787,9 @@ def _http_error(status: int, msg: str, kind: str, action: str) -> UserError:
     special = _special_error(msg, kind)
     if special is not None:
         return special
+    link = untrusted_link_hint(msg)
+    if link:
+        return UserError(f"llama.cpp couldn't {action}. {link}", 502)
     if status == 503:
         return UserError(f"llama.cpp is busy and couldn't {action} yet. Try again in a moment.", 503)
     detail = msg or f"error {status}"

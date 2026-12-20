@@ -43,6 +43,7 @@ from oracle import memory as memory_mod
 from oracle import models as models_mod
 from oracle import monitor as monitor_mod
 from oracle import persona as persona_mod
+from oracle import procutil
 from oracle import projects as projects_mod
 from oracle import reminders as reminders_mod
 from oracle import remote as remote_mod
@@ -596,6 +597,10 @@ class App:
                                devices_path=self.paths.devices, web_dir=web_dir, version=__version__)
         await self.gateway.start()  # first: the window can open right away
         log.info("Oracle %s listening on %s", __version__, self.gateway.local_url())
+        if procutil.redirection_guard():
+            log.warning("Windows' RedirectionGuard is on for Oracle (it came from the Setup that opened Oracle "
+                        "again after an update): llama.cpp can't open folder links (junctions) made without "
+                        "admin rights until Oracle is quit and opened again")
 
         self._sync_start_at_login()
         self._refresh_engine_status()

@@ -4231,6 +4231,27 @@ def create_app(fake: Fake) -> web.Application:
             fake.engine_problem = kind
         return web.json_response({})
 
+    @routes.post("/__preview/model-state")
+    async def model_state(request):
+        """The chosen model's state as llama.cpp reports it: "sleeping" is unloaded while idle
+        (Free GPU memory when idle). Smoke: the line under the message box (ui/modelline.js)."""
+        wanted = request.query.get("state", "")
+        if wanted not in ("unloaded", "sleeping", "loaded"):
+            return err("state must be unloaded, sleeping or loaded.")
+        m = fake.models.get(fake.current)
+        if m:
+            m["state"] = wanted
+            m["progress"] = 0.0
+        fake.emit()
+        return web.json_response({})
+
+    @routes.post("/__preview/server-problem")
+    async def server_problem(request):
+        """llama.cpp stopped with this message ("" or none: it runs again)."""
+        fake.server_error = request.query.get("message", "")
+        fake.emit()
+        return web.json_response({})
+
     @routes.post("/__preview/engine-went-back")
     async def engine_went_back(request):
         fake.engine = {k: v for k, v in fake.engine.items() if k != "message"}

@@ -185,6 +185,17 @@ def _iss_entry(line: str) -> dict[str, str]:
     return out
 
 
+def test_setup_doesnt_hand_redirection_guard_to_the_oracle_it_reopens():
+    # Inno Setup 6.7 turns RedirectionGuard on by default, and a Setup without admin rights passes
+    # it to what it starts: the Oracle reopened after an update, and its llama.cpp, then can't
+    # follow the owner's folder links ("untrusted mount point", 2026-12-20).
+    lines = [ln.replace(" ", "") for ln in _iss_section("Setup")]
+    assert "RedirectionGuard=no" in lines
+    assert "PrivilegesRequired=lowest" in lines
+    relaunch = [_iss_entry(ln) for ln in _iss_section("Run") if "RelaunchWanted" in ln]
+    assert len(relaunch) == 2 and all(e["Filename"] == r"{app}\Oracle.exe" for e in relaunch)
+
+
 def test_uninstaller_removes_oracles_tailscale_share_after_stopping_oracle():
     entries = [_iss_entry(ln) for ln in _iss_section("UninstallRun")]
     kill = next(i for i, e in enumerate(entries) if e["Filename"].endswith("taskkill.exe"))

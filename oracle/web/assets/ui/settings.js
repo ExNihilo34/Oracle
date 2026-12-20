@@ -35,6 +35,7 @@ import { UPDATE_MODES, updateLine, updateKey } from './updates.js';
 import { machineState, memoryText, osName, poolLine, poolSegments, countdown, codeDigits, formatCodeInput, PLACEMENTS, placementText } from './machinestate.js';
 import { appearance, setAppearance, TEXT_SIZES, CHAT_WIDTHS, CODE_WRAPS } from './appearance.js';
 import { clearDrafts } from './drafts.js';
+import { serverProblem, MODELS_HIDDEN_TEXT } from './modelline.js';
 import { openShortcuts } from './shortcuts.js';
 
 /** Oracle runs on a Mac (status.app.os): the few words that differ from a Windows PC. */
@@ -432,6 +433,23 @@ function badgeSpec(m, cur) {
 function modelsInstalled(ctx) {
   const pc = !isRemoteClient();
 
+  // ---- llama.cpp stopped: the models it lists (downloads, other machines') are missing for that
+  // reason, not because they are gone (a PC with all its models in llama.cpp's download folder
+  // showed "No models yet" while llama.cpp couldn't start, 2026-12-20).
+  const serverNote = h('div', {});
+  let serverKey = null;
+  function renderServerNote() {
+    const problem = serverProblem(state.status);
+    if (problem === serverKey) return;
+    serverKey = problem;
+    if (!problem) { serverNote.replaceChildren(); return; }
+    const why = h('button', { type: 'button', class: 'link-btn' }, 'See why');
+    why.addEventListener('click', () => ctx.show('engine'));
+    serverNote.replaceChildren(h('div', { class: 'warn-card', role: 'status' }, icon('warning', 16), h('div', {}, MODELS_HIDDEN_TEXT, ' ', why)));
+  }
+  renderServerNote();
+  ctx.watch('status', renderServerNote);
+
   // ---- models on this PC
   const listBox = h('div', {});
   let names = new Map(); // model id -> {model, nameEl, badge}
@@ -573,6 +591,7 @@ function modelsInstalled(ctx) {
     { value: 0, label: 'Never' }, { value: 10, label: 'After 10 minutes' }, { value: 30, label: 'After 30 minutes' }, { value: 60, label: 'After 1 hour' },
   ], s.idleUnloadMinutes || 0, (v) => saveSettings({ idleUnloadMinutes: Number(v) }).catch(() => {}), 'Free GPU memory when idle');
   return h('div', {},
+    serverNote,
     listBox,
     folderBox,
     group('Memory', [
