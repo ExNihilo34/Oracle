@@ -14,7 +14,7 @@ import { h, icon, mark, iconButton, switchControl, segmented, radioKeys, progres
 import { state, set, on, navigate } from './store.js';
 import { openModal, openMenu, confirmDialog, promptDialog, choiceDialog } from './overlay.js';
 import { toast } from './toasts.js';
-import { refreshModels, unloadModel, sortedModels, machineOf, shortName, modelsByMachine } from './modelpicker.js';
+import { refreshModels, unloadModel, reloadModel, sortedModels, machineOf, shortName, modelsByMachine } from './modelpicker.js';
 import { remindersSettings } from './reminders.js';
 import { ownSupported } from './ownstate.js';
 import { onPC, canManageDevice, reachableFromOtherDevices, remoteConflictView, PC_ONLY_NOTE, PC_ONLY_SETTINGS } from './access.js';
@@ -538,6 +538,7 @@ function modelsInstalled(ctx) {
     group('Memory', [
       row({ label: 'Load the last model at startup', desc: 'So you can chat right after turning on your PC.', control: settingSwitch('autoLoadLastModel', 'Load the last model at startup') }),
       row({ label: 'Free GPU memory when idle', desc: 'Unload the model when Oracle hasn’t been used for a while.', control: idle }),
+      row({ label: 'Reload model now', desc: 'Starts the model afresh, for example after pairing a machine in Settings → Machines.', control: (() => { const b = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, icon('refresh', 14), 'Reload'); b.addEventListener('click', reloadModel); return b; })() }),
       row({ label: 'Unload model now', desc: 'Frees GPU memory, for example before gaming.', control: (() => { const b = h('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, icon('eject', 14), 'Unload'); b.addEventListener('click', unloadModel); return b; })() }),
     ]));
 }

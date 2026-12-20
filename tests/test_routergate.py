@@ -134,7 +134,7 @@ async def test_a_model_too_big_for_this_machine_is_not_loaded_for_another(upstre
     url, seen = upstream
     asked: list[str] = []
 
-    def check(model: str) -> Optional[str]:
+    async def check(model: str) -> Optional[str]:
         asked.append(model)
         return "GPT-OSS 120B is too big to run on this Mac." if model == "big" else None
 

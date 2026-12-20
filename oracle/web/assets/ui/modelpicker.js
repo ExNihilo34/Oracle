@@ -47,6 +47,17 @@ export async function unloadModel() {
   }
 }
 
+/** Reload the selected model: it starts afresh, with the machines paired since it loaded. */
+export async function reloadModel() {
+  try {
+    const res = await api.post('/api/models/reload', {});
+    if (res?.notice) toast(res.notice, { kind: 'info' });
+    else toast('Reloading the model…', { kind: 'info' });
+  } catch (err) {
+    toast(err.message, { kind: 'error' });
+  }
+}
+
 /** Watch status for the model the user picked and confirm with a toast. */
 export function initModelWatch() {
   let last = '';
@@ -125,7 +136,9 @@ export function openModelPicker(anchor, { placement = 'top-end' } = {}) {
   const list = h('div', { class: 'mp-list', role: 'menu', 'aria-label': 'Models' });
   const getMore = h('button', { type: 'button', class: 'menu-item', role: 'menuitem' }, icon('download', 16), h('span', { class: 'menu-label' }, 'Get more models…'));
   const unload = h('button', { type: 'button', class: 'menu-item', role: 'menuitem' }, icon('eject', 16), h('span', { class: 'menu-label' }, 'Unload model (free GPU memory)'));
-  content.append(list, h('div', { class: 'mp-foot', role: 'group' }, getMore, unload));
+  const reload = h('button', { type: 'button', class: 'menu-item', role: 'menuitem' }, icon('refresh', 16), h('span', { class: 'menu-label' }, 'Reload model'));
+  content.append(list, h('div', { class: 'mp-foot', role: 'group' }, getMore, reload, unload));
+  reload.addEventListener('click', () => { closePopover(); reloadModel(); });
   getMore.addEventListener('click', () => { closePopover(); navigate('#/settings/models/download'); });
   unload.addEventListener('click', () => { closePopover(); unloadModel(); });
   content.addEventListener('keydown', (e) => menuKeys(e, content));
@@ -175,6 +188,7 @@ export function openModelPicker(anchor, { placement = 'top-end' } = {}) {
       }
     }
     unload.disabled = !(cur.id && (cur.state === 'loaded' || cur.state === 'loading' || cur.state === 'sleeping'));
+    reload.disabled = !(cur.id && (cur.state === 'loaded' || cur.state === 'sleeping' || cur.state === 'failed'));
     if (focusedId) list.querySelector(`[data-model-id="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll: true });
     else if (!focusedOnce && models) {
       focusedOnce = true;

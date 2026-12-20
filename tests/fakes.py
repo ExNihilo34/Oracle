@@ -357,6 +357,13 @@ class FakeBackend:
             cur["state"], cur["progress"] = "unloaded", 0.0
         self.publish()
 
+    async def reload_model(self) -> None:
+        self._call("reload_model")
+        cur = self._current()
+        if cur is not None:
+            cur["state"], cur["progress"] = "loading", 0.0
+        self.publish()
+
     async def set_model_settings(self, model_id: str, settings: dict[str, Any]) -> dict[str, Any]:
         self._call("set_model_settings", model_id, settings)
         m = self._model(model_id)

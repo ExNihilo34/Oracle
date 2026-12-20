@@ -1232,6 +1232,10 @@ class _Api:
         notice = await self.backend.unload_model()
         return _ok_notice(notice)
 
+    async def reload_model(self, request: web.Request) -> web.Response:
+        notice = await self.backend.reload_model()
+        return _ok_notice(notice)
+
     async def model_settings(self, request: web.Request) -> web.Response:
         body = await read_json_object(request, MAX_JSON_BODY)
         model_id = _check_id(body.get("id"))
@@ -2181,6 +2185,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_delete("/api/models", api.delete_model)
     r.add_post("/api/models/select", api.select_model)
     r.add_post("/api/models/unload", api.unload_model)
+    r.add_post("/api/models/reload", api.reload_model)
     r.add_post("/api/models/settings", api.model_settings)
     r.add_post("/api/models/context", api.model_context)
     r.add_post("/api/models/rescan", api.rescan)

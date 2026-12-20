@@ -1318,6 +1318,7 @@ async def test_api_keys_reach_only_v1_the_model_list_logout_and_public_routes(cl
     # Pairing stays public (a wrong code is a 400, not "API only").
     assert (await client.post("/api/pair", json={"code": "nope"}, headers=h)).status == 400
     for method, path in (("POST", "/api/models/select"), ("DELETE", "/api/models?id=x"), ("POST", "/api/models/unload"),
+                         ("POST", "/api/models/reload"),
                          ("POST", "/api/models/download"), ("POST", "/api/models/settings"), ("GET", "/api/catalog"),
                          ("GET", "/api/status"), ("GET", "/api/hardware"), ("GET", "/api/settings"),
                          ("PUT", "/api/settings"), ("GET", "/api/engine"), ("POST", "/api/server/restart"),
@@ -1607,6 +1608,8 @@ async def test_model_actions(client, backend):
     for bad in ({}, {"id": ""}, {"id": 5}, {"id": "a\nb"}, {"id": "x" * 600}):
         assert (await client.post("/api/models/select", json=bad, headers=h)).status == 400
     assert (await client.post("/api/models/unload", json={}, headers=h)).status == 202
+    assert (await client.post("/api/models/reload", json={}, headers=h)).status == 202
+    assert backend.called("reload_model")
     assert (await client.post("/api/models/rescan", json={}, headers=h)).status == 202
     assert (await client.post("/api/models/download", json={"id": "user/repo:Q4_K_M"}, headers=h)).status == 202
     assert (await client.post("/api/models/download/cancel", json={"id": "user/repo:Q4_K_M"}, headers=h)).status == 200
@@ -3123,6 +3126,7 @@ async def test_nothing_changes_while_oracle_controls_the_screen(client, classic,
     unsafe = [("POST", "/api/chats"), ("PATCH", f"/api/chats/{chat['id']}"), ("DELETE", f"/api/chats/{chat['id']}"),
               ("POST", f"/api/chats/{chat['id']}/send"), ("POST", f"/api/chats/{chat['id']}/regenerate"),
               ("PUT", "/api/settings"), ("POST", "/api/models/select"), ("POST", "/api/models/unload"),
+              ("POST", "/api/models/reload"),
               ("POST", "/api/models/settings"), ("POST", "/api/models/download"), ("DELETE", "/api/models?id=x"),
               ("POST", "/api/devices/pair-code"), ("PATCH", f"/api/devices?id={dev['id']}"),
               ("DELETE", f"/api/devices?id={dev['id']}"), ("POST", "/api/remote"), ("POST", "/api/engine/install"),

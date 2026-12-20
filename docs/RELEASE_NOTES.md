@@ -1,6 +1,15 @@
 # Oracle v2.9.6
 
-**A model too big for the machine is no longer loaded, and "Compute error" is explained.**
+**A Reload model button, and no more "Compute error" from a model too big for the machine.**
+
+* **Reload model.** In the model picker (under the list) and in Settings → Models → Memory. It
+  unloads the model and loads it again, fresh. Use it after you pair a machine in Settings →
+  Machines, so a big model spreads over the machines now paired. A model you use from another
+  machine reloads there. While a reply is being written, the reload waits until it's finished.
+* **Pairing now counts at the next load from another machine too.** When the MacBook Air used
+  the Mac mini's model, the mini kept the model list it had before the PC was paired, so the
+  model still ran on the mini alone. The mini now brings it up to date before it loads a model
+  for another machine.
 
 * **Too big? Oracle says so before it starts.** A model that needs more memory than the machine
   has for models (with what your other machines lend it) used to load anyway, start answering,

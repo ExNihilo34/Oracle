@@ -162,6 +162,7 @@ MSG_SWITCH_LATER = "Oracle will switch to {name} as soon as the reply it is writ
 MSG_CONTEXT_AFTER_REPLY = "The new context size applies as soon as the reply Oracle is writing is finished."
 MIN_CONTEXT = 1024  # the smallest context size the Context button accepts (tokens)
 MSG_UNLOAD_LATER = "Oracle will unload the model as soon as the reply it is writing is finished."
+MSG_RELOAD_LATER = "Oracle will reload the model as soon as the reply it is writing is finished."
 MSG_MACHINE_FULL = ("{name} is using another model right now, so this one can't load there yet. Try again when "
                     "it's done, or unload that model on {name}.")
 MSG_DELETE_BUSY = "Oracle is still writing a reply with this model. Delete it once the reply is finished."
@@ -553,7 +554,7 @@ class App:
         # unload there. What that machine's own user loaded is theirs (it may be answering).
         self._remote_mine: dict[str, float] = {}
         # Where the machines this one lends itself to reach its llama-server (only what they need).
-        self._gate = RouterGate(self.upstream, check_load=self._load_refusal)
+        self._gate = RouterGate(self.upstream, check_load=self._prepare_load_for_machine)
         self.gateway = None  # created in start()
 
     # ------------------------------------------------------------------
@@ -2373,6 +2374,38 @@ class App:
                 await self._ask_unload(client, mid)
         await self._refresh_router_models()
         return ""
+
+    async def reload_model(self) -> str:
+        """Reload the selected model: unload it, wait until it is gone, then load it again, so
+        it starts afresh with what applies now (the machines paired since it loaded, its
+        settings). While a reply is using it, that waits until the reply is finished (the answer
+        says so; "" when the reload starts now). A model on another machine reloads there."""
+        mid = self.config.get()["lastModelId"]
+        if not mid:
+            raise UserError("No model is selected. Pick one first.")
+        if self._model_busy():
+            self._after_work("model", self.reload_model)
+            return MSG_RELOAD_LATER
+        await self.unload_model()
+        await self._wait_unloaded(time.monotonic() + UNLOAD_WAIT_SECONDS)
+        if self.config.get()["lastModelId"] != mid:  # (another model was picked meanwhile)
+            return ""
+        await self._refresh_router_models()
+        self._begin_load(mid)
+        return ""
+
+    async def _prepare_load_for_machine(self, model_id: str) -> Optional[str]:
+        """Before a paired machine loads one of this machine's models (the router gate): write
+        presets.ini again when nothing runs here, so the model uses the machines paired since it
+        was written (it isn't rewritten while a model runs: _pool_changed). Returns why this
+        machine won't load it (too big), or None."""
+        try:
+            if not any(rm.status in _RUNNING for rm in self._router_models.values()) \
+                    and await asyncio.to_thread(self._write_presets) and self._router_client() is not None:
+                await self._refresh_router_models(reload=True)
+        except Exception:  # noqa: BLE001 - the load goes ahead with the model list as it was
+            log.warning("could not update the model list before another machine's load", exc_info=True)
+        return self._load_refusal(model_id)
 
     # -- the council's models (Oracle 2.3, oracle.council) ------------------------------------
 

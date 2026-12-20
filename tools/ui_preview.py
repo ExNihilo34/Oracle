@@ -4285,6 +4285,12 @@ def create_app(fake: Fake) -> web.Application:
         fake.emit()
         return web.json_response({}, status=202)
 
+    @routes.post("/api/models/reload")
+    async def reload(_r):
+        if fake.current in fake.models:
+            asyncio.ensure_future(fake.load(fake.current))
+        return web.json_response({}, status=202)
+
     @routes.post("/api/models/settings")
     async def model_settings(request):
         data = await body(request)
