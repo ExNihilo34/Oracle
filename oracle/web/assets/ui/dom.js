@@ -195,7 +195,8 @@ export function fitInfo(m) {
   if (m && m.usable === false) return { text: 'Can’t load', cls: 'fit-broken', detail: m.problem || '', blocked: true };
   const f = FIT[m?.fit] || { text: '', cls: 'fit-unknown' };
   const detail = m?.fitText || '';
-  const text = m?.fit === 'too-big' ? tooBigText(detail) : f.text;
+  let text = m?.fit === 'too-big' ? tooBigText(detail) : f.text;
+  if (m?.fit === 'partial' && /only just/i.test(detail)) text = 'Only just fits'; // (a short context)
   return { ...f, text, detail, blocked: m?.fit === 'too-big' };
 }
 

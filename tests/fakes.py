@@ -1546,7 +1546,7 @@ class FakeBackend:
         out["this"]["name"] = self._settings.get("machineName") or out["this"]["name"]
         lent = sum(m["memory"]["bytes"] for m in self._ready_machines())
         mine = out["this"]["memory"]["bytes"]
-        out["pool"] = {"bytes": mine + lent, "thisBytes": mine, "lentBytes": lent,
+        out["pool"] = {"bytes": mine + lent, "thisBytes": mine, "thisRamBytes": 0, "lentBytes": lent,
                        "ready": len(self._ready_machines())}
         if not from_pc:
             out.pop("pairing", None)

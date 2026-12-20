@@ -643,6 +643,15 @@ def test_needed_bytes_formula() -> None:
     assert models.needed_bytes(100 * GiB) == 105 * GiB
 
 
+def test_fit_a_model_that_only_just_fits() -> None:
+    """NemoChonk Nano 95B-A7B Q4_K_XL (52.9 GiB) on the same Mac: room only for a short context."""
+    mac = {"ramBytes": 64 * GiB, "gpus": [{"name": "Apple M5 Pro GPU", "vendor": "apple",
+                                           "vramBytes": 56 * GiB, "integrated": True}]}
+    fit, text = fit_verdict(int(52.9 * GiB), True, mac)
+    assert fit == "partial" and "only just" in text
+    assert fit_verdict(int(55 * GiB), True, mac)[0] == "too-big"  # not even a short context fits
+
+
 def test_fit_big_model_on_a_mac_with_a_raised_gpu_limit() -> None:
     """Qwen 4 35B-A3B Q6_K (48.3 GiB) on a 64 GB Mac mini with iogpu.wired_limit_mb=57344."""
     mac = {"ramBytes": 64 * GiB, "gpus": [{"name": "Apple M5 Pro GPU", "vendor": "apple",
@@ -700,7 +709,10 @@ def test_fit_boundaries() -> None:
     # GPU + 70 % of RAM
     limit = 12 * GiB + 0.7 * 16 * GiB
     assert fit_verdict(int((limit - GiB) / 1.15) - 10, False, hw)[0] == "partial"
-    assert fit_verdict(int((limit - GiB) / 1.15) + 10, False, hw)[0] == "too-big"
+    tight = fit_verdict(int((limit - GiB) / 1.15) + 10, False, hw)
+    assert tight[0] == "partial" and "only just" in tight[1]  # room for a short context only
+    assert fit_verdict(int(limit - 1.5 * GiB) - 10, False, hw)[0] == "partial"
+    assert fit_verdict(int(limit - 1.5 * GiB) + 10, False, hw)[0] == "too-big"
 
 
 def test_fit_uses_best_discrete_gpu_only() -> None:

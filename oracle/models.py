@@ -1921,6 +1921,7 @@ FIT_TEXT = {
     "cpu": "Runs on your CPU",
     "cpu-slow": "Runs on your CPU, but slowly",
     "cpu-moe": "Runs on your CPU, fairly quick",
+    "tight": "Runs, but only just (shorter chats; close other apps)",
     "too-big": "Too big for this PC",
     # With machines that lend their memory (oracle.cluster):
     "pool": "Runs across your machines",
@@ -1955,6 +1956,7 @@ def _is_mac(hw: Hardware) -> bool:
     return isinstance(gpus, list) and any(isinstance(g, dict) and g.get("vendor") == "apple" for g in gpus)
 
 
+_TIGHT_EXTRA = 3 * GiB // 2  # the least a model needs next to itself: a 16K context (--fit's floor) and buffers
 _EXTRA_CAP = 4 * GiB  # the most the "+15%" part adds: llama.cpp's --fit shrinks the context to fit
 
 
@@ -2000,6 +2002,10 @@ def fit_verdict(size_bytes: int, moe: bool, hw: Hardware, lent_bytes: int = 0) -
     if vram:
         if vram + spill >= need:
             return "partial", FIT_TEXT["partial-moe" if moe else "partial"]
+        # Not room for the usual context, but for the shortest one llama.cpp's --fit allows: it
+        # runs with less room for long chats (and, on a Mac, little memory left for other apps).
+        if vram + spill >= size_bytes + _TIGHT_EXTRA:
+            return "partial", FIT_TEXT["tight"]
         return "too-big", too_big
     if 0.7 * ram >= need:
         if moe:

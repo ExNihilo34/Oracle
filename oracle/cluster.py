@@ -2089,9 +2089,11 @@ class Cluster:
         """Everything the Machines page shows. The pairing code only on the machine itself."""
         tag = self.tag()
         mine = self.lent_memory()
-        # (For a model run from here this machine counts its graphics memory: what it lends may
-        # include its RAM, which a model run here uses anyway once the graphics memory is full.)
-        own = int(model_memory(self.hardware() or {})["bytes"])
+        # A model run from here can use the graphics card and, once that is full, 70% of the RAM
+        # (what models.fit_verdict counts too). A Mac's GPU share already is its shared memory.
+        hw = self.hardware() or {}
+        gpu_only = int(model_memory(hw)["bytes"])
+        own = int(model_memory(hw, with_ram=True)["bytes"])
         machines = [link.view(tag) for link in sorted(self.links.values(), key=lambda x: x.helper.name.lower())]
         users = [{"id": u.id, "name": u.name, "os": u.os, "pairedAt": u.paired_at,
                   "active": self._active.get(u.id, 0) > 0}
@@ -2107,6 +2109,7 @@ class Cluster:
             "users": users,
             "found": self.found_view(),
             "pool": {"bytes": own + self.lent_bytes(), "thisBytes": own,
+                     "thisRamBytes": max(0, own - gpu_only) if model_memory(hw)["kind"] == "gpu" else 0,
                      "lentBytes": self.lent_bytes(), "ready": sum(1 for m in machines if m["state"] in
                                                                    ("ready", "working"))},
             "tag": tag,
