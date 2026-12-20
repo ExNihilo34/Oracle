@@ -93,6 +93,9 @@ const ICONS = {
   // Thumbs up and down: closed shapes, so a chosen one can be filled (app.css, .react-btn.is-on).
   thumbUp: THUMB,
   thumbDown: `<g transform="matrix(1 0 0 -1 0 24)">${THUMB}</g>`,
+  keyboard: R(3, 6, 18, 12, 2.5) + DOT(7.25, 10.25, 1.1) + DOT(10.4, 10.25, 1.1) + DOT(13.6, 10.25, 1.1) + DOT(16.75, 10.25, 1.1) + P('M8.5 14.25h7'),
+  appearance: C(12, 12, 8.5) + '<path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/>',
+  wrap: P('M4 6.5h16M4 12h12.5a3.25 3.25 0 0 1 0 6.5H12') + P('m14 16.5-2 2 2 2') + P('M4 18.5h4'),
   question: C(12, 12, 8.5) + P('M9.75 9.75a2.25 2.25 0 1 1 3.4 1.95c-.75.45-1.15.95-1.15 1.8') + DOT(12, 16.4, 1.1),
 };
 

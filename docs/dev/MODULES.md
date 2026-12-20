@@ -1939,6 +1939,13 @@ screen with `newIn` set: the first send makes the chat in that project).
 a thumbs down, version labels, the bodies of the calls; `tests/web/msgstate.test.mjs`); `ui/chat.js`
 draws the actions, the feedback box and the edit box, and keeps the page steady while a reply is
 written (the person's message moves to the top, blank room below the reply, "Jump to latest").
+3.0 (look and everyday comfort, docs/dev/WEB_UI.md "Oracle 3.0"): `assets/ui/palette.js` (the quick
+jump, `Ctrl+K`) with `assets/ui/paletterank.js` (how matches are ordered), `assets/ui/shortcuts.js`
+(the keyboard shortcuts dialog, `Ctrl+/`), `assets/ui/drafts.js` (the words left in the message box,
+per chat, in `localStorage`), `assets/ui/appearance.js` (Settings → Appearance: text size, chat width,
+long code lines, per device; the Wrap button of code blocks) and `assets/ui/exportchat.js` (Download as
+Markdown). The pure parts are tested in `tests/web/polish.test.mjs`, the pages in the smoke test's
+`polish` part.
 
 ## tests/fakes.py
 `FakeBackend`: a complete in-memory `schema.Backend` for gateway tests (a test checks its

@@ -22,6 +22,9 @@ import { coverShown, rememberAppWindow, isAppWindow } from './ui/screenstate.js'
 import { mountArtifactPanel } from './ui/artifacts.js';
 import { initUpdateNotices, reloadSafe, updateInstalling } from './ui/updates.js';
 import { toast } from './ui/toasts.js';
+import { openPalette, paletteOpen } from './ui/palette.js';
+import { openShortcuts, shortcutsOpen } from './ui/shortcuts.js';
+import { applyAppearance, initCodeBlocks } from './ui/appearance.js';
 
 const appEl = document.getElementById('app');
 const skeleton = [...appEl.childNodes].map((n) => n.cloneNode(true));
@@ -303,6 +306,18 @@ function isTyping(el) {
   return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
 }
 
+/** Open the chat before (-1) or after (1) the open one in the sidebar's list. False when there is none. */
+function stepChat(dir) {
+  const ids = [...new Set([...document.querySelectorAll('.sidebar .chat-list .chat-row[data-id]')].map((r) => r.dataset.id))];
+  if (!ids.length) return false;
+  const r = parseRoute();
+  const at = r.name === 'chat' ? ids.indexOf(r.id) : -1;
+  const next = at < 0 ? (dir > 0 ? ids[0] : null) : ids[at + dir];
+  if (!next) return false;
+  navigate(`#/chat/${next}`);
+  return true;
+}
+
 function onKeyDown(e) {
   if (!shell || phase !== 'app' || e.defaultPrevented || e.isComposing) return;
   const mod = e.ctrlKey || e.metaKey;
@@ -317,12 +332,21 @@ function onKeyDown(e) {
     } else if (key === ',' && !e.shiftKey) {
       e.preventDefault();
       if (!settingsOpen()) navigate('#/settings/general');
-    } else if (key === 'k' && !e.shiftKey && !dialogOpen()) {
+    } else if (key === 'k' && !e.shiftKey && (!dialogOpen() || paletteOpen())) {
+      // Quick jump (Oracle 3.0, ui/palette.js): chats, projects, actions, models and settings.
       e.preventDefault();
-      if (isPhone()) openDrawer();
-      else if (state.sidebarCollapsed) toggleSidebar();
-      requestAnimationFrame(() => shell.sidebar.focusSearch());
+      openPalette({ newChat: startNewChat, toggleSidebar, shortcuts: openShortcuts });
+    } else if (key === '/' && (!dialogOpen() || shortcutsOpen())) {
+      e.preventDefault();
+      openShortcuts();
     }
+    return;
+  }
+  // Alt+↑ / Alt+↓ (⌥ on a Mac): the chat above or below the open one in the sidebar's list.
+  if (e.altKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !dialogOpen() && !popoverOpen()) {
+    const el = document.activeElement;
+    if (isTyping(el) && (el.isContentEditable || el.value)) return; // (moving through the words typed)
+    if (stepChat(e.key === 'ArrowDown' ? 1 : -1)) e.preventDefault();
     return;
   }
   if (e.key === 'Escape') {
@@ -635,6 +659,8 @@ function updateTitle() {
 // Start
 // ---------------------------------------------------------------------------------------------
 
+applyAppearance(); // text size, chat width and long code lines of this device (Settings → Appearance)
+initCodeBlocks(); // the Wrap button of every code block
 set({ sidebarCollapsed: storage('sidebarCollapsed') === '1' });
 rememberAppWindow(); // the PC opens its app window with ?w=app (screen control works only there)
 initTooltips();
