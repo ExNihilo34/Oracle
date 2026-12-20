@@ -2761,3 +2761,29 @@ async def test_a_machine_that_answers_slowly_keeps_its_models_listed(make_app, m
     assert await pc.app._refresh_router_models()
     assert time.monotonic() - started < 5
     assert remote in pc.app._router_models and CACHE in pc.app._router_models
+
+
+async def test_a_model_too_big_for_this_machine_is_refused_before_loading(make_app, monkeypatch) -> None:
+    """GPT-OSS 120B (65 GB) on a 64 GB Mac mini with a 56 GB GPU limit, 2026-12-20: llama.cpp
+    loaded it and stopped partway through the first answer with "Compute error"."""
+    GiB = 1 << 30
+    big = local("gpt-oss-120b-F16", "/m/gpt-oss-120b-F16.gguf")
+    big.size_bytes, big.moe, big.name = 65_400_000_000, True, "GPT OSS 120B"
+    small = local("qwen", "/m/qwen.gguf")
+    ns = await make_app(local_models=[big, small])
+    app = ns.app
+    app._hw = {"ramBytes": 64 * GiB, "gpus": [{"name": "Apple M5 Pro GPU", "vendor": "apple",
+                                               "vramBytes": 56 * GiB, "integrated": True}]}
+    text = app._load_refusal(big.id)
+    assert text and "too big to run on this Mac" in text and "Settings → Machines" in text
+    assert app._load_refusal(small.id) is None
+    assert app._load_refusal("gpt-oss-120b-F16@0123456789ab") is None  # that machine checks itself
+    # Memory the other machines lend counts...
+    monkeypatch.setattr(app.cluster, "endpoints", lambda: ["127.0.0.1:9"])
+    monkeypatch.setattr(app.cluster, "lent_bytes", lambda: 16 * GiB)
+    assert app._load_refusal(big.id) is None
+    # ... and "This machine" in the model's settings tries anyway.
+    monkeypatch.setattr(app.cluster, "lent_bytes", lambda: 0)
+    assert app._load_refusal(big.id)
+    app.config.update(lambda c: c["models"].setdefault(big.id, {}).update(placement="local"))
+    assert app._load_refusal(big.id) is None

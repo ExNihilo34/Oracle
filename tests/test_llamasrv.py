@@ -2427,3 +2427,13 @@ async def test_tool_loop_runs_against_the_mock(mock_router):
 
     stats = await mock_stats(m)
     assert stats["chat_errors"] == 2 and stats["tool_results_seen"] >= 6
+
+
+def test_compute_error_and_too_big_are_said_plainly() -> None:
+    """llama.cpp's "Compute error." (out of memory partway, 2026-12-20) gets a plain explanation;
+    Oracle's own "too big to run" refusal (from another machine's gate) passes through as is."""
+    e = llamasrv._stream_error({"code": 500, "message": "Compute error.", "type": "server_error"})
+    assert e.message == llamasrv.MSG_COMPUTE_ERROR and "memory" in e.message
+    msg = "GPT-OSS 120B is too big to run on this Mac: it needs about 70 GB of memory for models."
+    e = llamasrv._http_error(409, msg, "", "load x")
+    assert e.message == msg and e.status == 409

@@ -126,3 +126,26 @@ async def test_while_llama_cpp_is_down_the_gate_says_so(gate) -> None:
 async def test_the_gate_listens_on_this_machine_only(gate) -> None:
     g, _s, _seen, _ = gate
     assert g._runner is not None and {a[0] for a in g._runner.addresses} == {"127.0.0.1"}
+
+
+async def test_a_model_too_big_for_this_machine_is_not_loaded_for_another(upstream) -> None:
+    """GPT-OSS 120B on the 64 GB Mac mini (2026-12-20): llama.cpp loaded it and stopped partway
+    through the answer with "Compute error". The gate asks the app first."""
+    url, seen = upstream
+    asked: list[str] = []
+
+    def check(model: str) -> Optional[str]:
+        asked.append(model)
+        return "GPT-OSS 120B is too big to run on this Mac." if model == "big" else None
+
+    g = RouterGate(lambda: (url, KEY), check_load=check)
+    await g.start()
+    try:
+        async with aiohttp.ClientSession() as s:
+            status, text = await call(s, g, "POST", "/models/load", body={"model": "big"})
+            assert status == 409 and "too big to run" in json.loads(text)["error"]
+            assert (await call(s, g, "POST", "/models/load", body={"model": "small"}))[0] == 200
+    finally:
+        await g.stop()
+    assert asked == ["big", "small"]
+    assert [p for _m, p, _a in seen] == ["/models/load"]  # only the small one reached llama.cpp
