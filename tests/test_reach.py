@@ -381,8 +381,8 @@ async def test_a_reply_that_is_stopped_stops_the_work_on_the_other_machine(two: 
     await two.start()
     ctx = two.answering(None)
     task = asyncio.ensure_future(two.tools()["delete_file"].run({"path": "Notes on Gaming PC/todo.txt"}, ctx))
-    for _ in range(400):
-        if two.pc_asks.waiting(ctx.chat_id):
+    for _ in range(400):  # (the PC asks first; the question reaches the Mac mini's chat a moment later)
+        if two.pc_asks.waiting(ctx.chat_id) and two.mac_asks.waiting(ctx.chat_id):
             break
         await asyncio.sleep(0.01)
     assert two.pc_asks.waiting(ctx.chat_id) == ["s1"] and two.mac_asks.waiting(ctx.chat_id) == ["s1"]
