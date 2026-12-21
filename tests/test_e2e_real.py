@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import re
 import shutil
 import socket
 import sys
@@ -393,9 +394,15 @@ def test_send_now_stops_the_reply_in_progress():
 
 
 def test_send_now_after_the_reply_was_through_by_itself_is_told_apart():
-    """Nothing was left to stop: check_queue then tries once more in a new chat."""
+    """Nothing was left to stop: check_queue then tries once more in a new chat. Should that end
+    the same way, its failure says how long "Send now" took to come and how long the reply was."""
     c = _QueueClient("through")
     assert e2e.send_now(c, e2e.new_chat(c), 0) is None
+    late: list[str] = []
+    assert e2e.send_now(c, e2e.new_chat(c), 0, late) is None
+    assert len(late) == 1 and re.fullmatch(
+        r'"Send now" was answered \d+\.\d\d s after the long message was sent, and the reply had 3 words by then',
+        late[0])
 
 
 def test_send_now_fails_when_the_reply_in_progress_ended_otherwise():

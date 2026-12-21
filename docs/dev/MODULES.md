@@ -1538,10 +1538,12 @@ slot until its process has "exited", `MOCKLLAMA_UNLOAD_SECONDS`, default 0.3), `
 (unloads models whose preset changed), `GET /models/sse`, `POST /models` (fake download ~2 s with
 `download_progress` events, then it appears as a cache model), `DELETE /models`, `GET /props`,
 `POST /v1/chat/completions` (stream + non-stream; streams a reply word by word ~40 words/s,
-markdown-rich: a heading, a list, a code block, a table, depending on the prompt; streams
-`reasoning_content` first if the request text contains "think"; honours disconnects; final chunk
-`timings`, and `usage` when asked; routes by "model" and autoloads like the real router; 400 for
-unknown models), `/v1/completions` minimal. `MOCKLLAMA_FAIL_LOAD=<id>` makes that model fail
+at a pace kept against the clock (`Pace`): a wait of its own per word is over at once on Windows
+before Python 3.13, whose clock moves in steps of 15.6 ms, so a long reply would be through in a
+fraction of its time there; markdown-rich: a heading, a list, a code block, a table, depending
+on the prompt; streams `reasoning_content` first if the request text contains "think"; honours
+disconnects; final chunk `timings`, and `usage` when asked; routes by "model" and autoloads like
+the real router; 400 for unknown models), `/v1/completions` minimal. `MOCKLLAMA_FAIL_LOAD=<id>` makes that model fail
 (status unloaded + failed + exit_code 1). Also importable:
 `create_app(preset_path, api_key, models_max, *, ..., unload_seconds=None) -> aiohttp.web.Application`.
 

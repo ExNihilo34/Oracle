@@ -796,24 +796,30 @@ def check_queue(c: Client) -> dict:
     # "Send now": the reply in progress is stopped and the waiting message is sent at once. A
     # reply that ended by itself just before "Send now" had nothing left to stop (a fast runner,
     # a fast model): then once more, in a new chat.
-    reply = send_now(c, chat_id, len(msgs))
+    late: list[str] = []
+    reply = send_now(c, chat_id, len(msgs), late)
     if reply is None:
-        reply = send_now(c, new_chat(c), 0)
+        reply = send_now(c, new_chat(c), 0, late)
     if reply is None:
-        raise Fail("the long reply ended by itself before \"Send now\" twice, so nothing was stopped")
+        raise Fail("the long reply ended by itself before \"Send now\" twice, so nothing was stopped: "
+                   + "; ".join(late))
     return {"lined up": msgs[3]["content"][:60], "sent now": reply["content"][:60]}
 
 
-def send_now(c: Client, chat_id: str, before: int) -> Optional[dict]:
+def send_now(c: Client, chat_id: str, before: int, late: Optional[list[str]] = None) -> Optional[dict]:
     """In a chat of ``before`` messages: send LONG_PROMPT, line up "Say yes." while the reply is
     written and press "Send now" on it. The reply is stopped (keeping what it wrote) and "Say
     yes." answered: its reply is returned. None when the long reply was already through when
-    "Send now" came (then whole, and "Say yes." answered all the same)."""
+    "Send now" came (then whole, and "Say yes." answered all the same); ``late`` then gets a line
+    that says how long "Send now" took to come and how long the reply was by then, so that a
+    failure shows which of the two was not as expected."""
+    t = time.perf_counter()
     c.ok("POST", f"/api/chats/{chat_id}/send", {"content": LONG_PROMPT}, timeout=60)
     queued = c.ok("POST", f"/api/chats/{chat_id}/queue", {"content": "Say yes."})
     if queued.get("sent") or len(queued.get("queue") or []) != 1:
         raise Fail(f"the second message was not lined up: {_short(queued)}")
     sent = c.ok("POST", f"/api/chats/{chat_id}/queue/{queued['queue'][0]['id']}/send", {}, timeout=120)
+    answered = time.perf_counter() - t
     end = follow(c, chat_id)
     if end.get("type") not in ("done", "idle"):
         raise Fail(f"the reply to the message sent now ended with {_short(end)}")
@@ -831,6 +837,9 @@ def send_now(c: Client, chat_id: str, before: int) -> Optional[dict]:
     if stopped.get("error") != "Stopped":
         if not (stopped.get("content") or "").strip():
             raise Fail(f"Send now didn't stop the reply in progress: {_short(stopped)}")
+        if late is not None:
+            late.append(f"\"Send now\" was answered {answered:.2f} s after the long message was sent, and the "
+                        f"reply had {len(stopped['content'].split())} words by then")
         return None  # through before "Send now" came
     return reply
 
