@@ -737,6 +737,25 @@ MSG_AUTO_FAILED = "Oracle couldn't find out where this computer is. You can type
 MSG_AUTO_OFFLINE = "Oracle couldn't look: this computer doesn't seem to be connected to the internet."
 MSG_AUTO_UNSURE = ("This computer's internet connection points to {place}, but its clock is set to another time "
                    "zone, so Oracle isn't using that (a VPN does this). You can type your place instead.")
+# The same sentences for a page on another device than this computer (a paired phone, say). There
+# "this computer" would be the phone, and nothing can be typed or checked from it.
+_AWAY = {
+    MSG_AUTO: "Found from the internet connection of the computer running Oracle. It is approximate.",
+    MSG_MANUAL: "Set on the computer running Oracle.",
+    MSG_MANUAL_EMPTY: "No place has been typed yet on the computer running Oracle.",
+    MSG_MANUAL_UNKNOWN: "Oracle couldn't find the place typed on the computer running Oracle.",
+    MSG_AUTO_FAILED: "Oracle couldn't find out where the computer running Oracle is.",
+    MSG_AUTO_OFFLINE: "Oracle couldn't look: the computer running Oracle doesn't seem to be connected to the "
+                      "internet.",
+}
+MSG_AUTO_UNSURE_AWAY = ("The internet connection of the computer running Oracle points to {place}, but that "
+                        "computer's clock is set to another time zone, so Oracle isn't using it (a VPN does this).")
+
+
+def said_away(message: str) -> str:
+    """One of the sentences above as a page on another device than this computer reads it
+    (itself when it is the same there)."""
+    return _AWAY.get(message, message)
 
 
 def _local_offset() -> timedelta | None:
@@ -806,10 +825,11 @@ class Locator:
             return None
         return place
 
-    def status(self) -> dict[str, Any]:
+    def status(self, *, here: bool = True) -> dict[str, Any]:
         """``{"mode", "place", "message", "ok", "at", "looking"}``: ``place`` is the label of the
         place in use ("" for none), ``message`` one sentence about it, ``at`` when it was found
-        (ISO 8601, "" for never)."""
+        (ISO 8601, "" for never). ``here``: the sentence is read on this computer itself; False
+        for a page on another device, which gets it in words that are right there."""
         mode, query = self._wanted()
         place, at = self._known()
         looking = self._task is not None and not self._task.done()
@@ -821,9 +841,11 @@ class Locator:
             same = self._state.get("mode") == mode and (mode != "manual" or self._state.get("query") == query)
             message = (str(self._state.get("problem") or "") if same else "") or MSG_NOT_YET
         elif self._state.get("sure") is False:
-            message = MSG_AUTO_UNSURE.format(place=place.label())
+            message = (MSG_AUTO_UNSURE if here else MSG_AUTO_UNSURE_AWAY).format(place=place.label())
         else:
             message = MSG_MANUAL if mode == "manual" else MSG_AUTO
+        if not here:
+            message = said_away(message)
         used = self.current()
         when = datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds") if at > 0 else ""
         return {"mode": mode, "place": used.label() if used is not None else "", "message": message,

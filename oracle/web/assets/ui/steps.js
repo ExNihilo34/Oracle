@@ -145,6 +145,23 @@ const WORK_PHRASES = [
 ];
 
 /**
+ * The live lookups (Oracle 3.2): what the summary says when one was tried and never worked, in
+ * the place of its phrase above (the PC's list: tools/prompt.py, _LIVE_FAILED).
+ */
+const LIVE_FAILED = [
+  ['get_weather', "Couldn't check the weather"],
+  ['find_places', "Couldn't look for places"],
+  ['get_news', "Couldn't read the news"],
+  ['get_time', "Couldn't check the time"],
+  ['get_directions', "Couldn't get directions"],
+  ['convert_currency', "Couldn't convert currency"],
+  ['get_quote', "Couldn't look up a price"],
+  ['get_scores', "Couldn't check the scores"],
+];
+/** Every summary phrase that says something did not work (shown in the warning colour). */
+export const FAILED_PHRASES = Object.freeze([FAILED_PHRASE, ...LIVE_FAILED.map(([, phrase]) => phrase)]);
+
+/**
  * The collapsed summary of a finished reply, as the PC writes it (oracle/tools/prompt.py,
  * steps_summary): "Thought for 12 s · Searched the web · Read 2 pages". The page shows the PC's
  * `stepsSummary`; this is for a reply that is still being written, or one without it.
@@ -166,7 +183,12 @@ export function summaryText(steps, thinkingMs = 0) {
   const used = (tool) => list.filter((s) => s.tool === tool && statusOf(s) === 'done').length;
   const started = used('start_thread');
   if (started) parts.push(started === 1 ? 'Started a thread' : `Started ${started} threads`);
-  for (const [tool, phrase] of WORK_PHRASES) if (used(tool)) parts.push(phrase);
+  const failedLive = new Map(LIVE_FAILED);
+  const failed = (tool) => list.some((s) => s.tool === tool && ['error', 'refused'].includes(statusOf(s)));
+  for (const [tool, phrase] of WORK_PHRASES) {
+    if (used(tool)) parts.push(phrase);
+    else if (failedLive.has(tool) && failed(tool)) parts.push(failedLive.get(tool));
+  }
   return parts.join(' · ');
 }
 
@@ -203,9 +225,12 @@ export function diffLines(diff) {
   });
 }
 
-/** A summary sentence cut into its phrases; the one that says web search failed is marked. */
+/**
+ * A summary sentence cut into its phrases; one that says something did not work (the web search,
+ * a live lookup) is marked.
+ */
 export function summaryParts(summary) {
-  return str(summary).split(' · ').filter(Boolean).map((text) => ({ text, failed: text === FAILED_PHRASE }));
+  return str(summary).split(' · ').filter(Boolean).map((text) => ({ text, failed: FAILED_PHRASES.includes(text) }));
 }
 
 /** The line of a step that is shown while it runs: "Searching the web…", "Reading example.org…". */

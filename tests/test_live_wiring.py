@@ -202,8 +202,8 @@ def test_the_work_row_names_each_kind_of_lookup_once_in_the_tools_own_words() ->
     def step(tool: str, status: str = "done", n: int = 1) -> dict:
         return {"id": f"s{tool}{n}", "kind": "weather", "tool": tool, "status": status, "title": "x"}
 
-    steps = [step("get_weather"), step("get_weather", n=2), step("get_scores"), step("find_places", "error"),
-             step("get_time", "running"), step("convert_currency", "stopped")]
+    steps = [step("get_weather"), step("get_weather", n=2), step("get_scores"), step("get_time", "running"),
+             step("convert_currency", "stopped")]
     assert texts.steps_summary(steps, 9_000) == "Thought for 9 s · Checked the weather · Checked the scores"
     everything = [step(name) for name in reversed(LIVE)]
     assert texts.steps_summary(everything, 0) == ("Checked the weather · Looked for places · Read the news · Checked "
@@ -215,6 +215,74 @@ def test_the_work_row_names_each_kind_of_lookup_once_in_the_tools_own_words() ->
         assert tool.describe({}, True)[0] == phrases[tool.spec.name], tool.spec.name
     searched = [{"id": "s1", "kind": "search", "tool": "web_search", "status": "done"}, step("get_news")]
     assert texts.steps_summary(searched, 0) == "Searched the web · Read the news"
+
+
+def _try(tool: str, status: str = "error", n: int = 1, **more: object) -> dict:
+    return {"id": f"s{tool}{n}", "kind": "weather", "tool": tool, "status": status, "title": "x", **more}
+
+
+def test_a_lookup_that_never_worked_says_so_in_the_summary() -> None:
+    """As "Web search didn't work" does for a search: the row never says "Checked the weather"
+    for a weather that was not checked."""
+    assert texts.steps_summary([_try("get_weather")], 0) == "Couldn't check the weather"
+    assert texts.steps_summary([_try("get_weather"), _try("get_weather", "refused", 2)], 3_000) == \
+        "Thought for 3 s · Couldn't check the weather"
+    # A try that worked is what counts; one that was stopped, or still runs, did not fail.
+    assert texts.steps_summary([_try("get_weather"), _try("get_weather", "done", 2)], 0) == "Checked the weather"
+    assert texts.steps_summary([_try("get_weather", "stopped")], 0) == ""
+    assert texts.steps_summary([_try("get_weather", "running")], 0) == ""
+    # Each kind for itself, in the order of the tools.
+    mixed = [_try("get_scores"), _try("get_weather", "done"), _try("find_places"), _try("get_news", "done")]
+    assert texts.steps_summary(mixed, 0) == ("Checked the weather · Couldn't look for places · Read the news · "
+                                             "Couldn't check the scores")
+    failed = [_try(name) for name in reversed(LIVE)]
+    assert texts.steps_summary(failed[1:], 0) == (
+        "Couldn't check the weather · Couldn't look for places · Couldn't read the news · Couldn't check the time · "
+        "Couldn't get directions · Couldn't convert currency · Couldn't look up a price")
+    # All eight are more than the summary holds: it ends with a whole phrase, never in the middle of one.
+    assert texts.steps_summary(failed, 0) == texts.steps_summary(failed[1:], 0)
+    assert len(texts.steps_summary(failed, 0)) <= texts.MAX_STEPS_SUMMARY
+    # Every live tool has such a phrase and a name for the notice; nothing else has.
+    assert [tool for tool, _phrase, _name in texts._LIVE_FAILED] == list(LIVE)
+    for _tool, phrase, name in texts._LIVE_FAILED:
+        assert phrase.startswith("Couldn't ") and name.startswith("The ") and name.endswith(" lookup")
+    assert texts.steps_summary([_try("run_python"), _try("set_reminder")], 0) == ""
+
+
+def test_a_reply_says_under_its_answer_when_a_lookup_got_no_answer() -> None:
+    """The service or the internet did not answer (Step.outage) and the lookup never worked: an
+    answer written without it must not pass for a live one."""
+    down = _try("get_weather", outage=True)
+    alone = ["The weather lookup didn't work this time, so this answer comes from what the model already knows."]
+    assert texts.step_notices([down]) == alone
+    assert texts.step_notices([down, _try("get_weather", n=2, outage=True)]) == alone
+    assert texts.step_notices([_try("get_weather"), down]) == alone  # (one try of several is enough)
+    # It worked in the end, was stopped, or only failed over what was asked: nothing to say.
+    assert texts.step_notices([down, _try("get_weather", "done", 2)]) == []
+    assert texts.step_notices([_try("get_weather", "stopped", outage=True)]) == []
+    assert texts.step_notices([_try("get_weather")]) == []  # (no place, say: the model was told to ask)
+    assert texts.step_notices([_try("get_weather", outage="yes")]) == []  # only a real True counts
+    assert texts.step_notices([_try("web_search", outage=True), _try("run_python", outage=True)]) == []
+    # Something else was looked up in the same reply: the answer is not all from memory.
+    part = ["The weather lookup didn't work this time."]
+    assert texts.step_notices([down, _try("get_news", "done")]) == part
+    assert texts.step_notices([down, {"id": "s9", "kind": "search", "tool": "web_search", "status": "done"}]) == part
+    assert texts.step_notices([down, {"id": "s9", "kind": "page", "tool": "read_page", "status": "done"}]) == part
+    # More than one kind: one line for all of them.
+    several = [down, _try("get_scores", outage=True)]
+    assert texts.step_notices(several) == ["Some live lookups didn't work this time, so this answer comes from what "
+                                           "the model already knows."]
+    assert texts.step_notices([*several, _try("get_news", "done")]) == ["Some live lookups didn't work this time."]
+    # With a web search that failed too, its line says the rest (a computer that is offline).
+    search = {"id": "s8", "kind": "search", "tool": "web_search", "status": "error"}
+    assert texts.step_notices([search, down]) == [texts.NOTICE_SEARCH_FAILED, "The weather lookup didn't work either."]
+    assert texts.step_notices([search, *several]) == [texts.NOTICE_SEARCH_FAILED,
+                                                      "Some live lookups didn't work either."]
+    # A limited search worked, so the lookup's line stands for itself.
+    thin = {"id": "s7", "kind": "search", "tool": "web_search", "status": "done", "limited": True}
+    assert texts.step_notices([thin, down]) == [texts.NOTICE_SEARCH_LIMITED, "The weather lookup didn't work this time."]
+    for line in (*alone, *part, texts.NOTICE_LIVE_FAILED_TOO.format(what="The weather lookup")):
+        assert len(line) < 120 and line.endswith(".")
 
 
 # ---------------------------------------------------------------------------

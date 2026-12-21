@@ -1,9 +1,10 @@
 // Settings → Tools → Live information (Oracle 3.2): the switch, where the user is and the units.
 // The words and the decisions are in ui/livestate.js (unit-tested); this module draws.
 //
-// Only the PC itself may change the switch and the location (access.js); another device sees them
-// as words. The units are for every device. The place itself comes from GET /api/live/status:
-// the PC finds it in the background, so the page asks again while it is looking.
+// Only the PC itself may change the switch and the location (access.js); another device reads
+// them in words, which also say that the PC's place is used for every device. The units are for
+// every device. The place itself comes from GET /api/live/status: the PC finds it in the
+// background, so the page asks again while it is looking.
 import { api } from '../api.js';
 import { h } from './dom.js';
 import { state } from './store.js';
@@ -11,10 +12,8 @@ import { toast } from './toasts.js';
 import { onPC } from './access.js';
 import {
   liveSupported, LOCATION_MODES, UNIT_CHOICES, MAX_PLACE, POLL_MS, T, cleanPlace, locationView, unitsLine,
-  stillLooking, linkedHome,
+  stillLooking, linkedHome, modeText, inUse,
 } from './livestate.js';
-
-const labelOf = (choices, value) => (choices.find((c) => c.value === value) || choices[0]).label;
 
 /**
  * The group for Settings → Tools, or null on a PC without live information. `kit` is the page's
@@ -36,21 +35,27 @@ export function liveSettings(ctx, kit) {
   const modeDesc = h('div', { class: 'row-desc' });
   const unitsDesc = h('div', { class: 'row-desc' });
   const checkBtn = pc ? h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-focus-key': 'live-check' }, T.check) : null;
+  // (Another device reads the switch in words.)
+  const onWords = pc ? null : h('span', { class: 'row-value' }, state.settings?.liveInfo === true ? 'On' : 'Off');
 
   const settings = () => state.settings || {};
   const modeNow = () => (LOCATION_MODES.some((m) => m.value === settings().location) ? settings().location : 'auto');
 
   function paint() {
     const s = settings();
-    const view = locationView(live ? { ...live, enabled: s.liveInfo === true, mode: modeNow() } : { enabled: s.liveInfo === true, mode: modeNow(), looking: true });
+    const { on, mode: way } = inUse(live, s, pc);
+    const view = locationView(live ? { ...live, enabled: on, mode: way } : { enabled: on, mode: way, looking: true });
     dot.className = `dot ${view.dot}`.trim();
     placeText.textContent = view.text;
     // ("Don't use my location" says it all: no second line that repeats it.)
-    placeLine.hidden = s.liveInfo === true && modeNow() === 'off';
-    modeDesc.textContent = T.modeDesc[modeNow()];
+    placeLine.hidden = on && way === 'off';
+    modeDesc.textContent = modeText(way, pc);
+    // (Switched off, another device has nothing to read about a location: the place line says so.)
+    modeDesc.hidden = !pc && !on;
+    if (onWords) onWords.textContent = on ? 'On' : 'Off';
     unitsDesc.textContent = unitsLine(live, s);
-    if (placeRow) placeRow.hidden = modeNow() !== 'manual';
-    if (checkBtn) checkBtn.hidden = modeNow() !== 'auto' || s.liveInfo !== true;
+    if (placeRow) placeRow.hidden = way !== 'manual';
+    if (checkBtn) checkBtn.hidden = way !== 'auto' || !on;
   }
 
   async function load() {
@@ -106,22 +111,23 @@ export function liveSettings(ctx, kit) {
   }
 
   // -- the rows -----------------------------------------------------------------------------------
+  // (Another device has no control here: the line under the label says what the PC uses.)
   const mode = pc
     ? kit.selectControl(LOCATION_MODES.map((m) => ({ value: m.value, label: m.label })), modeNow(), (v) => {
       if (v === modeNow()) return;
       kit.saveSettings({ location: v }).then(reload).catch(() => mode.setValue(modeNow()));
     }, T.location)
-    : h('span', { class: 'row-value' }, labelOf(LOCATION_MODES, modeNow()));
+    : null;
   const units = kit.selectControl(UNIT_CHOICES.map((u) => ({ value: u.value, label: u.label })), settings().units || 'auto', (v) => {
     if (v === (settings().units || 'auto')) return;
     kit.saveSettings({ units: v }).then(reload).catch(() => units.setValue(settings().units || 'auto'));
   }, T.units[0]);
-  const onSwitch = pc ? kit.settingSwitch('liveInfo', T.on[0]) : h('span', { class: 'row-value' }, settings().liveInfo === true ? 'On' : 'Off');
+  const onSwitch = pc ? kit.settingSwitch('liveInfo', T.on[0]) : onWords;
 
   const home = linkedHome(state.status);
   const section = kit.group(T.heading, [
     kit.row({ label: T.on[0], desc: T.on[1], control: onSwitch }),
-    kit.row({ label: T.location, desc: h('div', {}, modeDesc, placeLine, checkBtn ? h('div', { class: 'live-check' }, checkBtn) : null), control: mode, cls: 'wrap-control' }),
+    kit.row({ label: T.location, desc: h('div', {}, modeDesc, placeLine, checkBtn ? h('div', { class: 'live-check' }, checkBtn) : null), control: mode, cls: mode ? 'wrap-control' : '' }),
     placeRow,
     kit.row({ label: T.units[0], desc: unitsDesc, control: units, cls: 'wrap-control' }),
     home ? h('div', { class: 'row' }, h('div', { class: 'row-text' }, h('div', { class: 'row-desc live-linked' }, T.linked(home)))) : null,
@@ -134,10 +140,8 @@ export function liveSettings(ctx, kit) {
     const s = settings();
     const sw = section.querySelector(`.switch[aria-label="${T.on[0]}"]`);
     if (sw) sw.setAttribute('aria-checked', String(s.liveInfo === true));
-    if (pc) mode.setValue(modeNow());
-    else mode.textContent = labelOf(LOCATION_MODES, modeNow());
+    if (mode) mode.setValue(modeNow());
     units.setValue(s.units || 'auto');
-    if (!pc) onSwitch.textContent = s.liveInfo === true ? 'On' : 'Off';
     if (box && document.activeElement !== box) box.value = s.locationPlace || '';
     paint();
   });

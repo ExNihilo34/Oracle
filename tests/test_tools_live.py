@@ -375,6 +375,8 @@ async def test_a_service_that_does_not_answer_is_said_in_one_honest_sentence(
     result = await run_live(tool, live_kit(_failing(LiveError(kind, service))), ASKS[tool])
     assert (result.text, result.error) == (said, shown)
     assert (result.ok, result.invalid, result.sources, result.summary) == (False, False, [], "")
+    # Nothing was wrong with what was asked: the step is marked, and the reply says so under its answer.
+    assert result.step == {"outage": True}
     # A reply that can search the web is told so, unless there is no internet at all.
     with_web = await run_live(tool, live_kit(_failing(LiveError(kind, service)), web=True), ASKS[tool])
     assert with_web.text == said + ("" if kind == "offline" else " web_search may still find it.")
@@ -404,6 +406,7 @@ async def test_a_call_that_takes_too_long_is_stopped(tool: Any, monkeypatch: pyt
     assert result.text == ("That took too long, so this could not be looked up. Any number given without it would "
                            "be a guess. web_search may still find it.")
     assert (result.ok, result.invalid, result.error) == (False, False, "This took too long and was stopped.")
+    assert result.step == {"outage": True}
     assert (await run_live(tool, live_kit(world), ASKS[tool])).text.endswith("would be a guess.")
 
 
@@ -417,7 +420,25 @@ async def test_without_a_known_place_the_tool_says_so_and_never_guesses(tool: An
                            "postal code. The user can be asked which place they mean.")
     assert result.error == "Oracle doesn't know where you are. Name a place, or set your location in Settings → Tools."
     assert (result.ok, result.invalid) == (False, False)
+    assert result.step == {}  # (no outage: the model was told to ask, and the reply gets no notice)
     assert world.calls("weather") == world.calls("nearby") == world.calls("route") == []
+
+
+async def test_only_a_service_that_did_not_answer_counts_as_an_outage() -> None:
+    """What the model asked for wrongly, or a place nobody knows, is the model's to mend: those
+    steps are not marked, so the reply gets no line about a lookup that "didn't work"."""
+    world = LiveWorld()
+    world.places = {"paris": PLACE_PARIS}
+    kit = live_kit(world)
+    asked_wrongly = [(FindPlacesTool, {}), (GetDirectionsTool, {}), (ConvertCurrencyTool, {"from": "USD"}),
+                     (ConvertCurrencyTool, {"amount": 5, "from": "USD", "to": "moonbeams"}), (GetQuoteTool, {}),
+                     (GetScoresTool, {}), (GetWeatherTool, {"place": "Qwertyuiop"}),
+                     (GetDirectionsTool, {"from": "Paris", "to": "Qwertyuiop"}), (GetTimeTool, {"place": "Qwertyuiop"})]
+    for tool, args in asked_wrongly:
+        result = await run_live(tool, kit, args)
+        assert result.ok is False and result.step == {}, (tool.__name__, args)
+    assert lt._failed("x").step == {} and lt._failed("x", invalid=True).step == {}
+    assert lt._failed("x", outage=True).step == {"outage": True}
 
 
 async def test_a_place_that_is_being_found_right_now_is_waited_for_by_the_tool() -> None:

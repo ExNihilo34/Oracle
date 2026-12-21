@@ -443,6 +443,10 @@ class Step(TypedDict, total=False):
     # Search steps (Oracle 3.2): True when no search page answered and the results are only news
     # headlines and Wikipedia articles. A reply whose searches were all like that says so in a notice.
     limited: bool
+    # Live lookups (Oracle 3.2) that ended "error": True when nothing was wrong with what was asked
+    # and the internet or the service did not answer. A reply in which such a lookup never worked
+    # says so in a notice, so an answer written without it can't pass for a live one.
+    outage: bool
 
 
 class MessageStats(TypedDict, total=False):
@@ -1356,7 +1360,9 @@ class Backend(Protocol):
         """One live query per search service. PC-only in the gateway."""
 
     # Live information (Oracle 3.2)
-    async def live_status(self) -> LiveStatus: ...
+    async def live_status(self, *, from_pc: bool = True) -> LiveStatus:
+        """Whether live information is on and where Oracle thinks the user is. ``from_pc``: the
+        PC's own page asks (another device gets ``message`` in words that are right there)."""
     async def live_locate(self) -> LiveStatus:
         """Find where the user is again, now. PC-only in the gateway."""
 

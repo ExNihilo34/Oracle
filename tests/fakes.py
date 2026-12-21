@@ -1264,19 +1264,22 @@ class FakeBackend:
         return {"enabled": bool(self._settings.get("webSearch")), "providers": copy.deepcopy(self.web_providers),
                 "offline": False}
 
-    def _live(self) -> dict[str, Any]:
+    def _live(self, *, from_pc: bool = True) -> dict[str, Any]:
+        from oracle.live import geo
+
         mode = str(self._settings.get("location") or "auto")
         place = self.live_place if mode == "auto" else str(self._settings.get("locationPlace") or "")
         if mode == "off":
             place = ""
         units = str(self._settings.get("units") or "auto")
+        message = self.live_message if from_pc else geo.said_away(self.live_message)
         return {"enabled": bool(self._settings.get("liveInfo")), "mode": mode, "place": place,
-                "message": self.live_message, "ok": bool(place), "at": "2026-12-20T10:00:00.000Z" if place else "",
+                "message": message, "ok": bool(place), "at": "2026-12-20T10:00:00.000Z" if place else "",
                 "looking": False, "unitsNow": "°C and kilometers" if units == "metric" else "°F and miles"}
 
-    async def live_status(self) -> dict[str, Any]:
-        self._call("live_status")
-        return self._live()
+    async def live_status(self, *, from_pc: bool = True) -> dict[str, Any]:
+        self._call("live_status", from_pc=from_pc)
+        return self._live(from_pc=from_pc)
 
     async def live_locate(self) -> dict[str, Any]:
         self._call("live_locate")

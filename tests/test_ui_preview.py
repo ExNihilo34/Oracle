@@ -457,9 +457,11 @@ def test_the_preview_uses_the_real_words_for_live_information():
     # The titles of the steps are the tools' own, and the quiet line is the PC's.
     kit_titles = {tool.spec.name: (tool.describe({}, False)[0], tool.describe({}, True)[0])
                   for tool in live_tools.make_live_tools(live_tools.LiveKit(live=None))}
-    for prompt in ("what's the weather", "weather nowhere", "coffee near me"):
+    for prompt in ("what's the weather", "weather nowhere", "weather down", "coffee near me"):
         for step in preview.play_script(preview.tool_script(prompt), "m1")[1]["steps"]:
-            assert step["title"] == kit_titles[step["tool"]][1], prompt
+            # (A lookup that failed keeps the title it ran under: oracle.tools.loop.)
+            assert step["title"] == kit_titles[step["tool"]][step["status"] == "done"], prompt
+    assert live_tools.STEP_FAILED.format(service="Open-Meteo") == preview.LIVE_DOWN
     assert app_mod.MSG_LOCATION_PLACE.startswith("Your place must be a city")
     assert "only news headlines and Wikipedia" in texts.NOTICE_SEARCH_LIMITED
 
@@ -486,7 +488,17 @@ def test_a_lookup_without_a_place_and_a_limited_search_say_what_the_pc_would():
     (step,) = final["steps"]
     assert (step["kind"], step["status"], step["error"]) == ("weather", "error", preview.LIVE_NO_PLACE)
     assert not final.get("sources") and final["content"] == preview.LIVE_NO_PLACE_ANSWER
-    assert "Checked the weather" not in final["stepsSummary"]
+    # The summary says it did not work; no notice, because the model was told to ask for a place.
+    assert final["stepsSummary"] == "Couldn't check the weather" and final["notices"] == []
+    assert "outage" not in step
+    # The service did not answer: the reply says under its answer that it had to do without.
+    _events, final = preview.play_script(preview.tool_script("weather down"), "m1")
+    (step,) = final["steps"]
+    assert (step["status"], step["error"], step["outage"], step["title"]) == \
+        ("error", "Open-Meteo didn't answer.", True, "Checking the weather")
+    assert final["stepsSummary"] == "Couldn't check the weather"
+    assert final["notices"] == ["The weather lookup didn't work this time, so this answer comes from what the "
+                                "model already knows."]
     _events, final = preview.play_script(preview.tool_script("search limited"), "m1")
     (step,) = final["steps"]
     assert (step["kind"], step["status"], step["limited"]) == ("search", "done", True)
@@ -515,6 +527,25 @@ async def test_live_status_says_where_the_pc_is_and_check_now_is_for_the_pc(pc, 
     r = await device.post("/api/live/locate", json={})
     assert r.status == 403 and (await r.json())["error"] == "Your location can only be looked up from the PC itself."
     assert (await (await device.get("/api/live/status")).json())["place"] == "Chicago, Illinois, United States"
+
+
+async def test_a_paired_device_reads_the_place_in_words_that_are_right_there(device, monkeypatch):
+    """ "This computer" would be the phone there, and it has nothing to type in: the same facts,
+    in the real gateway's other words (oracle.live.geo)."""
+    from oracle.live import geo
+
+    monkeypatch.setattr(preview, "LIVE_LOOK_SECONDS", 0.02)
+    st = await (await device.get("/api/live/status")).json()
+    assert st == {"enabled": True, "mode": "auto", "place": "Chicago, Illinois, United States",
+                  "message": "Found from the internet connection of the computer running Oracle. It is approximate.",
+                  "ok": True, "at": "2026-12-20T10:00:00+00:00", "looking": False, "unitsNow": "°F and miles"}
+    for state, message in (("unsure", geo.MSG_AUTO_UNSURE_AWAY.format(place="Frankfurt, Hesse, Germany")),
+                           ("failed", geo.said_away(geo.MSG_AUTO_FAILED)),
+                           ("offline", geo.said_away(geo.MSG_AUTO_OFFLINE))):
+        assert (await device.post(f"/__preview/live?state={state}")).status == 200
+        st = await (await device.get("/api/live/status")).json()
+        assert (st["ok"], st["place"], st["message"]) == (False, "", message), state
+        assert "this computer" not in message.lower() and "type" not in message.lower()
 
 
 async def test_the_live_settings_change_what_the_status_says(pc, device, monkeypatch):

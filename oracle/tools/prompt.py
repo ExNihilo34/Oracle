@@ -48,6 +48,12 @@ NOTICE_SEARCH_FAILED = ("Web search didn't work this time, so this answer comes 
                         "already knows.")
 NOTICE_SEARCH_LIMITED = ("Web search was limited this time: the search services weren't answering, so only news "
                          "headlines and Wikipedia were searched.")
+# A live lookup (Oracle 3.2) that the internet or its service did not answer, and that never worked
+# in the reply. {what}: "The weather lookup", or NOTICE_LIVE_SEVERAL for more than one kind.
+NOTICE_LIVE_FAILED = "{what} didn't work this time, so this answer comes from what the model already knows."
+NOTICE_LIVE_FAILED_PART = "{what} didn't work this time."  # (something else in the reply was looked up)
+NOTICE_LIVE_FAILED_TOO = "{what} didn't work either."  # (after NOTICE_SEARCH_FAILED, which says the rest)
+NOTICE_LIVE_SEVERAL = "Some live lookups"
 NOTICE_STEP_LIMIT = "The model reached the limit of {n} tool steps and answered with what it had."
 NOTICE_TIME_LIMIT = "This reply took longer than {minutes} minutes and was stopped."
 NOTICE_TROUBLE = "The model had trouble finishing this answer. It may be incomplete."
@@ -1010,17 +1016,46 @@ def _searches(steps: Sequence[Step]) -> tuple[int, bool]:
             any(s.get("status") in ("error", "refused") for s in searches))
 
 
+def _live_outages(steps: Sequence[Step]) -> list[str]:
+    """How a notice names each live lookup ("The weather lookup") that this reply tried, that
+    never worked in it, and that the internet or its service did not answer at least once
+    (``Step.outage``). A lookup that only failed over what was asked (no such place, nothing
+    to convert) is not among them: the model was told what to ask the user."""
+    steps = [s for s in steps if isinstance(s, dict)]
+    out = []
+    for tool, _phrase, name in _LIVE_FAILED:
+        tries = [s for s in steps if s.get("tool") == tool]
+        if (any(s.get("outage") is True and s.get("status") == "error" for s in tries)
+                and not any(s.get("status") == "done" for s in tries)):
+            out.append(name)
+    return out
+
+
 def step_notices(steps: Sequence[Step]) -> list[str]:
     """The quiet lines a finished answer gets because of how its steps went: when the reply
     tried to search the web and no search worked, ``NOTICE_SEARCH_FAILED``; when its searches
     worked but every one of them was limited to the last resort (``Step.limited``),
-    ``NOTICE_SEARCH_LIMITED``."""
+    ``NOTICE_SEARCH_LIMITED``; when a live lookup never worked because the internet or its
+    service did not answer, ``NOTICE_LIVE_FAILED`` (in fewer words when the reply did look
+    something else up, or right after the line about the web search)."""
     steps = steps if isinstance(steps, (list, tuple)) else ()
+    out: list[str] = []
     found, failed = _searches(steps)
-    if failed and not found:
-        return [NOTICE_SEARCH_FAILED]
     done = [s for s in steps if isinstance(s, dict) and s.get("kind") == "search" and s.get("status") == "done"]
-    return [NOTICE_SEARCH_LIMITED] if done and all(s.get("limited") is True for s in done) else []
+    if failed and not found:
+        out.append(NOTICE_SEARCH_FAILED)
+    elif done and all(s.get("limited") is True for s in done):
+        out.append(NOTICE_SEARCH_LIMITED)
+    down = _live_outages(steps)
+    if down:
+        what = down[0] if len(down) == 1 else NOTICE_LIVE_SEVERAL
+        live = {tool for tool, _phrase, _name in _LIVE_FAILED}
+        looked_up = any(isinstance(s, dict) and s.get("status") == "done"
+                        and (s.get("kind") in ("search", "page") or s.get("tool") in live) for s in steps)
+        text = (NOTICE_LIVE_FAILED_TOO if NOTICE_SEARCH_FAILED in out
+                else NOTICE_LIVE_FAILED_PART if looked_up else NOTICE_LIVE_FAILED)
+        out.append(text.format(what=what))
+    return out
 
 
 #: Project work that is named once in the summary however often it happened: (tool, phrase).
@@ -1046,6 +1081,22 @@ _WORK_PHRASES = (
     ("convert_currency", "Converted currency"),
     ("get_quote", "Looked up a price"),
     ("get_scores", "Checked the scores"),
+)
+
+
+#: The live lookups (Oracle 3.2): (tool, what the summary says when it was tried and never
+#: worked, how a notice names it). The phrase stands where the tool's phrase of ``_WORK_PHRASES``
+#: would, as "Web search didn't work" does for a search. The page marks these phrases like that
+#: one (web/assets/ui/steps.js has the same list).
+_LIVE_FAILED = (
+    ("get_weather", "Couldn't check the weather", "The weather lookup"),
+    ("find_places", "Couldn't look for places", "The places lookup"),
+    ("get_news", "Couldn't read the news", "The news lookup"),
+    ("get_time", "Couldn't check the time", "The time lookup"),
+    ("get_directions", "Couldn't get directions", "The directions lookup"),
+    ("convert_currency", "Couldn't convert currency", "The currency lookup"),
+    ("get_quote", "Couldn't look up a price", "The price lookup"),
+    ("get_scores", "Couldn't check the scores", "The scores lookup"),
 )
 
 
@@ -1093,7 +1144,8 @@ def steps_summary(steps: Sequence[Step], thinking_ms: int) -> str:
     Only what was carried out counts: searches and page reads that ended ``done``, any look into
     the project files, screen steps the loop marked ``acted``, and project work (threads started,
     the checklist, memory) that ended ``done``. When every web search of the reply failed,
-    ``Web search didn't work`` stands in the place of ``Searched the web``."""
+    ``Web search didn't work`` stands in the place of ``Searched the web``, and a live lookup
+    that was tried and never worked has its own such phrase (``Couldn't check the weather``)."""
     parts: list[str] = []
     steps = [s for s in steps if isinstance(s, dict)]
     phrase = council_phrase(steps)
@@ -1122,7 +1174,18 @@ def steps_summary(steps: Sequence[Step], thinking_ms: int) -> str:
     started = used("start_thread")
     if started:
         parts.append("Started a thread" if started == 1 else f"Started {started} threads")
+    live_failed = {tool: phrase for tool, phrase, _name in _LIVE_FAILED}
     for tool, phrase in _WORK_PHRASES:
         if used(tool):
             parts.append(phrase)
-    return " · ".join(parts)[:MAX_STEPS_SUMMARY]
+        elif tool in live_failed and any(s.get("tool") == tool and s.get("status") in ("error", "refused")
+                                         for s in steps):
+            parts.append(live_failed[tool])
+    # Whole phrases only (the page marks a phrase by its exact words): what doesn't fit is left out.
+    out = ""
+    for part in parts:
+        longer = f"{out} · {part}" if out else part
+        if len(longer) > MAX_STEPS_SUMMARY:
+            break
+        out = longer
+    return out or " · ".join(parts)[:MAX_STEPS_SUMMARY]

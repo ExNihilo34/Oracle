@@ -3839,12 +3839,14 @@ class App:
                       now=lambda: datetime.datetime.now().astimezone(), find_here=self.locator.settle)
         return make_live_tools(kit)
 
-    async def live_status(self) -> LiveStatus:
+    async def live_status(self, *, from_pc: bool = True) -> LiveStatus:
         """GET /api/live/status: whether live information is on, and where Oracle thinks the user
-        is. Looks the place up in the background when it is time to."""
+        is. Looks the place up in the background when it is time to. ``from_pc``: the PC's own
+        page asks; another device gets the sentence about the place in words that are right
+        there ("the computer running Oracle", not "this computer")."""
         settings = self.config.get()["settings"]
         self.locator.kick()
-        status = self.locator.status()
+        status = self.locator.status(here=from_pc)
         place = self.locator.current()
         units = units_for(settings.get("units"), (place.country_code if place is not None else "")
                           or self._region())

@@ -6,9 +6,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   liveSupported, LOCATION_MODES, UNIT_CHOICES, MAX_PLACE, POLL_MS, MAX_POLLS, T, cleanPlace, locationView,
-  unitsLine, stillLooking, linkedHome,
+  unitsLine, stillLooking, linkedHome, modeText, inUse,
 } from '../../oracle/web/assets/ui/livestate.js';
-import { summaryText, stepIcon } from '../../oracle/web/assets/ui/steps.js';
+import { summaryText, summaryParts, stepIcon, FAILED_PHRASE, FAILED_PHRASES } from '../../oracle/web/assets/ui/steps.js';
 import { icon } from '../../oracle/web/assets/icons.js';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
@@ -32,6 +32,44 @@ test('the choices are the ones the PC accepts (oracle/config.py)', () => {
   assert.equal(MAX_PLACE, Number(config.match(/MAX_LOCATION_PLACE = (\d+)/)[1]));
   for (const mode of LOCATION_MODES) assert.ok(T.modeDesc[mode.value], mode.value);
   assert.ok(Object.isFrozen(LOCATION_MODES) && Object.isFrozen(UNIT_CHOICES) && Object.isFrozen(T));
+});
+
+test('modeText: the PC is told what it can do, another device what the PC does', () => {
+  for (const mode of LOCATION_MODES) {
+    assert.equal(modeText(mode.value), T.modeDesc[mode.value]);
+    assert.equal(modeText(mode.value, false), T.modeDescAway[mode.value]);
+  }
+  assert.equal(modeText('elsewhere'), T.modeDesc.auto);
+  assert.equal(modeText(undefined, false), T.modeDescAway.auto);
+  // Nothing can be typed or chosen on another device, so its words never say so...
+  for (const text of Object.values(T.modeDescAway)) assert.doesNotMatch(text, /\btype\b|\bhere\b|your internet connection/i);
+  // ... and they say what a phone that travels needs to know: the place is the PC's.
+  for (const mode of ['auto', 'manual']) {
+    assert.match(T.modeDescAway[mode], /one location for every device/);
+    assert.match(T.modeDescAway[mode], /say where in your message/);
+  }
+  assert.match(T.modeDescAway.off, /doesn’t use a location/);
+});
+
+test('inUse: the PC goes by its own settings, another device by what the PC says it uses', () => {
+  const mine = { liveInfo: true, location: 'manual' };
+  // The PC's page: its settings, which change there before the PC has answered.
+  assert.deepEqual(inUse(null, mine), { on: true, mode: 'manual' });
+  assert.deepEqual(inUse({ enabled: false, mode: 'off' }, mine), { on: true, mode: 'manual' });
+  assert.deepEqual(inUse(FOUND, { liveInfo: false, location: 'off' }), { on: false, mode: 'off' });
+  assert.deepEqual(inUse(null, { liveInfo: 'yes', location: 'elsewhere' }), { on: false, mode: 'auto' });
+  assert.deepEqual(inUse(null, null), { on: false, mode: 'auto' });
+  // Another device: its copy of the settings may be older than the PC's answer.
+  assert.deepEqual(inUse(FOUND, { liveInfo: false, location: 'off' }, false), { on: true, mode: 'auto' });
+  assert.deepEqual(inUse({ enabled: true, mode: 'manual' }, { liveInfo: true, location: 'auto' }, false), { on: true, mode: 'manual' });
+  assert.deepEqual(inUse({ enabled: true, mode: 'off' }, mine, false), { on: true, mode: 'off' });
+  // Switched off on the PC: the PC then calls the mode "off" too; the page keeps its own for when it is on again.
+  assert.deepEqual(inUse({ enabled: false, mode: 'off' }, mine, false), { on: false, mode: 'manual' });
+  // Until the PC has answered, or when its answer is no answer: the device's own copy.
+  assert.deepEqual(inUse(null, mine, false), { on: true, mode: 'manual' });
+  assert.deepEqual(inUse('nothing', mine, false), { on: true, mode: 'manual' });
+  assert.deepEqual(inUse({ enabled: true, mode: 'sideways' }, mine, false), { on: true, mode: 'manual' });
+  assert.deepEqual(inUse({ enabled: 'yes' }, mine, false), { on: false, mode: 'manual' });
 });
 
 test('cleanPlace: one line with single spaces, as the PC stores it', () => {
@@ -150,8 +188,8 @@ test('a live step has an icon of its own that exists', () => {
 
 test('the work row names each kind of live lookup once, as the PC does', () => {
   const step = (tool, status = 'done') => ({ id: `s-${tool}-${status}`, kind: 'weather', tool, status });
-  assert.equal(summaryText([step('get_weather'), step('get_weather'), step('get_scores'), step('find_places', 'error'),
-    step('get_time', 'running')], 9000), 'Thought for 9 s · Checked the weather · Checked the scores');
+  assert.equal(summaryText([step('get_weather'), step('get_weather'), step('get_scores'), step('get_time', 'running'),
+    step('convert_currency', 'stopped')], 9000), 'Thought for 9 s · Checked the weather · Checked the scores');
   const all = ['get_scores', 'get_quote', 'convert_currency', 'get_directions', 'get_time', 'get_news', 'find_places',
     'get_weather'].map((tool) => step(tool));
   assert.equal(summaryText(all), 'Checked the weather · Looked for places · Read the news · Checked the time · Got directions · Converted currency · Looked up a price · Checked the scores');
@@ -160,4 +198,30 @@ test('the work row names each kind of live lookup once, as the PC does', () => {
   for (const [, tool, phrase] of read('oracle/web/assets/ui/steps.js').matchAll(/\['((?:get|find|convert)_[a-z_]+)', '([^']+)'\]/g)) {
     assert.ok(prompt.includes(`("${tool}", "${phrase}")`), `${tool}: ${phrase}`);
   }
+});
+
+test('a lookup that never worked says so in the row, in the warning colour, as the PC writes it', () => {
+  const step = (tool, status = 'error', n = 1) => ({ id: `s-${tool}-${n}`, kind: 'weather', tool, status });
+  assert.equal(summaryText([step('get_weather')]), "Couldn't check the weather");
+  assert.equal(summaryText([step('get_weather'), step('get_weather', 'refused', 2)], 3000), "Thought for 3 s · Couldn't check the weather");
+  // A try that worked is what counts; one that was stopped, or still runs, did not fail.
+  assert.equal(summaryText([step('get_weather'), step('get_weather', 'done', 2)]), 'Checked the weather');
+  assert.equal(summaryText([step('get_weather', 'stopped')]), '');
+  assert.equal(summaryText([step('get_weather', 'running')]), '');
+  assert.equal(summaryText([step('get_scores'), step('get_weather', 'done'), step('find_places'), step('get_news', 'done')]),
+    "Checked the weather · Couldn't look for places · Read the news · Couldn't check the scores");
+  assert.equal(summaryText([step('run_python'), step('set_reminder')]), '');
+  // The phrase is marked like the one of a failed web search, wherever the summary comes from.
+  assert.deepEqual(summaryParts("Thought for 2 s · Couldn't check the weather · Read the news"), [
+    { text: 'Thought for 2 s', failed: false }, { text: "Couldn't check the weather", failed: true },
+    { text: 'Read the news', failed: false }]);
+  assert.equal(FAILED_PHRASES[0], FAILED_PHRASE);
+  assert.ok(Object.isFrozen(FAILED_PHRASES));
+  // The same phrases as oracle/tools/prompt.py (_LIVE_FAILED), word for word and in its order.
+  const prompt = read('oracle/tools/prompt.py');
+  const theirs = [...prompt.matchAll(/\("((?:get|find|convert)_[a-z_]+)", "(Couldn't [^"]+)", "The [a-z]+ lookup"\)/g)].map((m) => [m[1], m[2]]);
+  const mine = [...read('oracle/web/assets/ui/steps.js').matchAll(/\['((?:get|find|convert)_[a-z_]+)', "(Couldn't [^"]+)"\]/g)].map((m) => [m[1], m[2]]);
+  assert.equal(theirs.length, 8);
+  assert.deepEqual(mine, theirs);
+  assert.deepEqual(FAILED_PHRASES.slice(1), theirs.map(([, phrase]) => phrase));
 });

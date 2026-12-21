@@ -3579,6 +3579,14 @@ async def test_live_status_is_for_everyone_and_check_now_for_the_pc(client, back
     r = await client.post("/api/live/locate", json={}, headers=bearer(token, **JSON_TYPE))
     assert r.status == 403 and (await r.json())["error"] == "Your location can only be looked up from the PC itself."
     assert len(backend.called("live_locate")) == 1 and len(backend.called("live_status")) == 2
+    # The sentence about the place says "this computer" to the computer only.
+    asked = [kwargs for name, kwargs in backend.call_kwargs if name == "live_status"]
+    assert asked == [{"from_pc": True}, {"from_pc": False}]
+    here = await (await client.get("/api/live/status", headers=local(client))).json()
+    away = await (await client.get("/api/live/status", headers=bearer(token))).json()
+    assert here["message"] == "Found from this computer's internet connection. It is approximate."
+    assert away == {**here, "message": "Found from the internet connection of the computer running Oracle. "
+                                       "It is approximate."}
     for method, path in (("GET", "/api/live/status"), ("POST", "/api/live/locate")):
         r = await client.request(method, path, headers=remote(**JSON_TYPE), data=None if method == "GET" else b"{}")
         assert r.status == 401, (method, path)

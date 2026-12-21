@@ -1975,7 +1975,8 @@ class _Api:
     # -- live information (Oracle 3.2) -------------------------------------
 
     async def live_status(self, request: web.Request) -> web.Response:
-        return json_response(await self.backend.live_status())
+        # (The sentence about the place says "this computer" only to the computer itself.)
+        return json_response(await self.backend.live_status(from_pc=request[AUTH_RESULT].from_pc))
 
     async def live_locate(self, request: web.Request) -> web.Response:
         # Asks a service on the internet where the PC's connection is: the owner's own decision.

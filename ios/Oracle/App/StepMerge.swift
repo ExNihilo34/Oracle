@@ -6,6 +6,13 @@ import Foundation
 enum StepMerge {
     /// The summary phrase that says every web search of a reply failed (drawn in the warning colour).
     static let failedPhrase = "Web search didn't work"
+    /// The summary phrases that say a live lookup (Oracle 3.2) was tried and never worked, as the
+    /// PC writes them (oracle/tools/prompt.py, _LIVE_FAILED). Drawn in the warning colour too.
+    static let liveFailedPhrases = [
+        "Couldn't check the weather", "Couldn't look for places", "Couldn't read the news",
+        "Couldn't check the time", "Couldn't get directions", "Couldn't convert currency",
+        "Couldn't look up a price", "Couldn't check the scores",
+    ]
     /// A screen step waiting for the person at the PC.
     static let screenWaiting = "Waiting for your answer on the bar at the bottom of the screen."
     /// A folder step waiting for the person (Oracle 2.4): the buttons are on the step.
@@ -202,11 +209,12 @@ enum StepMerge {
         }
     }
 
-    /// A summary cut into its phrases; the one that says web search failed is marked.
+    /// A summary cut into its phrases; one that says something did not work (the web search, a
+    /// live lookup) is marked.
     static func summaryParts(_ summary: String) -> [(text: String, failed: Bool)] {
         summary.components(separatedBy: " · ")
             .filter { !$0.isEmpty }
-            .map { (text: $0, failed: $0 == failedPhrase) }
+            .map { (text: $0, failed: $0 == failedPhrase || liveFailedPhrases.contains($0)) }
     }
 
     /// What the work row says. A live label shimmers; a finished reply shows the PC's summary.

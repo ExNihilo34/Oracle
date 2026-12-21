@@ -775,6 +775,66 @@ async def test_switched_off_there_is_no_location_and_nobody_is_asked(settings: d
     assert web.requests == [] and home.saved == [] and home.changes == 0
 
 
+async def test_another_device_reads_the_same_facts_in_words_that_are_right_there() -> None:
+    """A paired phone's Settings page: "this computer" would be the phone there, and it has no
+    box to type in. The place, the time and whether it is in use are the same."""
+    home = Home(ip_web())
+    assert home.locator.status(here=False) == home.locator.status()  # (nothing looked up yet: the same words)
+    here = await home.locator.refresh()
+    assert home.locator.status(here=False) == {
+        **here, "message": "Found from the internet connection of the computer running Oracle. It is approximate."}
+    assert home.locator.status() == here  # asking for the other words changes nothing
+
+    home = Home(ip_web(), offset=lambda: timedelta(hours=9))  # a VPN
+    here = await home.locator.refresh()
+    assert home.locator.status(here=False) == {**here, "message": (
+        "The internet connection of the computer running Oracle points to Chicago, Illinois, United States, but "
+        "that computer's clock is set to another time zone, so Oracle isn't using it (a VPN does this).")}
+
+    home = Home(cities({"Paris": [OM_PARIS]}), location="manual", locationPlace="Paris")
+    assert home.locator.status(here=False)["message"] == geo.MSG_NOT_YET
+    here = await home.locator.refresh()
+    assert home.locator.status(here=False) == {**here, "message": "Set on the computer running Oracle."}
+
+    home = Home(FakeNet(), location="manual", locationPlace="")
+    assert home.locator.status(here=False)["message"] == "No place has been typed yet on the computer running Oracle."
+
+    web = cities()
+    web.on(geo.NOMINATIM_SEARCH, []).on(geo.PHOTON_SEARCH, {"features": []})
+    home = Home(web, location="manual", locationPlace="Qwertyuiop")
+    await home.locator.refresh()
+    assert home.locator.status(here=False)["message"] == (
+        "Oracle couldn't find the place typed on the computer running Oracle.")
+
+    for answer, said in (((500, ""), "Oracle couldn't find out where the computer running Oracle is."),
+                         (offline, "Oracle couldn't look: the computer running Oracle doesn't seem to be connected "
+                                   "to the internet.")):
+        home = Home(FakeNet().on("https://", answer))
+        await home.locator.refresh()
+        assert home.locator.status(here=False)["message"] == said
+        assert home.saved[-1]["problem"] == home.locator.status()["message"]  # (kept in the computer's own words)
+
+    home = Home(ip_web(), location="off")
+    assert home.locator.status(here=False) == home.locator.status()
+
+
+def test_no_sentence_for_another_device_speaks_of_this_computer_or_of_typing() -> None:
+    here = [geo.MSG_OFF, geo.MSG_NOT_YET, geo.MSG_AUTO, geo.MSG_MANUAL, geo.MSG_MANUAL_EMPTY, geo.MSG_MANUAL_UNKNOWN,
+            geo.MSG_AUTO_FAILED, geo.MSG_AUTO_OFFLINE]
+    away = [*map(geo.said_away, here), geo.MSG_AUTO_UNSURE_AWAY]
+    for sentence in away:
+        low = sentence.lower()
+        assert "this computer" not in low and "you can type" not in low and "try a" not in low, sentence
+        assert not low.startswith("type ") and "set by you" not in low, sentence
+        assert sentence.endswith(".") and "  " not in sentence, sentence
+    # Every sentence that speaks of this computer, or tells the reader to type, has other words there.
+    changed = [s for s in here if geo.said_away(s) != s]
+    assert changed == [geo.MSG_AUTO, geo.MSG_MANUAL, geo.MSG_MANUAL_EMPTY, geo.MSG_MANUAL_UNKNOWN,
+                       geo.MSG_AUTO_FAILED, geo.MSG_AUTO_OFFLINE]
+    assert geo.said_away("Something else.") == "Something else."
+    assert "{place}" in geo.MSG_AUTO_UNSURE_AWAY and "{place}" in geo.MSG_AUTO_UNSURE
+
+
 async def test_settings_that_cannot_be_read_mean_no_location() -> None:
     def broken() -> dict:
         raise RuntimeError("no settings")

@@ -203,6 +203,23 @@ async def test_the_status_says_where_oracle_thinks_the_user_is(live_app) -> None
     assert abs((datetime.now().astimezone() - datetime.fromisoformat(found["at"])).total_seconds()) < 60
 
 
+async def test_another_device_is_told_about_the_place_in_its_own_words(live_app) -> None:
+    """A paired phone's page: the same place, units and time; "this computer" becomes "the
+    computer running Oracle", and a typed place is not "set by you" for whoever reads it there."""
+    app = (await live_app()).app
+    _online(app, place_web())
+    await app.locator.settle()
+    here, away = await app.live_status(), await app.live_status(from_pc=False)
+    assert here["message"] == "Found from this computer's internet connection. It is approximate."
+    assert away == {**here, "message": "Found from the internet connection of the computer running Oracle. "
+                                       "It is approximate."}
+    _set(app, location="manual", locationPlace="Paris")
+    here = await app.live_locate()
+    assert here["message"] == "Set by you."  # ("Check again" is for the computer itself: its words)
+    away = await app.live_status(from_pc=False)
+    assert away == {**here, "message": "Set on the computer running Oracle."}
+
+
 @pytest.mark.parametrize(("units", "place", "said"), [
     ("auto", "Paris", "°C and kilometers"), ("us", "Paris", "°F and miles"), ("metric", "60601", "°C and kilometers"),
     ("auto", "60601", "°F and miles")])
@@ -469,6 +486,35 @@ async def test_without_a_place_the_tool_says_so_and_the_reply_goes_on(live_app, 
         result = next(m for m in sent[-1]["messages"] if m["role"] == "tool")
         assert result["content"].startswith("Oracle does not know where the user is, so this needs a place")
         assert message["content"].strip() and not message.get("sources")
+        # The step keeps the title it ran under, and the row says that the weather was not checked.
+        assert step["title"] == "Checking the weather" and message["stepsSummary"] == "Couldn't check the weather"
+        # Nothing on the internet failed, and the model was told to ask: no line under the answer.
+        assert "outage" not in step and not message.get("notices")
+    finally:
+        await watch.__aexit__(None, None, None)
+
+
+async def test_a_weather_service_that_does_not_answer_is_said_under_the_reply(live_app, tmp_path) -> None:
+    """The model answers anyway (a small one may well make the weather up): the reply says in a
+    quiet line that the lookup didn't work, so the answer can't pass for a live one."""
+    web = FakeNet().on(geo.OPEN_METEO_GEOCODE, {"results": [OM_CHICAGO]}, name="60601").on("https://", (503, ""))
+    app, sent, watch = await _ready(live_app, tmp_path, web, location="off")
+    try:
+        chat = await app.create_chat()
+        message = await _reply(app, chat["id"], 'mock:tool get_weather {"place": "60601"}')
+        (step,) = message["steps"]
+        assert (step["kind"], step["status"], step["outage"]) == ("weather", "error", True)
+        assert step["error"] == "Open-Meteo didn't answer." and "result" not in step
+        result = next(m for m in sent[-1]["messages"] if m["role"] == "tool")
+        assert result["content"] == ("Open-Meteo did not answer, so this could not be looked up. Any number given "
+                                     "without it would be a guess.")
+        assert message["content"].strip() and not message.get("sources")
+        assert message["stepsSummary"] == "Couldn't check the weather"
+        assert message["notices"] == ["The weather lookup didn't work this time, so this answer comes from what the "
+                                      "model already knows."]
+        # What is kept in the chat's file is the same, so every device shows the line later too.
+        kept = (await app.get_chat(chat["id"]))["messages"][-1]
+        assert kept["notices"] == message["notices"] and kept["steps"][0]["outage"] is True
     finally:
         await watch.__aexit__(None, None, None)
 

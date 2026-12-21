@@ -275,8 +275,13 @@ def _text(args: Any, *names: str) -> str:
     return ""
 
 
-def _failed(sentence: str, *, invalid: bool = False, step: str = "") -> ToolResult:
-    return ToolResult(text=sentence, ok=False, invalid=invalid, error=step or sentence)
+def _failed(sentence: str, *, invalid: bool = False, step: str = "", outage: bool = False) -> ToolResult:
+    """A lookup that did not work: ``sentence`` for the model, ``step`` (or the sentence) on the
+    step's line. ``outage``: nothing was wrong with what was asked; the internet or the service
+    did not answer (``Step.outage``: the reply then says under its answer that it had to do
+    without)."""
+    return ToolResult(text=sentence, ok=False, invalid=invalid, error=step or sentence,
+                      step={"outage": True} if outage else {})
 
 
 def _cap(text: str) -> str:
@@ -296,11 +301,11 @@ def _problem(error: LiveError, kit: LiveKit) -> ToolResult:
     """A service's failure as the sentence the model reads and the one the step shows."""
     name = _service_name(error.service)
     if error.kind == "offline":
-        return _failed(MSG_OFFLINE, step=STEP_OFFLINE)
+        return _failed(MSG_OFFLINE, step=STEP_OFFLINE, outage=True)
     said, shown = {"blocked": (MSG_BLOCKED, STEP_BLOCKED), "limit": (MSG_LIMIT, STEP_LIMIT)}.get(
         error.kind, (MSG_FAILED, STEP_FAILED))
     sentence = _cap(said.format(service=name)) + (MSG_WEB_MAY_KNOW if kit.web else "")
-    return _failed(sentence, step=_cap(shown.format(service=name)))
+    return _failed(sentence, step=_cap(shown.format(service=name)), outage=True)
 
 
 class _Sources:
@@ -551,7 +556,8 @@ class _LiveTool:
         try:
             return await asyncio.wait_for(self._run(args, ctx), TOOL_SECONDS)
         except asyncio.TimeoutError:
-            return _failed(MSG_TOO_SLOW + (MSG_WEB_MAY_KNOW if self.kit.web else ""), step=STEP_TOO_SLOW)
+            return _failed(MSG_TOO_SLOW + (MSG_WEB_MAY_KNOW if self.kit.web else ""), step=STEP_TOO_SLOW,
+                           outage=True)
         except LiveError as exc:
             return _problem(exc, self.kit)
 

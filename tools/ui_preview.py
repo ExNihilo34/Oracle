@@ -51,6 +51,15 @@ marks, notices and stepsSummary come from the real oracle.tools.prompt, as on th
 ``--export-fixtures DIR`` writes the JSON of the "search" reply (chat, stream events, damaged
 variants) for the iPhone app's tests and exits.
 
+Live information (Oracle 3.2): Status lists "live"; the settings liveInfo, location, locationPlace
+and units are checked with the PC's rules, and GET /api/live/status and POST /api/live/locate (PC
+only) say where the "PC" is, in the PC's own sentences (other words for a paired device, as from
+the real gateway). More prompt keywords, checked before "search": "search limited" (only the last
+resort answered: the quiet line), "weather down" (the weather service did not answer: the summary
+says so and the reply gets its notice), "weather nowhere" (Oracle doesn't know where the user is:
+the step says what to do, no notice), "weather" (a lookup with a source) and "near me" (three
+places, a source each).
+
 Thinking (the effort picker; docs/API.md "Thinking"): Status lists "effort" too. Gemma 4 12B offers
 Off / Low / Medium / High, Qwen 3.6 only Off / Low / High (a template with two trained levels),
 Llama 3.3 8B can't think (Status.model.thinking false: the picker says why), DeepSeek was never
@@ -700,13 +709,18 @@ def page_step(sid: str, site: str, title: str) -> list[tuple]:
 
 
 def live_step(sid: str, kind: str, tool: str, titles: tuple[str, str], detail: str, *, result: str = "",
-              error: str = "") -> list[tuple]:
-    """A live lookup (Oracle 3.2) as the PC reports it: running, then done (or error)."""
+              error: str = "", outage: bool = False) -> list[tuple]:
+    """A live lookup (Oracle 3.2) as the PC reports it: running, then done (or error). A lookup
+    that failed keeps the title it ran under, as in the real loop (oracle.tools.loop); ``outage``:
+    the service did not answer (Step.outage), so the reply says so under its answer."""
     running = {"id": sid, "kind": kind, "tool": tool, "status": "running", "title": titles[0], "detail": detail}
-    end = {**running, "status": "error" if error else "done", "title": titles[1], "ms": 640}
+    end = {**running, "status": "error" if error else "done", "ms": 640}
     if error:
         end["error"] = error
+        if outage:
+            end["outage"] = True
     else:
+        end["title"] = titles[1]
         end["result"] = result
     return [("step", running), ("wait", 0.7), ("step", end)]
 
@@ -720,6 +734,9 @@ LIVE_PLACES_ANSWER = ("Three coffee shops are close to you:\n\n"
                       "Distances are from the center of Chicago, because I only know your town.")
 LIVE_NO_PLACE = "Oracle doesn't know where you are. Name a place, or set your location in Settings → Tools."
 LIVE_NO_PLACE_ANSWER = "I don't know where you are. Which city or postal code should I check the weather for?"
+LIVE_DOWN = "Open-Meteo didn't answer."  # (oracle.tools.live STEP_FAILED)
+LIVE_DOWN_ANSWER = ("I couldn't reach the weather service just now, so I can't tell you the current conditions. "
+                    "Please ask again in a few minutes.")
 
 
 def tool_script(prompt: str, *, force: str = "", model_name: str = "the model") -> dict[str, Any] | None:
@@ -788,8 +805,13 @@ def _scenario(p: str, model_name: str) -> dict[str, Any] | None:
                             f"chat, or raise it: Settings → Models → {model_name} → Context size."]}
     if "no search" in p:
         return None
-    # Live information (Oracle 3.2): "weather nowhere" (Oracle doesn't know the place), "weather",
-    # "near me" (places with a source each).
+    # Live information (Oracle 3.2): "weather nowhere" (Oracle doesn't know the place), "weather
+    # down" (the service did not answer: the reply says so under its answer), "weather", "near me"
+    # (places with a source each).
+    if "weather down" in p:
+        return {"actions": [*live_step("s1", "weather", "get_weather", ("Checking the weather", "Checked the weather"),
+                                       "Chicago", error=LIVE_DOWN, outage=True),
+                            ("text", LIVE_DOWN_ANSWER)], "sources": {}, "calls": 2}
     if "weather nowhere" in p:
         return {"actions": [*live_step("s1", "weather", "get_weather", ("Checking the weather", "Checked the weather"),
                                        "", error=LIVE_NO_PLACE),
@@ -904,9 +926,10 @@ LIVE_TYPED = {"paris": "Paris, Île-de-France, France", "60601": "Chicago, Illin
 LIVE_METRIC_WORDS = ("france", "germany")
 
 
-def live_status(settings: dict[str, Any], state: str, looking: bool) -> dict[str, Any]:
+def live_status(settings: dict[str, Any], state: str, looking: bool, *, here: bool = True) -> dict[str, Any]:
     """GET /api/live/status with the real sentences of oracle.live.geo (state: one of LIVE_STATES).
-    A typed place is "found" when LIVE_TYPED knows it or it has no "nowhere" in it."""
+    A typed place is "found" when LIVE_TYPED knows it or it has no "nowhere" in it. ``here``:
+    the PC's own page asks; a paired device gets the sentence in the words that are right there."""
     from oracle.live import geo
 
     on = settings.get("liveInfo") is True
@@ -929,9 +952,11 @@ def live_status(settings: dict[str, Any], state: str, looking: bool) -> dict[str
     elif state == "found":
         place, message = LIVE_PLACE, geo.MSG_AUTO
     elif state == "unsure":
-        message = geo.MSG_AUTO_UNSURE.format(place="Frankfurt, Hesse, Germany")
+        message = (geo.MSG_AUTO_UNSURE if here else geo.MSG_AUTO_UNSURE_AWAY).format(place="Frankfurt, Hesse, Germany")
     else:
         message = geo.MSG_AUTO_OFFLINE if state == "offline" else geo.MSG_AUTO_FAILED
+    if not here:
+        message = geo.said_away(message)
     if place:
         at = "2026-12-20T10:00:00+00:00"
     units = settings.get("units")
@@ -5822,12 +5847,13 @@ def create_app(fake: Fake) -> web.Application:
 
     # ---- live information (Oracle 3.2) -----------------------------------------------------
 
-    def live_now() -> dict[str, Any]:
-        return live_status(fake.settings, fake.live_state, time.monotonic() < fake.live_looking_until)
+    def live_now(request: web.Request) -> dict[str, Any]:
+        return live_status(fake.settings, fake.live_state, time.monotonic() < fake.live_looking_until,
+                           here=from_pc(request))
 
     @routes.get("/api/live/status")
-    async def live_status_route(_r):
-        return web.json_response(live_now())
+    async def live_status_route(request):
+        return web.json_response(live_now(request))
 
     @routes.post("/api/live/locate")
     async def live_locate(request):
@@ -5836,7 +5862,7 @@ def create_app(fake: Fake) -> web.Application:
             return refused
         await asyncio.sleep(LIVE_LOOK_SECONDS / 2)
         fake.live_looking_until = 0.0
-        return web.json_response(live_now())
+        return web.json_response(live_now(request))
 
     @routes.post("/__preview/live")
     async def live_preview(request):

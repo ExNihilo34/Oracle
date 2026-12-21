@@ -49,11 +49,38 @@ export const T = Object.freeze({
     manual: 'Oracle uses the place you type here. An address gives the best results for places near you.',
     off: 'The model asks for a place when it needs one.',
   },
+  // On another device than the PC nothing can be chosen, so the words say what the PC uses: its
+  // own place, for every device (a phone that travels is somewhere else).
+  modeDescAway: {
+    auto: 'Oracle uses one location for every device. When you are somewhere else, say where in your message.',
+    manual: 'Oracle uses one location for every device. When you are somewhere else, say where in your message.',
+    off: 'Oracle doesn’t use a location. The model asks for a place when it needs one.',
+  },
   services: (host, here = true) => `Lookups go straight from ${here ? `this ${host}` : `the ${host} running Oracle`} to free public services, with no account: Open-Meteo and the US National Weather Service (weather), OpenStreetMap, Photon, OSRM and BigDataCloud (places and directions), Bing News and Google News (headlines), ESPN (scores), Frankfurter, ExchangeRate-API, Coinbase, CoinGecko and Yahoo Finance (money). A service sees what was asked for, such as a place or a team, and your internet address, as when you browse. Finding your location automatically asks one more service (ipwho.is, or GeoJS, ipapi.is, ifconfig.co or ipinfo.io when it doesn’t answer) which town your connection is in.`,
   needs: 'Needs a model that can use tools and a context size of 12K or more. Project chats and threads don’t use it.',
   pcOnly: (host) => `You can change these on the ${host} running Oracle.`,
   linked: (name) => `The chats shown here are kept on ${name || 'another machine'}, so they use its location and its settings for live information, not these.`,
 });
+
+/** The line under "Your location" for a way of finding it. `here`: the page is on the PC itself. */
+export function modeText(mode, here = true) {
+  const known = LOCATION_MODES.some((m) => m.value === mode) ? mode : 'auto';
+  return (here ? T.modeDesc : T.modeDescAway)[known];
+}
+
+/**
+ * Whether live information is on, and how the place is found, as the page shows them: {on, mode}.
+ * The PC's own page goes by its settings, which change there first. Another device can't change
+ * them, and its copy may be older than what the PC just said it uses (`live`, GET
+ * /api/live/status), so there the PC's word counts.
+ */
+export function inUse(live, settings, here = true) {
+  const known = (mode) => LOCATION_MODES.some((m) => m.value === mode);
+  const mine = known(settings?.location) ? settings.location : 'auto';
+  if (here || !live || typeof live !== 'object') return { on: settings?.liveInfo === true, mode: mine };
+  const on = live.enabled === true;
+  return { on, mode: on && known(live.mode) ? live.mode : mine };
+}
 
 /**
  * The setting locationPlace as the PC stores it: on one line, single spaces. null when it is too
