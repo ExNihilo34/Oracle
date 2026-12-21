@@ -60,15 +60,24 @@ NOT_WHILE_LINKED = ("screen",)
 @dataclass(frozen=True)
 class HomeLink:
     """Where this Oracle reaches the home's: ``url`` (127.0.0.1, the relay of the machine link),
-    the ``token`` of the paired device it is there, and the home's ``id`` and ``name``."""
+    the ``token`` of the paired device it is there, and the home's ``id`` and ``name``.
+    ``me``: this machine's own id (its models are in the home's list under its key)."""
 
     id: str
     name: str
     url: str
     token: str
+    me: str = ""
 
     def headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token}"}
+
+
+def _own_id(link: Any) -> str:
+    """This machine's id, from its machine link ("" if it can't be told)."""
+    store = getattr(getattr(link, "cluster", None), "store", None)
+    value = getattr(store, "id", "")
+    return value if isinstance(value, str) else ""
 
 
 MAX_CHAIN = 8  # machines named in Status.sync.chain
@@ -138,7 +147,8 @@ class HomeSync:
         link = self._links().get(hid)
         if link is None or not link.shares_chats():
             return None
-        return HomeLink(id=hid, name=link.helper.name, url=f"http://127.0.0.1:{link.home_port}", token=link.home_token)
+        return HomeLink(id=hid, name=link.helper.name, url=f"http://127.0.0.1:{link.home_port}", token=link.home_token,
+                        me=_own_id(link))
 
     def link(self) -> Optional[HomeLink]:
         """The home, while its chats are shown here (its status is being followed), else None."""

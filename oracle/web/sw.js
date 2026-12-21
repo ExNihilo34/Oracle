@@ -43,6 +43,7 @@ const SHELL = [
   '/assets/ui/memorystate.js',
   '/assets/ui/monitor.js',
   '/assets/ui/monitorstate.js',
+  '/assets/ui/modelline.js',
   '/assets/ui/lessonsstate.js',
   '/assets/ui/lessons.js',
   '/assets/ui/memory.js',

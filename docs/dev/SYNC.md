@@ -19,7 +19,10 @@ can conflict: there is one copy of each chat, on the home, and every device look
 
 * **Pairing** is the Machines pairing of Oracle 2.9: the PC pairs with the Mac mini (Add a
   machine, the 6-digit code). No new codes or keys.
-* **The token.** The first time the PC asks for its status, the Mac mini makes a paired device
+* **The token.** The PC's status question says whether it shows the Mac mini's chats
+  (`"chats": true`, Oracle 3.1.1; `Cluster.user_chats` on the Mac mini, which is what "Shown now
+  on" lists). A PC that says `false` gets no device; one that doesn't say (before 3.1.1) is
+  treated as before. The first time the PC asks with `true`, the Mac mini makes a paired device
   "Gaming PC (Oracle)" in its devices list (`App._home_for_machine`) and sends its token in the
   signed status answer, sealed with the pairing secret (`seal_router_key(..., HOME_KEY_INFO)`).
   Removing that device on the Mac mini's Devices page, or removing the PC on its Machines page,
@@ -32,6 +35,8 @@ can conflict: there is one copy of each chat, on the home, and every device look
 * **Which requests go home** (`oracle.gateway.linked.shared`): chats (also sending, the live
   stream of a reply, search, screenshots of a run, answers to a step), projects and their files,
   artifacts, memory, lessons, reminders, work folders, the model list and choosing the model.
+  The model list comes back with `where` on each model (`linked.where_models_run`, 3.1.1): the
+  home's own models run on the home, and this machine's (in the home's list under its key) here.
   Everything about the machine itself stays local: settings, llama.cpp, downloading and finding
   models, updates, machines, voice typing, Oracle's voice, screen control, devices, status.
   The request passes the local gateway's own checks first, so a phone paired with the PC reaches

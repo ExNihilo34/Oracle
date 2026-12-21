@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import re
 from typing import Any, Optional
@@ -69,6 +70,31 @@ def shared(method: str, path: str) -> bool:
     return any(path == p or path.startswith(p + "/") for p in _SHARED_PREFIXES)
 
 
+def where_models_run(models: Any, link: Any) -> Any:
+    """The home's model list (``GET /api/models``) as this machine sees it (Oracle 3.1.1): each
+    model gets ``where``, the machine it runs on as seen from here (``{"id": key, "name"}``), or
+    None for this machine's own. Over there the home's models are its own and this machine's are
+    another machine's; without this the home's were shown as "This PC" here, and this machine's
+    under its own name."""
+    if not isinstance(models, list):
+        return models
+    from oracle.engines import machine_key  # (here: oracle.engines imports much of Oracle)
+
+    home = {"id": machine_key(getattr(link, "id", "")), "name": getattr(link, "name", "") or "Another machine"}
+    me = machine_key(getattr(link, "me", "") or "")
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        mc = m.get("machine") if m.get("source") == "machine" and isinstance(m.get("machine"), dict) else None
+        if mc is None:
+            m["where"] = dict(home)
+        elif me and mc.get("id") == me:
+            m["where"] = None
+        else:
+            m["where"] = mc
+    return models
+
+
 def hops(request: web.BaseRequest) -> int:
     value = request.headers.get(HOPS_HEADER, "")
     return int(value) if _HOPS_RE.match(value) else 0
@@ -116,6 +142,8 @@ class Forwarder:
             if on_down is not None:
                 on_down()
             raise UserError(f"{link.name} can't be reached right now. Try again in a moment.", 503) from exc
+        if request.method == "GET" and raw == "/api/models" and upstream.status == 200:
+            return await self._models(upstream, link)
         complete = False
         try:
             resp = web.StreamResponse(status=upstream.status, reason=upstream.reason or None)
@@ -140,3 +168,24 @@ class Forwarder:
                 upstream.release()
             else:
                 upstream.close()
+
+    async def _models(self, upstream: aiohttp.ClientResponse, link: Any) -> web.Response:
+        """The home's model list, each model marked with where it runs as seen from here."""
+        try:
+            raw = await upstream.read()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise UserError(f"{link.name} can't be reached right now. Try again in a moment.", 503) from exc
+        finally:
+            upstream.release()
+        try:
+            data = json.loads(raw.decode("utf-8")) if upstream.headers.get("Content-Encoding", "identity") == "identity" else None
+        except (UnicodeDecodeError, ValueError):
+            data = None
+        if data is None:  # (not what Oracle answers: passed on as it is)
+            return web.Response(body=raw, status=upstream.status,
+                                content_type=upstream.content_type or "application/json")
+        if isinstance(data, dict) and isinstance(data.get("models"), list):
+            where_models_run(data["models"], link)
+        else:
+            where_models_run(data, link)
+        return web.json_response(data, headers={"Cache-Control": "no-store"})

@@ -140,7 +140,19 @@ async def no_restart(app: App, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 # ---------------------------------------------------------------------------
 
 
-async def test_downloaded_model_gets_a_section_only_for_load_options(make_app) -> None:
+def fake_download(cache: Path, model_id: str) -> Path:
+    """The file llama.cpp's Hugging Face cache holds for a downloaded "user/repo:QUANT"."""
+    repo, _, quant = model_id.partition(":")
+    user, _, name = repo.partition("/")
+    f = cache / f"models--{user}--{name}" / "snapshots" / "abc" / f"{name}-{quant}.gguf"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b"GGUF")
+    return f
+
+
+async def test_downloaded_model_gets_a_section_only_for_load_options(make_app, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("LLAMA_CACHE", str(tmp_path / "hub"))
+    fake_download(tmp_path / "hub", DOWNLOAD)
     app = (await make_app(backend="cuda")).app
     app.config.update(lambda c: c["models"].__setitem__(
         DOWNLOAD, {"temperature": 0.2, "topK": 20, "contextSize": 0, "systemPrompt": "Be nice"}))
@@ -151,6 +163,25 @@ async def test_downloaded_model_gets_a_section_only_for_load_options(make_app) -
         DOWNLOAD, {"contextSize": 8192, "gpuLayers": "all", "thinking": "off", "temperature": 0.2}))
     app._write_presets()
     assert read_presets(app)[DOWNLOAD] == {"c": "8192", "n-gpu-layers": "all", "reasoning": "off"}
+
+
+async def test_no_section_for_a_downloaded_model_whose_files_are_gone(make_app, tmp_path, monkeypatch) -> None:
+    # The files were moved or deleted by hand: a section would keep llama.cpp listing the model,
+    # and loading it would quietly download it all again (Oracle 3.1.1).
+    monkeypatch.setenv("LLAMA_CACHE", str(tmp_path / "hub"))
+    (tmp_path / "hub").mkdir()
+    app = (await make_app(backend="cuda")).app
+    app.config.update(lambda c: c["models"].__setitem__(DOWNLOAD, {"contextSize": 8192}))
+    app._write_presets()
+    assert DOWNLOAD not in read_presets(app)
+    # ...but one on its way gets its settings, and so does one that is back.
+    app._downloads[DOWNLOAD] = {"id": DOWNLOAD, "state": "downloading"}
+    app._write_presets()
+    assert read_presets(app)[DOWNLOAD]["c"] == "8192"
+    app._downloads.clear()
+    fake_download(tmp_path / "hub", DOWNLOAD)
+    app._write_presets()
+    assert read_presets(app)[DOWNLOAD]["c"] == "8192"
 
 
 @pytest.mark.parametrize("backend", ["cuda", "cpu"])
