@@ -49,7 +49,7 @@ from oracle.websearch import (
     parse_wikipedia,
     startpage_form,
 )
-from tests.fakes_live import bing_card, bing_page
+from tests.fakes_live import bing_card, bing_home_card, bing_home_page, bing_page
 from tests.fakes_tools import LocalSite, closed_port
 
 FIXTURES = Path(__file__).parent / "fixtures" / "web"
@@ -227,6 +227,26 @@ def test_bing_news_own_page_in_place_of_its_feed_is_read_too() -> None:
     ]
     with pytest.raises(ValueError):
         parse_bing_news(bing_page())  # (the page without an article)
+
+
+def test_bing_news_home_page_in_place_of_its_feed_is_read_too() -> None:
+    """For "top stories" or "headlines" Bing News sends its home page: its articles count, each
+    with who published it and, where the page has one, a sentence of the article."""
+    page = bing_home_page(
+        bing_home_card("City council passes the budget", "https://times.example.com/budget", source="Example Times"),
+        bing_home_card("Back to Bing", "https://www.bing.com/news/search?q=more"),
+        listed=(bing_home_card("The port reopens", "https://herald.example.org/port", source="Coast Herald",
+                               text="Ships were let in <b>again</b> on Sunday &amp; Monday."),
+                bing_home_card("A story nobody signed", "https://blog.example.io/unsigned", source="", age="",
+                               text="Only a sentence.")))
+    assert parse_bing_news(page) == [
+        Hit("City council passes the budget", "https://times.example.com/budget", "Example Times"),
+        Hit("The port reopens", "https://herald.example.org/port",
+            "Coast Herald: Ships were let in again on Sunday & Monday."),
+        Hit("A story nobody signed", "https://blog.example.io/unsigned", "Only a sentence."),
+    ]
+    with pytest.raises(ValueError):
+        parse_bing_news(bing_home_page())  # (the page without an article)
 
 
 def test_an_empty_feed_is_an_answer() -> None:

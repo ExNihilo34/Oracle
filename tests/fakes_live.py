@@ -584,6 +584,50 @@ def bing_page(*cards: str, words: str = "business news") -> bytes:
             '<div class="rms_iac" data-title="Not an article" data-class="rms_img"></div></div>').encode()
 
 
+def bing_home_card(title: str, url: str, *, source: str = "Example News", age: str = "1h", text: str = "") -> str:
+    """One article as Bing News' home page writes it (what it sends in place of its feed for
+    "top stories" and "headlines"): a link to the article itself, and inside it a picture, the
+    publisher with the article's age after a dot, the headline and, on some cards, a sentence of
+    the article."""
+    name, link, by = html_escape(title, quote=True), html_escape(url, quote=True), html_escape(source, quote=True)
+    dated = f'<span class="b_secondaryText">&nbsp;&#0183;&#32;{escape(age)}</span>' if age else ""
+    logo = ('<div class="rms_iac" style="height:16px;line-height:16px;width:16px;" '
+            f'data-title="{by}" data-width="16" data-height="16" data-data-priority="2" data-class="pubimg rms_img" '
+            'data-src="https://www.bing.com/th?id=ODF.x&amp;pid=news&amp;w=16&amp;h=16"></div>')
+    cite = f'<cite title="{by}"><span class="na_footer_name">{escape(source)}</span>{dated}</cite>'
+    sentence = f'<div class="news_snpt" title="{html_escape(text, quote=True)}">{escape(text)}</div>' if text else ""
+    return (f'<a class="news_fbwcard wimg{"" if text else " nosnp"}" target="_blank" href="{link}" '
+            'h="ID=news,5001.1"><div class="citm_img" tabindex="-1"><div class="citm_img_inner">'
+            f'<img title="{name}" width="300" height="200" src="/th?id=OVFT.x&amp;pid=News"/></div></div>'
+            '<div class="citm_cap"><div class="citm_t"><div class="news_footer ns_pub_area morespace">'
+            f'<div class="publogo nowrap" data-priority="2">{logo}{cite if source or age else ""}</div></div>'
+            f'<div class="na_t news_title" tabindex="-1" title="{name}">{escape(title)}</div></div>{sentence}'
+            '<div class="news_eae_container b_hide VNextCard" data-src="/news/eae?x=1" data-iid="" '
+            'data-type="VNextCard"\n        data-source="VERPBrowse"></div></div></a>')
+
+
+def bing_home_page(*cards: str, listed: tuple[str, ...] = ()) -> bytes:
+    """Bing News' home page, as a program gets it: the first articles two to a slide in a row of
+    slides, the ``listed`` ones below, each in a wrapper that carries the headline again. The
+    styles and a script around them name the section pages' cards without holding one."""
+    slides = "".join('<div class="slide" data-dataurl data-rinterval data-appns="news" data-k="5258.1"  data-tag '
+                     f'style tabindex data-mini role="listitem"><div class="news-hl-col">{"".join(cards[at:at + 2])}'
+                     "</div></div>" for at in range(0, len(cards), 2))
+    below = "".join('<div class="rns_card vnext-card"\n            url="https://news.example.com/again" '
+                    'data-priority="2" data-title="The headline once more"><div class="na_card_wrp rns_card_wrp" '
+                    f'data-priority="">{card}</div></div>' for card in listed)
+    return ('<script type="text/javascript" nonce="bm9uY2U=" >"use strict";//<![CDATA[\r\n_G.BCT=new Date;\r\n'
+            '//]]></script><style type="text/css">.news-card{margin:0}.news-card .title{color:#111}'
+            ".news_fbwcard{display:block}</style>"
+            '<div class="b_slidesContainer"><div class="b_viewport"><div class="b_slidebar" role="list" '
+            f'aria-label="Top stories">{slides}</div></div></div>{below}'
+            '<h2 class=" feed-main-title more-newsTitle b_hide">More news</h2><div class="mainfeed"></div>'
+            '<div class="news_nomore b_hide"></div>'
+            '<script type="text/javascript">var cards=document.querySelectorAll(".news-card");</script>'
+            '<footer class="b_footer"><div><ul><li><a href="/privacy">Privacy</a></li></ul></div></footer>'
+            "</body></html>").encode()
+
+
 def google_feed(*items: str, title: str = "Top stories - Google News") -> bytes:
     return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><rss version="2.0" '
             'xmlns:media="http://search.yahoo.com/mrss/"><channel><generator>NFE/5.0</generator>'
