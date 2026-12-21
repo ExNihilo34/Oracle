@@ -10,7 +10,8 @@ this PC is.
   OpenStreetMap, or from Zippopotam where OpenStreetMap's is missing or lies in another town.
   A state, a province or a nation of the United Kingdom named by itself ("Florida") is no
   place with a weather or a clock: its largest city answers for it, and the place says so
-  (``Place.instead_of``).
+  (``Place.instead_of``). A country named by itself ("Japan") is answered by its capital in
+  the same way; ``whole(place)`` tells the two apart.
 * ``Geo.reverse(lat, lon)``: the town at a point.
 * ``Geo.locate_ip()``: roughly where this PC is, from the address it has on the internet. Five
   services are tried in turn; each is sent nothing but the request itself.
@@ -42,7 +43,8 @@ from zoneinfo import ZoneInfo
 from oracle.live.net import Fetcher, LiveError
 
 __all__ = [
-    "Geo", "Locator", "Place", "clean_place", "compass", "haversine_km", "is_here", "parse_coords", "zone",
+    "Geo", "Locator", "Place", "clean_place", "compass", "haversine_km", "is_here", "parse_coords", "whole",
+    "with_article", "zone",
 ]
 
 log = logging.getLogger(__name__)
@@ -55,6 +57,15 @@ NEAR_FACTOR = 20  # a near place wins over a far one of the same name up to this
 BIG_TOWN = 100_000  # people: a town this big can be meant by its name in another language
 NAMESAKE_TOWN = 20_000  # people: a town of a state's name this big can be meant instead of the state
 CODE_TOWN_KM = 5.0  # a postal code's own point this close to the centre of a town is in that town
+SMALL_TOWN = 10_000  # people: a smaller place far from the user can share its name with a landmark
+SAME_SPOT_KM = 30.0  # two services that put a name this close together mean the same place
+NEXT_DOOR_KM = 5.0  # this close to a place, a thing is in its time zone
+# How well known OpenStreetMap's search says a thing is, from 0 to 1 (seen on a real PC: the White
+# House 0.70, the Eiffel Tower 0.62, Wrigley Field 0.56, Golden Gate Bridge 0.54; a village 0.31
+# to 0.46; a bookshop 0.16; a street 0.05; a restaurant 0.00).
+FAMOUS = 0.5  # this well known: it outshines a small town of the same name far away
+NOTABLE = 0.3  # this well known: a real place or sight, not a shop that happens to have the name
+SECOND_OPINION_SECONDS = 6.0  # how long a second opinion may take (the first answer is in hand)
 
 OPEN_METEO_GEOCODE = "https://geocoding-api.open-meteo.com/v1/search"
 OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast"
@@ -138,6 +149,64 @@ _COUNTRY_ALIASES = {
     "burma": "MM", "laos": "LA", "syria": "SY", "iran": "IR", "tanzania": "TZ", "bolivia": "BO", "venezuela": "VE",
     "moldova": "MD", "brunei": "BN", "cape verde": "CV", "swaziland": "SZ", "east timor": "TL", "palestine": "PS",
 }
+# The capital of every country, and of the territories people name like one. It answers for a
+# country named by itself as the largest city does for a state: the middle of a country is a
+# desert, a mountain or the sea. (Left out on purpose: the places whose capital is in dispute,
+# and the lands without a town. They are answered at their middle, and the answer says so.)
+_CAPITALS = {
+    "AD": "Andorra la Vella", "AE": "Abu Dhabi", "AF": "Kabul", "AG": "Saint John's", "AI": "The Valley",
+    "AL": "Tirana", "AM": "Yerevan", "AO": "Luanda", "AR": "Buenos Aires", "AS": "Pago Pago", "AT": "Vienna",
+    "AU": "Canberra", "AW": "Oranjestad", "AX": "Mariehamn", "AZ": "Baku", "BA": "Sarajevo", "BB": "Bridgetown",
+    "BD": "Dhaka", "BE": "Brussels", "BF": "Ouagadougou", "BG": "Sofia", "BH": "Manama", "BI": "Gitega",
+    "BJ": "Porto-Novo", "BL": "Gustavia", "BM": "Hamilton", "BN": "Bandar Seri Begawan", "BO": "Sucre",
+    "BR": "Brasilia", "BS": "Nassau", "BT": "Thimphu", "BW": "Gaborone", "BY": "Minsk", "BZ": "Belmopan",
+    "CA": "Ottawa", "CD": "Kinshasa", "CF": "Bangui", "CG": "Brazzaville", "CH": "Bern", "CI": "Yamoussoukro",
+    "CK": "Avarua", "CL": "Santiago", "CM": "Yaounde", "CN": "Beijing", "CO": "Bogota", "CR": "San Jose",
+    "CU": "Havana", "CV": "Praia", "CW": "Willemstad", "CY": "Nicosia", "CZ": "Prague", "DE": "Berlin",
+    "DJ": "Djibouti", "DK": "Copenhagen", "DM": "Roseau", "DO": "Santo Domingo", "DZ": "Algiers", "EC": "Quito",
+    "EE": "Tallinn", "EG": "Cairo", "ER": "Asmara", "ES": "Madrid", "ET": "Addis Ababa", "FI": "Helsinki",
+    "FJ": "Suva", "FK": "Stanley", "FM": "Palikir", "FO": "Torshavn", "FR": "Paris", "GA": "Libreville",
+    "GB": "London", "GD": "Saint George's", "GE": "Tbilisi", "GF": "Cayenne", "GG": "Saint Peter Port",
+    "GH": "Accra", "GI": "Gibraltar", "GL": "Nuuk", "GM": "Banjul", "GN": "Conakry", "GP": "Basse-Terre",
+    "GQ": "Malabo", "GR": "Athens", "GT": "Guatemala City", "GU": "Hagatna", "GW": "Bissau", "GY": "Georgetown",
+    "HK": "Hong Kong", "HN": "Tegucigalpa", "HR": "Zagreb", "HT": "Port-au-Prince", "HU": "Budapest",
+    "ID": "Jakarta", "IE": "Dublin", "IM": "Douglas", "IN": "New Delhi", "IQ": "Baghdad", "IR": "Tehran",
+    "IS": "Reykjavik", "IT": "Rome", "JE": "Saint Helier", "JM": "Kingston", "JO": "Amman", "JP": "Tokyo",
+    "KE": "Nairobi", "KG": "Bishkek", "KH": "Phnom Penh", "KI": "Tarawa", "KM": "Moroni", "KN": "Basseterre",
+    "KP": "Pyongyang", "KR": "Seoul", "KW": "Kuwait City", "KY": "George Town", "KZ": "Astana", "LA": "Vientiane",
+    "LB": "Beirut", "LC": "Castries", "LI": "Vaduz", "LK": "Colombo", "LR": "Monrovia", "LS": "Maseru",
+    "LT": "Vilnius", "LU": "Luxembourg", "LV": "Riga", "LY": "Tripoli", "MA": "Rabat", "MC": "Monaco",
+    "MD": "Chisinau", "ME": "Podgorica", "MF": "Marigot", "MG": "Antananarivo", "MH": "Majuro", "MK": "Skopje",
+    "ML": "Bamako", "MM": "Naypyidaw", "MN": "Ulaanbaatar", "MO": "Macau", "MP": "Saipan", "MQ": "Fort-de-France",
+    "MR": "Nouakchott", "MT": "Valletta", "MU": "Port Louis", "MV": "Male", "MW": "Lilongwe", "MX": "Mexico City",
+    "MY": "Kuala Lumpur", "MZ": "Maputo", "NA": "Windhoek", "NC": "Noumea", "NE": "Niamey", "NF": "Kingston",
+    "NG": "Abuja", "NI": "Managua", "NL": "Amsterdam", "NO": "Oslo", "NP": "Kathmandu", "NR": "Yaren",
+    "NU": "Alofi", "NZ": "Wellington", "OM": "Muscat", "PA": "Panama City", "PE": "Lima", "PF": "Papeete",
+    "PG": "Port Moresby", "PH": "Manila", "PK": "Islamabad", "PL": "Warsaw", "PM": "Saint-Pierre",
+    "PN": "Adamstown", "PR": "San Juan", "PT": "Lisbon", "PW": "Ngerulmud", "PY": "Asuncion", "QA": "Doha",
+    "RE": "Saint-Denis", "RO": "Bucharest", "RS": "Belgrade", "RU": "Moscow", "RW": "Kigali", "SA": "Riyadh",
+    "SB": "Honiara", "SC": "Victoria", "SD": "Khartoum", "SE": "Stockholm", "SG": "Singapore", "SH": "Jamestown",
+    "SI": "Ljubljana", "SJ": "Longyearbyen", "SK": "Bratislava", "SL": "Freetown", "SM": "San Marino",
+    "SN": "Dakar", "SO": "Mogadishu", "SR": "Paramaribo", "SS": "Juba", "ST": "Sao Tome", "SV": "San Salvador",
+    "SX": "Philipsburg", "SY": "Damascus", "SZ": "Mbabane", "TC": "Cockburn Town", "TD": "N'Djamena",
+    "TG": "Lome", "TH": "Bangkok", "TJ": "Dushanbe", "TL": "Dili", "TM": "Ashgabat", "TN": "Tunis",
+    "TO": "Nuku'alofa", "TR": "Ankara", "TT": "Port of Spain", "TV": "Funafuti", "TW": "Taipei", "TZ": "Dodoma",
+    "UA": "Kyiv", "UG": "Kampala", "US": "Washington", "UY": "Montevideo", "UZ": "Tashkent", "VA": "Vatican City",
+    "VC": "Kingstown", "VE": "Caracas", "VG": "Road Town", "VI": "Charlotte Amalie", "VN": "Hanoi",
+    "VU": "Port Vila", "WF": "Mata-Utu", "WS": "Apia", "XK": "Pristina", "YE": "Sanaa", "YT": "Mamoudzou",
+    "ZA": "Pretoria", "ZM": "Lusaka", "ZW": "Harare",
+}
+# The countries whose clocks do not all show the same time, by the time zone tables (the ones
+# with towns; Kazakhstan's clocks have agreed since 2024).
+SEVERAL_CLOCKS = frozenset({"AU", "BR", "CA", "CD", "CL", "CN", "EC", "ES", "FM", "GL", "ID", "KI", "MN", "MX",
+                            "NZ", "PF", "PG", "PT", "RU", "UA", "US"})
+# The countries and territories that are one city: nothing needs saying when the city answers.
+_CITY_STATES = frozenset({"GI", "HK", "MC", "MO", "SG", "VA"})
+# GeoNames' kinds of country ("PCLH" is one that is no more: the Soviet Union).
+_COUNTRY_KINDS = frozenset({"PCL", "PCLD", "PCLF", "PCLI", "PCLIX", "PCLS"})
+# Names that are said with "the" in a sentence: "the United States", "the Northern Territory".
+_ARTICLE = re.compile(r"\b(?:Islands|Isle|Republic|Kingdom|States|Emirates|Territory|Territories|Netherlands|"
+                      r"Philippines|Bahamas|Maldives|Seychelles|Comoros|Gambia)\b")
 # Words for "where the user is": a tool that is given one of them uses the user's own place.
 _HERE = frozenset({
     "here", "near me", "nearby", "near here", "around me", "around here", "me", "my location", "my place",
@@ -152,6 +221,7 @@ _COORDS = re.compile(r"\s*\(?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?\s*([NSns])?\s*[,;
 # A postal code of digits only ("60601", "60601-1234", "2000", "110001"): which country it is in
 # can't be told from the code, so the user's country decides.
 _DIGIT_CODE = re.compile(r"(\d{4,6})(?:-\d{4})?")
+_METRO = re.compile(r"\s+metropolitan\s+area$", re.IGNORECASE)
 _HOUSE = re.compile(r"\d+[a-z]?\s+\S|\S\s+\d+[a-z]?$|\d+\s*(?:st|nd|rd|th)\b", re.IGNORECASE)
 # A street by its last word ("Baker Street", "5th Ave", "Hauptstraße") or its first ("Rue de Rivoli").
 _STREET_END = re.compile(r"(?:\s(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|hwy|highway|way|"
@@ -177,11 +247,11 @@ class Place:
     country: str = ""
     country_code: str = ""  # two letters, upper case; "" when not known
     timezone: str = ""  # IANA name; "" when the geocoder did not say
-    kind: str = "city"  # "city" | "postcode" | "address" | "poi" | "area" | "coords" | "ip"
+    kind: str = "city"  # "city" | "postcode" | "address" | "poi" | "area" | "country" | "coords" | "ip"
     postcode: str = ""
     detail: str = ""  # the street address of a landmark or address
     source: str = ""  # the id of the service that found it
-    instead_of: str = ""  # the state or province that was asked for, when this is its largest city
+    instead_of: str = ""  # the state or country that was asked for, when this is its largest city or capital
 
     def label(self) -> str:
         """"Chicago, Illinois, United States": the names from small to large, none twice."""
@@ -370,6 +440,8 @@ class Geo:
                     errors.append(exc)
                 continue
             if place is not None:
+                if place.kind == "country":  # ("Japan": its capital answers for it)
+                    return await self._capital(place.country_code, place.name) or place
                 return place
             answered = True
         if answered or not errors:
@@ -397,27 +469,42 @@ class Geo:
         point comes from OpenStreetMap; where that is missing or lies in another town (it has
         a few such), from Zippopotam. Without either, the centre of the town it is."""
         town: Place | None = None
+        reach = CODE_TOWN_KM
+        listed = False  # Open-Meteo answered: it knows the code or it does not
         try:
             rows = [r for r in await self._open_meteo_rows(code, country) if code in (r.get("postcodes") or ())]
             town = _open_meteo_place(rows[0], kind="postcode", postcode=code) if rows else None
+            reach = _town_reach(rows[0]) if rows else reach
+            listed = True
         except LiveError as exc:
             errors.append(exc)
         where = country or (town.country_code if town is not None else "")
+        waiting: Place | None = None  # the map's point for a code that needs a second witness
         for find in (self._code_by_nominatim, self._code_by_zippopotam):
             try:
                 spot, names = await find(code, where)
             except LiveError as exc:
-                if exc.kind != "notfound" and town is None:  # (with a town known, its centre will do)
+                if exc.kind == "notfound":
+                    waiting = None  # (the second witness has no such code either)
+                elif town is None and waiting is None:  # (with a town known, its centre will do)
                     errors.append(exc)
                 continue
             if spot is None:
                 continue
             if town is None:
-                return spot
-            if _norm(town.name) in names or \
-                    haversine_km(town.lat, town.lon, spot.lat, spot.lon) <= CODE_TOWN_KM:
+                # Open-Meteo lists the codes of the United States. One it does not know and the
+                # map has needs somebody else to know it too: the map holds a few codes that
+                # do not exist (99999, somewhere in Ohio).
+                if listed and waiting is None and spot.source == "nominatim" and spot.country_code == "US":
+                    waiting, where = spot, "US"
+                    continue
+                return waiting or spot
+            far = haversine_km(town.lat, town.lon, spot.lat, spot.lon)
+            # A point under the town's own name counts as far out as a town of that size
+            # reaches (GeoNames puts 00501 of Holtsville, New York, 36 km east of Holtsville).
+            if far <= CODE_TOWN_KM or (_norm(town.name) in names and far <= reach):
                 return replace(town, lat=spot.lat, lon=spot.lon, source=spot.source)
-        return town
+        return town or waiting
 
     async def _code_by_nominatim(self, code: str, country: str) -> tuple[Place | None, set[str]]:
         """(the code's own point, the names of the towns and districts around it)."""
@@ -467,6 +554,21 @@ class Geo:
                 if city is not None:
                     return city
         picked = _pick_row(rows, head, qualifiers, near, strict=False)
+        # A country named by itself, in the geocoder's words ("Japan") or in other ones ("USA",
+        # "Holland"): its capital answers, unless a town of that name is near the user (Holland
+        # in Michigan, Lebanon in Pennsylvania).
+        other_name = _COUNTRY_ALIASES.get(_norm(query), "")
+        if other_name or (picked is not None and _is_country_row(picked)):
+            town = _town_near(rows, head, near)
+            if town is not None:
+                picked = town
+            else:
+                capital = await self._capital(other_name) if other_name else None
+                if capital is not None:
+                    return capital
+                if picked is not None and _is_country_row(picked):
+                    return _open_meteo_place(picked, kind="country")  # (``geocode`` asks for its capital)
+        doubt = ""
         if picked is None:
             # "Austin TX", "Paris France", or a comma form the geocoder did not take: ask for
             # the name alone and keep the rows the rest of the words fit.
@@ -475,7 +577,52 @@ class Geo:
                 picked = _pick_row(rows, name, rest, near, strict=True)
                 if picked is not None:
                     break
-        return _open_meteo_place(picked) if picked is not None else None
+        elif not qualifiers:
+            doubt = _doubt(picked, head, near)
+        place = _open_meteo_place(picked) if picked is not None else None
+        if place is not None and doubt:
+            place = await self._second_opinion(query, place, near, doubt)
+        return place
+
+    async def _second_opinion(self, query: str, place: Place, near: Place | None, doubt: str) -> Place:
+        """What OpenStreetMap's search makes of a bare name for which Open-Meteo's answer is in
+        doubt (see ``_doubt``). Open-Meteo knows towns; OpenStreetMap also knows what is no
+        town: "Central Park" is a park in New York before it is a hamlet in Washington State,
+        and "Louvre" a museum, not the town of Louvres. Open-Meteo's own answer stands when
+        OpenStreetMap has nothing of that name that is better known, or cannot be asked."""
+        try:
+            rows = await self._nominatim_rows(query, near, timeout=SECOND_OPINION_SECONDS)
+        except LiveError:
+            return place
+        said = _norm(query)
+        words = set(said.split())
+
+        def known(row: dict) -> float:
+            return _number(row.get("importance")) or 0.0
+
+        if doubt == "small":
+            # Of the things called just that (or that and more: "Yosemite National Park"), the
+            # best known one: when it is famous and somewhere else, it is what the words mean.
+            named = [row for row in rows if _norm(row.get("name")) == said
+                     or _norm(row.get("name")).startswith(said + " ")]
+            for row in sorted(named, key=known, reverse=True):
+                other = nominatim_place(row)
+                if other is None:
+                    continue
+                same = haversine_km(place.lat, place.lon, other.lat, other.lon) <= SAME_SPOT_KM
+                return other if known(row) >= FAMOUS and not same else place
+            return place
+        # No town has the name itself: the first thing with the words in its name that is a real
+        # place or sight is what they mean.
+        for row in rows:
+            if not words <= set(_norm(row.get("name")).split()):
+                continue
+            other = nominatim_place(row) if known(row) >= NOTABLE else None
+            if other is None:
+                continue
+            beside = haversine_km(place.lat, place.lon, other.lat, other.lon) <= NEXT_DOOR_KM
+            return replace(other, timezone=place.timezone) if beside else other
+        return place
 
     async def _largest_city(self, state: _State) -> Place | None:
         """The largest city of a state, as the place that answers for the state."""
@@ -485,6 +632,28 @@ class Geo:
         place = _open_meteo_place(picked) if picked is not None else None
         return replace(place, instead_of=state.name) if place is not None else None
 
+    async def _capital(self, code: str, name: str = "") -> Place | None:
+        """The capital of the country with this code, as the place that answers for the country
+        (None when the table has none for it, or Open-Meteo cannot be asked or does not find
+        it). ``name``: what the country is called; Open-Meteo's own name for it when not given."""
+        capital = _CAPITALS.get(code)
+        if not capital:
+            return None
+        try:
+            rows = await self._open_meteo_rows(capital, code, count=20)
+        except LiveError:
+            return None
+        rows = [row for row in rows if _code(row.get("country_code")) == code]
+        seats = [row for row in rows if str(row.get("feature_code") or "") == "PPLC"]  # (GeoNames: a capital)
+        picked = seats[0] if seats else _pick_row(rows, capital, [], None, strict=True)
+        place = _open_meteo_place(picked) if picked is not None else None
+        if place is None:
+            return None
+        whole_name = name or place.country
+        # (Singapore, Monaco, Luxembourg: the city is the country or has its name. Nothing needs saying.)
+        same = not whole_name or code in _CITY_STATES or _norm(place.name) == _norm(whole_name)
+        return place if same else replace(place, instead_of=whole_name)
+
     async def _open_meteo_rows(self, name: str, country: str, *, count: int = 10) -> list[dict]:
         params: dict[str, Any] = {"name": name, "count": count, "language": "en", "format": "json"}
         if re.fullmatch(r"[A-Za-z]{2}", country or ""):
@@ -493,13 +662,17 @@ class Geo:
         rows = obj.get("results") if isinstance(obj, dict) else None
         return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
-    async def _by_nominatim(self, query: str, near: Place | None, country: str) -> Place | None:
+    async def _nominatim_rows(self, query: str, near: Place | None, *, timeout: float = 0.0) -> list[dict]:
         params: dict[str, Any] = {"q": query, "format": "jsonv2", "addressdetails": 1, "limit": 5,
                                   "accept-language": "en"}
         if near is not None:  # (a hint, not a fence: results outside the box still come)
             params["viewbox"] = _box(near.lat, near.lon, 150.0)
-        obj = await self._net.get_json("nominatim", NOMINATIM_SEARCH, params=params, ttl=GEOCODE_TTL)
-        rows = [row for row in obj if isinstance(row, dict)] if isinstance(obj, list) else []
+        more = {"timeout": timeout} if timeout > 0 else {}
+        obj = await self._net.get_json("nominatim", NOMINATIM_SEARCH, params=params, ttl=GEOCODE_TTL, **more)
+        return [row for row in obj if isinstance(row, dict)] if isinstance(obj, list) else []
+
+    async def _by_nominatim(self, query: str, near: Place | None, country: str) -> Place | None:
+        rows = await self._nominatim_rows(query, near)
         for row in rows if looks_like_address(query) else _named_first(rows, query):
             place = nominatim_place(row)
             if place is not None:
@@ -647,6 +820,14 @@ def _code(value: object) -> str:
     return code if re.fullmatch(r"[A-Z]{2}", code) else ""
 
 
+def _town_reach(row: dict) -> float:
+    """How many kilometres from its centre a town of this many people can still have a postal
+    code of its own: 10 for a village, 23 for 20,000 people, 30 for 100,000, 40 for a million,
+    49 for eight million (Chicago's 60640 is 14 km from the centre of Chicago)."""
+    people = _number(row.get("population")) or 0.0
+    return 10.0 + 10.0 * math.log10(max(1.0, people / 1000.0))
+
+
 def _box(lat: float, lon: float, km: float) -> str:
     """A box of ``km`` kilometres around a point, as Nominatim's ``viewbox`` (left,top,right,bottom)."""
     dlat = km / 111.0
@@ -742,6 +923,49 @@ def _namesake_meant(rows: list[dict], state: _State, near: Place | None, country
     return False
 
 
+def _is_country_row(row: dict) -> bool:
+    return str(row.get("feature_code") or "") in _COUNTRY_KINDS
+
+
+def _town_near(rows: list[dict], name: str, near: Place | None) -> dict | None:
+    """The largest town of exactly this name near the user, of a size that people who live
+    around it mean by the name (None when there is none, or nobody knows where the user is)."""
+    if near is None:
+        return None
+    wanted = _norm(name)
+    best: dict | None = None
+    for row in rows:
+        sort = str(row.get("feature_code") or "")
+        size = _number(row.get("population")) or 0.0
+        lat, lon = _number(row.get("latitude")), _number(row.get("longitude"))
+        if _norm(row.get("name")) != wanted or not sort.startswith("PPL") or size < NAMESAKE_TOWN \
+                or lat is None or lon is None or haversine_km(near.lat, near.lon, lat, lon) > NEAR_KM:
+            continue
+        if best is None or size > (_number(best.get("population")) or 0.0):
+            best = row
+    return best
+
+
+def whole(place: Place) -> str:
+    """What was asked for when a place answers for something larger than a town: "region" (a
+    state, whose largest city this is), "country" (whose capital this is; the country itself,
+    at a point in its middle, when ``place.kind`` is "country"), or "" for any other place."""
+    if place.kind == "country":
+        return "country"
+    if not place.instead_of:
+        return ""
+    state = _STATES.get(_norm(place.instead_of))
+    return "region" if state is not None and state.country == place.country_code else "country"
+
+
+def with_article(name: str) -> str:
+    """A state's or country's name as a sentence begins with it: "The United States", "Japan"."""
+    name = " ".join(name.split())
+    if not name or name.lower().startswith("the ") or _ARTICLE.search(name) is None:
+        return name
+    return f"The {name}"
+
+
 def _split_qualifiers(query: str) -> tuple[str, list[str]]:
     """("Paris", ["Texas"]) for "Paris, Texas"."""
     parts = [p.strip() for p in query.split(",") if p.strip()]
@@ -814,12 +1038,42 @@ def _pick_row(rows: list[dict], head: str, qualifiers: list[str], near: Place | 
     return top
 
 
+def _doubt(row: dict, head: str, near: Place | None) -> str:
+    """Why Open-Meteo's pick for a bare name may not be what was meant; "" when there is no
+    reason to ask anybody else.
+
+    "other": nothing has the name itself, and the pick's name only begins like it or has more
+    words ("Louvre" finds the town of Louvres, "Navy Pier" a park called Navy Pier Park). A pick
+    with quite another name is the same place in another language or by its short name
+    ("München" finds Munich, "JFK" the airport), and so is a big town: no doubt about those.
+
+    "small": the pick has the name, but it is a small place far from the user, which a sight of
+    the same name can outshine ("Central Park" finds a hamlet of 2,700 in Washington State)."""
+    size = _number(row.get("population")) or 0.0
+    name, said = _norm(row.get("name")), _norm(head)
+    if not name or not said:
+        return ""
+    if name != said:
+        alike = name.startswith(said) or set(said.split()) < set(name.split())
+        return "other" if alike and size < BIG_TOWN else ""
+    lat, lon = _number(row.get("latitude")), _number(row.get("longitude"))
+    if size >= SMALL_TOWN or lat is None or lon is None:
+        return ""
+    if near is not None and haversine_km(near.lat, near.lon, lat, lon) <= NEAR_KM:
+        return ""
+    return "small"
+
+
 def _open_meteo_place(row: dict, *, kind: str = "city", postcode: str = "") -> Place | None:
     lat, lon = _number(row.get("latitude")), _number(row.get("longitude"))
     if lat is None or lon is None or not _on_earth(lat, lon):
         return None
     tz = row.get("timezone") if zone(row.get("timezone")) is not None else ""
-    return Place(name=_one_line(row.get("name"), 80), lat=lat, lon=lon, region=_one_line(row.get("admin1"), 80),
+    name = _one_line(row.get("name"), 80)
+    if str(row.get("feature_code") or "").startswith("PPL"):
+        # (Open-Meteo calls the city of Billings, Montana, "Billings Metropolitan Area".)
+        name = _METRO.sub("", name) or name
+    return Place(name=name, lat=lat, lon=lon, region=_one_line(row.get("admin1"), 80),
                  country=_one_line(row.get("country"), 80), country_code=_code(row.get("country_code")),
                  timezone=tz, kind=kind, postcode=postcode, source="open-meteo")
 
@@ -840,8 +1094,11 @@ def nominatim_place(row: object) -> Place | None:
     category, sort = _one_line(row.get("category"), 40), _one_line(row.get("type"), 40)
     name = _one_line(row.get("name"), 100)
     town = next((_one_line(address.get(key), 80) for key in _TOWN_KEYS if _one_line(address.get(key), 80)), "")
-    if sort == "postcode" or _one_line(row.get("addresstype"), 40) == "postcode":
+    whose = _one_line(row.get("addresstype"), 40)
+    if sort == "postcode" or whose == "postcode":
         kind = "postcode"
+    elif whose == "country" and category in ("place", "boundary"):
+        kind = "country"
     elif category in ("place", "boundary") and sort in _NOMINATIM_TOWNS:
         kind = "city" if category == "place" else "area"
     elif category in ("highway", "building", "place"):
@@ -857,7 +1114,8 @@ def nominatim_place(row: object) -> Place | None:
     if not name:
         return None
     return Place(name=name, lat=lat, lon=lon,
-                 locality="" if kind in ("city", "area", "postcode") or _norm(town) == _norm(name) else town,
+                 locality="" if kind in ("city", "area", "postcode", "country") or _norm(town) == _norm(name)
+                 else town,
                  region=_one_line(address.get("state") or address.get("province") or address.get("region"), 80),
                  country=_one_line(address.get("country"), 80), country_code=_code(address.get("country_code")),
                  kind=kind, postcode=_one_line(address.get("postcode"), 16),
@@ -865,7 +1123,7 @@ def nominatim_place(row: object) -> Place | None:
                  source="nominatim")
 
 
-_PHOTON_TOWNS = {"city", "district", "locality", "county", "state", "country"}
+_PHOTON_TOWNS = {"city", "district", "locality", "county", "state"}
 
 
 def photon_place(feature: object) -> Place | None:
@@ -887,13 +1145,18 @@ def photon_place(feature: object) -> Place | None:
     name = _one_line(props.get("name"), 100) or street or town
     if not name:
         return None
-    kind = "city" if sort in _PHOTON_TOWNS else ("address" if sort in ("house", "street") and not props.get("name")
-                                                 else "poi")
-    return Place(name=name, lat=lat, lon=lon, locality="" if kind == "city" or _norm(town) == _norm(name) else town,
+    if sort == "country":
+        kind = "country"
+    else:
+        kind = "city" if sort in _PHOTON_TOWNS else ("address" if sort in ("house", "street")
+                                                     and not props.get("name") else "poi")
+    return Place(name=name, lat=lat, lon=lon,
+                 locality="" if kind in ("city", "country") or _norm(town) == _norm(name) else town,
                  region=_one_line(props.get("state"), 80), country=_one_line(props.get("country"), 80),
                  country_code=_code(props.get("countrycode")), kind=kind,
                  postcode=_one_line(props.get("postcode"), 16),
-                 detail=street if kind != "city" and _norm(street) != _norm(name) else "", source="photon")
+                 detail=street if kind not in ("city", "country") and _norm(street) != _norm(name) else "",
+                 source="photon")
 
 
 # -- the services that tell where an internet address is ------------------------
@@ -972,6 +1235,8 @@ MSG_NOT_YET = "Oracle hasn't looked yet."
 MSG_AUTO = "Found from this computer's internet connection. It is approximate."
 MSG_MANUAL = "Set by you."
 MSG_MANUAL_WHOLE = "{whole} is a whole region, so Oracle uses its largest city."
+MSG_MANUAL_COUNTRY = "{whole} is a whole country or region, so Oracle uses its capital."
+MSG_MANUAL_MIDDLE = "{whole} is a whole country or region, so Oracle uses a point in the middle of it."
 MSG_MANUAL_TOWN = "Type a town for another part of it."
 MSG_MANUAL_EMPTY = "Type a city, an address or a postal code."
 MSG_MANUAL_UNKNOWN = "Oracle couldn't find that place. Try a city and country, or a postal code."
@@ -1090,8 +1355,11 @@ class Locator:
             message = MSG_MANUAL if mode == "manual" else MSG_AUTO
         if not here:
             message = said_away(message)
-        if mode == "manual" and place is not None and place.instead_of:  # ("Florida" was typed)
-            message += " " + MSG_MANUAL_WHOLE.format(whole=place.instead_of) + (f" {MSG_MANUAL_TOWN}" if here else "")
+        if mode == "manual" and place is not None and whole(place):  # ("Florida" or "Japan" was typed)
+            sentence = MSG_MANUAL_MIDDLE if place.kind == "country" else \
+                MSG_MANUAL_WHOLE if whole(place) == "region" else MSG_MANUAL_COUNTRY
+            message += " " + sentence.format(whole=with_article(place.instead_of or place.name)) + \
+                (f" {MSG_MANUAL_TOWN}" if here else "")
         used = self.current()
         when = datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds") if at > 0 else ""
         return {"mode": mode, "place": used.label() if used is not None else "", "message": message,

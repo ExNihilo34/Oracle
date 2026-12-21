@@ -825,6 +825,11 @@ def _spots(count: int, step_km: float = 0.2, **more: Any) -> list[Spot]:
     # Only a wide box could be asked about: some of what is inside, not known to be the nearest.
     (Nearby(spots=_spots(2, 12.0), radius_km=50.0, kind="cafe", sample=True),
      "2 places out of those within 31 mi; there may be nearer ones", ""),
+    # None within 50 km: the nearest ones further out, and it is said that there is none close by.
+    (Nearby(spots=_spots(2, 101.0), radius_km=150.0, kind="pharmacy", far=True),
+     "2 places within 93 mi, nearest first", "(There is none within 31 mi. These are the nearest ones further out.)"),
+    (Nearby(spots=_spots(8, 60.0), radius_km=150.0, kind="pharmacy", far=True, more=True),
+     "the 8 nearest, all within 298 mi", "(There is none within 31 mi. These are the nearest ones further out.)"),
 ])
 async def test_the_first_line_says_how_the_places_were_found(found: Nearby, told: str, note: str) -> None:
     result = await run_live(FindPlacesTool, live_kit(_places_world(found), exact=True), {"what": "lunch"})
@@ -1138,6 +1143,83 @@ async def test_the_time_in_a_state_is_its_largest_citys_and_says_so() -> None:
         "hour ahead of the user's clock (4:30 PM on Sunday, 20 December 2026).",
         WHOLE.format(this="This is the time in", other="another part of it can be in another time zone")]
     assert "whole region" not in (await run_live(GetTimeTool, live_kit(world), {"place": "Paris"})).text
+
+
+# -- a country named as if it were a town ---------------------------------------
+
+TOKYO = Place(name="Tokyo", lat=35.6895, lon=139.6917, region="Tokyo", country="Japan", country_code="JP",
+              timezone="Asia/Tokyo", instead_of="Japan")
+WASHINGTON = Place(name="Washington", lat=38.8951, lon=-77.0364, region="Washington, D.C.", country="United States",
+                   country_code="US", timezone="America/New_York", instead_of="United States")
+ISRAEL = Place(name="Israel", lat=31.5, lon=34.75, country="Israel", country_code="IL", timezone="Asia/Jerusalem",
+               kind="country")
+COUNTRY = "({whole} is a whole country or region, not one town. {this} {town}, its capital; {other}.)"
+MIDDLE = "({whole} is a whole country or region, not one town. This is for one point in the middle of it; {other}.)"
+
+
+async def test_the_weather_of_a_country_is_its_capitals_and_says_so() -> None:
+    """Japan is 3,000 km long: the sky over Tokyo is not the sky over Sapporo, and the middle of
+    a country (where the geocoder puts it) is often no place anybody lives."""
+    world = _weather_world()
+    world.places.update(japan=TOKYO, usa=WASHINGTON, israel=ISRAEL)
+    result = await run_live(GetWeatherTool, live_kit(world), {"place": "Japan"})
+    lines = inside(result).split("\n")
+    assert lines[0].startswith("Weather for Tokyo, Japan (from Open-Meteo; ")
+    assert lines[1] == COUNTRY.format(whole="Japan", this="This is the weather in", town="Tokyo", other=A_TOWN)
+    assert lines[2].startswith("Now: ")
+    states = inside(await run_live(GetWeatherTool, live_kit(world), {"place": "USA"})).split("\n")
+    assert states[1] == COUNTRY.format(whole="The United States", this="This is the weather in", town="Washington",
+                                       other=A_TOWN)
+    # A country Oracle names no capital for is answered at its middle, and that is said too.
+    middle = inside(await run_live(GetWeatherTool, live_kit(world), {"place": "Israel"})).split("\n")
+    assert middle[0].startswith("Weather for Israel (from Open-Meteo; ")
+    assert middle[1] == MIDDLE.format(whole="Israel", other=A_TOWN)
+
+
+async def test_places_in_a_country_are_looked_for_around_its_capital() -> None:
+    world = _places_world()
+    world.places.update(japan=TOKYO, israel=ISRAEL)
+    result = await run_live(FindPlacesTool, live_kit(world), {"what": "coffee", "near": "Japan"})
+    assert inside(result).split("\n")[:2] == [
+        '"coffee" near Tokyo, Japan (OpenStreetMap; 3 places within 1.6 mi, nearest first)',
+        COUNTRY.format(whole="Japan", this="These are around the center of", town="Tokyo", other=A_TOWN)]
+    assert world.calls("nearby") == [("coffee", TOKYO, lt.MAX_PLACES)]
+    middle = await run_live(FindPlacesTool, live_kit(world), {"what": "coffee", "near": "Israel"})
+    assert inside(middle).split("\n")[1] == MIDDLE.format(whole="Israel", other=A_TOWN)
+    assert "from the center of Israel" in middle.text
+    world.spots = Nearby(spots=[], radius_km=30.0, words="sauna")
+    nothing = await run_live(FindPlacesTool, live_kit(world), {"what": "sauna", "near": "Japan"})
+    assert nothing.text.endswith(
+        "it is not on the map. " + COUNTRY.format(whole="Japan", this="The search was around the center of",
+                                                  town="Tokyo", other=A_TOWN))
+
+
+async def test_a_route_to_a_country_goes_to_its_capital() -> None:
+    world = _route_world()
+    world.places["japan"] = TOKYO
+    there = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Japan"})
+    assert inside(there).split("\n")[1] == COUNTRY.format(whole="Japan", this="The route goes to", town="Tokyo",
+                                                          other=A_TOWN)
+
+
+async def test_the_time_in_a_country_is_its_capitals_and_says_so_where_the_clocks_differ() -> None:
+    """Japan has one clock: Tokyo's time is the time in Japan, and nothing needs adding. The
+    United States has six."""
+    world = LiveWorld()
+    world.places = {"japan": TOKYO, "usa": WASHINGTON, "israel": ISRAEL,
+                    "australia": Place(name="Australia", lat=-25.0, lon=135.0, country="Australia",
+                                       country_code="AU", timezone="Australia/Darwin", kind="country")}
+    one = await run_live(GetTimeTool, live_kit(world), {"place": "Japan"})
+    assert inside(one).split("\n") == [
+        "In Tokyo, Japan it is 7:30 AM on Monday, 21 December 2026 (JST, UTC+9). That is 15 hours ahead of the "
+        "user's clock (4:30 PM on Sunday, 20 December 2026)."]
+    several = await run_live(GetTimeTool, live_kit(world), {"place": "USA"})
+    clocks = "another part of it can be in another time zone"
+    assert inside(several).split("\n")[1] == COUNTRY.format(whole="The United States", this="This is the time in",
+                                                            town="Washington", other=clocks)
+    assert len(inside(await run_live(GetTimeTool, live_kit(world), {"place": "Israel"})).split("\n")) == 1
+    wide = await run_live(GetTimeTool, live_kit(world), {"place": "Australia"})
+    assert inside(wide).split("\n")[1] == MIDDLE.format(whole="Australia", other=clocks)
 
 
 FERRY_LINE = "Portsmouth (UK) - Cherbourg-en-Cotentin (F)"

@@ -5,7 +5,10 @@
   search adds its own.
 * ``News.headlines()``: the top stories of the user's country (Google News), or of a section
   ("business", "technology", "sports", "science", "health", "entertainment", "world"). When
-  Google News doesn't answer, Bing News is asked for the section's words instead.
+  Google News doesn't answer (it turns a program away now and then: on a real PC the third
+  question within a few seconds was refused), Bing News is asked for the section's words
+  instead. Bing News answers such words with its own page of that section, not with its feed;
+  ``oracle.feeds.read_bing_page`` reads the articles out of it.
 
 Both are feeds made for news readers: no key, no account. What comes back is outside text
 (headlines are written by whoever publishes them); the tool wraps it.
@@ -18,7 +21,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
@@ -130,13 +133,20 @@ def _when(text: object) -> str:
     return moment.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
-def read_feed(body: bytes, service: str) -> list[Headline]:
-    """The articles of an RSS feed of Bing News ("bing-news") or Google News ("google-news").
-    Raises ``LiveError("failed")`` when the body is not such a feed."""
+def read_feed(body: bytes, service: str, now: datetime | None = None) -> list[Headline]:
+    """The articles of an RSS feed of Bing News ("bing-news") or Google News ("google-news"), or
+    of the page Bing News sends in place of its feed for a section's words. ``now`` turns that
+    page's "15h" into a moment. Raises ``LiveError("failed")`` when the body is none of them."""
     try:
         items = feeds.read_rss(body)
     except ValueError as exc:
-        raise LiveError("failed", service, str(exc)) from None
+        if service != "bing-news":
+            raise LiveError("failed", service, str(exc)) from None
+        try:
+            items = feeds.read_bing_page(body)
+        except ValueError:
+            raise LiveError("failed", service, str(exc)) from None
+    now = now or datetime.now(timezone.utc)
     out: list[Headline] = []
     seen: set[str] = set()
     for item in items:
@@ -161,8 +171,10 @@ def read_feed(body: bytes, service: str) -> list[Headline]:
         if not title or not url or key in seen:
             continue
         seen.add(key)
-        out.append(Headline(title=title, url=url, source=source, when=_when(item.published), snippet=snippet,
-                            direct=direct))
+        when = _when(item.published)
+        if not when and item.age_minutes >= 0:
+            when = (now - timedelta(minutes=item.age_minutes)).astimezone(timezone.utc).isoformat(timespec="seconds")
+        out.append(Headline(title=title, url=url, source=source, when=when, snippet=snippet, direct=direct))
     return out
 
 
@@ -180,21 +192,22 @@ class News:
         words = _one_line(topic, MAX_TOPIC_CHARS)
         section = section_for(words)
         language, edition = edition_for(country)
+        now = now or datetime.now(timezone.utc)
         if section:
-            feed = await self._section(section, language, edition)
+            feed = await self._section(section, language, edition, now)
             feed.section = "" if section == "TOP" else section
         else:
-            feed = await self._topic(words, language, edition)
+            feed = await self._topic(words, language, edition, now)
             feed.topic = words
         feed.edition = edition
         if not section:
-            feed.headlines = _fresh_first(feed.headlines, now or datetime.now(timezone.utc))
+            feed.headlines = _fresh_first(feed.headlines, now)
         feed.headlines = feed.headlines[:limit]
         return feed
 
-    async def _section(self, section: str, language: str, edition: str) -> NewsFeed:
+    async def _section(self, section: str, language: str, edition: str, now: datetime) -> NewsFeed:
         """The top stories, or a section's: Google News' own feed, and when it doesn't answer (or
-        sends nothing), what Bing News finds for the section's words."""
+        sends nothing), what Bing News has for the section's words (its own page of that section)."""
         first: LiveError | None = None
         try:
             feed = await self._google(GOOGLE_NEWS if section == "TOP" else GOOGLE_SECTION.format(section=section),
@@ -206,7 +219,7 @@ class News:
                 raise
             first = exc
         try:
-            found = await self._bing(_SECTION_WORDS.get(section, "top stories"), language, edition)
+            found = await self._bing(_SECTION_WORDS.get(section, "top stories"), language, edition, now)
         except LiveError:
             found = []
         if found:
@@ -215,20 +228,20 @@ class News:
             raise first
         return NewsFeed(service="google-news")
 
-    async def _bing(self, words: str, language: str, edition: str) -> list[Headline]:
+    async def _bing(self, words: str, language: str, edition: str, now: datetime) -> list[Headline]:
         answer = await self._net.get("bing-news", BING_NEWS, ttl=NEWS_TTL, max_bytes=MAX_FEED_BYTES,
                                      accept="application/rss+xml, application/xml;q=0.9, */*;q=0.5",
                                      params={"q": words, "format": "rss", "setlang": language, "cc": edition,
                                              "mkt": language})
-        return read_feed(answer.body, "bing-news")
+        return read_feed(answer.body, "bing-news", now)
 
-    async def _topic(self, words: str, language: str, edition: str) -> NewsFeed:
+    async def _topic(self, words: str, language: str, edition: str, now: datetime) -> NewsFeed:
         """A topic's articles: Bing News' (each with its own address and a line of its text),
         and when it has few or none, Google News' search after them."""
         first: LiveError | None = None
         found: list[Headline] = []
         try:
-            found = await self._bing(words, language, edition)
+            found = await self._bing(words, language, edition, now)
             if len(found) >= THIN_TOPIC:
                 return NewsFeed(headlines=found, service="bing-news")
         except LiveError as exc:

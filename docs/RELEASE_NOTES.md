@@ -57,6 +57,12 @@ Whatever you choose, a place you name in your message always wins.
   Florida" has no single answer, so Oracle gives Jacksonville's and tells you to name a town
   for another part. The same goes for Canadian provinces, Australian states and the nations
   of the United Kingdom.
+* **A whole country is answered by its capital, and the reply says so.** "Weather in Japan" is
+  Tokyo's. Oracle knows the capitals of 235 countries and territories; where a capital is
+  disputed it names none and answers for a point in the middle of the country, and says that.
+* **A famous sight wins over a small far-away town of the same name.** "Central Park" is the
+  park in New York, not a hamlet in Washington State; a town near you still wins over a far
+  one. Add the state or country ("Paris, Texas") to pick another.
 
 One location serves every device. Oracle runs on your computer, so "here" is where that computer
 is, also when you write from your phone somewhere else. The phone's Settings page says so, and
@@ -99,7 +105,7 @@ internet address, as any website does when you browse. None of it is written to 
 | --- | --- | --- |
 | checks the weather | a point on the map rounded to about a kilometer | Open-Meteo; in the United States also the National Weather Service (warnings) |
 | needs to find a place you named | the words of the place ("Chicago", an address) | Open-Meteo's place search, OpenStreetMap's search (Nominatim), Photon |
-| needs to find a ZIP or postal code | the code and the two letters of your country | Open-Meteo's place search and OpenStreetMap's search; Zippopotam when the map doesn't know the code or puts it in another town |
+| needs to find a ZIP or postal code | the code and the two letters of your country | Open-Meteo's place search and OpenStreetMap's search; Zippopotam when the map doesn't know the code or puts it in another town, and to confirm a US code only the map lists |
 | looks for places nearby | what to look for (a kind of place or a name) and a point rounded to about 100 meters | OpenStreetMap's search (Nominatim), Photon |
 | gets directions | the start and the end as exact points | OSRM (OpenStreetMap's routing service) |
 | converts money or looks up a price | currency codes, a ticker symbol or a name ("apple") | Frankfurter, ExchangeRate-API, Coinbase, CoinGecko, Yahoo Finance |
@@ -124,14 +130,16 @@ internet address, as any website does when you browse. None of it is written to 
   model answers from memory, say "look it up" or name the thing ("check the weather").
 * **The map is OpenStreetMap,** made by volunteers: no ratings or reviews, and opening hours
   can be missing or out of date. Distances to places are straight lines, and places are looked
-  for up to about 30 miles (50 kilometers) around.
+  for up to about 30 miles (50 kilometers) around. When there is no place of a kind that close,
+  Oracle looks up to about 93 miles (150 kilometers) out and says how far the nearest ones are.
 * **Directions know nothing about traffic,** closed roads or public transport. On foot in a
   big city, many paths on the map have no name: Oracle then gives the distance, the time, the
   named streets and the direction, and says that the rest is unnamed paths.
 * **Share prices can be up to 15 minutes behind.** Exchange rates are reference rates; a bank
   or card adds its margin.
 * **Free services come and go.** Each kind of lookup has a second service behind the first
-  where one exists, and Oracle says plainly when none answered.
+  where one exists, and Oracle says plainly when none answered. News sections, for example,
+  come from Google News, and from Bing News when Google News turns Oracle away.
 * **The Android app** shows the new lookups as plain steps, without their own icons yet.
 
 # What came in 3.3.0

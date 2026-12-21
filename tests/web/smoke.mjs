@@ -6241,7 +6241,9 @@ async function ownPart(browser, base, P) {
   const S = `${P}-own`;
   const tap = (loc) => (phone ? loc.tap() : loc.click());
   const api = async (method, urlPath, body) => (await callJSON(base, method, urlPath, body)).body;
-  const ownGroup = () => page.locator('.settings-page .group', { hasText: 'In every chat' }).first();
+  // (By its heading alone: the group "Live information" above it has these words in its sentence.)
+  const ownGroup = () => page.locator('.settings-page .group')
+    .filter({ has: page.locator('.group-label span', { hasText: /^In every chat$/ }) }).first();
   const toTools = async () => {
     if (phone) {
       await page.locator('.topbar').getByRole('button', { name: 'Open chats' }).tap();

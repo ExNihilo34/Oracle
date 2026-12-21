@@ -932,6 +932,8 @@ class Fetcher:
     def resting(self, service_id) -> bool; def last(self, service_id) -> str; def forget(self) -> None
 # oracle/live/geo.py
 Place(name, lat, lon, locality, region, country, country_code, timezone, kind, postcode, detail, source, instead_of)
+whole(place) -> str              # "region" | "country" | "": what a largest city or capital answers for
+with_article(name) -> str        # "The United States", "Japan"
 class Geo:
     async def geocode(self, text, *, near: Place | None = None, country: str = "") -> Place
     async def reverse(self, lat, lon, *, fallback=False) -> Place
@@ -946,7 +948,7 @@ class Locator:
     async def refresh(self, *, force=False) -> dict
 # oracle/live/weather.py, maps.py, money.py, sports.py, news.py
 WeatherService.weather(place, *, days=5) -> Weather       # now, hours, days, air, alerts
-Maps.nearby(what, centre, *, limit=8) -> Nearby           # spots (nearest first), radius_km, picked, exact, sample
+Maps.nearby(what, centre, *, limit=8) -> Nearby           # spots (nearest first), radius_km, picked, exact, sample, far
 Maps.route(origin, destination, mode="drive") -> Route    # metres, seconds, steps, summary; mode in MODES
 plan_of(what) -> Plan | None                              # a kind, a kind narrowed by a word, or a name
 Money.rate(base, quote) -> Rate; Money.quote(text) -> Quote; currency_code(words) -> str
@@ -956,6 +958,7 @@ News.headlines(topic="", *, country="", limit=8, ...) -> NewsFeed
 # oracle/live/region.py and oracle/feeds.py
 pc_region() -> str                                        # the country the computer is set to ("" unknown); no network
 read_rss(body) -> list[FeedItem]; web_address(url) -> str; bing_target(link) -> str
+read_bing_page(body) -> list[FeedItem]                    # Bing News' own page, which it sends for a section in place of the feed
 # oracle/tools/live.py
 TOOL_NAMES; CORE_TOOLS = ("get_weather", "find_places", "get_news", "get_time"); PER_TOOL
 LiveKit(live, here, here_exact, units, region, web, now, zone, find_here)
@@ -974,9 +977,23 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   and time zone from Open-Meteo (which puts every code at its town's centre) and its own point
   from Nominatim's structured search; that point is believed when it lies in the same town or
   within 5 km of its centre, else Zippopotam is asked, else the town's centre stands. The user's
-  country is tried first. A state, province or UK nation named alone is answered by its largest
-  city from a built-in table (75 entries), with `Place.instead_of` naming what was asked; a
-  town of the same name near the user, or a country of that name seen from abroad, wins.
+  country is tried first. A US code that only Nominatim lists needs Zippopotam to know it too
+  (Nominatim has a 99999 in Ohio), and a point under the town's own name is believed as far out
+  as a town of that size reaches (`_town_reach`). A state, province or UK nation named alone is
+  answered by its largest city from a built-in table (75 entries), with `Place.instead_of`
+  naming what was asked; a town of the same name near the user, or a country of that name seen
+  from abroad, wins. A country named alone (a GeoNames `PCL…` row, or one of
+  `_COUNTRY_ALIASES` such as "USA") is answered by its capital from `_CAPITALS` (235 entries;
+  the row marked `PPLC` in that country), again with `instead_of`; a town of 20,000 people or
+  more with the country's name near the user wins (Holland, Michigan). A country without an
+  entry, or whose capital is not found, is the country's own row with `kind="country"`.
+  `whole(place)` tells a caller which of these it holds.
+* **A second opinion** (`Geo._second_opinion`): Open-Meteo knows towns, so a bare name that it
+  answers with a small far-away town ("Central Park": a hamlet) or with a longer name ("Louvre":
+  the town of Louvres) is also asked of Nominatim, whose `importance` says how well known a
+  thing is. A namesake of 0.5 or more, somewhere else, replaces a small town; a thing of 0.3 or
+  more whose name has all the words replaces a pick with another name. It has 6 seconds, and
+  Open-Meteo's answer stands when it fails.
 * **Where the user is** (`Locator`): `"auto"` asks up to five services which town the PC's
   internet address is in (each gets nothing but the request), drops an answer whose time zone
   differs from the PC's clock, and keeps what it found between starts (`config.ToolState`
@@ -984,9 +1001,15 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   looks in the background, and a tool that needs the place waits a moment through `settle()`.
 * **Places nearby** (`Maps.nearby`): Nominatim's "nearest of a kind" search (details such as
   opening hours, about 11 km far) and Photon's reverse search by tag (in order of distance, 50
-  km far) are asked together and put together; a kind narrowed by a word is picked from the
+  km far) are asked together and put together; when a kind has nothing within 50 km, Photon is
+  asked once more for 150 km (`Nearby.far`); a kind narrowed by a word is picked from the
   nearest of the kind by cuisine, diet tags, name, brand or hours; a name is asked of both, and
   the places called exactly that come first (`Nearby.exact`). Overpass is not used.
+* **Headlines** (`News.headlines`): a section (business, sports…) is Google News' feed for the
+  edition of the user's country, and Bing News when Google News refuses or rests; a topic is
+  asked of Bing News first. Bing answers some section words (`business news`) with its own
+  page in place of the feed, so `news.read_feed` falls back to `feeds.read_bing_page`, which
+  reads the page's `news-card` elements (headline, address, publisher, age as "15h").
 * **Routes** (`Maps.route`, `read_route`): OSRM's steps become told turns. A wordless step
   joins the one before; a ferry or car train is a step of its own with its own length; runs of
   turns along ways without a name (sidewalks on foot) fold into one line; a long way keeps its

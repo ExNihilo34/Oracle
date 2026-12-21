@@ -9,6 +9,12 @@ of the web search (``oracle.websearch.BingNews``). Both get the same careful rea
 * nothing but the text of an item's direct children is taken, and
 * an address counts only when it is an ordinary one on the web.
 
+Bing News does not always send its feed: asked for words that name one of its own sections
+("business news", "world news", "sports news"), it sends that section's page instead, whatever
+the request said about a feed (seen on a real PC, December 2026). ``read_bing_page`` reads the
+same three things out of that page's cards: the headline, the article's address and who
+published it, and how old the page says the article is.
+
 What comes out is outside text: whoever puts it into a prompt defangs and wraps it.
 
 Dependency rule: this module imports the standard library only.
@@ -16,15 +22,20 @@ Dependency rule: this module imports the standard library only.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 from xml.etree import ElementTree
 
-__all__ = ["MAX_FEED_BYTES", "FeedItem", "bing_target", "read_rss", "web_address"]
+__all__ = ["MAX_FEED_BYTES", "FeedItem", "bing_target", "read_bing_page", "read_rss", "web_address"]
 
 MAX_FEED_BYTES = 2_000_000
 MAX_ITEMS = 200
 MAX_ADDRESS = 2000
+# How old Bing News' page says an article is: "38m", "15h", "2d".
+_AGE = re.compile(r"(\d{1,3}) ?([mhd])")
+_AGE_MINUTES = {"m": 1, "h": 60, "d": 24 * 60}
 
 
 @dataclass(frozen=True)
@@ -37,6 +48,7 @@ class FeedItem:
     published: str = ""  # the text of <pubDate>
     source: str = ""  # the text of <source>: who published it
     source_url: str = ""  # the url attribute of <source>
+    age_minutes: int = -1  # Bing News' page only (it gives an age, not a date); -1: not said
 
 
 def _local(tag: object) -> str:
@@ -72,6 +84,58 @@ def read_rss(body: bytes) -> list[FeedItem]:
                             source=fields.get("source", ""), source_url=source_url))
         if len(out) >= MAX_ITEMS:
             break
+    return out
+
+
+class _BingCards(HTMLParser):
+    """The news cards of Bing News' page. A card is an element that carries the article's
+    address, its headline and its publisher as attributes; the article's age is a label on a
+    ``<span>`` inside it."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.cards: list[dict[str, str]] = []
+        self._open = 0  # <div>s open inside the card being read, the card itself included
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        named = {name: value or "" for name, value in attrs}
+        if tag == "div":
+            if (named.get("data-url") and named.get("data-title") and "news-card" in named.get("class", "").split()
+                    and len(self.cards) < MAX_ITEMS):
+                self.cards.append({"title": named["data-title"], "link": named["data-url"],
+                                   "source": named.get("data-author", ""), "age": ""})
+                self._open = 1
+            elif self._open:
+                self._open += 1
+        elif tag == "span" and self._open and not self.cards[-1]["age"]:
+            label = named.get("aria-label", "").strip()
+            if _AGE.fullmatch(label):
+                self.cards[-1]["age"] = label
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "div" and self._open:
+            self._open -= 1
+
+
+def read_bing_page(body: bytes) -> list[FeedItem]:
+    """The articles on Bing News' own page, in its order (at most ``MAX_ITEMS``): what it sends
+    instead of its feed when the words name one of its sections (see the module's text). Raises
+    ``ValueError`` when the body is too long or holds no such article."""
+    if not isinstance(body, (bytes, bytearray)) or len(body) > MAX_FEED_BYTES:
+        raise ValueError("too long")
+    text = bytes(body).decode("utf-8", "replace")
+    if "news-card" not in text:
+        raise ValueError("not a news page")
+    reader = _BingCards()
+    reader.feed(text)
+    reader.close()
+    out: list[FeedItem] = []
+    for card in reader.cards:
+        age = _AGE.fullmatch(card["age"])
+        out.append(FeedItem(title=card["title"], link=card["link"].strip(), source=card["source"],
+                            age_minutes=int(age.group(1)) * _AGE_MINUTES[age.group(2)] if age else -1))
+    if not out:
+        raise ValueError("not a news page")
     return out
 
 

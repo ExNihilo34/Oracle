@@ -526,10 +526,16 @@ def _startpage_hits(page: _StartpagePage) -> list[Hit] | None:
 
 def parse_bing_news(body: bytes) -> list[Hit]:
     """The articles in Bing News' feed, each with its own address (the feed links through Bing)
-    and, in front of its line of text, who published it and on which day. Raises ``ValueError``
-    when the body is not such a feed."""
+    and, in front of its line of text, who published it and on which day. For words that name
+    one of its sections Bing News sends that section's page instead of the feed; its articles
+    are read the same way (they come without a day and without a line of text). Raises
+    ``ValueError`` when the body is neither."""
+    try:
+        items = feeds.read_rss(body)
+    except ValueError:
+        items = feeds.read_bing_page(body)
     hits = []
-    for item in feeds.read_rss(body)[:50]:
+    for item in items[:50]:
         address = feeds.bing_target(item.link)
         if not address:
             continue

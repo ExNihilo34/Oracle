@@ -23,6 +23,7 @@ from oracle.tools import live as lt
 from oracle.tools.live import ConvertCurrencyTool, GetNewsTool, GetQuoteTool, GetScoresTool, GetTimeTool, GetWeatherTool
 from tests.fakes_live import (
     BING_NEWS,
+    GOOGLE_NEWS,
     GOOGLE_NEWS_SEARCH,
     LIVE_NOW,
     OM_CHICAGO,
@@ -32,8 +33,10 @@ from tests.fakes_live import (
     FakeNet,
     LiveWorld,
     after,
+    bing_card,
     bing_feed,
     bing_item,
+    bing_page,
     espn_standings,
     fetcher,
     google_feed,
@@ -976,6 +979,23 @@ async def test_the_news_through_the_real_feed_reader() -> None:
     # (Two headlines are few: Google News was asked as well, and here it had nothing to add.)
     assert web.requests[0]["query"]["q"] == "llama.cpp router" and web.hosts() == ["www.bing.com", "news.google.com"]
     assert result.summary == "2 headlines · Bing News"
+
+
+async def test_a_section_of_the_news_while_google_news_refuses() -> None:
+    """Bing News answers a section's words with its own page of that section: every headline
+    comes with its publisher and how long ago it was published (the page has no line of text)."""
+    web = FakeNet().on(GOOGLE_NEWS, (429, "<html><title>Sorry...</title></html>")).on(BING_NEWS, bing_page(
+        bing_card("Markets close higher", "https://news.example.com/2026/markets", age="38m"),
+        bing_card("The port reopens after the storm", "https://herald.example.org/port", source="Coast Herald")))
+    result = await run_live(GetNewsTool, live_kit(Live(fetcher(web)), web=True), {"topic": "business"})
+    assert inside(result).split("\n") == [
+        "Business news (Bing News, US edition, Sunday, 20 December 2026)",
+        "[1] Markets close higher", "    Example News · 38 minutes ago",
+        "[2] The port reopens after the storm", "    Coast Herald · 15 hours ago"]
+    assert result.ok and result.summary == "2 headlines · Bing News"
+    assert [s["url"] for s in result.sources] == ["https://news.example.com/2026/markets",
+                                                  "https://herald.example.org/port"]
+    assert web.hosts() == ["news.google.com", "www.bing.com"] and web.requests[1]["query"]["q"] == "business news"
 
 
 async def test_news_from_two_services_names_them_both() -> None:

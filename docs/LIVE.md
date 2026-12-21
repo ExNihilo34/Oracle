@@ -61,7 +61,7 @@ information → Your location**, on the computer that runs Oracle, has three cho
 
 The line under the choice says which place Oracle uses right now, or why it has none.
 
-Four things to know:
+Five things to know:
 
 * **A place in your message always wins.** "Weather in Paris" is about Paris wherever you are.
 * **A whole state or province is not one place.** Florida has no single weather and Texas has
@@ -69,6 +69,16 @@ Four things to know:
   Australia or a nation of the United Kingdom by itself, Oracle answers for its largest city
   and says so ("Florida is a whole region, not one town. This is the weather in
   Jacksonville, its largest city"). Name a town for another part of it.
+* **A whole country is not one place either.** "Weather in Japan" is answered for Tokyo, its
+  capital, and the reply says so. Oracle knows the capitals of 235 countries and territories.
+  For the few places whose capital is disputed it names none, answers for a point in the
+  middle of the country and says that instead. "What time is it in Japan?" is simply Tokyo's
+  time, because Japan has one clock; for a country with several (the United States, Russia,
+  Australia) the reply adds that other parts can differ.
+* **A name can belong to more than one place.** A town near you wins over a far one of the
+  same name, and a famous sight wins over a small far-away town ("Central Park" is the park in
+  New York, not the hamlet of that name in Washington State). To pick another one, add the
+  state or the country: "Paris, Texas".
 * **One location for every device.** Oracle runs on your computer, so "here" means where that
   computer is, also when you write from your phone somewhere else. The model is told when a
   message came from another device, so when you are out, say where you are. Your phone's GPS
@@ -92,8 +102,8 @@ Oracle's log.
 | Lookup | What is sent | To |
 | --- | --- | --- |
 | Weather | A point on the map, rounded to about a kilometer | [Open-Meteo](https://open-meteo.com) (forecast and air quality); for places in the United States also the [National Weather Service](https://www.weather.gov) (warnings) |
-| Finding a place you named | The words of the place: "Chicago", an address | Open-Meteo's place search, then [OpenStreetMap's search](https://nominatim.openstreetmap.org) (Nominatim), then [Photon](https://photon.komoot.io) |
-| Finding a ZIP or postal code | The code and the two letters of your country ("60601", "us") | Open-Meteo's place search (the town and its time zone) and OpenStreetMap's search (the code's own point); [Zippopotam](https://www.zippopotam.us) when OpenStreetMap doesn't know the code or puts it in another town |
+| Finding a place you named | The words of the place: "Chicago", an address | Open-Meteo's place search; [OpenStreetMap's search](https://nominatim.openstreetmap.org) (Nominatim) for addresses, for sights, and as a second opinion on a name that could be a small town or a famous sight; then [Photon](https://photon.komoot.io) |
+| Finding a ZIP or postal code | The code and the two letters of your country ("60601", "us") | Open-Meteo's place search (the town and its time zone) and OpenStreetMap's search (the code's own point); [Zippopotam](https://www.zippopotam.us) when OpenStreetMap doesn't know the code or puts it in another town, and to confirm a US code that only OpenStreetMap lists |
 | The name of the town at a point (for coordinates you type) | The point, rounded to about a kilometer | OpenStreetMap's search, Photon, BigDataCloud |
 | Places nearby | What to look for (the kind of place, or the name you asked for) and a point rounded to about 100 meters | OpenStreetMap's search, Photon |
 | Directions | The start and the end as exact points | [OSRM](https://project-osrm.org), run by the OpenStreetMap community in Germany; OSRM's own demo server when that one doesn't answer |
@@ -136,8 +146,10 @@ These can only be changed on the computer that runs Oracle, not from a phone.
 
 * **The map is OpenStreetMap**, made by volunteers. It has no ratings or reviews, and opening
   hours can be missing or out of date. Distances to places are straight lines. Places are
-  looked for up to about 50 kilometers (30 miles) around the point; in the countryside the
-  nearest one can be further than that, and the reply then says that none was found nearby.
+  looked for up to about 50 kilometers (30 miles) around the point. When there is no place of
+  the kind you asked for that close (a pharmacy in the middle of a national park), Oracle
+  looks up to about 150 kilometers (93 miles) out and says that these are the nearest ones
+  further away. A place you ask for by its name is looked for within the 50 kilometers.
 * **"The best sushi" is not something the map knows.** Oracle can find places of a kind, and
   pick out the ones whose name or tags say sushi, vegan or open 24 hours. It can't rank them.
 * **Directions know nothing about traffic**, closed roads or public transport.
@@ -151,7 +163,9 @@ These can only be changed on the computer that runs Oracle, not from a phone.
 * **Share prices can be up to 15 minutes behind.** Exchange rates are reference rates: a bank,
   a card or an exchange adds its own margin. Nothing here is advice.
 * **Weather warnings** are the official ones for the United States only.
-* **Headlines can be wrong or one-sided**; they are what news sites wrote.
+* **Headlines can be wrong or one-sided**; they are what news sites wrote. The news sections
+  (business, sports, world…) come from Google News. When Google News turns Oracle away, they
+  come from Bing News, and the reply names the service it used.
 * **Free services come and go.** Where a second service exists for a kind of lookup, Oracle
   asks it when the first doesn't answer. When none does, the reply says so (see below)
   instead of guessing.
@@ -177,7 +191,10 @@ These can only be changed on the computer that runs Oracle, not from a phone.
   the way out is a SearXNG of your own: a free search program you run yourself, whose address
   goes into **Settings → Tools**. Oracle then asks it before anything else.
 * **A ZIP code gives the wrong town.** Add the country or the state ("60601, USA"), or type
-  the town's name. A code of digits alone is looked for in your own country first.
+  the town's name. A code of digits alone is looked for in your own country first. A US ZIP
+  code that doesn't exist is reported as not found.
+* **A name gives the wrong place.** Add the state or the country ("Springfield, Missouri",
+  "Georgia, USA"), or name a town in place of a state or a country.
 
 For developers: the HTTP side is in [API.md](API.md#live-information-34), the modules in
 [dev/MODULES.md](dev/MODULES.md).

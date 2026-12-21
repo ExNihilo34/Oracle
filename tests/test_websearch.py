@@ -49,6 +49,7 @@ from oracle.websearch import (
     parse_wikipedia,
     startpage_form,
 )
+from tests.fakes_live import bing_card, bing_page
 from tests.fakes_tools import LocalSite, closed_port
 
 FIXTURES = Path(__file__).parent / "fixtures" / "web"
@@ -212,6 +213,20 @@ def test_bing_news_headlines_are_read() -> None:
 def test_bing_news_other_answers_are_refused(body: bytes) -> None:
     with pytest.raises(ValueError):
         parse_bing_news(body)
+
+
+def test_bing_news_own_page_in_place_of_its_feed_is_read_too() -> None:
+    """For words that name one of its sections ("business news") Bing News sends that section's
+    page, whatever was asked for: its articles count, each with who published it."""
+    page = bing_page(bing_card("Markets close higher & calmer", "https://news.example.com/2026/markets"),
+                     bing_card("The port reopens", "https://herald.example.org/port", source=""),
+                     bing_card("Back to Bing", "https://www.bing.com/news/search?q=more"))
+    assert parse_bing_news(page) == [
+        Hit("Markets close higher & calmer", "https://news.example.com/2026/markets", "Example News"),
+        Hit("The port reopens", "https://herald.example.org/port", ""),
+    ]
+    with pytest.raises(ValueError):
+        parse_bing_news(bing_page())  # (the page without an article)
 
 
 def test_an_empty_feed_is_an_answer() -> None:

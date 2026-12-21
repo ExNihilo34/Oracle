@@ -20,8 +20,10 @@ from tests.fakes_live import (
     GOOGLE_NEWS_SECTION,
     FakeNet,
     LiveClock,
+    bing_card,
     bing_feed,
     bing_item,
+    bing_page,
     fetcher,
     google_feed,
     google_item,
@@ -148,6 +150,35 @@ def test_an_answer_that_is_no_feed_is_a_failure_of_that_service(body: bytes, ser
 
 def test_a_feed_without_articles_is_an_empty_list() -> None:
     assert read_feed(bing_feed(), "bing-news") == [] and read_feed(google_feed(), "google-news") == []
+
+
+MARKETS = bing_card("Markets close higher & calmer", "https://news.example.com/2026/markets?ref=page",
+                    source="Example   News", age="38m")
+PORT = bing_card("The port reopens after the storm", "https://herald.example.org/port", source="Coast Herald")
+SECTION_PAGE = bing_page(MARKETS, PORT, bing_card("An undated story", "https://blog.example.io/undated", age=""))
+
+
+def test_the_page_bing_news_sends_in_place_of_its_feed_is_read_like_the_feed() -> None:
+    """Each article with its own address and its publisher; its age becomes a moment (counted
+    back from now); the page has no line of the article's text."""
+    assert read_feed(SECTION_PAGE, "bing-news", NOW) == [
+        Headline("Markets close higher & calmer", "https://news.example.com/2026/markets?ref=page", "Example News",
+                 "2026-12-20T21:22:00+00:00", ""),
+        Headline("The port reopens after the storm", "https://herald.example.org/port", "Coast Herald",
+                 "2026-12-20T07:00:00+00:00", ""),
+        Headline("An undated story", "https://blog.example.io/undated", "Example News", "", ""),
+    ]
+
+
+def test_only_bing_news_is_read_from_a_page_and_what_is_no_headline_is_left_out_of_it_too() -> None:
+    with pytest.raises(LiveError) as caught:
+        read_feed(SECTION_PAGE, "google-news", NOW)
+    assert (caught.value.kind, caught.value.service) == ("failed", "google-news")
+    page = bing_page(MARKETS, bing_card("MARKETS close higher & calmer!", "https://copy.example.net/markets"),
+                     bing_card("Back to Bing", "https://www.bing.com/news/search?q=more"),
+                     bing_card("A script", "javascript:alert(1)"), bing_card("  ", "https://news.example.com/blank"))
+    # (The second card has the first one's headline, capitals and punctuation set aside.)
+    assert [h.url for h in read_feed(page, "bing-news", NOW)] == ["https://news.example.com/2026/markets?ref=page"]
 
 
 # ---------------------------------------------------------------------------
@@ -358,6 +389,40 @@ async def test_when_google_news_has_no_stories_bing_news_is_asked_for_the_sectio
     # (Top stories keep the order they were given in, also when they came from the search.)
     assert [h.title for h in got.headlines] == ["Router mode arrives in llama.cpp’s server",
                                                 "What a model router does"]
+
+
+@pytest.mark.parametrize(("words", "asked", "section"), [("business", "business news", "BUSINESS"),
+                                                        ("world news", "world news", "WORLD"),
+                                                        ("Sports", "sports news", "SPORTS"), ("", "top stories", "")])
+async def test_when_google_news_refuses_bing_news_own_page_of_the_section_answers(
+        words: str, asked: str, section: str) -> None:
+    """What a real PC showed: Google News turned the third question in a row away (429), and
+    Bing News answered the section's words with its page of that section, not with a feed."""
+    web = FakeNet().on(GOOGLE_NEWS, (429, "<html><title>Sorry...</title></html>")).on(BING_NEWS, SECTION_PAGE)
+    got = await News(fetcher(web)).headlines(words, now=NOW)
+    assert (got.service, got.section, got.topic, got.also) == ("bing-news", section, "", "")
+    assert [h.title for h in got.headlines] == ["Markets close higher & calmer", "The port reopens after the storm",
+                                                "An undated story"]  # (the page's order: these are top stories)
+    assert got.headlines[0].when == "2026-12-20T21:22:00+00:00" and got.headlines[0].direct
+    assert bing(web)[0]["query"] == {"q": asked, "format": "rss", "setlang": "en-US", "cc": "US", "mkt": "en-US"}
+
+
+async def test_while_google_news_rests_every_section_comes_from_bing_news() -> None:
+    web = FakeNet().on(GOOGLE_NEWS, (429, "Sorry...")).on(BING_NEWS, SECTION_PAGE)
+    news = News(fetcher(web))
+    assert (await news.headlines("business", now=NOW)).service == "bing-news"
+    assert (await news.headlines("sports", now=NOW)).service == "bing-news"
+    assert (await news.headlines("", now=NOW)).service == "bing-news"
+    assert len(google(web)) == 1  # (after its refusal it is left alone)
+    assert [request["query"]["q"] for request in bing(web)] == ["business news", "sports news", "top stories"]
+
+
+async def test_a_topic_bing_news_answers_with_its_page_is_read_from_the_page() -> None:
+    """A topic that Bing News takes for one of its sections ("politics") gets the page too."""
+    web = FakeNet().on(BING_NEWS, bing_page(MARKETS, PORT, *(
+        bing_card(f"Story {n}", f"https://news.example.com/{n}", age=f"{n}h") for n in (3, 4))))
+    got = await News(fetcher(web)).headlines("politics", now=NOW)
+    assert (got.service, got.topic, len(got.headlines)) == ("bing-news", "politics", 4) and google(web) == []
 
 
 async def test_without_the_internet_nobody_else_is_asked_for_the_top_stories() -> None:

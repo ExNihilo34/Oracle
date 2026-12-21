@@ -548,13 +548,21 @@ def _name(text: object, limit: int = 100) -> str:
 
 
 def _whole_note(place: Place, this: str, other: str = "name a town for another part of it") -> str:
-    """The line that says a state was asked for and its largest city answers for it ("" for any
-    other place): "(Florida is a whole region, not one town. This is the weather in
-    Jacksonville, its largest city; name a town for another part of it.)"."""
-    if not place.instead_of:
+    """The line that says something larger than a town was asked for, and what answers for it
+    ("" for any other place). A state is answered by its largest city: "(Florida is a whole
+    region, not one town. This is the weather in Jacksonville, its largest city; name a town for
+    another part of it.)". A country is answered by its capital, or by a point in its middle
+    when Oracle knows no capital for it."""
+    sort = geo_mod.whole(place)
+    if not sort:
         return ""
-    return (f"({_name(place.instead_of, 60)} is a whole region, not one town. {this} {_name(place.name, 60)}, its "
-            f"largest city; {other}.)")
+    if place.kind == "country":
+        return (f"({geo_mod.with_article(_name(place.name, 60))} is a whole country or region, not one town. This "
+                f"is for one point in the middle of it; {other}.)")
+    called, town = geo_mod.with_article(_name(place.instead_of, 60)), _name(place.name, 60)
+    if sort == "country":
+        return f"({called} is a whole country or region, not one town. {this} {town}, its capital; {other}.)"
+    return f"({called} is a whole region, not one town. {this} {town}, its largest city; {other}.)"
 
 
 def _strip_here(words: str) -> str:
@@ -708,8 +716,9 @@ def weather_lines(found: weather_mod.Weather, units: Units, *, days: int, rough:
     lines = [f"Weather for {_label(found.place)} (from {service}{when})"]
     if rough:
         lines.append("(This is where the user's internet connection is: the user's town, roughly.)")
-    if found.place.instead_of:
-        lines.append(_whole_note(found.place, "This is the weather in"))
+    whole = _whole_note(found.place, "This is the weather in")
+    if whole:
+        lines.append(whole)
     if found.now is not None:
         lines.append(_weather_now(found.now, units))
     if found.air is not None:
@@ -913,6 +922,9 @@ class FindPlacesTool(_LiveTool):
         else:
             told = f"{_plural(count, 'place')} within {_distance(found.radius_km, units)}, nearest first"
         head = [f'"{asked}" near {where} (OpenStreetMap; {told})']
+        if found.far:
+            head.append(f"(There is none within {_distance(maps_mod.WIDE_KM, units)}. These are the nearest "
+                        "ones further out.)")
         if found.loose and found.kind:
             head.append(f'(Nothing matched "{asked}" itself. These are the nearest places of the kind '
                         f"{found.kind}.)")
@@ -927,8 +939,9 @@ class FindPlacesTool(_LiveTool):
         if rough:
             head.append(f"(Oracle knows the user's place only roughly, so distances are from the center of "
                         f"{_name(centre.town(), 60)}.)")
-        if centre.instead_of:
-            head.append(_whole_note(centre, "These are around the center of"))
+        whole = _whole_note(centre, "These are around the center of")
+        if whole:
+            head.append(whole)
         closing = _PLACES_CLOSE.format(origin=origin)
         first = next((int(row[1:row.index("]")]) for row in rows if row.startswith("[")), 0)
         body = _fit(head + rows, ctx.budget_chars - len(closing) - 120)
@@ -1080,8 +1093,9 @@ class GetDirectionsTool(_LiveTool):
                          f"at the center of {_name(first.town(), 60)}. "
                          f"{'An' if home else 'A start'} address makes it exact.)")
         for end, this in ((origin, "The route starts in"), (destination, "The route goes to")):
-            if end.instead_of:
-                lines.append(_whole_note(end, this))
+            whole = _whole_note(end, this)
+            if whole:
+                lines.append(whole)
         time_note = " without traffic" if mode == "drive" else ""
         lines.append(f"Distance: {_distance(route.metres / 1000, units)}. Time: about {_duration(route.seconds)}"
                      f"{time_note}.")
@@ -1230,6 +1244,8 @@ class GetTimeTool(_LiveTool):
             if place is None:
                 return problem  # type: ignore[return-value]
             whole = _whole_note(place, "This is the time in", "another part of it can be in another time zone")
+            if geo_mod.whole(place) == "country" and place.country_code not in geo_mod.SEVERAL_CLOCKS:
+                whole = ""  # (one clock for the whole country: the capital's time is the answer)
             name = place.timezone if geo_mod.zone(place.timezone) is not None else \
                 await kit.live.geo.timezone_of(place)
             zone = geo_mod.zone(name)

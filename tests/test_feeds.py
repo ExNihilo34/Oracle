@@ -1,10 +1,12 @@
-"""Reading an RSS feed (``oracle.feeds``): what is taken from a feed, and what is never read."""
+"""Reading an RSS feed (``oracle.feeds``): what is taken from a feed, and what is never read; and
+the page Bing News sends in place of its feed."""
 
 from __future__ import annotations
 
 import pytest
 
-from oracle.feeds import MAX_FEED_BYTES, MAX_ITEMS, FeedItem, bing_target, read_rss, web_address
+from oracle.feeds import MAX_FEED_BYTES, MAX_ITEMS, FeedItem, bing_target, read_bing_page, read_rss, web_address
+from tests.fakes_live import bing_card, bing_page
 
 
 def feed(items: str, *, head: str = '<?xml version="1.0" encoding="utf-8"?>') -> bytes:
@@ -152,3 +154,83 @@ def test_a_link_that_already_is_the_articles_stays() -> None:
 ])
 def test_a_link_that_holds_no_article_gives_nothing(link: object) -> None:
     assert bing_target(link) == ""
+
+
+# ---------------------------------------------------------------------------
+# read_bing_page
+# ---------------------------------------------------------------------------
+
+
+def test_bings_own_page_gives_each_article_with_its_address_its_publisher_and_its_age() -> None:
+    page = bing_page(bing_card("Markets close higher & calmer", "https://news.example.com/2026/markets?a=1&b=2",
+                               source="Example News & Views", age="38m"),
+                     bing_card("A “quoted” headline", "https://magazine.example.org/quoted", source="Example Magazine"),
+                     bing_card("No age on this one", "https://blog.example.io/undated", source="", age=""))
+    assert read_bing_page(page) == [
+        FeedItem(title="Markets close higher & calmer", link="https://news.example.com/2026/markets?a=1&b=2",
+                 source="Example News & Views", age_minutes=38),
+        FeedItem(title="A “quoted” headline", link="https://magazine.example.org/quoted", source="Example Magazine",
+                 age_minutes=15 * 60),
+        FeedItem(title="No age on this one", link="https://blog.example.io/undated"),
+    ]
+    # (A feed is not such a page, and such a page is not a feed.)
+    with pytest.raises(ValueError, match="not a feed"):
+        read_rss(page)
+    with pytest.raises(ValueError, match="not a news page"):
+        read_bing_page(feed("<item><title>x</title></item>"))
+
+
+@pytest.mark.parametrize(("label", "minutes"), [
+    ("5m", 5), ("38m", 38), ("1h", 60), ("15h", 900), ("2d", 2880), ("15 h", 900),
+    ("", -1), ("yesterday", -1), ("15 hours ago", -1), ("h", -1), ("1234h", -1), ("3w", -1), ("-2h", -1),
+])
+def test_an_age_is_minutes_hours_or_days_or_not_said(label: str, minutes: int) -> None:
+    (item,) = read_bing_page(bing_page(bing_card("A story", "https://news.example.com/a", age=label)))
+    assert item.age_minutes == minutes
+
+
+def test_a_label_after_a_card_is_not_the_age_of_that_card() -> None:
+    """The cards of other kinds that follow the articles carry labels too ("3d"): an article
+    without an age of its own does not take one of theirs."""
+    (item,) = read_bing_page(bing_page(bing_card("A story", "https://news.example.com/a", age="")))
+    assert item.age_minutes == -1
+
+
+def test_only_a_card_with_an_address_and_a_headline_is_an_article() -> None:
+    real = bing_card("A story", "https://news.example.com/a", age="2h")
+    page = bing_page(real,
+                     '<div class="news-card newsitem" data-url="" data-title="No address">x</div>',
+                     '<div class="news-card newsitem" data-url="https://news.example.com/b" data-title="">x</div>',
+                     '<div class="promo-card" data-url="https://ads.example.com/c" data-title="Not a news card">x</div>',
+                     '<a class="news-card" data-url="https://news.example.com/d" data-title="Not a div">x</a>')
+    assert [item.title for item in read_bing_page(page)] == ["A story"]
+
+
+def test_bings_page_is_read_up_to_the_limit_of_articles() -> None:
+    page = bing_page(*(bing_card(f"Story {n}", f"https://news.example.com/{n}") for n in range(MAX_ITEMS + 5)))
+    got = read_bing_page(page)
+    assert len(got) == MAX_ITEMS and got[-1].title == f"Story {MAX_ITEMS - 1}"
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"<html><body>Sign in to continue</body></html>", b"{}", bing_page(),
+    b'<div class="news-card newsitem">a card that carries nothing</div>',
+])
+def test_a_page_without_articles_is_not_read(body: bytes) -> None:
+    with pytest.raises(ValueError, match="not a news page"):
+        read_bing_page(body)
+
+
+def test_a_page_that_is_too_long_or_no_bytes_is_not_read() -> None:
+    with pytest.raises(ValueError, match="too long"):
+        read_bing_page(bing_page(bing_card("A story", "https://news.example.com/a")) + b" " * MAX_FEED_BYTES)
+    with pytest.raises(ValueError, match="too long"):
+        read_bing_page("<div></div>")  # type: ignore[arg-type]
+    assert len(read_bing_page(bytearray(bing_page(bing_card("A story", "https://news.example.com/a"))))) == 1
+
+
+def test_a_broken_page_gives_what_could_be_read() -> None:
+    """The reader never fails on bad markup: a page cut in the middle gives the articles before the cut."""
+    whole = bing_page(bing_card("First", "https://news.example.com/1"), bing_card("Second", "https://news.example.com/2"))
+    cut = whole[: whole.index(b"Second") + 3]
+    assert [item.title for item in read_bing_page(cut)] == ["First"]

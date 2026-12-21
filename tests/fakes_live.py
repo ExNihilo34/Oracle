@@ -12,6 +12,7 @@ import json
 import re
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
+from html import escape as html_escape
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlsplit
@@ -546,6 +547,41 @@ def bing_feed(*items: str, words: str = "example") -> bytes:
             "<link>https://www.bing.com/news/search?format=rss</link><description>Search results</description>"
             "<image><url>http://www.bing.com/rsslogo.gif</url><title>x</title><link>https://www.bing.com/</link>"
             f"</image>{''.join(items)}</channel></rss>").encode()
+
+
+def bing_card(title: str, url: str, *, source: str = "Example News", age: str = "15h") -> str:
+    """One article as Bing News' own page writes it (what it sends in place of its feed for words
+    that name one of its sections): a card that carries the headline, the article's address and
+    the publisher as attributes, with the article's age as a label inside."""
+    name, link, by = html_escape(title, quote=True), html_escape(url, quote=True), html_escape(source, quote=True)
+    label = (f'<span tabindex="0" aria-label="{html_escape(age, quote=True)}"><div class="ns_sc_tm" aria-hidden="true">'
+             f"{escape(age)}</div></span>") if age else ""
+    return (f'<div class="news-card newsitem cardcommon nosnip"\n            url="{link}" data-priority="" '
+            f'data-url="{link}" data-iid="" data-tid="0123456789abcdef" data-title="{name}" data-author="{by}"\n'
+            f'            title="{name}"><div class="news-card-body card-with-cluster"><div class="image right">'
+            f'<a tabindex="-1" aria-hidden="true" target="_blank" class="imagelink" href="{link}"><img tabindex="-1" '
+            'role="presentation" width="128" height="128" class="rms_img" loading="lazy" src="/th?id=ONUT.x&pid=News" />'
+            '<div class="citm_label row"></div></a></div><div class="caption"><div class="t_s"><div class="t_t">'
+            '<div class="source set_top"><a aria-label="Search news from a publisher" '
+            'href="/news/search?q=site%3anews.example.com&amp;FORM=NWBCLM"><div class="publogo" aria-hidden="true">'
+            f'<img width="16" height="16" class="rms_img" src="https://www.bing.com/th?id=ODF.x&pid=news" /></div>{by}</a>'
+            f'<span><span class="news-separator"></span></span>{label}</div><a target="_blank" class="title" '
+            f'data-author="{by}" href="{link}">{escape(title)}</a></div></div></div></div></div>')
+
+
+def bing_page(*cards: str, words: str = "business news") -> bytes:
+    """Bing News' page of a section, as a program gets it: it starts with a script, has no
+    DOCTYPE, and after the articles come cards of other kinds that also carry a title."""
+    asked = html_escape(words.replace(" ", "+"), quote=True)
+    return ('<script type="text/javascript" nonce="bm9uY2U=" >"use strict";//<![CDATA[\r\n_G.BCT=new Date;\r\n'
+            "//]]></script><style type=\"text/css\">html{--vgm:6px}</style>"
+            f'<div class="newscontainer" data-rss="/news/search?q={asked}&amp;format=rss&amp;form=NWRFSH">'
+            '<a href="/news/search?q=Business&amp;nvaug=%5bNewsVertical+Category%3d%22rt_Business%22%5d&amp;'
+            'FORM=NSBABR">Business</a>'
+            + "".join(f'<div class="vnext-item SingleArticle">{card}</div>' for card in cards)
+            + '<div class="rns_card vnext-card" data-title="A card of another kind" data-url="">'
+            '<span tabindex="0" aria-label="3d">3d</span></div>'
+            '<div class="rms_iac" data-title="Not an article" data-class="rms_img"></div></div>').encode()
 
 
 def google_feed(*items: str, title: str = "Top stories - Google News") -> bytes:

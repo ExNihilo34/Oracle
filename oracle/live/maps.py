@@ -58,7 +58,8 @@ ROUTERS = {  # mode -> (service id, address) in the order they are tried
 MODES = tuple(ROUTERS)
 PLACES_TTL = 30 * 60.0
 ROUTE_TTL = 30 * 60.0
-WIDE_KM = 50.0  # how far around the point places are looked for at most
+WIDE_KM = 50.0  # how far around the point places are looked for
+FAR_KM = 150.0  # how far Photon looks once more when there is nothing of a kind within WIDE_KM
 NAME_KM = 6.0  # half the side of the first box a name is looked for in
 NOMINATIM_DEGREES = 0.1  # how far around a point OpenStreetMap's own search looks (its own rule)
 ROWS = 50  # places asked of a service at once (the most either gives)
@@ -458,6 +459,7 @@ class Nearby:
     exact: int = 0  # found by a name: this many at the front are called just that; the ones that only
     #                 have the words in their name follow them (each group the nearest first)
     sample: bool = False  # not known to be the nearest: some of what there is within the radius
+    far: bool = False  # there is none within WIDE_KM: these are the nearest ones further out
 
 
 @dataclass(frozen=True)
@@ -571,11 +573,20 @@ class Maps:
             if not all(isinstance(found, LiveError) for found in boxed):
                 spots = _together([found for found in boxed if not isinstance(found, LiveError)])
                 radius, sample = WIDE_KM, bool(spots)
+        far = False
+        if wide and not spots:
+            # Nothing of the kind within 50 km (from the middle of Yellowstone the nearest
+            # pharmacy is 100 km away): Photon is asked once more, to look three times as far.
+            further = await self._all(*(self._photon_around(tag, lat, lon, plan.kind, FAR_KM) for tag in plan.tags))
+            answered = [found for found in further if not isinstance(found, LiveError)]
+            if answered:
+                spots = _together(answered)
+                radius, far = FAR_KM, bool(spots)
         if plan.avoid:
             liked = [spot for spot in spots if not _only_serves(spot, plan.avoid)]
             if len(liked) >= ENOUGH:
                 spots = liked
-        return Nearby(spots, radius, words=plan.words, kind=plan.kind, sample=sample)
+        return Nearby(spots, radius, words=plan.words, kind=plan.kind, sample=sample, far=far)
 
     async def _by_wish(self, plan: Plan, lat: float, lon: float) -> Nearby:
         """The places of a kind that a word picks out, the nearest first; when it picks none, the
@@ -664,10 +675,10 @@ class Maps:
                 out.append(spot)
         return out
 
-    async def _photon_around(self, tag: str, lat: float, lon: float, kind: str) -> list[Spot]:
-        """Photon's places of a kind around the point, which it gives in order of distance."""
+    async def _photon_around(self, tag: str, lat: float, lon: float, kind: str, km: float = WIDE_KM) -> list[Spot]:
+        """Photon's places of a kind within ``km`` of the point, which it gives in order of distance."""
         obj = await self._net.get_json("photon", PHOTON_REVERSE, ttl=PLACES_TTL, params={
-            "lat": lat, "lon": lon, "radius": int(WIDE_KM), "limit": ROWS, "osm_tag": tag, "lang": "en"})
+            "lat": lat, "lon": lon, "radius": int(km), "limit": ROWS, "osm_tag": tag, "lang": "en"})
         return _photon_spots(obj, lat, lon, kind=kind)
 
     async def _photon_named(self, words: str, lat: float, lon: float, km: float) -> list[Spot]:

@@ -219,14 +219,16 @@ async def test_what_leaves_the_pc_for_a_kind_of_place() -> None:
     web = world()
     exact = Place(name="Home", lat=41.878113, lon=-87.629799)
     found = await Maps(fetcher(web)).nearby("Coffee shops near me!", exact)
-    assert found == Nearby([], 50.0, words="cafe", kind="cafe")
+    assert found == Nearby([], 150.0, words="cafe", kind="cafe")
     (osm,) = web.to("nominatim.openstreetmap.org")
     assert osm["query"] == {"q": f"[amenity=cafe] {POINT}", "format": "jsonv2", "addressdetails": "1",
                             "extratags": "1", "limit": "50", "accept-language": "en"}
-    (photon,) = web.to("photon.komoot.io")
+    photon, further = web.to("photon.komoot.io")
     assert photon["path"] == "/reverse"
     assert photon["query"] == {"lat": "41.878", "lon": "-87.63", "radius": "50", "limit": "50",
                                "osm_tag": "amenity:cafe", "lang": "en"}
+    # (With nothing within 50 km Photon is asked once more, for three times as far.)
+    assert further["path"] == "/reverse" and further["query"] == {**photon["query"], "radius": "150"}
     # The point is sent to about a hundred metres; the user's own words are not sent at all.
     assert all("41.878113" not in r["url"] and "near" not in r["url"] and "Coffee" not in r["url"]
                for r in web.requests)
@@ -327,6 +329,49 @@ async def test_alone_and_with_nothing_close_by_openstreetmaps_search_is_asked_fo
     assert boxed["query"]["q"] == "[amenity=cafe]" and boxed["query"]["bounded"] == "1" and box_km(boxed) == 50.0
     nothing = await Maps(fetcher(world(around=offline))).nearby("coffee", HERE)
     assert nothing == Nearby([], 50.0, words="cafe", kind="cafe")
+
+
+def around_by_radius(near: list[dict], far: Any) -> Any:
+    """Photon's answer around a point: ``near`` for 50 km, ``far`` for a wider look."""
+    def answer(request: dict[str, Any]) -> Any:
+        if request["query"]["radius"] == "50":
+            return {"features": near}
+        return far(request) if callable(far) else far if isinstance(far, tuple) else {"features": far}
+    return answer
+
+
+async def test_when_nothing_of_the_kind_is_within_fifty_kilometres_photon_looks_three_times_as_far() -> None:
+    """What a real PC showed: from the middle of Yellowstone the nearest pharmacy is 100 km away,
+    and Oracle said there was none within 31 miles and left it at that."""
+    away = [photon_poi("Example Pharmacy", north(101), -87.63, value="pharmacy", ref=81),
+            photon_poi("Second Pharmacy", north(120), -87.63, value="pharmacy", ref=82)]
+    web = world(around=around_by_radius([], away))
+    found = await Maps(fetcher(web)).nearby("pharmacy", HERE)
+    assert [s.name for s in found.spots] == ["Example Pharmacy", "Second Pharmacy"]
+    assert (found.radius_km, found.far, found.sample, found.loose) == (150.0, True, False, False)
+    assert 100.5 < found.spots[0].distance_km < 101.5
+    assert [r["query"]["radius"] for r in web.to("photon.komoot.io")] == ["50", "150"]
+    # With something within 50 km nobody looks further.
+    close = world(around=around_by_radius([photon_poi("Near Pharmacy", north(40), -87.63, value="pharmacy")], away))
+    found = await Maps(fetcher(close)).nearby("pharmacy", HERE)
+    assert ([s.name for s in found.spots], found.radius_km, found.far) == (["Near Pharmacy"], 50.0, False)
+    assert [r["query"]["radius"] for r in close.to("photon.komoot.io")] == ["50"]
+
+
+@pytest.mark.parametrize(("far", "radius"), [([], 150.0), ((500, "Oops"), 50.0), (offline, 50.0)])
+async def test_a_wider_look_that_finds_nothing_or_fails_says_how_far_was_really_looked(far: Any, radius: float) -> None:
+    web = world(around=around_by_radius([], far))
+    found = await Maps(fetcher(web)).nearby("pharmacy", HERE)
+    assert found == Nearby([], radius, words="pharmacy", kind="pharmacy")
+
+
+async def test_a_kind_of_two_tags_is_looked_for_further_out_by_both() -> None:
+    web = world(around=around_by_radius([], [photon_poi("Example Diner", north(90), -87.63, value="restaurant")]))
+    found = await Maps(fetcher(web)).nearby("somewhere to eat", HERE)
+    assert found.far and [s.name for s in found.spots] == ["Example Diner"]
+    assert [(r["query"]["osm_tag"], r["query"]["radius"]) for r in web.to("photon.komoot.io")] == [
+        ("amenity:restaurant", "50"), ("amenity:fast_food", "50"), ("amenity:restaurant", "150"),
+        ("amenity:fast_food", "150")]
 
 
 async def test_when_neither_service_answers_the_search_fails() -> None:
@@ -456,7 +501,7 @@ async def test_when_the_wish_finds_nothing_the_kind_is_shown_and_said_to_be_loos
     found = await Maps(fetcher(far)).nearby("Ethiopian restaurant", HERE)
     assert ([s.name for s in found.spots], found.loose, found.radius_km) == (["Example Diner"], True, 50.0)
     nothing = await Maps(fetcher(world())).nearby("Ethiopian restaurant", HERE)
-    assert nothing.spots == [] and nothing.loose and nothing.radius_km == 50.0
+    assert nothing.spots == [] and nothing.loose and nothing.radius_km == 150.0
 
 
 async def test_open_day_and_night_is_picked_by_the_opening_hours() -> None:
