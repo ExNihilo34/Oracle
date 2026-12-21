@@ -157,6 +157,9 @@ Dev-only helpers for tests (all POST, except the two GETs above):
     /__preview/web?state=S              how the search services did: ok, resting (DuckDuckGo and
                                         Mojeek turned Oracle away until 14:30, the others answer)
                                         or offline (nothing answers)
+    /__preview/live?state=S             how finding where the "PC" is ends (Settings → Tools → Live
+                                        information): found (Chicago), unsure (the connection points
+                                        to another time zone than the clock), failed, or offline
     /__preview/find?kind=K&seconds=N    how the search for models on the PC ends from now on: found
                                         (two folders), none, ollama (none, but Ollama has models),
                                         partial (found, but it ran out of time), busy (it can't

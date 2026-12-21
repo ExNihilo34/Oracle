@@ -192,7 +192,7 @@ class FakeBackend:
         self.features: list[str] = list(FEATURES)
         # Live information (Oracle 3.2): where "auto" finds the user, and the sentence about it
         self.live_place = "Chicago, Illinois, United States"
-        self.live_message = "Found from your internet connection, so it is approximate."
+        self.live_message = "Found from this computer's internet connection. It is approximate."
         self.screen: dict[str, Any] = {
             "enabled": False, "available": "", "checked": False, "model": "", "active": False, "chatId": "",
             "action": 0, "maxActions": 15, "state": "", "phase": "", "seconds": 0, "ask": ""}

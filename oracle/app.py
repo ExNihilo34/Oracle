@@ -3855,6 +3855,7 @@ class App:
 
     async def live_locate(self) -> LiveStatus:
         """POST /api/live/locate ("Check now"): find the place again, now. PC-only in the gateway."""
+        self.live.net.forget()  # (a fresh look: not what a service said a few minutes ago)
         await self.locator.refresh(force=True)
         return await self.live_status()
 

@@ -259,9 +259,10 @@ def tools_section(*, today: date, web: bool, screen: bool, coords: str = "grid",
     live tools that are offered (``oracle.tools.live``, Oracle 3.2). With none of these (only
     the two file tools) the section is its first four lines."""
     lines = [line.format(today=date_text(today)) if "{today}" in line else line for line in _TOOLS_HEAD]
-    live_on = bool(live) and not screen
+    wanted = set(live)
+    names = [name for name in _LIVE_ORDER if name in wanted]
+    live_on = bool(names) and not screen
     if live_on:
-        names = [name for name in _LIVE_ORDER if name in live]
         named = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
         lines.extend(line.replace("{tools}", named) for line in _TOOLS_LIVE)
         if not web:

@@ -228,7 +228,7 @@ def default_settings() -> dict[str, Any]:
         "codeRun": False,
         # Live information (Oracle 3.2, oracle.live): every ordinary chat can look up the weather,
         # places, the news, the time elsewhere, routes, exchange rates, prices and scores, from
-        # free services on the internet. Only the PC may change these four.
+        # free services on the internet. Only the PC may change the first three; any device, the units.
         "liveInfo": True,
         # Where the user is, for "near me" and the local weather: "auto" (the town the internet
         # connection is in, as a service on the internet sees it), "manual" (locationPlace) or
