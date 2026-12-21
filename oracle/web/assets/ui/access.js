@@ -16,6 +16,7 @@ export const PC_ONLY_SETTINGS = Object.freeze([
   'voiceDevice',
   'folderAsk',
   'codeRun',
+  'liveInfo', 'location', 'locationPlace',
   'lendMachine', 'machineName', 'lendMemory',
   'chatsHome', 'shareChats',
   'shareFolders', 'shareScreen',

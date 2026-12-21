@@ -1,0 +1,968 @@
+"""Places nearby and routes (``oracle.live.maps``): what the words mean, what is asked of whom,
+and how the answers are put together. The internet is ``tests.fakes_live.FakeNet``; the rows are
+in the shape the two map services really send.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from oracle.live import maps
+from oracle.live.geo import Place
+from oracle.live.maps import Maps, Nearby, Plan, Route, Spot, Step, plan_of
+from oracle.live.net import LiveError
+from tests.fakes_live import FakeNet, fetcher, offline, osm_poi, osrm_route, osrm_step, photon_poi
+
+HERE = Place(name="Chicago", lat=41.8781, lon=-87.6298, country_code="US")
+WRIGLEY = Place(name="Wrigley Field", lat=41.94841, lon=-87.65533, kind="poi")
+POINT = "41.878,-87.630"  # HERE as it is sent: to about a hundred metres
+REACH = 8.28  # kilometres OpenStreetMap's own search looks around a point at Chicago's latitude
+EATERIES = ("amenity:restaurant", "amenity:fast_food")
+
+# Four cafes straight north of the centre: about 0.1, 0.6, 5.8 and 19 km away.
+NEAR = dict(name="Example Coffee", lat=41.8790, lon=-87.6300, ref=1)
+WALK = dict(name="Bean There", lat=41.8830, lon=-87.6300, ref=2)
+RIDE = dict(name="Far Roasters", lat=41.9300, lon=-87.6300, ref=3)
+EDGE = dict(name="Edge Cafe", lat=42.0500, lon=-87.6300, ref=4)
+
+
+def north(km: float) -> float:
+    """The latitude this many kilometres north of the centre."""
+    return 41.878 + km / 111.2
+
+
+def box_km(request: dict[str, Any]) -> float:
+    """Half the height of the box a request asked for (Nominatim's ``viewbox`` or Photon's
+    ``bbox``), in kilometres."""
+    query = request["query"]
+    if "viewbox" in query:
+        _left, top, _right, bottom = (float(n) for n in query["viewbox"].split(","))
+    else:
+        _left, bottom, _right, top = (float(n) for n in query["bbox"].split(","))
+    return round((top - bottom) / 2 * 111.0, 1)
+
+
+def asked_osm(web: FakeNet) -> list[str]:
+    """What OpenStreetMap's own search was asked, in order."""
+    return [r["query"]["q"] for r in web.to("nominatim.openstreetmap.org")]
+
+
+def asked_names(web: FakeNet) -> list[tuple[str, float]]:
+    """(the words, the size of the box) of every search by name that went to Photon, in order."""
+    return [(r["query"]["q"], box_km(r)) for r in web.to("photon.komoot.io") if r["path"] == "/api/"]
+
+
+def asked_around(web: FakeNet) -> list[str]:
+    """The kinds Photon was asked for around the point, in order."""
+    return [r["query"]["osm_tag"] for r in web.to("photon.komoot.io") if r["path"] == "/reverse"]
+
+
+def world(*, osm: Any = (), around: Any = None, named: Any = None) -> FakeNet:
+    """A network where OpenStreetMap's own search answers ``osm`` (rows, or a callable of the
+    request), Photon's search around a point ``around`` and its search by name ``named`` (features)."""
+    web = FakeNet()
+    web.on(maps.NOMINATIM_SEARCH, list(osm) if isinstance(osm, (list, tuple)) else osm)
+    web.on(maps.PHOTON_REVERSE, {"features": list(around or [])} if not callable(around) else around)
+    web.on(maps.PHOTON_SEARCH, {"features": list(named or [])} if not callable(named) else named)
+    return web
+
+
+def by_query(answers: dict[str, list[dict]]) -> Any:
+    """An answer of Nominatim's that depends on the words it was asked."""
+    return lambda request: answers.get(request["query"]["q"], [])
+
+
+def features(answers: dict[str, list[dict]], key: str = "q") -> Any:
+    """An answer of Photon's that depends on the words (or, with ``key``, the kind) it was asked."""
+    return lambda request: {"features": answers.get(request["query"].get(key, ""), [])}
+
+
+# ---------------------------------------------------------------------------
+# What the words mean
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("what", "kind", "tags"), [
+    ("coffee", "cafe", ("amenity:cafe",)), ("Café", "cafe", ("amenity:cafe",)),
+    ("coffee shops", "cafe", ("amenity:cafe",)), ("best coffee shops near me", "cafe", ("amenity:cafe",)),
+    ("a good restaurant nearby", "restaurant", ("amenity:restaurant",)),
+    ("places to eat", "place to eat", EATERIES), ("somewhere to eat", "place to eat", EATERIES),
+    ("food", "place to eat", EATERIES), ("cheap eats", "place to eat", EATERIES),
+    ("gas", "gas station", ("amenity:fuel",)), ("nearest gas station", "gas station", ("amenity:fuel",)),
+    ("pharmacies", "pharmacy", ("amenity:pharmacy",)), ("ATMs", "ATM", ("amenity:atm",)),
+    ("grocery stores", "supermarket", ("shop:supermarket",)),
+    ("EV charging", "charging station", ("amenity:charging_station",)), ("gym", "gym", ("leisure:fitness_centre",)),
+    ("things to do", "attraction", ("tourism:attraction",)), ("public toilet", "toilets", ("amenity:toilets",)),
+    ("bars", "bar", ("amenity:bar", "amenity:pub")), ("a pub", "pub", ("amenity:pub", "amenity:bar")),
+    ("bookstore", "bookstore", ("shop:books",)), ("beaches", "beach", ("natural:beach",)),
+    ("restaurants open now", "restaurant", ("amenity:restaurant",)),
+])
+def test_a_kind_of_place_is_searched_by_its_kind(what: str, kind: str, tags: tuple[str, ...]) -> None:
+    plan = plan_of(what)
+    assert plan == Plan(words=kind, kind=kind, tags=tags, avoid=plan.avoid)
+    assert bool(plan.avoid) == ("coffee" in what.lower())  # (asked for coffee: not the tea houses)
+
+
+@pytest.mark.parametrize(("what", "kind", "tags", "wish", "serves"), [
+    ("pizza", "place to eat", EATERIES, "pizza", {"pizza"}),
+    ("the best tacos near me", "place to eat", EATERIES, "tacos", {"tacos", "mexican"}),
+    ("sushi restaurant", "restaurant", EATERIES, "sushi", {"sushi"}),
+    ("Italian restaurants", "restaurant", EATERIES, "italian", {"italian"}),
+    ("kid friendly italian restaurant", "restaurant", EATERIES, "italian", {"italian"}),
+    ("thai food", "place to eat", EATERIES, "thai", {"thai"}),
+    ("late night pizza", "place to eat", EATERIES, "pizza", {"pizza"}),
+    ("deep dish pizza", "place to eat", EATERIES, "deep dish pizza", {"pizza"}),
+    ("sushi bar", "place to eat", EATERIES, "sushi", {"sushi"}),  # (a bar that is about a dish)
+    ("vegan cafe", "cafe", ("amenity:cafe", "amenity:restaurant"), "vegan", {"diet vegan", "vegan"}),
+    ("vegan bakery", "bakery", ("shop:bakery",), "vegan", {"diet vegan"}),
+    ("gluten free bakery", "bakery", ("shop:bakery",), "gluten free", {"diet gluten free"}),
+    ("halal food", "place to eat", EATERIES, "halal", {"diet halal"}),
+    ("bubble tea", "place to eat", ("amenity:cafe", "amenity:fast_food"), "bubble tea", {"bubble tea"}),
+    ("breakfast", "place to eat", ("amenity:restaurant", "amenity:cafe"), "breakfast", {"breakfast", "brunch"}),
+    ("churches", "place of worship", ("amenity:place_of_worship",), "churches", {"religion christian"}),
+    ("mosque", "place of worship", ("amenity:place_of_worship",), "mosque", {"religion muslim"}),
+])
+def test_a_dish_or_a_diet_is_a_wish_among_the_places_that_serve_it(what: str, kind: str, tags: tuple[str, ...],
+                                                                   wish: str, serves: set[str]) -> None:
+    plan = plan_of(what)
+    assert (plan.kind, plan.tags, plan.wish, plan.words) == (kind, tags, wish, wish)
+    assert serves <= plan.serves and (wish in plan.names or wish.rstrip("es") in plan.names)
+    assert (plan.phrase, plan.always, plan.fallback) == ("", False, "")  # (no search for a name)
+
+
+def test_a_kind_narrowed_down_by_other_words_is_looked_for_by_them_and_by_the_whole_name() -> None:
+    assert plan_of("Shell gas station") == Plan(
+        words="shell", kind="gas station", tags=("amenity:fuel",), wish="shell", serves=frozenset({"shell"}),
+        names=("shell",), phrase="Shell gas station")
+    assert plan_of("pharmacy CVS") == Plan(
+        words="cvs", kind="pharmacy", tags=("amenity:pharmacy",), wish="cvs", serves=frozenset({"cvs"}),
+        names=("cvs",), phrase="pharmacy CVS")
+    rock = plan_of("the Hard Rock Cafe")
+    assert (rock.kind, rock.wish, rock.phrase) == ("cafe", "hard rock", "Hard Rock Cafe")
+    museum = plan_of("Museum of Science and Industry")
+    assert (museum.kind, museum.wish, museum.phrase) == ("museum", "of science and industry",
+                                                         "Museum of Science and Industry")
+
+
+def test_words_no_map_can_search_by_leave_the_kind_and_day_and_night_is_remembered() -> None:
+    assert plan_of("kid friendly restaurants") == Plan(words="restaurant", kind="restaurant",
+                                                       tags=("amenity:restaurant",))
+    for what in ("24 hour pharmacy", "24/7 pharmacy", "24h pharmacies", "all night pharmacy"):
+        assert plan_of(what) == Plan(words="pharmacy", kind="pharmacy", tags=("amenity:pharmacy",), always=True), what
+    assert not plan_of("late night pharmacy").always
+
+
+@pytest.mark.parametrize(("what", "words", "phrase"), [
+    ("Starbucks", "starbucks", "Starbucks"), ("Whole Foods", "whole foods", "Whole Foods"),
+    ("Trader Joe's", "trader joe s", "Trader Joe's"), ("the nearest Trader Joe's near me!", "trader joe s",
+                                                       "Trader Joe's"),
+    ("Costco gas", "costco gas", "Costco gas"), ("Burger King", "burger king", "Burger King"),
+    ("Pizza Hut", "pizza hut", "Pizza Hut"), ("Dunkin Donuts", "dunkin donuts", "Dunkin Donuts"),
+    ("Bank of Example", "bank of example", "Bank of Example"), ("A&W", "a w", "A&W"),
+    ("Food Lion", "food lion", "Food Lion"), ("[amenity=cafe] Example", "amenity cafe example",
+                                              "amenity=cafe Example"),
+])
+def test_a_name_is_searched_as_it_was_written(what: str, words: str, phrase: str) -> None:
+    assert plan_of(what) == Plan(words=words, phrase=phrase)
+
+
+@pytest.mark.parametrize(("what", "kind", "tags"), [
+    ("rooftop bar", "bar", ("amenity:bar", "amenity:pub")), ("Central Park", "park", ("leisure:park",)),
+    ("Chase Bank", "bank", ("amenity:bank",)), ("Union Station", "train station", ("railway:station",)),
+    ("elementary school", "school", ("amenity:school",)),
+])
+def test_a_name_that_ends_in_a_kinds_word_remembers_the_kind_for_when_nothing_has_the_name(
+        what: str, kind: str, tags: tuple[str, ...]) -> None:
+    plan = plan_of(what)
+    assert (plan.kind, plan.wish, plan.phrase, plan.fallback, plan.tags) == ("", "", what, kind, tags)
+
+
+@pytest.mark.parametrize("what", ["", "   ", "?!", "\n"])
+def test_no_words_no_search(what: str) -> None:
+    assert plan_of(what) is None
+
+
+# ---------------------------------------------------------------------------
+# A kind of place
+# ---------------------------------------------------------------------------
+
+
+async def test_a_kind_is_asked_of_both_services_and_the_nearest_come_first() -> None:
+    web = world(
+        osm=[osm_poi(**WALK, opening_hours="Mo-Fr 07:00-19:00; Sa 08:00-18:00", phone="+1-312-555-0100",
+                     website="https://beanthere.example.org", cuisine="coffee_shop;bakery"), osm_poi(**NEAR),
+             osm_poi(**RIDE, osm_type="way", opening_hours="24/7", road="North Example Street", number="2200")],
+        around=[photon_poi(**NEAR, street="West Example Street", housenumber="12"), photon_poi(**WALK),
+                photon_poi(**RIDE, osm_type="W"), photon_poi(**EDGE)])
+    found = await Maps(fetcher(web)).nearby("coffee", HERE)
+    assert isinstance(found, Nearby)
+    assert (found.radius_km, found.words, found.kind) == (50.0, "cafe", "cafe")
+    assert (found.loose, found.picked, found.more, found.sample) == (False, "", False, False)
+    assert [s.name for s in found.spots] == ["Example Coffee", "Bean There", "Far Roasters", "Edge Cafe"]
+    near, walk, ride, edge = found.spots
+    # Of two entries for one place, the one that tells more stays.
+    assert near == Spot(name="Example Coffee", kind="cafe", lat=41.879, lon=-87.63,
+                        distance_km=pytest.approx(0.111, abs=0.002), heading=pytest.approx(0.0, abs=0.01),
+                        address="12 West Example Street", town="Chicago", osm="node/1", tag="amenity:cafe")
+    assert (walk.hours, walk.phone, walk.website, walk.cuisine) == (
+        "Mo-Fr 07:00-19:00; Sa 08:00-18:00", "+1-312-555-0100", "https://beanthere.example.org",
+        "coffee shop, bakery")
+    assert walk.serves == {"coffee shop", "bakery"} and walk.tag == "amenity:cafe"
+    assert (ride.hours, ride.address, ride.osm) == ("24/7", "2200 North Example Street", "way/3")
+    assert 5.7 < ride.distance_km < 5.9 and 19.0 < edge.distance_km < 19.3
+    assert asked_osm(web) == [f"[amenity=cafe] {POINT}"] and asked_around(web) == ["amenity:cafe"]
+
+
+async def test_what_leaves_the_pc_for_a_kind_of_place() -> None:
+    web = world()
+    exact = Place(name="Home", lat=41.878113, lon=-87.629799)
+    found = await Maps(fetcher(web)).nearby("Coffee shops near me!", exact)
+    assert found == Nearby([], 150.0, words="cafe", kind="cafe")
+    (osm,) = web.to("nominatim.openstreetmap.org")
+    assert osm["query"] == {"q": f"[amenity=cafe] {POINT}", "format": "jsonv2", "addressdetails": "1",
+                            "extratags": "1", "limit": "50", "accept-language": "en"}
+    photon, further = web.to("photon.komoot.io")
+    assert photon["path"] == "/reverse"
+    assert photon["query"] == {"lat": "41.878", "lon": "-87.63", "radius": "50", "limit": "50",
+                               "osm_tag": "amenity:cafe", "lang": "en"}
+    # (With nothing within 50 km Photon is asked once more, for three times as far.)
+    assert further["path"] == "/reverse" and further["query"] == {**photon["query"], "radius": "150"}
+    # The point is sent to about a hundred metres; the user's own words are not sent at all.
+    assert all("41.878113" not in r["url"] and "near" not in r["url"] and "Coffee" not in r["url"]
+               for r in web.requests)
+
+
+@pytest.mark.parametrize(("limit", "came", "more"), [(0, 1, True), (1, 1, True), (5, 5, True), (20, 12, True),
+                                                     (99, 12, True)])
+async def test_at_most_a_dozen_places_come_back_and_it_is_said_that_there_are_more(limit: int, came: int,
+                                                                                    more: bool) -> None:
+    rows = [osm_poi(f"Cafe {i}", 41.8785 + i * 0.0005, -87.6300, ref=100 + i) for i in range(20)]
+    found = await Maps(fetcher(world(osm=rows))).nearby("coffee", HERE, limit=limit)
+    assert [s.name for s in found.spots] == [f"Cafe {i}" for i in range(came)] and found.more is more
+    few = await Maps(fetcher(world(osm=rows[:3]))).nearby("coffee", HERE, limit=max(limit, 3))
+    assert len(few.spots) == 3 and not few.more
+
+
+async def test_a_kind_that_goes_by_two_tags_is_asked_for_by_both() -> None:
+    web = world(osm=by_query({f"[amenity=bar] {POINT}": [osm_poi("Example Bar", north(0.5), -87.63, sort="bar", ref=1)],
+                              f"[amenity=pub] {POINT}": [osm_poi("Example Pub", north(0.2), -87.63, sort="pub", ref=2)]}),
+                around=features({"amenity:pub": [photon_poi("Far Pub", north(9), -87.63, value="pub", ref=3)]},
+                                "osm_tag"))
+    found = await Maps(fetcher(web)).nearby("bars", HERE)
+    assert [(s.name, s.kind) for s in found.spots] == [("Example Pub", "pub"), ("Example Bar", "bar"),
+                                                      ("Far Pub", "pub")]
+    assert asked_osm(web) == [f"[amenity=bar] {POINT}", f"[amenity=pub] {POINT}"]
+    assert asked_around(web) == ["amenity:bar", "amenity:pub"]
+
+
+async def test_a_place_without_a_name_is_called_by_its_brand_or_by_its_kind() -> None:
+    web = world(osm=[osm_poi("", north(0.1), -87.63, sort="toilets", ref=1, road="North Example Street"),
+                     osm_poi("", north(0.2), -87.63, sort="toilets", ref=2, operator="Example Park District"),
+                     osm_poi("Field House Restrooms", north(0.3), -87.63, sort="toilets", ref=3)],
+                around=[photon_poi("", north(0.4), -87.63, value="toilets", ref=4)])
+    found = await Maps(fetcher(web)).nearby("public toilets", HERE)
+    assert [(s.name, s.kind, s.address) for s in found.spots] == [
+        ("Toilets", "toilets", "North Example Street"), ("Example Park District", "toilets", ""),
+        ("Field House Restrooms", "toilets", ""), ("Toilets", "toilets", "")]
+    cash = world(osm=[osm_poi("", north(0.1), -87.63, sort="atm", ref=5, brand="Example Bank")])
+    assert [s.name for s in (await Maps(fetcher(cash)).nearby("ATM", HERE)).spots] == ["Example Bank"]
+    cash = world(around=[photon_poi("", north(0.1), -87.63, value="atm", ref=6)])
+    assert [s.name for s in (await Maps(fetcher(cash)).nearby("ATM", HERE)).spots] == ["ATM"]
+
+
+async def test_coffee_leaves_the_tea_houses_out_when_there_are_other_cafes() -> None:
+    rows = [osm_poi("Example Coffee", north(0.1), -87.63, ref=1, cuisine="coffee_shop"),
+            osm_poi("Example Boba", north(0.2), -87.63, ref=2, cuisine="bubble_tea"),
+            osm_poi("Bean There", north(0.3), -87.63, ref=3),
+            osm_poi("Juice and Tea Corner", north(0.4), -87.63, ref=4, cuisine="juice;tea"),
+            osm_poi("Third Cup", north(0.5), -87.63, ref=5, cuisine="coffee_shop;bubble_tea")]
+    photon = [photon_poi("Example Tea House", north(0.6), -87.63, ref=6),
+              photon_poi("Coffee & Tea Exchange", north(0.7), -87.63, ref=7)]
+    web = world(osm=rows, around=photon)
+    found = await Maps(fetcher(web)).nearby("coffee", HERE)
+    assert [s.name for s in found.spots] == ["Example Coffee", "Bean There", "Third Cup", "Coffee & Tea Exchange"]
+    # "cafe" is every cafe, and so is "coffee" where there is hardly any coffee.
+    everything = await Maps(fetcher(world(osm=rows, around=photon))).nearby("cafes", HERE)
+    assert len(everything.spots) == 7
+    mostly_tea = await Maps(fetcher(world(osm=rows[:3]))).nearby("coffee", HERE)
+    assert [s.name for s in mostly_tea.spots] == ["Example Coffee", "Example Boba", "Bean There"]
+
+
+async def test_one_place_that_came_twice_stays_once() -> None:
+    web = world(osm=[osm_poi("Example Coffee", 41.8790, -87.6300, ref=1, opening_hours="24/7"),
+                     # The same cafe drawn a second time, as a building, 20 metres away.
+                     osm_poi("Example Coffee", 41.8791, -87.6302, ref=11, osm_type="way"),
+                     # Another branch of the chain, 500 metres on.
+                     osm_poi("Example Coffee", 41.8835, -87.6300, ref=12)],
+                around=[photon_poi("Example Coffee", 41.8790, -87.6300, ref=1)])
+    found = await Maps(fetcher(web)).nearby("coffee", HERE)
+    assert [(s.osm, s.hours) for s in found.spots] == [("node/1", "24/7"), ("node/12", "")]
+
+
+async def test_one_service_alone_is_enough_and_it_is_said_how_far_it_looked() -> None:
+    # Photon alone gives the nearest as far as 50 km.
+    web = world(osm=lambda _request: (429, ""), around=[photon_poi(**NEAR), photon_poi(**RIDE), photon_poi(**EDGE)])
+    found = await Maps(fetcher(web)).nearby("coffee", HERE)
+    assert [s.name for s in found.spots] == ["Example Coffee", "Far Roasters", "Edge Cafe"]
+    assert (found.radius_km, found.sample) == (50.0, False) and len(web.to("nominatim.openstreetmap.org")) == 1
+    # OpenStreetMap's own search alone looks about 8 km to the sides.
+    web = world(osm=[osm_poi(**NEAR)], around=offline)
+    found = await Maps(fetcher(web)).nearby("coffee", HERE)
+    assert [s.name for s in found.spots] == ["Example Coffee"]
+    assert found.radius_km == pytest.approx(REACH, abs=0.01) and not found.sample
+    assert asked_osm(web) == [f"[amenity=cafe] {POINT}"]
+
+
+async def test_alone_and_with_nothing_close_by_openstreetmaps_search_is_asked_for_a_wide_box() -> None:
+    def osm(request: dict[str, Any]) -> list[dict]:
+        return [osm_poi(**EDGE), osm_poi(**RIDE)] if "viewbox" in request["query"] else []
+
+    web = world(osm=osm, around=offline)
+    found = await Maps(fetcher(web)).nearby("coffee", HERE)
+    # What it gives for a box is some of what is inside: said to be a sample.
+    assert [s.name for s in found.spots] == ["Far Roasters", "Edge Cafe"]
+    assert (found.radius_km, found.sample) == (50.0, True)
+    near, boxed = web.to("nominatim.openstreetmap.org")
+    assert near["query"]["q"] == f"[amenity=cafe] {POINT}" and "viewbox" not in near["query"]
+    assert boxed["query"]["q"] == "[amenity=cafe]" and boxed["query"]["bounded"] == "1" and box_km(boxed) == 50.0
+    nothing = await Maps(fetcher(world(around=offline))).nearby("coffee", HERE)
+    assert nothing == Nearby([], 50.0, words="cafe", kind="cafe")
+
+
+def around_by_radius(near: list[dict], far: Any) -> Any:
+    """Photon's answer around a point: ``near`` for 50 km, ``far`` for a wider look."""
+    def answer(request: dict[str, Any]) -> Any:
+        if request["query"]["radius"] == "50":
+            return {"features": near}
+        return far(request) if callable(far) else far if isinstance(far, tuple) else {"features": far}
+    return answer
+
+
+async def test_when_nothing_of_the_kind_is_within_fifty_kilometres_photon_looks_three_times_as_far() -> None:
+    """What a real PC showed: from the middle of Yellowstone the nearest pharmacy is 100 km away,
+    and Oracle said there was none within 31 miles and left it at that."""
+    away = [photon_poi("Example Pharmacy", north(101), -87.63, value="pharmacy", ref=81),
+            photon_poi("Second Pharmacy", north(120), -87.63, value="pharmacy", ref=82)]
+    web = world(around=around_by_radius([], away))
+    found = await Maps(fetcher(web)).nearby("pharmacy", HERE)
+    assert [s.name for s in found.spots] == ["Example Pharmacy", "Second Pharmacy"]
+    assert (found.radius_km, found.far, found.sample, found.loose) == (150.0, True, False, False)
+    assert 100.5 < found.spots[0].distance_km < 101.5
+    assert [r["query"]["radius"] for r in web.to("photon.komoot.io")] == ["50", "150"]
+    # With something within 50 km nobody looks further.
+    close = world(around=around_by_radius([photon_poi("Near Pharmacy", north(40), -87.63, value="pharmacy")], away))
+    found = await Maps(fetcher(close)).nearby("pharmacy", HERE)
+    assert ([s.name for s in found.spots], found.radius_km, found.far) == (["Near Pharmacy"], 50.0, False)
+    assert [r["query"]["radius"] for r in close.to("photon.komoot.io")] == ["50"]
+
+
+@pytest.mark.parametrize(("far", "radius"), [([], 150.0), ((500, "Oops"), 50.0), (offline, 50.0)])
+async def test_a_wider_look_that_finds_nothing_or_fails_says_how_far_was_really_looked(far: Any, radius: float) -> None:
+    web = world(around=around_by_radius([], far))
+    found = await Maps(fetcher(web)).nearby("pharmacy", HERE)
+    assert found == Nearby([], radius, words="pharmacy", kind="pharmacy")
+
+
+async def test_a_kind_of_two_tags_is_looked_for_further_out_by_both() -> None:
+    web = world(around=around_by_radius([], [photon_poi("Example Diner", north(90), -87.63, value="restaurant")]))
+    found = await Maps(fetcher(web)).nearby("somewhere to eat", HERE)
+    assert found.far and [s.name for s in found.spots] == ["Example Diner"]
+    assert [(r["query"]["osm_tag"], r["query"]["radius"]) for r in web.to("photon.komoot.io")] == [
+        ("amenity:restaurant", "50"), ("amenity:fast_food", "50"), ("amenity:restaurant", "150"),
+        ("amenity:fast_food", "150")]
+
+
+async def test_when_neither_service_answers_the_search_fails() -> None:
+    web = world(osm=lambda _request: (429, ""), around=offline, named=offline)
+    for what in ("coffee", "pizza", "Starbucks", "24 hour pharmacy"):
+        with pytest.raises(LiveError) as caught:
+            await Maps(fetcher(web)).nearby(what, HERE)
+        assert (caught.value.kind, caught.value.service) == ("blocked", "nominatim"), what
+    with pytest.raises(LiveError) as caught:
+        await Maps(fetcher(FakeNet())).nearby("  ", HERE)
+    assert caught.value.kind == "notfound"
+
+
+async def test_a_fault_in_reading_is_not_swallowed() -> None:
+    def broken(_request: dict[str, Any]) -> Any:
+        raise KeyError("a bug")
+
+    for what in ("coffee", "pizza", "Starbucks"):
+        with pytest.raises(KeyError):
+            await Maps(fetcher(world(osm=broken))).nearby(what, HERE)
+
+
+# ---------------------------------------------------------------------------
+# A kind narrowed down by a word
+# ---------------------------------------------------------------------------
+
+DINERS = [
+    osm_poi("Example Tavern", north(0.10), -87.63, sort="restaurant", ref=21, cuisine="american"),
+    osm_poi("Luigi's", north(0.30), -87.63, sort="restaurant", ref=22, cuisine="italian;pizza",
+            opening_hours="Mo-Su 11:00-22:00"),
+    osm_poi("Corner Pizzeria", north(0.60), -87.63, sort="restaurant", ref=23),  # (no cuisine tag: its name says it)
+    osm_poi("Green Bowl", north(0.80), -87.63, sort="restaurant", ref=24, cuisine="salad", **{"diet:vegan": "only"}),
+    osm_poi("Example Thai", north(0.90), -87.63, sort="restaurant", ref=25, cuisine="thai",
+            **{"diet:vegan": "yes", "diet:vegetarian": "yes", "diet:halal": "no"}),
+]
+TAKE_OUTS = [
+    osm_poi("Burger Stop", north(0.20), -87.63, sort="fast_food", ref=31, cuisine="burger"),
+    osm_poi("Slice Stop", north(0.40), -87.63, sort="fast_food", ref=32, cuisine="pizza"),
+]
+EATING = by_query({f"[amenity=restaurant] {POINT}": DINERS, f"[amenity=fast_food] {POINT}": TAKE_OUTS})
+
+
+async def test_a_dish_is_picked_by_cuisine_and_by_name_among_the_nearest_places_to_eat() -> None:
+    named = [photon_poi("Pizza Palace", north(0.50), -87.63, value="restaurant", ref=41),
+             photon_poi("Corner Pizzeria", north(0.60), -87.63, value="restaurant", ref=23),
+             photon_poi("Example Pizza and Grill", north(1.50), -87.63, value="pub", ref=42),
+             photon_poi("Pizza Street Books", north(0.05), -87.63, key="shop", value="books", ref=43),
+             photon_poi("Piazza Example", north(0.07), -87.63, value="restaurant", ref=44)]  # (only sounds alike)
+    web = world(osm=EATING, named=named)
+    found = await Maps(fetcher(web)).nearby("pizza", HERE)
+    assert [s.name for s in found.spots] == ["Luigi's", "Slice Stop", "Pizza Palace", "Corner Pizzeria",
+                                             "Example Pizza and Grill"]
+    assert (found.picked, found.kind, found.words, found.loose) == ("wish", "place to eat", "pizza", False)
+    assert found.spots[0].hours == "Mo-Su 11:00-22:00" and found.spots[0].cuisine == "italian, pizza"
+    assert asked_osm(web) == [f"[amenity=restaurant] {POINT}", f"[amenity=fast_food] {POINT}"]
+    assert asked_names(web) == [("pizza", 6.0)] and asked_around(web) == []
+    (photon,) = web.to("photon.komoot.io")
+    assert {k: v for k, v in photon["query"].items() if k != "bbox"} == {
+        "q": "pizza", "lat": "41.878", "lon": "-87.63", "limit": "40", "lang": "en"}
+
+
+async def test_a_diet_is_picked_by_the_diet_tags_and_the_line_can_say_so() -> None:
+    web = world(osm=EATING)
+    found = await Maps(fetcher(web)).nearby("vegan restaurant", HERE)
+    assert [(s.name, s.diet) for s in found.spots] == [("Green Bowl", "vegan only"),
+                                                       ("Example Thai", "vegan, vegetarian")]
+    assert found.spots[1].serves == {"thai", "diet vegan", "diet vegetarian"}
+    assert (found.picked, found.kind) == ("wish", "restaurant")
+    halal = await Maps(fetcher(world(osm=EATING))).nearby("halal food", HERE)
+    assert halal.loose and len(halal.spots) == 7  # (a diet tag that says "no" is no match)
+
+
+async def test_a_wish_that_finds_few_places_is_looked_for_further_away_by_name() -> None:
+    def named(request: dict[str, Any]) -> dict:
+        far = [photon_poi("Example Sushi House", north(30), -87.63, value="restaurant", ref=51)]
+        return {"features": far if box_km(request) == 50.0 else []}
+
+    web = world(osm=by_query({f"[amenity=restaurant] {POINT}": [
+        *DINERS, osm_poi("Sushi Example", north(1.2), -87.63, sort="restaurant", ref=26, cuisine="japanese;sushi")]}),
+        named=named)
+    found = await Maps(fetcher(web)).nearby("sushi restaurant", HERE)
+    assert [s.name for s in found.spots] == ["Sushi Example", "Example Sushi House"]
+    assert (found.picked, found.radius_km) == ("wish", 50.0)
+    assert asked_names(web) == [("sushi", 6.0), ("sushi", 50.0)]
+    # Three or more close by are enough: nobody is asked about the wider box.
+    web = world(osm=EATING, named=[photon_poi("Pizza Palace", north(0.5), -87.63, value="restaurant", ref=41)])
+    assert len((await Maps(fetcher(web)).nearby("pizza", HERE)).spots) == 4 and asked_names(web) == [("pizza", 6.0)]
+
+
+async def test_a_longer_way_of_saying_a_dish_is_looked_for_among_names_by_its_plain_word() -> None:
+    web = world(osm=EATING)
+    found = await Maps(fetcher(web)).nearby("deep dish pizza", HERE)
+    assert [s.name for s in found.spots] == ["Luigi's", "Slice Stop", "Corner Pizzeria"]
+    assert asked_names(web) == [("pizza", 6.0)]
+
+
+async def test_a_brand_is_picked_among_the_places_of_its_kind_and_the_whole_name_is_asked_for_too() -> None:
+    fuel = [osm_poi("Shell", north(0.4), -87.63, sort="fuel", ref=61, opening_hours="24/7"),
+            osm_poi("Example Fuel", north(0.2), -87.63, sort="fuel", ref=62, brand="Shell"),
+            osm_poi("Example Oil", north(0.1), -87.63, sort="fuel", ref=63, brand="Example Oil")]
+    by_name = [osm_poi("Shell Gas Station Museum", north(3), -87.63, sort="museum", category="tourism", ref=64)]
+    named = features({"shell": [photon_poi("Shell", north(7), -87.63, value="fuel", ref=65),
+                                photon_poi("Shell Collectors Club", north(1), -87.63, key="club", value="hobby",
+                                           ref=66)],
+                      "Shell gas station": [photon_poi("Shell Gas Station", north(5), -87.63, value="fuel", ref=67)]})
+    web = world(osm=by_query({f"[amenity=fuel] {POINT}": fuel, f"Shell gas station {POINT}": by_name}), named=named)
+    found = await Maps(fetcher(web)).nearby("Shell gas station", HERE)
+    assert [s.name for s in found.spots] == ["Example Fuel", "Shell", "Shell Gas Station Museum",
+                                             "Shell Gas Station", "Shell"]
+    assert (found.picked, found.kind, found.words) == ("wish", "gas station", "shell")
+    assert asked_osm(web) == [f"[amenity=fuel] {POINT}", f"Shell gas station {POINT}"]
+    assert web.to("nominatim.openstreetmap.org")[1]["query"]["layer"] == "poi,railway,natural,manmade"
+    assert asked_names(web) == [("shell", 6.0), ("Shell gas station", 6.0)]
+
+
+async def test_when_the_wish_finds_nothing_the_kind_is_shown_and_said_to_be_loose() -> None:
+    web = world(osm=EATING)
+    found = await Maps(fetcher(web)).nearby("Ethiopian restaurant", HERE)
+    assert (found.words, found.kind, found.loose, found.picked) == ("ethiopian", "restaurant", True, "")
+    assert [s.name for s in found.spots] == [row["name"] for row in DINERS]
+    assert found.radius_km == pytest.approx(REACH, abs=0.01)
+    assert asked_osm(web) == [f"[amenity=restaurant] {POINT}", f"Ethiopian restaurant {POINT}"]
+    assert asked_names(web) == [("ethiopian", 6.0), ("Ethiopian restaurant", 6.0), ("ethiopian", 50.0)]
+
+    # Nothing of the kind close by either: the kind is looked for as far as 50 km.
+    far = world(around=[photon_poi("Example Diner", north(40), -87.63, value="restaurant", ref=71)])
+    found = await Maps(fetcher(far)).nearby("Ethiopian restaurant", HERE)
+    assert ([s.name for s in found.spots], found.loose, found.radius_km) == (["Example Diner"], True, 50.0)
+    nothing = await Maps(fetcher(world())).nearby("Ethiopian restaurant", HERE)
+    assert nothing.spots == [] and nothing.loose and nothing.radius_km == 150.0
+
+
+async def test_open_day_and_night_is_picked_by_the_opening_hours() -> None:
+    rows = [osm_poi("Example Pharmacy", north(0.1), -87.63, sort="pharmacy", ref=81,
+                    opening_hours="Mo-Fr 09:00-18:00"),
+            osm_poi("Corner Drugs", north(0.2), -87.63, sort="pharmacy", ref=82),
+            osm_poi("Night Pharmacy", north(2.0), -87.63, sort="pharmacy", ref=83, opening_hours="24/7")]
+    web = world(osm=rows)
+    found = await Maps(fetcher(web)).nearby("24 hour pharmacy", HERE)
+    assert ([s.name for s in found.spots], found.picked, found.kind) == (["Night Pharmacy"], "always", "pharmacy")
+    assert asked_osm(web) == [f"[amenity=pharmacy] {POINT}"] and web.to("photon.komoot.io") == []
+    none = await Maps(fetcher(world(osm=rows[:2]))).nearby("24 hour pharmacy", HERE)
+    assert ([s.name for s in none.spots], none.picked, none.loose) == (["Example Pharmacy", "Corner Drugs"], "",
+                                                                      True)
+
+
+async def test_a_wish_is_still_answered_when_one_of_the_services_is_down() -> None:
+    # Without OpenStreetMap's own search there are no cuisine tags: what has the word in its name.
+    web = world(osm=lambda _request: (429, ""),
+                named=[photon_poi("Pizza Palace", north(0.5), -87.63, value="restaurant", ref=41)])
+    found = await Maps(fetcher(web)).nearby("pizza", HERE)
+    assert ([s.name for s in found.spots], found.picked) == (["Pizza Palace"], "wish")
+    # Without Photon: what the tags and names of the nearest say.
+    web = world(osm=EATING, named=offline)
+    found = await Maps(fetcher(web)).nearby("pizza", HERE)
+    assert [s.name for s in found.spots] == ["Luigi's", "Slice Stop", "Corner Pizzeria"]
+
+
+# ---------------------------------------------------------------------------
+# A name
+# ---------------------------------------------------------------------------
+
+
+async def test_a_name_is_asked_of_both_services_around_the_point() -> None:
+    web = world(osm=[osm_poi("Starbucks", north(0.4), -87.63, ref=7, opening_hours="Mo-Su 06:00-20:00")],
+                named=[photon_poi("Starbucks", north(0.2), -87.63, ref=8),
+                       photon_poi("Starbucks", north(3.0), -87.63, ref=9),
+                       photon_poi("Starbucks Street", north(0.1), -87.63, key="highway", value="residential", ref=10)])
+    found = await Maps(fetcher(web)).nearby("the nearest Starbucks", HERE)
+    assert (found.words, found.kind, found.loose, found.picked) == ("starbucks", "", False, "")
+    assert [s.osm for s in found.spots] == ["node/8", "node/7", "node/9"]
+    assert found.radius_km == pytest.approx(REACH, abs=0.01)
+    (osm,) = web.to("nominatim.openstreetmap.org")
+    assert osm["query"] == {"q": f"Starbucks {POINT}", "format": "jsonv2", "addressdetails": "1", "extratags": "1",
+                            "limit": "50", "accept-language": "en", "layer": "poi,railway,natural,manmade"}
+    assert asked_names(web) == [("Starbucks", 6.0)] and asked_around(web) == []
+
+
+async def test_a_name_few_places_have_is_looked_for_as_far_as_fifty_kilometres() -> None:
+    def named(request: dict[str, Any]) -> dict:
+        wide = [photon_poi("Trader Joe's", north(22), -87.63, key="shop", value="supermarket", ref=92)]
+        return {"features": wide if box_km(request) == 50.0 else []}
+
+    web = world(osm=[osm_poi("Trader Joe's", north(2.8), -87.63, sort="supermarket", category="shop", ref=91)],
+                named=named)
+    found = await Maps(fetcher(web)).nearby("Trader Joe's", HERE)
+    assert ([s.osm for s in found.spots], found.radius_km) == (["node/91", "node/92"], 50.0)
+    assert asked_osm(web) == [f"Trader Joe's {POINT}"]
+    assert asked_names(web) == [("Trader Joe's", 6.0), ("Trader Joe's", 50.0)]
+    nothing = await Maps(fetcher(world())).nearby("Eiffel Tower", HERE)
+    assert nothing == Nearby([], 50.0, words="eiffel tower")
+
+
+async def test_a_place_called_just_that_comes_before_nearer_ones_that_only_have_the_words() -> None:
+    """Around Times Square a dozen hotels have "Central Park" in their names and stand nearer
+    than the park: among the eight nearest, the park itself was missing."""
+    hotels = [osm_poi(f"Hotel {i} Central Park", north(0.1 * i), -87.63, sort="hotel", category="tourism", ref=20 + i)
+              for i in range(1, 11)]
+    park = osm_poi("Central Park", north(1.5), -87.63, sort="park", category="leisure", ref=5)
+    web = world(osm=[*hotels, park],
+                named=[photon_poi("central park", north(4.0), -87.63, key="leisure", value="playground", ref=6),
+                       photon_poi("Central Park Cafe", north(0.05), -87.63, ref=40)])
+    found = await Maps(fetcher(web)).nearby("Central Park", HERE)
+    assert [s.name for s in found.spots] == [
+        "Central Park", "central park", "Central Park Cafe", "Hotel 1 Central Park", "Hotel 2 Central Park",
+        "Hotel 3 Central Park", "Hotel 4 Central Park", "Hotel 5 Central Park"]
+    assert (found.exact, found.more) == (2, True)
+    # Where every place has the name itself, or none has, the nearest first is all there is to it.
+    assert (await Maps(fetcher(world(osm=hotels))).nearby("Central Park", HERE)).exact == 0
+    assert (await Maps(fetcher(world(osm=[park]))).nearby("the Central Park", HERE)).exact == 1
+
+
+async def test_a_name_is_still_found_when_one_of_the_services_is_down() -> None:
+    web = world(osm=lambda _request: (429, ""), named=[photon_poi("Starbucks", north(0.2), -87.63, ref=8)])
+    found = await Maps(fetcher(web)).nearby("Starbucks", HERE)
+    assert ([s.osm for s in found.spots], found.radius_km) == (["node/8"], 50.0)
+    web = world(osm=[osm_poi("Starbucks", north(0.4), -87.63, ref=7)], named=offline)
+    found = await Maps(fetcher(web)).nearby("Starbucks", HERE)
+    assert [s.osm for s in found.spots] == ["node/7"] and found.radius_km == pytest.approx(REACH, abs=0.01)
+    assert asked_names(web) == [("Starbucks", 6.0)]  # (down: not asked again for the wide box)
+
+
+async def test_a_name_that_ends_in_a_kinds_word_and_that_nothing_has_shows_the_kind() -> None:
+    web = world(osm=by_query({f"[amenity=bar] {POINT}": [osm_poi("Example Bar", north(0.5), -87.63, sort="bar",
+                                                                 ref=1)]}))
+    found = await Maps(fetcher(web)).nearby("rooftop bar", HERE)
+    assert ([s.name for s in found.spots], found.kind, found.loose, found.words) == (
+        ["Example Bar"], "bar", True, "rooftop bar")
+    assert asked_osm(web) == [f"rooftop bar {POINT}", f"[amenity=bar] {POINT}", f"[amenity=pub] {POINT}"]
+    # A place of that name wins over the kind.
+    web = world(osm=by_query({f"rooftop bar {POINT}": [osm_poi("The Rooftop Bar", north(2), -87.63, sort="bar",
+                                                               ref=2)]}))
+    found = await Maps(fetcher(web)).nearby("rooftop bar", HERE)
+    assert ([s.name for s in found.spots], found.kind, found.loose) == (["The Rooftop Bar"], "", False)
+
+
+# ---------------------------------------------------------------------------
+# Reading a row
+# ---------------------------------------------------------------------------
+
+
+def test_rows_that_are_no_place_to_go_are_left_out_of_a_search_by_name() -> None:
+    centre = (41.878, -87.630)
+    street = osm_poi("North Example Street", 41.88, -87.63, category="highway", sort="residential")
+    assert maps.nominatim_spot(street, *centre) is None
+    assert maps.nominatim_spot(osm_poi("Chicago", 41.88, -87.63, category="boundary", sort="administrative"),
+                               *centre) is None
+    assert maps.nominatim_spot(osm_poi("", 41.88, -87.63), *centre) is None
+    for odd in (None, "row", {}, {"name": "Nowhere", "lat": "x", "lon": "1"},
+                {"name": "Null Island", "lat": "0", "lon": "0", "category": "amenity"}):
+        assert maps.nominatim_spot(odd, *centre) is None
+        assert maps.nominatim_spot(odd, *centre, kind="cafe") is None
+    road = photon_poi("North Example Street", 41.88, -87.63, key="highway", value="residential")
+    town = photon_poi("Oak Park", 41.88, -87.78, key="place", value="town")
+    district = {**photon_poi("The Loop", 41.88, -87.63, key="tourism", value="attraction")}
+    district["properties"]["type"] = "district"
+    for odd in (road, town, district, photon_poi("", 41.88, -87.63), None, {}, {"geometry": {"coordinates": [1]}}):
+        assert maps.photon_spot(odd, *centre) is None
+    # Asked for by kind, a row is of that kind whatever else it is: a bus stop is a place to go.
+    stop = osm_poi("Example & Main", 41.88, -87.63, category="highway", sort="bus_stop")
+    assert maps.nominatim_spot(stop, *centre, kind="bus stop").tag == "highway:bus_stop"
+    beach = photon_poi("Example Beach", 41.88, -87.63, key="natural", value="beach")
+    assert maps.photon_spot(beach, *centre, kind="beach").name == "Example Beach"
+
+
+def test_a_row_is_read_with_care() -> None:
+    row = osm_poi("Example\nCafe\u202e " + "x" * 200, 41.8790, -87.6300, ref=41, road="West Example Street",
+                  number="12", contact_phone="+1 312 555 0100", website="https://cafe.example.org/" + "w" * 400,
+                  opening_hours="Mo-Su 06:00-22:00 " + "h" * 400, cuisine="coffee_shop;" + "c" * 200,
+                  brand="B" * 200, religion="r" * 200, **{"diet:" + "d" * 200: "yes", "diet:vegan": "maybe"})
+    spot = maps.nominatim_spot(row, 41.878, -87.630)
+    assert "\n" not in spot.name and "\u202e" not in spot.name and len(spot.name) == 100
+    assert (spot.address, spot.phone) == ("12 West Example Street", "+1 312 555 0100")
+    assert (len(spot.website), len(spot.hours), len(spot.cuisine), len(spot.brand)) == (200, 160, 60, 60)
+    assert spot.diet == "d" * 30 and "diet vegan" not in spot.serves and "coffee shop" in spot.serves
+    assert all(len(value) <= 220 for value in spot.serves)
+    assert maps.nominatim_spot({**row, "osm_id": "41"}, 41.878, -87.630).osm == ""  # (not a number: no page)
+    assert maps.nominatim_spot({**row, "osm_type": "x"}, 41.878, -87.630).osm == ""
+    assert maps.nominatim_spot({**row, "extratags": "none", "address": None}, 41.878, -87.630).cuisine == ""
+
+
+def test_an_address_without_a_street_names_the_part_of_town_and_never_a_bare_number() -> None:
+    row = osm_poi("Example Hall", 41.8790, -87.6300, number="1",
+                  address={"quarter": "Example Quarter", "city": "Example City"})
+    spot = maps.nominatim_spot(row, 41.878, -87.630)
+    assert (spot.address, spot.town) == ("Example Quarter", "Example City")
+    row["address"] = {"house_number": "1", "neighbourhood": "North Side", "quarter": "Example Quarter"}
+    assert maps.nominatim_spot(row, 41.878, -87.630).address == "North Side"
+    row["address"] = {"house_number": "1"}
+    assert maps.nominatim_spot(row, 41.878, -87.630).address == ""
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+DRIVE = [
+    osrm_step("depart", name="North Clark Street", metres=400.0, bearing_after=2),
+    osrm_step("turn", "left", "West Example Street", 800.0),
+    osrm_step("new name", "straight", "West Example Avenue", 300.0),
+    osrm_step("continue", "straight", "", 50.0),  # (no words: part of the way before)
+    osrm_step("on ramp", "slight right", "", 250.0, ref="I 90"),
+    osrm_step("merge", "slight left", "Kennedy Expressway", 5_000.0, ref="I 90"),
+    osrm_step("off ramp", "slight right", "", 300.0, destinations="Addison Street"),
+    osrm_step("fork", "slight left", "West Addison Street", 100.0),
+    osrm_step("roundabout", "right", "North Example Circle", 60.0, exit=2),
+    osrm_step("exit roundabout", "right", "North Example Circle", 40.0),
+    osrm_step("end of road", "right", "North Sheffield Avenue", 500.0),
+    osrm_step("turn", "uturn", "North Sheffield Avenue", 20.0),
+    osrm_step("turn", "sharp left", "West Waveland Avenue", 200.0),
+    osrm_step("arrive", "right", "West Waveland Avenue", 0.0),
+]
+
+
+async def test_a_route_by_car_with_its_turns_in_words() -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/routed-car/", osrm_route(DRIVE))
+    route = await Maps(fetcher(web)).route(HERE, WRIGLEY)
+    assert isinstance(route, Route)
+    assert (route.mode, route.metres, route.seconds, route.service) == ("drive", 9_100.0, 840.0, "osrm")
+    assert route.via == "North Clark Street, West Addison Street" and route.more_steps == 0
+    assert route.steps == [
+        Step("Head N on North Clark Street", 400.0),
+        Step("Turn left onto West Example Street", 800.0),
+        Step("Continue onto West Example Avenue", 350.0),
+        Step("Take the ramp onto I 90", 250.0),
+        Step("Merge onto Kennedy Expressway (I 90)", 5_000.0),
+        Step("Take the exit on the right toward Addison Street", 300.0),
+        Step("Keep left at the fork onto West Addison Street", 100.0),
+        Step("At the roundabout, take the second exit onto North Example Circle", 100.0),
+        Step("At the end of the road, turn right onto North Sheffield Avenue", 500.0),
+        Step("Make a U-turn onto North Sheffield Avenue", 20.0),
+        Step("Turn sharp left onto West Waveland Avenue", 200.0),
+    ]
+    (request,) = web.requests
+    assert request["url"].startswith("https://routing.openstreetmap.de/routed-car/route/v1/driving/"
+                                     "-87.62980,41.87810;-87.65533,41.94841?")
+    assert request["query"] == {"overview": "false", "steps": "true"} and request["timeout"] == 20.0
+
+
+@pytest.mark.parametrize(("mode", "address"), [
+    ("bike", "https://routing.openstreetmap.de/routed-bike/route/v1/driving/"),
+    ("walk", "https://routing.openstreetmap.de/routed-foot/route/v1/driving/"),
+    ("drive", "https://routing.openstreetmap.de/routed-car/route/v1/driving/"),
+    ("teleport", "https://routing.openstreetmap.de/routed-car/route/v1/driving/"),  # (unknown: by car)
+])
+async def test_each_way_of_travelling_has_its_router(mode: str, address: str) -> None:
+    web = FakeNet().on(address, osrm_route([osrm_step("depart", name="North Clark Street", bearing_after=180)]))
+    route = await Maps(fetcher(web)).route(HERE, WRIGLEY, mode)
+    assert route.mode == (mode if mode in maps.MODES else "drive") and len(web.requests) == 1
+    assert route.steps == [Step("Head S on North Clark Street", 100.0)]
+
+
+async def test_a_second_router_is_asked_for_a_car_when_the_first_is_down() -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", (503, ""))
+    web.on("https://router.project-osrm.org/route/v1/driving/", osrm_route([]))
+    route = await Maps(fetcher(web)).route(HERE, WRIGLEY)
+    assert (route.service, route.steps) == ("osrm-demo", [])
+    with pytest.raises(LiveError) as caught:  # on foot there is no second one
+        await Maps(fetcher(FakeNet().on("https://routing.openstreetmap.de/", (503, "")))).route(HERE, WRIGLEY, "walk")
+    assert caught.value.kind == "failed"
+    with pytest.raises(LiveError) as caught:
+        await Maps(fetcher(FakeNet().on("https://", offline))).route(HERE, WRIGLEY)
+    assert caught.value.kind == "offline"
+
+
+async def test_no_way_between_two_places_is_said_as_such() -> None:
+    web = FakeNet().on("https://", (400, {"code": "NoRoute", "message": "Impossible route between points"}))
+    with pytest.raises(LiveError) as caught:
+        await Maps(fetcher(web)).route(HERE, Place(name="Paris", lat=48.8566, lon=2.3522))
+    assert caught.value.kind == "notfound" and len(web.requests) == 1  # the second router would say the same
+
+    web = FakeNet().on("https://routing.openstreetmap.de/", (400, {"code": "InvalidQuery", "message": "nonsense"}))
+    web.on("https://router.project-osrm.org/", {"code": "Ok", "routes": []})
+    with pytest.raises(LiveError) as caught:
+        await Maps(fetcher(web)).route(HERE, WRIGLEY)
+    assert caught.value.kind == "failed" and len(web.requests) == 2
+
+
+ARRIVE = osrm_step("arrive", metres=0.0)  # (as the router sends it: the last step has no length)
+
+
+def test_a_long_route_tells_its_ends_and_its_longest_stretches() -> None:
+    """The first turns out of town and the last ones into it say little about a long drive: the
+    roads it is made of do. They are the longest stretches, wherever they are."""
+    lengths = {4: 90_000.0, 9: 50_000.0, 10: 800.0, 11: 30_000.0, 20: 70_000.0, 30: 9_000.0}
+    steps = [osrm_step("depart", name="Street 0", bearing_after=90)]
+    steps += [osrm_step("turn", "left" if i % 2 else "right", f"Street {i}", lengths.get(i, 100.0 + i))
+              for i in range(1, 40)]
+    route = maps.read_route(osrm_route(steps + [ARRIVE], metres=260_000.0, seconds=9_000.0, summary="s" * 400),
+                            "drive")
+    told = [(step.text.removeprefix("Turn left onto ").removeprefix("Turn right onto "), step.kind, step.turns)
+            for step in route.steps]
+    assert told[:4] == [("Head E on Street 0", "", 0), ("Street 1", "", 0), ("Street 2", "", 0), ("Street 3", "", 0)]
+    # (One turn left out would take a line as well: it is told instead, like "Street 3" and "Street 10".)
+    assert ("Street 4", "", 0) in told and ("Street 10", "", 0) in told and ("Street 20", "", 0) in told
+    assert told[-3:] == [("Street 37", "", 0), ("Street 38", "", 0), ("Street 39", "", 0)]
+    turns = [step for step in route.steps if not step.kind]
+    gaps = [step for step in route.steps if step.kind == "gap"]
+    assert len(turns) >= maps.MAX_STEPS and all(not gap.text and gap.turns >= 2 for gap in gaps)
+    assert len(route.steps) <= maps.MAX_LINES
+    # Nothing is lost: every turn is told or counted, and so is every metre.
+    assert len(turns) + sum(gap.turns for gap in gaps) == 40 and route.more_steps == sum(gap.turns for gap in gaps)
+    assert sum(step.metres for step in route.steps) == sum(step["distance"] for step in steps)
+    # The six longest stretches of the middle are all there, in the order of the way.
+    middle = [name for name, kind, _turns in told if not kind and name.startswith("Street ")]
+    assert [name for name in middle if name in ("Street 4", "Street 9", "Street 11", "Street 20", "Street 30")] \
+        == ["Street 4", "Street 9", "Street 11", "Street 20", "Street 30"]
+    assert len(route.via) == 120
+
+
+def test_the_lines_that_stand_for_turns_count_as_lines() -> None:
+    """Long stretches spread evenly over the way leave a gap between each two of them. The gaps
+    are lines too, so fewer stretches are told: the list stays one a small model can read."""
+    steps = [osrm_step("depart", name="Street 0", bearing_after=0)]
+    steps += [osrm_step("turn", "left", f"Street {i}", 5_000.0 + i if i % 4 == 0 else 100.0) for i in range(1, 80)]
+    route = maps.read_route(osrm_route(steps + [ARRIVE], metres=120_000.0, seconds=6_000.0), "drive")
+    gaps = [step for step in route.steps if step.kind == "gap"]
+    assert len(route.steps) == maps.MAX_LINES and len(gaps) >= 6
+    assert sum(1 for step in route.steps if not step.kind) + route.more_steps == 80
+    assert sum(step.metres for step in route.steps) == sum(step["distance"] for step in steps)
+    # The longest stretches are the ones that stay.
+    told = {step.text.removeprefix("Turn left onto ") for step in route.steps if not step.kind}
+    assert {"Street 76", "Street 72", "Street 68"} <= told and "Street 4" not in told
+
+
+def test_a_route_of_few_turns_is_told_whole() -> None:
+    steps = [osrm_step("depart", name="Street 0", bearing_after=90)]
+    steps += [osrm_step("turn", "left", f"Street {i}", 100.0) for i in range(1, maps.MAX_STEPS)]
+    route = maps.read_route(osrm_route(steps + [osrm_step("arrive")]), "drive")
+    assert len(route.steps) == maps.MAX_STEPS and route.more_steps == 0 and all(not s.kind for s in route.steps)
+
+
+def test_a_road_named_twice_among_the_main_roads_is_named_once() -> None:
+    route = maps.read_route(osrm_route([osrm_step("depart", name="A")],
+                                       summary="Kennedy Expressway, Kennedy Expressway"), "drive")
+    assert route.via == "Kennedy Expressway"
+    two = osrm_route([osrm_step("depart", name="A")], summary="Road One, Road Two")
+    two["routes"][0]["legs"].append({"summary": "Road Two, Road Three", "steps": [osrm_step("turn", "left", "B")]})
+    assert maps.read_route(two, "drive").via == "Road One, Road Two, Road Three"
+
+
+FERRY = "Portsmouth (UK) - Cherbourg-en-Cotentin (F)"
+
+
+def test_a_ferry_on_the_way_is_a_line_of_its_own_wherever_it_is() -> None:
+    """Between London and Paris the router puts the car on a boat for six hours. That was once
+    hidden among "76 more turns", and its name stood among the main roads."""
+    steps = [osrm_step("depart", name="Strand", bearing_after=45)]
+    steps += [osrm_step("turn", "left", f"English Road {i}", 5_000.0 - 100 * i) for i in range(20)]
+    steps += [osrm_step("notification", "straight", FERRY, 140_000.0, mode="ferry", duration=21_600.0),
+              osrm_step("notification", "straight", FERRY, 128.0, mode="ferry", duration=0.0),
+              osrm_step("notification", "straight", metres=356.0)]  # (off the boat: driven, and without a word)
+    steps += [osrm_step("turn", "right", f"French Road {i}", 900.0 + 100 * i) for i in range(20)]
+    route = maps.read_route(osrm_route(steps + [ARRIVE], metres=620_000.0, seconds=43_000.0,
+                                       summary=f"{FERRY}, Autoroute de Normandie"), "drive")
+    (boat,) = route.crossings
+    assert boat == Step(FERRY, 140_128.0, kind="ferry", seconds=21_600.0)  # (the boat's own way, and no more)
+    assert (route.crossing_metres, route.crossing_seconds) == (140_128.0, 21_600.0)
+    assert route.via == "Autoroute de Normandie"  # (a ferry line is no road)
+    at = route.steps.index(boat)
+    assert route.steps[at - 1].kind == "gap" and route.steps[at + 1].kind == "gap"  # (it is far from both ends)
+    assert sum(step.metres for step in route.steps) == sum(step["distance"] for step in steps)  # (nothing is lost)
+    # The metres off the boat are the next turn's.
+    short = maps.read_route(osrm_route(steps[:1] + steps[21:25] + [ARRIVE]), "drive")
+    assert short.steps == [Step("Head NE on Strand", 100.0), boat, Step("Turn right onto French Road 0", 1_256.0)]
+    # A way that ends on the boat has nowhere to put them: the boat's line stays the boat's.
+    ends = maps.read_route(osrm_route(steps[:1] + steps[21:24] + [ARRIVE]), "drive")
+    assert ends.steps == [Step("Head NE on Strand", 100.0), boat]
+
+
+def test_a_car_train_and_two_ferries() -> None:
+    steps = [osrm_step("depart", name="A", bearing_after=0),
+             osrm_step("notification", "straight", "Channel Tunnel Shuttle", 50_000.0, mode="train", duration=2_100.0),
+             osrm_step("turn", "left", "B"),
+             osrm_step("notification", "straight", "", 3_000.0, mode="ferry", duration=600.0),
+             osrm_step("turn", "left", "C"),
+             osrm_step("notification", "straight", "Island Line", 4_000.0, mode="ferry", duration=900.0)]
+    route = maps.read_route(osrm_route(steps + [ARRIVE]), "drive")
+    assert [(step.kind, step.text, step.seconds) for step in route.crossings] == [
+        ("train", "Channel Tunnel Shuttle", 2_100.0), ("ferry", "", 600.0), ("ferry", "Island Line", 900.0)]
+    assert (route.crossing_metres, route.crossing_seconds) == (57_000.0, 3_600.0)
+    assert maps.read_route(osrm_route([osrm_step("depart", name="A")]), "drive").crossings == []
+
+
+ON_FOOT = [
+    osrm_step("depart", metres=16.0, bearing_after=270),
+    osrm_step("turn", "right", metres=69.0), osrm_step("turn", "left", metres=32.0),
+    osrm_step("end of road", "left", metres=600.0),
+    osrm_step("turn", "right", "Pedway", 82.0),
+    osrm_step("turn", "right", metres=10.0), osrm_step("turn", "left", metres=2.0),  # (across a street)
+    osrm_step("turn", "sharp right", "Riverwalk", 31.0),
+    osrm_step("turn", "left", metres=400.0),  # (one turn without a name is still a turn)
+    osrm_step("turn", "right", "East Example Street", 300.0),
+    osrm_step("turn", "left", metres=50.0), osrm_step("fork", "slight left", metres=22.0),
+    osrm_step("new name", "straight", metres=185.0),  # (no words: part of the way before)
+    ARRIVE,
+]
+
+
+def test_on_foot_turns_onto_ways_without_a_name_are_one_line() -> None:
+    """A walk through a city follows sidewalks and park paths that the map draws without a
+    name: "Turn right", "Turn left" thirty times over helps nobody."""
+    route = maps.read_route(osrm_route(ON_FOOT, metres=1_799.0, seconds=1_440.0, summary="Pedway, Riverwalk"), "walk")
+    assert route.steps == [
+        Step("Head W", 16.0),
+        Step("", 701.0, kind="paths", turns=3),
+        Step("Turn right onto Pedway", 94.0),  # (with the few steps across the street after it)
+        Step("Turn sharp right onto Riverwalk", 31.0),
+        Step("Turn left", 400.0),
+        Step("Turn right onto East Example Street", 300.0),
+        Step("", 257.0, kind="paths", turns=2),
+    ]
+    assert (route.unnamed_metres, route.more_steps, route.via) == (958.0, 0, "Pedway, Riverwalk")
+    bike = maps.read_route(osrm_route(ON_FOOT), "bike")
+    assert [step.kind for step in bike.steps] == ["", "paths", "", "", "", "", "paths"]
+    # By car a turn without a name is a ramp or a driveway: each one is told.
+    car = maps.read_route(osrm_route(ON_FOOT), "drive")
+    assert all(not step.kind for step in car.steps) and len(car.steps) == 12 and car.unnamed_metres == 0.0
+
+
+def test_a_walk_the_map_has_no_names_for_at_all() -> None:
+    steps = [osrm_step("depart", metres=20.0, bearing_after=0)]
+    steps += [osrm_step("turn", "left" if i % 2 else "right", metres=300.0) for i in range(30)]
+    route = maps.read_route(osrm_route(steps + [ARRIVE], metres=9_020.0, seconds=7_200.0, summary=""), "walk")
+    assert route.steps == [Step("Head N", 20.0), Step("", 9_000.0, kind="paths", turns=30)]
+    assert (route.unnamed_metres, route.via) == (9_000.0, "")
+
+
+def test_two_turns_the_same_way_are_two_turns() -> None:
+    """A road said twice in a row is one line. Two left turns onto ways without a name are not
+    one left turn."""
+    steps = [osrm_step("depart", name="A", bearing_after=0), osrm_step("turn", "left"), osrm_step("turn", "left"),
+             osrm_step("merge", "left", "", ref="I 90"), osrm_step("merge", "left", "", ref="I 90", metres=900.0)]
+    car = maps.read_route(osrm_route(steps + [ARRIVE]), "drive")
+    assert car.steps == [Step("Head N on A", 100.0), Step("Turn left", 100.0), Step("Turn left", 100.0),
+                         Step("Merge onto I 90", 1_000.0)]
+    walk = maps.read_route(osrm_route(steps + [ARRIVE]), "walk")
+    assert walk.steps[1] == Step("", 200.0, kind="paths", turns=2)
+
+
+def test_an_exit_that_names_where_it_leads_is_not_a_way_without_a_name() -> None:
+    steps = [osrm_step("depart", name="Path One", bearing_after=0),
+             osrm_step("off ramp", "right", destinations="Lakefront Trail"),
+             osrm_step("off ramp", "left", destinations="Museum Campus"),
+             osrm_step("turn", "left", "", ref="US 41")]
+    route = maps.read_route(osrm_route(steps + [osrm_step("arrive")]), "bike")
+    assert [step.text for step in route.steps] == [
+        "Head N on Path One", "Take the exit on the right toward Lakefront Trail",
+        "Take the exit on the left toward Museum Campus", "Turn left onto US 41"]
+
+
+def test_steps_are_put_into_plain_words() -> None:
+    def said(step: dict[str, Any]) -> str:
+        return maps._instruction(step)
+
+    assert said(osrm_step("depart", name="")) == "Head N"
+    assert said({"maneuver": {"type": "depart"}, "name": "North Clark Street"}) == "Start onto North Clark Street"
+    assert said(osrm_step("turn", "slight right", "West Example Street")) == "Turn slightly right onto West Example Street"
+    assert said(osrm_step("turn", "straight", "West Example Street")) == "Go straight onto West Example Street"
+    assert said(osrm_step("turn", "", "West Example Street")) == "Go straight onto West Example Street"
+    assert said(osrm_step("turn", "left")) == "Turn left"
+    assert said(osrm_step("continue", "uturn", "West Example Street")) == "Make a U-turn"
+    assert said(osrm_step("continue", "left", "West Example Street")) == "Turn left onto West Example Street"
+    assert said(osrm_step("new name", "straight")) == ""
+    assert said(osrm_step("merge", "left", "", ref="I 90")) == "Merge onto I 90"
+    assert said(osrm_step("merge", "left", "I 90 Express", ref="I 90")) == "Merge onto I 90 Express"
+    assert said(osrm_step("off ramp", "left", "Exit Road")) == "Take the exit on the left onto Exit Road"
+    assert said(osrm_step("off ramp", "straight")) == "Take the exit"
+    assert said(osrm_step("fork", "straight", "Middle Road")) == "Continue at the fork onto Middle Road"
+    assert said(osrm_step("fork", "sharp right", "Side Road")) == "Keep right at the fork onto Side Road"
+    assert said(osrm_step("end of road", "", "Cross Street")) == "At the end of the road, continue onto Cross Street"
+    assert said(osrm_step("rotary", "left", "Ring Road", exit=9)) == "At the roundabout, take the exit onto Ring Road"
+    assert said(osrm_step("roundabout turn", "left", "Ring Road")) == "At the roundabout, take the exit onto Ring Road"
+    assert said(osrm_step("exit rotary", "left", "Ring Road")) == ""
+    assert said(osrm_step("arrive", "left", "West Waveland Avenue")) == ""
+    assert said(osrm_step("teleport", "left", "Nowhere")) == ""
+    assert said({"maneuver": "left", "name": 5}) == ""
+
+
+@pytest.mark.parametrize("answer", [
+    None, [], "Ok", {"code": "Ok"}, {"code": "Ok", "routes": []}, {"code": "Ok", "routes": ["fast"]},
+    {"code": "Ok", "routes": [{"distance": "far", "duration": 10}]},
+    {"code": "Ok", "routes": [{"distance": -5, "duration": 10}]}, {"code": "NoRoute", "routes": [{}]},
+])
+def test_an_answer_without_a_route_is_none(answer: object) -> None:
+    assert maps.read_route(answer, "drive") is None
+
+
+def test_a_route_without_steps_still_has_its_length() -> None:
+    route = maps.read_route({"code": "Ok", "routes": [{"distance": 7903.9, "duration": 697.5,
+                                                       "legs": [{"summary": "", "steps": []}, "junk",
+                                                                {"steps": ["junk", {"maneuver": {"type": "arrive"}}]}]}]},
+                            "walk")
+    assert route == Route(mode="walk", metres=7903.9, seconds=697.5)

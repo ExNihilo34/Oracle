@@ -30,8 +30,8 @@ tokens of earlier conversation, pictures compacted), limits and the run itself (
 the project's instructions stay, its files are not used. When it may not, the reply is an ordinary
 one with the gate's notice.
 
-Dependency rule: this module imports ``oracle.tools`` (and its ``prompt``, ``web`` and
-``files``), ``oracle.projects``, ``oracle.websearch``, ``oracle.screen``, ``oracle.llamasrv`` (types
+Dependency rule: this module imports ``oracle.tools`` (and its ``prompt``, ``web``, ``files``,
+``folders``, ``own`` and ``live``), ``oracle.projects``, ``oracle.websearch``, ``oracle.screen``, ``oracle.llamasrv`` (types
 only), ``oracle.config`` (types only) and ``oracle.schema``; nothing imports it but ``oracle.app``.
 """
 
@@ -63,6 +63,8 @@ from oracle.tools import prompt as texts
 from oracle.tools.files import ReadFileTool, SearchFilesTool
 from oracle.tools.folders import PER_TOOL as FOLDER_PER_TOOL
 from oracle.tools.folders import make_folder_tools
+from oracle.tools.live import CORE_TOOLS as LIVE_CORE_TOOLS
+from oracle.tools.live import PER_TOOL as LIVE_PER_TOOL
 from oracle.tools.own import PER_TOOL as OWN_PER_TOOL
 from oracle.tools.web import PageError, PageReader, PageText, ReadPageTool, WebSearchTool
 
@@ -91,6 +93,11 @@ OWN_TOOL_TOKENS = 6_000
 OWN_TOOL_SHARE = 5  # the results get at most one part in this many of the context
 OWN_MAX_SECONDS = 3_600.0  # such a reply may write for as long as a reply without tools reasonably does
 OWN_STEP_MAX_TOKENS = 1_000_000  # ... and as much (the loop caps it at what the context has free)
+# The live tools (Oracle 3.4, oracle.tools.live): the weather, places, the news, the time, routes,
+# money, prices, scores. Every ordinary chat has them under the same conditions as Oracle's own
+# tools. Eight definitions take room, so a model with less than LIVE_FULL_CTX tokens of context
+# gets the four that are asked for most (``oracle.tools.live.CORE_TOOLS``).
+LIVE_FULL_CTX = 16_000
 
 ASSUMED_CTX = 8_192  # the context size a reply with tools assumes while the real one is unknown
 FORCE_CHOICES = ("web_search",)
@@ -473,6 +480,12 @@ class Toolkit:
         # Oracle 2.6: own(chat) -> Oracle's own tools for a reply in that chat (oracle.tools.own;
         # the settings decide which). Set by the app; None: none at all.
         self.own: Callable[[Chat], Sequence[Tool]] | None = None
+        # Oracle 3.4: live(chat, web=, from_pc=) -> the live tools for a reply in that chat
+        # (oracle.tools.live; none while the setting liveInfo is off). where() -> (the name of the
+        # place the user is in, True when the user set it by hand), ("", False) when Oracle
+        # doesn't know. Both set by the app; None: no live information at all.
+        self.live: Callable[..., Sequence[Tool]] | None = None
+        self.where: Callable[[], tuple[str, bool]] | None = None
         self._web_seen: dict[str, str] = {}  # chat id -> tools.webBy at its last reply
         # (project id, version, model id, file name) -> the file text after the control-token check
         self._checked: OrderedDict[tuple[str, int, str, str], str] = OrderedDict()
@@ -655,8 +668,12 @@ class Toolkit:
         # Oracle's own tools (Oracle 2.6): for an ordinary chat, when the model can call tools
         # and its context is large enough. (Not beside a forced test tool: its run stays short.)
         own: list[Tool] = []
+        live: list[Tool] = []
         if can_call and not seat and not chat.get("kind") and not wanted_tests and known_ctx >= OWN_MIN_CTX:
             own = self._own_tools(chat)
+            live = self._live_tools(chat, web=web, from_pc=from_pc)
+            if known_ctx < LIVE_FULL_CTX:
+                live = [t for t in live if t.spec.name in LIVE_CORE_TOOLS]
 
         block = project.block if project is not None else ""
         prefix = project.prefix if project is not None else ""
@@ -665,24 +682,35 @@ class Toolkit:
         budget = None
         system_text = block
         folders_on = folder_list if any(t.spec.kind == "folder" for t in tools) else []
-        house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock)
+        away = not from_pc
+        house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock, away=away)
         own_only = own_offered = False
-        # With Oracle's own tools first; when they don't fit beside the rest, without them.
-        for extra in ([own, []] if own else [[]]):
+        live_names: set[str] = set()
+        # With Oracle's own tools and the live tools first; when they don't fit beside the rest,
+        # with fewer of them: the live tools asked for most, then Oracle's own alone, then none.
+        core = [t for t in live if t.spec.name in LIVE_CORE_TOOLS]
+        trials: list[list[Tool]] = []
+        for extra in (own + live, own + core, own, []):
+            if extra not in trials:
+                trials.append(extra)
+        for extra in trials:
             offered = tools + extra
             if not offered:
                 break
-            only = not tools  # nothing but Oracle's own: an ordinary reply that may use them
+            only = not tools  # nothing but Oracle's own and the live tools: an ordinary reply that may use them
             trial_house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock,
-                                      remember_tool=any(t.spec.name == "remember" for t in extra))
+                                      remember_tool=any(t.spec.name == "remember" for t in extra), away=away)
+            names = [t.spec.name for t in extra]
             section = texts.tools_section(today=self._today(), web=web, screen=False, folders=folders_on,
-                                          own=[t.spec.name for t in extra])
+                                          own=[n for n in names if n not in LIVE_PER_TOOL],
+                                          live=[n for n in names if n in LIVE_PER_TOOL])
             trial = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, section, trial_house),
                                                            [t.spec for t in offered]),
                                   user=user, tools_on=True, plain=only and project is None,
                                   tool_cap=min(OWN_TOOL_TOKENS, n_ctx // OWN_TOOL_SHARE) if only else None)
             if trial.tools_fit:
                 budget, tools, house, own_only, own_offered = trial, offered, trial_house, only, bool(extra)
+                live_names = {n for n in names if n in LIVE_PER_TOOL}
                 system_text = "\n\n".join(part for part in (block, section) if part)
                 break
             if not extra and tools:  # (the tools the chat was switched on for don't fit)
@@ -702,7 +730,8 @@ class Toolkit:
             if tools:
                 role_text = self._role_without_tools(chat, role_text)
             tools = []
-            house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock)
+            house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock,
+                                away=away)
             budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, house), ()), user=user,
                                    tools_on=False, plain=project is None)
 
@@ -726,6 +755,8 @@ class Toolkit:
                     plan.max_rounds = max(plan.max_rounds, FOLDER_MAX_ROUNDS)
             if own_offered:
                 plan.per_tool.update(OWN_PER_TOOL)
+            if live_names:
+                plan.per_tool.update({name: LIVE_PER_TOOL[name] for name in live_names})
             if own_only:
                 # An ordinary reply that may use Oracle's own tools: the model's own sampling, and
                 # as much time and text as a reply without tools gets.
@@ -758,6 +789,28 @@ class Toolkit:
         except Exception:  # noqa: BLE001 - the reply goes on without them
             log.exception("Preparing Oracle's own tools failed")
             return []
+
+    def _live_tools(self, chat: Chat, *, web: bool, from_pc: bool) -> list[Tool]:
+        """The live tools for a reply in this chat (``self.live``; [] when there are none)."""
+        if self.live is None or self._setting("liveInfo") is not True:
+            return []
+        try:
+            return [t for t in self.live(chat, web=web, from_pc=from_pc) if t is not None]
+        except Exception:  # noqa: BLE001 - the reply goes on without them
+            log.exception("Preparing the live tools failed")
+            return []
+
+    def _whereabouts(self, chat: Chat, *, away: bool) -> str:
+        """The part of the house text that says where the user is (Oracle 3.4): for an ordinary
+        chat, while the setting ``liveInfo`` is on and Oracle knows the place; else ""."""
+        if self.where is None or chat.get("kind") or self._setting("liveInfo") is not True:
+            return ""
+        try:
+            place, exact = self.where()
+        except Exception:  # noqa: BLE001 - a reply never fails over where the user is
+            log.debug("Reading the location failed", exc_info=True)
+            return ""
+        return texts.location_note(place, exact=bool(exact), away=away)
 
     def screen_armed(self, chat: Chat, *, from_pc: bool) -> bool:
         """This reply would most likely be a screen run (screen control is switched on in the chat,
@@ -832,16 +885,20 @@ class Toolkit:
             return role_text
 
     def _house(self, chat: Chat, *, n_ctx: int, newest_text: str, role_text: str = "", clock: bool = False,
-               remember_tool: bool = False) -> str:
+               remember_tool: bool = False, away: bool = False) -> str:
         """Oracle's own words for the system message of an ordinary reply (``RunPlan.house_text``):
         what the chat is when it is a project chat or a thread, that the user's messages say
-        when they were sent (``clock``, Oracle 2.6), how to make an artifact (the setting
-        ``artifacts``), and what is remembered (the setting ``memory``): Oracle's memory and,
-        for a chat in a project, the project's. ``remember_tool``: the reply has the
+        when they were sent (``clock``, Oracle 2.6), where the user is (Oracle 3.4; ``away``: the
+        newest message came from another device than the PC), how to make an artifact (the
+        setting ``artifacts``), and what is remembered (the setting ``memory``): Oracle's memory
+        and, for a chat in a project, the project's. ``remember_tool``: the reply has the
         ``remember`` tool, so the memory's head says to use it. A screen run gets none of it."""
         parts = [role_text] if role_text else []
         if clock:
             parts.append(texts.CLOCK_NOTE)
+        where = self._whereabouts(chat, away=away)
+        if where:
+            parts.append(where)
         if self._setting("artifacts") is True and artifacts_mod.GUIDE:
             parts.append(artifacts_mod.GUIDE)
         store = self.memory

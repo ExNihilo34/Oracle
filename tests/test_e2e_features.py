@@ -34,7 +34,7 @@ async def served(make_app, tmp_path: Path, monkeypatch) -> tuple[Any, int, list]
     monkeypatch.setattr(diagnose_mod, "desktop_folder", lambda: desk)
 
     async def probe(save_dir: Path | None = None) -> list[dict]:  # no connection leaves the PC
-        return [{"id": "ddg", "name": "DuckDuckGo", "ua": "browser", "status": 200, "results": 5}]
+        return [{"id": "startpage", "name": "Startpage", "status": 200, "results": 5}]
 
     monkeypatch.setattr(app.toolkit.search, "probe", probe)
     app.threads.start()  # (as App.start() does: threads work by themselves)
@@ -53,7 +53,8 @@ async def test_the_feature_checks_pass_against_oracle(make_app, tmp_path: Path, 
     # The mock echoes the start of a question in its heading: asking about "red" stands in for a
     # model that read the file.
     monkeypatch.setattr(e2e, "PROJECT_QUESTION", "Are the roof tiles red?")
-    # A reply long enough to still be running when "Send now" is pressed, also on a slow runner.
+    # A reply long enough to still be running when "Send now" is pressed, also on a slow runner:
+    # about 600 words at the stand-in's speed 3, five seconds on every clock (mockllama.Pace).
     monkeypatch.setattr(e2e, "LONG_PROMPT", e2e.LONG_PROMPT + " mock:long")
     try:
         async with watching(app):

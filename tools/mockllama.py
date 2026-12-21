@@ -38,7 +38,8 @@ parses. The behaviour mirrors llama-server b12939 started without a model (route
 * ``GET /models/sse``: ``data: {"model":..,"event":..,"data":{..}}`` lines. Status changes use the
   event name ``status_change`` (current llama.cpp; older builds said ``model_status``).
 * ``POST /v1/chat/completions`` (stream and non-stream) routes by ``"model"`` and autoloads like
-  the router (400 for unknown models). The reply is streamed word by word (~40 words/s) and is
+  the router (400 for unknown models). The reply is streamed word by word (~40 words/s, kept
+  against the clock so that it lasts as long on every computer: see ``Pace``) and is
   markdown-rich depending on the prompt; ``reasoning_content`` is streamed first when the request
   text contains "think". The final chunk carries ``timings`` (and a ``usage`` chunk is added when
   ``stream_options.include_usage`` is true). Client disconnects stop the generation.
@@ -491,6 +492,34 @@ def _env_float(name: str, default: float) -> float:
 
 def log_line(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
+
+
+class Pace:
+    """The pace of a stream, kept against the clock: ``await pace.step(seconds)`` returns when the
+    next piece is due, ``seconds`` after the one before.
+
+    A wait of its own for every word does not keep the pace on every computer. asyncio counts a
+    wait as over once it is within one step of the loop's clock, and on Windows that clock moves
+    in steps of 15.6 ms before Python 3.13: a wait of 8 ms is over at the loop's next turn there.
+    Measured on a clock set to such steps, a reply of 576 words meant to take five seconds was
+    through in a fifth of one; on Windows a test that pressed "Send now" on that reply found
+    nothing left to stop. Kept against the clock, the words come a few to a step of the clock
+    there, and the reply lasts as long as anywhere.
+
+    A stream that is a little late makes up for it (the same clock lets a wait end a step late):
+    up to ``CATCH_UP`` seconds. Time lost beyond that, while the computer was busy with other
+    things, is not followed by a burst of pieces: the pace goes on from where the clock is."""
+
+    CATCH_UP = 0.05
+
+    def __init__(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._due = self._loop.time()
+
+    async def step(self, seconds: float) -> None:
+        now = self._loop.time()
+        self._due = max(self._due + seconds, now - self.CATCH_UP)
+        await asyncio.sleep(max(0.0, self._due - now))
 
 
 class MockRouter:
@@ -1276,6 +1305,7 @@ class MockRouter:
             await send(chunk({"role": "assistant", "content": None}))
             await resp.write(b":\n\n")  # keep-alive ping, as llama-server sends while it is busy
             t0 = loop.time()
+            pace = Pace()
             n = 0
             finish = reply.finish or ("tool_calls" if reply.calls else "stop")
             for kind, text in events:
@@ -1291,7 +1321,7 @@ class MockRouter:
                     return resp
                 if m.status not in ("loaded", "sleeping"):
                     return resp  # the model was unloaded: its process is gone, the stream just ends
-                await asyncio.sleep(self.d(0.025))
+                await pace.step(self.d(0.025))
                 await send(chunk({"tool_calls": [text]} if kind == "tool_calls" else {kind: text}))
                 n += 1
             else:
@@ -1345,8 +1375,9 @@ class MockRouter:
 
         resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await resp.prepare(request)
+        pace = Pace()
         for t in tokens:
-            await asyncio.sleep(self.d(0.025))
+            await pace.step(self.d(0.025))
             await resp.write(event(t, None))
         await resp.write(event("", "stop"))
         await resp.write(b"data: [DONE]\n\n")

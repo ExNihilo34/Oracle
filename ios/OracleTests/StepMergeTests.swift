@@ -307,6 +307,27 @@ final class StepMergeTests: XCTestCase {
         XCTAssertEqual(ToolStep(id: "s4", kind: "something new").symbol, "wrench.and.screwdriver")
     }
 
+    func testTheLiveLookupsHaveTheirOwnSymbols() {
+        let symbols = [
+            "weather": "cloud.sun", "places": "mappin.and.ellipse", "route": "arrow.triangle.turn.up.right.diamond",
+            "clock": "clock", "money": "banknote", "scores": "trophy", "news": "newspaper",
+        ]
+        for (kind, symbol) in symbols {
+            XCTAssertEqual(ToolStep(id: "s1", kind: kind).symbol, symbol, kind)
+        }
+    }
+
+    func testALookupThatNeverWorkedIsMarkedLikeAFailedSearch() {
+        let parts = StepMerge.summaryParts("Thought for 2 s · Couldn't check the weather · Read the news")
+        XCTAssertEqual(parts.map { $0.text }, ["Thought for 2 s", "Couldn't check the weather", "Read the news"])
+        XCTAssertEqual(parts.map { $0.failed }, [false, true, false])
+        XCTAssertEqual(StepMerge.liveFailedPhrases.count, 8)
+        for phrase in StepMerge.liveFailedPhrases {
+            XCTAssertEqual(StepMerge.summaryParts(phrase).map { $0.failed }, [true], phrase)
+        }
+        XCTAssertEqual(StepMerge.summaryParts("Checked the weather").map { $0.failed }, [false])
+    }
+
     func testADiffIsCutIntoLinesThatKnowWhatTheyAre() {
         let lines = StepMerge.diffLines("--- Notes/a.txt\n+++ Notes/a.txt\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n")
         XCTAssertEqual(lines.map(\.kind), ["file", "file", "hunk", "", "del", "add"])

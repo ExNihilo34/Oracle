@@ -46,6 +46,14 @@ NOTICE_NO_ROOM = ("Web search was skipped: there isn't enough context size left 
                   "or raise it: Settings → Models → {model} → Context size.")
 NOTICE_SEARCH_FAILED = ("Web search didn't work this time, so this answer comes from what the model "
                         "already knows.")
+NOTICE_SEARCH_LIMITED = ("Web search was limited this time: the search services weren't answering, so only news "
+                         "headlines and Wikipedia were searched.")
+# A live lookup (Oracle 3.4) that the internet or its service did not answer, and that never worked
+# in the reply. {what}: "The weather lookup", or NOTICE_LIVE_SEVERAL for more than one kind.
+NOTICE_LIVE_FAILED = "{what} didn't work this time, so this answer comes from what the model already knows."
+NOTICE_LIVE_FAILED_PART = "{what} didn't work this time."  # (something else in the reply was looked up)
+NOTICE_LIVE_FAILED_TOO = "{what} didn't work either."  # (after NOTICE_SEARCH_FAILED, which says the rest)
+NOTICE_LIVE_SEVERAL = "Some live lookups"
 NOTICE_STEP_LIMIT = "The model reached the limit of {n} tool steps and answered with what it had."
 NOTICE_TIME_LIMIT = "This reply took longer than {minutes} minutes and was stopped."
 NOTICE_TROUBLE = "The model had trouble finishing this answer. It may be incomplete."
@@ -126,6 +134,44 @@ _TOOLS_OWN = (
      "time on the user's newest message, or give in_minutes. A reminder is shown once; it cannot repeat. "
      "list_reminders and cancel_reminder show and remove reminders."),
 )
+# The live tools (Oracle 3.4, oracle.tools.live). The first line names the ones the reply has
+# (their names say what they are for); the others say how to use them. They stand before the
+# lines about web search, which then speak of "the tools above".
+_LIVE_ORDER = ("get_weather", "find_places", "get_news", "get_time", "get_directions", "convert_currency",
+               "get_quote", "get_scores")
+_TOOLS_LIVE = (
+    "You can look up live information with {tools}.",
+    "- When the user asks about the weather, places, the news, the time somewhere, a route, money, prices or "
+    "sports and one of these tools covers it, call the tool before you answer. What you remember is out of date.",
+    "- These tools know where the user is. When the user names no place, or says \"here\" or \"near me\", leave "
+    "the place out. If a tool says it doesn't know where the user is, ask the user for a city or a postal code.",
+    "- Give numbers, names and times as the tool gave them. If a tool finds nothing or can't be reached, say so "
+    "plainly. Never guess a number.",
+)
+_TOOLS_LIVE_CITE = ("- A result names its source with a number. Put that number after the sentence that uses it, "
+                    "like this: [1]. Never make up sources or addresses.")
+# The first line about web search in a reply that also has live tools (in place of _TOOLS_WEB[1]).
+_TOOLS_WEB_BESIDE_LIVE = (
+    "- For recent events, facts that may have changed, or anything you are not sure about that the tools above "
+    "don't cover, call web_search before you answer. If the user asks you to search or look something up, always "
+    "call web_search.")
+# Where the user is (Oracle 3.4): a part of the house text of an ordinary reply, when the setting
+# ``liveInfo`` is on and Oracle knows the place. ``{place}`` went through ``place_words``.
+LOCATION_NOTE_AUTO = (
+    "# Where the user is\n"
+    "The user's computer is in or near {place}. Oracle worked that out from the computer's internet connection, "
+    "so it is approximate and can be wrong. If the user says they are somewhere else, go by the user. Use it "
+    "when the user asks about something here, nearby or local, and don't mention it otherwise."
+)
+LOCATION_NOTE_MANUAL = (
+    "# Where the user is\n"
+    "The user is in {place}. The user set that in Oracle's settings. If the user says they are somewhere else, "
+    "go by the user. Use it when the user asks about something here, nearby or local, and don't mention it "
+    "otherwise."
+)
+LOCATION_NOTE_AWAY = (" The newest message was sent from another device than that computer, so the user may be "
+                      "somewhere else right now.")
+_PLACE_CHARS = re.compile(r"[^\w ,.'()\-]", re.UNICODE)
 # What every ordinary reply is told about the date and time (Oracle 2.6): a line of the house
 # text. The stamps themselves are written by oracle.chats.build_history.
 CLOCK_NOTE = (
@@ -186,18 +232,49 @@ def folders_lines(folders: Sequence[dict]) -> str:
                      for f in folders)
 
 
+def place_words(text: object, limit: int = 80) -> str:
+    """A place's name as it may stand in Oracle's own words of a prompt: letters, digits, spaces
+    and the few marks names have, on one line, at most ``limit`` characters. (The name comes
+    from a map service or from the service that told where the internet connection is: outside
+    text. Cut down to this it can name a place and nothing else.)"""
+    if not isinstance(text, str):
+        return ""
+    plain = _PLACE_CHARS.sub(" ", defang(text)).replace("_", " ")
+    return " ".join(plain.split())[:max(0, limit)].strip(" ,.-")
+
+
+def location_note(place: object, *, exact: bool, away: bool = False) -> str:
+    """The part of the house text that says where the user is ("" for a name that is empty).
+    ``exact``: the user set the place themselves; else it is where the internet connection is.
+    ``away``: the newest message came from another device than the computer."""
+    name = place_words(place)
+    if not name:
+        return ""
+    note = (LOCATION_NOTE_MANUAL if exact else LOCATION_NOTE_AUTO).format(place=name)
+    return note + (LOCATION_NOTE_AWAY if away else "")
+
+
 def tools_section(*, today: date, web: bool, screen: bool, coords: str = "grid",
-                  folders: Sequence[dict] = (), own: Collection[str] = ()) -> str:
+                  folders: Sequence[dict] = (), own: Collection[str] = (), live: Collection[str] = ()) -> str:
     """The part of the system message that tells the model about its tools. It comes last in
     the one system message: after the chat's own system prompt and the project block.
 
     ``web``: ``web_search`` is offered. ``screen``: ``computer`` is offered (then it is the only
     tool); ``coords`` is "grid" (0 to 1000) or "pixels" (of the screenshot). ``own``: the names
-    of Oracle's own tools that are offered (``oracle.tools.own``). With none of these (only the
-    two file tools) the section is its first four lines."""
+    of Oracle's own tools that are offered (``oracle.tools.own``). ``live``: the names of the
+    live tools that are offered (``oracle.tools.live``, Oracle 3.4). With none of these (only
+    the two file tools) the section is its first four lines."""
     lines = [line.format(today=date_text(today)) if "{today}" in line else line for line in _TOOLS_HEAD]
+    wanted = set(live)
+    names = [name for name in _LIVE_ORDER if name in wanted]
+    live_on = bool(names) and not screen
+    if live_on:
+        named = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        lines.extend(line.replace("{tools}", named) for line in _TOOLS_LIVE)
+        if not web:
+            lines.append(_TOOLS_LIVE_CITE)
     if web:
-        lines.extend(_TOOLS_WEB)
+        lines.extend(_TOOLS_WEB_BESIDE_LIVE if live_on and line is _TOOLS_WEB[1] else line for line in _TOOLS_WEB)
     if folders and not screen:
         example = f"{folders[0].get('name', 'Notes')}/notes.txt"
         for line in _TOOLS_FOLDERS:
@@ -355,6 +432,14 @@ _EXAMPLES = {
     "set_reminder": {"message": "Call the dentist", "when": "2026-12-24 09:00"},
     "list_reminders": {},
     "cancel_reminder": {"reminder": "dentist"},
+    "get_weather": {"place": "Paris"},
+    "find_places": {"what": "pharmacy"},
+    "get_news": {"topic": "electric cars"},
+    "get_time": {"place": "Tokyo"},
+    "get_directions": {"to": "Union Station, Chicago"},
+    "convert_currency": {"amount": "100", "from": "USD", "to": "EUR"},
+    "get_quote": {"symbol": "AAPL"},
+    "get_scores": {"league": "NBA"},
 }
 
 
@@ -931,11 +1016,46 @@ def _searches(steps: Sequence[Step]) -> tuple[int, bool]:
             any(s.get("status") in ("error", "refused") for s in searches))
 
 
+def _live_outages(steps: Sequence[Step]) -> list[str]:
+    """How a notice names each live lookup ("The weather lookup") that this reply tried, that
+    never worked in it, and that the internet or its service did not answer at least once
+    (``Step.outage``). A lookup that only failed over what was asked (no such place, nothing
+    to convert) is not among them: the model was told what to ask the user."""
+    steps = [s for s in steps if isinstance(s, dict)]
+    out = []
+    for tool, _phrase, name in _LIVE_FAILED:
+        tries = [s for s in steps if s.get("tool") == tool]
+        if (any(s.get("outage") is True and s.get("status") == "error" for s in tries)
+                and not any(s.get("status") == "done" for s in tries)):
+            out.append(name)
+    return out
+
+
 def step_notices(steps: Sequence[Step]) -> list[str]:
     """The quiet lines a finished answer gets because of how its steps went: when the reply
-    tried to search the web and no search worked, ``NOTICE_SEARCH_FAILED``."""
-    found, failed = _searches(steps if isinstance(steps, (list, tuple)) else ())
-    return [NOTICE_SEARCH_FAILED] if failed and not found else []
+    tried to search the web and no search worked, ``NOTICE_SEARCH_FAILED``; when its searches
+    worked but every one of them was limited to the last resort (``Step.limited``),
+    ``NOTICE_SEARCH_LIMITED``; when a live lookup never worked because the internet or its
+    service did not answer, ``NOTICE_LIVE_FAILED`` (in fewer words when the reply did look
+    something else up, or right after the line about the web search)."""
+    steps = steps if isinstance(steps, (list, tuple)) else ()
+    out: list[str] = []
+    found, failed = _searches(steps)
+    done = [s for s in steps if isinstance(s, dict) and s.get("kind") == "search" and s.get("status") == "done"]
+    if failed and not found:
+        out.append(NOTICE_SEARCH_FAILED)
+    elif done and all(s.get("limited") is True for s in done):
+        out.append(NOTICE_SEARCH_LIMITED)
+    down = _live_outages(steps)
+    if down:
+        what = down[0] if len(down) == 1 else NOTICE_LIVE_SEVERAL
+        live = {tool for tool, _phrase, _name in _LIVE_FAILED}
+        looked_up = any(isinstance(s, dict) and s.get("status") == "done"
+                        and (s.get("kind") in ("search", "page") or s.get("tool") in live) for s in steps)
+        text = (NOTICE_LIVE_FAILED_TOO if NOTICE_SEARCH_FAILED in out
+                else NOTICE_LIVE_FAILED_PART if looked_up else NOTICE_LIVE_FAILED)
+        out.append(text.format(what=what))
+    return out
 
 
 #: Project work that is named once in the summary however often it happened: (tool, phrase).
@@ -952,6 +1072,31 @@ _WORK_PHRASES = (
     ("run_python", "Ran a program"),
     ("set_reminder", "Set a reminder"),
     ("cancel_reminder", "Cancelled a reminder"),
+    # The live tools (Oracle 3.4, oracle.tools.live)
+    ("get_weather", "Checked the weather"),
+    ("find_places", "Looked for places"),
+    ("get_news", "Read the news"),
+    ("get_time", "Checked the time"),
+    ("get_directions", "Got directions"),
+    ("convert_currency", "Converted currency"),
+    ("get_quote", "Looked up a price"),
+    ("get_scores", "Checked the scores"),
+)
+
+
+#: The live lookups (Oracle 3.4): (tool, what the summary says when it was tried and never
+#: worked, how a notice names it). The phrase stands where the tool's phrase of ``_WORK_PHRASES``
+#: would, as "Web search didn't work" does for a search. The page marks these phrases like that
+#: one (web/assets/ui/steps.js has the same list).
+_LIVE_FAILED = (
+    ("get_weather", "Couldn't check the weather", "The weather lookup"),
+    ("find_places", "Couldn't look for places", "The places lookup"),
+    ("get_news", "Couldn't read the news", "The news lookup"),
+    ("get_time", "Couldn't check the time", "The time lookup"),
+    ("get_directions", "Couldn't get directions", "The directions lookup"),
+    ("convert_currency", "Couldn't convert currency", "The currency lookup"),
+    ("get_quote", "Couldn't look up a price", "The price lookup"),
+    ("get_scores", "Couldn't check the scores", "The scores lookup"),
 )
 
 
@@ -999,7 +1144,8 @@ def steps_summary(steps: Sequence[Step], thinking_ms: int) -> str:
     Only what was carried out counts: searches and page reads that ended ``done``, any look into
     the project files, screen steps the loop marked ``acted``, and project work (threads started,
     the checklist, memory) that ended ``done``. When every web search of the reply failed,
-    ``Web search didn't work`` stands in the place of ``Searched the web``."""
+    ``Web search didn't work`` stands in the place of ``Searched the web``, and a live lookup
+    that was tried and never worked has its own such phrase (``Couldn't check the weather``)."""
     parts: list[str] = []
     steps = [s for s in steps if isinstance(s, dict)]
     phrase = council_phrase(steps)
@@ -1028,7 +1174,18 @@ def steps_summary(steps: Sequence[Step], thinking_ms: int) -> str:
     started = used("start_thread")
     if started:
         parts.append("Started a thread" if started == 1 else f"Started {started} threads")
+    live_failed = {tool: phrase for tool, phrase, _name in _LIVE_FAILED}
     for tool, phrase in _WORK_PHRASES:
         if used(tool):
             parts.append(phrase)
-    return " · ".join(parts)[:MAX_STEPS_SUMMARY]
+        elif tool in live_failed and any(s.get("tool") == tool and s.get("status") in ("error", "refused")
+                                         for s in steps):
+            parts.append(live_failed[tool])
+    # Whole phrases only (the page marks a phrase by its exact words): what doesn't fit is left out.
+    out = ""
+    for part in parts:
+        longer = f"{out} · {part}" if out else part
+        if len(longer) > MAX_STEPS_SUMMARY:
+            break
+        out = longer
+    return out or " · ".join(parts)[:MAX_STEPS_SUMMARY]

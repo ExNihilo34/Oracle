@@ -43,6 +43,12 @@ sent to an AI company.
   sources you can open), answer from your own files in **Projects**, and, on the PC only and when
   you switch it on, use the mouse and keyboard for short jobs, asking you before every single
   action. Everything stays free: no accounts, no keys, nothing to pay.
+* **Live information, like the Claude app (3.4).** Ask about the weather, a café or pharmacy
+  near you, the news, directions, an exchange rate, a share price, last night's score or the
+  time in Tokyo: the model looks it up straight from free public services and cites where the
+  numbers came from. Oracle can know roughly where you are (the town of your internet
+  connection), exactly where (an address you type), or not at all. See
+  [docs/LIVE.md](docs/LIVE.md).
 * **It knows the time, finds your earlier chats, reminds you and can calculate (2.6).** In any
   chat the model knows today's date and time, can search your earlier chats when you mention
   one, saves what you ask it to remember, and sets **reminders** that show up in the chat and as
@@ -166,6 +172,8 @@ are listed under **Paired devices**, where you can remove one at any time.
 | Get more models | Model picker → **Get more models…** |
 | Stop a reply | The square button, or `Esc` |
 | Send another message while it answers | Type it and press `Enter`: it waits above the message box. **Send now** sends it at once, the pencil changes it, the **×** removes it |
+| Ask about the weather, places near you, the news, scores, prices or directions | Just ask, in any chat: the model looks it up ([what it can look up](docs/LIVE.md)) |
+| Tell Oracle where you are | **Settings → Tools → Live information → Your location**: found automatically, typed by you, or not used |
 | Let the model search the web | **+** in the message box → **Web search** (for this chat). **Settings → Tools** switches it on for new chats |
 | Make it think more, or less | The **Thinking** button next to the model name: Auto, Off, Low, Medium or High |
 | Talk instead of typing | The **microphone** in the message box. The first time, Oracle asks to download voice typing (about 1.2 GB with an NVIDIA card, less without). Talk, then **✓** keeps the text to edit, the arrow sends it, **✕** throws it away |
@@ -251,10 +259,19 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-5-the-council-new-in-23).
 
 ### Tools, said honestly
 
-* **Web search** asks DuckDuckGo, Mojeek and Wikipedia (or your own SearXNG, if you have one),
-  with no account and no key. Only the search words the model writes and the pages it opens
-  leave your PC, never your chat itself. Small models search less well than big ones: Oracle
-  tells you when a search didn't work.
+* **Web search** asks Startpage, DuckDuckGo and Mojeek (your own SearXNG first, if you have
+  one), with no account and no key, and always under Oracle's own name: it never poses as a
+  browser. DuckDuckGo and Mojeek currently turn such programs away, so in practice Startpage
+  answers. When none of them does, Oracle falls back to Bing News headlines and Wikipedia and
+  says under the reply that the search was limited. Only the search words the model writes and
+  the pages it opens leave your PC, never your chat itself. Small models search less well than
+  big ones: Oracle tells you when a search didn't work.
+* **Live information** (the weather, places, news, the time, directions, money, scores) comes
+  from free public services such as Open-Meteo, OpenStreetMap, ESPN and Yahoo Finance, with no
+  account and no key. A lookup sends only what it needs: a place, a team, a ticker symbol.
+  The map has no ratings or reviews, directions know nothing about traffic, and share prices
+  can be 15 minutes behind. When a service doesn't answer, the reply says so instead of
+  guessing. [docs/LIVE.md](docs/LIVE.md) lists every service and what it is sent.
 * **Projects** keep files and instructions together. When everything fits in the model's memory
   it reads all of it; otherwise it looks up the parts it needs. The files stay on your PC.
 * **Screen control** is off until you switch it on in Settings, works only on the PC itself (a
@@ -269,8 +286,12 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-5-the-council-new-in-23).
 * The AI runs entirely on your PC. Oracle never sends your chats anywhere, voice typing turns
   speech into text on the PC too, and Oracle's voice is made on the PC. With web search on in
   a chat, only the search words and the addresses of the pages the model opens go out (see
-  [Tools, said honestly](#tools-said-honestly)). Text from the web, a file or the screen is
-  marked as outside text, so a page can't pose as you or as Oracle.
+  [Tools, said honestly](#tools-said-honestly)). A live lookup sends what it asks about (a
+  place, a team, a ticker symbol) to the service that answers it, and finding your location
+  automatically asks one service which town your internet connection is in; **Settings → Tools →
+  Live information** switches either off ([what is sent where](docs/LIVE.md#what-leaves-your-computer)).
+  Text from the web, a service, a file or the screen is marked as outside text, so a page can't
+  pose as you or as Oracle.
 * llama.cpp only listens on your own PC, protected by a secret key that Oracle keeps to itself.
 * Other devices must be paired with a code shown on the PC. A code is valid for 10 minutes and
   works up to three times, so the same code also connects the Home Screen app on that iPhone.
@@ -303,6 +324,11 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-5-the-council-new-in-23).
 * **A reply ends with "This reply was cut off…"**: the chat has grown past what the model can
   keep in view at once. Start a new chat, or raise **Context size** for that model in
   **Settings → Models**.
+* **The model says it can't check the weather, or doesn't know where you are**: open **Settings →
+  Tools → Live information** on the computer that runs Oracle. The line under **Your location**
+  says which place Oracle uses, or why it has none; type your city or address there if the
+  automatic one is wrong. The model also needs to be one that can use tools, with a context
+  size of 12K or more. More in [docs/LIVE.md](docs/LIVE.md#when-it-doesnt-work).
 * **Web search, Projects or screen control don't work well**: on the PC, open **Settings → About**
   and click **Save a test report**. After a few minutes a text file appears on your Desktop that
   says what works on this PC with this model (tool calls, web search, screen control). It holds
@@ -344,6 +370,8 @@ version there in a pull request, so the tests run with it before a release is bu
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit together, the startup path and
   the security model.
 * [docs/API.md](docs/API.md): the HTTP API used by the web app and the iPhone app.
+* [docs/LIVE.md](docs/LIVE.md): live information and location: what the model can look up, the
+  services behind it and what each is sent.
 * [docs/dev/](docs/dev/): module contracts, the design system and research notes.
 
 ### Making a release

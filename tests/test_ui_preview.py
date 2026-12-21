@@ -327,7 +327,7 @@ async def test_status_lists_tools_and_what_each_model_can_do(pc):
     st = await (await pc.get("/api/status")).json()
     assert [f for f in st["features"] if f != "screen"] == ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads",
                                                            "appUpdate", "voice", "talk", "messages", "council", "context", "folders", "ownTools",
-                                                           "lessons", "monitor", "reach"]
+                                                           "lessons", "monitor", "reach", "live"]
     assert st["model"]["tools"] is True and st["model"]["contextSize"] > 0
     models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
     assert models["llama-3.3-8b-instruct-Q8_0"]["tools"] is False
@@ -426,7 +426,9 @@ def test_plain_prompts_have_no_tool_script():
 
 async def test_web_status_and_the_pc_only_test(pc, device):
     st = await (await pc.get("/api/web/status")).json()
-    assert st["enabled"] is True and [p["message"] for p in st["providers"]][0] == "DuckDuckGo: working"
+    assert st["enabled"] is True and [p["message"] for p in st["providers"]] == [
+        "Startpage: working", "DuckDuckGo Lite: working", "DuckDuckGo: working", "Mojeek: working",
+        "Bing News: not tried yet", "Wikipedia: not tried yet"]
     assert (await pc.post("/__preview/web?state=offline")).status == 200
     tested = await (await pc.post("/api/web/test", json={})).json()
     assert tested["offline"] is True and all(p["state"] == "error" for p in tested["providers"])
@@ -437,6 +439,162 @@ async def test_web_status_and_the_pc_only_test(pc, device):
     settings = await (await device.get("/api/settings")).json()
     r = await device.put("/api/settings", json={**settings, "webSearch": False})
     assert r.status == 403
+
+
+# -- live information (Oracle 3.4) --------------------------------------------------------------
+
+
+def test_the_preview_uses_the_real_words_for_live_information():
+    from oracle import app as app_mod
+    from oracle.tools import live as live_tools
+    from oracle.tools import prompt as texts
+
+    assert preview.LIVE_NO_PLACE == live_tools.STEP_NO_LOCATION
+    assert preview.LIVE_STATES == ("found", "unsure", "failed", "offline")
+    settings = preview.Fake(first_run=False, unauth=False).settings
+    assert (settings["liveInfo"], settings["location"], settings["locationPlace"], settings["units"]) == \
+        (True, "auto", "", "auto")
+    # The titles of the steps are the tools' own, and the quiet line is the PC's.
+    kit_titles = {tool.spec.name: (tool.describe({}, False)[0], tool.describe({}, True)[0])
+                  for tool in live_tools.make_live_tools(live_tools.LiveKit(live=None))}
+    for prompt in ("what's the weather", "weather nowhere", "weather down", "coffee near me"):
+        for step in preview.play_script(preview.tool_script(prompt), "m1")[1]["steps"]:
+            # (A lookup that failed keeps the title it ran under: oracle.tools.loop.)
+            assert step["title"] == kit_titles[step["tool"]][step["status"] == "done"], prompt
+    assert live_tools.STEP_FAILED.format(service="Open-Meteo") == preview.LIVE_DOWN
+    assert app_mod.MSG_LOCATION_PLACE.startswith("Your place must be a city")
+    assert "only news headlines and Wikipedia" in texts.NOTICE_SEARCH_LIMITED
+
+
+@pytest.mark.parametrize(("prompt", "kind", "tool", "summary", "sources"), [
+    ("What's the weather?", "weather", "get_weather", "Checked the weather", 1),
+    ("Coffee near me", "places", "find_places", "Looked for places", 3),
+])
+def test_the_live_scenarios_end_like_the_pc(prompt, kind, tool, summary, sources):
+    events, final = preview.play_script(preview.tool_script(prompt), "m1")
+    (step,) = final["steps"]
+    assert (step["kind"], step["tool"], step["status"]) == (kind, tool, "done") and step["result"]
+    assert final["stepsSummary"].endswith(summary) and not final["notices"]
+    assert len(final["sources"]) == sources and all(s["kind"] == "web" for s in final["sources"])
+    assert all(s.get("cited") is True for s in final["sources"])
+    running = [ev["step"] for _pause, ev in events if ev.get("type") == "step"][0]
+    assert running["status"] == "running" and running["title"].endswith(("the weather", "for places"))
+
+
+def test_a_lookup_without_a_place_and_a_limited_search_say_what_the_pc_would():
+    from oracle.tools import prompt as texts
+
+    _events, final = preview.play_script(preview.tool_script("weather nowhere"), "m1")
+    (step,) = final["steps"]
+    assert (step["kind"], step["status"], step["error"]) == ("weather", "error", preview.LIVE_NO_PLACE)
+    assert not final.get("sources") and final["content"] == preview.LIVE_NO_PLACE_ANSWER
+    # The summary says it did not work; no notice, because the model was told to ask for a place.
+    assert final["stepsSummary"] == "Couldn't check the weather" and final["notices"] == []
+    assert "outage" not in step
+    # The service did not answer: the reply says under its answer that it had to do without.
+    _events, final = preview.play_script(preview.tool_script("weather down"), "m1")
+    (step,) = final["steps"]
+    assert (step["status"], step["error"], step["outage"], step["title"]) == \
+        ("error", "Open-Meteo didn't answer.", True, "Checking the weather")
+    assert final["stepsSummary"] == "Couldn't check the weather"
+    assert final["notices"] == ["The weather lookup didn't work this time, so this answer comes from what the "
+                                "model already knows."]
+    _events, final = preview.play_script(preview.tool_script("search limited"), "m1")
+    (step,) = final["steps"]
+    assert (step["kind"], step["status"], step["limited"]) == ("search", "done", True)
+    assert step["result"] == "2 results · Bing News and Wikipedia"
+    assert final["notices"] == [texts.NOTICE_SEARCH_LIMITED] and final["stepsSummary"].endswith("Searched the web")
+
+
+async def test_live_status_says_where_the_pc_is_and_check_now_is_for_the_pc(pc, device, monkeypatch):
+    from oracle.live import geo
+
+    monkeypatch.setattr(preview, "LIVE_LOOK_SECONDS", 0.02)
+    st = await (await pc.get("/api/live/status")).json()
+    assert st == {"enabled": True, "mode": "auto", "place": "Chicago, Illinois, United States",
+                  "message": geo.MSG_AUTO, "ok": True, "at": "2026-12-20T10:00:00+00:00", "looking": False,
+                  "unitsNow": "°F and miles"}
+    for state, message in (("unsure", geo.MSG_AUTO_UNSURE.format(place="Frankfurt, Hesse, Germany")),
+                           ("failed", geo.MSG_AUTO_FAILED), ("offline", geo.MSG_AUTO_OFFLINE)):
+        assert (await pc.post(f"/__preview/live?state={state}")).status == 200
+        st = await (await pc.get("/api/live/status")).json()
+        assert (st["ok"], st["place"], st["at"], st["message"]) == (False, "", "", message), state
+    assert (await pc.post("/__preview/live?state=sideways")).status == 400
+    assert (await pc.post("/__preview/live?state=found")).status == 200
+    r = await pc.post("/api/live/locate", json={})
+    assert r.status == 200 and (await r.json())["place"] == "Chicago, Illinois, United States"
+    # Looking is the owner's own decision; reading the result is for every paired device.
+    r = await device.post("/api/live/locate", json={})
+    assert r.status == 403 and (await r.json())["error"] == "Your location can only be looked up from the PC itself."
+    assert (await (await device.get("/api/live/status")).json())["place"] == "Chicago, Illinois, United States"
+
+
+async def test_a_paired_device_reads_the_place_in_words_that_are_right_there(device, monkeypatch):
+    """ "This computer" would be the phone there, and it has nothing to type in: the same facts,
+    in the real gateway's other words (oracle.live.geo)."""
+    from oracle.live import geo
+
+    monkeypatch.setattr(preview, "LIVE_LOOK_SECONDS", 0.02)
+    st = await (await device.get("/api/live/status")).json()
+    assert st == {"enabled": True, "mode": "auto", "place": "Chicago, Illinois, United States",
+                  "message": "Found from the internet connection of the computer running Oracle. It is approximate.",
+                  "ok": True, "at": "2026-12-20T10:00:00+00:00", "looking": False, "unitsNow": "°F and miles"}
+    for state, message in (("unsure", geo.MSG_AUTO_UNSURE_AWAY.format(place="Frankfurt, Hesse, Germany")),
+                           ("failed", geo.said_away(geo.MSG_AUTO_FAILED)),
+                           ("offline", geo.said_away(geo.MSG_AUTO_OFFLINE))):
+        assert (await device.post(f"/__preview/live?state={state}")).status == 200
+        st = await (await device.get("/api/live/status")).json()
+        assert (st["ok"], st["place"], st["message"]) == (False, "", message), state
+        assert "this computer" not in message.lower() and "type" not in message.lower()
+
+
+async def test_the_live_settings_change_what_the_status_says(pc, device, monkeypatch):
+    from oracle import app as app_mod
+    from oracle.live import geo
+
+    monkeypatch.setattr(preview, "LIVE_LOOK_SECONDS", 0.05)
+
+    async def put(client: TestClient, **changes: Any):
+        settings = await (await client.get("/api/settings")).json()
+        return await client.put("/api/settings", json={**settings, **changes})
+
+    async def settled() -> dict[str, Any]:
+        async def done():
+            st = await (await pc.get("/api/live/status")).json()
+            return st if not st["looking"] else None
+        return await _wait_for(done, "the place to be found")
+
+    r = await put(pc, location="manual", locationPlace="  Paris ")
+    assert r.status == 200 and (await r.json())["locationPlace"] == "Paris"
+    looking = await (await pc.get("/api/live/status")).json()
+    assert (looking["looking"], looking["message"], looking["place"]) == (True, geo.MSG_NOT_YET, "")
+    found = await settled()
+    assert (found["mode"], found["place"], found["message"], found["unitsNow"]) == \
+        ("manual", "Paris, Île-de-France, France", geo.MSG_MANUAL, "°C and kilometers")
+    assert (await put(pc, units="us")).status == 200
+    assert (await settled())["unitsNow"] == "°F and miles"
+    assert (await put(pc, locationPlace="Nowhere at all", units="auto")).status == 200
+    missing = await settled()
+    assert (missing["ok"], missing["place"], missing["message"]) == (False, "", geo.MSG_MANUAL_UNKNOWN)
+    assert (await put(pc, locationPlace="")).status == 200
+    assert (await settled())["message"] == geo.MSG_MANUAL_EMPTY
+    assert (await put(pc, location="off")).status == 200
+    off = await settled()
+    assert (off["mode"], off["message"], off["enabled"]) == ("off", geo.MSG_OFF, True)
+    assert (await put(pc, location="auto", liveInfo=False)).status == 200
+    assert (await settled())["enabled"] is False
+    # What the PC would refuse, in the PC's words.
+    for changes, sentence in (({"location": "gps"}, "Your location must be one of: auto, manual, off."),
+                              ({"units": "kelvin"}, "Units must be one of: auto, us, metric."),
+                              ({"locationPlace": "x" * 121}, app_mod.MSG_LOCATION_PLACE)):
+        r = await put(pc, **changes)
+        assert r.status == 400 and (await r.json())["error"] == sentence, changes
+    # Another device may choose the units, and nothing else of this.
+    for changes in ({"liveInfo": False}, {"location": "manual"}, {"locationPlace": "Paris"}):
+        r = await put(device, **changes)
+        assert r.status == 403 and (await r.json())["error"].endswith("can only be changed on the PC itself."), changes
+    r = await put(device, units="metric")
+    assert r.status == 200 and (await r.json())["units"] == "metric"
 
 
 def test_export_fixtures_writes_the_search_reply_and_damaged_variants(tmp_path):

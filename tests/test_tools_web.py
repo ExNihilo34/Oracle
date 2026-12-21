@@ -691,9 +691,49 @@ async def test_the_closing_line_does_not_invite_when_there_is_no_room() -> None:
 async def test_wikipedia_only_and_one_result_are_said() -> None:
     tool, _search = search_tool(ROUTER_HITS[:1], provider=("wikipedia", "Wikipedia"), wikipedia_only=True)
     result = await run(tool, {"query": "llama"}, tool_context())
-    inside, _after = unwrap(result.text)
+    inside, after = unwrap(result.text)
     assert inside.split("\n")[0] == "Search results for: llama   (Wikipedia only, 1 result, 2026-12-05)"
     assert result.summary == "1 result · Wikipedia"
+    assert after.split("\n")[0].startswith("Only Wikipedia could be searched just now: ")
+    assert result.step == {"limited": True}
+
+
+LIMITED_LINE = ("Only {what} could be searched just now: the web search services are not answering. If the answer is "
+                "not here, tell the user that web search is limited right now. Never fill the gap with a guess.")
+
+
+@pytest.mark.parametrize(("ident", "name", "what"), [
+    ("bing-news+wikipedia", "Bing News and Wikipedia", "news headlines and Wikipedia"),
+    ("bing-news", "Bing News", "news headlines"),
+    ("wikipedia", "Wikipedia", "Wikipedia"),
+    ("something-new", "Something New", "Something New"),  # a service this text has no words for: its name
+])
+async def test_a_limited_answer_tells_the_model_what_it_is(ident: str, name: str, what: str) -> None:
+    """No search page answered: the results are headlines and an encyclopedia. The model is told
+    so in the heading and in a line of Oracle's own, and the step carries ``limited`` so that
+    the reply gets its quiet line."""
+    tool, _search = search_tool(SearchOutcome(ROUTER_HITS, ident, name, ident == "wikipedia", True))
+    result = await run(tool, {"query": "llama.cpp router mode"}, tool_context())
+    inside, after = unwrap(result.text)
+    assert inside.split("\n")[0] == f"Search results for: llama.cpp router mode   ({name} only, 3 results, 2026-12-05)"
+    assert after == "\n".join([LIMITED_LINE.format(what=what), SEARCH_CLOSE,
+                               "When you use a source in your answer, cite it like [1]."])
+    assert result.step == {"limited": True}
+    assert (result.ok, result.summary, len(result.sources)) == (True, f"3 results · {name}", 3)
+
+
+async def test_an_ordinary_answer_has_no_such_line() -> None:
+    tool, _search = search_tool(ROUTER_HITS)
+    result = await run(tool, {"query": "llama"}, tool_context())
+    assert result.step == {} and "could be searched" not in result.text and " only," not in result.text
+
+
+async def test_a_limited_answer_still_fits_its_share() -> None:
+    long = [Hit(f"Title {i} " + "t" * 80, f"https://site{i}.example.org/" + "p" * 60, "s" * 300) for i in range(1, 6)]
+    tool, _search = search_tool(SearchOutcome(long, "bing-news+wikipedia", "Bing News and Wikipedia", False, True))
+    result = await run(tool, {"query": "llama"}, tool_context(budget_chars=900))
+    assert len(result.text) <= 900 and "Only news headlines and Wikipedia could be searched" in result.text
+    assert result.sources  # at least one result made it
 
 
 @pytest.mark.parametrize(("args", "query"), [
@@ -738,7 +778,8 @@ async def test_no_results() -> None:
 @pytest.mark.parametrize("sentence", [
     "This PC doesn't seem to be connected to the internet.",
     "Web search isn't available right now. Try again in a while.",
-    "Web search isn't available right now: DuckDuckGo is refusing automated searches from this PC for a while.",
+    "Web search isn't available right now: the search services are refusing automated searches from this PC for a "
+    "while.",
     "That's a lot of searches. Web search is taking a short break until 14:30.",
 ])
 async def test_a_search_that_could_not_be_made_is_an_error_with_its_sentence(sentence: str) -> None:

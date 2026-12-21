@@ -28,7 +28,7 @@
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
 // (setup, elsewhere, app, behaviour, reveal, conflict, updates, problems, paired, phone, tools, projects,
-// effort, queue, v21, voice, actions, talk, council, folders, own, polish, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// effort, queue, v21, voice, actions, talk, council, folders, own, live, polish, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
 // ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
 // and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px;
 // ORACLE_EFFORT_DESKTOP and ORACLE_EFFORT_PHONE for the thinking part; ORACLE_SCREEN_DESKTOP and
@@ -3019,7 +3019,7 @@ async function phone(browser, base, P = 'phone') {
 // ---------------------------------------------------------------------------------------------
 
 const WEB_FOOT = 'Runs on your PC. Web search is on: search words go to the internet.';
-const WEB_NOTE_TEXT = 'The words the model searches for go to a search service (DuckDuckGo unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC.';
+const WEB_NOTE_TEXT = 'The words the model searches for go to a search service (Startpage or DuckDuckGo unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC.';
 const HOSTILE_TAG = '<img src=x onerror="console.error(1)">';
 const GEMMA = 'gemma-4-12b-it-Q4_K_M';
 const LLAMA = 'llama-3.3-8b-instruct-Q8_0';
@@ -3444,7 +3444,9 @@ async function tools(browser, base, P) {
       const switches = await page.locator('.settings-page [role="switch"]').evaluateAll((all) => all.map((s) => s.getAttribute('aria-label')));
       assert(switches.join() === 'Artifacts,Date and time,Search earlier chats,Reminders', `a PC-only switch on another device: ${switches.join(', ')}`);
       assert(await page.getByRole('button', { name: 'Test search' }).count() === 0, '"Test search" on another device');
-      await page.locator('.settings-page .pc-only-note', { hasText: 'You can change these on the PC running Oracle.' }).waitFor();
+      // (Live information has the same line under its own group: the live part reads that one.)
+      await page.locator('.settings-page .group', { hasText: 'On in new chats' })
+        .locator('.pc-only-note', { hasText: 'You can change these on the PC running Oracle.' }).waitFor();
       await shot(page, P, 'tools-settings-paired');
     } else {
       assert(text.includes('Your own SearXNG address (optional)') && text.includes('Example: http://127.0.0.1:8888'), 'no SearXNG field');
@@ -6239,7 +6241,9 @@ async function ownPart(browser, base, P) {
   const S = `${P}-own`;
   const tap = (loc) => (phone ? loc.tap() : loc.click());
   const api = async (method, urlPath, body) => (await callJSON(base, method, urlPath, body)).body;
-  const ownGroup = () => page.locator('.settings-page .group', { hasText: 'In every chat' }).first();
+  // (By its heading alone: the group "Live information" above it has these words in its sentence.)
+  const ownGroup = () => page.locator('.settings-page .group')
+    .filter({ has: page.locator('.group-label span', { hasText: /^In every chat$/ }) }).first();
   const toTools = async () => {
     if (phone) {
       await page.locator('.topbar').getByRole('button', { name: 'Open chats' }).tap();
@@ -6783,6 +6787,324 @@ async function polishPart(browser, base, P) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Live information (Oracle 3.4): a lookup in a reply, and Settings → Tools → Live information on
+// the PC and on a paired phone
+// ---------------------------------------------------------------------------------------------
+
+const LIVE = Object.freeze({
+  found: "Chicago, Illinois, United States · Found from this computer's internet connection. It is approximate.",
+  unsure: "This computer's internet connection points to Frankfurt, Hesse, Germany, but its clock is set to another time zone, so Oracle isn't using that (a VPN does this). You can type your place instead.",
+  offline: "Oracle couldn't look: this computer doesn't seem to be connected to the internet.",
+  typed: 'Paris, Île-de-France, France · Set by you.',
+  unknown: "Oracle couldn't find that place. Try a city and country, or a postal code.",
+  empty: 'Type a city, an address or a postal code.',
+  noPlace: "Oracle doesn't know where you are. Name a place, or set your location in Settings → Tools.",
+  limited: "Web search was limited this time: the search services weren't answering, so only news headlines and Wikipedia were searched.",
+  failedPhrase: "Couldn't check the weather",
+  down: "The weather lookup didn't work this time, so this answer comes from what the model already knows.",
+  pcOnly: 'You can change these on the PC running Oracle.',
+  // What a paired device reads: the PC's place is used for every device, and "this computer"
+  // would be the phone there.
+  everyDevice: 'Oracle uses one location for every device. When you are somewhere else, say where in your message.',
+  foundAway: 'Chicago, Illinois, United States · Found from the internet connection of the computer running Oracle. It is approximate.',
+  typedAway: 'Paris, Île-de-France, France · Set on the computer running Oracle.',
+});
+
+async function livePart(browser, base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = toolsSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const S = `${P}-live`;
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const settingsNow = async () => (await callJSON(base, 'GET', '/api/settings')).body;
+  const group = () => page.locator('.settings-page .group', { hasText: 'Your location' }).first();
+  const placeLine = () => group().locator('.live-place');
+  const placeSays = (text, dot) => until(async () => (await placeLine().innerText()).trim() === text
+    && (await placeLine().locator('.dot').getAttribute('class')) === `dot ${dot}`.trim(), `the place line to say "${text}"`, 8000);
+  const choose = async (label, option) => {
+    await tap(group().locator(`.select-btn[aria-label="${label}"]`));
+    await tap(page.locator('.popover, .sheet').last().getByRole('menuitemradio', { name: option, exact: true }));
+  };
+  const toLive = async () => {
+    if (phone) {
+      await page.locator('.topbar').getByRole('button', { name: 'Open chats' }).tap();
+      await page.locator('.app.drawer-open').waitFor();
+      await page.waitForTimeout(300);
+      await page.locator('.account-row').tap();
+      await page.locator('.settings-tab[data-tab="tools"]').tap();
+      await page.locator('.settings.show-page .settings-page h1').first().waitFor();
+    } else {
+      await openSettingsTab(page, 'tools');
+    }
+    await group().waitFor();
+    await group().evaluate((e) => e.scrollIntoView({ block: 'start' }));
+    await page.waitForTimeout(200);
+  };
+
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+
+  await step(page, P, 'live: the weather is looked up without web search — the step, its result, the source', async () => {
+    await newChat(page);
+    await recordReply(page);
+    await sendMessage(page, 'What’s the weather?');
+    await page.locator('.thinking-label', { hasText: 'Checking the weather…' }).waitFor();
+    await waitReplyDone(page, 30000);
+    await page.waitForTimeout(500);
+    const rec = await recorded(page);
+    assert(!rec.markup, 'tool-call markup was visible');
+    assert(rec.maxLive <= 1, `${rec.maxLive} live labels at once`);
+    const summary = await lastAssistant(page).locator('.thinking-label').innerText();
+    assert(/^Thought for \d+ s · Checked the weather$/.test(summary), `summary: ${summary}`);
+    const said = rec.said.join('. ').split('. ').filter(Boolean);
+    for (const want of ['Checking the weather', 'Checked the weather']) {
+      assert(said.filter((t) => t === want).length === 1, `"${want}" was announced ${said.filter((t) => t === want).length} times: ${said.join(' | ')}`);
+    }
+    // No pill and no changed foot line: nothing was switched on for this chat.
+    assert(await page.locator('.tool-pills .tool-pill:visible').count() === 0, 'a tool pill without a tool switched on');
+    await openWorkRow(page);
+    const line = lastAssistant(page).locator('.step[data-step="s1"]');
+    assert((await line.locator('.step-title').innerText()) === 'Checked the weather', 'no title on the weather line');
+    assert((await line.locator('.step-result').innerText()) === '41°F, cloudy', 'no result on the weather line');
+    assert(await line.locator('svg.step-icon').count() === 1, 'the weather line has no icon');
+    const chips = await lastAssistant(page).locator('.src-chip').evaluateAll((els) => els.map((e) => e.textContent));
+    assert(chips.join('|') === '1open-meteo.com', `chips: ${chips.join('|')}`);
+    const cite = lastAssistant(page).locator('.msg-body a.cite').first();
+    assert(await cite.getAttribute('href') === 'https://open-meteo.com/en/docs', 'the [1] link goes elsewhere');
+    assert(/41°F and cloudy in Chicago/.test(await lastAssistant(page).locator('.msg-body').innerText()), 'the answer is not shown');
+    await shot(page, S, '1-weather');
+  });
+
+  await step(page, P, 'live: places near you come with a source each', async () => {
+    await sendMessage(page, 'Coffee near me');
+    await page.locator('.thinking-label', { hasText: 'Looking for places…' }).waitFor();
+    await waitReplyDone(page, 30000);
+    await page.waitForTimeout(500);
+    assert((await lastAssistant(page).locator('.thinking-label').innerText()) === 'Looked for places', 'the summary of a places lookup');
+    await openWorkRow(page);
+    const line = lastAssistant(page).locator('.step[data-step="s1"]');
+    assert((await line.locator('.step-detail').innerText()) === 'coffee', 'the places line does not say what was looked for');
+    assert((await line.locator('.step-result').innerText()) === '3 places', 'no result on the places line');
+    const chips = await lastAssistant(page).locator('.src-chip').evaluateAll((els) => els.map((e) => e.textContent));
+    assert(chips.join('|') === '1openstreetmap.org|2openstreetmap.org|3openstreetmap.org', `chips: ${chips.join('|')}`);
+    const hrefs = await lastAssistant(page).locator('.msg-body a.cite').evaluateAll((els) => els.map((e) => e.getAttribute('href')));
+    assert(hrefs.join() === [1, 2, 3].map((n) => `https://www.openstreetmap.org/node/${9000 + n}`).join(), `the place links go to ${hrefs.join(', ')}`);
+    await lastAssistant(page).scrollIntoViewIfNeeded();
+    await shot(page, S, '2-places');
+  });
+
+  await step(page, P, 'live: without a place the step says what to do, in words and not as an alarm', async () => {
+    await newChat(page);
+    await sendMessage(page, 'weather nowhere');
+    await waitReplyDone(page, 30000);
+    await page.waitForTimeout(500);
+    // The row never says "Checked the weather" for a weather that was not checked.
+    const failed = lastAssistant(page).locator('.thinking-label .is-failed');
+    assert((await failed.innerText()) === LIVE.failedPhrase, `the row says: ${await lastAssistant(page).locator('.thinking-label').innerText()}`);
+    const colour = await failed.evaluate((e) => getComputedStyle(e).color);
+    assert(colour === 'rgb(229, 180, 84)', `the failed phrase is ${colour}, not the warning colour`);
+    await openWorkRow(page);
+    const line = lastAssistant(page).locator('.step[data-step="s1"]');
+    assert((await line.locator('.step-error').innerText()) === LIVE.noPlace, `the step says: ${await line.locator('.step-error').innerText()}`);
+    assert(await line.locator('.step-result').count() === 0, 'a failed lookup shows a result');
+    assert(/Which city or postal code/.test(await lastAssistant(page).locator('.msg-body').innerText()), 'the model does not ask for a place');
+    assert(await lastAssistant(page).locator('[role="alert"]').count() === 0, 'a lookup without a place is an alert');
+    // The model was told to ask for a place, and it does: no line about a lookup that "didn't work".
+    assert(await lastAssistant(page).locator('.msg-note').count() === 0, 'a notice under a question about the place');
+    await shot(page, S, '3-no-place');
+  });
+
+  await step(page, P, 'live: a weather service that does not answer is said under the reply', async () => {
+    await newChat(page);
+    await sendMessage(page, 'weather down');
+    await waitReplyDone(page, 30000);
+    await page.waitForTimeout(500);
+    assert((await lastAssistant(page).locator('.thinking-label .is-failed').innerText()) === LIVE.failedPhrase, 'the row does not say that the weather was not checked');
+    await lastAssistant(page).locator('.msg-note', { hasText: LIVE.down }).waitFor();
+    assert(await lastAssistant(page).locator('.msg-notes [role="alert"]').count() === 0, 'the notice is an alert');
+    await openWorkRow(page);
+    const line = lastAssistant(page).locator('.step[data-step="s1"]');
+    assert((await line.locator('.step-error').innerText()) === "Open-Meteo didn't answer.", 'the step does not name the service');
+    assert((await line.locator('.step-detail').innerText()) === 'Chicago', 'the step does not say which place was asked for');
+    await shot(page, S, '3b-service-down');
+  });
+
+  await step(page, P, 'live: a search that only reached the last resort says so quietly', async () => {
+    await newChat(page);
+    await sendMessage(page, 'search limited');
+    await waitReplyDone(page, 30000);
+    await page.waitForTimeout(500);
+    await lastAssistant(page).locator('.msg-note', { hasText: LIVE.limited }).waitFor();
+    assert(await lastAssistant(page).locator('.msg-notes [role="alert"]').count() === 0, 'the notice is an alert');
+    assert(/Searched the web/.test(await lastAssistant(page).locator('.thinking-label').innerText()), 'a limited search does not count as a search');
+    assert(await lastAssistant(page).locator('.thinking-label .is-failed').count() === 0, 'a limited search is shown as failed');
+    await openWorkRow(page);
+    assert((await lastAssistant(page).locator('.step[data-step="s1"] .step-result').innerText()) === '2 results · Bing News and Wikipedia', 'the search line does not say who answered');
+    await shot(page, S, '4-search-limited');
+  });
+
+  if (!phone) {
+    await step(page, P, 'live: Settings → Tools → Live information finds the place, and "Check again" asks anew', async () => {
+      await toLive();
+      const text = await group().innerText();
+      for (const want of ['Live information', 'In every chat, the model can look up the weather, places near you, the news, the time anywhere, directions, exchange rates, prices and sports scores. Each lookup is shown in the chat.',
+        'Your location', 'Oracle finds the town your internet connection is in. For places near you, type your address instead: it is more exact.',
+        'Units', 'Lookups go straight from this PC to free public services, with no account',
+        'Needs a model that can use tools and a context size of 12K or more. Project chats and threads don’t use it.']) {
+        assert(text.includes(want), `the group has no "${want}"`);
+      }
+      const sw = group().getByRole('switch', { name: 'Live information' });
+      assert(await sw.getAttribute('aria-checked') === 'true', 'live information starts off');
+      assert((await group().locator('.select-btn[aria-label="Your location"]').innerText()).trim() === 'Find it automatically', 'the location does not start on automatic');
+      await placeSays(LIVE.found, 'ok');
+      assert(await placeLine().getAttribute('role') === 'status', 'the place line is not a status');
+      assert((await group().locator('.select-btn[aria-label="Units"]').innerText()).trim() === 'Automatic', 'the units do not start on automatic');
+      assert(text.includes('For temperatures and distances. Now: °F and miles.'), 'the units line does not say what Automatic means now');
+      assert(await group().locator('.live-place-row').isHidden(), 'the box for a typed place is shown on automatic');
+      assert(await page.locator('.settings-page .pc-only-note', { hasText: LIVE.pcOnly }).count() === 0, 'the PC is told to go to the PC');
+      await shot(page, S, '5-settings');
+      // The connection points somewhere the clock disagrees with (a VPN): said, not used.
+      const check = group().locator('[data-focus-key="live-check"]');
+      assert((await check.innerText()).trim() === 'Check again', 'no "Check again" button');
+      await postJSON(base, '/__preview/live?state=unsure');
+      await check.click();
+      await group().locator('[data-focus-key="live-check"]', { hasText: 'Checking…' }).waitFor();
+      await placeSays(LIVE.unsure, 'warn');
+      await group().locator('[data-focus-key="live-check"]', { hasText: 'Check again' }).waitFor();
+      await shot(page, S, '6-settings-unsure');
+      await postJSON(base, '/__preview/live?state=offline');
+      await check.click();
+      await placeSays(LIVE.offline, 'warn');
+      await postJSON(base, '/__preview/live?state=found');
+      await check.click();
+      await placeSays(LIVE.found, 'ok');
+    });
+
+    await step(page, P, 'live: a typed place, a place nobody knows, no location, and the switch', async () => {
+      await choose('Your location', 'I’ll type it');
+      await until(async () => (await settingsNow()).location === 'manual', 'the PC to keep "I\'ll type it"');
+      const row = group().locator('.live-place-row');
+      await row.waitFor();
+      assert(await group().locator('[data-focus-key="live-check"]').isHidden(), '"Check again" stays for a typed place');
+      await placeSays(LIVE.empty, 'warn');
+      const box = row.locator('input.input');
+      assert(await box.getAttribute('placeholder') === 'A city, an address or a postal code', 'the box has no hint');
+      await box.fill('  Paris ');
+      await box.press('Enter');
+      await until(async () => (await settingsNow()).locationPlace === 'Paris', 'the PC to keep the place');
+      await placeSays(LIVE.typed, 'ok');
+      await until(async () => (await group().innerText()).includes('For temperatures and distances. Now: °C and kilometers.'), 'the units to follow the place');
+      await shot(page, S, '7-settings-typed');
+      // Units chosen by hand stay, wherever the place is.
+      await choose('Units', '°F and miles');
+      await until(async () => (await settingsNow()).units === 'us', 'the PC to keep the units');
+      await until(async () => !(await group().innerText()).includes('Now:'), 'the "Now" line to go when the units are chosen by hand');
+      await choose('Units', 'Automatic');
+      await until(async () => (await settingsNow()).units === 'auto', 'the PC to keep automatic units');
+      // A place nobody knows: said in the place line; the words stay in the box.
+      await box.fill('nowhere at all');
+      await box.press('Enter');
+      await placeSays(LIVE.unknown, 'warn');
+      assert(await box.inputValue() === 'nowhere at all', 'the typed words are gone');
+      await shot(page, S, '8-settings-unknown');
+      // Longer than the PC keeps: marked, never sent.
+      await box.fill('x'.repeat(121));
+      assert(await box.inputValue() === 'x'.repeat(120), 'the box takes more than 120 characters');
+      await choose('Your location', 'Don’t use my location');
+      await until(async () => (await settingsNow()).location === 'off', 'the PC to keep "Don\'t use my location"');
+      await until(async () => await placeLine().isHidden(), 'the place line to go');
+      assert(await row.isHidden(), 'the box for a typed place stays without a location');
+      assert((await group().innerText()).includes('The model asks for a place when it needs one.'), 'no line about what happens without a location');
+      await shot(page, S, '9-settings-no-location');
+      // The switch: off says so in the place line; on again brings everything back.
+      const sw = group().getByRole('switch', { name: 'Live information' });
+      await sw.click();
+      await until(async () => (await settingsNow()).liveInfo === false, 'the PC to keep the switch off');
+      await placeSays('Live information is off.', '');
+      await sw.click();
+      await until(async () => (await settingsNow()).liveInfo === true, 'the PC to keep the switch on');
+      await choose('Your location', 'Find it automatically');
+      await placeSays(LIVE.found, 'ok');
+      assert(await group().locator('[data-focus-key="live-check"]').isVisible(), '"Check again" did not come back');
+    });
+
+    await step(page, P, 'live: every control of the group has a name, also the box for a typed place', async () => {
+      const names = () => group().locator('button, input, [role="switch"]').evaluateAll((all) => all
+        .filter((e) => e.getClientRects().length)
+        .map((e) => e.getAttribute('aria-label') || (e.getAttribute('aria-labelledby') && document.getElementById(e.getAttribute('aria-labelledby'))?.textContent) || e.textContent.trim()));
+      assert((await names()).join(' | ') === 'Live information | Check again | Your location | Units', `the controls are: ${(await names()).join(' | ')}`);
+      await choose('Your location', 'I’ll type it');
+      await group().locator('.live-place-row').waitFor();
+      assert((await names()).join(' | ') === 'Live information | Your location | Where you are | Units', `with a typed place the controls are: ${(await names()).join(' | ')}`);
+      await choose('Your location', 'Find it automatically');
+      await placeSays(LIVE.found, 'ok');
+    });
+  } else {
+    await step(page, P, 'live: a paired phone reads whose location is used, in words that are right on a phone', async () => {
+      await toLive();
+      const text = await group().innerText();
+      for (const want of ['Live information', 'Your location', LIVE.everyDevice, 'Units',
+        'Lookups go straight from the PC running Oracle to free public services, with no account']) {
+        assert(text.includes(want), `the group has no "${want}"`);
+      }
+      // "This computer" would be the phone here, and it has no box to type in.
+      assert(!/this computer|this PC|type your address|you type here/i.test(text), 'the phone is spoken to as if it were the PC');
+      await placeSays(LIVE.foundAway, 'ok');
+      assert(await group().getByRole('switch').count() === 0, 'a switch for live information on another device');
+      assert(await group().locator('.select-btn[aria-label="Your location"]').count() === 0, 'the location can be chosen on another device');
+      assert(await group().locator('[data-focus-key="live-check"]').count() === 0, '"Check again" on another device');
+      assert(await group().locator('input').count() === 0, 'a box for the place on another device');
+      assert((await group().locator('.row-value').allInnerTexts()).join('|') === 'On', 'the switch is not given in words');
+      await group().locator('.pc-only-note', { hasText: LIVE.pcOnly }).waitFor();
+      // Nothing runs out of the screen.
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert(wide <= 0, `the page is ${wide} px wider than the screen`);
+      await shot(page, S, '5-settings-paired');
+    });
+
+    await step(page, P, 'live: a paired phone may change the units, and follows what the PC changes', async () => {
+      const hit = await hitSize(page, '.settings-page .select-btn[aria-label="Units"]');
+      assert(hit.h >= 40 && hit.w >= 44, `the Units button is ${hit.w}x${hit.h} to a finger`);
+      await choose('Units', '°C and kilometers');
+      await until(async () => (await settingsNow()).units === 'metric', 'the PC to keep the phone\'s units');
+      await until(async () => !(await group().innerText()).includes('Now:'), 'the "Now" line to go');
+      await choose('Units', 'Automatic');
+      await until(async () => (await settingsNow()).units === 'auto', 'the PC to keep automatic units');
+      // The PC changes its place. A page hears of another device's changes when it comes back to
+      // the front (app.js: at most every 2 s), without a reload.
+      const comeBack = async () => {
+        await page.waitForTimeout(2100);
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      };
+      await callJSON(base, 'PUT', '/api/settings', { location: 'manual', locationPlace: 'Paris' });
+      await comeBack();
+      await placeSays(LIVE.typedAway, 'ok');
+      await until(async () => (await group().innerText()).includes('For temperatures and distances. Now: °C and kilometers.'), 'the units to follow the PC\'s place');
+      await shot(page, S, '6-settings-paired-typed');
+      await callJSON(base, 'PUT', '/api/settings', { location: 'off' });
+      await comeBack();
+      await until(async () => await placeLine().isHidden(), 'the place line to go');
+      assert((await group().innerText()).includes('Oracle doesn’t use a location. The model asks for a place when it needs one.'), 'the phone is not told that no location is used');
+      await callJSON(base, 'PUT', '/api/settings', { liveInfo: false, location: 'auto' });
+      await comeBack();
+      await placeSays('Live information is off.', '');
+      assert((await group().locator('.row-value').allInnerTexts()).join('|') === 'Off', 'the phone does not show that live information is off');
+      assert(!(await group().innerText()).includes(LIVE.everyDevice), 'a line about the location stays while live information is off');
+      await shot(page, S, '7-settings-paired-off');
+    });
+  }
+
+  if (con.errors.length) failures.push(`${P} live: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
   for (const f of fs.readdirSync(SHOTS)) if (/^(desktop|phone|phone-webkit|paired|real|screen)-.*\.png$/.test(f)) fs.unlinkSync(path.join(SHOTS, f));
@@ -6907,6 +7229,11 @@ async function main() {
       log('Oracle\'s own tools (the PC and a paired phone): the switches, a program that asks first, reminders, search inside chats');
       await ownPart(browser, await preview([]), 'desktop');
       await ownPart(browser, await preview([]), 'phone');
+    }
+    if (wanted('live')) {
+      log('Live information (the PC and a paired phone): a lookup in a reply, Settings → Tools → Live information');
+      await livePart(browser, await preview([]), 'desktop');
+      await livePart(browser, await preview([]), 'phone');
     }
     if (wanted('polish')) {
       log('Oracle 3.0 look and usability (desktop and paired phone): quick jump, shortcuts, drafts, Appearance, download, code wrap');

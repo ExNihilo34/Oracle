@@ -235,7 +235,6 @@ def search_lines(entries: Sequence[dict[str, Any]]) -> list[str]:
     out = []
     for e in entries:
         name = str(e.get("name") or e.get("id") or "A search service")
-        who = " (as a browser)" if e.get("ua") == "browser" else " (as Oracle)" if e.get("ua") == "honest" else ""
         status = e.get("status")
         if e.get("blocked"):
             state = "blocked us"
@@ -245,5 +244,5 @@ def search_lines(entries: Sequence[dict[str, Any]]) -> list[str]:
             state = "no answer"
         else:
             state = f"answered ({e.get('results') or 0} results)"
-        out.append(f"{name}{who}: {state}")
+        out.append(f"{name}: {state}")
     return out or ["No search service is set up."]

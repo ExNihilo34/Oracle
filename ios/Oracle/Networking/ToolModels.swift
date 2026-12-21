@@ -128,6 +128,21 @@ struct ToolStep: Decodable, Equatable, Identifiable {
             return "terminal"
         case "reminder":
             return "clock"
+        // Live information (Oracle 3.4): the weather, places, directions, the time, money, scores, the news.
+        case "weather":
+            return "cloud.sun"
+        case "places":
+            return "mappin.and.ellipse"
+        case "route":
+            return "arrow.triangle.turn.up.right.diamond"
+        case "clock":
+            return "clock"
+        case "money":
+            return "banknote"
+        case "scores":
+            return "trophy"
+        case "news":
+            return "newspaper"
         default:
             return "wrench.and.screwdriver"
         }

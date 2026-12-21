@@ -2829,7 +2829,7 @@ async def test_status_lists_what_this_oracle_can_do(client, backend):
     st = await (await client.get("/api/status", headers=local(client))).json()
     assert st["features"] == ["tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads",
                               "appUpdate", "voice", "talk", "messages", "council", "context", "folders", "ownTools",
-                              "lessons"]
+                              "lessons", "live"]
     assert st["screen"]["enabled"] is False and st["screen"]["active"] is False
     backend.features = []
     assert (await (await client.get("/api/status", headers=local(client))).json())["features"] == []
@@ -3181,7 +3181,8 @@ async def test_nothing_changes_while_oracle_controls_the_screen(client, classic,
               ("DELETE", f"/api/devices?id={dev['id']}"), ("POST", "/api/remote"), ("POST", "/api/engine/install"),
               ("POST", "/api/server/restart"), ("POST", "/api/projects"), ("PATCH", f"/api/projects/{project['id']}"),
               ("DELETE", f"/api/projects/{project['id']}"), ("POST", f"/api/projects/{project['id']}/files"),
-              ("POST", "/api/web/test"), ("POST", "/api/screen/check"), ("POST", "/api/screen/test"),
+              ("POST", "/api/web/test"), ("POST", "/api/live/locate"), ("POST", "/api/screen/check"),
+              ("POST", "/api/screen/test"),
               ("DELETE", "/api/screen/shots"), ("POST", "/api/diagnose"), ("POST", "/api/nothing-here"),
               ("POST", "/v1/chat/completions"), ("POST", "/v1/embeddings"), ("DELETE", "/v1/anything")]
     for method, path in unsafe:
@@ -3196,7 +3197,7 @@ async def test_nothing_changes_while_oracle_controls_the_screen(client, classic,
     assert not echo.app[ECHO_REQUESTS]
     # Reading goes on, for everyone.
     for path in ("/api/status", "/api/chats", f"/api/chats/{chat['id']}", "/api/settings", "/api/projects",
-                 "/api/web/status", "/v1/models", "/"):
+                 "/api/web/status", "/api/live/status", "/v1/models", "/"):
         for headers in (local(client), bearer(token)):
             assert (await client.get(path, headers=headers)).status == 200, path
     resp = await client.get("/api/events", headers=bearer(token))
@@ -3608,6 +3609,60 @@ async def test_web_status_is_for_everyone_and_the_test_for_the_pc(client, backen
     r = await client.post("/api/web/test", json={}, headers=bearer(token))
     assert r.status == 403 and (await r.json())["error"] == "Web search can only be tested on the PC itself."
     assert len(backend.called("web_test")) == 1
+
+
+# -- live information (Oracle 3.4) ------------------------------------------------------------
+
+
+async def test_live_status_is_for_everyone_and_check_now_for_the_pc(client, backend):
+    token, _ = await paired(client)
+    for headers in (local(client), bearer(token)):
+        r = await client.get("/api/live/status", headers=headers)
+        body = await r.json()
+        assert r.status == 200 and set(body) == {"enabled", "mode", "place", "message", "ok", "at", "looking",
+                                                 "unitsNow"}
+        assert (body["enabled"], body["mode"], body["place"]) == (True, "auto", "Chicago, Illinois, United States")
+    r = await client.post("/api/live/locate", json={}, headers=pc(client))
+    assert r.status == 200 and (await r.json())["ok"] is True
+    # Looking asks a service on the internet where the PC's connection is: the owner's own decision.
+    r = await client.post("/api/live/locate", json={}, headers=bearer(token, **JSON_TYPE))
+    assert r.status == 403 and (await r.json())["error"] == "Your location can only be looked up from the PC itself."
+    assert len(backend.called("live_locate")) == 1 and len(backend.called("live_status")) == 2
+    # The sentence about the place says "this computer" to the computer only.
+    asked = [kwargs for name, kwargs in backend.call_kwargs if name == "live_status"]
+    assert asked == [{"from_pc": True}, {"from_pc": False}]
+    here = await (await client.get("/api/live/status", headers=local(client))).json()
+    away = await (await client.get("/api/live/status", headers=bearer(token))).json()
+    assert here["message"] == "Found from this computer's internet connection. It is approximate."
+    assert away == {**here, "message": "Found from the internet connection of the computer running Oracle. "
+                                       "It is approximate."}
+    for method, path in (("GET", "/api/live/status"), ("POST", "/api/live/locate")):
+        r = await client.request(method, path, headers=remote(**JSON_TYPE), data=None if method == "GET" else b"{}")
+        assert r.status == 401, (method, path)
+    for method, path in (("POST", "/api/live/status"), ("GET", "/api/live/locate"), ("DELETE", "/api/live/status")):
+        r = await client.request(method, path, headers=pc(client), data=None if method == "GET" else b"{}")
+        assert r.status == 404, (method, path)  # (only the two calls above exist)
+
+
+async def test_only_the_pc_switches_live_information_and_sets_the_place_but_any_device_the_units(client, backend):
+    token, _ = await paired(client)
+    for key, value in (("liveInfo", False), ("location", "manual"), ("location", "off"), ("locationPlace", "Paris")):
+        r = await client.put("/api/settings", json={key: value}, headers=bearer(token))
+        assert r.status == 403, key
+        assert (await r.json())["error"] == f"{server_mod.PC_ONLY_SETTINGS[key]} can only be changed on the PC itself."
+    assert (server_mod.PC_ONLY_SETTINGS["liveInfo"], server_mod.PC_ONLY_SETTINGS["location"],
+            server_mod.PC_ONLY_SETTINGS["locationPlace"]) == ("Live information", "Your location", "Your location")
+    assert not backend.called("update_settings") and "units" not in server_mod.PC_ONLY_SETTINGS
+    r = await client.put("/api/settings", json={"units": "metric"}, headers=bearer(token))
+    assert r.status == 200 and (await r.json())["units"] == "metric"
+    r = await client.put("/api/settings", json={"liveInfo": False, "location": "manual", "locationPlace": "Paris"},
+                         headers=pc(client))
+    changed = await r.json()
+    assert r.status == 200
+    assert (changed["liveInfo"], changed["location"], changed["locationPlace"]) == (False, "manual", "Paris")
+    status = await (await client.get("/api/live/status", headers=bearer(token))).json()
+    assert (status["enabled"], status["mode"], status["place"], status["unitsNow"]) == \
+        (False, "manual", "Paris", "°C and kilometers")
 
 
 # -- screen control and the test report -------------------------------------------------------

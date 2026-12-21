@@ -340,14 +340,19 @@ def test_the_data_folder_has_room_for_projects_screenshots_and_tool_state(tmp_pa
 def test_tool_state_is_kept_between_starts(tmp_path: Path) -> None:
     path = tmp_path / "toolstate.json"
     state = config.ToolState(path)
-    assert state.get() == {"caps": {}, "screenCheck": {}, "screenModels": {}}
+    assert state.get() == {"caps": {}, "screenCheck": {}, "screenModels": {}, "location": {}}
     assert state.caps("gemma") is None and state.screen_check() == {} and state.screen_model("gemma|1|2") is None
+    assert state.location() == {}
     assert not path.exists(), "nothing is written before something is known"
     state.set_caps("gemma", {"tools": True, "n_ctx": 16384, "family": "gemma"})
     state.set_caps("qwen", {"tools": False})
     state.set_screen_check({"ok": True, "scaling": 125, "at": "2026-12-05T10:00:00.000Z"})
     state.set_screen_model("gemma|1024|1700000000", {"verdict": "pass", "hits": 8, "coords": "grid"})
+    state.set_location({"name": "Chicago", "lat": 41.88, "lon": -87.63})
     again = config.ToolState(path)
+    assert again.location() == {"name": "Chicago", "lat": 41.88, "lon": -87.63}
+    again.location()["name"] = "Paris"
+    assert again.location()["name"] == "Chicago", "a copy is handed out"
     assert again.caps("gemma") == {"tools": True, "n_ctx": 16384, "family": "gemma"}
     assert again.caps("qwen") == {"tools": False} and again.caps("other") is None
     assert again.screen_check()["scaling"] == 125
@@ -361,9 +366,10 @@ def test_tool_state_is_kept_between_starts(tmp_path: Path) -> None:
     again.set_caps("qwen", None)
     again.set_screen_check(None)
     again.set_screen_model("gemma|1024|1700000000", None)
+    again.set_location(None)
     final = config.ToolState(path)
     assert final.get() == {"caps": {"gemma": {"tools": True, "n_ctx": 16384, "family": "gemma"}},
-                           "screenCheck": {}, "screenModels": {}}
+                           "screenCheck": {}, "screenModels": {}, "location": {}}
     assert final.update(lambda s: s["caps"].__setitem__("x", {"tools": True}))["caps"]["x"] == {"tools": True}
 
 

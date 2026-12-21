@@ -1390,6 +1390,115 @@ async def test_mock_create_app_missing_preset(tmp_path):
     assert json.loads(json.dumps(app[mockllama.ROUTER_KEY].stats))["loads"] == 0
 
 
+# The pace of a stream. Windows' clock moves in steps of 15.6 ms before Python 3.13 (time.monotonic
+# read GetTickCount64 there: "What's New In Python 3.13"), and asyncio counts a wait as over once it
+# is within one step of the loop's clock. A wait of its own for every word is therefore over at
+# the loop's next turn there whenever the loop has other work, as it has while a reply is streamed.
+# On a clock set to such steps, 576 words at speed 3 went by in 0.2 seconds, not in five; on
+# Windows, "Send now" in tests/test_e2e_features.py found nothing left to stop (December 2026).
+# mockllama.Pace keeps the pace against the clock instead.
+
+CLOCK_STEP = 0.015625
+COARSE = time.get_clock_info("monotonic").resolution >= 0.001  # this computer's own clock moves in such steps
+CLOCKS = pytest.mark.parametrize("in_steps", [False, True], ids=["this computer's clock", "a clock in steps of 15.6 ms"])
+
+
+def coarse_clock(monkeypatch) -> None:
+    """Let the running loop keep time as on Windows before Python 3.13: its clock moves in steps
+    of 15.6 ms and says so (asyncio adds the clock's step when it looks which waits are over)."""
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "time", lambda: time.monotonic() // CLOCK_STEP * CLOCK_STEP)
+    monkeypatch.setattr(loop, "_clock_resolution", CLOCK_STEP)
+
+
+async def seconds_in_a_busy_loop(work) -> float:
+    """How long ``await work()`` takes while the loop has other work at every turn, as it has
+    while a reply is streamed."""
+    loop = asyncio.get_running_loop()
+    busy = True
+
+    def turn() -> None:
+        if busy:
+            loop.call_soon(turn)
+
+    loop.call_soon(turn)
+    try:
+        t = time.perf_counter()
+        await work()
+        return time.perf_counter() - t
+    finally:
+        busy = False
+
+
+@CLOCKS
+async def test_a_wait_for_every_word_is_over_at_once_on_a_clock_in_steps(monkeypatch, in_steps):
+    """What Pace is for: on such a clock 200 waits of 10 ms don't take their two seconds. On this
+    computer's own clock too, where it moves in such steps (Windows before Python 3.13)."""
+    if in_steps:
+        coarse_clock(monkeypatch)
+    elif not COARSE:
+        pytest.skip("this computer's clock moves in steps too small to matter")
+
+    async def waits() -> None:
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+
+    assert await seconds_in_a_busy_loop(waits) < 1.0
+
+
+@CLOCKS
+async def test_the_pace_is_kept_on_any_clock(monkeypatch, in_steps):
+    if in_steps:
+        coarse_clock(monkeypatch)
+
+    async def steps() -> None:
+        pace = mockllama.Pace()
+        for _ in range(400):
+            await pace.step(0.0025)
+
+    took = await seconds_in_a_busy_loop(steps)
+    assert took >= 0.95  # 400 steps of 2.5 ms: a second (a wait may end up to two steps of the clock early)
+    assert took < 3.0  # (and not a step of the clock for every one: 6.25 s)
+
+
+async def test_time_lost_while_the_computer_was_busy_is_not_followed_by_a_burst():
+    """Only a little lateness is made up for (Pace.CATCH_UP: 0.05 s)."""
+    pace = mockllama.Pace()
+    await pace.step(0.1)
+    time.sleep(0.35)  # noqa: ASYNC251 - on purpose: the loop is held up for more than three steps
+    t = time.perf_counter()
+    for _ in range(3):  # due 0.05 s ago (not 0.25), then in 0.05 and in 0.15 s: no three at once
+        await pace.step(0.1)
+    assert time.perf_counter() - t >= 0.11  # (0.15 s, less the two steps a coarse clock may be early)
+
+
+@CLOCKS
+async def test_a_long_reply_lasts_as_long_as_its_words_on_any_clock(mock_router, monkeypatch, in_steps):
+    """A long reply at speed 16 (a piece every 1.56 ms, about 570 of them) takes 0.9 seconds: as a
+    chat reply and as a plain completion. (Counted from the request, so that a computer that is
+    held up meanwhile can only make it longer.)"""
+    if in_steps:
+        coarse_clock(monkeypatch)
+    m = await mock_router(speed=16.0)
+    stamps: list[float] = []
+    t = time.perf_counter()
+    result = await m.client.chat_stream("alpha", [{"role": "user", "content": "mock:long"}],
+                                        on_delta=lambda c, r: stamps.append(time.perf_counter()))
+    assert len(result["content"].split()) > 500 and len(stamps) > 500
+    assert stamps[-1] - t >= 0.9 * len(stamps) * 0.025 / 16
+
+    stamps = []
+    t = time.perf_counter()
+    async with aiohttp.ClientSession() as s:
+        body = {"model": "alpha", "prompt": "mock:long", "stream": True}
+        async with s.post(m.url + "/v1/completions", json=body, headers={"X-Api-Key": KEY}) as r:
+            async for line in r.content:
+                if line.startswith(b"data: {"):
+                    stamps.append(time.perf_counter())
+    assert len(stamps) > 500
+    assert stamps[-1] - t >= 0.9 * (len(stamps) - 1) * 0.025 / 16  # (the last line is the end, not a word)
+
+
 # ---------------------------------------------------------------------------
 # Review fixes: numeric limits, the event stream's on_open, mock fidelity
 # ---------------------------------------------------------------------------

@@ -2,7 +2,8 @@
 // phones. Pages: General, Appearance (text size, chat width, long code lines and the background
 // animation; ui/appearance.js), Models (installed, per-model settings, folders, Download), Council (the
 // seats of each council style, ui/councilsettings.js; only with "council" in Status.features), Tools
-// (web search, and screen control from ui/screenbar.js; only with "tools" in Status.features),
+// (web search, live information from ui/live.js, and screen control from ui/screenbar.js; only with
+// "tools" in Status.features),
 // Folders (the folders Oracle may work in, ui/workfolders.js; only with "folders" there), Memory
 // (only with "memory" there; the notes open in ui/memory.js), Learning (the lessons Oracle learns from
 // how replies were rated, ui/lessons.js; only with "lessons" there), Connect iPhone (called Devices on
@@ -18,6 +19,7 @@ import { toast } from './toasts.js';
 import { refreshModels, unloadModel, reloadModel, sortedModels, machineOf, shortName, modelsByMachine } from './modelpicker.js';
 import { remindersSettings } from './reminders.js';
 import { ownSupported } from './ownstate.js';
+import { liveSettings } from './live.js';
 import { onPC, canManageDevice, reachableFromOtherDevices, remoteConflictView, PC_ONLY_NOTE, PC_ONLY_SETTINGS } from './access.js';
 import { openApiKeyDialog } from './apikey.js';
 import { downloadSlot, downloadState } from './downloads.js';
@@ -1601,8 +1603,9 @@ function openAddMachine(view, done) {
 
 // ---- Tools ----------------------------------------------------------------------------------
 
-const WEB_PRIVACY = 'When web search is on in a chat, the words the model searches for are sent to a search service (DuckDuckGo, or Mojeek, Wikipedia, or your own SearXNG), and the sites it reads see your internet address, just as when you browse. Your chats stay on this PC. Every search and every page it reads is shown in the chat.';
+const WEB_PRIVACY = 'When web search is on in a chat, the words the model searches for are sent to a search service (Startpage, DuckDuckGo or Mojeek, with Bing News and Wikipedia as the last resort, or your own SearXNG), and the sites it reads see your internet address, just as when you browse. Your chats stay on this PC. Every search and every page it reads is shown in the chat.';
 const WEB_OFFLINE = "This PC doesn't seem to be connected to the internet.";
+const WEB_ORDER = 'Oracle tries them from the top and always says that it is Oracle, never a browser. A service that refuses programs is left alone for half an hour. Bing News and Wikipedia are the last resort, and an answer that only had those says so.';
 const PROVIDER_DOTS = { ok: 'ok', resting: 'warn', error: 'err' };
 
 /** On a paired device a PC-only switch is shown as its state in words. */
@@ -1720,7 +1723,7 @@ function toolsPage(ctx) {
     });
   }
   const services = h('section', { class: 'group' }, h('div', { class: 'group-label' }, h('span', {}, 'Search services'), testBtn), list,
-    h('p', { class: 'group-note' }, pc ? 'Oracle tries them in this order. “Test search” asks each one once.' : 'Oracle tries them in this order.'));
+    h('p', { class: 'group-note' }, pc ? `${WEB_ORDER} “Test search” asks each one once.` : WEB_ORDER));
   load();
   ctx.watch('settings', () => {
     // Changed somewhere else (the tray, another device): the switches follow.
@@ -1735,7 +1738,8 @@ function toolsPage(ctx) {
   const artifacts = hasFeature('artifacts') ? group('Artifacts', [
     row({ label: 'Artifacts', desc: 'Pages, documents and programs the model writes open beside the chat, where you can preview, edit and download them.', control: settingSwitch('artifacts', 'Artifacts') }),
   ]) : null;
-  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services, artifacts, ...ownToolsSettings(ctx), screen);
+  const live = liveSettings(ctx, { row, group, selectControl, settingSwitch, pcOnlyNote, saveSettings, hostWord });
+  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services, live, artifacts, ...ownToolsSettings(ctx), screen);
 }
 
 // Oracle's own tools (Oracle 2.6): on in every ordinary chat, no switch in the chat itself.

@@ -1,7 +1,9 @@
 """Web search for the model: the search services, the order they are tried in, and manners.
 
-Order: the owner's own SearXNG (only when an address is set), then DuckDuckGo's no-JavaScript
-page, then Mojeek's page, then Wikipedia's API. None needs a key or an account.
+Order: the owner's own SearXNG (only when an address is set); then the search pages:
+Startpage, DuckDuckGo's light page, DuckDuckGo's no-JavaScript page, Mojeek. When none of them
+answers, the last resort: Bing News' feed and Wikipedia's API together, and the answer says
+that it is limited (``SearchOutcome.limited``). None needs a key or an account.
 
 Each service has four outcomes: results; really no results (its own "no results" marker);
 blocked (it turned Oracle away); failed (could not connect, timed out, an answer nobody could
@@ -12,12 +14,14 @@ connect the answer is "this PC is offline". Oracle never tries again in disguise
 Manners: 2 seconds between two requests to one service, 30 searches an hour for the whole PC,
 the first page of results only, and the same question within 10 minutes is answered from memory.
 
-**User-Agent.** The two search pages (DuckDuckGo, Mojeek) are made for browsers and, by every
-account, turn other programs away, so they are asked with a browser's User-Agent string, as
-comparable local apps do (``SEARCH_BROWSER_UA``; ``Search.probe`` shows from the owner's PC
-whether the honest name would work too). Everything else (Wikipedia, SearXNG, every page that
-is read) gets the honest name, which contains ``netguard.FETCH_UA_MARK``. Nothing else
-identifies Oracle to the outside, and nothing but the query leaves the PC.
+**User-Agent.** Every service is asked under Oracle's own name (``HONEST_UA``, which contains
+``netguard.FETCH_UA_MARK``), the search pages too. Those pages are made for browsers and may
+turn a program away: tried from a home connection in December 2026, Startpage answered every
+time, and DuckDuckGo's two pages and Mojeek never did. Oracle does not call itself a browser
+to get past that. (Until 3.1 it did, and they refused it all the same.) A page that refuses is
+left alone for 30 minutes, which is why Startpage goes first; the owner's own SearXNG is the
+way to a search that always answers. Nothing else identifies Oracle to the outside, and
+nothing but the query leaves the PC.
 
 Queries and addresses are never written to the log (logs can be read by paired devices).
 Search results are outside text: whoever puts them into a prompt defangs and wraps them
@@ -35,6 +39,7 @@ from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -44,30 +49,25 @@ from urllib.parse import parse_qs, quote, urlsplit
 import aiohttp
 from yarl import URL
 
-from oracle import __version__, netguard
+from oracle import __version__, feeds, netguard
 from oracle.pagetext import decode_html
 
 __all__ = [
-    "BROWSER_UA", "HONEST_UA", "MSG_DDG_BLOCKED", "MSG_OFFLINE", "MSG_SEARCH_LIMIT", "MSG_SEARXNG_DOWN",
-    "MSG_SEARXNG_LIMITER", "MSG_SEARXNG_NO_JSON", "MSG_UNAVAILABLE", "SEARCH_BROWSER_UA", "DuckDuckGo", "Hit",
-    "Mojeek", "Provider", "Search", "SearchBlocked", "SearchFailed", "SearchOutcome", "SearchUnavailable",
-    "SearXNG", "Wikipedia", "clean_query", "clock_time", "guarded_session", "parse_duckduckgo", "parse_mojeek",
-    "parse_searxng", "parse_wikipedia",
+    "HONEST_UA", "LIMITED_IDS", "MSG_BLOCKED", "MSG_OFFLINE", "MSG_SEARCH_LIMIT", "MSG_SEARXNG_DOWN",
+    "MSG_SEARXNG_LIMITER", "MSG_SEARXNG_NO_JSON", "MSG_UNAVAILABLE", "BingNews", "DuckDuckGo",
+    "DuckDuckGoLite", "Hit", "Mojeek", "Provider", "Search", "SearchBlocked", "SearchFailed", "SearchOutcome",
+    "SearchUnavailable", "SearXNG", "Startpage", "Wikipedia", "clean_query", "clock_time", "guarded_session",
+    "parse_bing_news", "parse_duckduckgo", "parse_mojeek", "parse_searxng", "parse_startpage", "parse_wikipedia",
+    "startpage_form",
 ]
 
 log = logging.getLogger(__name__)
 
-# The honest name: every page read, Wikipedia and SearXNG see this. The gateway refuses a request
-# that carries it (netguard.FETCH_UA_MARK), so a tool request can never arrive as the owner.
+# The honest name: every search service and every page that is read sees this, and nothing
+# else. The gateway refuses a request that carries it (netguard.FETCH_UA_MARK), so a tool
+# request can never arrive as the owner.
 HONEST_UA = (f"Mozilla/5.0 (compatible; {netguard.FETCH_UA_MARK}{'.'.join(__version__.split('.')[:2])}; "
              "+https://github.com/ExNihilo34/Oracle)")
-# What the two search pages are asked with while SEARCH_BROWSER_UA is true: the string of a
-# current browser, nothing more (no cookies, no imitation of anything else). One constant to
-# bring up to date at a release.
-BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
-# True: DuckDuckGo and Mojeek get BROWSER_UA. Set it to False when the search probe shows that
-# they also answer the honest name.
-SEARCH_BROWSER_UA = True
 
 MAX_QUERY = 200  # characters sent to a search service
 MAX_RESULTS = 5  # per search
@@ -77,14 +77,19 @@ PACE_SECONDS = 2.0  # between two requests to one service
 REST_SECONDS = 30 * 60.0  # a service that blocked is left alone this long
 HOURLY_SEARCHES = 30  # for the whole PC
 CACHE_SECONDS = 10 * 60.0
+LIMITED_CACHE_SECONDS = 2 * 60.0  # an answer from the last resort is remembered only briefly
 CACHE_ENTRIES = 50
 PROVIDER_TIMEOUT = 10.0  # seconds for one request to a service
+FORM_TIMEOUT = 6.0  # seconds for the page that holds a service's search form (Startpage)
 TEST_QUERY = "weather"  # "Test search" and the probe: one fixed, harmless word
+# The last resort, asked together when no search page answered: headlines and an encyclopedia
+# are not a web search, and an answer made of them says so (SearchOutcome.limited).
+LIMITED_IDS = ("bing-news", "wikipedia")
 
 MSG_OFFLINE = "This PC doesn't seem to be connected to the internet."
 MSG_UNAVAILABLE = "Web search isn't available right now. Try again in a while."
-MSG_DDG_BLOCKED = ("Web search isn't available right now: DuckDuckGo is refusing automated searches from this PC "
-                   "for a while.")
+MSG_BLOCKED = ("Web search isn't available right now: the search services are refusing automated searches from "
+               "this PC for a while.")
 MSG_SEARCH_LIMIT = "That's a lot of searches. Web search is taking a short break until {time}."
 MSG_SEARXNG_NO_JSON = ('Your SearXNG doesn\'t allow JSON. Add "json" under "search: formats:" in its settings.yml '
                        "and restart it.")
@@ -136,9 +141,12 @@ class SearchUnavailable(Exception):
 
 class SearchOutcome(NamedTuple):
     hits: list[Hit]  # at most ``count``, addresses checked; empty: the service really found nothing
-    provider_id: str
+    provider_id: str  # of the service that answered ("bing-news+wikipedia" when the last resort's two both did)
     provider_name: str
     wikipedia_only: bool  # only Wikipedia answered: say so
+    # No search page answered: these are news headlines and Wikipedia articles (or one of the
+    # two), not what a web search would find. Whoever shows them says so.
+    limited: bool = False
 
 
 class Provider(Protocol):
@@ -321,6 +329,7 @@ class _DuckDuckGoPage(_Capture):
         self.links: list[tuple[str, str]] = []  # (address, text) of every other result link: the fallback
         self.blocked = False
         self.none = False
+        self._open: list[str] | None = None  # the result whose snippet may follow
 
     def start(self, tag: str, attrs: dict[str, str]) -> None:
         names = attrs.get("class", "").split()
@@ -329,18 +338,21 @@ class _DuckDuckGoPage(_Capture):
             self.blocked = True
         if any(mark in marks for mark in _DDG_NONE_MARKS):
             self.none = True
-        if "result__snippet" in names:
-            if self.hits and not self.hits[-1][2]:
-                hit = self.hits[-1]
+        if "result__snippet" in names or "result-snippet" in names:
+            if self._open is not None and not self._open[2]:
+                hit = self._open
                 self.capture(tag, lambda text: hit.__setitem__(2, text))
             return
         if tag != "a":
             return
+        title = "result__a" in names or "result-link" in names
         address = _ddg_target(attrs.get("href", ""))
         if not address:
+            if title:
+                self._open = None  # an advertisement: the text after it belongs to no result
             return
-        if "result__a" in names:
-            entry = ["", address, ""]
+        if title:
+            entry = self._open = ["", address, ""]
             self.hits.append(entry)
             self.capture("a", lambda text: entry.__setitem__(0, text))
         else:
@@ -354,10 +366,11 @@ def _looks_like_address(text: str, address: str) -> bool:
 
 
 def parse_duckduckgo(html: str) -> list[Hit] | None:
-    """The results of DuckDuckGo's no-JavaScript page. ``None``: a block page, or a page that
-    can't be read; ``[]``: the page says it found nothing.
+    """The results of DuckDuckGo's no-JavaScript page or of its light page. ``None``: a block
+    page, or a page that can't be read; ``[]``: the page says it found nothing.
 
-    The known classes are tried first (``result__a`` for the title link, ``result__snippet``).
+    The known classes are tried first (``result__a`` for the title link and ``result__snippet``
+    on the no-JavaScript page, ``result-link`` and ``result-snippet`` on the light one).
     When they yield nothing, the fallback needs no class names: every link that carries its
     target in a ``uddg`` parameter, without duplicates, advertisements and DuckDuckGo's own
     links. The first text of such a link that is not just the address is the title, the next
@@ -436,6 +449,106 @@ def parse_mojeek(html: str) -> list[Hit] | None:
     return [] if _MOJEEK_NONE.search(text) else None
 
 
+_STARTPAGE_NONE = re.compile(
+    r"no results|no web results|didn.t find any|did not find any|didn.t match any|did not match any|"
+    r"nothing (?:was )?found", re.IGNORECASE)
+
+
+def _is_startpage(host: str) -> bool:
+    return host == "startpage.com" or host.endswith(".startpage.com")
+
+
+class _StartpagePage(_Capture):
+    """Startpage's home page or its page of results: the hidden fields of the search form, and
+    the results (``a.result-title`` with the title, then ``p.description``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hits: list[list[str]] = []
+        self.fields: dict[str, str] = {}  # the hidden fields of the first search form
+        self.form = False  # the page has a search form
+        self._in_form = False
+        self._open: list[str] | None = None  # the result whose snippet may follow
+
+    def start(self, tag: str, attrs: dict[str, str]) -> None:
+        names = attrs.get("class", "").split()
+        if tag == "form":
+            action = attrs.get("action", "").split("?", 1)[0].rstrip("/")
+            if not self.form and action.endswith("/sp/search"):
+                self.form = self._in_form = True
+        elif tag == "input":
+            name = attrs.get("name", "")
+            if self._in_form and name and attrs.get("type", "").lower() == "hidden":
+                self.fields.setdefault(name, attrs.get("value", ""))
+        elif tag == "a" and "result-title" in names:
+            # A link of Startpage's own in this place is not a result (the page holds one that no
+            # visitor sees).
+            address = attrs.get("href", "").strip()
+            self._open = None
+            if address.startswith(("http://", "https://")) and not _is_startpage(_host(address)):
+                entry = self._open = ["", address, ""]
+                self.hits.append(entry)
+                self.capture("a", lambda text: entry.__setitem__(0, text))
+        elif tag == "p" and "description" in names and self._open is not None and not self._open[2]:
+            hit = self._open
+            self.capture("p", lambda text: hit.__setitem__(2, text))
+
+    def end(self, tag: str) -> None:
+        if tag == "form":
+            self._in_form = False
+
+
+def _startpage(html: str) -> _StartpagePage:
+    page = _StartpagePage()
+    _parse(page, html)
+    return page
+
+
+def startpage_form(html: str) -> dict[str, str] | None:
+    """The hidden fields of the search form on a Startpage page (its home page carries the token
+    ``sc`` there, which a search must send along). ``None``: the page has no search form."""
+    page = _startpage(html)
+    return dict(page.fields) if page.form else None
+
+
+def parse_startpage(html: str) -> list[Hit] | None:
+    """The results of Startpage's page. ``None``: a page without results that doesn't say it
+    found nothing (a block page, or a page that can't be read); ``[]``: it found nothing."""
+    return _startpage_hits(_startpage(html))
+
+
+def _startpage_hits(page: _StartpagePage) -> list[Hit] | None:
+    hits = [Hit(title, url, snippet) for title, url, snippet in page.hits]
+    if hits:
+        return hits[:30]
+    return [] if page.form and _STARTPAGE_NONE.search(page.text()) else None
+
+
+def parse_bing_news(body: bytes) -> list[Hit]:
+    """The articles in Bing News' feed, each with its own address (the feed links through Bing)
+    and, in front of its line of text, who published it and on which day. For words that name
+    one of its sections Bing News sends that section's page instead of the feed; its articles
+    are read the same way (they come without a day and without a line of text). Raises
+    ``ValueError`` when the body is neither."""
+    try:
+        items = feeds.read_rss(body)
+    except ValueError:
+        items = feeds.read_bing_page(body)
+    hits = []
+    for item in items[:50]:
+        address = feeds.bing_target(item.link)
+        if not address:
+            continue
+        try:
+            day = parsedate_to_datetime(item.published.strip()).date().isoformat()
+        except (TypeError, ValueError, IndexError, OverflowError):
+            day = ""
+        lead = ", ".join(part for part in (" ".join(item.source.split())[:60], day) if part)
+        text = unescape(_TAGS.sub("", item.description))
+        hits.append(Hit(item.title, address, f"{lead}: {text}" if lead and text.strip() else lead or text))
+    return hits
+
+
 def parse_searxng(obj: object) -> list[Hit]:
     """The results in a SearXNG JSON answer (``{"results": [{"url", "title", "content"}]}``)."""
     if not isinstance(obj, dict) or not isinstance(obj.get("results"), list):
@@ -483,23 +596,18 @@ def parse_wikipedia(obj: object, lang: str) -> list[Hit]:
 # ---------------------------------------------------------------------------
 
 
-def _search_ua() -> str:
-    return BROWSER_UA if SEARCH_BROWSER_UA else HONEST_UA
-
-
 class _Service:
     """What the services share: one request, one reading of the answer."""
 
     id = ""
     name = ""
     label = ""  # how Settings names it ("Your SearXNG"); the name when empty
-    probe_uas: tuple[str, ...] = ("honest",)  # which User-Agent strings the probe tries
     suffix = ".html"  # of a page the probe saves
 
     def __init__(self, session: Callable[[], aiohttp.ClientSession]) -> None:
         self._session = session
 
-    async def request(self, query: str, *, lang: str, user_agent: str | None = None) -> netguard.Fetched:
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
         raise NotImplementedError
 
     def read(self, got: netguard.Fetched, lang: str) -> list[Hit]:
@@ -521,19 +629,18 @@ class _Service:
 class DuckDuckGo(_Service):
     id = "duckduckgo"
     name = "DuckDuckGo"
-    probe_uas = ("browser", "honest")
 
     def __init__(self, session: Callable[[], aiohttp.ClientSession],
                  url: str = "https://html.duckduckgo.com/html/") -> None:
         super().__init__(session)
         self.url = url
 
-    async def request(self, query: str, *, lang: str, user_agent: str | None = None) -> netguard.Fetched:
-        origin = str(URL(self.url).origin()) + "/"
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
         # The first page only: asking for a second one without its token gets an immediate block.
+        # No Referer: Oracle did not come from a page of theirs, and does not say that it did.
         return await netguard.fetch(
             self._session(), self.url, method="POST", data={"q": query, "b": "", "kl": "wt-wt"},
-            headers={"User-Agent": user_agent or _search_ua(), "Referer": origin},
+            headers={"User-Agent": HONEST_UA},
             same_host_only=True, timeout=PROVIDER_TIMEOUT, max_bytes=1_000_000)
 
     def read(self, got: netguard.Fetched, lang: str) -> list[Hit]:
@@ -550,20 +657,81 @@ class DuckDuckGo(_Service):
         return hits
 
 
+class DuckDuckGoLite(DuckDuckGo):
+    """DuckDuckGo's light page (made for old and small browsers). The same results as the
+    no-JavaScript page, served by another address: one may answer while the other refuses."""
+
+    id = "duckduckgo-lite"
+    name = "DuckDuckGo Lite"
+
+    def __init__(self, session: Callable[[], aiohttp.ClientSession],
+                 url: str = "https://lite.duckduckgo.com/lite/") -> None:
+        super().__init__(session, url)
+
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
+        return await netguard.fetch(
+            self._session(), self.url, method="POST", data={"q": query, "kl": "wt-wt"},
+            headers={"User-Agent": HONEST_UA},
+            same_host_only=True, timeout=PROVIDER_TIMEOUT, max_bytes=1_000_000)
+
+
+class Startpage(_Service):
+    """Startpage's search page. A search there is a form sent from its home page: the form
+    carries a token (``sc``) that the home page hands out, so each search is two requests, the
+    home page and then the form. No cookie is kept between them."""
+
+    id = "startpage"
+    name = "Startpage"
+
+    def __init__(self, session: Callable[[], aiohttp.ClientSession],
+                 url: str = "https://www.startpage.com/") -> None:
+        super().__init__(session)
+        self.url = url  # the home page; the form goes to /sp/search on the same site
+
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
+        home = await netguard.fetch(self._session(), self.url, headers={"User-Agent": HONEST_UA},
+                                    same_host_only=True, timeout=FORM_TIMEOUT, max_bytes=1_000_000)
+        if home.status in (401, 403, 418, 429):
+            raise SearchBlocked(f"status {home.status}")
+        if home.status != 200:
+            raise SearchFailed(f"status {home.status}")
+        fields = startpage_form(decode_html(home.body, home.charset))
+        if fields is None:  # not the home page: a page that asks to prove one is no robot
+            raise SearchBlocked("no search form")
+        origin = str(URL(self.url).origin())
+        # The form really is sent from the home page that was just read, so saying so is true.
+        return await netguard.fetch(
+            self._session(), origin + "/sp/search", method="POST", data={**fields, "query": query},
+            headers={"User-Agent": HONEST_UA, "Referer": origin + "/", "Origin": origin},
+            same_host_only=True, timeout=PROVIDER_TIMEOUT, max_bytes=1_000_000)
+
+    def read(self, got: netguard.Fetched, lang: str) -> list[Hit]:
+        if got.status in (401, 403, 418, 429):
+            raise SearchBlocked(f"status {got.status}")
+        if got.status != 200:
+            raise SearchFailed(f"status {got.status}")
+        page = _startpage(decode_html(got.body, got.charset))
+        hits = _startpage_hits(page)
+        if hits is None:
+            if not page.form or "/captcha" in urlsplit(got.final_url).path.lower():
+                raise SearchBlocked("block page")  # every page of results has the search form on it
+            raise SearchFailed("the page could not be read")
+        return hits
+
+
 class Mojeek(_Service):
     id = "mojeek"
     name = "Mojeek"
-    probe_uas = ("browser", "honest")
 
     def __init__(self, session: Callable[[], aiohttp.ClientSession],
                  url: str = "https://www.mojeek.com/search") -> None:
         super().__init__(session)
         self.url = url
 
-    async def request(self, query: str, *, lang: str, user_agent: str | None = None) -> netguard.Fetched:
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
         return await netguard.fetch(
             self._session(), str(URL(self.url).with_query({"q": query})),
-            headers={"User-Agent": user_agent or _search_ua()},
+            headers={"User-Agent": HONEST_UA},
             same_host_only=True, timeout=PROVIDER_TIMEOUT, max_bytes=1_000_000)
 
     def read(self, got: netguard.Fetched, lang: str) -> list[Hit]:
@@ -590,7 +758,7 @@ class Wikipedia(_Service):
         super().__init__(session)
         self.url = url
 
-    async def request(self, query: str, *, lang: str, user_agent: str | None = None) -> netguard.Fetched:
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
         address = URL(self.url.format(lang=wikipedia_lang(lang))).with_query({
             "action": "query", "list": "search", "srsearch": query, "srlimit": str(MAX_RESULTS),
             "srprop": "snippet", "format": "json", "formatversion": "2"})
@@ -605,6 +773,37 @@ class Wikipedia(_Service):
             raise SearchFailed(f"status {got.status}")
         try:
             return parse_wikipedia(json.loads(got.body.decode("utf-8", "replace")), lang)
+        except ValueError:
+            raise SearchFailed("the answer could not be read") from None
+
+
+class BingNews(_Service):
+    """Bing News' feed for news readers: the newest articles that mention the words. Headlines
+    are not a web search, so this is part of the last resort only (``LIMITED_IDS``)."""
+
+    id = "bing-news"
+    name = "Bing News"
+    suffix = ".xml"
+
+    def __init__(self, session: Callable[[], aiohttp.ClientSession],
+                 url: str = "https://www.bing.com/news/search") -> None:
+        super().__init__(session)
+        self.url = url
+
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
+        return await netguard.fetch(
+            self._session(), str(URL(self.url).with_query({"q": query, "format": "rss"})),
+            headers={"User-Agent": HONEST_UA,
+                     "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.5"},
+            same_host_only=True, timeout=PROVIDER_TIMEOUT, max_bytes=feeds.MAX_FEED_BYTES)
+
+    def read(self, got: netguard.Fetched, lang: str) -> list[Hit]:
+        if got.status in (401, 403, 418, 429):
+            raise SearchBlocked(f"status {got.status}")
+        if got.status != 200 or got.cut:
+            raise SearchFailed(f"status {got.status}")
+        try:
+            return parse_bing_news(got.body)
         except ValueError:
             raise SearchFailed("the answer could not be read") from None
 
@@ -629,7 +828,7 @@ class SearXNG(_Service):
         path = base.path.rstrip("/")
         return base.with_path(path if path.endswith("/search") else path + "/search")
 
-    async def request(self, query: str, *, lang: str, user_agent: str | None = None) -> netguard.Fetched:
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
         try:
             address = self.endpoint()
             return await netguard.fetch_plain(
@@ -675,7 +874,8 @@ class Search:
     ``session_factory`` makes the session for the public internet (``guarded_session`` by
     default; it must come from ``netguard.make_session``). ``searxng_url`` returns the setting
     ``searxngUrl`` ("" = none). ``clock`` is a monotonic clock. The rest is for tests:
-    ``providers`` replaces DuckDuckGo, Mojeek and Wikipedia, ``sleep`` and ``now`` (the time of
+    ``providers`` replaces the services on the internet (those whose id is in ``LIMITED_IDS``
+    are the last resort, whatever their place in the list), ``sleep`` and ``now`` (the time of
     day) go with a fake clock."""
 
     def __init__(self, *, session_factory: Callable[[], aiohttp.ClientSession] | None = None,
@@ -695,8 +895,11 @@ class Search:
         self._plain: aiohttp.ClientSession | None = None
         self._searxng = SearXNG(self._get_plain, self._searxng_url)
         self._searxng_seen = ""
+        # Startpage first: it is the one that answers a program that says what it is. The others
+        # refuse today; they stay in the chain for the day one of them does not.
         self._providers: list[Provider] = list(providers) if providers is not None else [
-            DuckDuckGo(self._get_session), Mojeek(self._get_session), Wikipedia(self._get_session)]
+            Startpage(self._get_session), DuckDuckGoLite(self._get_session), DuckDuckGo(self._get_session),
+            Mojeek(self._get_session), BingNews(self._get_session), Wikipedia(self._get_session)]
         self._health: dict[str, _Health] = {}
         self._next_at: dict[str, float] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -730,6 +933,12 @@ class Search:
             self._health.pop(self._searxng.id, None)
         return ([self._searxng] if address else []) + self._providers
 
+    def _order(self) -> tuple[list[Provider], list[Provider]]:
+        """The services for the next search: the search pages in the order to try them, and the
+        last resort."""
+        chain = self._chain()
+        return [p for p in chain if p.id not in LIMITED_IDS], [p for p in chain if p.id in LIMITED_IDS]
+
     def _state(self, provider: Provider) -> _Health:
         return self._health.setdefault(provider.id, _Health())
 
@@ -739,6 +948,10 @@ class Search:
             self._health[provider.id] = _Health(rested=True)
             return False
         return health.state == "resting"
+
+    def _rest(self, provider: Provider) -> None:
+        """``provider`` turned Oracle away: it is left alone for half an hour."""
+        self._health[provider.id] = _Health("resting", until=self._clock() + REST_SECONDS, rested=True)
 
     async def _ask(self, provider: Provider, query: str, count: int, lang: str) -> list[Hit]:
         """One paced request to one service; its health is noted. Raises SearchBlocked / SearchFailed."""
@@ -750,7 +963,7 @@ class Search:
             try:
                 hits = await provider.search(query, count=count, lang=lang)
             except SearchBlocked:
-                self._health[provider.id] = _Health("resting", until=self._clock() + REST_SECONDS, rested=True)
+                self._rest(provider)
                 log.info("Web search: %s turned Oracle away; resting for %d minutes.", provider.id,
                          int(REST_SECONDS // 60))
                 raise
@@ -819,15 +1032,17 @@ class Search:
         now = self._clock()
         key = (" ".join(query.casefold().split()), lang, count)
         cached = self._cache.get(key)
-        if cached is not None and now - cached[0] < CACHE_SECONDS:
+        if cached is not None and now - cached[0] < (LIMITED_CACHE_SECONDS if cached[1].limited else CACHE_SECONDS):
             return cached[1]
         while self._recent and now - self._recent[0] >= 3600.0:
             self._recent.popleft()
         if len(self._recent) >= HOURLY_SEARCHES:
             raise SearchUnavailable(MSG_SEARCH_LIMIT.format(time=clock_time(self._until(self._recent[0] + 3600.0))))
         self._recent.append(now)
+        pages, last = self._order()
         tried: list[tuple[Provider, Exception | None]] = []  # None: resting, not asked
-        for provider in self._chain():
+        outcome: SearchOutcome | None = None
+        for provider in pages:
             if self._resting(provider):
                 tried.append((provider, None))
                 continue
@@ -836,14 +1051,54 @@ class Search:
             except (SearchBlocked, SearchFailed) as exc:
                 tried.append((provider, exc))
                 continue
-            outcome = SearchOutcome(self._select(hits, count), provider.id, provider.name,
-                                    wikipedia_only=provider.id == "wikipedia")
-            self._cache[key] = (self._clock(), outcome)
-            self._cache.move_to_end(key)
-            while len(self._cache) > CACHE_ENTRIES:
-                self._cache.popitem(last=False)
-            return outcome
-        raise self._unavailable(tried)
+            outcome = SearchOutcome(self._select(hits, count), provider.id, provider.name, False)
+            break
+        if outcome is None:
+            outcome = await self._last_resort(last, query, count, lang, tried)
+        if outcome is None:
+            raise self._unavailable(tried)
+        self._cache[key] = (self._clock(), outcome)
+        self._cache.move_to_end(key)
+        while len(self._cache) > CACHE_ENTRIES:
+            self._cache.popitem(last=False)
+        return outcome
+
+    async def _last_resort(self, providers: Sequence[Provider], query: str, count: int, lang: str,
+                           tried: list[tuple[Provider, Exception | None]]) -> SearchOutcome | None:
+        """What is left when no search page answered: the services of ``LIMITED_IDS``, asked at
+        the same time, their results taken in turn. ``None``: none of them answered either
+        (``tried`` then says what each one did)."""
+        asking = []
+        for provider in providers:
+            if self._resting(provider):
+                tried.append((provider, None))
+            else:
+                asking.append(provider)
+        answers = await asyncio.gather(*(self._ask(provider, query, count, lang) for provider in asking),
+                                       return_exceptions=True)
+        found: list[tuple[Provider, list[Hit]]] = []
+        for provider, answer in zip(asking, answers, strict=True):
+            if isinstance(answer, (SearchBlocked, SearchFailed)):
+                tried.append((provider, answer))
+            elif isinstance(answer, BaseException):
+                raise answer
+            else:
+                found.append((provider, self._select(answer, count)))
+        if not found:
+            return None
+        hits: list[Hit] = []
+        used: list[Provider] = []
+        seen: set[str] = set()
+        for row in range(count):
+            for provider, theirs in found:
+                if row < len(theirs) and len(hits) < count and theirs[row].url not in seen:
+                    seen.add(theirs[row].url)
+                    hits.append(theirs[row])
+                    if provider not in used:
+                        used.append(provider)
+        used = used or [found[0][0]]
+        return SearchOutcome(hits, "+".join(p.id for p in used), " and ".join(p.name for p in used),
+                             wikipedia_only=[p.id for p in used] == [Wikipedia.id], limited=True)
 
     @staticmethod
     def _unavailable(tried: Sequence[tuple[Provider, Exception | None]]) -> SearchUnavailable:
@@ -855,15 +1110,16 @@ class Search:
             if provider.id == SearXNG.id and isinstance(exc, SearchFailed) and exc.sentence in (
                     MSG_SEARXNG_NO_JSON, MSG_SEARXNG_LIMITER):
                 return SearchUnavailable(exc.sentence)
-        for provider, exc in tried:
-            if provider.id == DuckDuckGo.id and (exc is None or isinstance(exc, SearchBlocked)):
-                return SearchUnavailable(MSG_DDG_BLOCKED)
+        for provider, exc in tried:  # a search page that refuses (or rests after refusing)
+            if provider.id not in (SearXNG.id, *LIMITED_IDS) and (exc is None or isinstance(exc, SearchBlocked)):
+                return SearchUnavailable(MSG_BLOCKED)
         return SearchUnavailable(MSG_UNAVAILABLE)
 
     # -- health, "Test search", the probe ----------------------------------
 
     def health(self) -> list[dict[str, Any]]:
-        """One entry per service in the order they are tried (``schema.WebProvider``):
+        """One entry per service (``schema.WebProvider``), the search pages in their usual order
+        and the last resort at the end:
         ``{"id", "name", "state": "ok" | "resting" | "unknown" | "error", "message", "until"}``."""
         out = []
         for provider in self._chain():
@@ -906,58 +1162,58 @@ class Search:
         return self.health()
 
     async def probe(self, save_dir: Path | None = None) -> list[dict[str, Any]]:
-        """What each service answers to one fixed query, for the test report and for upkeep:
-        the two search pages are asked with the browser's User-Agent string and with the honest
-        one. One entry per request: ``{"id", "name", "ua": "browser" | "honest", "status",
-        "results", "blocked", "error", "saved"}`` (``status`` None when nothing came back).
-        With ``save_dir`` the raw answers are saved there (they hold nothing personal: the
-        query is fixed and no cookie is sent). A resting service is not asked."""
+        """What each service answers to one fixed query, for the test report and for upkeep.
+        One entry per service: ``{"id", "name", "status", "results", "blocked", "error",
+        "saved"}`` (``status`` None when nothing came back). With ``save_dir`` the raw answers
+        are saved there (they hold nothing personal: the query is fixed and no cookie is
+        sent). A resting service is not asked, and one that refuses rests as after a search."""
         if save_dir is not None:
             await asyncio.to_thread(save_dir.mkdir, parents=True, exist_ok=True)
         out: list[dict[str, Any]] = []
         for provider in self._chain():
             if not isinstance(provider, _Service):
                 continue
-            for ua in provider.probe_uas:
-                entry: dict[str, Any] = {"id": provider.id, "name": provider.name, "ua": ua, "status": None,
-                                         "results": 0, "blocked": False, "error": "", "saved": ""}
-                out.append(entry)
-                if self._resting(provider):
-                    entry["error"] = "resting"
-                    continue
-                lock = self._locks.setdefault(provider.id, asyncio.Lock())
-                async with lock:
-                    wait = self._next_at.get(provider.id, 0.0) - self._clock()
-                    if wait > 0:
-                        await self._sleep(wait)
-                    try:
-                        got = await provider.request(TEST_QUERY, lang="en",
-                                                     user_agent=BROWSER_UA if ua == "browser" else HONEST_UA)
-                    except asyncio.CancelledError:
-                        raise
-                    except SearchFailed as exc:
-                        entry["error"] = str(exc)
-                        continue
-                    except (OSError, asyncio.TimeoutError, aiohttp.ClientError, ValueError) as exc:
-                        failure = _failure(exc)
-                        entry["blocked"] = isinstance(failure, SearchBlocked)
-                        entry["error"] = str(failure)
-                        continue
-                    finally:
-                        self._next_at[provider.id] = self._clock() + PACE_SECONDS
-                entry["status"] = got.status
+            entry: dict[str, Any] = {"id": provider.id, "name": provider.name, "status": None, "results": 0,
+                                     "blocked": False, "error": "", "saved": ""}
+            out.append(entry)
+            if self._resting(provider):
+                entry["error"] = "resting"
+                continue
+            lock = self._locks.setdefault(provider.id, asyncio.Lock())
+            async with lock:
+                wait = self._next_at.get(provider.id, 0.0) - self._clock()
+                if wait > 0:
+                    await self._sleep(wait)
                 try:
-                    entry["results"] = len(provider.read(got, "en"))
-                except SearchBlocked as exc:
+                    got = await provider.request(TEST_QUERY, lang="en")
+                except asyncio.CancelledError:
+                    raise
+                except SearchBlocked as exc:  # (turned away before the search itself: Startpage's home page)
                     entry["blocked"], entry["error"] = True, str(exc)
-                    if ua == "browser" or len(provider.probe_uas) == 1:
-                        # What a real search would have met: rest, as after a real search.
-                        self._health[provider.id] = _Health("resting", until=self._clock() + REST_SECONDS,
-                                                            rested=True)
+                    self._rest(provider)
+                    continue
                 except SearchFailed as exc:
                     entry["error"] = str(exc)
-                if save_dir is not None and got.body:
-                    name = f"{provider.id}-{ua}{provider.suffix}"
-                    await asyncio.to_thread((save_dir / name).write_bytes, got.body)
-                    entry["saved"] = name
+                    continue
+                except (OSError, asyncio.TimeoutError, aiohttp.ClientError, ValueError) as exc:
+                    failure = _failure(exc)
+                    entry["blocked"] = isinstance(failure, SearchBlocked)
+                    entry["error"] = str(failure)
+                    if entry["blocked"]:  # (sent to another site: that counts as a refusal)
+                        self._rest(provider)
+                    continue
+                finally:
+                    self._next_at[provider.id] = self._clock() + PACE_SECONDS
+            entry["status"] = got.status
+            try:
+                entry["results"] = len(provider.read(got, "en"))
+            except SearchBlocked as exc:
+                entry["blocked"], entry["error"] = True, str(exc)
+                self._rest(provider)
+            except SearchFailed as exc:
+                entry["error"] = str(exc)
+            if save_dir is not None and got.body:
+                name = f"{provider.id}{provider.suffix}"
+                await asyncio.to_thread((save_dir / name).write_bytes, got.body)
+                entry["saved"] = name
         return out

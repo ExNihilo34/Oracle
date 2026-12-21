@@ -226,6 +226,16 @@ def default_settings() -> dict[str, Any]:
         # ... and it can run a Python program on this PC (asking first, every time). Off until
         # the owner switches it on, and only the PC may.
         "codeRun": False,
+        # Live information (Oracle 3.4, oracle.live): every ordinary chat can look up the weather,
+        # places, the news, the time elsewhere, routes, exchange rates, prices and scores, from
+        # free services on the internet. Only the PC may change the first three; any device, the units.
+        "liveInfo": True,
+        # Where the user is, for "near me" and the local weather: "auto" (the town the internet
+        # connection is in, as a service on the internet sees it), "manual" (locationPlace) or
+        # "off" (Oracle doesn't know, and the model asks).
+        "location": "auto",
+        "locationPlace": "",  # a city, an address or a postal code, as the owner typed it
+        "units": "auto",  # "auto" (by the country), "us" (°F and miles) or "metric"
         # The Council (Oracle 2.3, oracle.council): several models answer together.
         "council": True,  # the Council button in the message box (each chat starts with its style "off")
         # Each style's lineup: its seats (a model, "" = the chat's own, and a role each), the chair
@@ -298,7 +308,21 @@ CHOICES = _CHOICES = {
     "selfImprove": ("auto", "ask", "off"),
     "councilDefault": council_mod.STYLES,
     "councilLength": tuple(council_mod.LENGTHS),
+    "location": ("auto", "manual", "off"),
+    "units": ("auto", "us", "metric"),
 }
+MAX_LOCATION_PLACE = 120
+
+
+def clean_location_place(value: object) -> str | None:
+    """The setting locationPlace as it is stored, or None when it can't be one: "" (none), or
+    the words of a place on one line, at most MAX_LOCATION_PLACE characters."""
+    if not isinstance(value, str):
+        return None
+    if any(ord(ch) < 0x20 and ch not in "\t\n\r" or ord(ch) == 0x7F for ch in value):
+        return None
+    words = " ".join(value.split())
+    return words if len(words) <= MAX_LOCATION_PLACE else None
 
 
 def clean_searxng_url(value: object) -> str | None:
@@ -355,6 +379,7 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     if s["screenKeepDays"] not in SCREEN_KEEP_DAYS:
         s["screenKeepDays"] = d["screenKeepDays"]
     s["searxngUrl"] = clean_searxng_url(s["searxngUrl"]) or ""
+    s["locationPlace"] = clean_location_place(s["locationPlace"]) or ""
     s["councilLineups"] = council_mod.clean_lineups(s["councilLineups"])
     s["modelFolders"] = [str(f) for f in s["modelFolders"] if isinstance(f, str) and f.strip()]
     # Per-model settings: an object of objects (an entry of any other kind is dropped).
@@ -523,12 +548,13 @@ class ToolState:
     * ``screenCheck``: the result of "Check this PC" (with the display scaling and the time).
     * ``screenModels``: key (model id plus the projector file's size and date) -> the result of
       "Test this model".
+    * ``location``: where the user is, as ``oracle.live.geo.Locator`` last found it (Oracle 3.4).
 
     Thread-safe. Values are plain JSON; get() and the readers return copies. A file that is
     missing or damaged counts as empty; keys this version doesn't know are kept. When the file
     can't be written (disk full), the change is kept in memory and logged."""
 
-    KEYS = ("caps", "screenCheck", "screenModels")
+    KEYS = ("caps", "screenCheck", "screenModels", "location")
     MAX_ENTRIES = 500  # models remembered in caps and in screenModels (the oldest are dropped)
 
     def __init__(self, path: os.PathLike | str):
@@ -549,7 +575,8 @@ class ToolState:
         return out
 
     def get(self) -> dict[str, Any]:
-        """Everything, as a copy: {"caps": {...}, "screenCheck": {...}, "screenModels": {...}}."""
+        """Everything, as a copy: {"caps": {...}, "screenCheck": {...}, "screenModels": {...},
+        "location": {...}}."""
         with self._lock:
             return copy.deepcopy(self._state)
 
@@ -603,6 +630,14 @@ class ToolState:
 
     def set_screen_model(self, key: str, result: dict[str, Any] | None) -> None:
         self._set_entry("screenModels", key, result)
+
+    def location(self) -> dict[str, Any]:
+        """What was last found out about where the user is ({} when nothing was)."""
+        with self._lock:
+            return copy.deepcopy(self._state["location"])
+
+    def set_location(self, found: dict[str, Any] | None) -> None:
+        self.update(lambda state: state.__setitem__("location", dict(found or {})))
 
 
 def write_json_atomic(path: os.PathLike | str, value: Any) -> None:

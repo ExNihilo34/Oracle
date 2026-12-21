@@ -409,6 +409,31 @@ or more; each has a switch in **Settings → Tools → In every chat**.
   in: read what it does before you allow it. That is also why there is no "always allow", and
   why only the PC itself can switch this setting on.
 
+### 5a-7. Live information and your location (new in 3.4)
+
+The model can look things up as they are right now, in any ordinary chat, with nothing to switch
+on in the chat. It needs a model that can use tools with a context size of 12K or more (16K for
+all eight kinds of lookup).
+
+* **Just ask.** "Do I need an umbrella tomorrow?", "a pharmacy near me", "how long is the drive
+  to the airport?", "what is 250 dollars in yen?", "did the Lakers win?", "what's in the news?",
+  "what time is it in Sydney?". The reply shows each lookup as a step and cites where its
+  numbers came from.
+* **Tell Oracle where you are**, once, in **Settings → Tools → Live information → Your
+  location** on the computer that runs Oracle. **Find it automatically** uses the town of your
+  internet connection, which is approximate. **I'll type it** takes a city, a ZIP or postal
+  code or a full address, and is the exact choice for "near me". **Don't use my location**
+  makes the model ask you instead. A place you name in a message always wins.
+* **One location for every device.** "Here" is where the computer that runs Oracle is, also
+  when you write from your phone somewhere else. Say where you are when you are out.
+* **When a lookup doesn't work,** the reply says so ("Couldn't check the weather") instead of
+  guessing.
+* **Web search is still its own switch** (see 5a) for everything the lookups don't cover.
+  Switch on **Settings → Tools → On in new chats** if you want it in every new chat.
+
+[LIVE.md](LIVE.md) lists what can be looked up, every service behind it, what each one is sent,
+and how to switch it off.
+
 ### 5b. Screen control (on the PC only)
 
 The model can use the mouse and keyboard for short, simple jobs: open a program, change a setting

@@ -1040,6 +1040,46 @@ on them. All new files are in `sw.js`'s `SHELL`.
   `--t-panel` (`.msg.is-entering`, removed when the animation ends). Opening a chat draws it at
   once, and nothing moves under `prefers-reduced-motion`.
 
+## Oracle 3.4: live information
+
+Shown only when `Status.features` has `"live"` (`liveSupported` in `ui/livestate.js`, the pure
+part: the words, the choices and the decisions, tested in `tests/web/livestate.test.mjs`).
+`ui/live.js` draws. Both files are in `sw.js`'s `SHELL`.
+
+* **Settings → Tools → Live information**: the switch **Live information** with one sentence on
+  what it does; **Your location** as a choice of three (`Find it automatically`, `I’ll type it`,
+  `Don’t use my location`) with a line under it that says what the choice means; for the typed
+  choice a text box (`A city, an address or a postal code`, 120 characters, saved on Enter or
+  when the box is left); a status line with a dot (`locationView`: the place in use and the
+  PC's sentence about it, `Finding where you are…` with a pulsing dot while the PC looks, an
+  amber dot when there is no place and something can be done about it) and **Check again**
+  (`POST /api/live/locate`); **Units** (`Automatic`, `°F and miles`, `°C and kilometers`; under
+  Automatic the line says which are in use now). A paragraph names every service a lookup can
+  go to (`T.services`; a test reads `oracle/live/net.py` and fails when a service is added
+  without being named there), and a last line says what a model needs.
+* **Asking again while the PC looks**: `GET /api/live/status` answers at once with
+  `looking: true`; the page asks again every 1.5 s, at most 20 times, and again when the page
+  comes back to the front or the settings change.
+* **On another device** the switch and the location are words, not controls (`pcOnlyNote`), the
+  lines say that one location serves every device (`T.modeDescAway`), and what is in use is the
+  PC's word (`inUse`), not the device's own copy of the settings. Units can be changed anywhere.
+* **A machine that shows another machine's chats** (`Status.sync.state == "linked"`) gets one
+  more line: those chats use the home machine's location and settings (`T.linked`).
+* **Steps** (`ui/steps.js`): the kinds `weather`, `places`, `route`, `clock`, `money`, `scores`
+  and `news` have icons of their own (`cloudSun`, `pin`, `route`, `clock`, `banknote`, `trophy`,
+  `news` in `ui/icons.js`). In the summary of the work, a kind of lookup that was tried and
+  never worked reads `Couldn't check the weather` and is marked like `Web search didn't work`
+  (`FAILED_PHRASES`; the PC's list is `_LIVE_FAILED` in `oracle/tools/prompt.py`), and the
+  quiet line under the reply says the same in a sentence.
+* **Web search's services** (Settings → Tools → Search services): the list comes from
+  `GET /api/web/status` in the order they are tried, Startpage first since 3.4; the note under
+  it (`WEB_ORDER`) says that Oracle always says it is Oracle and that a service that refuses
+  programs is left alone for half an hour.
+* `tools/ui_preview.py` plays all of it without a PC: `/__preview/live?state=…` decides how
+  finding the place ends (`found`, `unsure`, `failed`, `offline`), and prompts such as
+  "weather", "near me" and "weather down" play a lookup's steps; the smoke part `live` clicks
+  through the group as the PC and as a paired phone.
+
 ## Quality bar (check before calling it done)
 
 Review screenshots of every screen at 1440 × 900 and on an iPhone 15 Pro viewport and fix anything

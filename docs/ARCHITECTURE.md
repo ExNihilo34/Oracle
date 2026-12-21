@@ -19,6 +19,10 @@ Oracle is a Python app for Windows that makes llama.cpp feel like a polished cha
 * **The Council (2.3)**: several local models answer one message together, convened in one of
   six styles (Merge, Review, Debate, Route, the Triumvirate and the Magi), chosen per chat with
   the Council button. Every seat's work can be read while it is written.
+* **Live information (3.4)**: in any ordinary chat the model can look up the weather, places
+  nearby, directions, the time anywhere, money, scores and the news straight from free public
+  services, and Oracle can know where the user is (found from the internet connection, typed
+  in, or not at all).
 * **Look and feel**: professional, modern and understated: a calm dark theme with a quiet
   phosphor-green accent as the Matrix nod (design tokens in docs/dev/WEB_UI.md), and a chat layout
   modeled on the Claude app (sidebar of chats, centered composer, model picker in the composer,
@@ -38,6 +42,7 @@ Oracle is a Python app for Windows that makes llama.cpp feel like a polished cha
                     │ toolkit + tools/: the tool loop (web search, project files, screen)     │
                     │ projects + extract: project files, read in a child process              │
                     │ websearch + netguard: search services, public-internet-only fetching    │
+                    │ live + tools/live: weather, places, routes, money, scores, news; where  │
                     │ screen + winscreen: screen control (PC only, asks before each action)   │
                     │ models: folder scan, GGUF metadata, catalog, presets                    │
                     │ engine: downloads the right llama.cpp build (CUDA / Vulkan / CPU ...)   │
@@ -191,8 +196,11 @@ is reached (rounds, actions, time, context). `oracle/toolkit.py` decides per rep
 offered (`RunPlan`), sized for local models of 27B to 35B: few tools, short descriptions, results
 capped to the room left in the context.
 
-* **Web search** (`websearch.py`, `tools/web.py`): the owner's own SearXNG if set, then
-  DuckDuckGo's and Mojeek's plain pages, then Wikipedia. Pages are fetched by Oracle itself,
+* **Web search** (`websearch.py`, `tools/web.py`): the owner's own SearXNG if set, then the
+  search pages (since 3.4: Startpage, DuckDuckGo's two plain pages, Mojeek), and when none of
+  them answers Bing News and Wikipedia together, marked as a limited search. Every service is
+  asked under Oracle's own name; a page that refuses programs rests for half an hour. Pages are
+  fetched by Oracle itself,
   turned into text (`pagetext.py`) and cut to fit. `netguard.py` lets the tools reach the public
   internet only: never this PC, the home network or Tailscale (every resolved address and every
   redirect is checked, and the gateway refuses any request that carries the tools' User-Agent).
@@ -382,6 +390,44 @@ asking.
   `tzdata` for time zones). It is **not a sandbox**: the program can do what the person can,
   which is exactly why it is shown first and why the setting can only be switched on at the PC.
 
+## Live information (3.4)
+
+A web search answers "what's the weather?" with whatever a result page happens to say, when
+the search works at all. Since 3.4 Oracle asks the services that publish the facts and hands
+the model the numbers. docs/LIVE.md is the user's guide and lists every service and what it is
+sent; docs/API.md ("Live information (3.4)") has the settings, the routes and the step record.
+
+* **Eight tools** (`oracle/tools/live.py`): `get_weather`, `find_places`, `get_news`,
+  `get_time`, `get_directions`, `convert_currency`, `get_quote`, `get_scores`. `Toolkit.plan`
+  offers them like Oracle's own tools: an ordinary chat, a model that can call tools, at least
+  12,000 tokens of context (under 16,000 only the first four), and the setting `liveInfo`. No
+  switch in the chat. A reply with only these tools stays an ordinary reply.
+* **The services** (`oracle/live/`): Open-Meteo and the US National Weather Service (weather),
+  OpenStreetMap's Nominatim and Photon (places and place names), Zippopotam (a postal code's
+  own point), OSRM (routes), Frankfurter, ExchangeRate-API, Coinbase, CoinGecko and Yahoo
+  Finance (money), ESPN (scores), Bing News and Google News (headlines). None needs a key or an
+  account. Each kind of lookup has a second service behind the first where one exists.
+* **One door** (`oracle/live/net.py`): every request goes through one `Fetcher` with a pause
+  between requests, an hourly limit per service, a rest after a refusal and a short memory of
+  answers. It connects through `netguard`, so a service's answer can never send Oracle to this
+  PC, the home network or Tailscale, and it carries Oracle's own User-Agent and nothing else
+  that identifies the PC: no cookie, no account, no key.
+* **Where the user is** (`oracle/live/geo.py`, `Locator`): by the setting `location`, the town
+  of the PC's internet connection as a public service sees it (approximate; dropped when its
+  time zone doesn't fit the PC's clock), a place the owner typed (exact), or nothing. One place
+  serves every device, because the lookups are made by the computer that runs Oracle. The model
+  is told the place in the system message, with how sure it is. Only the PC may change these
+  settings: they decide what is asked on the internet.
+* **What leaves the PC**: only what a lookup needs (a point rounded to about a kilometre for
+  the weather and to about 100 metres for places nearby, the words of a place, two currency
+  codes, a ticker symbol, a league or a team, a news topic). Never the chat. None of it is
+  written to the log.
+* **Outside text**: place names, headlines, team names and warnings reach the model inside the
+  same wrapper as a web page (`wrap_untrusted`), after `defang`.
+* **Failing honestly**: a lookup that the internet or its service did not answer says so in one
+  sentence, tells the model that any number given without it would be a guess, and marks the
+  reply ("Couldn't check the weather", and a quiet line under the reply).
+
 ## Modules
 
 | Module | Job |
@@ -408,6 +454,8 @@ asking.
 | `oracle/workfolders.py`, `oracle/tools/folders.py` | Folders on the PC the model may work in: the list, asking first, kept old versions and Undo; the seven folder tools. |
 | `oracle/tools/own.py` | Oracle's own tools (2.6): `search_chats`, `remember`, `recall`, `run_python`, `set_reminder`, `list_reminders`, `cancel_reminder`. |
 | `oracle/chatsearch.py`, `oracle/reminders.py`, `oracle/coderun.py` | What those tools stand on: searching the text of chats; the reminders on disk and reading a time; running a program in a process of its own. |
+| `oracle/live/` | Live information (3.4): the one `Fetcher` (`net`), places and where the user is (`geo`), `weather`, `maps` (places nearby and routes), `money`, `sports`, `news`, `region`. |
+| `oracle/tools/live.py`, `oracle/feeds.py` | The eight live tools the model sees; reading an RSS feed safely (headlines, and the web search's last resort). |
 | `oracle/remote.py` | Tailscale status / `serve`, LAN addresses. |
 | `oracle/gateway/` | aiohttp server: auth, pairing, API, proxies, static web app. |
 | `oracle/winsys.py`, `oracle/tray.py` | Start at login, window opening, single instance, tray icon. |
