@@ -1,4 +1,79 @@
-# Oracle v3.4.0
+# Oracle v3.5.0
+
+**Your machines work as a team: a reply goes to whichever machine is free, and one shared folder
+is on all of them.**
+
+## Share the work
+
+Until now every reply used the model you picked, on the machine it is on. When two replies were
+wanted at once (a question from your phone while a thread is working, say), the second one took
+turns with the first on that machine, even when your other machines sat idle.
+
+* **When the chat's machine is busy, a free one writes the reply.** Before each reply starts,
+  Oracle checks how busy each of your machines is and which models it has loaded. If the
+  chat's machine is already writing something and another machine is doing nothing, that
+  machine writes the reply.
+* **Three choices,** in **Settings → Machines → Share the work → When a machine is busy**:
+  * **Same model only** (the default): only another machine's copy of the very same model (the
+    same name and the same size, for example both machines downloaded Gemma 4 12B Q4_K_M). The
+    answer is just as good, only sooner.
+  * **Any free machine**: also a different model that is loaded on a free machine, the same
+    model first, then the biggest.
+  * **Off**: every reply waits its turn, as before.
+* **You always see it.** A reply that moved says so in a line under it ("Mac mini was busy, so
+  MacBook Air wrote this reply with its copy of Gemma 4 12B"), and the reply's model name is the
+  one that wrote it.
+* **It never makes things worse.** Only models that are loaded already are used: Oracle never
+  loads a model on another machine for this (that can take minutes and push out a model someone
+  is using there), and a machine whose state can't be read in a few seconds is left alone.
+  Council replies and screen control stay on the chat's model.
+
+## One shared folder on every machine
+
+* **"Oracle Shared" in your home folder, on each machine,** kept in step with the copy on your
+  home machine (the one whose chats the others show, Oracle 3.0). Put a file in it on the PC,
+  and a few seconds later it is on the Mac mini and the MacBook Air. Change or delete it
+  anywhere, and the others follow. **Copy now** in Settings does it at once.
+* **The model can use it.** On the home machine the folder is one of the model's work folders,
+  "Shared", with "Read and edit". Switch it on in a chat with **+ → Shared**, like any work
+  folder: a reply can read the files, and write new ones that then appear on your other
+  machines. It asks before changing or deleting a file, as usual.
+* **Nothing is lost.** A file changed on two machines before they compared is kept twice:
+  the home's version under its name, and the other as "plan (conflict, Gaming PC 2026-12-21
+  10.15).md" next to it. A file that a sync deletes or replaces is moved to Oracle's own trash
+  first and kept for 30 days.
+* **Switch it on on each machine:** **Settings → Machines → Share the work → Shared folder**, on
+  the home and on every machine that should have a copy. **Change…** puts it somewhere else.
+
+## The Monitor shows the team
+
+The **Monitor** has two new parts at the top:
+
+* **Jobs:** every reply being written right now, on every machine: the chat, the model, which
+  machine it runs on and for how long, and when it moved to a free machine.
+* **Shared folder:** how many files, and whether this machine's copy is in step (on the home:
+  which machines copied it lately).
+
+## Honest limits
+
+* **Only loaded models are shared.** For "Same model only" the other machine needs the same
+  model downloaded and loaded. If it is unloaded (Unload after idle), it isn't used.
+* **Replies are still written on the home** (with one set of chats on every machine). Sharing
+  the work changes which machine's model writes the text; the steps of a reply (web search,
+  files, live lookups) run on the home as before.
+* **The shared folder is copied, not streamed.** Each machine compares its copy with the home's
+  every 10 seconds, and copies whole files. A huge file takes as long as your network needs.
+  Hidden and temporary files, links, and files over 4 GB stay where they are; at most 10,000
+  files are shared.
+* **A machine that shows its own chats** keeps the folder to itself (it says so in Settings):
+  the copies follow the home machine.
+* **The iPhone and Android apps** don't show the new Monitor parts or switches yet; Oracle in
+  the phone's browser does.
+* **Not tried on your machines yet.** The tests run two real Oracles (the home and one other)
+  on one computer, with real files and the real gateways; three or more real machines haven't
+  been tried.
+
+# What came in 3.4.0
 
 **Oracle looks things up live, like the Claude app: the weather, places near you, the news,
 directions, money, sports scores and the time anywhere. And its web search works again.**
@@ -266,20 +341,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.4.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.5.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.4.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.5.0-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.4.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.5.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.4.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.5.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

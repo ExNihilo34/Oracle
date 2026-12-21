@@ -216,8 +216,8 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.4.0"
-PREVIEW_NEXT_VERSION = "3.4.1"  # the newer release the preview's update check "finds"
+VERSION = "3.5.0"
+PREVIEW_NEXT_VERSION = "3.5.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -297,6 +297,9 @@ PC_ONLY_SETTINGS = {
     "shareChats": "Sharing this machine's chats",
     "shareFolders": "Letting your other machines use this machine's folders",
     "shareScreen": "Letting your other machines use this machine's screen",
+    "shareWork": "Sharing the work between your machines",
+    "sharedFolder": "The shared folder",
+    "sharedFolderPath": "Where the shared folder is",
 }
 MSG_PC_ONLY_MACHINES = ("For your security, machines can only be added, removed or switched on and off on the "
                         "machine itself.")
@@ -2938,6 +2941,9 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "shareChats": True,
             "shareFolders": False,  # Oracle 3.3 (oracle.reach)
             "shareScreen": False,
+            "shareWork": "same",  # Oracle 3.5 (oracle.dispatch, oracle.sharedfolder)
+            "sharedFolder": True,
+            "sharedFolderPath": "",
             "requireLoginOnPC": unauth,
             "idleUnloadMinutes": 0,
             "engineBackend": "auto",
@@ -4535,6 +4541,37 @@ def create_app(fake: Fake) -> web.Application:
             {"id": "mini", "name": "Mac mini", "os": "macos", "state": "ok", "live": mini},
             {"id": "air", "name": "MacBook Air", "os": "macos", "state": "offline",
              "text": "MacBook Air doesn't answer."}]})
+
+    @routes.get("/api/jobs")
+    async def jobs(_r):
+        """Oracle 3.5: the replies being written now (one on the Mac mini; one moved to this PC)."""
+        writing = int(time.time()) % 20 < 12
+        out = [{"chatId": "c-trip", "title": "Plan a weekend in Seattle", "model": "qwen4@abcdef012345",
+                "modelName": "Qwen 4 35B-A3B · Mac mini", "machine": "Mac mini", "state": "writing",
+                "seconds": int(time.time()) % 20, "council": False, "routedFrom": "", "routedFromMachine": ""}]
+        if writing:
+            out.append({"chatId": "c-notes", "title": "Summarize my notes", "model": "gemma-4-12b",
+                        "modelName": "Gemma 4 12B", "machine": "my-pc", "state": "writing", "seconds": 4,
+                        "council": False, "routedFrom": "gemma-4-12b@abcdef012345", "routedFromMachine": "Mac mini"})
+        return web.json_response({"jobs": out, "shareWork": fake.settings.get("shareWork", "same"), "machine": "my-pc"})
+
+    @routes.get("/api/shared")
+    async def shared(_r):
+        """Oracle 3.5: the shared folder; this PC is the home in the preview."""
+        s = fake.settings
+        out = {"on": s.get("sharedFolder") is True, "shareWork": s.get("shareWork", "same"),
+               "path": s.get("sharedFolderPath") or "C:\\Users\\Alex\\Oracle Shared",
+               "default": "C:\\Users\\Alex\\Oracle Shared", "custom": bool(s.get("sharedFolderPath")), "maxGb": 4}
+        if out["on"]:
+            out.update(role="home", files=14, bytes=int(2.3 * GIB),
+                       copiedBy=[{"name": "Mac mini (Oracle)", "seconds": 6}, {"name": "MacBook Air (Oracle)", "seconds": 41}])
+        else:
+            out["role"] = "off"
+        return web.json_response(out)
+
+    @routes.post("/api/shared/sync")
+    async def shared_sync(r):
+        return await shared(r)
 
     @routes.get("/api/logs")
     async def logs(request):

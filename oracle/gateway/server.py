@@ -75,6 +75,7 @@ SSE_PING_SECONDS = 20.0
 MAX_JSON_BODY = 1024 * 1024
 MAX_IMPORT_BODY = 64 * 1024 * 1024  # a chat moved from another machine, with its pictures (Oracle 3.0)
 MAX_SEND_BODY = 66 * 1024 * 1024  # up to 8 images of ≤ 8 MB as data URLs, plus text
+MAX_SHARED_CHUNK_BODY = 12 * 1024 * 1024  # Oracle 3.5: one 8 MB piece of a shared file as base64, plus a little
 MAX_PAIR_BODY = 4 * 1024
 # A project file of 20 MB as base64 inside JSON, with room for the name. Checked against
 # Content-Length before anything is read.
@@ -152,6 +153,10 @@ PC_ONLY_SETTINGS = {
     # Oracle 3.3: what this machine lets the person's other machines use.
     "shareFolders": "Letting your other machines use this machine's folders",
     "shareScreen": "Letting your other machines use this machine's screen",
+    # Oracle 3.5: which machine writes a reply when this one is busy, and the shared folder here.
+    "shareWork": "Sharing the work between your machines",
+    "sharedFolder": "The shared folder",
+    "sharedFolderPath": "Where the shared folder is",
     "screenControl": "Screen control",
     "screenConfirm": "How screen control asks",
     "screenMaxActions": "The limits of screen control",
@@ -1242,6 +1247,69 @@ class _Api:
         """The live monitor (Oracle 3.0): asked every two seconds while its panel is open."""
         return json_response(await self.backend.monitor())
 
+    # -- sharing the work and the shared folder (Oracle 3.5, docs/dev/CLUSTER.md) --
+
+    async def jobs(self, request: web.Request) -> web.Response:
+        """The replies being written now, where and with which model (the Monitor's "Jobs")."""
+        return json_response(self.backend.jobs_view(), headers={"Cache-Control": "no-store"})
+
+    async def shared_view(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.shared_view(), headers={"Cache-Control": "no-store"})
+
+    async def shared_sync(self, request: web.Request) -> web.Response:
+        """Compare the shared folder with the home's now (instead of within ten seconds)."""
+        await read_json_object(request, MAX_JSON_BODY)
+        return json_response(await self.backend.shared_sync_now())
+
+    async def shared_index(self, request: web.Request) -> web.Response:
+        """Every file of this machine's shared folder with its SHA-256 (asked by the machines that
+        keep a copy of it)."""
+        r: AuthResult = request[AUTH_RESULT]
+        caller = "" if r.from_pc else self.backend.device_label(r.device_id or "")
+        return json_response(await self.backend.shared_index(caller), headers={"Cache-Control": "no-store"})
+
+    async def shared_file(self, request: web.Request) -> web.StreamResponse:
+        path = self.backend.shared_file(request.query.get("path", ""))
+        request[SANDBOXED] = True
+        return web.FileResponse(path, headers={"Content-Type": "application/octet-stream",
+                                               "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    async def shared_upload(self, request: web.Request) -> web.Response:
+        body = await read_json_object(request, MAX_JSON_BODY)
+        upload = await self.backend.shared_upload(body.get("path"), body.get("base"), body.get("size"),
+                                                  body.get("sha"))
+        return json_response({"upload": upload}, status=201)
+
+    async def shared_chunk(self, request: web.Request) -> web.Response:
+        upload = request.match_info.get("upload", "")
+        if not re.fullmatch(r"[0-9a-f]{32}", upload):
+            raise UserError("That upload isn't going on any more. Start it again.", 404, code="gone")
+        try:
+            body = await asyncio.wait_for(read_json_object(request, MAX_SHARED_CHUNK_BODY), UPLOAD_SECONDS)
+        except asyncio.TimeoutError:
+            raise UserError(MSG_UPLOAD_SLOW, 408) from None
+        offset, encoded = body.get("offset"), body.get("data")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or not isinstance(encoded, str):
+            raise UserError("Send {offset, data} with the piece as base64.", 400)
+        try:
+            data = await asyncio.to_thread(base64.b64decode, encoded, validate=True)
+        except (binascii.Error, ValueError):
+            raise UserError(MSG_UPLOAD_DATA, 400) from None
+        got = await self.backend.shared_chunk(upload, offset, data)
+        return json_response({"received": got})
+
+    async def shared_done(self, request: web.Request) -> web.Response:
+        upload = request.match_info.get("upload", "")
+        if not re.fullmatch(r"[0-9a-f]{32}", upload):
+            raise UserError("That upload isn't going on any more. Start it again.", 404, code="gone")
+        await read_json_object(request, MAX_JSON_BODY)
+        return json_response({"sha": await self.backend.shared_done(upload)})
+
+    async def shared_delete(self, request: web.Request) -> web.Response:
+        body = await read_json_object(request, MAX_JSON_BODY)
+        await self.backend.shared_delete(body.get("path"), body.get("base"))
+        return json_response({"ok": True})
+
     async def logs(self, request: web.Request) -> web.Response:
         source = request.query.get("source", "server")
         if source not in ("server", "app", "voice"):
@@ -2286,6 +2354,15 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_get("/api/events", api.events, allow_head=False)
     r.add_get("/api/hardware", api.hardware)
     r.add_get("/api/monitor", api.monitor)
+    r.add_get("/api/jobs", api.jobs)  # (Oracle 3.5: the home answers it for linked machines)
+    r.add_get("/api/shared", api.shared_view)
+    r.add_post("/api/shared/sync", api.shared_sync)
+    r.add_get("/api/shared/index", api.shared_index)
+    r.add_get("/api/shared/file", api.shared_file, allow_head=False)
+    r.add_post("/api/shared/upload", api.shared_upload)
+    r.add_post("/api/shared/upload/{upload}", api.shared_chunk)
+    r.add_post("/api/shared/upload/{upload}/done", api.shared_done)
+    r.add_post("/api/shared/delete", api.shared_delete)
     r.add_get("/api/logs", api.logs)
 
     r.add_get("/api/models", api.models)

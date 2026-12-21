@@ -524,6 +524,13 @@ ul, ol { margin: 0; padding: 0; }
 .mon-detail, .mon-note { font-size: var(--fs-12); color: var(--text-tertiary); overflow-wrap: anywhere; }
 .mon-detail { margin-top: -4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mon-list + .mon-note { padding: var(--s1) 10px 0; }
+/* Oracle 3.5: the Jobs and Shared folder parts at the top of the Monitor */
+.mon-jobs { display: flex; flex-direction: column; gap: 6px; }
+.mon-job-title { font-size: var(--fs-12); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mon-job.is-busy .mon-job-title { color: var(--accent); }
+.mon-detail.mon-wrap { margin-top: 0; white-space: normal; overflow: visible; }
+.mon-cluster-list:not(:has(> :not([hidden]))) { display: none; }
+.mon-cluster-list + .mon-list { margin-top: var(--s3); }
 @media (forced-colors: active) {
   .mon-line { stroke: CanvasText; }
   .mon-area { fill: none; }

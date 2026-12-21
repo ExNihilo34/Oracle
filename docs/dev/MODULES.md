@@ -766,6 +766,21 @@ port, that machine's token, the folders, the screen), `forget(user)`, `forget_ru
 `RemoteComputerTool`), `stop(chat_id)`. `result_in` and `step_in` keep only well-formed fields of
 what the other machine sends.
 
+## oracle/dispatch.py  (3.5)
+
+Sharing the work between machines ([CLUSTER.md](CLUSTER.md)). Pure: `Loaded`, `Machine`,
+`Choice`, `same_model(a, b)`, `pick(model_id, base, own_key, machines, mode, usable=)` (None =
+keep the chat's model), `notice(choice, own_name, chat_model_name)`. `MODES`, `DEFAULT_MODE`.
+
+## oracle/sharedfolder.py  (3.5)
+
+One shared folder on every machine ([CLUSTER.md](CLUSTER.md)). `Folder(root, data)`: `ensure()`,
+`path_of(rel)`, `index()`, `sha(rel)`, `place(rel, temp, sha, base=)`, `delete(rel, base)`,
+`to_trash(rel)`, `begin_upload` / `add_chunk` / `finish_upload`, `clean_trash()`,
+`clean_uploads_folder()`. `Mirror(folder=, link=, session=, state_path=, machine=, changed=)`:
+`start()`, `close()`, `poke()`, `run_once()`, `view()`. Pure helpers: `clean_rel`, `skipped`,
+`conflict_name`, `sha_ok`, `default_path`.
+
 ## oracle/voice.py  (2.2)
 
 Voice typing. `Voice(root, temp_dir, settings=, hardware=, changed=, log_sink=, ...)`:

@@ -1425,6 +1425,10 @@ async def error_middleware(request: web.Request, handler: Callable) -> web.Strea
         return json_error(exc.status, _HTTP_MESSAGES.get(exc.status, exc.reason or "Request failed."), keep)
     except UserError as exc:
         status = exc.status if isinstance(exc.status, int) and 400 <= exc.status <= 599 else 400
+        code = getattr(exc, "code", "")
+        if isinstance(code, str) and code:
+            return json_response({"error": str(exc.message or GENERIC_ERROR), "code": code}, status=status,
+                                 headers=getattr(exc, "headers", None))
         return json_error(status, str(exc.message or GENERIC_ERROR), getattr(exc, "headers", None))
     except asyncio.CancelledError:
         raise

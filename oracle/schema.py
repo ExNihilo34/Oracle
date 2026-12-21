@@ -1049,6 +1049,12 @@ class Settings(TypedDict, total=False):
     # Oracle 3.3 (oracle.reach): the machines paired with this one may work in its folders / use its screen.
     shareFolders: bool
     shareScreen: bool
+    # Oracle 3.5: a free machine writes a reply when the chat's model's machine is busy ("off",
+    # "same": only a copy of the same model, "any": any model loaded there; oracle.dispatch), and
+    # the shared folder (oracle.sharedfolder): on or off, and its place here ("" = ~/Oracle Shared).
+    shareWork: str
+    sharedFolder: bool
+    sharedFolderPath: str
     userName: str  # used in the greeting ("Good evening, Alex") and in the personality ({name})
     # Personality (Oracle 2.8, oracle.persona): the top of every reply's system message, for every
     # model and in every chat, project chat and thread. "" = the default (GET also sends it as
@@ -1159,10 +1165,11 @@ class EngineInfo(TypedDict, total=False):
 class UserError(Exception):
     """An error whose message is safe and helpful to show to the user."""
 
-    def __init__(self, message: str, status: int = 400):
+    def __init__(self, message: str, status: int = 400, code: str = ""):
         super().__init__(message)
         self.message = message
         self.status = status
+        self.code = code  # (Oracle 3.5) a word for programs, sent as "code" when not ""
 
 
 class NotFound(UserError):
