@@ -174,6 +174,56 @@ def photon_feature(name: str, lat: float, lon: float, *, sort: str = "city", **p
     return {"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]}, "properties": properties}
 
 
+def wiki_page(title: str, lat: float | None = None, lon: float | None = None, *, about: str = "",
+              sort: str = "landmark", dim: int = 1000, country: str = "", globe: str = "earth",
+              several: bool = False) -> dict[str, Any]:
+    """One article as Wikipedia's API tells of it (``action=query`` with ``formatversion=2``):
+    its point when it has one (``sort``: what kind of thing; ``dim``: how many metres across),
+    the line that says what it is about, and ``several`` for a page that lists the things a
+    name stands for."""
+    page: dict[str, Any] = {"pageid": sum(map(ord, title)), "ns": 0, "title": title}
+    if lat is not None and lon is not None:
+        spot: dict[str, Any] = {"lat": lat, "lon": lon, "primary": True, "dim": str(dim), "globe": globe}
+        if sort:
+            spot["type"] = sort
+        if country:
+            spot["country"] = country
+        page["coordinates"] = [spot]
+    if several:
+        page["pageprops"] = {"disambiguation": ""}
+        about = about or "Topics referred to by the same term"
+    if about:
+        page.update(description=about, descriptionsource="local")
+    return page
+
+
+def wikipedia(*pages: dict[str, Any], leads: dict[str, str] | None = None) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """An answer for ``FakeNet.on``: what Wikipedia says about the titles a request asks for.
+    These articles, and a missing page for any other title. As the real one does, it writes a
+    title's first letter large ("central park" is "Central park" to it) and follows ``leads``:
+    titles that lead on to another article ("LA" to "Los Angeles")."""
+    known = {page["title"]: page for page in pages}
+
+    def answer(request: dict[str, Any]) -> dict[str, Any]:
+        normalized, redirects, found = [], [], {}
+        for asked in request["query"].get("titles", "").split("|"):
+            name = asked[:1].upper() + asked[1:]
+            if name != asked:
+                normalized.append({"fromencoded": False, "from": asked, "to": name})
+            title = (leads or {}).get(name, name)
+            if title != name:
+                redirects.append({"from": name, "to": title})
+            found[title] = known.get(title, {"ns": 0, "title": title, "missing": True})
+        query: dict[str, Any] = {"pages": list(found.values())}
+        if normalized:
+            query["normalized"] = normalized
+        if redirects:
+            query["redirects"] = redirects
+        return {"batchcomplete": True, "query": query}
+
+    return answer
+
+
 # What the five services that tell where an internet address is send (203.0.113.7 is an address
 # reserved for examples).
 IP_ANSWERS: dict[str, dict[str, Any]] = {
