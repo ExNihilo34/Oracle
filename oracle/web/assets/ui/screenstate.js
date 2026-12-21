@@ -149,9 +149,14 @@ export function bannerShown(status = state.status) {
   return screenRunning(status) && !onPC(state.auth);
 }
 
-/** The address of a screen step's screenshot, for the PC's own page only (else null). */
+/**
+ * The address of a screen step's screenshot (else null). A picture of this PC's own screen is for
+ * the PC's own page only; one of a run on another machine's screen (Oracle 3.3, step.remote) is
+ * shown on every device, since the person answers its questions from there.
+ */
 export function shotUrl(chatId, step) {
-  if (!onPC(state.auth) || !chatId || step?.kind !== 'screen') return null;
+  if (!chatId || step?.kind !== 'screen') return null;
+  if (!onPC(state.auth) && !(typeof step.remote === 'string' && step.remote)) return null;
   const found = SHOT_RE.exec(typeof step.shot === 'string' ? step.shot : '');
   if (!found) return null;
   return `/api/chats/${encodeURIComponent(chatId)}/shots/${found[1]}/${Number(found[2])}.jpg`;

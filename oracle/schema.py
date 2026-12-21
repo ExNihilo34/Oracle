@@ -1023,6 +1023,9 @@ class Settings(TypedDict, total=False):
     # whether the machines that paired with this one may show its chats.
     chatsHome: str
     shareChats: bool
+    # Oracle 3.3 (oracle.reach): the machines paired with this one may work in its folders / use its screen.
+    shareFolders: bool
+    shareScreen: bool
     userName: str  # used in the greeting ("Good evening, Alex") and in the personality ({name})
     # Personality (Oracle 2.8, oracle.persona): the top of every reply's system message, for every
     # model and in every chat, project chat and thread. "" = the default (GET also sends it as
@@ -1316,6 +1319,16 @@ class Backend(Protocol):
     async def undo_change(self, change_id: str) -> dict:
         """Undo a change the model made in a folder. Returns {"id", "kind", "shown", "undone",
         "chatId"}; NotFound when it is gone, UserError 409 when it can't be undone."""
+
+    # Oracle 3.3 (oracle.reach): working on the person's other machines.
+    async def reach_view(self) -> dict:
+        """What this machine lets its other machines use: {"shareFolders", "shareScreen",
+        "lending", "folders": its own WorkFolders, "users": the names of the machines that use it,
+        "usedBy": those using its screen now, "screen": {"has", "enabled", "checked", "available",
+        "checkMessage"}}."""
+    async def set_screen_machine(self, chat_id: str, machine_id: str) -> dict:
+        """Switch a chat on for the screen of the paired machine ``machine_id`` ("" switches it
+        off). Returns {"machine"}; UserError 409 with the reason when that machine can't be used."""
 
     # Oracle 2.6: searching the text of chats (the sidebar), and reminders.
     async def search_chats(self, query: str) -> list[ChatSearchHit]:

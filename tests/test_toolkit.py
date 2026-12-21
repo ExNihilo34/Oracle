@@ -740,6 +740,75 @@ async def test_an_armed_chat_from_the_pc_gets_only_the_computer_tool(tmp_path: P
     assert fake.inputs == [] and stopped == []  # nothing happens until the run starts
 
 
+class FakeReach:
+    """What the toolkit needs of oracle.reach.Reach: a chat switched on for another machine's screen."""
+
+    def __init__(self, machine: str = "b" * 32, notice: str = "") -> None:
+        self.machine, self.notice = machine, notice
+        self.sessions: list[dict] = []
+
+    def gate(self, chat: dict) -> tuple[str, str]:
+        return ("", self.notice) if self.notice else (self.machine, "")
+
+    def armed(self, chat_id: str) -> str:
+        return self.machine
+
+    def machine_name(self, machine: str) -> str:
+        return "Gaming PC"
+
+    def tool(self, coords: str = "grid", *, image_role: str = "user") -> Any:
+        from oracle import reach as reach_mod
+
+        return reach_mod.RemoteComputerTool(self, coords=coords, image_role=image_role)  # type: ignore[arg-type]
+
+    def session(self, chat_id: str, machine: str, **kw: Any) -> Any:
+        self.sessions.append({"chat": chat_id, "machine": machine, **kw})
+        return "the run on the other machine"
+
+
+async def test_a_chat_switched_on_for_another_machines_screen_runs_it_from_any_device(tmp_path: Path) -> None:
+    """Oracle 3.3: the same plan as a run on this machine's screen, carried out over there; the
+    person need not sit at this machine (they answer in the chat)."""
+
+    kit, fake, _ = screen_toolkit(tmp_path)
+    kit.reach = FakeReach()
+    plan = await kit.plan(_chat("Open Notepad and type hello.", via=""), from_pc=False, model_id=MODEL)
+    assert names(plan) == ["computer"] and plan.session == "the run on the other machine"
+    assert plan.max_actions == 15 and plan.max_rounds == 30 and plan.compact is True
+    section = texts.tools_section(today=TODAY, web=False, screen=True, coords="grid")
+    assert plan.system_text.endswith(section + "\n\nThe screen you control is the user's other computer, Gaming PC, "
+                                               "not the one this chat runs on.")
+    (started,) = kit.reach.sessions
+    assert (started["chat"], started["machine"], started["task"]) == ("c0ffee01", "b" * 32, "Open Notepad and type hello.")
+    assert started["max_actions"] == 15 and started["coords"] == "grid"
+    assert fake.inputs == []  # (this machine's own screen is never touched)
+    assert kit.screen_armed(_chat(), from_pc=False) is True
+    assert kit.remote_screen_problem(_chat(), MODEL) == ""
+    # The other machine can't be used right now: an ordinary reply, with the reason.
+    kit.reach = FakeReach(notice="Screen control of Gaming PC wasn't used: Gaming PC doesn't answer right now.")
+    plan = await kit.plan(_chat(via=""), from_pc=False, model_id=MODEL)
+    assert "computer" not in names(plan) and plan.session is None
+    assert "Screen control of Gaming PC wasn't used: Gaming PC doesn't answer right now." in plan.notices
+    # A thread or a project's own chat never gets a screen, here or elsewhere.
+    kit.reach = FakeReach()
+    assert kit.screen_armed({**_chat(), "kind": "thread"}, from_pc=False) is False
+
+
+@pytest.mark.parametrize("case, why", [("untested", "ARM_UNTESTED"), ("failed", "ARM_FAILED"), ("blind", "ARM_SEE"),
+                                       ("no-tools", "ARM_TOOLS")])
+async def test_the_model_must_be_fit_for_a_screen_on_another_machine_too(tmp_path: Path, case: str, why: str) -> None:
+    from oracle import screen as screen_mod
+
+    kit, _, _ = screen_toolkit(tmp_path, model={"untested": "", "failed": "fail"}.get(case, "pass"), sees=case != "blind",
+                               caps=ModelCaps(tools=False, n_ctx=32_768) if case == "no-tools" else None)
+    kit.reach = FakeReach()
+    assert kit.remote_screen_problem(_chat(), MODEL) == getattr(screen_mod, why)
+    assert kit.remote_screen_problem(_chat(), "") == "Choose a model first."
+    plan = await kit.plan(_chat(via=""), from_pc=False, model_id=MODEL)
+    assert "computer" not in names(plan) and plan.session is None and kit.reach.sessions == []
+    assert any(n.startswith(screen_mod.SKIPPED_NOTICE.split("{")[0]) for n in plan.notices), plan.notices
+
+
 async def test_sampling_the_person_changed_is_left_alone(tmp_path: Path) -> None:
     kit, _, _ = screen_toolkit(tmp_path, changed=True)
     kit.screen.arm("c0ffee01")

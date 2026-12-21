@@ -137,6 +137,38 @@ it can use.
 
 How it works inside: [dev/SYNC.md](dev/SYNC.md).
 
+## Work on another machine: its folders and its screen (Oracle 3.3)
+
+A chat can read and change files in folders on another of your machines, and use that machine's
+mouse and keyboard, with you approving in the chat.
+
+The machine that writes the replies reaches the others. That is the machine you chat on, or,
+when your machines show one machine's chats (the section above), that **home** machine. The
+machine you want to work on must be listed on the home's Machines page (it lends itself to the
+home), and it decides for itself what it shares:
+
+1. On the machine you want to work on: **Settings → Machines → Let my other machines use this
+   one**, then pair it with the home machine if it isn't yet (make a code there, type it on the
+   home).
+2. On that same machine: **Let my other machines work on this one** → **Work in these folders**
+   (add folders: read only, or read and edit) and, if you want, **Use this screen**. Both are off
+   until you switch them on, and only the machine itself can switch them.
+3. In a chat, open the **+** menu. The folders appear as "Notes on Gaming PC"; the screen as
+   **Screen of Gaming PC**.
+
+* **Files.** Oracle asks in the chat before it changes or deletes a file and shows the change.
+  Undo works for 7 days; the old versions are kept on the machine the file is on. A file is not
+  moved between two computers in one step.
+* **Screen.** Every action is shown in the chat with **Allow** and **Skip**. The bar on that
+  machine's own screen answers too, and **Esc** there stops the run. The model needs to have
+  passed "Test this model" on the home machine, and that machine "Check this machine".
+* **Different from a machine's own screen:** there, only a key on the computer itself allows an
+  action. For another machine's screen, any of your paired devices can allow it from the chat,
+  and the screenshots are kept with the chat on the home machine.
+* The phone apps don't have these switches or the Allow button for screens yet; use the browser.
+
+How it works inside: [dev/REACH.md](dev/REACH.md).
+
 ## What to expect
 
 * **Speed.** Across machines, answers come more slowly than on one machine, because every
@@ -160,6 +192,10 @@ How it works inside: [dev/SYNC.md](dev/SYNC.md).
   passes the network traffic to it after checking who is asking.
 * You can stop it at any time: switch off "Let my other machines use this one", press
   **Stop … using this machine**, or **Remove** a machine.
+* A paired machine can use this one's memory and models, nothing else, until you switch on
+  "Work in these folders" or "Use this screen" on this machine. Then it can do exactly that:
+  work in the listed folders (the machine checks every path itself), and run screen control
+  here under this machine's own rules (its blocked programs, its limits, its bar and Esc).
 
 ## When something doesn't work
 

@@ -2699,7 +2699,8 @@ JSON_TYPE = {"Content-Type": "application/json"}
 OWN_READER_UA = "Mozilla/5.0 (compatible; OracleLocalAI/2.0; a local AI assistant reading this page for its user)"
 NEW_PC_ONLY = (("webSearch", False), ("webSearchDefault", True), ("searxngUrl", "http://192.168.1.5:8080"),
                ("screenControl", True), ("screenConfirm", "auto"), ("screenMaxActions", 20),
-               ("screenMaxMinutes", 5), ("screenKeepDays", 7), ("engineAutoUpdate", False))
+               ("screenMaxMinutes", 5), ("screenKeepDays", 7), ("engineAutoUpdate", False),
+               ("shareFolders", True), ("shareScreen", True))  # (Oracle 3.3: what other machines may use of this one)
 # Every route that Oracle 2.0 adds: (method, path with {p}, {f} and {c} for a project, file and chat id).
 NEW_ROUTES = (
     ("GET", "/api/projects"), ("POST", "/api/projects"), ("GET", "/api/projects/{p}"), ("PATCH", "/api/projects/{p}"),
@@ -2968,6 +2969,54 @@ CLICK_STEP = {"id": "s1", "kind": "screen", "tool": "computer", "status": "done"
 SEARCH_STEP = {"id": "s5", "kind": "search", "tool": "web_search", "status": "done", "title": "Searched the web",
                "detail": "Type: A personality", "result": "5 results"}
 ALL_STEPS = [CLICK_STEP, TYPE_STEP, ASK_STEP, BARE_STEP, SEARCH_STEP]
+
+
+def test_a_step_on_another_machines_screen_is_shown_whole_on_every_device():
+    """Oracle 3.3: the person follows and answers a run on another machine's screen from the
+    device they hold, so its steps keep their question, their picture and their buttons."""
+    step = {**ASK_STEP, "remote": "Gaming PC", "askId": "ab12", "askKind": "screen"}
+    assert server_mod.public_step(step) is step
+    message = {"id": "m1", "role": "assistant", "content": "", "reasoning": "I see Notepad.", "steps": [step]}
+    assert server_mod.public_message(message)["reasoning"] == "I see Notepad."
+    screened: set[str] = set()
+    event = {"type": "step", "messageId": "m1", "step": step}
+    assert server_mod.public_event(event, screened)["step"] is step and screened == set()
+    # A run on this PC's own screen in the same reply is still kept to the PC.
+    mixed = {**message, "steps": [step, TYPE_STEP]}
+    public = server_mod.public_message(mixed)
+    assert public["reasoning"] == "" and SECRET not in json.dumps(public["steps"][1]) and public["steps"][0] is step
+
+
+async def test_working_on_other_machines_through_the_gateway(client, backend):
+    token, _ = await paired(client)
+    chat = await new_chat(client)
+    # What this machine shares is shown to every device and changed on the machine itself.
+    r = await client.get("/api/reach", headers=bearer(token))
+    assert r.status == 200 and (await r.json())["shareFolders"] is False
+    r = await client.post("/api/reach/folders", json={"path": "C:/Users/Alex/Notes", "access": "read"}, headers=bearer(token))
+    assert r.status == 403 and (await r.json())["error"] == server_mod.MSG_PC_ONLY_WORK_FOLDERS
+    r = await client.post("/api/reach/folders", json={"path": "C:/Users/Alex/Notes", "access": "read"}, headers=local(client))
+    assert r.status in (200, 201)
+    folder = await r.json()
+    r = await client.patch(f"/api/reach/folders/{folder['id']}", json={"access": "edit"}, headers=bearer(token))
+    assert r.status == 403
+    r = await client.patch(f"/api/reach/folders/{folder['id']}", json={"access": "edit"}, headers=local(client))
+    assert r.status == 200 and (await r.json())["access"] == "edit"
+    assert (await client.get("/api/reach", headers=remote())).status == 401
+    # Any of the person's devices may switch a chat on for another machine's screen: that
+    # machine decides, in its own settings, and every action is asked about in the chat.
+    machine = "badc0de0123456789abcdef012345678"
+    r = await client.post(f"/api/chats/{chat['id']}/screen-machine", json={"machine": machine}, headers=bearer(token))
+    assert r.status == 200 and await r.json() == {"machine": machine}
+    r = await client.post(f"/api/chats/{chat['id']}/screen-machine", json={"machine": ""}, headers=local(client))
+    assert r.status == 200 and await r.json() == {"machine": ""}
+    assert backend.called("set_screen_machine") == [(chat["id"], machine), (chat["id"], "")]
+    for bad in ({"machine": "nope"}, {"machine": 5}, {"machine": machine.upper()}, {"machine": machine + "/x"}):
+        r = await client.post(f"/api/chats/{chat['id']}/screen-machine", json=bad, headers=bearer(token))
+        assert r.status == 400, bad
+    r = await client.post(f"/api/chats/{chat['id']}/screen-machine", json={"machine": ""}, headers=remote())
+    assert r.status == 401
+    assert len(backend.called("set_screen_machine")) == 2
 
 
 def assert_public_steps(steps: list[dict]) -> None:
@@ -3625,7 +3674,18 @@ async def test_screenshots_are_served_to_oracles_own_page_on_the_pc_only(client,
     r = await client.get(path, headers=bearer(token, **{"Sec-Fetch-Site": "same-origin"}))
     assert (await r.json())["error"] == "Screenshots of screen control can only be seen on the PC itself."
     assert (await client.get(path, headers=remote())).status == 401
-    assert len(backend.called("screenshot_path")) == 3
+    # (The three of the page, and the three of the paired device: it is refused once the folder
+    # shows the run was on this PC's own screen.)
+    assert len(backend.called("screenshot_path")) == 6
+    # Oracle 3.3: a run on ANOTHER machine's screen is followed and answered from any of the
+    # person's devices, so its pictures are theirs to see. A program on the PC still gets none.
+    (folder / "remote").write_text("1", encoding="ascii")
+    for headers in (bearer(token), cookie(token, **{"Sec-Fetch-Site": "same-origin"}), page):
+        r = await client.get(path, headers=headers)
+        assert r.status == 200 and await r.read() == b"\xff\xd8JPEG-ONE", headers
+    assert (await client.get(path, headers=local(client))).status == 403
+    assert (await client.get(path, headers=remote())).status == 401
+    (folder / "remote").unlink()
     # Only that shape of address ever reaches the backend.
     asked = len(backend.called("screenshot_path"))
     for bad in (f"/api/chats/{cid}/shots/{run}/1.png", f"/api/chats/{cid}/shots/{run}/1234.jpg",

@@ -1212,6 +1212,19 @@ class FakeBackend:
         if len(self.work_folder_list) == before:
             raise NotFound("That folder isn't in Oracle's list any more.")
 
+    async def reach_view(self) -> dict[str, Any]:
+        self._call("reach_view")
+        return {"shareFolders": self._settings.get("shareFolders") is True,
+                "shareScreen": self._settings.get("shareScreen") is True, "lending": False,
+                "folders": [dict(f) for f in self.work_folder_list], "users": [], "usedBy": [],
+                "screen": {"has": False, "enabled": False, "checked": False, "available": "", "checkMessage": ""}}
+
+    async def set_screen_machine(self, chat_id: str, machine_id: str) -> dict[str, Any]:
+        self._call("set_screen_machine", chat_id, machine_id)
+        if chat_id not in self._chats:
+            raise NotFound("This chat was deleted.")
+        return {"machine": machine_id}
+
     async def answer_step(self, chat_id: str, step_id: str, answer: str, ask_id: str = "") -> None:
         self._call("answer_step", chat_id, step_id, answer, ask_id)
         if (chat_id, step_id) not in self.waiting_steps:
