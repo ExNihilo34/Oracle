@@ -876,7 +876,8 @@ async function desktopPaired(browser, base) {
 
     await postJSON(base, '/__preview/machines?kind=paired');
     await openSettingsTab(page, 'machines');
-    await page.locator('.settings-page .row', { hasText: 'Mac mini' }).waitFor();
+    // The shared folder's status row (3.5) also names the Mac mini; this is the machine's own row.
+    await page.locator('.settings-page .row:not([role="status"])', { hasText: 'Mac mini' }).waitFor();
     assert(await page.getByRole('button', { name: 'Add a machine' }).count() === 0, '"Add a machine" is shown on a paired device');
     assert(await page.getByRole('switch').count() === 0, 'a machine can be switched on or off on a paired device');
     assert(await page.locator('.pair-code').count() === 0, 'a machine pairing code is shown on a paired device');
