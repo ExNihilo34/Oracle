@@ -27,7 +27,7 @@ from oracle.live.geo import Place, zone
 from oracle.live.net import Fetcher, LiveError
 
 __all__ = [
-    "Air", "Alert", "Day", "Hour", "Now", "Weather", "WeatherService", "aqi_word", "c_to_f", "code_text",
+    "Air", "Alert", "Day", "Hour", "Now", "Weather", "WeatherService", "aqi_word", "c_to_f", "code_text", "eu_aqi_word",
     "kmh_to_mph", "mm_to_in",
 ]
 
@@ -83,6 +83,14 @@ def aqi_word(us_aqi: float) -> str:
         if us_aqi <= limit:
             return word
     return "hazardous"
+
+
+def eu_aqi_word(eu_aqi: float) -> str:
+    """The European air quality index in a word (its own six bands; lower is better)."""
+    for limit, word in ((20, "good"), (40, "fair"), (60, "moderate"), (80, "poor"), (100, "very poor")):
+        if eu_aqi <= limit:
+            return word
+    return "extremely poor"
 
 
 # ---------------------------------------------------------------------------

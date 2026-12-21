@@ -9,15 +9,22 @@ never a real person's place.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
+from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo
 
 import aiohttp
 
 from oracle import netguard
-from oracle.live.net import Fetcher
+from oracle.live.geo import Place
+from oracle.live.net import Fetcher, LiveError
+from oracle.tools import ToolResult
+from oracle.tools.live import LiveKit
 
 CHICAGO = (41.8781, -87.6298)
 PARIS = (48.8566, 2.3522)
@@ -473,3 +480,192 @@ def espn_standings(groups: dict[str, list[tuple[str, dict[str, str]]]], *, name:
                        for key, shown in stats.items()]}
             for i, (team, stats) in enumerate(rows, 1)]}}
         for group, rows in groups.items()]}
+
+
+# -- news feeds --------------------------------------------------------------------
+
+BING_NEWS = "https://www.bing.com/news/search"
+GOOGLE_NEWS = "https://news.google.com/rss"
+GOOGLE_NEWS_SEARCH = "https://news.google.com/rss/search"
+GOOGLE_NEWS_SECTION = "https://news.google.com/rss/headlines/section/topic/"
+NEWS_DAY = "Sun, 20 Dec 2026 12:27:00 GMT"
+
+
+def bing_item(title: str, url: str, *, source: str = "Example News", text: str = "", when: str = NEWS_DAY) -> str:
+    """One article as Bing News' feed writes it: the article's address inside Bing's click
+    address, the publisher in ``<News:Source>``."""
+    inside = re.sub("%[0-9A-F]{2}", lambda escaped: escaped.group().lower(), quote(url, safe=""))
+    click = "http://www.bing.com/news/apiclick.aspx?ref=FexRss&aid=&tid=0123456789abcdef" \
+        + (f"&url={inside}&c=1234567890&mkt=en-us" if url else "")
+    return (f"<item><title>{escape(title)}</title><link>{escape(click)}</link>"
+            f"<description>{escape(text)}</description><pubDate>{escape(when)}</pubDate>"
+            + (f"<News:Source>{escape(source)}</News:Source>" if source else "")
+            + "<News:Image>http://www.bing.com/th?id=OVFT.x&amp;pid=News</News:Image></item>")
+
+
+def google_item(title: str, *, source: str = "Example News", site: str = "https://news.example.com",
+                ident: str = "CBMiAAAA", when: str = NEWS_DAY, link: str = "") -> str:
+    """One article as Google News' feed writes it: the publisher at the end of the title and in
+    ``<source>``, and Google's own forwarding address as the link."""
+    link = link or f"https://news.google.com/rss/articles/{ident}?oc=5"
+    shown = f"{title} - {source}" if source else title
+    listing = (f'<ol><li><a href="{link}" target="_blank">{title}</a>&nbsp;&nbsp;<font color="#6f6f6f">{source}'
+               "</font></li></ol>")
+    return (f"<item><title>{escape(shown)}</title><link>{escape(link)}</link>"
+            f'<guid isPermaLink="false">{escape(ident)}</guid><pubDate>{escape(when)}</pubDate>'
+            f"<description>{escape(listing)}</description>"
+            + (f'<source url="{escape(site)}">{escape(source)}</source>' if source else "") + "</item>")
+
+
+def bing_feed(*items: str, words: str = "example") -> bytes:
+    return ('<?xml version="1.0" encoding="utf-8" ?><rss version="2.0" xmlns:News="https://www.bing.com/news/search'
+            f'?q={escape(words)}&amp;format=rss"><channel><title>{escape(words)} - BingNews</title>'
+            "<link>https://www.bing.com/news/search?format=rss</link><description>Search results</description>"
+            "<image><url>http://www.bing.com/rsslogo.gif</url><title>x</title><link>https://www.bing.com/</link>"
+            f"</image>{''.join(items)}</channel></rss>").encode()
+
+
+def google_feed(*items: str, title: str = "Top stories - Google News") -> bytes:
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><rss version="2.0" '
+            'xmlns:media="http://search.yahoo.com/mrss/"><channel><generator>NFE/5.0</generator>'
+            f"<title>{escape(title)}</title><link>https://news.google.com/?hl=en-US&amp;gl=US&amp;ceid=US:en</link>"
+            "<language>en-US</language><lastBuildDate>Sun, 20 Dec 2026 22:38:45 GMT</lastBuildDate>"
+            f"{''.join(items)}</channel></rss>").encode()
+
+
+# ---------------------------------------------------------------------------
+# Stand-ins for the services themselves (for the tests of the tools)
+# ---------------------------------------------------------------------------
+
+
+def _give(answer: Any, *args: Any) -> Any:
+    if callable(answer):
+        answer = answer(*args)
+    if isinstance(answer, BaseException):
+        raise answer
+    return answer
+
+
+class LiveWorld:
+    """What ``oracle.tools.live`` sees as ``oracle.live.Live``: every service answers what the
+    test put there (a value, an exception to raise, or a callable of the call's arguments) and
+    ``asked`` keeps every call."""
+
+    def __init__(self) -> None:
+        self.geo = SimpleNamespace(geocode=self._geocode, timezone_of=self._timezone_of)
+        self.weather = SimpleNamespace(weather=self._weather)
+        self.maps = SimpleNamespace(nearby=self._nearby, route=self._route)
+        self.money = SimpleNamespace(rate=self._rate, quote=self._quote)
+        self.sports = SimpleNamespace(scores=self._scores, standings=self._standings, team=self._team)
+        self.news = SimpleNamespace(headlines=self._headlines)
+        self.places: dict[str, Any] = {}  # geocode: the words, lower case -> a Place (anything else: not found)
+        self.zone_names: dict[str, str] = {}  # timezone_of: a place's name -> the zone's name
+        self.forecast: Any = None
+        self.spots: Any = None
+        self.way: Any = None
+        self.rates: Any = None
+        self.quotes: dict[str, Any] = {}  # quote: the words, lower case -> a Quote (anything else: not found)
+        self.board: Any = None
+        self.table: Any = None
+        self.report: Any = None
+        self.feed: Any = None
+        self.asked: list[tuple[Any, ...]] = []
+
+    def calls(self, name: str) -> list[tuple[Any, ...]]:
+        """What this method was asked, without its name."""
+        return [call[1:] for call in self.asked if call[0] == name]
+
+    async def _geocode(self, words: str, *, near: Any = None, country: str = "") -> Any:
+        self.asked.append(("geocode", words, near, country))
+        key = " ".join(str(words).lower().split())
+        if key not in self.places:
+            raise LiveError("notfound", "open-meteo")
+        return _give(self.places[key])
+
+    async def _timezone_of(self, place: Any) -> str:
+        self.asked.append(("timezone_of", place))
+        return _give(self.zone_names.get(place.name, ""))
+
+    async def _weather(self, place: Any, *, days: int = 5) -> Any:
+        self.asked.append(("weather", place, days))
+        return _give(self.forecast, place, days)
+
+    async def _nearby(self, what: str, centre: Any, limit: int = 8) -> Any:
+        self.asked.append(("nearby", what, centre, limit))
+        return _give(self.spots, what, centre)
+
+    async def _route(self, origin: Any, destination: Any, mode: str) -> Any:
+        self.asked.append(("route", origin, destination, mode))
+        return _give(self.way, origin, destination, mode)
+
+    async def _rate(self, base: str, quote: str) -> Any:
+        self.asked.append(("rate", base, quote))
+        return _give(self.rates, base, quote)
+
+    async def _quote(self, words: str) -> Any:
+        self.asked.append(("quote", words))
+        key = " ".join(str(words).lower().split())
+        if key not in self.quotes:
+            raise LiveError("notfound", "yahoo")
+        return _give(self.quotes[key])
+
+    async def _scores(self, league: Any, day: Any = None) -> Any:
+        self.asked.append(("scores", league.key, day))
+        return _give(self.board, league, day)
+
+    async def _standings(self, league: Any) -> Any:
+        self.asked.append(("standings", league.key))
+        return _give(self.table, league)
+
+    async def _team(self, words: str, *, league: Any = None, month: int = 0) -> Any:
+        self.asked.append(("team", words, league.key if league is not None else "", month))
+        return _give(self.report, words, league)
+
+    async def _headlines(self, topic: str = "", *, country: str = "", limit: int = 8, now: Any = None) -> Any:
+        self.asked.append(("headlines", topic, country, limit))
+        return _give(self.feed, topic, country)
+
+
+# ---------------------------------------------------------------------------
+# One reply's tools on those stand-ins
+# ---------------------------------------------------------------------------
+
+LIVE_NOW = datetime(2026, 12, 20, 22, 30, tzinfo=timezone.utc)  # 4:30 PM on a Sunday in Chicago
+LIVE_ZONE = ZoneInfo("America/Chicago")
+PLACE_CHICAGO = Place(name="Chicago", lat=41.8781, lon=-87.6298, region="Illinois", country="United States",
+                      country_code="US", timezone="America/Chicago")
+PLACE_PARIS = Place(name="Paris", lat=48.8566, lon=2.3522, country="France", country_code="FR",
+                    timezone="Europe/Paris")
+PLACE_LONDON = Place(name="London", lat=51.5074, lon=-0.1278, region="England", country="United Kingdom",
+                     country_code="GB", timezone="Europe/London")
+PLACE_WRIGLEY = Place(name="Wrigley Field", lat=41.9484, lon=-87.6553, locality="Chicago", region="Illinois",
+                      country="United States", country_code="US", kind="poi", detail="1060 West Addison Street")
+
+
+def live_kit(world: Any = None, *, here: Place | None = PLACE_CHICAGO, exact: bool = False, units: str = "auto",
+             region: str = "US", web: bool = False, find_here: Any = None) -> LiveKit:
+    """A ``LiveKit`` for a user in Chicago (or wherever ``here`` says; None: nobody knows) at
+    ``LIVE_NOW``, on a ``LiveWorld``."""
+    return LiveKit(live=world if world is not None else LiveWorld(), here=lambda: here, here_exact=exact,
+                   units=units, region=region, web=web, now=lambda: LIVE_NOW, zone=LIVE_ZONE, find_here=find_here)
+
+
+async def run_live(tool: Any, kit: LiveKit, args: Any = None, **context: Any) -> ToolResult:
+    """What the tool of this class answers to these arguments."""
+    from tests.fakes_tools import tool_context
+
+    return await tool(kit).run({} if args is None else args, tool_context(**context))
+
+
+def inside(result: ToolResult) -> str:
+    """The outside text of a result: what stands between the wrapper's two lines."""
+    lines = result.text.split("\n")
+    assert re.fullmatch(r"<<live data [0-9a-f]{4}>>", lines[0]), lines[0]
+    end = lines.index(lines[0].replace("<<", "<<end of "))
+    return "\n".join(lines[1:end])
+
+
+def after(result: ToolResult) -> list[str]:
+    """Oracle's own lines after the wrapper."""
+    lines = result.text.split("\n")
+    return lines[lines.index(lines[0].replace("<<", "<<end of ")) + 1:]

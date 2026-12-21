@@ -230,7 +230,9 @@ class News:
         try:
             return await self._google(GOOGLE_SEARCH, {"q": words}, language, edition)
         except LiveError as exc:
-            if first is not None and first.kind != "offline" and exc.kind == "offline":
+            if first is None:
+                return NewsFeed(service="bing-news")  # (Bing News did answer: it has nothing about this)
+            if first.kind != "offline" and exc.kind == "offline":
                 raise first from None
             raise
 

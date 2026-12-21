@@ -174,12 +174,13 @@ _TEAM_ALIASES = {
     "pads": "padres", "halos": "angels",
 }
 _FILLER = re.compile(r"\b(?:the|fc|cf|afc|sc|team|game|games|score|scores|result|results|schedule|tonight|today|"
-                     r"last|next|latest|match|matches)\b")
+                     r"last|next|latest|match|matches|standings?|tables?|rankings?|ladder|record|yesterday|tomorrow|"
+                     r"fixtures?|now)\b")
 
 
 # Words around a league's name that are no part of it.
-_LEAGUE_NOISE = (r"the|scores?|results?|games?|standings|table|schedule|fixtures?|match|matches|today|tonight|"
-                 r"tomorrow|yesterday|live|latest|current|season|this|week|weekend")
+_LEAGUE_NOISE = (r"the|scores?|results?|games?|standings?|tables?|rankings?|ladder|schedule|fixtures?|match|matches|"
+                 r"today|tonight|tomorrow|yesterday|last night|live|latest|current|season|this|week|weekend")
 
 
 def league_for(words: object) -> League | None:

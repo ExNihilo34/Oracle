@@ -4,7 +4,8 @@ Two parts of Oracle read such feeds: the headlines of ``oracle.live.news`` and t
 of the web search (``oracle.websearch.BingNews``). Both get the same careful reading here:
 
 * a document that declares a DOCTYPE or an entity is not read at all (a feed has neither; the
-  tricks that make a parser fetch files or grow without end need one),
+  tricks that make a parser fetch files or grow without end need one), and neither is one in
+  an encoding that could hide such a declaration from that check (UTF-16, UTF-32),
 * nothing but the text of an item's direct children is taken, and
 * an address counts only when it is an ordinary one on the web.
 
@@ -44,12 +45,12 @@ def _local(tag: object) -> str:
 
 def read_rss(body: bytes) -> list[FeedItem]:
     """The items of an RSS document, in its order (at most ``MAX_ITEMS``). Raises ``ValueError``
-    when the body is too long, declares a DOCTYPE or an entity, or is not RSS."""
+    when the body is too long, declares a DOCTYPE or an entity, holds a NUL byte, or is not RSS."""
     if not isinstance(body, (bytes, bytearray)) or len(body) > MAX_FEED_BYTES:
         raise ValueError("too long")
     low = bytes(body).lower()
-    if b"<!doctype" in low[:4000] or b"<!entity" in low:
-        raise ValueError("not a feed")
+    if b"\x00" in low or b"<!doctype" in low[:4000] or b"<!entity" in low:
+        raise ValueError("not a feed")  # (a NUL byte: UTF-16 or UTF-32, where the two checks would see nothing)
     try:
         root = ElementTree.fromstring(bytes(body))
     except ElementTree.ParseError:

@@ -44,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import math
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -381,29 +382,30 @@ def _speed(kmh: float, units: Units) -> str:
     return f"{_whole(weather_mod.kmh_to_mph(kmh))} mph" if units.miles else f"{_whole(kmh)} km/h"
 
 
+def _short(value: float) -> str:
+    """A measure with one decimal below ten and none from ten on: "5.8", "10", "1,234"."""
+    return f"{value:.1f}" if round(value, 1) < 10 else f"{_whole(value):,}"
+
+
 def _rain(mm: float, units: Units) -> str:
     if units.inches:
         inches = weather_mod.mm_to_in(mm)
-        return f"{inches:.2f} in" if inches < 1 else f"{inches:.1f} in"
-    return f"{mm:.1f} mm" if mm < 10 else f"{_whole(mm)} mm"
+        return f"{inches:.2f} in" if round(inches, 2) < 1 else f"{inches:.1f} in"
+    return f"{_short(mm)} mm"
 
 
 def _snow(cm: float, units: Units) -> str:
-    if units.inches:
-        inches = cm / 2.54
-        return f"{inches:.1f} in" if inches < 10 else f"{_whole(inches)} in"
-    return f"{cm:.1f} cm" if cm < 10 else f"{_whole(cm)} cm"
+    return f"{_short(cm / 2.54)} in" if units.inches else f"{_short(cm)} cm"
 
 
 def _distance(km: float, units: Units) -> str:
     if units.miles:
         miles = km / 1.609344
-        if miles < 0.1:
+        if round(miles, 2) < 0.1:
             return f"{max(50, _whole(miles * 5280 / 50) * 50)} ft"
-        return f"{miles:.1f} mi" if miles < 10 else f"{_whole(miles):,} mi"
-    if km < 1:
-        return f"{max(10, _whole(km * 100) * 10)} m"
-    return f"{km:.1f} km" if km < 10 else f"{_whole(km):,} km"
+        return f"{_short(miles)} mi"
+    metres = max(10, _whole(km * 100) * 10)
+    return f"{metres} m" if metres < 1000 else f"{_short(km)} km"
 
 
 def _duration(seconds: float) -> str:
@@ -418,7 +420,7 @@ def _duration(seconds: float) -> str:
 
 
 def _amount(value: float) -> str:
-    """A number of money as people write it: "1,234.50", "85.31", "0.008531"."""
+    """A number of money as people write it: "1,234.50", "85.31", "0.008531", "0.000000067"."""
     size = abs(value)
     if size >= 1 and float(value).is_integer() and size < 1e15:
         return f"{value:,.0f}"
@@ -426,9 +428,27 @@ def _amount(value: float) -> str:
         return f"{value:,.2f}"
     if size >= 1:
         return f"{value:,.4f}".rstrip("0").rstrip(".") if size < 10 else f"{value:,.2f}"
-    if size == 0:
+    if size == 0 or size != size:
         return "0"
-    return f"{value:.4g}" if size >= 0.0001 else f"{value:.3e}"
+    if size >= 0.0001:
+        return f"{value:.4g}"
+    if size < 1e-15:
+        return f"{value:.3e}"
+    digits = 3 - math.floor(math.log10(size))  # four digits that count, written out ("0.000000067", never "6.7e-08")
+    return f"{value:.{digits}f}".rstrip("0").rstrip(".")
+
+
+def _price(value: float) -> str:
+    """A market price: always with its cents ("255.00", "6,000.00"), a small one with the digits
+    that count ("0.4312")."""
+    return f"{value:,.2f}" if abs(value) >= 1 else _amount(value)
+
+
+def _change(value: float, price: float) -> str:
+    """A day's change beside its price: with cents where the price has them ("0.50"), with the
+    digits that count where cents would say nothing ("0.004", or beside a price below one)."""
+    size = abs(value)
+    return f"{size:,.2f}" if abs(price) >= 1 and size >= 0.005 else _amount(size)
 
 
 def _big(value: float) -> str:
@@ -481,15 +501,16 @@ def _ago(moment: datetime, now: datetime) -> str:
     seconds = (now - moment).total_seconds()
     if seconds < 0:
         return "just now"
-    if seconds < 90:
+    minutes, hours = _whole(seconds / 60), _whole(seconds / 3600)
+    if minutes < 2:
         return "a minute ago"
-    if seconds < 3600:
-        return f"{_whole(seconds / 60)} minutes ago"
-    if seconds < 2 * 3600:
+    if minutes < 60:
+        return f"{minutes} minutes ago"
+    if hours < 2:
         return "an hour ago"
-    if seconds < 24 * 3600:
-        return f"{_whole(seconds / 3600)} hours ago"
-    days = int(seconds // 86400)
+    if hours < 24:
+        return f"{hours} hours ago"
+    days = max(1, int(seconds // 86400))
     if days == 1:
         return "yesterday"
     if days < 14:
@@ -659,11 +680,11 @@ def weather_lines(found: weather_mod.Weather, units: Units, *, days: int, rough:
     if found.now is not None:
         lines.append(_weather_now(found.now, units))
     if found.air is not None:
-        if found.air.us_aqi is not None:
-            lines.append(f"Air quality: {_whole(found.air.us_aqi)} on the US index "
-                         f"({weather_mod.aqi_word(found.air.us_aqi)}).")
-        elif found.air.eu_aqi is not None:
-            lines.append(f"Air quality: {_whole(found.air.eu_aqi)} on the European index (lower is better).")
+        us, eu = found.air.us_aqi, found.air.eu_aqi
+        if us is not None and (units.fahrenheit or eu is None):  # (each reader gets the index of their part of the world)
+            lines.append(f"Air quality: {_whole(us)} on the US index ({weather_mod.aqi_word(us)}).")
+        elif eu is not None:
+            lines.append(f"Air quality: {_whole(eu)} on the European index ({weather_mod.eu_aqi_word(eu)}).")
     if found.alerts:
         lines.append("Official warnings in force:")
         for alert in found.alerts:
@@ -717,8 +738,9 @@ class GetWeatherTool(_LiveTool):
         kind="weather")
 
     def describe(self, args: dict, done: bool) -> tuple[str, str]:
+        words = _strip_here(_text(args, *_PLACE_NAMES))
         return ("Checked the weather" if done else "Checking the weather"), \
-            clean_name(_strip_here(_text(args, *_PLACE_NAMES)), 120)
+            "" if geo_mod.is_here(words) else clean_name(words, 120)
 
     async def _run(self, args: dict, ctx: ToolContext) -> ToolResult:
         kit = self.kit
@@ -760,6 +782,8 @@ def _what_and_near(args: dict) -> tuple[str, str]:
         what = _text(args, "place")
         near = _text(args, *(name for name in _NEAR_NAMES if name != "place"))
     what = _strip_here(what)
+    if geo_mod.is_here(what):  # ("near me" and nothing else: no words for a thing)
+        what = ""
     if not near:
         both = _NEAR_SPLIT.match(what)
         if both is not None and not geo_mod.is_here(both.group("near")):
@@ -902,17 +926,22 @@ class GetDirectionsTool(_LiveTool):
     async def _run(self, args: dict, ctx: ToolContext) -> ToolResult:
         kit = self.kit
         to, start = self._ends(args)
-        if not to or geo_mod.is_here(to):
+        home = bool(to) and geo_mod.is_here(to)  # ("from the airport to here": the way to the user)
+        if not to or (home and geo_mod.is_here(start)):
             return _failed(MSG_NEEDS_TO, invalid=True)
-        origin, own, problem = await self._place(start)
-        if origin is None:
+        # The end that is the user's own place (or the start, when neither is) is found first: the
+        # other one is then looked for near it.
+        first, own, problem = await self._place("" if home else start)
+        if first is None:
             return problem  # type: ignore[return-value]
+        words = start if home else to
         try:
-            destination = await kit.live.geo.geocode(to, near=origin, country=kit.country())
+            second = await kit.live.geo.geocode(words, near=first, country=kit.country())
         except LiveError as exc:
             if exc.kind != "notfound":
                 raise
-            return _failed(MSG_NO_PLACE.format(words=clean_name(to, 80)), step=STEP_NO_PLACE)
+            return _failed(MSG_NO_PLACE.format(words=clean_name(words, 80)), step=STEP_NO_PLACE)
+        origin, destination = (second, first) if home else (first, second)
         mode, transit = _mode_of(args)
         a, b = _label(origin, 80), _label(destination, 80)
         if geo_mod.haversine_km(origin.lat, origin.lon, destination.lat, destination.lon) < 0.03:
@@ -930,8 +959,9 @@ class GetDirectionsTool(_LiveTool):
         if transit:
             lines.append("(Oracle has no public transport timetables. This is the way by car.)")
         if self._rough(own):
-            lines.append(f"(Oracle knows the user's place only roughly, so the route starts at the center of "
-                         f"{_name(origin.town(), 60)}. A start address makes it exact.)")
+            lines.append(f"(Oracle knows the user's place only roughly, so the route {'ends' if home else 'starts'} "
+                         f"at the center of {_name(first.town(), 60)}. "
+                         f"{'An' if home else 'A start'} address makes it exact.)")
         time_note = " without traffic" if mode == "drive" else ""
         lines.append(f"Distance: {_distance(route.metres / 1000, units)}. Time: about {_duration(route.seconds)}"
                      f"{time_note}.")
@@ -1006,7 +1036,9 @@ def zone_named(words: str) -> tuple[tzinfo | None, str]:
     if name is not None:
         found = geo_mod.zone(name)
         if found is not None:
-            return found, words.upper() if len(plain) <= 5 else name
+            said = " ".join(words.split())
+            said = said.upper() if len(plain) <= 5 else said
+            return found, name if said.upper() in (name.upper(), "GMT") else f"{said} ({name})"
     offset = _OFFSET.fullmatch(plain)
     if offset is not None:
         hours, minutes = int(offset.group(2)), int(offset.group(3) or 0)
@@ -1049,7 +1081,9 @@ class GetTimeTool(_LiveTool):
     _NAMES = ("place", "location", "city", "timezone", "time_zone", "zone", "tz", "where", "country", "query", "q")
 
     def describe(self, args: dict, done: bool) -> tuple[str, str]:
-        return ("Checked the time" if done else "Checking the time"), clean_name(_text(args, *self._NAMES), 120)
+        words = _text(args, *self._NAMES)
+        return ("Checked the time" if done else "Checking the time"), \
+            "" if geo_mod.is_here(words) else clean_name(words, 120)
 
     async def _run(self, args: dict, ctx: ToolContext) -> ToolResult:
         kit = self.kit
@@ -1078,7 +1112,8 @@ class GetTimeTool(_LiveTool):
             label = _label(place, 80)
         there = now.astimezone(zone)
         short = there.tzname() or ""
-        extra = ", ".join(part for part in (short if short.isalpha() else "", _offset_text(there.utcoffset())) if part)
+        offset = _offset_text(there.utcoffset())
+        extra = ", ".join(part for part in (short if short.isalpha() and short != offset else "", offset) if part)
         gap = _gap_text(there.utcoffset() or timedelta(0), now.utcoffset() or timedelta(0))
         body = (f"In {label} it is {_clock(there)} on {texts.date_text(there.date())} ({extra}). That is {gap} "
                 f"({_clock(now)} on {texts.date_text(now.date())}).")
@@ -1091,8 +1126,15 @@ class GetTimeTool(_LiveTool):
 # ---------------------------------------------------------------------------
 
 _AMOUNT = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?|[-+]?\.\d+")
-_PAIR = re.compile(r"^\s*(?P<amount>[-+]?[\d.,]*)\s*(?P<base>.+?)\s+(?:to|in|into|->|=|as)\s+(?P<quote>.+?)\s*$",
-                   re.IGNORECASE)
+_PAIR = re.compile(r"^\s*(?P<front>.+?)\s+(?:to|in|into|->|=|as)\s+(?P<quote>.+?)\s*$", re.IGNORECASE)
+# Words around a question about money that name no currency: "convert 100 dollars into euros",
+# "how much is 100 USD in EUR today?", and the other way round, "how many euros is 100 dollars".
+_MONEY_LEAD = re.compile(r"^\s*(?:please\s+)?(?:convert|exchange|change|how much (?:is|are)|what(?:'s| is| are)|"
+                         r"(?:the\s+)?value of)\s+", re.IGNORECASE)
+_MONEY_TAIL = re.compile(r"(?:\s+(?:worth|please|today|now|right now))*[\s?.!]*$", re.IGNORECASE)
+_HOW_MANY = re.compile(r"^\s*how many\s+(?P<quote>.+?)\s+(?:is|are|for|in|per|to|equals?|makes?)\s+(?P<base>.+?)\s*$",
+                       re.IGNORECASE)
+_ARTICLE = re.compile(r"^(?:an?|one|the)\s+", re.IGNORECASE)
 _SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "mil": 1e6, "million": 1e6, "bn": 1e9, "b": 1e9, "billion": 1e9}
 _RATE_PAGES = {
     "frankfurter": ("https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/"
@@ -1128,10 +1170,14 @@ def _money_args(args: dict) -> tuple[float, str, str]:
     amount: float | None = None
     raw = _text(args, "amount", "value", "quantity", "number", "sum", "query", "q", "text")
     if raw:
+        raw = _MONEY_TAIL.sub("", _MONEY_LEAD.sub("", raw), count=1)
+        many = _HOW_MANY.match(raw) if not (base or quote) else None
+        if many is not None:  # "how many euros is 100 dollars": the currency wanted comes first
+            quote, raw = many.group("quote"), many.group("base")
         pair = _PAIR.match(raw) if not (base and quote) else None
-        if pair is not None:  # the whole question in one argument: "100 USD to EUR"
-            amount, _rest = _number_of(pair.group("amount")) if pair.group("amount") else (None, "")
-            base, quote = base or pair.group("base"), quote or pair.group("quote")
+        if pair is not None:  # the whole question in one argument: "100 USD to EUR", "2k eur in usd"
+            amount, rest = _number_of(pair.group("front"))
+            base, quote = base or rest, quote or pair.group("quote")
         else:
             amount, rest = _number_of(raw)
             if rest and not base:
@@ -1140,6 +1186,7 @@ def _money_args(args: dict) -> tuple[float, str, str]:
         inside, rest = _number_of(base)
         if inside is not None and rest:
             amount, base = inside, rest
+    base, quote = (_ARTICLE.sub("", words.strip(" ?!.,")) for words in (base, quote))  # ("a dollar", "one euro")
     return (amount if amount is not None and amount == amount else 1.0), base, quote
 
 
@@ -1192,8 +1239,11 @@ class ConvertCurrencyTool(_LiveTool):
             origin = f"{_cap(_service_name(rate.service))}'s daily rate"
         else:
             origin = "the same currency"
-        body = (f"{_amount(amount)} {base} = {_amount(result)} {quote} (1 {base} = {_amount(rate.rate)} {quote}; "
-                f"{origin}).")
+        if 0 < rate.rate < 0.001:  # ("1 JPY = 0.000000067 BTC" says less than "1 BTC = 14,925,373 JPY")
+            unit = f"1 {quote} = {_amount(1 / rate.rate)} {base}"
+        else:
+            unit = f"1 {base} = {_amount(rate.rate)} {quote}"
+        body = f"{_amount(amount)} {base} = {_amount(result)} {quote} ({unit}; {origin})."
         sources = _Sources(ctx)
         page, title = _RATE_PAGES.get(rate.service, ("", ""))
         cite = sources.add(page.format(base=base.lower(), quote=quote.lower()), title) if page else 0
@@ -1231,25 +1281,32 @@ def _symbols_of(args: dict) -> list[str]:
     return []
 
 
+def _quote_money(quote: money_mod.Quote) -> str:
+    """ " USD" after a price; " points" after an index (it is a number, not money)."""
+    if quote.kind == "index":
+        return " points"
+    return f" {quote.currency}" if quote.currency else ""
+
+
 def _quote_line(quote: money_mod.Quote, kit: LiveKit) -> str:
-    money = f" {quote.currency}" if quote.currency else ""
+    money = _quote_money(quote)
     name = f" ({quote.name})" if quote.name and quote.name.lower() != quote.symbol.lower() else ""
     kind = ", ".join(part for part in (quote.exchange, quote.kind) if part)
-    line = f"{quote.symbol}{name}{', ' + kind if kind else ''}: {_amount(quote.price)}{money}"
+    line = f"{quote.symbol}{name}{', ' + kind if kind else ''}: {_price(quote.price)}{money}"
     if quote.change is not None and quote.change_pct is not None:
         way = "up" if quote.change > 0 else ("down" if quote.change < 0 else "unchanged")
         if way == "unchanged":
             line += ", unchanged on the previous close"
         else:
-            line += f", {way} {_amount(abs(quote.change))} ({quote.change_pct:+.2f}%) on the previous close"
+            line += f", {way} {_change(quote.change, quote.price)} ({quote.change_pct:+.2f}%) on the previous close"
             if quote.previous_close is not None:
-                line += f" of {_amount(quote.previous_close)}"
+                line += f" of {_price(quote.previous_close)}"
     line += "."
     extras = []
     if quote.day_low is not None and quote.day_high is not None:
-        extras.append(f"Day's range {_amount(quote.day_low)} to {_amount(quote.day_high)}.")
+        extras.append(f"Day's range {_price(quote.day_low)} to {_price(quote.day_high)}.")
     if quote.year_low is not None and quote.year_high is not None:
-        extras.append(f"52-week range {_amount(quote.year_low)} to {_amount(quote.year_high)}.")
+        extras.append(f"52-week range {_price(quote.year_low)} to {_price(quote.year_high)}.")
     if quote.volume:
         extras.append(f"Volume {_big(quote.volume)}.")
     if quote.at > 0:
@@ -1325,7 +1382,7 @@ class GetQuoteTool(_LiveTool):
             lines.append(f"({_cap(_service_name(first_error.service))} did not answer for "
                          f"{', '.join(_name(words, 40) for words in failed)}: no price is known for it.)")
         body = _fit(lines, ctx.budget_chars - len(_QUOTE_CLOSE) - 120)
-        summary = f"{_amount(last.price)} {last.currency}".strip() if last is not None and prices == 1 \
+        summary = f"{_price(last.price)}{_quote_money(last)}" if last is not None and prices == 1 \
             else _plural(prices, "price")
         return _finish(body, _QUOTE_CLOSE, sources, cite, summary)
 
@@ -1335,6 +1392,8 @@ class GetQuoteTool(_LiveTool):
 # ---------------------------------------------------------------------------
 
 _DATE_WORDS = {"today": 0, "tonight": 0, "now": 0, "yesterday": -1, "last night": -1, "tomorrow": 1}
+_TABLE_WORDS = re.compile(r"\b(?:standings?|tables?|rankings?|ladder)\b", re.IGNORECASE)
+_DAY_WORDS = re.compile(r"\b(today|tonight|yesterday|last night|tomorrow)\b", re.IGNORECASE)
 
 
 def _day_of(words: str, today: date) -> date | None:
@@ -1373,7 +1432,13 @@ def _game_line(game: sports_mod.Game, league: sports_mod.League, kit: LiveKit, *
     now = kit.user_time()
     start = sports_mod.moment(game.start)
     begins = kit.user_time(start) if start is not None else None
-    day = _day_near(begins.date(), now.date()) if begins is not None else ""
+    day = ""
+    if begins is not None and start is not None:
+        # A day without an hour is written as midnight in the service's own time (US Eastern; 04:00
+        # or 05:00 UTC) or as midnight UTC: on the user's clock that could be the evening before.
+        its = begins.date() if game.time_known else \
+            (start.date() if (start.hour, start.minute) == (0, 0) else (start - timedelta(hours=4)).date())
+        day = _day_near(its, now.date())
     line = _versus(game, league)
     if game.state == "in":
         out = f"LIVE: {line} ({game.detail or 'being played'})"
@@ -1422,7 +1487,8 @@ def _row_line(rank: int, row: sports_mod.Row, league: sports_mod.League) -> str:
         gap = row.stat("pointDifferential")
         return f"{rank}. {row.team}: {record}" + (f", goal difference {gap}" if gap else "")
     if wins and losses:
-        record = f"{wins}-{losses}" + (f"-{ties}" if ties and ties != "0" else "")
+        third = row.stat("otLosses") if league.sport == "hockey" else (ties if ties != "0" else "")
+        record = f"{wins}-{losses}" + (f"-{third}" if third else "")
         extras = []
         if points and league.sport == "hockey":
             extras.append(f"{points} points")
@@ -1460,7 +1526,12 @@ class GetScoresTool(_LiveTool):
         team = _text(args, "team", "club", "name", "teams", "query", "q")
         day = _text(args, "date", "day", "when")
         show = _text(args, "show", "what", "type", "view", "kind").lower()
-        table = any(word in show for word in ("standing", "table", "rank", "ladder"))
+        said = f"{league} {team}"  # ("NFL standings" or "NBA yesterday" sent as the league)
+        table = any(word in show for word in ("standing", "table", "rank", "ladder")) \
+            or _TABLE_WORDS.search(said) is not None
+        if not day:
+            found = _DAY_WORDS.search(said)
+            day = found.group(1) if found is not None else ""
         if not league and team and sports_mod.league_for(team) is not None:
             league, team = team, ""  # (the league was put where the team belongs)
         return league, team, day, table
@@ -1495,20 +1566,31 @@ class GetScoresTool(_LiveTool):
         kit = self.kit
         board = await kit.live.sports.scores(league, day=day)
         cite = sources.add(board.url, f"{league.name} scores on ESPN")
-        when = board.week or (_day_near(date.fromisoformat(board.day), now.date()) if board.day else "now")
-        lines = [f"{league.name}, {when} (ESPN)"]
+        noun = "game" if league.sides else "event"  # (a race, a tournament, a fight card)
+        try:
+            its = day or (date.fromisoformat(board.day) if board.day and not board.week else None)
+        except ValueError:
+            its = None
+        when = _day_near(its, now.date()) if its is not None else board.week
+        lines = [f"{league.name}, {when} (ESPN)" if when else f"{league.name} (ESPN)"]
         if not board.games:
-            none = f"No {league.name} games {when if when != 'now' else 'right now'}."
-            if board.next_day:
-                none += f" The next ones are on {_day(date.fromisoformat(board.next_day))}."
+            if its is None:
+                none = f"No {league.name} {noun}s {'in ' + when if when else 'right now'}."
+            else:
+                none = f"No {league.name} {noun}s {when if when in ('today', 'tomorrow', 'yesterday') else 'on ' + when}."
+            try:
+                none += f" The next ones are on {_day(date.fromisoformat(board.next_day))}." if board.next_day else ""
+            except ValueError:
+                pass
             lines.append(none)
         shown = board.games[:MAX_GAMES_SHOWN]
         lines += [_game_line(game, league, kit) for game in shown]
         left = len(board.games) - len(shown) + board.more
         if left > 0:
-            lines.append(f"(and {_plural(left, 'more game')}; a team's name finds one of them)")
+            lines.append(f"(and {_plural(left, 'more ' + noun)}" + ("; a team's name finds one of them)" if league.sides
+                                                                    else ")"))
         body = _fit(lines, ctx.budget_chars - len(_SCORES_CLOSE) - 120)
-        return _finish(body, _SCORES_CLOSE, sources, cite, f"{_plural(len(board.games), 'game')} · ESPN")
+        return _finish(body, _SCORES_CLOSE, sources, cite, f"{_plural(len(board.games), noun)} · ESPN")
 
     async def _team(self, words: str, league: sports_mod.League | None, unknown: str, now: datetime,
                     ctx: ToolContext, sources: _Sources) -> ToolResult:
@@ -1537,7 +1619,7 @@ class GetScoresTool(_LiveTool):
         if report.last is not None:
             outcome = _outcome(report.last, report.team)
             lines.append("Last game: " + _game_line(report.last, its, kit)
-                         + (f" The {_name(report.team, 60)} {outcome}." if outcome else ""))
+                         + (f". {_name(report.team, 60)} {outcome}." if outcome else ""))
         if report.upcoming:
             lines.append("Next games:" if len(report.upcoming) > 1 else "Next game:")
             lines += ["- " + _game_line(game, its, kit, place=True) for game in report.upcoming]
@@ -1559,14 +1641,17 @@ class GetScoresTool(_LiveTool):
         cite = sources.add(table.url, f"{league.name} standings on ESPN")
         lines = [f"{league.name} standings (ESPN)"]
         rows = 0
+        total = sum(len(group) for _name, group in table.groups)
         for name, group in table.groups:
+            if rows >= MAX_TABLE_ROWS:
+                break
             if len(table.groups) > 1 and name:
                 lines.append(f"{name}:")
-            for rank, row in enumerate(group, 1):
-                if rows >= MAX_TABLE_ROWS:
-                    break
+            for rank, row in enumerate(group[:MAX_TABLE_ROWS - rows], 1):
                 lines.append(_row_line(rank, row, league))
                 rows += 1
+        if total > rows:
+            lines.append(f"(and {_plural(total - rows, 'more team')}; a team's name finds its place)")
         body = _fit(lines, ctx.budget_chars - len(_SCORES_CLOSE) - 120)
         return _finish(body, _SCORES_CLOSE, sources, cite, f"{_plural(rows, 'team')} · ESPN")
 
