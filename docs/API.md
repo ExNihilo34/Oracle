@@ -538,6 +538,9 @@ on that machine, and this machine's memory stays free. Differences:
 * `POST /api/models/settings` keeps only the sampling settings and `systemPrompt` for them;
   memory, thinking, context and placement are set on the machine itself.
 * While that machine can't be reached, select and chats get 503 with a sentence naming it.
+* Oracle 3.1.1: while this machine shows another one's chats (Settings → Machines), `GET /api/models`
+  is that machine's list, and each model has `where`: the machine it runs on as seen from here
+  (`{"id": "<machine key>", "name"}`), or `null` for this machine's own. Use `where` when present.
   A machine that answers slowly keeps its models in the list.
 * 503 too when that machine is busy with another model it can't unload for us (only models
   this machine loaded there are ever unloaded).

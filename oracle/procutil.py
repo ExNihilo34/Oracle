@@ -228,3 +228,43 @@ def app_job() -> Job:
     if _APP_JOB is None:
         _APP_JOB = Job(kill_on_close=True)
     return _APP_JOB
+
+
+# ---------------------------------------------------------------------------
+# Windows' RedirectionGuard
+# ---------------------------------------------------------------------------
+
+# PROCESS_MITIGATION_POLICY ProcessRedirectionTrustPolicy. A process that has it enforced can't follow
+# folder links (junctions) made without admin rights, and the programs it starts get it too. Oracle
+# never turns it on: Setup did (Inno Setup 6.7 turns it on for itself by default), and passed it to
+# the Oracle it reopened after an update, and that Oracle to llama.cpp, which then stopped with
+# "...untrusted mount point" on a model folder that had been moved to another drive and linked back
+# (2026-12-20). The installer of Oracle 3.1.1 leaves it off, but an Oracle that has it passes it on to
+# the Setup of its own next update: only opening Oracle afresh (signing in to Windows, the Start
+# menu) clears it.
+_REDIRECTION_TRUST_POLICY = 16
+
+_redirection_guard: Optional[bool] = None
+
+
+def redirection_guard() -> bool:
+    """True when Windows' RedirectionGuard is enforced for this process, and so for every program it
+    starts. False on other systems, and when Windows can't say (it is new in Windows 11 24H2)."""
+    global _redirection_guard
+    if _redirection_guard is None:
+        _redirection_guard = _ask_redirection_guard() if IS_WINDOWS else False
+    return _redirection_guard
+
+
+def _ask_redirection_guard() -> bool:  # pragma: no cover - Windows only
+    try:
+        flags = wintypes.DWORD(0)
+        _k32.GetCurrentProcess.restype = wintypes.HANDLE
+        _k32.GetCurrentProcess.argtypes = []
+        _k32.GetProcessMitigationPolicy.restype = wintypes.BOOL
+        _k32.GetProcessMitigationPolicy.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
+        ok = _k32.GetProcessMitigationPolicy(_k32.GetCurrentProcess(), _REDIRECTION_TRUST_POLICY,
+                                             ctypes.byref(flags), ctypes.sizeof(flags))
+    except (AttributeError, OSError):
+        return False
+    return bool(ok) and bool(flags.value & 1)  # (bit 0: EnforceRedirectionTrust; bit 1 only audits)

@@ -217,6 +217,28 @@ async def test_this_machine_shows_and_changes_the_homes_chats(two: Pair) -> None
     assert len(two.home.calls) == before
 
 
+async def test_the_homes_models_are_shown_as_the_homes_and_this_machines_as_its_own(two: Pair) -> None:
+    # Oracle 3.1.1: over there the Mac mini's models are its own and this machine's another
+    # machine's; here it is the other way round.
+    me = "badc0de0123456789abcdef012345678"
+    two.home._models = [
+        {"id": "gemma", "name": "Gemma", "source": "folder"},
+        {"id": "qwen@badc0de01234", "name": "Qwen · Gaming PC", "source": "machine",
+         "machine": {"id": "badc0de01234", "name": "Gaming PC"}},
+        {"id": "phi@0123456789ab", "name": "Phi · MacBook Air", "source": "machine",
+         "machine": {"id": "0123456789ab", "name": "MacBook Air"}},
+    ]
+    client = await two.start()
+    assert two.link is not None
+    two.link = sync_mod.HomeLink(id=two.link.id + "0" * 29, name="Mac mini", url=two.link.url,
+                                 token=two.link.token, me=me)
+    r = await client.get("/api/models", headers=two.local())
+    assert r.status == 200, await r.text()
+    where = {m["id"]: m["where"] for m in (await r.json())["models"]}
+    assert where == {"gemma": {"id": "mac000000000", "name": "Mac mini"}, "qwen@badc0de01234": None,
+                     "phi@0123456789ab": {"id": "0123456789ab", "name": "MacBook Air"}}
+
+
 async def test_while_the_home_cant_be_shown_this_machine_shows_its_own(two: Pair) -> None:
     client = await two.start()
     mine = await two.here.create_chat("Only on this machine")
@@ -323,7 +345,14 @@ async def test_the_homes_chats_are_reached_through_the_sealed_tunnel(machine) ->
     try:
         await pair(pc, mac)
         link = next(iter(pc.cluster.links.values()))
+        # A PC that only uses the Mac mini (doesn't show its chats) is never given a device there.
+        shared["value"] = (port, "device-token-123")
         await link.poll()
+        assert not asked and not link.shares_chats() and mac.cluster.user_chats == {pc.cluster.store.id: False}
+        shared["value"] = None
+        pc.settings["chatsHome"] = mac.cluster.store.id  # (Settings → Machines → Show the chats of)
+        await link.poll()
+        assert mac.cluster.user_chats == {pc.cluster.store.id: True}
         assert not link.shares_chats() and link.view(TAG)["chats"] is False and asked and set(asked) == {"Gaming PC"}
         got = await http_get(link.home_port, "/api/chats", "x")
         assert got == b"" and "doesn't share its chats" in link.home_error

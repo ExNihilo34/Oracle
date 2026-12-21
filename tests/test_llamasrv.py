@@ -531,6 +531,67 @@ async def test_supervisor_start_failure_reports_log_lines(make_sup, tmp_path):
     assert sup.pid is None
 
 
+UNTRUSTED_LINE = ('E srv server_run_r: failed to initialize router models: directory_entry::status: The path '
+                  'cannot be traversed because it contains an untrusted mount point.: '
+                  '"C:\\Users\\alex\\.cache\\huggingface\\hub\\models--unsloth--gemma-4-26B-A4B-it-GGUF"')
+
+
+async def test_supervisor_explains_a_folder_link_windows_blocked(make_sup, tmp_path, monkeypatch):
+    # A model folder moved to another drive and linked back with a junction; llama.cpp ran with
+    # Windows' RedirectionGuard (from the Setup that reopened Oracle) and couldn't follow it (2026-12-20).
+    monkeypatch.setattr(llamasrv.procutil, "_redirection_guard", True)
+    fake = tmp_path / "blocked.py"
+    fake.write_text(f"import sys\nprint({UNTRUSTED_LINE!r}, flush=True)\nsys.exit(1)\n")
+    sup, _ = make_sup(server_path=fake)
+    with pytest.raises(UserError) as ei:
+        await asyncio.wait_for(sup.start(), 5)
+    msg = ei.value.message
+    assert msg.startswith("llama.cpp stopped while starting (exit code 1). Windows didn't let llama.cpp open a "
+                          "folder link (a junction) at C:\\Users\\alex\\.cache\\huggingface\\hub\\"
+                          "models--unsloth--gemma-4-26B-A4B-it-GGUF.")
+    assert "quit Oracle (its icon next to the clock → Quit) and open it again" in msg
+    assert "untrusted mount point" in msg  # (the log lines follow, as for every start failure)
+
+
+def test_untrusted_link_hint_with_and_without_the_guard(monkeypatch):
+    monkeypatch.setattr(llamasrv.procutil, "_redirection_guard", False)
+    hint = llamasrv.untrusted_link_hint(UNTRUSTED_LINE)
+    assert hint.startswith("Windows didn't let llama.cpp open a folder link (a junction) at C:\\Users\\alex")
+    assert "quit Oracle" not in hint  # (only an Oracle that has the guard is helped by opening it again)
+    assert hint.endswith("To fix it, move that folder's files back to where the link is, or delete the link and "
+                         "add the folder it points to in Settings → Models.")
+    monkeypatch.setattr(llamasrv.procutil, "_redirection_guard", True)
+    assert "quit Oracle (its icon next to the clock → Quit) and open it again" in llamasrv.untrusted_link_hint(UNTRUSTED_LINE)
+    assert llamasrv.untrusted_link_hint("all fine") == ""
+    assert llamasrv.untrusted_link_hint("untrusted mount point") == ("Windows didn't let llama.cpp open a folder "
+                                                                     "link (a junction). Windows blocks such links "
+                                                                     "for Oracle after it has updated itself: quit "
+                                                                     "Oracle (its icon next to the clock → Quit) and "
+                                                                     "open it again, and the link works again. Or move "
+                                                                     "that folder's files back to where the link is, "
+                                                                     "or delete the link and add the folder it points "
+                                                                     "to in Settings → Models.")
+    # The model list (a rescan) gets the same words instead of the raw C++ error.
+    e = llamasrv._http_error(500, UNTRUSTED_LINE, "server_error", "list the models")
+    assert e.message.startswith("llama.cpp couldn't list the models. Windows didn't let llama.cpp open a folder link")
+    assert e.status == 502
+
+
+def test_redirection_guard_is_off_where_windows_cant_have_it():
+    if sys.platform != "win32":
+        assert procutil_redirection_guard_fresh() is False
+
+
+def procutil_redirection_guard_fresh() -> bool:
+    from oracle import procutil
+    saved = procutil._redirection_guard
+    procutil._redirection_guard = None
+    try:
+        return procutil.redirection_guard()
+    finally:
+        procutil._redirection_guard = saved
+
+
 async def test_supervisor_missing_binary_and_preset(make_sup, tmp_path):
     sup, _ = make_sup(server_path=tmp_path / "nope" / "llama-server.exe")
     with pytest.raises(UserError, match="can't find llama.cpp"):

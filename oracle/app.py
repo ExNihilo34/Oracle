@@ -43,6 +43,7 @@ from oracle import memory as memory_mod
 from oracle import models as models_mod
 from oracle import monitor as monitor_mod
 from oracle import persona as persona_mod
+from oracle import procutil
 from oracle import projects as projects_mod
 from oracle import reminders as reminders_mod
 from oracle import remote as remote_mod
@@ -599,6 +600,10 @@ class App:
                                devices_path=self.paths.devices, web_dir=web_dir, version=__version__)
         await self.gateway.start()  # first: the window can open right away
         log.info("Oracle %s listening on %s", __version__, self.gateway.local_url())
+        if procutil.redirection_guard():
+            log.warning("Windows' RedirectionGuard is on for Oracle (it came from the Setup that opened Oracle "
+                        "again after an update): llama.cpp can't open folder links (junctions) made without "
+                        "admin rights until Oracle is quit and opened again")
 
         self._sync_start_at_login()
         self._refresh_engine_status()
@@ -1776,7 +1781,13 @@ class App:
         downloads = [mid for mid in dict.fromkeys([*cfg["models"], *cfg.get("downloaded", []),
                                                    *self._router_models])
                      if mid not in seen and _is_download_id(mid)]
+        cache = models_mod.hf_cache_dir()
+        on_way = {mid for mid, d in self._downloads.items() if d.get("state") == "downloading"}
         for mid in downloads:
+            if mid not in on_way and os.path.isdir(cache) and not models_mod.hf_cache_files(mid, cache):
+                # Its files are gone (deleted, or moved by hand): a section would keep llama.cpp
+                # listing it, and loading it would quietly download it all again.
+                continue
             s = cfg["models"].get(mid, {})
             # A downloaded model gets a section only for settings that must be set when it loads.
             # Such a section makes llama.cpp list it as a "preset" model from its next start on
@@ -2964,8 +2975,11 @@ class App:
         devices = self.gateway.auth.devices if self.gateway is not None else None
         if devices is None or self.config.get()["settings"].get("shareChats") is not True:
             return []
+        # (Only those that say they show them now: Oracle 3.1.1. Using this machine's memory or
+        # models isn't showing its chats.)
         return sorted(u.name for u in self.cluster.store.users.values()
-                      if u.home_token and u.home_device and u.home_device in devices)
+                      if u.home_token and u.home_device and u.home_device in devices
+                      and self.cluster.user_chats.get(u.id) is True)
 
     def is_machine_device(self, device_id: str) -> bool:
         """The gateway: is this paired device one that another machine's Oracle uses here?"""
@@ -4646,6 +4660,8 @@ class App:
             self.speech.settings_changed()
         if new.get("chatsHome") != old.get("chatsHome"):
             self.sync.poke()  # (shows the home's chats, or this machine's own again, at once)
+            for link in self.cluster.links.values():
+                link.poke()  # (each machine learns at once whether this one shows its chats)
         if new.get("shareChats") is True and old.get("shareChats") is not True:
             self._reshare()
         if new.get("smartSplit") != old.get("smartSplit"):

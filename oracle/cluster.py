@@ -1320,8 +1320,11 @@ class HelperLink:
                   self.router_key, self.router_port, self.home_token, self._lends())
         t0 = time.monotonic()
         try:
+            # ("chats": whether this machine shows that one's chats, Oracle 3.1.1: only then is a
+            # device made for it over there, and only then is it listed as showing them.)
             info = await signed_call(self.cluster.session(), self.helper, self.cluster.store.id, "/cluster/status",
-                                     {"tag": self.cluster.tag(), "name": self.cluster.name()})
+                                     {"tag": self.cluster.tag(), "name": self.cluster.name(),
+                                      "chats": self.cluster.settings().get("chatsHome") == self.helper.id})
         except PeerError as e:
             if e.code == "offline":
                 found = await self.cluster.find_again(self.helper)
@@ -1634,6 +1637,9 @@ class Cluster:
         self._finding: dict[str, float] = {}
         self._addresses: list[str] = []
         self.user_tags: dict[str, str] = {}  # the llama.cpp build each machine that uses this one runs
+        # Whether each machine that uses this one shows its chats, as it said last (Oracle 3.1.1;
+        # an Oracle before 3.1.1 doesn't say: not in here).
+        self.user_chats: dict[str, bool] = {}
         self._cache_size = 0
         self._cache_measured = -1e9
         self._cache_task: Optional[asyncio.Future] = None
@@ -1923,6 +1929,10 @@ class Cluster:
         tag = obj.get("tag") if isinstance(obj.get("tag"), str) and re.fullmatch(r"b\d{1,7}", obj["tag"]) else ""
         if tag:
             self.user_tags[user.id] = tag
+        wants = obj.get("chats")
+        if isinstance(wants, bool) and self.user_chats.get(user.id) is not wants:
+            self.user_chats[user.id] = wants
+            self.notify()  # ("Shown now on" on the Machines page)
         ready = ""
         problem = ""
         if tag:
@@ -1947,7 +1957,9 @@ class Cluster:
         out["router"] = {"running": router is not None}
         if router is not None:
             out["router"]["keyNonce"], out["router"]["key"] = seal_router_key(user.secret, router[1])
-        home = await self._home_for(user)
+        # (A machine that says it doesn't show this one's chats gets no device for them: before
+        # 3.1.1 every machine that used this one got one. One that doesn't say is from before.)
+        home = await self._home_for(user) if obj.get("chats") is not False else None
         out["home"] = {"on": home is not None}
         if home is not None:
             out["home"]["keyNonce"], out["home"]["key"] = seal_router_key(user.secret, home[1], HOME_KEY_INFO)

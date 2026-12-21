@@ -1,10 +1,10 @@
 ; Inno Setup script for Oracle (per-user install, no admin rights needed).
 ; Build after PyInstaller, from the repository root:
-;   iscc /DAppVersion=3.1.0 packaging\installer.iss
+;   iscc /DAppVersion=3.1.1 packaging\installer.iss
 ; Output: dist\Oracle-Setup-v<version>.exe
 
 #ifndef AppVersion
-  #define AppVersion "3.1.0"
+  #define AppVersion "3.1.1"
 #endif
 
 [Setup]
@@ -38,6 +38,12 @@ SolidCompression=yes
 ; and Oracle's only window is its icon next to the clock. CloseApplications stays as a second
 ; line of defence for anything else that holds a file open.
 CloseApplications=force
+; Inno Setup 6.7 turns on Windows' RedirectionGuard for Setup by default. Setup that runs without
+; admin rights (as this one does) passes it on to everything it starts, so the Oracle it reopens
+; after an update, and the llama.cpp that Oracle starts, couldn't follow folder links (junctions)
+; the owner made: llama.cpp stopped with "untrusted mount point" when a model folder had been moved
+; to another drive and linked back (2026-12-20). A per-user install gains nothing from it.
+RedirectionGuard=no
 RestartApplications=no
 
 [Languages]

@@ -1,13 +1,14 @@
 // Composer: auto-growing message box, image attachments (button, drag & drop, paste), the "+" menu
 // with the tools (ui/toolsmenu.js) and the pills of the tools that are on, model picker button,
-// Send / Stop, and the status line under it (model loading, no model, load failure). Files that
+// Send / Stop, and the status line under it (model loading or unloaded, no model, load failure,
+// llama.cpp stopped; ui/modelline.js). Files that
 // are not pictures go to onFiles (a project's files; on a chat, the "Files go into projects" dialog).
 // The microphone (Oracle 2.2, ui/dictation.js) turns speech into text in the box: while someone
 // speaks, the bar shows Cancel, a level meter with the time, Keep (✓) and Send. While the box is
 // empty, the sound-wave button in Send's place starts a voice conversation (onTalk, ui/talk.js),
 // as in the Claude app.
 import { h, icon, iconButton, progressBar, setProgress, coarsePointer, kbd, pct } from './dom.js';
-import { state, on } from './store.js';
+import { state, on, navigate } from './store.js';
 import { toast } from './toasts.js';
 import { api } from '../api.js';
 import { confirmDialog } from './overlay.js';
@@ -22,6 +23,8 @@ import { chatStyle } from './council.js';
 import { screenRunning, T as SCREEN_T } from './screenstate.js';
 import { canQueue } from './queuestate.js';
 import { T as TALK_T, talkShown, installProgress } from './talkstate.js';
+import { modelLine, modelIdle, MODEL_LINE_TEXT } from './modelline.js';
+import { selectModel } from './modelpicker.js';
 
 const MAX_IMAGES = 8;
 const WAVE_BARS = 32;
@@ -86,9 +89,11 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   const fileInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true });
   const attachBtn = iconButton('plus', 'Add images', { cls: 'attach-btn', tip: 'Add images' });
   const ring = h('span', { class: 'model-btn-ring', hidden: true });
+  // A hollow dot in front of the name while the model isn't in memory (Oracle 3.1.1).
+  const idleDot = h('span', { class: 'model-btn-dot', 'aria-hidden': 'true' });
   const modelName = h('span', { class: 'model-btn-name' });
   const modelBtn = h('button', { type: 'button', class: 'model-btn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'data-tip': 'Choose a model' },
-    ring, modelName, icon('chevronDown', 14));
+    ring, idleDot, modelName, icon('chevronDown', 14));
   const pills = toolPills();
   // Thinking: Auto / Off / Low / Medium / High for this chat (ui/effortpicker.js), left of the model button.
   const effort = effortButton({ openModelPicker: () => openModelPicker(modelBtn, { placement: 'top-end' }) });
@@ -183,9 +188,11 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
 
   function renderModel() {
     const m = modelInfo();
+    const idle = !!m.id && modelIdle(modelLine(state.status).kind);
     modelName.textContent = m.name || 'Choose a model';
     modelBtn.classList.toggle('is-empty', !m.id);
-    modelBtn.setAttribute('aria-label', m.name ? `Model: ${m.name}. Change model` : 'Choose a model');
+    modelBtn.classList.toggle('is-idle', idle);
+    modelBtn.setAttribute('aria-label', m.name ? `Model: ${m.name}${idle ? ', not loaded' : ''}. Change model` : 'Choose a model');
     if (m.state === 'loading') {
       ring.hidden = false;
       const r = 5.5;
@@ -200,13 +207,17 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   }
 
   let statusKey = '';
+  // The model isn't in memory, or llama.cpp isn't running: a hollow dot (an alert when stopped) and words.
+  function idleLine(kind) {
+    return h('span', { class: `status-idle${kind === 'stopped' ? ' is-error' : ''}` },
+      kind === 'stopped' ? icon('alert', 14) : h('span', { class: 'idle-dot', 'aria-hidden': 'true' }),
+      h('span', { class: 'status-text' }, MODEL_LINE_TEXT[kind]));
+  }
   function renderStatus() {
     const m = modelInfo();
     const conn = state.connection;
-    let key = '';
-    if (m.state === 'loading') key = `loading:${m.name}`;
-    else if (!m.id && state.status) key = 'none';
-    else if (m.state === 'failed') key = `failed:${m.name}`;
+    const line = modelLine(state.status);
+    let key = line.kind === 'none' ? 'none' : line.kind ? `${line.kind}:${m.id}:${m.name}` : '';
     if (screenRunning()) key = 'screen';
     if (conn === 'offline' || conn === 'reconnecting') key = '';
     if (key !== statusKey) {
@@ -225,6 +236,17 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
         const pick = h('button', { type: 'button', class: 'link-btn' }, 'Choose another');
         pick.addEventListener('click', () => openModelPicker(modelBtn, { placement: 'top-end' }));
         statusEl.append(h('span', { class: 'is-error' }, icon('alert', 14), `${m.name} couldn't load.`), pick);
+      } else if (key.startsWith('unloaded')) {
+        // "Load now": the model starts loading before the message is written, so the reply comes sooner.
+        const load = h('button', { type: 'button', class: 'link-btn' }, 'Load now');
+        load.addEventListener('click', () => { const cur = modelInfo(); if (cur.id) selectModel({ id: cur.id, name: cur.name, vision: cur.vision }, { quiet: true }); });
+        statusEl.append(idleLine('unloaded'), load);
+      } else if (key.startsWith('idle') || key.startsWith('starting')) {
+        statusEl.append(idleLine(line.kind));
+      } else if (key.startsWith('stopped')) {
+        const why = h('button', { type: 'button', class: 'link-btn' }, 'See why');
+        why.addEventListener('click', () => navigate('#/settings/engine'));
+        statusEl.append(idleLine('stopped'), why);
       }
     }
     if (key.startsWith('loading')) {

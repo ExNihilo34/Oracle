@@ -203,8 +203,8 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.1.0"
-PREVIEW_NEXT_VERSION = "3.1.1"  # the newer release the preview's update check "finds"
+VERSION = "3.1.1"
+PREVIEW_NEXT_VERSION = "3.1.2"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -4233,6 +4233,27 @@ def create_app(fake: Fake) -> web.Application:
             fake.vc_runtime_ok = True  # (llama.cpp stays stopped until it is started again)
         else:
             fake.engine_problem = kind
+        return web.json_response({})
+
+    @routes.post("/__preview/model-state")
+    async def model_state(request):
+        """The chosen model's state as llama.cpp reports it: "sleeping" is unloaded while idle
+        (Free GPU memory when idle). Smoke: the line under the message box (ui/modelline.js)."""
+        wanted = request.query.get("state", "")
+        if wanted not in ("unloaded", "sleeping", "loaded"):
+            return err("state must be unloaded, sleeping or loaded.")
+        m = fake.models.get(fake.current)
+        if m:
+            m["state"] = wanted
+            m["progress"] = 0.0
+        fake.emit()
+        return web.json_response({})
+
+    @routes.post("/__preview/server-problem")
+    async def server_problem(request):
+        """llama.cpp stopped with this message ("" or none: it runs again)."""
+        fake.server_error = request.query.get("message", "")
+        fake.emit()
         return web.json_response({})
 
     @routes.post("/__preview/engine-went-back")
