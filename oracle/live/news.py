@@ -1,7 +1,8 @@
 """Headlines: what the news says right now.
 
 * ``News.headlines(topic)``: the newest articles about a topic, from Bing News' feed (it gives
-  each article's own address and a line of its text), then from Google News' feed.
+  each article's own address and a line of its text); when that has few or none, Google News'
+  search adds its own.
 * ``News.headlines()``: the top stories of the user's country (Google News), or of a section
   ("business", "technology", "sports", "science", "health", "entertainment", "world"). When
   Google News doesn't answer, Bing News is asked for the section's words instead.
@@ -32,6 +33,7 @@ GOOGLE_SEARCH = "https://news.google.com/rss/search"
 GOOGLE_SECTION = "https://news.google.com/rss/headlines/section/topic/{section}"
 
 NEWS_TTL = 5 * 60.0
+THIN_TOPIC = 4  # fewer articles than this about a topic: the second service is asked too
 MAX_TOPIC_CHARS = 120
 MAX_HEADLINES = 12
 MAX_FEED_BYTES = feeds.MAX_FEED_BYTES
@@ -87,6 +89,7 @@ class NewsFeed:
     topic: str = ""  # the topic that was searched; "" for top stories
     section: str = ""  # "BUSINESS": the section that was asked; "" for none
     service: str = ""  # "bing-news" | "google-news"
+    also: str = ""  # "google-news": a second service that added articles to a thin answer
     edition: str = ""  # "US": the country whose edition was read
 
 
@@ -220,21 +223,29 @@ class News:
         return read_feed(answer.body, "bing-news")
 
     async def _topic(self, words: str, language: str, edition: str) -> NewsFeed:
+        """A topic's articles: Bing News' (each with its own address and a line of its text),
+        and when it has few or none, Google News' search after them."""
         first: LiveError | None = None
+        found: list[Headline] = []
         try:
             found = await self._bing(words, language, edition)
-            if found:
+            if len(found) >= THIN_TOPIC:
                 return NewsFeed(headlines=found, service="bing-news")
         except LiveError as exc:
             first = exc
         try:
-            return await self._google(GOOGLE_SEARCH, {"q": words}, language, edition)
+            more = await self._google(GOOGLE_SEARCH, {"q": words}, language, edition)
         except LiveError as exc:
             if first is None:
-                return NewsFeed(service="bing-news")  # (Bing News did answer: it has nothing about this)
+                return NewsFeed(headlines=found, service="bing-news")  # (Bing News did answer: this is all it has)
             if first.kind != "offline" and exc.kind == "offline":
                 raise first from None
             raise
+        if not found:
+            return more
+        seen = {_norm(headline.title) for headline in found}
+        extra = [headline for headline in more.headlines if _norm(headline.title) not in seen]
+        return NewsFeed(headlines=found + extra, service="bing-news", also="google-news" if extra else "")
 
     async def _google(self, url: str, params: dict[str, str], language: str, edition: str) -> NewsFeed:
         answer = await self._net.get(

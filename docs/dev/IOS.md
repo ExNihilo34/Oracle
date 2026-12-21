@@ -118,6 +118,13 @@ anything on the PC's screen.
   enums; unknown values fall back to a neutral look. A `steps`, `sources` or `notices` field that
   is not a list becomes empty and entries that don't decode are dropped (`Lossy<T>`), so a damaged
   reply never fails its chat. A step without an `id` is dropped.
+* **Live information (3.2)** needs nothing new from the app: the lookups run on the PC and
+  arrive as steps and sources like any other. The app gives the seven new step kinds icons of
+  their own (`ToolModels.swift`: `weather`, `places`, `route`, `clock`, `money`, `scores`,
+  `news`), and marks a summary phrase that says a lookup never worked (`Couldn't check the
+  weather` and the seven others, `StepMerge.liveFailedPhrases`; the PC's list is `_LIVE_FAILED`
+  in `oracle/tools/prompt.py`) like `Web search didn't work`. The location and the units are
+  set in the web app's Settings; the phone's own position is never used.
 * **Tools** (design 1.1, section 7): a work row on a reply with steps (`Views/Chat/WorkRowView.swift`:
   a live line while it runs, a summary after, expands to a timeline of thinking passages, steps
   and sources); a Sources row under the answer (`SourcesRow.swift`; a web chip opens only an

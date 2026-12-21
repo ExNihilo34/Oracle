@@ -254,7 +254,7 @@ class Board:
     league: League
     games: list[Game] = field(default_factory=list)
     day: str = ""  # "2026-12-20": the day the games are of, when the service says it
-    week: str = ""  # "Week 15"
+    week: str = ""  # "Week 15", "the postseason"
     more: int = 0  # games left out
     next_day: str = ""  # the next day with games, when there are none on this one
     url: str = ""  # a page a person can open
@@ -287,7 +287,19 @@ class Row:
 class Table:
     league: League
     groups: list[tuple[str, list[Row]]] = field(default_factory=list)  # (the group's name, its rows in order)
+    # What put each group's rows in order, group by group: "rank" (the place in the table), "seed"
+    # (the place for the playoffs) or "" (as the service sent them).
+    orders: list[str] = field(default_factory=list)
     url: str = ""
+
+    @property
+    def order(self) -> str:
+        """What put the rows of every group in order ("" when the groups differ or stayed as sent)."""
+        return self.orders[0] if self.orders and len(set(self.orders)) == 1 else ""
+
+    def order_of(self, group: int) -> str:
+        """What put the rows of this group (counted from 0) in order."""
+        return self.orders[group] if 0 <= group < len(self.orders) else ""
 
 
 @dataclass(frozen=True)
@@ -473,7 +485,11 @@ def read_board(obj: object, league: League) -> Board | None:
     board.day = day if re.fullmatch(r"\d{4}-\d\d-\d\d", day) else ""
     number = _d(obj.get("week")).get("number")
     if isinstance(number, int) and not isinstance(number, bool) and league.sport == "football":
-        board.week = f"Week {number}"
+        # (The weeks are counted anew after the regular season: "Week 1" of the bowl games or of
+        # the playoffs would read as the season's first week.)
+        part = _d(obj.get("season")).get("type")
+        part = part if isinstance(part, int) and not isinstance(part, bool) else 0
+        board.week = {1: f"preseason Week {number}", 3: "the postseason"}.get(part, f"Week {number}")
     games = [game for game in (read_game(event, league) for event in obj["events"]) if game is not None]
     order = {"in": 0, "pre": 1, "post": 1}
     games.sort(key=lambda game: (order.get(game.state, 1), game.start))
@@ -529,8 +545,26 @@ def _fit(team: _Team, wanted: str, raw: str) -> int:
     return best
 
 
+def _whole(text: str) -> int | None:
+    return int(text) if text.isdigit() and int(text) > 0 else None
+
+
+def _in_order(rows: list[Row]) -> tuple[list[Row], str]:
+    """A group's rows from first to last, and what put them in that order: "rank" (the place in
+    the table, as soccer has it), "seed" (the place for the playoffs: division leaders come
+    first) or "" (as the service sent them). The service does not always send them in order (a
+    conference comes division by division, a soccer conference in no order at all), but every
+    row carries its place. A group whose rows don't all say their place, or say one place
+    twice, stays as it came."""
+    for name, order in (("rank", "rank"), ("playoffSeed", "seed")):
+        places = [_whole(row.stat(name)) for row in rows]
+        if all(place is not None for place in places) and len(set(places)) == len(places):
+            return [row for _place, row in sorted(zip(places, rows, strict=True), key=lambda pair: pair[0] or 0)], order
+    return rows, ""
+
+
 def read_table(obj: object, league: League) -> Table | None:
-    """A standings answer: every group of the league with its rows in order."""
+    """A standings answer: every group of the league with its rows from first to last."""
     table = Table(league=league)
 
     def walk(node: dict, depth: int) -> None:
@@ -550,7 +584,9 @@ def read_table(obj: object, league: League) -> Table | None:
                         stats.append((key, shown))
                 rows.append(Row(team=team, stats=tuple(stats)))
             if rows:
+                rows, order = _in_order(rows)
                 table.groups.append((_s(node.get("name"), 60), rows))
+                table.orders.append(order)
         if depth < 3:
             for child in _l(node.get("children")):
                 walk(_d(child), depth + 1)

@@ -90,6 +90,7 @@ SERVICES: dict[str, Service] = {s.id: s for s in (
     # Places, addresses and routes (OpenStreetMap data)
     Service("nominatim", "OpenStreetMap search", pace=1.1, hourly=150, rest=30 * 60.0),
     Service("photon", "Photon", pace=0.5, hourly=150),
+    Service("zippopotam", "Zippopotam", pace=1.0, hourly=60),  # (a postal code's own point)
     Service("osrm", "OpenStreetMap routing", pace=1.1, hourly=120),
     Service("osrm-demo", "OSRM", pace=1.1, hourly=60),
     # Where this PC is, from its internet address

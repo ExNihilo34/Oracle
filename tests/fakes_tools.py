@@ -234,8 +234,8 @@ class FakeSearch:
 
     async def probe(self, save_dir: Any = None) -> list[dict[str, Any]]:
         self.probed.append(save_dir)
-        return [{"id": p["id"], "name": p["name"], "ua": "browser", "status": 200, "results": 5, "blocked": False,
-                 "error": "", "saved": ""} for p in self.providers]
+        return [{"id": p["id"], "name": p["name"], "status": 200, "results": 5, "blocked": False, "error": "",
+                 "saved": ""} for p in self.providers]
 
     async def close(self) -> None:
         self.closed = True

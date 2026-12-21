@@ -3019,7 +3019,7 @@ async function phone(browser, base, P = 'phone') {
 // ---------------------------------------------------------------------------------------------
 
 const WEB_FOOT = 'Runs on your PC. Web search is on: search words go to the internet.';
-const WEB_NOTE_TEXT = 'The words the model searches for go to a search service (DuckDuckGo or Startpage unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC.';
+const WEB_NOTE_TEXT = 'The words the model searches for go to a search service (Startpage or DuckDuckGo unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC.';
 const HOSTILE_TAG = '<img src=x onerror="console.error(1)">';
 const GEMMA = 'gemma-4-12b-it-Q4_K_M';
 const LLAMA = 'llama-3.3-8b-instruct-Q8_0';

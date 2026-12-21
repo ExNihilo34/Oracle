@@ -216,8 +216,8 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.1.1"
-PREVIEW_NEXT_VERSION = "3.1.2"  # the newer release the preview's update check "finds"
+VERSION = "3.2.0"
+PREVIEW_NEXT_VERSION = "3.2.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -966,14 +966,14 @@ def live_status(settings: dict[str, Any], state: str, looking: bool, *, here: bo
 
 
 # The search services in oracle.websearch's order: the search pages, then the last resort.
-WEB_SERVICES = (("duckduckgo-lite", "DuckDuckGo Lite"), ("startpage", "Startpage"), ("duckduckgo", "DuckDuckGo"),
+WEB_SERVICES = (("startpage", "Startpage"), ("duckduckgo-lite", "DuckDuckGo Lite"), ("duckduckgo", "DuckDuckGo"),
                 ("mojeek", "Mojeek"), ("bing-news", "Bing News"), ("wikipedia", "Wikipedia"))
 
 
 def web_providers(state: str, searxng: str) -> dict[str, Any]:
     """GET /api/web/status as the real oracle.websearch words it (state: one of WEB_STATES).
-    "resting" is the day this was built for: DuckDuckGo's no-JavaScript page and Mojeek turned
-    Oracle away, DuckDuckGo Lite and Startpage answered."""
+    "resting" is a home connection as it was tried in December 2026: DuckDuckGo's two pages and
+    Mojeek turned Oracle away, Startpage answered."""
     out = []
     if searxng:
         out.append({"id": "searxng", "name": "SearXNG", "state": "error",
@@ -981,7 +981,7 @@ def web_providers(state: str, searxng: str) -> dict[str, Any]:
     for pid, name in WEB_SERVICES:
         if state == "offline":
             entry = {"state": "error", "message": f"{name}: couldn't be reached", "until": ""}
-        elif state == "resting" and pid in ("duckduckgo", "mojeek"):
+        elif state == "resting" and pid in ("duckduckgo-lite", "duckduckgo", "mojeek"):
             entry = {"state": "resting", "message": f"{name}: resting until 14:30 (it refused automated searches)",
                      "until": "2026-12-05T14:30:00+01:00"}
         elif pid in ("bing-news", "wikipedia"):

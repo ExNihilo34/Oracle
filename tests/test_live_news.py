@@ -38,6 +38,9 @@ TOP = google_item("City council passes the budget", source="Example Times", site
                   ident="CBMiTOP1")
 SECOND = google_item("Storm closes the coast road", source="Coast Herald", site="https://herald.example.org",
                      ident="CBMiTOP2", when="Sun, 20 Dec 2026 09:00:00 GMT")
+# Two more of Bing's, for a search that found enough (four or more) to need nobody else.
+MORE = (bing_item("Router mode, benchmarked", "https://news.example.com/2026/router-benchmarks"),
+        bing_item("A week with one server", "https://news.example.com/2026/one-server"))
 
 
 def bing(web: FakeNet) -> list[dict[str, Any]]:
@@ -182,11 +185,11 @@ def test_a_country_gets_its_own_english_edition_or_the_american_one() -> None:
 
 
 async def test_a_topic_is_searched_on_bing_news() -> None:
-    web = FakeNet().on(BING_NEWS, bing_feed(ROUTER, EXPLAINER))
+    web = FakeNet().on(BING_NEWS, bing_feed(ROUTER, *MORE, EXPLAINER))
     got = await News(fetcher(web)).headlines("  llama.cpp   router ", now=NOW)
-    assert got == NewsFeed(headlines=read_feed(bing_feed(ROUTER, EXPLAINER), "bing-news"), topic="llama.cpp router",
-                           section="", service="bing-news", edition="US")
-    (request,) = web.requests
+    assert got == NewsFeed(headlines=read_feed(bing_feed(ROUTER, *MORE, EXPLAINER), "bing-news"),
+                           topic="llama.cpp router", section="", service="bing-news", edition="US")
+    (request,) = web.requests  # (four headlines are enough: nobody else is asked)
     assert (request["host"], request["path"], request["method"]) == ("www.bing.com", "/news/search", "GET")
     assert request["query"] == {"q": "llama.cpp router", "format": "rss", "setlang": "en-US", "cc": "US",
                                 "mkt": "en-US"}
@@ -243,6 +246,33 @@ async def test_when_bing_news_finds_nothing_google_news_is_searched() -> None:
         "google-news", "city budget", ["City council passes the budget", "Storm closes the coast road"])
     assert [r["host"] for r in web.requests] == ["www.bing.com", "news.google.com"]
     assert google(web)[0]["query"] == {"q": "city budget", "hl": "en-US", "gl": "US", "ceid": "US:en"}
+
+
+async def test_a_topic_bing_news_has_little_about_is_topped_up_from_google_news() -> None:
+    same = google_item("Router mode arrives in llama.cpp's SERVER", source="Example Times",
+                       site="https://times.example.com", ident="CBMiSAME")
+    web = FakeNet().on(BING_NEWS, bing_feed(ROUTER, EXPLAINER)).on(GOOGLE_NEWS_SEARCH, google_feed(TOP, same, SECOND))
+    got = await News(fetcher(web)).headlines("llama.cpp router", now=NOW)
+    # Bing's own come first (they have a line of text each), then what only Google has; a
+    # headline both have stays once. After that the fresh ones go before last month's.
+    assert [(h.title, h.direct) for h in got.headlines] == [
+        ("Router mode arrives in llama.cpp’s server", True),
+        ("City council passes the budget", False), ("Storm closes the coast road", False),
+        ("What a model router does", True)]
+    assert (got.service, got.also, got.topic) == ("bing-news", "google-news", "llama.cpp router")
+    assert [r["host"] for r in web.requests] == ["www.bing.com", "news.google.com"]
+    assert google(web)[0]["query"] == {"q": "llama.cpp router", "hl": "en-US", "gl": "US", "ceid": "US:en"}
+
+
+@pytest.mark.parametrize("second", [(429, "Slow down"), (500, "Oops"), offline, None])
+async def test_the_few_headlines_bing_news_has_stand_when_google_news_adds_nothing(second: Any) -> None:
+    web = FakeNet().on(BING_NEWS, bing_feed(ROUTER, EXPLAINER))
+    # (None: Google News answers, with nothing but a headline Bing has too.)
+    web.on(GOOGLE_NEWS_SEARCH, second if second is not None else google_feed(
+        google_item("What a model router does", source="Example Magazine", site="https://magazine.example.org")))
+    got = await News(fetcher(web)).headlines("llama.cpp router", now=NOW)
+    assert ([h.title for h in got.headlines], got.service, got.also) == (
+        ["Router mode arrives in llama.cpp’s server", "What a model router does"], "bing-news", "")
 
 
 @pytest.mark.parametrize("refusal", [(403, "Forbidden"), (429, "Slow down"), (500, "Oops"),
@@ -358,7 +388,7 @@ async def test_two_empty_answers_are_no_top_stories_and_no_failure() -> None:
 
 async def test_the_same_question_is_not_asked_twice_within_five_minutes() -> None:
     clock = LiveClock()
-    web = FakeNet().on(BING_NEWS, bing_feed(ROUTER)).on(GOOGLE_NEWS, google_feed(TOP))
+    web = FakeNet().on(BING_NEWS, bing_feed(ROUTER, EXPLAINER, *MORE)).on(GOOGLE_NEWS, google_feed(TOP))
     news = News(fetcher(web, clock))
     for _ in range(3):
         await news.headlines("llama.cpp", now=NOW)

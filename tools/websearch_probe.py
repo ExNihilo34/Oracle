@@ -6,22 +6,23 @@ Usage::
     python tools/websearch_probe.py [--save FOLDER] [--searxng http://127.0.0.1:8888]
 
 For developers, run by hand from a home connection (never in CI: CI machines sit on addresses
-that search services refuse more often). It makes one request per line below, with one fixed,
-harmless query, and prints one line each::
+that search services refuse more often). It makes one search per service, with one fixed,
+harmless query and under Oracle's own name (``oracle.websearch.HONEST_UA``), and prints one
+line each::
 
-    DuckDuckGo  browser name  status 200  10 results
-    DuckDuckGo  honest name   status 202  blocked (block page)
-    Mojeek      browser name  status 200  10 results
-    Mojeek      honest name   status 403  blocked (status 403)
-    Wikipedia   honest name   status 200  5 results
+    Startpage        status 200  10 results
+    DuckDuckGo Lite  status 202  blocked (block page)
+    DuckDuckGo       status 202  blocked (block page)
+    Mojeek           status 403  blocked (status 403)
+    Bing News        status 200  12 results
+    Wikipedia        status 200  5 results
 
-"browser name" is the User-Agent string of a browser, "honest name" is Oracle's own
-(``oracle.websearch.HONEST_UA``). The two search pages are asked with both, which answers the
-question behind ``oracle.websearch.SEARCH_BROWSER_UA``: when a page answers the honest name too,
-that switch can be turned off.
+The search pages are made for browsers and may refuse a program; Oracle does not call itself
+a browser to get past that. The lines after the list say which pages refused, and whether a
+web search still works from this connection.
 
-``--save FOLDER`` keeps what each service sent (``duckduckgo-browser.html`` and so on). No
-cookie is sent and the query is fixed, so the files hold nothing personal; they are what
+``--save FOLDER`` keeps what each service sent (``startpage.html`` and so on). No cookie is
+sent and the query is fixed, so the files hold nothing personal; they are what
 ``tests/fixtures/web/`` should be refreshed from when a service changes its page.
 
 The same probe runs inside Oracle for "Save a test report" (``Search.probe``). The exit code is
@@ -39,11 +40,11 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from oracle.config import clean_searxng_url  # noqa: E402
-from oracle.websearch import SEARCH_BROWSER_UA, Search  # noqa: E402
+from oracle.websearch import LIMITED_IDS, Search  # noqa: E402
 
 
 def report_lines(report: list[dict[str, Any]]) -> list[str]:
-    """One line per request of ``Search.probe``."""
+    """One line per service of ``Search.probe``."""
     width = max((len(entry["name"]) for entry in report), default=0)
     lines = []
     for entry in report:
@@ -56,27 +57,22 @@ def report_lines(report: list[dict[str, Any]]) -> list[str]:
             count = entry["results"]
             outcome = f"{count} result" if count == 1 else f"{count} results"
         saved = f"  saved as {entry['saved']}" if entry["saved"] else ""
-        lines.append(f"{entry['name']:<{width}}  {entry['ua'] + ' name':<12}  {status:<10}  {outcome}{saved}")
+        lines.append(f"{entry['name']:<{width}}  {status:<10}  {outcome}{saved}")
     return lines
 
 
-def advice(report: list[dict[str, Any]], browser_ua: bool = SEARCH_BROWSER_UA) -> list[str]:
-    """What the answers mean for ``SEARCH_BROWSER_UA``, in a sentence per search page."""
+def advice(report: list[dict[str, Any]]) -> list[str]:
+    """What the answers mean for a search from this connection, in a sentence or two."""
+    pages = [entry for entry in report if entry["id"] not in LIMITED_IDS]
+    refused = [entry["name"] for entry in pages if entry["blocked"]]
     lines = []
-    for ident in dict.fromkeys(entry["id"] for entry in report):
-        by_ua = {entry["ua"]: entry for entry in report if entry["id"] == ident}
-        if "browser" not in by_ua or "honest" not in by_ua:
-            continue
-        name = by_ua["browser"]["name"]
-        browser, honest = by_ua["browser"]["results"] > 0, by_ua["honest"]["results"] > 0
-        if honest and browser_ua:
-            lines.append(f"{name} answers Oracle's honest name too.")
-        elif browser and not honest and by_ua["honest"]["error"] != "resting":
-            lines.append(f"{name} answers only the browser name.")
-        elif not browser and not honest:
-            lines.append(f"{name} gave no results from this connection.")
-    if lines and browser_ua and all(line.endswith("honest name too.") for line in lines):
-        lines.append("SEARCH_BROWSER_UA in oracle/websearch.py could be set to False.")
+    if refused:
+        lines.append(f"Refused Oracle's own name: {', '.join(refused)}.")
+    if any(entry["results"] for entry in pages):
+        lines.append("A web search works from this connection.")
+    elif pages:
+        lines.append("No search page answered: a search from this connection gets headlines and Wikipedia only. "
+                     "Your own SearXNG (--searxng) is the way to a search that always answers.")
     return lines
 
 

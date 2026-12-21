@@ -75,6 +75,8 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `PATCH /api/workfolders/{id}` with `"access": "edit"` | `For your security, Oracle can only be allowed to change files on the PC itself. …` Lowering to `read`, renaming and `DELETE` are fine. |
 | `PUT /api/settings` changing `folderAsk` | when Oracle asks before it changes a file |
 | `PUT /api/settings` changing `codeRun` | whether a model may run programs on the PC (2.6) |
+| `PUT /api/settings` changing `liveInfo`, `location` or `locationPlace` | what is asked on the internet, and where the user is (3.2). `units` may be changed by any device. |
+| `POST /api/live/locate` | `Your location can only be looked up from the PC itself.` (3.2) |
 | `PUT /api/settings` changing `lendMachine`, `machineName` or `lendMemory` | what this machine lends to the user's other machines |
 | `POST /api/machines`, `POST /api/machines/search`, `POST` / `DELETE /api/machines/pairing`, `PATCH` / `DELETE /api/machines/{id}`, `DELETE /api/machines/users/{id}`, `DELETE /api/machines/cache` | `For your security, machines can only be added, removed or switched on and off on the machine itself.` Reading (`GET /api/machines`) is fine. |
 
@@ -756,6 +758,15 @@ switch is the setting `webSearch`.
 | GET | `/api/web/status` | `{"enabled":bool,"providers":[{"id","name","state","message","until"}]}`: `enabled` = the setting `webSearch`; one entry per search service in the order they are tried; `state` = `"ok"`, `"resting"` (it turned Oracle away; tried again at `until`), `"unknown"` or `"error"`; `message` is a plain sentence. |
 | POST | `/api/web/test` | PC only. `{}` → the same shape after one live query per service, plus `"offline":bool` (nothing answered at all). |
 
+The services since 3.2, in the order they are tried (`id`): the owner's `searxng` (only when
+the setting `searxngUrl` has an address), then the search pages `startpage`, `duckduckgo-lite`,
+`duckduckgo` and `mojeek`, then the last resort `bing-news` and `wikipedia`, which are asked
+together only when no search page answered. Every one is asked under Oracle's own name
+(`OracleLocalAI/<major.minor>`); a search page that refuses programs reads `"resting"` for 30
+minutes. A search step that only had the last resort carries `"limited": true`, and when every
+search of a reply was like that the message gets the notice `Web search was limited this time:
+the search services weren't answering, so only news headlines and Wikipedia were searched.`
+
 ## Thinking
 
 How much the model thinks before it answers. Listed in `Status.features` as `"effort"`; a PC
@@ -1087,6 +1098,93 @@ it shows a Windows notification, and it changes `Status.reminders`:
 | `Message` | `reminder` | The id of the reminder this message is. Such a message is not a reply: `regenerate` on it gets `400`; deleting it is fine. |
 
 Reminders are made by the model's `set_reminder` tool; there is no route to add one.
+
+## Live information (3.2)
+
+Listed in `Status.features` as `"live"`. In every ordinary chat (not a project chat or a thread,
+not a council seat, not a screen run) a model that can call tools and has at least 12,000 tokens
+of context gets tools that look facts up straight from free public services, without any switch
+in the chat. With less than 16,000 tokens of context it gets the first four only (eight tool
+definitions take room). The user guide, with every service and what it is sent, is
+[LIVE.md](LIVE.md).
+
+| Tool | Step `kind` | What it looks up | Asked of |
+|---|---|---|---|
+| `get_weather` | `"weather"` | The weather now, the next hours and up to 10 days, air quality, and official warnings in the United States. | Open-Meteo, the US National Weather Service |
+| `find_places` | `"places"` | Up to 8 places of a kind ("pharmacy"), of a kind narrowed down ("sushi restaurant") or by name ("Trader Joe's") around a point, nearest first. | OpenStreetMap's search (Nominatim), Photon |
+| `get_news` | `"news"` | Up to 8 headlines about a topic, or the top stories of the user's country or of a section. | Bing News, Google News |
+| `get_time` | `"clock"` | The date and time in a place or a time zone, and the difference to the user's. | Worked out on the PC; the place search for a place |
+| `get_directions` | `"route"` | Distance, time and the turns by car, by bike or on foot. A ferry or a car train is told as such; turns along ways without a name are folded into one line; of a long way the start, the end, every crossing and the longest stretches are told. | OSRM (the routers of OpenStreetMap Germany; OSRM's own for a car) |
+| `convert_currency` | `"money"` | An amount in another currency, cryptocurrencies included. | Frankfurter, ExchangeRate-API, Coinbase, CoinGecko |
+| `get_quote` | `"money"` | The price of a share, fund, index, commodity or cryptocurrency, with the day's change and range. | Yahoo Finance, Coinbase |
+| `get_scores` | `"scores"` | Scores, schedules and standings of a league or a team. | ESPN |
+
+A tool that needs a place and is given none uses the user's place. A place in words goes
+through the place search (Open-Meteo, then Nominatim, then Photon). A postal code of digits gets
+its town from Open-Meteo and its own point from Nominatim, or from Zippopotam where Nominatim's
+point is missing or lies in another town. A state of the United States, a province of Canada, a
+state of Australia or a nation of the United Kingdom named by itself is answered by its largest
+city, and the result says so.
+
+**Settings** (`GET` / `PUT /api/settings`):
+
+| Setting | Values | Default | Who may change it |
+|---|---|---|---|
+| `liveInfo` | bool: the tools above are offered, and Oracle may find the user's place | `true` | the PC |
+| `location` | `"auto"`: the town of the PC's internet connection, as one of five public services sees it. `"manual"`: `locationPlace`. `"off"`: not known, the model asks. | `"auto"` | the PC |
+| `locationPlace` | a city, an address or a postal code, at most 120 characters, one line | `""` | the PC |
+| `units` | `"auto"` (by the country the user is in: °F and miles in the United States and the few other countries that use them, °C and miles in the United Kingdom, °C and kilometers elsewhere), `"us"`, `"metric"` | `"auto"` | any device |
+
+A `PUT` with a value outside these gets `400` with a plain sentence. Changing any of the first
+three makes Oracle look the place up again in the background.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/live/status` | `LiveStatus`, below. Any device. Also the moment Oracle looks the place up again when what it knows is old (never while a reply waits). |
+| POST | `/api/live/locate` | PC only. `{}` → `LiveStatus` after finding the place afresh ("Check again"): answers kept from a moment ago are not reused. |
+
+```json
+{"enabled": true, "mode": "auto", "place": "Chicago, Illinois, United States", "ok": true,
+ "message": "Found from this computer's internet connection. It is approximate.",
+ "at": "2026-12-20T10:00:00+00:00", "looking": false, "unitsNow": "°F and miles"}
+```
+
+`enabled` is the setting `liveInfo`; `mode` the setting `location`; `place` the place in use
+(`""` = none) and `ok` whether there is one; `message` one plain sentence about it, worded for
+the reader (the PC's own page reads "this computer", another device "the computer running
+Oracle"); `at` when it was found (`""` = never); `looking` while Oracle is finding it;
+`unitsNow` the units in use (`"°F and miles"`, `"°C and kilometers"` or `"°C and miles"`). The
+automatic place is not used when its time zone differs from the PC's clock, and `message` says
+so. One place serves every device: a paired device has no control over it.
+
+**In a reply.** The model is told where the user is in the system message (and that it is
+approximate when it was found automatically, and that the user may be somewhere else when the
+newest message came from another device). A lookup is a `Step` like any other:
+
+```json
+{"id": "s1", "kind": "weather", "tool": "get_weather", "status": "done", "title": "Checked the weather",
+ "detail": "Chicago", "result": "28°F · Open-Meteo", "ms": 640, "at": 212}
+```
+
+Its sources are `Source` entries of `kind` `"web"` with an address a person can open (the
+forecast's page, the place on openstreetmap.org, the route on the map, the article, the
+league's page), numbered with the reply's other sources. A reply that only has these tools and
+Oracle's own (2.6) is an ordinary reply: the model's own sampling, the whole context.
+
+A lookup that did not work has `status: "error"` and `error` (a plain sentence). When the reason
+was the internet or the service (not a place nobody knows or a question it can't use) the step
+also carries `"outage": true`. For a kind of lookup that was tried and never worked in the
+reply, `stepsSummary` reads `Couldn't check the weather` (`Couldn't look for places`, `Couldn't
+read the news`, `Couldn't check the time`, `Couldn't get directions`, `Couldn't convert
+currency`, `Couldn't look up a price`, `Couldn't check the scores`) where `Checked the weather`
+would stand, and `notices` gains one line: `The weather lookup didn't work this time, so this
+answer comes from what the model already knows.` (`… didn't work this time.` when the reply
+did look something else up; `Some live lookups …` for more than one kind). An older app shows
+these steps as generic steps and the notice as any other.
+
+What is asked is never written to the log: no place, no coordinates, no question. With the
+environment variable `ORACLE_NO_LIVE_INFO` set (to anything) no service is asked at all and
+every lookup ends as if there were no connection; Oracle's own tests run that way.
 
 ## Lessons (2.7)
 

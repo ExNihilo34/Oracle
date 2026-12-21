@@ -523,7 +523,7 @@ class App:
         self.live = live_mod.Live()
         self.locator = live_mod.Locator(
             self.live.geo, settings=lambda: self.config.get()["settings"], load=self.toolstate.location,
-            save=self.toolstate.set_location, on_change=self._emit)
+            save=self.toolstate.set_location, on_change=self._emit, country=lambda: self._region())
         self._pc_region: Optional[str] = None  # the country this computer is set to; read when first needed
         if not self.testing:
             self.toolkit.live = self._live_tools

@@ -23,6 +23,7 @@ from oracle.tools import live as lt
 from oracle.tools.live import ConvertCurrencyTool, GetNewsTool, GetQuoteTool, GetScoresTool, GetTimeTool, GetWeatherTool
 from tests.fakes_live import (
     BING_NEWS,
+    GOOGLE_NEWS_SEARCH,
     LIVE_NOW,
     OM_CHICAGO,
     PLACE_CHICAGO,
@@ -33,11 +34,16 @@ from tests.fakes_live import (
     after,
     bing_feed,
     bing_item,
+    espn_standings,
     fetcher,
+    google_feed,
+    google_item,
     inside,
     live_kit,
+    osm_postcode,
     run_live,
     weather_web,
+    zippopotam,
 )
 
 TOKYO = Place(name="Tokyo", lat=35.6895, lon=139.6917, country="Japan", country_code="JP", timezone="Asia/Tokyo")
@@ -144,12 +150,11 @@ async def test_the_users_own_time() -> None:
         result = await run_live(GetTimeTool, live_kit(_clock_world()), args)
         assert result.text == "The user's own clock says 4:30 PM on Sunday, 20 December 2026 (UTC-6)."
         assert (result.ok, result.summary) == (True, "4:30 PM")
-    # Nobody knows where the user is: "here" still has a clock, but no words at all are a call without a place.
-    here = await run_live(GetTimeTool, live_kit(_clock_world(), here=None), {"place": "here"})
-    assert here.text.startswith("The user's own clock says 4:30 PM")
-    empty = await run_live(GetTimeTool, live_kit(_clock_world(), here=None), {})
-    assert empty.text == 'get_time needs a place or a time zone, for example {"place": "Tokyo"}.'
-    assert (empty.ok, empty.invalid) == (False, True)
+    # Nobody knows where the user is: their clock still tells the time, with or without the word "here".
+    for args in ({"place": "here"}, {}):
+        nowhere = await run_live(GetTimeTool, live_kit(_clock_world(), here=None), args)
+        assert nowhere.text == "The user's own clock says 4:30 PM on Sunday, 20 December 2026 (UTC-6)."
+        assert (nowhere.ok, nowhere.invalid) == (True, False)
 
 
 async def test_a_place_without_a_zone_is_looked_up_and_one_nobody_knows_is_said() -> None:
@@ -323,6 +328,27 @@ async def test_a_cryptocurrency_trades_at_all_hours_and_an_index_is_no_money() -
     assert inside(index) == ("[1] ^GSPC (S&P 500), index: 6,000.00 points, unchanged on the previous close. Price "
                              "of today, 4:29 PM (the user's time).")
     assert index.sources[0]["url"] == "https://finance.yahoo.com/quote/%5EGSPC" and index.summary == "6,000.00 points"
+
+
+async def test_a_rate_between_two_currencies_is_told_to_its_fourth_place() -> None:
+    """"1.07" for the euro in dollars would hide a whole day's move."""
+    world = LiveWorld()
+    world.quotes = {
+        "eurusd=x": Quote(symbol="EURUSD=X", name="EUR/USD", price=1.0712, currency="USD", change=0.0023,
+                          change_pct=0.2152, previous_close=1.0689, day_low=1.069, day_high=1.073, year_low=1.0181,
+                          year_high=1.1214, exchange="CCY", kind="currency", at=int(LIVE_NOW.timestamp()) - 60,
+                          service="yahoo"),
+        "usdjpy=x": Quote(symbol="USDJPY=X", name="USD/JPY", price=157.234, currency="JPY", change=-0.451,
+                          change_pct=-0.286, previous_close=157.685, exchange="CCY", kind="currency",
+                          at=int(LIVE_NOW.timestamp()) - 60, service="yahoo")}
+    euro = await run_live(GetQuoteTool, live_kit(world), {"symbol": "EURUSD=X"})
+    assert inside(euro) == ("[1] EURUSD=X (EUR/USD), CCY, currency: 1.0712 USD, up 0.0023 (+0.22%) on the previous "
+                            "close of 1.0689. Day's range 1.0690 to 1.0730. 52-week range 1.0181 to 1.1214. Price of "
+                            "today, 4:29 PM (the user's time).")
+    assert euro.summary == "1.0712 USD"
+    yen = await run_live(GetQuoteTool, live_kit(world), {"symbol": "USDJPY=X"})
+    assert inside(yen) == ("[1] USDJPY=X (USD/JPY), CCY, currency: 157.23 JPY, down 0.45 (-0.29%) on the previous "
+                           "close of 157.69. Price of today, 4:29 PM (the user's time).")
 
 
 async def test_several_prices_in_one_call_and_what_is_said_of_the_ones_without() -> None:
@@ -658,6 +684,49 @@ async def test_standings_as_each_sport_counts() -> None:
     ]
 
 
+def _afc(*seeds: tuple[str, str, str, str, str]) -> list[Row]:
+    return [Row(team, (("wins", wins), ("losses", losses), ("ties", "0"), ("gamesBehind", behind),
+                       ("streak", streak))) for team, wins, losses, behind, streak in seeds]
+
+
+async def test_a_table_in_playoff_seeding_order_says_so() -> None:
+    """A conference in the order of its playoff seeds puts a division's leader above teams that
+    have won more: said once, or a careful reader takes the table for a mistake."""
+    seeded = Table(league=NFL, url="https://www.espn.com/nfl/standings", orders=["seed", "seed"], groups=[
+        ("American Football Conference", _afc(("East First", "12", "2", "-", "W6"), ("North First", "8", "6", "4", "-"),
+                                              ("East Second", "11", "3", "1", "L1"))),
+        ("National Football Conference", _afc(("West First", "10", "4", "0", "W1")))])
+    result = await run_live(GetScoresTool, live_kit(_scores_world(table=seeded)), {"league": "NFL standings"})
+    assert inside(result).split("\n") == [
+        "NFL standings (ESPN)",
+        "(In playoff seeding order, which is not always the order of the records.)",
+        "American Football Conference:",
+        "1. East First: 12-2 (streak W6)",
+        "2. North First: 8-6 (4 games behind)",  # (a streak the service shows as "-" is none)
+        "3. East Second: 11-3 (1 game behind, streak L1)",
+        "National Football Conference:",
+        "1. West First: 10-4 (streak W1)",  # ("0" games behind is the leader)
+    ]
+
+
+async def test_a_table_in_the_order_of_its_places_needs_no_word_about_it() -> None:
+    for orders in (["rank", "rank"], ["", ""], []):
+        ranked = Table(league=NFL, url="https://www.espn.com/nfl/standings", orders=orders, groups=[
+            ("East", _afc(("A", "12", "2", "-", "-"))), ("West", _afc(("B", "10", "4", "-", "-")))])
+        result = await run_live(GetScoresTool, live_kit(_scores_world(table=ranked)), {"league": "NFL standings"})
+        assert inside(result).split("\n") == ["NFL standings (ESPN)", "East:", "1. A: 12-2", "West:", "1. B: 10-4"]
+
+
+async def test_only_the_groups_that_came_with_their_seeds_say_so() -> None:
+    mixed = Table(league=NFL, url="https://www.espn.com/nfl/standings", orders=["seed", "", "rank"], groups=[
+        ("East", _afc(("A", "8", "6", "-", "-"), ("B", "11", "3", "-", "-"))),
+        ("West", _afc(("C", "10", "4", "-", "-"))), ("South", _afc(("D", "9", "5", "-", "-")))])
+    result = await run_live(GetScoresTool, live_kit(_scores_world(table=mixed)), {"league": "NFL standings"})
+    assert inside(result).split("\n") == [
+        "NFL standings (ESPN)", "East (in playoff seeding order):", "1. A: 8-6", "2. B: 11-3", "West:", "1. C: 10-4",
+        "South:", "1. D: 9-5"]
+
+
 async def test_a_long_table_ends_with_how_many_teams_are_left() -> None:
     big = Table(league=NFL, url="https://www.espn.com/nfl/standings", groups=[
         (f"Conference {i}", [Row(f"Team {i}-{j}", (("wins", "5"), ("losses", "5"))) for j in range(8)])
@@ -843,6 +912,11 @@ async def test_the_question_that_started_this_the_weather_by_a_postal_code() -> 
     the internet is made up."""
     web = weather_web(days=3)
     web.on(geo.OPEN_METEO_GEOCODE, {"results": [OM_CHICAGO]}, name="60601")
+    # (As the real services answered for this code: the map has it in a village 14 km to the
+    # west, which is not believed; Zippopotam has it in the Loop.)
+    web.on(geo.NOMINATIM_SEARCH, [osm_postcode("60601", 41.8364, -87.8139, village="Riverside",
+                                               municipality="Riverside Township", county="Cook County")])
+    web.on("https://api.zippopotam.us/us/60601", zippopotam("60601", 41.8858, -87.6181))
     kit = live_kit(Live(fetcher(web)), here=None, region="US")
     result = await run_live(GetWeatherTool, kit, {"place": "60601"})
     lines = inside(result).split("\n")
@@ -854,13 +928,36 @@ async def test_the_question_that_started_this_the_weather_by_a_postal_code() -> 
     assert result.ok and result.sources[0]["site"] == "open-meteo.com" and result.summary == "28°F · Open-Meteo"
     assert after(result)[-1] == "When you use this in your answer, cite it like [1]."
     hosts = set(web.hosts())
-    assert hosts == {"geocoding-api.open-meteo.com", "api.open-meteo.com", "air-quality-api.open-meteo.com",
-                     "api.weather.gov"}
-    # What left the PC: the postal code to the place finder, and the point rounded to about a kilometre.
-    (place_request,) = web.to("geocoding-api.open-meteo.com")
-    assert place_request["query"]["name"] == "60601"
+    assert hosts == {"geocoding-api.open-meteo.com", "nominatim.openstreetmap.org", "api.zippopotam.us",
+                     "api.open-meteo.com", "air-quality-api.open-meteo.com", "api.weather.gov"}
+    # What left the PC: the postal code to the three place finders, and the code's own point rounded
+    # to about a kilometre to the weather services.
+    (town, point, second) = web.requests[:3]
+    assert (town["query"]["name"], point["query"]["postalcode"]) == ("60601", "60601")
+    assert second["url"] == "https://api.zippopotam.us/us/60601"
     for request in web.to("api.open-meteo.com") + web.to("air-quality-api.open-meteo.com"):
-        assert (request["query"]["latitude"], request["query"]["longitude"]) == ("41.88", "-87.63")
+        assert (request["query"]["latitude"], request["query"]["longitude"]) == ("41.89", "-87.62")
+
+
+async def test_a_conference_through_the_real_table_reader() -> None:
+    """As the service sends an NFL conference: division by division, each row with its seed."""
+    def row(team: str, seed: str, wins: str, losses: str) -> tuple[str, dict[str, str]]:
+        return team, {"playoffSeed": seed, "wins": wins, "losses": losses, "ties": "0", "gamesBehind": "-",
+                      "streak": "W1"}
+
+    web = FakeNet().on("https://site.api.espn.com/apis/v2/sports/football/nfl/standings", espn_standings({
+        "American Football Conference": [row("East First", "1", "12", "2"), row("East Second", "3", "11", "3"),
+                                         row("North First", "2", "8", "6")],
+        "National Football Conference": [row("West Second", "2", "9", "5"), row("West First", "1", "10", "4")]}))
+    result = await run_live(GetScoresTool, live_kit(Live(fetcher(web))), {"league": "NFL", "show": "standings"})
+    assert inside(result).split("\n") == [
+        "NFL standings (ESPN)",
+        "(In playoff seeding order, which is not always the order of the records.)",
+        "American Football Conference:",
+        "1. East First: 12-2 (streak W1)", "2. North First: 8-6 (streak W1)", "3. East Second: 11-3 (streak W1)",
+        "National Football Conference:",
+        "1. West First: 10-4 (streak W1)", "2. West Second: 9-5 (streak W1)"]
+    assert web.hosts() == ["site.api.espn.com"] and result.summary == "5 teams · ESPN"
 
 
 async def test_the_news_through_the_real_feed_reader() -> None:
@@ -876,4 +973,20 @@ async def test_the_news_through_the_real_feed_reader() -> None:
         "[2] An older story", "    Example Magazine · 2 Nov 2026"]
     assert [s["url"] for s in result.sources] == ["https://news.example.com/2026/router-mode",
                                                   "https://magazine.example.org/older"]
-    assert web.requests[0]["query"]["q"] == "llama.cpp router" and web.hosts() == ["www.bing.com"]
+    # (Two headlines are few: Google News was asked as well, and here it had nothing to add.)
+    assert web.requests[0]["query"]["q"] == "llama.cpp router" and web.hosts() == ["www.bing.com", "news.google.com"]
+    assert result.summary == "2 headlines · Bing News"
+
+
+async def test_news_from_two_services_names_them_both() -> None:
+    web = FakeNet().on(BING_NEWS, bing_feed(bing_item("Router mode arrives", "https://news.example.com/router",
+                                                      when="Sun, 20 Dec 2026 19:27:00 GMT")))
+    web.on(GOOGLE_NEWS_SEARCH, google_feed(google_item("A second look at router mode", source="Example Times",
+                                                       site="https://times.example.com",
+                                                       when="Sun, 20 Dec 2026 20:27:00 GMT")))
+    result = await run_live(GetNewsTool, live_kit(Live(fetcher(web)), web=True), {"topic": "llama.cpp router"})
+    lines = inside(result).split("\n")
+    assert lines[0] == 'News about "llama.cpp router" (Bing News and Google News, Sunday, 20 December 2026)'
+    assert [line for line in lines if line.startswith("[")] == ["[1] Router mode arrives",
+                                                                "[2] A second look at router mode"]
+    assert result.summary == "2 headlines · Bing News and Google News"

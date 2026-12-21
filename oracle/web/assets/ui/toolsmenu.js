@@ -22,7 +22,7 @@ export const TOOLS_TIP = 'Add pictures and tools';
 const NO_PICTURES = "This model can't see pictures.";
 const WEB_MASTER_OFF = 'Web search is turned off in Settings → Tools.';
 const NO_TOOLS = "This model can't use tools.";
-export const WEB_NOTE = 'The words the model searches for go to a search service (DuckDuckGo or Startpage unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC.';
+export const WEB_NOTE = 'The words the model searches for go to a search service (Startpage or DuckDuckGo unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC.';
 const WEB_NOTE_PHONE = 'The PC does the searching.';
 
 /** Does this PC's Oracle have tools at all (Status.features)? */

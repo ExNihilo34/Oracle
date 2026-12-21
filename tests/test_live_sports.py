@@ -128,6 +128,30 @@ async def test_the_scoreboard_of_a_league() -> None:
     assert request["path"] == "/apis/site/v2/sports/football/nfl/scoreboard" and request["query"] == {}
 
 
+@pytest.mark.parametrize(("part", "week", "said"), [
+    (2, 15, "Week 15"),
+    (1, 2, "preseason Week 2"),
+    # The weeks are counted anew after the regular season: the bowl games and the playoffs begin
+    # with a "Week 1" that would read as the first week of September.
+    (3, 1, "the postseason"),
+    (3, 4, "the postseason"),
+    (14308, 7, "Week 7"),  # (a number that names no part: the week as it is)
+])
+def test_a_football_week_says_which_part_of_the_season_it_is(part: int, week: int, said: str) -> None:
+    assert sports.read_board(espn_board([FINAL], week=week, part=part), NFL).week == said
+    assert sports.read_board(espn_board([FINAL], week=week, part=part), league_for("college football")).week == said
+    # Only football counts its season in weeks.
+    assert sports.read_board(espn_board([FINAL], week=week, part=part), NBA).week == ""
+
+
+def test_a_week_without_a_season_around_it_is_still_a_week() -> None:
+    for season in (None, "junk", [], {}, {"type": "3"}, {"type": True}):
+        answer = {**espn_board([FINAL], week=3), "season": season}
+        assert sports.read_board(answer, NFL).week == "Week 3"
+    for week in (None, "junk", {}, {"number": "3"}, {"number": True}, {"number": 3.5}):
+        assert sports.read_board({**espn_board([FINAL], part=3), "week": week}, NFL).week == ""
+
+
 async def test_a_day_and_what_a_league_needs_besides() -> None:
     web = FakeNet().on(ESPN, espn_board([], week=None, day="2026-12-19"))
     board = await Sports(fetcher(web)).scores(NBA, day=date(2026, 12, 20))
@@ -474,6 +498,68 @@ def test_a_table_inside_a_table_and_a_table_without_rows() -> None:
     assert len(sports.read_table(long, NFL).groups[0][1]) == sports.MAX_ROWS
     for nothing in (None, [], {}, {"children": []}, {"standings": {"entries": []}}):
         assert sports.read_table(nothing, NFL) is None
+
+
+def test_a_group_is_put_in_the_order_its_rows_say() -> None:
+    # A soccer conference comes in no order at all; every row says its place in the table.
+    mls = espn_standings({"Eastern Conference": [("Team C", {"rank": "3", "points": "40"}),
+                                                  ("Team A", {"rank": "1", "points": "55"}),
+                                                  ("Team B", {"rank": "2", "points": "50"})],
+                          "Western Conference": [("Team E", {"rank": "2"}), ("Team D", {"rank": "1"})]}, name="MLS")
+    table = sports.read_table(mls, league_for("mls"))
+    assert [[row.team for row in rows] for _name, rows in table.groups] == [["Team A", "Team B", "Team C"],
+                                                                            ["Team D", "Team E"]]
+    assert (table.orders, table.order, table.order_of(1), table.order_of(2)) == (["rank", "rank"], "rank", "rank", "")
+    # An NFL conference comes division by division; every row says its seed for the playoffs,
+    # where the leaders of the divisions come before teams with better records.
+    afc = espn_standings({"American Football Conference": [
+        ("East First", {"playoffSeed": "1", "wins": "12", "losses": "2"}),
+        ("East Second", {"playoffSeed": "5", "wins": "11", "losses": "3"}),
+        ("East Third", {"playoffSeed": "12", "wins": "4", "losses": "10"}),
+        ("North First", {"playoffSeed": "4", "wins": "8", "losses": "6"}),
+        ("North Second", {"playoffSeed": "6", "wins": "8", "losses": "6"}),
+        ("South First", {"playoffSeed": "2", "wins": "10", "losses": "4"}),
+        ("West First", {"playoffSeed": "3", "wins": "9", "losses": "5"}),
+        ("West Second", {"playoffSeed": "10", "wins": "6", "losses": "8"})]})
+    table = sports.read_table(afc, NFL)
+    assert [row.team for row in table.groups[0][1]] == ["East First", "South First", "West First", "North First",
+                                                        "East Second", "North Second", "West Second", "East Third"]
+    assert (table.orders, table.order) == (["seed"], "seed")
+    # The place in the table goes before the seed where a row says both.
+    both = espn_standings({"All": [("Second", {"rank": "2", "playoffSeed": "1"}),
+                                   ("First", {"rank": "1", "playoffSeed": "2"})]})
+    assert ([row.team for row in sports.read_table(both, NFL).groups[0][1]], sports.read_table(both, NFL).order) \
+        == (["First", "Second"], "rank")
+
+
+@pytest.mark.parametrize("places", [
+    ("2", "2", "1"),  # one place said twice
+    ("1", "", "2"),  # a row that does not say its place
+    ("1", "0", "2"),  # before the season every team is "0"
+    ("1", "2nd", "3"),
+    ("1", "-", "2"),
+    ("0", "0", "0"),
+])
+def test_a_group_whose_rows_do_not_say_where_they_stand_stays_as_it_came(places: tuple[str, ...]) -> None:
+    for field_name in ("rank", "playoffSeed"):
+        answer = espn_standings({"All": [(f"Team {i}", {"wins": "1", field_name: place} if place else {"wins": "1"})
+                                         for i, place in enumerate(places)]})
+        table = sports.read_table(answer, NFL)
+        assert [row.team for row in table.groups[0][1]] == ["Team 0", "Team 1", "Team 2"]
+        assert (table.orders, table.order) == ([""], "")
+
+
+def test_groups_put_in_order_in_different_ways_are_told_apart() -> None:
+    answer = espn_standings({"Seeded": [("B", {"playoffSeed": "2"}), ("A", {"playoffSeed": "1"})],
+                             "As sent": [("Y", {"wins": "1"}), ("X", {"wins": "9"})],
+                             "Ranked": [("N", {"rank": "2"}), ("M", {"rank": "1"})]})
+    table = sports.read_table(answer, NFL)
+    assert [[row.team for row in rows] for _name, rows in table.groups] == [["A", "B"], ["Y", "X"], ["M", "N"]]
+    # No one word is true of the whole table, so it has none; each group keeps its own.
+    assert (table.orders, table.order) == (["seed", "", "rank"], "")
+    assert [table.order_of(at) for at in (-1, 0, 1, 2, 3)] == ["", "seed", "", "rank", ""]
+    # A table made by hand says nothing about its order.
+    assert sports.Table(league=NFL, groups=[("", [Row("A")])]).order == ""
 
 
 async def test_a_league_without_a_table() -> None:

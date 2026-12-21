@@ -393,29 +393,35 @@ prompt: the caller wraps it.
 ## oracle/websearch.py
 Web search without keys or accounts: the search services, the order they are tried in, manners.
 ```python
-HONEST_UA     # "Mozilla/5.0 (compatible; OracleLocalAI/<major.minor>; +https://github.com/...)"
-BROWSER_UA    # a current browser's string; bring it up to date at a release
-SEARCH_BROWSER_UA = True     # DuckDuckGo and Mojeek are asked with BROWSER_UA (see below)
+HONEST_UA     # "Mozilla/5.0 (compatible; OracleLocalAI/<major.minor>; +https://github.com/...)": the only name
+LIMITED_IDS = ("bing-news", "wikipedia")                     # the last resort
 Hit(title, url, snippet)                                     # outside text, as the service gave it
-SearchOutcome(hits, provider_id, provider_name, wikipedia_only)
+SearchOutcome(hits, provider_id, provider_name, wikipedia_only, limited)
 class SearchBlocked(Exception); class SearchFailed(Exception)   # .connect, .sentence
 class SearchUnavailable(Exception)                              # .message (the sentence), .offline
 class Search:
-    def __init__(self, *, session_factory=None, searxng_url=None, clock=time.monotonic, ...)
+    def __init__(self, *, session_factory=None, searxng_url=None, clock=time.monotonic, providers=None, ...)
     async def search(self, query, *, count=5, lang="en") -> SearchOutcome   # raises SearchUnavailable
     def health(self) -> list[schema.WebProvider]
     def offline(self) -> bool
     async def test(self) -> list[schema.WebProvider]             # "Test search"; costs no search
     async def probe(self, save_dir: Path | None = None) -> list[dict]
     async def close(self) -> None
+class Startpage, DuckDuckGoLite, DuckDuckGo, Mojeek, BingNews, Wikipedia, SearXNG   # one request, one reading
 def clean_query(text) -> str         # one line, 200 characters, no leading "!bang" or "\"
 def guarded_session() -> aiohttp.ClientSession    # netguard.make_session with HONEST_UA
-parse_duckduckgo(html), parse_mojeek(html) -> list[Hit] | None    # None: a block page or unreadable
-parse_searxng(obj), parse_wikipedia(obj, lang) -> list[Hit]       # ValueError: not such an answer
+parse_duckduckgo(html), parse_mojeek(html), parse_startpage(html) -> list[Hit] | None   # None: a block page or unreadable
+startpage_form(html) -> dict | None                               # the hidden fields of its search form
+parse_bing_news(body), parse_searxng(obj), parse_wikipedia(obj, lang) -> list[Hit]      # ValueError: not such an answer
 ```
-* **Order:** the owner's SearXNG (only when `searxng_url()` gives an address; a plain session,
-  JSON only, no redirect, never rests, and its failures come with a sentence of their own), then
-  DuckDuckGo's no-JavaScript page (a form POST, first page only), Mojeek's page, Wikipedia's API.
+* **Order (3.2):** the owner's SearXNG (only when `searxng_url()` gives an address; a plain
+  session, JSON only, no redirect, never rests, and its failures come with a sentence of their
+  own), then the search pages: Startpage (its home page, then the form that page holds, with
+  the token it hands out; no cookie is kept), DuckDuckGo's light page, DuckDuckGo's
+  no-JavaScript page (form POSTs, first page only), Mojeek's page. When no search page answers,
+  the last resort: Bing News' feed and Wikipedia's API are asked together, their hits are told
+  in turn, and the outcome is `limited` (the tool, the step and a notice say so; it is kept for
+  2 minutes only, not 10).
 * **Four outcomes per service:** results; really none (its own marker: an answer, nobody else is
   asked); blocked (a block page, a refusing status, a redirect to another host): it rests 30
   minutes; failed (no connection, too slow, unreadable): no rest. When every internet service
@@ -423,13 +429,17 @@ parse_searxng(obj), parse_wikipedia(obj, lang) -> list[Hit]       # ValueError: 
 * **Manners:** 2 s between two requests to one service, 30 searches an hour for the PC, the same
   question within 10 minutes is answered from memory (50 answers). At most 5 results, one per site
   where possible, each address through `netguard.check_url`.
-* **User-Agent:** the two search pages get a browser's string, because by every account they turn
-  other programs away; nothing else imitates a browser (no cookies, no extra headers). Wikipedia,
-  SearXNG and every page that is read get `HONEST_UA`. `Search.probe` asks both pages with both
-  names, so the owner's test report shows whether the honest one would do.
-* `DuckDuckGo`, `Mojeek`, `Wikipedia` take their address as a second argument, so tests point them
-  at a local server. `parse_duckduckgo` reads the known class names first and falls back to every
-  link that carries its target in a `uddg` parameter, so a redesign of the page is not urgent.
+* **User-Agent: one name.** Every service, the search pages included, gets `HONEST_UA`; there
+  is no browser string in the module and no header that claims a page Oracle did not come from
+  (Startpage's form is really sent from its home page, so that request says so). Pages made
+  for browsers may refuse a program: tried from a home connection in December 2026, Startpage
+  answered every time and DuckDuckGo's two pages and Mojeek never did, which is why Startpage
+  goes first and the others simply rest. Until 3.1 the two pages of that time were asked with a
+  browser's string; they refused it all the same. `Search.probe` asks each service once and
+  reports status, results and whether it refused; a refusal starts the usual rest.
+* Each service class takes its address as a second argument, so tests point them at a local
+  server. `parse_duckduckgo` reads the known class names first and falls back to every link that
+  carries its target in a `uddg` parameter, so a redesign of the page is not urgent.
 * Queries and addresses are never logged. Results are outside text: `oracle.tools.web` wraps them.
 
 ## oracle/tools/web.py
@@ -500,7 +510,8 @@ class Toolkit:
 def in_test_mode(environ=None) -> bool;  def make_test_tools() -> list[Tool];  def canned_web() -> (Search, pages)
 ```
 * **Which tools:** `web_search` and `read_page` when the chat's switch (`Chat.tools.web`) and the
-  setting `webSearch` are both on and the loaded model can call tools; otherwise none. A model that
+  setting `webSearch` are both on and the loaded model can call tools; otherwise none. (Oracle's
+  own tools of 2.6 and the live tools of 3.2 need no switch in the chat: see their sections.) A model that
   can't (or a llama.cpp too old to say) gives `NOTICE_TOOLS_SKIPPED`. `force="web_search"` makes
   the first step a search when the web tools are offered.
 * **Budgets** (design 2.5): `prompt.budgets(n_ctx, fixed=F, user=U, ...)` with F the chat's system
@@ -891,12 +902,114 @@ both unless marked `@pytest.mark.oracle26` (tests/conftest.py). The web app's pa
 `assets/ui/ownstate.js` (pure), `assets/ui/reminders.js`, the code step in `steps.js` and the
 text search in `sidebar.js`.
 
+## oracle/live/, oracle/feeds.py, oracle/tools/live.py  (3.2)
+Live information: what a model can look up in an ordinary chat without a web search, and where
+the user is. `docs/LIVE.md` is the user's guide (every service and what it is sent);
+`docs/API.md` ("Live information (3.2)") has the settings, the two routes and the step record.
+```python
+# oracle/live/__init__.py
+class Live:                      # every service on one Fetcher; one for the whole PC (App.live)
+    net: Fetcher; geo: Geo; weather: WeatherService; maps: Maps; money: Money; sports: Sports; news: News
+    async def close(self) -> None
+# oracle/live/net.py
+class LiveError(Exception)       # .kind: "offline" | "blocked" | "limit" | "notfound" | "failed"; .service; .detail
+SERVICES: dict[str, Service]     # id -> Service(id, name, pace, hourly, rest)
+class Fetcher:
+    def __init__(self, *, session_factory=None, fetch=None, clock=time.monotonic, sleep=asyncio.sleep)
+    async def get(self, service_id, url, *, params=None, ttl=0.0, ...) -> Answer    # .status, .body, .json(), .text()
+    async def get_json(self, service_id, url, **kwargs) -> Any
+    def resting(self, service_id) -> bool; def last(self, service_id) -> str; def forget(self) -> None
+# oracle/live/geo.py
+Place(name, lat, lon, locality, region, country, country_code, timezone, kind, postcode, detail, source, instead_of)
+class Geo:
+    async def geocode(self, text, *, near: Place | None = None, country: str = "") -> Place
+    async def reverse(self, lat, lon, *, fallback=False) -> Place
+    async def locate_ip(self) -> Place
+    async def timezone_of(self, place) -> str
+class Locator:
+    def __init__(self, geo, *, settings, load=None, save=None, on_change=None, country=None, ...)
+    def current(self) -> Place | None          # never waits
+    def status(self, *, here=True) -> dict     # mode, place, message, ok, at, looking
+    def kick(self) -> None                     # look in the background when what is known is old
+    async def settle(self, timeout=8.0) -> Place | None
+    async def refresh(self, *, force=False) -> dict
+# oracle/live/weather.py, maps.py, money.py, sports.py, news.py
+WeatherService.weather(place, *, days=5) -> Weather       # now, hours, days, air, alerts
+Maps.nearby(what, centre, *, limit=8) -> Nearby           # spots (nearest first), radius_km, picked, exact, sample
+Maps.route(origin, destination, mode="drive") -> Route    # metres, seconds, steps, summary; mode in MODES
+plan_of(what) -> Plan | None                              # a kind, a kind narrowed by a word, or a name
+Money.rate(base, quote) -> Rate; Money.quote(text) -> Quote; currency_code(words) -> str
+Sports.scores(league, *, day=None) -> Board; Sports.team(words, *, league=None) -> TeamReport
+Sports.standings(league) -> Table; league_for(words) -> League | None
+News.headlines(topic="", *, country="", limit=8, ...) -> NewsFeed
+# oracle/live/region.py and oracle/feeds.py
+pc_region() -> str                                        # the country the computer is set to ("" unknown); no network
+read_rss(body) -> list[FeedItem]; web_address(url) -> str; bing_target(link) -> str
+# oracle/tools/live.py
+TOOL_NAMES; CORE_TOOLS = ("get_weather", "find_places", "get_news", "get_time"); PER_TOOL
+LiveKit(live, here, here_exact, units, region, web, now, zone, find_here)
+def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
+```
+* **One door to the internet.** Every request goes through `Fetcher.get`: pacing per service
+  (Nominatim one a second), an hourly limit of Oracle's own, a rest after a 403 or 429 (15
+  minutes, 30 for some), and a memory of recent answers (the caller says how long an answer is
+  good). It uses `netguard.make_session` and `netguard.fetch`, so nothing can reach this PC, the
+  home network or Tailscale, and it carries `websearch.HONEST_UA` and nothing else that
+  identifies the PC. `ORACLE_NO_LIVE_INFO` (set to anything) keeps the real network unasked;
+  Oracle's own tests set it and give a `Fetcher` a made-up `fetch` (`tests/fakes_live.py`).
+* **Words to a place** (`Geo.geocode`): Open-Meteo's geocoder first (it tells the time zone),
+  then Nominatim, then Photon; "Paris, Texas" and "Austin TX" are read, and a place of the same
+  name near the user wins over a far one of similar size. A postal code of digits gets its town
+  and time zone from Open-Meteo (which puts every code at its town's centre) and its own point
+  from Nominatim's structured search; that point is believed when it lies in the same town or
+  within 5 km of its centre, else Zippopotam is asked, else the town's centre stands. The user's
+  country is tried first. A state, province or UK nation named alone is answered by its largest
+  city from a built-in table (75 entries), with `Place.instead_of` naming what was asked; a
+  town of the same name near the user, or a country of that name seen from abroad, wins.
+* **Where the user is** (`Locator`): `"auto"` asks up to five services which town the PC's
+  internet address is in (each gets nothing but the request), drops an answer whose time zone
+  differs from the PC's clock, and keeps what it found between starts (`config.ToolState`
+  key `location`). `"manual"` geocodes `locationPlace`. A reply never waits for it: `kick()`
+  looks in the background, and a tool that needs the place waits a moment through `settle()`.
+* **Places nearby** (`Maps.nearby`): Nominatim's "nearest of a kind" search (details such as
+  opening hours, about 11 km far) and Photon's reverse search by tag (in order of distance, 50
+  km far) are asked together and put together; a kind narrowed by a word is picked from the
+  nearest of the kind by cuisine, diet tags, name, brand or hours; a name is asked of both, and
+  the places called exactly that come first (`Nearby.exact`). Overpass is not used.
+* **Routes** (`Maps.route`, `read_route`): OSRM's steps become told turns. A wordless step
+  joins the one before; a ferry or car train is a step of its own with its own length; runs of
+  turns along ways without a name (sidewalks on foot) fold into one line; a long way keeps its
+  first and last 3 turns, every crossing and its longest stretches, at most 20 lines.
+* **The tools** (`oracle/tools/live.py`) keep the rules of its module text: forgiving input,
+  the user's place for a call without one (never a guessed one), everything a service sent
+  inside one `wrap_untrusted` block with one closing line of Oracle's own, a source with an
+  address a person can open, failures said in one sentence (`ToolResult` with `outage=True` when
+  the internet or the service was the reason), and the user's units and clock. One call has 40
+  seconds for all its requests. Nothing that was asked is logged.
+* **Who gets them** (`oracle/toolkit.py`): an ordinary chat, a model that can call tools, the
+  setting `liveInfo`, and at least 12,000 tokens of context (`OWN_MIN_CTX`); under
+  `LIVE_FULL_CTX` (16,000) only `CORE_TOOLS`. When the definitions don't fit beside the rest of
+  the reply, the toolkit tries with fewer: all, the core four, Oracle's own alone, none. The
+  system message names the tools that are offered (`prompt.tools_section(live=...)`), and the
+  house text says where the user is (`prompt.location_note`: approximate when found
+  automatically, and that the user may be elsewhere when the message came from another device).
+* **When a lookup never worked** (`oracle/tools/prompt.py`): `step_notices` adds
+  `NOTICE_LIVE_FAILED` for a kind of lookup whose every try in the reply failed with an outage,
+  and the summary says `Couldn't check the weather` in place of `Checked the weather`
+  (`_LIVE_FAILED`; `web/assets/ui/steps.js` has the same list).
+* **The app** (`oracle/app.py`): `App.live`, `App.locator` (saved through `toolstate`),
+  `_live_tools` (the toolkit's `live` seam, builds a `LiveKit` per reply), `_where` (the
+  toolkit's `where` seam), `_region` (`pc_region()`, read once), `live_status(from_pc=)` and
+  `live_locate()` behind `GET /api/live/status` and `POST /api/live/locate` (PC only). A change
+  of `liveInfo`, `location` or `locationPlace` starts a fresh look. `stop()` closes the session.
+
 ## tools/websearch_probe.py
 `python tools/websearch_probe.py [--save FOLDER] [--searxng ADDRESS]`: `Search.probe` from the
-command line, one line per service and User-Agent (status, number of results, blocked or not), and
-what the answers mean for `SEARCH_BROWSER_UA`. `--save` keeps the raw answers; the search-page
-fixtures in `tests/fixtures/web/` are refreshed from them. By hand, from a home connection, never
-in CI. `ORACLE_LIVE_WEB=1 pytest tests/test_websearch.py -k live` runs the same as a test.
+command line, one line per service (status, number of results, blocked or not), then which
+pages refused Oracle's own name and whether a web search still works from this connection.
+`--save` keeps the raw answers (`startpage.html`, `bing-news.xml`, ...); the search-page fixtures
+in `tests/fixtures/web/` are refreshed from them. By hand, from a home connection, never in CI.
+`ORACLE_LIVE_WEB=1 pytest tests/test_websearch.py -k live` runs the same as a test.
 
 ## oracle/screen.py  (screen control, everything that needs no Windows)
 The model uses the PC's mouse and keyboard through the `computer` tool, one checked and confirmed

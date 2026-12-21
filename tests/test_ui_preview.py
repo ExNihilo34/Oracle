@@ -427,7 +427,7 @@ def test_plain_prompts_have_no_tool_script():
 async def test_web_status_and_the_pc_only_test(pc, device):
     st = await (await pc.get("/api/web/status")).json()
     assert st["enabled"] is True and [p["message"] for p in st["providers"]] == [
-        "DuckDuckGo Lite: working", "Startpage: working", "DuckDuckGo: working", "Mojeek: working",
+        "Startpage: working", "DuckDuckGo Lite: working", "DuckDuckGo: working", "Mojeek: working",
         "Bing News: not tried yet", "Wikipedia: not tried yet"]
     assert (await pc.post("/__preview/web?state=offline")).status == 200
     tested = await (await pc.post("/api/web/test", json={})).json()

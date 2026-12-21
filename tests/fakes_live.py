@@ -145,6 +145,25 @@ def nominatim_row(name: str, lat: float, lon: float, *, category: str = "place",
     return row
 
 
+def osm_postcode(code: str, lat: float, lon: float, **around: str) -> dict[str, Any]:
+    """A postal code as Nominatim's search answers ``postalcode=``. ``around``: the parts of its
+    address (``city``, ``suburb``, ``village``, ``county``, ``state``, ``country``, ``country_code``)."""
+    address = {"postcode": code, **{"city": "Chicago", "county": "Cook County", "state": "Illinois",
+                                    "ISO3166-2-lvl4": "US-IL", "country": "United States", "country_code": "us"}}
+    if around:
+        address = {"postcode": code, "state": "Illinois", "ISO3166-2-lvl4": "US-IL", "country": "United States",
+                   "country_code": "us", **around}
+    return nominatim_row(code, lat, lon, sort="postcode", addresstype="postcode", address=address, place_rank=21)
+
+
+def zippopotam(code: str, lat: float, lon: float, *, place: str = "Chicago", state: str = "Illinois",
+               country: str = "United States", abbreviation: str = "US") -> dict[str, Any]:
+    """Zippopotam's answer for one postal code (``https://api.zippopotam.us/us/60601``)."""
+    return {"post code": code, "country": country, "country abbreviation": abbreviation,
+            "places": [{"place name": place, "longitude": f"{lon:.4f}", "state": state, "state abbreviation": "",
+                        "latitude": f"{lat:.4f}"}]}
+
+
 def photon_feature(name: str, lat: float, lon: float, *, sort: str = "city", **props: Any) -> dict[str, Any]:
     """One feature of Photon's answer (``{"features": [feature, ...]}``)."""
     properties = {"osm_type": "N", "osm_id": 99, "osm_key": "place", "osm_value": sort, "type": sort,
@@ -293,19 +312,22 @@ def weather_web(*, days: int = 5, alerts: list[dict] | None = None) -> FakeNet:
 
 
 def osm_poi(name: str, lat: float, lon: float, *, sort: str = "cafe", category: str = "amenity", ref: int = 1001,
-            osm_type: str = "node", road: str = "", number: str = "", **extratags: str) -> dict[str, Any]:
+            osm_type: str = "node", road: str = "", number: str = "", address: dict[str, str] | None = None,
+            **extratags: str) -> dict[str, Any]:
     """A row of Nominatim's search for places (``extratags=1``): a cafe in Chicago unless told otherwise.
-    ``extratags`` take ``opening_hours``, ``phone``, ``website``, ``cuisine`` (``contact_phone`` for
-    ``contact:phone``)."""
-    address = {"amenity": name, "city": "Chicago", "state": "Illinois", "postcode": "60601",
-               "country": "United States", "country_code": "us"}
+    ``extratags`` take ``opening_hours``, ``phone``, ``website``, ``cuisine``, ``brand`` (``contact_phone`` for
+    ``contact:phone``; a tag with a colon goes in as ``**{"diet:vegan": "yes"}``). ``address`` adds to or
+    replaces the parts of the address."""
+    parts = {"amenity": name, "city": "Chicago", "state": "Illinois", "postcode": "60601",
+             "country": "United States", "country_code": "us"}
     if road:
-        address["road"] = road
+        parts["road"] = road
     if number:
-        address["house_number"] = number
+        parts["house_number"] = number
+    parts.update(address or {})
     return {"place_id": ref, "osm_type": osm_type, "osm_id": ref, "lat": f"{lat:.7f}", "lon": f"{lon:.7f}",
             "category": category, "type": sort, "place_rank": 30, "importance": 0.0001, "addresstype": category,
-            "name": name, "display_name": f"{name}, Chicago, Illinois, United States", "address": address,
+            "name": name, "display_name": f"{name}, Chicago, Illinois, United States", "address": parts,
             "extratags": {key.replace("contact_", "contact:"): value for key, value in extratags.items()}}
 
 
@@ -451,11 +473,12 @@ def espn_event(ident: int, away: dict[str, Any], home: dict[str, Any], start: st
 
 
 def espn_board(events: list[dict[str, Any]], *, week: int | None = 15, day: str = "",
-               calendar: tuple[str, ...] = ()) -> dict[str, Any]:
-    """ESPN's scoreboard answer."""
+               calendar: tuple[str, ...] = (), part: int = 2) -> dict[str, Any]:
+    """ESPN's scoreboard answer. ``part`` is the part of the season as ESPN numbers it: 1 the
+    preseason, 2 the regular season, 3 the postseason."""
     out: dict[str, Any] = {"leagues": [{"id": "28", "name": "National Football League", "abbreviation": "NFL",
                                         "slug": "nfl", "calendar": list(calendar)}],
-                           "season": {"type": 2, "year": 2026}, "events": events}
+                           "season": {"type": part, "year": 2026}, "events": events}
     if week is not None:
         out["week"] = {"number": week}
     if day:

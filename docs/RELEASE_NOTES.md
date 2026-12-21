@@ -1,8 +1,140 @@
-# Oracle v3.1.1
+# Oracle v3.2.0
 
-**Oracle says when your model is unloaded, and models in a moved folder work again.**
+**Oracle looks things up live, like the Claude app: the weather, places near you, the news,
+directions, money, sports scores and the time anywhere. And its web search works again.**
 
-## What's new in 3.1.1
+Until now a local model could only answer "what's the weather?" by searching the web, and the
+two search services Oracle used had started turning it away, so the model got Wikipedia pages
+and had to say it couldn't tell. Oracle 3.2 asks the services that publish the facts and hands
+the model the numbers.
+
+## Live information
+
+* **Just ask, in any ordinary chat.** There is no switch per chat. The model can look up:
+  * **the weather** now and for up to ten days, with official US weather warnings and air
+    quality ("do I need an umbrella tomorrow?");
+  * **places** near you or anywhere: a café, a pharmacy, a shop by name, the nearest first,
+    with the address, how far it is, and opening hours, phone and website when the map has them;
+  * **directions** by car, on foot or by bike: distance, time and the turns, with a ferry on
+    the way named;
+  * **the date and time** anywhere in the world;
+  * **money**: an amount in another currency (bitcoin and other cryptocurrencies included), and
+    the price of a share, fund, index, commodity or cryptocurrency;
+  * **sports**: scores, schedules and standings of a league or a team;
+  * **the news**: the newest headlines about a topic, or the top stories.
+* **You see every lookup.** Each one is a step in the reply with its own icon ("Checked the
+  weather · Chicago"), and the reply cites where its numbers came from with numbered sources
+  you can open.
+* **It says so when it couldn't look.** When a service doesn't answer, the reply's summary reads
+  "Couldn't check the weather" and a quiet line under the reply says that the answer comes from
+  what the model already knows. The model is told that any number given without the lookup
+  would be a guess.
+* **Your units.** Degrees Fahrenheit and miles in the United States, Celsius and kilometers
+  elsewhere, or choose in **Settings → Tools → Live information → Units**.
+* **What it needs.** A model that can use tools, with a context size of 12K or more. Under 16K
+  the model gets the four lookups asked for most (weather, places, news, time). Project chats,
+  threads, Council seats and screen control don't use it.
+* **On by default.** **Settings → Tools → Live information** switches all of it off.
+
+## Your location
+
+"Near me" and "here" need Oracle to know where you are. **Settings → Tools → Live information →
+Your location** has three choices:
+
+* **Find it automatically** (the default). Oracle asks a public service which town your internet
+  connection is in. That is approximate: usually your town, sometimes the next one, and wrong
+  behind a VPN. When the answer doesn't fit your computer's clock (a different time zone),
+  Oracle doesn't use it and says so.
+* **I'll type it.** A city, an address or a postal code. An address is the exact choice, and
+  the best one for "near me".
+* **Don't use my location.** The model then asks for a place when it needs one.
+
+Whatever you choose, a place you name in your message always wins.
+
+* **A ZIP or postal code is a point of its own,** inside its area, not the middle of the town
+  it belongs to (in a big city those can be 10 miles apart).
+* **A whole state is answered by its largest city, and the reply says so.** "Weather in
+  Florida" has no single answer, so Oracle gives Jacksonville's and tells you to name a town
+  for another part. The same goes for Canadian provinces, Australian states and the nations
+  of the United Kingdom.
+
+One location serves every device. Oracle runs on your computer, so "here" is where that computer
+is, also when you write from your phone somewhere else. The phone's Settings page says so, and
+the model is told when a message came from another device, so say where you are when you are
+out. Your phone's GPS is not used.
+
+If your machines share one set of chats (Settings → Machines), the chats run on the home
+machine, so they use the home machine's location and its live-information settings. Change them
+there.
+
+## Web search works again, and Oracle says who it is
+
+* **What went wrong.** DuckDuckGo and Mojeek, the two search services Oracle used, turn away
+  programs that search for you, which left only Wikipedia. Tried from a home connection in
+  December 2026, both refused every time.
+* **Startpage first.** Startpage answered every time in the same trial, so Oracle asks it
+  first. DuckDuckGo's two pages and Mojeek stay in the list behind it, for the day one of
+  them answers again; a service that refuses is left alone for half an hour.
+* **Oracle always says that it is Oracle.** Earlier versions asked DuckDuckGo and Mojeek the
+  way a browser does. It didn't help, and Oracle shouldn't pretend, so 3.2 stops doing it:
+  every service, the search pages included, is asked under Oracle's own name.
+* When no search page answers, Oracle falls back to **Bing News headlines and Wikipedia**, and
+  says so: a quiet line under the reply reads that web search was limited this time. Before, a
+  reply built on Wikipedia alone looked like any other.
+* **Settings → Tools → Test search** shows which services work from your connection.
+  DuckDuckGo and Mojeek reading "resting" is normal; Startpage reading "working" is what
+  counts. If you search a lot, a SearXNG of your own (its address goes in Settings → Tools) is
+  asked before all of them and is the dependable choice.
+* Web search is still switched on per chat (**+ → Web search**), or for every new chat with
+  **Settings → Tools → On in new chats**. That setting is unchanged by this update. With it on,
+  a model can also search for whatever the live lookups don't cover.
+
+## What leaves your computer, said plainly
+
+Your chats stay on your computer, as before. A lookup sends only what it needs, straight from
+your computer to a free public service, with no account and no key. Each service also sees your
+internet address, as any website does when you browse. None of it is written to Oracle's log.
+
+| When the model… | …this is sent | …to |
+| --- | --- | --- |
+| checks the weather | a point on the map rounded to about a kilometer | Open-Meteo; in the United States also the National Weather Service (warnings) |
+| needs to find a place you named | the words of the place ("Chicago", an address) | Open-Meteo's place search, OpenStreetMap's search (Nominatim), Photon |
+| needs to find a ZIP or postal code | the code and the two letters of your country | Open-Meteo's place search and OpenStreetMap's search; Zippopotam when the map doesn't know the code or puts it in another town |
+| looks for places nearby | what to look for (a kind of place or a name) and a point rounded to about 100 meters | OpenStreetMap's search (Nominatim), Photon |
+| gets directions | the start and the end as exact points | OSRM (OpenStreetMap's routing service) |
+| converts money or looks up a price | currency codes, a ticker symbol or a name ("apple") | Frankfurter, ExchangeRate-API, Coinbase, CoinGecko, Yahoo Finance |
+| checks scores | the league or the team | ESPN |
+| reads the news | the topic's words | Bing News, Google News |
+| searches the web (when switched on) | the search words, and the addresses of pages it opens | your own SearXNG if you set one, Startpage, DuckDuckGo, Mojeek; last resort Bing News and Wikipedia |
+| Oracle finds your location automatically | nothing but the request itself (the service reads your internet address) | ipwho.is, or when it doesn't answer GeoJS, ipapi.is, ifconfig.co, ipinfo.io |
+
+* **Switch it off:** live information as a whole with **Settings → Tools → Live information**;
+  only the automatic location with **Your location → Don't use my location** (or type a place);
+  web search with **Settings → Tools → Web search**.
+* Every service is asked under Oracle's own name (`OracleLocalAI`, with a link to this
+  repository). Oracle never poses as a browser.
+* The two news services offer their feeds for personal use. Oracle asks them only when you ask
+  for news, at most 90 times an hour each.
+* Oracle keeps manners with every service: a pause between requests, a limit per hour, and a
+  rest of 15 to 30 minutes when a service turns it away.
+
+## Honest limits
+
+* **A small model decides when to look.** Larger models use the lookups more reliably. If a
+  model answers from memory, say "look it up" or name the thing ("check the weather").
+* **The map is OpenStreetMap,** made by volunteers: no ratings or reviews, and opening hours
+  can be missing or out of date. Distances to places are straight lines, and places are looked
+  for up to about 30 miles (50 kilometers) around.
+* **Directions know nothing about traffic,** closed roads or public transport. On foot in a
+  big city, many paths on the map have no name: Oracle then gives the distance, the time, the
+  named streets and the direction, and says that the rest is unnamed paths.
+* **Share prices can be up to 15 minutes behind.** Exchange rates are reference rates; a bank
+  or card adds its margin.
+* **Free services come and go.** Each kind of lookup has a second service behind the first
+  where one exists, and Oracle says plainly when none answered.
+* **The Android app** shows the new lookups as plain steps, without their own icons yet.
+
+# What came in 3.1.1
 
 * **The message box says when the model isn't loaded.** A line under it reads "Model unloaded ·
   loads when you send" with a **Load now** button, or "unloaded while idle" when llama.cpp freed
@@ -32,72 +164,33 @@
 
 # What came in 3.1.0
 
-**Big models across your machines use the fast memory first, and Oracle tells you when a
-connection is slow.**
-
-## Smart split
-
-A model that runs across machines is a relay race: every word passes through each machine's
-part of the model in turn. More machines hold a bigger model; they don't make it faster. So
-the fewer machines and the less slow memory a model uses, the quicker it answers.
-
-* **Only what the model needs.** Until now a model too big for one machine was spread over
-  everything your other machines lend, in proportion to their free memory. A model that needed
-  6 GB more than a Mac mini had would put about a quarter of itself into a PC's ordinary memory
-  (RAM, worked by the processor: the slowest place there is), just because it was on offer.
-  Now a model gets this machine first, then your other machines' graphics memory (one machine
-  if one is enough), and a PC's ordinary memory only for what is still left, and then only
-  about as much of it as that takes.
-* **A machine on a cable before one on Wi-Fi.** When two machines could help, the one on the
-  quicker connection is used first.
-* **See what a model uses.** Settings → Models → a model → **Where it runs** names the machines
-  it uses now ("Uses this machine first, then Gaming PC's graphics memory.").
-* **On by default; one switch to go back.** Settings → Machines → **Use my other machines
-  sparingly**. Off: a model spreads over everything that is lent, as in 3.0. If a model gets
-  slower or stops loading with it on, switch it off: it then loads exactly as it did in 3.0.
-* **Update every machine.** A PC still on 3.0 can only lend its graphics card and its memory
-  together, so for it nothing changes until it has 3.1.
-* **Honest limits.** This was built from reading how llama.cpp divides a model, and tested
-  with Oracle's own tests and a stand-in for llama.cpp. It has not yet run on real machines,
-  so no speed-up was measured. How much it helps depends on the model: the gain is where a
-  model needed only a little more memory than one machine has. With the context on Auto,
-  llama.cpp picks the largest context that fits in what the model is given, so a model that
-  now leaves a PC's ordinary memory alone can get a shorter context than before; set a size
-  with the Context button if you need more. A context set by hand above 32K (or to the model's
-  maximum) needs room Oracle can't count, so such a model is still offered everything, only
-  in the better order. A model that already runs keeps its split until it is loaded again
-  (**Reload model**).
-
-## Connection check
-
-* **Settings → Machines** now shows, under each machine this one uses, how quick the connection
-  to it is: "Quick connection (0.4 ms there and back)" or "Slow connection (6.2 ms there and
-  back): this looks like Wi-Fi", with the advice to use a network cable.
-* **A model that runs across a slow connection says so** in its details in the model list and
-  under **Where it runs** in its settings.
-* It is measured every 30 seconds with a bare connection (nothing is sent), and a connection is
-  only called slow after a few measurements. "Slow" starts at 2.5 thousandths of a second: a
-  cable at home answers in well under one, Wi-Fi rarely under two. Oracle can't see the cable
-  itself, so a slow wired network (or a VPN) reads as "looks like Wi-Fi" too.
+* **Smart split.** A model too big for one machine now uses this machine first, then your other
+  machines' graphics memory, and a PC's ordinary memory only for what is still left. A machine
+  on a cable is used before one on Wi-Fi. **Settings → Models → a model → Where it runs** names
+  the machines it uses. On by default; **Settings → Machines → Use my other machines sparingly**
+  goes back to how 3.0 spread a model.
+* **Connection check.** **Settings → Machines** shows how quick the connection to each machine
+  is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.1.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.2.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.1.1-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.2.0-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.1.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.2.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.1.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.2.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →
 About → Updates** shows it). A Mac that has 2.9.0 needs a newer version installed by hand once,
 because 2.9.0 closes before it can update itself. Your chats, projects, models, settings and
-paired devices are kept. The native iPhone app doesn't need to be built again for this version.
+paired devices are kept. The native iPhone app works with this version as it is; build it again
+from Xcode to get the new icons for live lookups.

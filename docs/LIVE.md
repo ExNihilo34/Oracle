@@ -1,0 +1,183 @@
+# Live information and your location
+
+A model that runs on your own computer knows only what it learned before it was made. Ask it
+about today's weather and it can only guess. Since Oracle 3.2 it doesn't have to: in any
+ordinary chat the model can look things up, straight from free public services, and tell you
+where its numbers came from.
+
+## What you can ask
+
+Just ask, the way you would ask a person. There is no switch per chat.
+
+| Ask about… | For example | You get |
+| --- | --- | --- |
+| **The weather** | "Do I need an umbrella tomorrow?", "weather in Tokyo this week" | Now, the next hours and up to ten days; official warnings in the United States; air quality |
+| **Places** | "a pharmacy near me", "sushi near Wrigley Field", "where is the nearest Costco?" | Up to eight places, the nearest first, with address, distance and direction, and opening hours, phone and website when the map has them |
+| **Directions** | "how long is the drive to O'Hare?", "walk from Union Station to Navy Pier" | Distance, time and the turns, by car, on foot or by bike. A ferry on the way is named, with how long the crossing takes |
+| **The time** | "what time is it in Sydney?" | The date and time there, and how far ahead or behind that is |
+| **Currency** | "what is 250 dollars in yen?", "1 bitcoin in euros" | The amount at today's reference rate; cryptocurrencies at the price right now |
+| **Prices** | "Apple's share price", "how is the S&P 500 doing?", "price of gold" | The price, the change today, the day's range (shares can be up to 15 minutes behind) |
+| **Sports** | "did the Lakers win?", "Premier League table", "NFL games on Sunday" | Scores, schedules and standings: the big North American leagues and college sports, 19 soccer competitions, Formula 1, NASCAR, IndyCar, UFC, golf and tennis |
+| **The news** | "what's in the news?", "latest on the space telescope" | The newest headlines with their sources, which the model can open and read when web search is on |
+
+Every lookup shows as a step in the reply ("Checked the weather · Chicago") with its own icon.
+The reply marks what it took from a lookup with a number like **[1]**; the numbered sources
+under the reply open the forecast, the place on the map or the article.
+
+For anything else that changes (a product's price in a shop, a company's opening hours, a
+question no service above answers), switch on **Web search** for the chat (**+** in the message
+box), or for every new chat with **Settings → Tools → On in new chats**.
+
+## What it needs
+
+* **A model that can use tools.** Most current models can. A model that can't simply answers
+  without looking, as before.
+* **A context size of 12K or more.** Below 16K the model gets the four lookups asked for most
+  (weather, places, news, time); from 16K on, all eight. The Context button in the message box
+  shows and changes the size.
+* **An ordinary chat.** Project chats, threads, Council seats and screen control don't use live
+  information.
+* **Settings → Tools → Live information** switched on (it is, unless you switched it off).
+
+Small models don't always think of looking. If one answers from memory, say "look it up" or
+name the thing: "check the weather".
+
+## Where you are
+
+"Near me", "here" and a bare "what's the weather?" need a place. **Settings → Tools → Live
+information → Your location**, on the computer that runs Oracle, has three choices:
+
+* **Find it automatically** (the default). Oracle asks a public service which town your
+  internet connection is in. That is approximate: usually your town, sometimes a neighbouring
+  one, and somewhere else entirely behind a VPN. Oracle compares the answer with your
+  computer's clock, and when the two are in different time zones it doesn't use the place and
+  says so on the Settings page. **Check again** looks afresh.
+* **I'll type it.** A city, an address or a postal code. This is the exact choice: with an
+  address, "near me" measures from your door instead of from the middle of town. A ZIP or
+  postal code stands for a point inside its own area, which in a big city is much closer to
+  you than the middle of town.
+* **Don't use my location.** Oracle asks no service where you are, and the model asks you for
+  a place when it needs one.
+
+The line under the choice says which place Oracle uses right now, or why it has none.
+
+Four things to know:
+
+* **A place in your message always wins.** "Weather in Paris" is about Paris wherever you are.
+* **A whole state or province is not one place.** Florida has no single weather and Texas has
+  two time zones. When you name a state of the United States, a province of Canada, a state of
+  Australia or a nation of the United Kingdom by itself, Oracle answers for its largest city
+  and says so ("Florida is a whole region, not one town. This is the weather in
+  Jacksonville, its largest city"). Name a town for another part of it.
+* **One location for every device.** Oracle runs on your computer, so "here" means where that
+  computer is, also when you write from your phone somewhere else. The model is told when a
+  message came from another device, so when you are out, say where you are. Your phone's GPS
+  is not used.
+* **Machines that share chats.** When this machine shows the chats of another one (Settings →
+  Machines), the chats run on that home machine, so they use its location and its
+  live-information settings. Change them there.
+
+**Units** (same Settings group): Automatic means degrees Fahrenheit and miles in the United
+States, Celsius and kilometers elsewhere, and Celsius with miles in the United Kingdom. Any
+device may change this one.
+
+## What leaves your computer
+
+Your chats stay on your computer. A lookup goes straight from the computer that runs Oracle to
+the service that answers it. There is no account and no key, and nothing passes through a
+server of Oracle's (there is none). A lookup sends only what it needs. Like any website you
+open, each service also sees your internet address. None of what is asked is written to
+Oracle's log.
+
+| Lookup | What is sent | To |
+| --- | --- | --- |
+| Weather | A point on the map, rounded to about a kilometer | [Open-Meteo](https://open-meteo.com) (forecast and air quality); for places in the United States also the [National Weather Service](https://www.weather.gov) (warnings) |
+| Finding a place you named | The words of the place: "Chicago", an address | Open-Meteo's place search, then [OpenStreetMap's search](https://nominatim.openstreetmap.org) (Nominatim), then [Photon](https://photon.komoot.io) |
+| Finding a ZIP or postal code | The code and the two letters of your country ("60601", "us") | Open-Meteo's place search (the town and its time zone) and OpenStreetMap's search (the code's own point); [Zippopotam](https://www.zippopotam.us) when OpenStreetMap doesn't know the code or puts it in another town |
+| The name of the town at a point (for coordinates you type) | The point, rounded to about a kilometer | OpenStreetMap's search, Photon, BigDataCloud |
+| Places nearby | What to look for (the kind of place, or the name you asked for) and a point rounded to about 100 meters | OpenStreetMap's search, Photon |
+| Directions | The start and the end as exact points | [OSRM](https://project-osrm.org), run by the OpenStreetMap community in Germany; OSRM's own demo server when that one doesn't answer |
+| The time somewhere | The words of the place (the time itself is worked out on your computer) | The place search above |
+| Currency | The two currency codes | [Frankfurter](https://frankfurter.dev) (European Central Bank rates), ExchangeRate-API; for cryptocurrencies Coinbase, CoinGecko |
+| Prices | The ticker symbol, or the name you asked for ("apple") | Yahoo Finance; for cryptocurrencies Coinbase |
+| Sports | The league or the team | ESPN |
+| News | The topic's words, and your country for the top stories | Bing News, Google News |
+| Your location, found automatically | Nothing but the request itself: the service reads the internet address it came from | [ipwho.is](https://ipwho.is); when it doesn't answer, GeoJS, ipapi.is, ifconfig.co or ipinfo.io, one after the other |
+| Web search (only when switched on) | The search words; the addresses of pages the model opens | Your own SearXNG when you have set one; Startpage, DuckDuckGo, Mojeek; as a last resort Bing News and Wikipedia |
+
+How Oracle behaves towards these services:
+
+* **It always says that it is Oracle.** Every request carries Oracle's own name
+  (`OracleLocalAI`, with a link to this repository), the search pages of web search included.
+  Oracle never poses as a browser. Some search pages are made for browsers and turn programs
+  away: tried from a home connection in December 2026, Startpage answered every time, and
+  DuckDuckGo and Mojeek refused every time. That is why Startpage is asked first. (Until 3.1,
+  Oracle asked DuckDuckGo and Mojeek the way a browser does. They refused it all the same, and
+  3.2 no longer does that.) Your own SearXNG (Settings → Tools) is always asked first, and is
+  the dependable choice if you search a lot.
+* It pauses between requests, keeps to a limit per hour for each service, remembers an answer
+  for a while instead of asking twice, and leaves a service alone for 15 to 30 minutes after
+  that service turned it away. It never tries again in disguise.
+* The map data is © OpenStreetMap contributors; postal code points from Zippopotam come from
+  GeoNames. Each result names its source, and the numbered sources under a reply open it.
+* The two news services offer their feeds for personal, non-commercial use. Oracle asks them
+  only when you ask for news.
+
+### Switching it off
+
+* **All of it:** Settings → Tools → **Live information** off. No lookup is offered to any model
+  and no service is asked where you are.
+* **Only the automatic location:** Your location → **Don't use my location**, or **I'll type it**.
+* **Web search:** Settings → Tools → **Web search** off.
+
+These can only be changed on the computer that runs Oracle, not from a phone.
+
+## Honest limits
+
+* **The map is OpenStreetMap**, made by volunteers. It has no ratings or reviews, and opening
+  hours can be missing or out of date. Distances to places are straight lines. Places are
+  looked for up to about 50 kilometers (30 miles) around the point; in the countryside the
+  nearest one can be further than that, and the reply then says that none was found nearby.
+* **"The best sushi" is not something the map knows.** Oracle can find places of a kind, and
+  pick out the ones whose name or tags say sushi, vegan or open 24 hours. It can't rank them.
+* **Directions know nothing about traffic**, closed roads or public transport.
+* **Walking and cycling directions in big cities can have few street names.** Where the map
+  draws sidewalks and paths as lines of their own, without names, Oracle tells the distance,
+  the time, the named streets along the way and which way the destination lies, and says that
+  the rest is unnamed paths, instead of a list of "turn left, turn right".
+* **Long drives are summed up.** A route with many turns tells its start, its end, every
+  ferry and its longest stretches, and says how many turns it left out in between.
+* **Automatic location is approximate**, as said above. Type your address for exact results.
+* **Share prices can be up to 15 minutes behind.** Exchange rates are reference rates: a bank,
+  a card or an exchange adds its own margin. Nothing here is advice.
+* **Weather warnings** are the official ones for the United States only.
+* **Headlines can be wrong or one-sided**; they are what news sites wrote.
+* **Free services come and go.** Where a second service exists for a kind of lookup, Oracle
+  asks it when the first doesn't answer. When none does, the reply says so (see below)
+  instead of guessing.
+
+## When it doesn't work
+
+* **The reply's summary says "Couldn't check the weather"** (or another "Couldn't…"), and a
+  quiet line under the reply says the lookup didn't work this time: the service didn't answer
+  or the computer wasn't connected to the internet. Open the step to read which. Ask again in
+  a minute; the model was told that any number given without the lookup would be a guess.
+* **"Oracle doesn't know where you are."** Name a place in your message, or set one in
+  Settings → Tools → Live information → Your location.
+* **The automatic place is wrong.** Choose **I'll type it** and enter your city or address.
+  Behind a VPN the automatic place is where the VPN comes out.
+* **The model never looks anything up.** Check that Live information is on, that the model can
+  use tools and that its context size is 12K or more (see [What it needs](#what-it-needs)).
+  In a project chat or a thread, lookups aren't offered.
+* **"Web search was limited this time."** No search page answered, so the model got news
+  headlines and Wikipedia only. **Settings → Tools → Test search** shows which search services
+  work from your connection; one that turned Oracle away is tried again after 30 minutes. It
+  is normal for DuckDuckGo and Mojeek to read "resting": they refuse programs that say what
+  they are. As long as Startpage reads "working", web search works. If it stops answering too,
+  the way out is a SearXNG of your own: a free search program you run yourself, whose address
+  goes into **Settings → Tools**. Oracle then asks it before anything else.
+* **A ZIP code gives the wrong town.** Add the country or the state ("60601, USA"), or type
+  the town's name. A code of digits alone is looked for in your own country first.
+
+For developers: the HTTP side is in [API.md](API.md#live-information-32), the modules in
+[dev/MODULES.md](dev/MODULES.md).

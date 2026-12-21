@@ -174,13 +174,15 @@ async def test_control_tokens_not_run_without_tags_or_tokenizer():
 
 def test_search_lines():
     lines = d.search_lines([
-        {"id": "ddg", "name": "DuckDuckGo", "ua": "browser", "status": 200, "results": 8},
-        {"id": "ddg", "name": "DuckDuckGo", "ua": "honest", "status": 403, "blocked": True},
+        {"id": "startpage", "name": "Startpage", "status": 200, "results": 8},
+        {"id": "ddg", "name": "DuckDuckGo", "status": 403, "blocked": True},
         {"id": "brave", "name": "Brave", "status": None},
         {"name": "SearXNG", "status": None, "error": "the address can't be reached"},
     ])
-    assert lines == ["DuckDuckGo (as a browser): answered (8 results)", "DuckDuckGo (as Oracle): blocked us",
+    assert lines == ["Startpage: answered (8 results)", "DuckDuckGo: blocked us",
                      "Brave: no answer", "SearXNG: failed: the address can't be reached"]
+    # Each service is asked once, under Oracle's own name: a line names no other.
+    assert not any("as a browser" in line or "as Oracle" in line for line in lines)
     assert d.search_lines([]) == ["No search service is set up."]
 
 
@@ -199,7 +201,7 @@ async def test_the_app_writes_a_report_to_the_desktop(tmp_path, monkeypatch):
 
     async def probe(save_dir: Path | None = None) -> list[dict]:
         probed.append(save_dir)
-        return [{"id": "ddg", "name": "DuckDuckGo", "ua": "browser", "status": 200, "results": 5}]
+        return [{"id": "startpage", "name": "Startpage", "status": 200, "results": 5}]
 
     monkeypatch.setattr(app.toolkit.search, "probe", probe)
 
@@ -217,7 +219,7 @@ async def test_the_app_writes_a_report_to_the_desktop(tmp_path, monkeypatch):
     assert "Oracle:" in text and "Model:" in text and "none loaded" in text
     assert "Not run: no model is loaded." in text
     assert "Display scaling: 125 %" in text and "This PC is ready for screen control." in text
-    assert "DuckDuckGo (as a browser): answered (5 results)" in text
+    assert "Startpage: answered (5 results)" in text
     assert probed == [path.with_suffix("")]
     assert app._diagnosing is False
     # A Desktop that refuses the file (Controlled folder access, a paused OneDrive): the report

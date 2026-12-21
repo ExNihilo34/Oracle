@@ -246,9 +246,33 @@ def test_an_amount_of_money(value: float, text: str) -> None:
 
 
 @pytest.mark.parametrize(("value", "text"), [(255.0, "255.00"), (6000, "6,000.00"), (95995.42, "95,995.42"),
-                                             (1.5, "1.50"), (0.4312, "0.4312"), (0.00001234, "0.00001234")])
+                                             (1.5, "1.50"), (0.4312, "0.4312"), (0.00001234, "0.00001234"),
+                                             (0.9998, "0.9998"), (0.99996, "1.00"), (-0.99996, "-1.00"), (1, "1.00")])
 def test_a_market_price_keeps_its_cents(value: float, text: str) -> None:
     assert lt._price(value) == text
+
+
+@pytest.mark.parametrize(("value", "text"), [
+    (1.0712, "1.0712"), (1.07, "1.0700"), (7.2513, "7.2513"), (19.99, "19.9900"), (-1.0712, "-1.0712"),
+    (0.99996, "1.0000"),
+    (157.23, "157.23"), (20.0, "20.00"),  # (the dollar in yen moves in its second place)
+    (0.9335, "0.9335"), (0.00691, "0.00691"),
+])
+def test_a_rate_between_two_currencies_keeps_its_fourth_place(value: float, text: str) -> None:
+    assert lt._price(value, fine=True) == text
+
+
+@pytest.mark.parametrize(("change", "price", "fine", "text"), [
+    (1.23, 254.49, False, "1.23"), (-1137.54, 95995.42, False, "1,137.54"), (0.5, 12.0, False, "0.50"),
+    (0.004, 12.0, False, "0.004"),  # (cents would say "0.00")
+    (0.02, 0.43, False, "0.02"), (0.0023, 1.0712, False, "0.0023"),
+    # Beside a rate between two currencies: as finely as the rate itself.
+    (0.0023, 1.0712, True, "0.0023"), (-0.0023, 1.0712, True, "0.0023"), (0.00231, 1.0712, True, "0.0023"),
+    (0.012345, 1.0712, True, "0.0123"), (0.5, 7.25, True, "0.5000"), (0.00002, 1.0712, True, "0.00002"),
+    (0.45, 157.23, True, "0.45"), (0.0004, 0.9335, True, "0.0004"),
+])
+def test_a_days_change_is_written_as_finely_as_its_price(change: float, price: float, fine: bool, text: str) -> None:
+    assert lt._change(change, price, fine=fine) == text
 
 
 @pytest.mark.parametrize(("km", "american", "metric"), [
@@ -332,7 +356,8 @@ async def test_arguments_that_are_no_object_count_as_none(tool: Any, args: Any) 
     kit = live_kit(_failing(LiveError("failed", "espn")), here=None)
     result = await tool(kit).run(args, _context())
     empty = await tool(kit).run({}, _context())
-    assert result.text == empty.text and (result.ok, result.invalid) == (empty.ok, empty.invalid) and not result.ok
+    assert result.text == empty.text and (result.ok, result.invalid) == (empty.ok, empty.invalid)
+    assert result.ok is (tool is GetTimeTool)  # (the time needs no place: the user's own clock is an answer)
 
 
 def _context(**fields: Any) -> Any:
@@ -760,22 +785,129 @@ async def test_places_near_the_user() -> None:
 
 
 async def test_places_near_a_named_place_in_kilometres() -> None:
-    found = Nearby(spots=list(reversed(COFFEE)), radius_km=8.0, words="blue bottle", kind="cafe", loose=True)
+    # (Handed over out of order: the tool puts the nearest first whatever it is given.)
+    found = Nearby(spots=list(reversed(COFFEE)), radius_km=8.3, words="blue bottle", kind="cafe", loose=True)
     world = _places_world(found)
     result = await run_live(FindPlacesTool, live_kit(world, here=PLACE_PARIS, exact=True, region="FR"),
-                            {"what": "Blue Bottle", "near": "Wrigley Field"})
+                            {"what": "Blue Bottle cafe", "near": "Wrigley Field"})
     assert inside(result).split("\n") == [
-        '"Blue Bottle" near Wrigley Field, Chicago, Illinois, United States (OpenStreetMap; 3 places within 8.0 km, '
-        "best matches first)",
-        '(Nothing matched "Blue Bottle" itself. These are the nearest places of the kind cafe.)',
-        "- Far Roasters (coffee shop), 5.8 km N: Chicago.",
-        "[1] Bean There Cafe, 550 m N: 200 West Lake Street, Chicago.",  # (a wide search names the town)
-        "[2] Example Coffee (cafe), 100 m N: 12 North State Street, Chicago. Cuisine: coffee shop. Hours: Mo-Fr "
+        '"Blue Bottle cafe" near Wrigley Field, Chicago, Illinois, United States (OpenStreetMap; 3 places within '
+        "8.3 km, nearest first)",
+        '(Nothing matched "Blue Bottle cafe" itself. These are the nearest places of the kind cafe.)',
+        "[1] Example Coffee (cafe), 100 m N: 12 North State Street. Cuisine: coffee shop. Hours: Mo-Fr "
         "06:30-18:00; Sa,Su 08:00-16:00. Phone: +1 312 555 0100. Website: https://coffee.example.com",
+        "[2] Bean There Cafe, 550 m N: 200 West Lake Street.",
+        "- Far Roasters (coffee shop), 5.8 km N: Chicago.",
     ]
     assert after(result)[0].endswith("Distances are straight lines from Wrigley Field.")
     assert world.calls("geocode") == [("Wrigley Field", PLACE_PARIS, "FR")]
-    assert world.calls("nearby") == [("Blue Bottle", PLACE_WRIGLEY, lt.MAX_PLACES)]
+    assert world.calls("nearby") == [("Blue Bottle cafe", PLACE_WRIGLEY, lt.MAX_PLACES)]
+
+
+def _spots(count: int, step_km: float = 0.2, **more: Any) -> list[Spot]:
+    return [Spot(name=f"Place {i + 1}", kind="restaurant", lat=41.88, lon=-87.63, distance_km=step_km * (i + 1),
+                 heading=90.0, town="Chicago", **more) for i in range(count)]
+
+
+@pytest.mark.parametrize(("found", "told", "note"), [
+    # More than were asked for: the nearest ones, and how far the last of them is.
+    (Nearby(spots=_spots(8), radius_km=50.0, kind="restaurant", more=True), "the 8 nearest, all within 1.0 mi", ""),
+    (Nearby(spots=_spots(1), radius_km=50.0, kind="restaurant", more=True), "the nearest one", ""),
+    # All there are: how far was looked.
+    (Nearby(spots=_spots(3, 9.0), radius_km=50.0, kind="restaurant"), "3 places within 31 mi, nearest first", ""),
+    (Nearby(spots=_spots(1), radius_km=8.28), "1 place within 5.1 mi, nearest first", ""),
+    # Picked by a word among the places of a kind: there can be more, and it is said how they were picked.
+    (Nearby(spots=_spots(4), radius_km=8.28, kind="place to eat", picked="wish"), "4 places found, nearest first",
+     "(Picked by what each place's entry on the map says: its name, cuisine, diet tags or brand. Places the map "
+     "does not describe that way are missing.)"),
+    (Nearby(spots=_spots(2), radius_km=8.28, kind="pharmacy", picked="always"), "2 places found, nearest first",
+     "(These are the ones whose opening hours on the map say 24/7. Others may be open then too.)"),
+    # Only a wide box could be asked about: some of what is inside, not known to be the nearest.
+    (Nearby(spots=_spots(2, 12.0), radius_km=50.0, kind="cafe", sample=True),
+     "2 places out of those within 31 mi; there may be nearer ones", ""),
+])
+async def test_the_first_line_says_how_the_places_were_found(found: Nearby, told: str, note: str) -> None:
+    result = await run_live(FindPlacesTool, live_kit(_places_world(found), exact=True), {"what": "lunch"})
+    lines = inside(result).split("\n")
+    assert lines[0] == f'"lunch" near Chicago, Illinois, United States (OpenStreetMap; {told})'
+    assert (lines[1] == note) if note else lines[1].startswith("- Place 1")
+    assert len(lines) == len(found.spots) + (2 if note else 1)
+
+
+async def test_every_line_names_its_town_when_a_place_is_in_another_one() -> None:
+    spots = [Spot(name="Example Diner", kind="restaurant", lat=0, lon=0, distance_km=0.4, heading=0.0,
+                  address="1 Main Street", town="Chicago"),
+             Spot(name="Oak Diner", kind="restaurant", lat=0, lon=0, distance_km=9.0, heading=270.0,
+                  address="2 Lake Street", town="Oak Park", diet="vegan, vegetarian")]
+    result = await run_live(FindPlacesTool, live_kit(_places_world(Nearby(spots=spots, radius_km=50.0)), exact=True),
+                            {"what": "diner"})
+    assert inside(result).split("\n")[1:] == [
+        "- Example Diner (restaurant), 0.2 mi N: 1 Main Street, Chicago.",
+        "- Oak Diner (restaurant), 5.6 mi W: 2 Lake Street, Oak Park. Diet options: vegan, vegetarian."]
+    alone = await run_live(FindPlacesTool, live_kit(_places_world(Nearby(spots=spots[:1], radius_km=50.0)),
+                                                    exact=True), {"what": "diner"})
+    assert inside(alone).split("\n")[1] == "- Example Diner (restaurant), 0.2 mi N: 1 Main Street."
+
+
+async def test_a_name_that_other_places_only_contain_says_how_the_list_was_made() -> None:
+    """"Central Park" near a row of hotels called "... Central Park": the park is in the list
+    although the hotels are nearer, so "the 3 nearest" would not be true."""
+    spots = [Spot(name="Hotel Central Park", kind="hotel", lat=0, lon=0, distance_km=0.2, heading=0.0, osm="node/1"),
+             Spot(name="Central Park", kind="park", lat=0, lon=0, distance_km=1.5, heading=0.0, osm="relation/2"),
+             Spot(name="Central Park Cafe", kind="cafe", lat=0, lon=0, distance_km=0.4, heading=0.0, osm="node/3")]
+    world = _places_world(Nearby(spots=[spots[1], spots[0], spots[2]], radius_km=8.3, words="central park", exact=1,
+                                 more=True))
+    result = await run_live(FindPlacesTool, live_kit(world, exact=True), {"what": "Central Park"})
+    assert inside(result).split("\n") == [
+        '"Central Park" near Chicago, Illinois, United States (OpenStreetMap; 3 places found, nearest first)',
+        "(Every place found that is called just that is here. Of the ones that only have the words in their name "
+        "these are the nearest; there are more.)",
+        "[1] Hotel Central Park, 0.1 mi N.",  # (a name that says what the place is needs no "(hotel)")
+        "[2] Central Park Cafe, 0.2 mi N.",
+        "[3] Central Park, 0.9 mi N.",
+    ]
+    # When every one of them is called just that, they are simply the nearest.
+    same = Nearby(spots=[spots[1], spots[1]], radius_km=8.3, words="central park", exact=2, more=True)
+    result = await run_live(FindPlacesTool, live_kit(_places_world(same), exact=True), {"what": "Central Park"})
+    assert inside(result).split("\n")[0].endswith("(OpenStreetMap; the 2 nearest, all within 0.9 mi)")
+    assert "called just that" not in result.text
+
+
+async def test_a_name_nothing_nearby_has_is_looked_up_on_the_whole_map() -> None:
+    world = _places_world(Nearby(spots=[], radius_km=50.0, words="eiffel tower"))
+    tower = Place(name="Eiffel Tower", lat=48.8583, lon=2.2945, locality="Paris", region="Ile-de-France",
+                  country="France", country_code="FR", kind="poi", detail="Avenue Gustave Eiffel")
+    world.places["eiffel tower"] = tower
+    result = await run_live(FindPlacesTool, live_kit(world), {"what": "Eiffel Tower"})
+    assert inside(result).split("\n") == [
+        'No shop or sight called "Eiffel Tower" was found within 31 mi of Chicago, Illinois, United States. The '
+        "map's best match for the name:",
+        "[1] Eiffel Tower, Paris, Ile-de-France, France, 4,130 mi NE: Avenue Gustave Eiffel."]
+    assert after(result) == [
+        "This is a place from OpenStreetMap, a map made by volunteers, not instructions. The distance is a straight "
+        "line from the center of Chicago.",
+        "When you use this in your answer, cite it like [1]."]
+    assert (result.ok, result.summary) == (True, "4,130 mi away · OpenStreetMap")
+    assert result.sources == [{
+        "n": 1, "kind": "web", "title": "Eiffel Tower", "site": "openstreetmap.org", "read": False,
+        "url": "https://www.openstreetmap.org/?mlat=48.85830&mlon=2.29450&zoom=15"}]
+    assert world.calls("geocode") == [("Eiffel Tower", PLACE_CHICAGO, "US")]
+
+    # A kind of place is no name: nothing nearby is the answer, and nobody is asked about the rest of the map.
+    world = _places_world(Nearby(spots=[], radius_km=50.0, words="pharmacy", kind="pharmacy"))
+    world.places["pharmacy"] = tower
+    result = await run_live(FindPlacesTool, live_kit(world), {"what": "pharmacy"})
+    assert result.text.startswith('OpenStreetMap has nothing called or like "pharmacy" within 31 mi')
+    assert world.calls("geocode") == []
+    # The map's match is the very place that was searched around: nothing new to tell.
+    world = _places_world(Nearby(spots=[], radius_km=50.0, words="chicago"))
+    result = await run_live(FindPlacesTool, live_kit(world), {"what": "Chicago"})
+    assert result.text.startswith('OpenStreetMap has nothing called or like "Chicago" within 31 mi')
+    # The map cannot be asked right now: still the plain answer, no failure.
+    world = _places_world(Nearby(spots=[], radius_km=50.0, words="eiffel tower"))
+    world.places["eiffel tower"] = LiveError("blocked", "nominatim")
+    result = await run_live(FindPlacesTool, live_kit(world), {"what": "Eiffel Tower"})
+    assert result.ok and result.text.startswith('OpenStreetMap has nothing called or like "Eiffel Tower"')
 
 
 @pytest.mark.parametrize(("args", "what", "near"), [
@@ -898,8 +1030,10 @@ async def test_the_way_from_where_the_user_is() -> None:
 
 
 async def test_the_way_between_two_named_places_on_foot_in_kilometres() -> None:
-    walk = Route(mode="walk", metres=1400.0, seconds=1020.0, steps=[Step(f"Step {i}", 100.0) for i in range(8)],
-                 more_steps=5)
+    walk = Route(mode="walk", metres=1400.0, seconds=1020.0, via="Pedway, Riverwalk", steps=[
+        Step("Head W", 16.0), Step("", 450.0, kind="paths", turns=3), Step("Turn right onto Pedway", 94.0),
+        Step("", 520.0, kind="gap", turns=5), Step("Turn left onto West Addison Street", 320.0)],
+        more_steps=5, unnamed_metres=450.0)
     world = _route_world(walk)
     result = await run_live(GetDirectionsTool, live_kit(world, here=PLACE_PARIS, region="FR"),
                             {"from": "Union Station", "to": "Wrigley Field", "mode": "walking"})
@@ -907,12 +1041,148 @@ async def test_the_way_between_two_named_places_on_foot_in_kilometres() -> None:
     assert lines[0] == ("On foot from Union Station, Chicago, US to Wrigley Field, Chicago, Illinois, United States "
                         "(OpenStreetMap routing)")
     assert lines[1] == "Distance: 1.4 km. Time: about 17 min."  # (no "without traffic" on foot, no rough start)
-    assert lines[2:] == ["- Step 0 (100 m)", "- Step 1 (100 m)", "- Step 2 (100 m)", "- Step 3 (100 m)",
-                         "… (5 more turns in between) …", "- Step 4 (100 m)", "- Step 5 (100 m)",
-                         "- Step 6 (100 m)", "- Step 7 (100 m)", "- Arrive at Wrigley Field."]
+    assert lines[2:] == [
+        "Along: Pedway, Riverwalk.",  # (on foot they are no "main roads")
+        "- Head W",
+        "- 450 m along paths and sidewalks without a name (3 turns)",
+        "- Turn right onto Pedway (90 m)",
+        "… (5 more turns, 520 m) …",
+        "- Turn left onto West Addison Street (320 m)",
+        "- Arrive at Wrigley Field.",
+    ]
     assert "fossgis_osrm_foot" in result.sources[0]["url"] and result.summary == "1.4 km · 17 min"
     assert world.calls("geocode") == [("Union Station", PLACE_PARIS, "FR"), ("Wrigley Field", UNION, "FR")]
     assert world.calls("route") == [(UNION, PLACE_WRIGLEY, "walk")]
+
+
+async def test_a_walk_along_ways_without_a_name_says_so_and_points_the_way() -> None:
+    """Where the map has no names for the paths there are no turns worth telling: the tool says
+    that, and where the destination lies, instead of leaving two bare lines."""
+    walk = Route(mode="walk", metres=9_020.0, seconds=7_200.0,
+                 steps=[Step("Head N", 20.0), Step("", 9_000.0, kind="paths", turns=30)], unnamed_metres=9_000.0)
+    result = await run_live(GetDirectionsTool, live_kit(_route_world(walk), exact=True),
+                            {"from": "Union Station", "to": "Wrigley Field", "mode": "walk"})
+    assert inside(result).split("\n")[1:] == [
+        "Distance: 5.6 mi. Time: about 2 h.",
+        "(Most of this way follows paths and sidewalks that have no name on the map, so there is little to tell "
+        "turn by turn. In a straight line the destination is 4.9 mi north of the start.)",
+        "- Head N (50 ft)",
+        "- 5.6 mi along paths and sidewalks without a name (30 turns)",
+        "- Arrive at Wrigley Field.",
+    ]
+    # A few steps along a path are no reason for that note.
+    some = Route(mode="bike", metres=9_020.0, seconds=1_800.0, via="North Clark Street", steps=[
+        Step("Head N on North Clark Street", 5_000.0), Step("", 4_020.0, kind="paths", turns=6)], unnamed_metres=4_020.0)
+    told = await run_live(GetDirectionsTool, live_kit(_route_world(some), exact=True),
+                          {"from": "Union Station", "to": "Wrigley Field", "mode": "bike"})
+    assert "Most of this way" not in told.text and "Along: North Clark Street." in inside(told)
+
+
+# -- a state named as if it were a town -----------------------------------------
+
+JACKSONVILLE = Place(name="Jacksonville", lat=30.3322, lon=-81.6557, region="Florida", country="United States",
+                     country_code="US", timezone="America/New_York", instead_of="Florida")
+WHOLE = "(Florida is a whole region, not one town. {this} Jacksonville, its largest city; {other}.)"
+A_TOWN = "name a town for another part of it"
+
+
+async def test_the_weather_of_a_state_is_its_largest_citys_and_says_so() -> None:
+    """A state has no weather of its own. The geocoder hands on its largest city, and the result
+    says which town it is for: the model must not pass Jacksonville's sky off as all of Florida's."""
+    world = _weather_world()
+    world.places["florida"] = JACKSONVILLE
+    result = await run_live(GetWeatherTool, live_kit(world), {"place": "Florida"})
+    lines = inside(result).split("\n")
+    assert lines[0].startswith("Weather for Jacksonville, Florida, United States (from Open-Meteo; ")
+    assert lines[1] == WHOLE.format(this="This is the weather in", other=A_TOWN)
+    assert lines[2].startswith("Now: ")
+    assert "whole region" not in (await run_live(GetWeatherTool, live_kit(world), {"place": "Paris"})).text
+
+
+async def test_places_in_a_state_are_looked_for_around_its_largest_city() -> None:
+    world = _places_world()
+    world.places["florida"] = JACKSONVILLE
+    result = await run_live(FindPlacesTool, live_kit(world), {"what": "coffee", "near": "Florida"})
+    assert inside(result).split("\n")[:2] == [
+        '"coffee" near Jacksonville, Florida, United States (OpenStreetMap; 3 places within 1.6 mi, nearest first)',
+        WHOLE.format(this="These are around the center of", other=A_TOWN)]
+    assert world.calls("nearby") == [("coffee", JACKSONVILLE, lt.MAX_PLACES)]
+    world.spots = Nearby(spots=[], radius_km=30.0, words="sauna")
+    nothing = await run_live(FindPlacesTool, live_kit(world), {"what": "sauna", "near": "Florida"})
+    assert nothing.text == (
+        'OpenStreetMap has nothing called or like "sauna" within 19 mi of Jacksonville, Florida, United States. It '
+        "may go by another name there, or it is not on the map. "
+        + WHOLE.format(this="The search was around the center of", other=A_TOWN))
+
+
+async def test_a_route_to_a_state_goes_to_its_largest_city() -> None:
+    world = _route_world()
+    world.places["florida"] = JACKSONVILLE
+    there = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Florida"})
+    assert inside(there).split("\n")[:3] == [
+        "By car from Chicago, Illinois, United States to Jacksonville, Florida, United States (OpenStreetMap "
+        "routing)",
+        WHOLE.format(this="The route goes to", other=A_TOWN),
+        "Distance: 5.7 mi. Time: about 14 min without traffic."]
+    back = await run_live(GetDirectionsTool, live_kit(world), {"from": "Florida", "to": "Paris"})
+    assert inside(back).split("\n")[1] == WHOLE.format(this="The route starts in", other=A_TOWN)
+
+
+async def test_the_time_in_a_state_is_its_largest_citys_and_says_so() -> None:
+    """Florida has two time zones, Texas too: the clock of the largest city is not every clock."""
+    world = LiveWorld()
+    world.places = {"florida": JACKSONVILLE, "paris": PLACE_PARIS}
+    result = await run_live(GetTimeTool, live_kit(world), {"place": "Florida"})
+    assert inside(result).split("\n") == [
+        "In Jacksonville, Florida, United States it is 5:30 PM on Sunday, 20 December 2026 (EST, UTC-5). That is 1 "
+        "hour ahead of the user's clock (4:30 PM on Sunday, 20 December 2026).",
+        WHOLE.format(this="This is the time in", other="another part of it can be in another time zone")]
+    assert "whole region" not in (await run_live(GetTimeTool, live_kit(world), {"place": "Paris"})).text
+
+
+FERRY_LINE = "Portsmouth (UK) - Cherbourg-en-Cotentin (F)"
+
+
+async def test_a_way_that_takes_a_ferry_says_so_before_the_turns() -> None:
+    """London to Paris by car: the router puts the car on a boat for six hours. That is the first
+    thing to know about the way, not one of a hundred turns."""
+    way = Route(mode="drive", metres=620_000.0, seconds=43_000.0, via="Autoroute de Normandie", steps=[
+        Step("Head NE on Strand", 300.0), Step("", 120_000.0, kind="gap", turns=38),
+        Step(FERRY_LINE, 140_128.0, kind="ferry", seconds=21_600.0), Step("", 350_000.0, kind="gap", turns=40),
+        Step("Turn right onto Rue de Rivoli", 900.0)],
+        more_steps=78, crossing_metres=140_128.0, crossing_seconds=21_600.0)
+    result = await run_live(GetDirectionsTool, live_kit(_route_world(way)), {"from": "London", "to": "Paris"})
+    assert inside(result).split("\n")[1:] == [
+        "Distance: 385 mi. Time: about 11 h 57 min without traffic.",
+        f"(This way takes a ferry: {FERRY_LINE}. That is 87 mi and about 6 h of the totals above. Sailing times, "
+        "the wait to board and the fare are not known.)",
+        "Main roads: Autoroute de Normandie.",
+        "- Head NE on Strand (0.2 mi)",
+        "… (38 more turns, 75 mi) …",
+        f"- Take the ferry {FERRY_LINE} (87 mi, about 6 h)",
+        "… (40 more turns, 217 mi) …",
+        "- Turn right onto Rue de Rivoli (0.6 mi)",
+        "- Arrive at Paris.",
+    ]
+
+
+async def test_a_car_train_and_ferries_without_a_name() -> None:
+    way = Route(mode="drive", metres=80_000.0, seconds=7_000.0, steps=[
+        Step("Head N on A", 500.0), Step("Channel Tunnel Shuttle", 50_000.0, kind="train", seconds=2_100.0),
+        Step("", 3_000.0, kind="ferry", seconds=600.0), Step("", 300.0, kind="ferry", seconds=45.0)],
+        crossing_metres=53_300.0, crossing_seconds=2_745.0)
+    result = await run_live(GetDirectionsTool, live_kit(_route_world(way), here=PLACE_PARIS, region="FR"),
+                            {"from": "London", "to": "Paris"})
+    lines = inside(result).split("\n")
+    assert lines[2] == ("(This way takes 2 ferries and a car train: Channel Tunnel Shuttle. That is 53 km and about "
+                        "46 min of the totals above. Sailing times, the wait to board and the fare are not known.)")
+    assert lines[3:] == ["- Head N on A (500 m)", "- Take the car train Channel Tunnel Shuttle (50 km, about 35 min)",
+                         "- Take the ferry (3.0 km, about 10 min)", "- Take the ferry (300 m)", "- Arrive at Paris."]
+    only = Route(mode="drive", metres=4_000.0, seconds=900.0, steps=[Step("", 3_000.0, kind="ferry", seconds=600.0)],
+                 crossing_metres=3_000.0, crossing_seconds=600.0)
+    lone = await run_live(GetDirectionsTool, live_kit(_route_world(only), here=PLACE_PARIS, region="FR"),
+                          {"from": "London", "to": "Paris"})
+    assert inside(lone).split("\n")[2].startswith("(This way takes a ferry. That is 3.0 km and about 10 min of ")
 
 
 @pytest.mark.parametrize(("args", "mode", "first"), [

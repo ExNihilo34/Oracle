@@ -34,7 +34,7 @@ async def served(make_app, tmp_path: Path, monkeypatch) -> tuple[Any, int, list]
     monkeypatch.setattr(diagnose_mod, "desktop_folder", lambda: desk)
 
     async def probe(save_dir: Path | None = None) -> list[dict]:  # no connection leaves the PC
-        return [{"id": "ddg", "name": "DuckDuckGo", "ua": "browser", "status": 200, "results": 5}]
+        return [{"id": "startpage", "name": "Startpage", "status": 200, "results": 5}]
 
     monkeypatch.setattr(app.toolkit.search, "probe", probe)
     app.threads.start()  # (as App.start() does: threads work by themselves)

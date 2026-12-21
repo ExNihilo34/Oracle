@@ -21,7 +21,6 @@ from aiohttp import web
 
 from oracle import netguard, schema, websearch
 from oracle.websearch import (
-    BROWSER_UA,
     HONEST_UA,
     MSG_BLOCKED,
     MSG_OFFLINE,
@@ -473,14 +472,13 @@ async def test_only_wikipedia_answering_is_said() -> None:
 
 
 def six(*answers: Any, clock: Clock | None = None) -> tuple[Search, dict[str, Service], Clock]:
-    """A ``Search`` over stand-ins for the six services of Oracle 3.2, in their order: the two
-    that take turns, two more search pages, and the last resort (news and Wikipedia)."""
+    """A ``Search`` over stand-ins for the six services of Oracle 3.2, in their order: the four
+    search pages, and the last resort (news and Wikipedia)."""
     clock = clock or Clock()
-    names = [("duckduckgo-lite", "DuckDuckGo Lite"), ("startpage", "Startpage"), ("duckduckgo", "DuckDuckGo"),
+    names = [("startpage", "Startpage"), ("duckduckgo-lite", "DuckDuckGo Lite"), ("duckduckgo", "DuckDuckGo"),
              ("mojeek", "Mojeek"), ("bing-news", "Bing News"), ("wikipedia", "Wikipedia")]
     services = {ident: Service(ident, name, *(a if isinstance(a, tuple) else (a,)))
                 for (ident, name), a in zip(names, answers, strict=True)}
-    services["duckduckgo-lite"].takes_turns = services["startpage"].takes_turns = True  # type: ignore[attr-defined]
     search = Search(providers=list(services.values()), clock=clock, sleep=clock.sleep, now=clock.now)
     return search, services, clock
 
@@ -489,28 +487,32 @@ def asked(services: dict[str, Service]) -> dict[str, int]:
     return {ident: len(service.calls) for ident, service in services.items() if service.calls}
 
 
-async def test_the_first_two_services_take_turns_at_going_first() -> None:
+async def test_the_first_service_goes_first_every_time() -> None:
     search, services, _clock = six(some(), some(), some(), some(), some(), some())
-    firsts = [(await search.search(f"question {i}")).provider_id for i in range(5)]
-    assert firsts == ["duckduckgo-lite", "startpage", "duckduckgo-lite", "startpage", "duckduckgo-lite"]
-    assert asked(services) == {"duckduckgo-lite": 3, "startpage": 2}  # nobody else was needed
-    # The list for Settings keeps its order whoever's turn it is.
-    assert [p["id"] for p in search.health()] == ["duckduckgo-lite", "startpage", "duckduckgo", "mojeek", "bing-news",
+    firsts = [(await search.search(f"question {i}")).provider_id for i in range(4)]
+    assert firsts == ["startpage"] * 4  # no taking of turns: the one that answers a program is asked
+    assert asked(services) == {"startpage": 4}  # nobody else was needed
+    assert [p["id"] for p in search.health()] == ["startpage", "duckduckgo-lite", "duckduckgo", "mojeek", "bing-news",
                                                   "wikipedia"]
 
 
-async def test_when_one_of_the_two_refuses_the_other_answers_every_time() -> None:
-    search, services, _clock = six(some(), SearchBlocked("status 429"), some(), some(), some(), some())
+async def test_a_service_that_refuses_is_asked_once_and_then_left_to_rest() -> None:
+    blocked = SearchBlocked("status 403")
+    search, services, _clock = six(some(), blocked, blocked, blocked, some(), some())
     firsts = [(await search.search(f"question {i}")).provider_id for i in range(4)]
-    assert firsts == ["duckduckgo-lite"] * 4
-    assert asked(services) == {"duckduckgo-lite": 4, "startpage": 1}  # asked once on its turn, then left to rest
+    assert firsts == ["startpage"] * 4
+    assert asked(services) == {"startpage": 4}  # the ones behind it are not even tried while it answers
+    search, services, _clock = six(blocked, blocked, some(), some(), some(), some())
+    firsts = [(await search.search(f"question {i}")).provider_id for i in range(4)]
+    assert firsts == ["duckduckgo"] * 4
+    assert asked(services) == {"startpage": 1, "duckduckgo-lite": 1, "duckduckgo": 4}  # asked once, then resting
 
 
-async def test_a_question_asked_again_does_not_move_the_turn_on() -> None:
-    search, _services, _clock = six(some(), some(), some(), some(), some(), some())
+async def test_a_question_asked_again_is_answered_from_memory_by_the_same_service() -> None:
+    search, services, _clock = six(some(), some(), some(), some(), some(), some())
     first = [(await search.search("the same question")).provider_id for _ in range(3)]
-    assert first == ["duckduckgo-lite"] * 3  # answered from memory
-    assert (await search.search("another question")).provider_id == "startpage"
+    assert first == ["startpage"] * 3
+    assert asked(services) == {"startpage": 1}
 
 
 async def test_the_search_pages_come_before_the_last_resort() -> None:
@@ -518,14 +520,14 @@ async def test_the_search_pages_come_before_the_last_resort() -> None:
     search, services, _clock = six(failed, failed, failed, some(), some(), some())
     out = await search.search("llama")
     assert (out.provider_id, out.limited, out.wikipedia_only) == ("mojeek", False, False)
-    assert asked(services) == {"duckduckgo-lite": 1, "startpage": 1, "duckduckgo": 1, "mojeek": 1}
+    assert asked(services) == {"startpage": 1, "duckduckgo-lite": 1, "duckduckgo": 1, "mojeek": 1}
 
 
 async def test_no_results_from_a_search_page_is_the_answer_and_no_headlines_are_fetched() -> None:
     search, services, _clock = six([], some(), some(), some(), some(), some())
     out = await search.search("qzxjkvwpqy")
-    assert (out.hits, out.provider_id, out.limited) == ([], "duckduckgo-lite", False)
-    assert asked(services) == {"duckduckgo-lite": 1}
+    assert (out.hits, out.provider_id, out.limited) == ([], "startpage", False)
+    assert asked(services) == {"startpage": 1}
 
 
 NEWS = [Hit(f"Story {i}", f"https://paper{i}.example.com/story", f"Paper {i}, 2026-12-0{i}: text") for i in (1, 2, 3)]
@@ -803,7 +805,7 @@ def real(site: LocalSite, clock: Clock | None = None, *, searxng: str = "",
     return search, clock
 
 
-async def test_duckduckgo_is_asked_like_a_browser_would() -> None:
+async def test_duckduckgo_is_asked_under_oracles_own_name() -> None:
     async with LocalSite({"/html/": html("ddg_results.html")}) as site:
         search, _clock = real(site)
         out = await search.search("llama.cpp router mode")
@@ -812,19 +814,22 @@ async def test_duckduckgo_is_asked_like_a_browser_would() -> None:
         (request,) = site.requests
         assert request["method"] == "POST" and request["path"] == "/html/"
         assert request["form"] == {"q": "llama.cpp router mode", "b": "", "kl": "wt-wt"}
-        assert request["headers"]["User-Agent"] == BROWSER_UA
-        assert request["headers"]["Referer"] == "http://ddg.example/"
+        assert request["headers"]["User-Agent"] == HONEST_UA
+        assert "Referer" not in request["headers"]  # Oracle did not come from a page of theirs
         assert "Cookie" not in request["headers"]
         assert not any(name.lower().startswith(("x-oracle", "authorization")) for name in request["headers"])
         await search.close()
 
 
-async def test_the_honest_name_is_one_switch_away(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(websearch, "SEARCH_BROWSER_UA", False)
+async def test_every_service_down_the_chain_hears_oracles_own_name() -> None:
+    """No service is asked as a browser, whether it answers or refuses."""
     async with LocalSite({"/html/": html("ddg_block.html"), "/search": html("mojeek_results.html")}) as site:
         search, _clock = real(site)
         assert (await search.search("llama")).provider_id == "mojeek"
         assert [r["headers"]["User-Agent"] for r in site.requests] == [HONEST_UA, HONEST_UA]
+        assert all("Mozilla/5.0 (compatible; Oracle" in r["headers"]["User-Agent"] for r in site.requests)
+        assert not any("Chrome" in r["headers"]["User-Agent"] or "Safari" in r["headers"]["User-Agent"]
+                       for r in site.requests)
 
 
 @pytest.mark.parametrize("answer", [html("ddg_block.html", 202), html("ddg_block.html", 200),
@@ -883,7 +888,7 @@ async def test_mojeek_is_asked_with_one_plain_request() -> None:
         request = site.requests[-1]
         assert (request["method"], request["path"]) == ("GET", "/search")
         assert request["query"] == {"q": "llama.cpp router & mode"}
-        assert request["headers"]["User-Agent"] == BROWSER_UA
+        assert request["headers"]["User-Agent"] == HONEST_UA
         assert "Cookie" not in request["headers"]
 
 
@@ -1108,10 +1113,8 @@ async def test_searxng_follows_the_setting() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_the_probe_asks_each_service_with_each_name(tmp_path: Path) -> None:
-    routes = {"/html/": lambda request: html("ddg_results.html" if "Firefox" in request.headers["User-Agent"]
-                                             else "ddg_block.html", 200 if "Firefox" in request.headers["User-Agent"]
-                                             else 202),
+async def test_the_probe_asks_each_service_once_under_oracles_own_name(tmp_path: Path) -> None:
+    routes = {"/html/": html("ddg_block.html", 202),
               "/search": html("mojeek_results.html"),
               "/w/api.php": (200, "application/json", raw("wikipedia.json")),
               "/sx/search": (200, "application/json", raw("searxng.json"))}
@@ -1119,31 +1122,26 @@ async def test_the_probe_asks_each_service_with_each_name(tmp_path: Path) -> Non
         search, clock = real(site, searxng=f"http://127.0.0.1:{site.port}/sx")
         folder = tmp_path / "saved" / "pages"
         report = await search.probe(folder)
-        assert [(e["id"], e["ua"], e["status"], e["results"], e["blocked"]) for e in report] == [
-            ("searxng", "honest", 200, 4, False),
-            ("duckduckgo", "browser", 200, 8, False),
-            ("duckduckgo", "honest", 202, 0, True),
-            ("mojeek", "browser", 200, 3, False),
-            ("mojeek", "honest", 200, 3, False),
-            ("wikipedia", "honest", 200, 4, False),
+        assert [(e["id"], e["status"], e["results"], e["blocked"]) for e in report] == [
+            ("searxng", 200, 4, False),
+            ("duckduckgo", 202, 0, True),
+            ("mojeek", 200, 3, False),
+            ("wikipedia", 200, 4, False),
         ]
         for entry in report:
-            assert set(entry) == {"id", "name", "ua", "status", "results", "blocked", "error", "saved"}
-        assert sorted(p.name for p in folder.iterdir()) == [
-            "duckduckgo-browser.html", "duckduckgo-honest.html", "mojeek-browser.html", "mojeek-honest.html",
-            "searxng-honest.json", "wikipedia-honest.json"]
-        assert (folder / "duckduckgo-browser.html").read_bytes() == raw("ddg_results.html")
-        assert [e["saved"] for e in report] == ["searxng-honest.json", "duckduckgo-browser.html",
-                                                "duckduckgo-honest.html", "mojeek-browser.html", "mojeek-honest.html",
-                                                "wikipedia-honest.json"]
-        uas = [(r["host"].split(":")[0], r["headers"]["User-Agent"]) for r in site.requests]
-        assert uas == [("127.0.0.1", HONEST_UA), ("ddg.example", BROWSER_UA), ("ddg.example", HONEST_UA),
-                       ("mojeek.example", BROWSER_UA), ("mojeek.example", HONEST_UA), ("en.wiki.example", HONEST_UA)]
+            assert set(entry) == {"id", "name", "status", "results", "blocked", "error", "saved"}
+        assert sorted(p.name for p in folder.iterdir()) == ["duckduckgo.html", "mojeek.html", "searxng.json",
+                                                            "wikipedia.json"]
+        assert (folder / "duckduckgo.html").read_bytes() == raw("ddg_block.html")
+        assert [e["saved"] for e in report] == ["searxng.json", "duckduckgo.html", "mojeek.html", "wikipedia.json"]
+        names = [(r["host"].split(":")[0], r["headers"]["User-Agent"]) for r in site.requests]
+        assert names == [("127.0.0.1", HONEST_UA), ("ddg.example", HONEST_UA), ("mojeek.example", HONEST_UA),
+                         ("en.wiki.example", HONEST_UA)]  # one request each, and never as a browser
         assert all(r["form"].get("q", r["query"].get("q", r["query"].get("srsearch"))) == "weather"
                    for r in site.requests)  # one fixed, harmless word
-        assert clock.slept == [2.0, 2.0]  # the second request to DuckDuckGo and to Mojeek waited its turn
-        # The honest name being refused is what the probe is there to find out: no rest for that.
-        assert states(search)["duckduckgo"] != "resting"
+        assert clock.slept == []  # one request per service: nobody had to wait
+        # A page that refuses the probe rests as it would after a search: nothing asks it again in a hurry.
+        assert states(search)["duckduckgo"] == "resting"
         await search.close()
 
 
@@ -1152,18 +1150,35 @@ async def test_the_probe_reports_what_went_wrong_and_respects_a_rest() -> None:
     routes = {"/html/": html("ddg_block.html", 202), "/w/api.php": (200, "text/html", b"<html>not json</html>")}
     async with LocalSite(routes) as site:
         search, _clock = real(site, mojeek_example=[("127.0.0.1", port)])
-        report = {(e["id"], e["ua"]): e for e in await search.probe()}
-        assert report[("duckduckgo", "browser")]["blocked"] is True
-        assert report[("duckduckgo", "browser")]["status"] == 202
-        assert report[("duckduckgo", "honest")] == {
-            "id": "duckduckgo", "name": "DuckDuckGo", "ua": "honest", "status": None, "results": 0,
-            "blocked": False, "error": "resting", "saved": ""}  # blocked a moment ago: not asked again
-        assert report[("mojeek", "browser")]["status"] is None
-        assert report[("mojeek", "browser")]["error"] == "could not connect"
-        assert report[("wikipedia", "honest")]["status"] == 200
-        assert report[("wikipedia", "honest")]["error"] == "the answer could not be read"
+        report = {e["id"]: e for e in await search.probe()}
+        assert (report["duckduckgo"]["blocked"], report["duckduckgo"]["status"]) == (True, 202)
+        assert report["duckduckgo"]["error"] == "status 202"
+        assert report["mojeek"]["status"] is None
+        assert report["mojeek"]["error"] == "could not connect"
+        assert report["wikipedia"]["status"] == 200
+        assert report["wikipedia"]["error"] == "the answer could not be read"
+        again = {e["id"]: e for e in await search.probe()}
+        assert again["duckduckgo"] == {
+            "id": "duckduckgo", "name": "DuckDuckGo", "status": None, "results": 0,
+            "blocked": False, "error": "resting", "saved": ""}  # refused a moment ago: not asked again
         assert site.paths("ddg.example") == ["/html/"]
         assert states(search)["duckduckgo"] == "resting"
+        assert states(search)["mojeek"] != "resting"  # a connection that failed is no refusal
+        await search.close()
+
+
+async def test_a_probe_that_is_sent_elsewhere_counts_that_as_a_refusal() -> None:
+    routes = {"/html/": (302, "text/html", b"", {"Location": "http://elsewhere.example/landing?q=weather"}),
+              "/search": html("mojeek_results.html"),
+              "/w/api.php": (200, "application/json", raw("wikipedia.json")),
+              "/landing": "<p>You should never see this.</p>"}
+    async with LocalSite(routes) as site:
+        search, _clock = real(site, elsewhere_example=[("127.0.0.1", site.port)])
+        report = {e["id"]: e for e in await search.probe()}
+        assert (report["duckduckgo"]["blocked"], report["duckduckgo"]["status"]) == (True, None)
+        assert states(search)["duckduckgo"] == "resting"
+        assert site.paths("elsewhere.example") == []
+        await search.close()
 
 
 # ---------------------------------------------------------------------------
@@ -1183,8 +1198,8 @@ def real_six(site: LocalSite, clock: Clock | None = None, **table: Any) -> tuple
     extra = {name.replace("_", "."): value for name, value in table.items()}
     session = site.session("lite.example", "startpage.example", "ddg.example", "mojeek.example", "bing.example",
                            "en.wiki.example", user_agent=HONEST_UA, extra=extra)
-    services = [DuckDuckGoLite(lambda: session, url="http://lite.example/lite/"),
-                Startpage(lambda: session, url="http://startpage.example/"),
+    services = [Startpage(lambda: session, url="http://startpage.example/"),
+                DuckDuckGoLite(lambda: session, url="http://lite.example/lite/"),
                 DuckDuckGo(lambda: session, url="http://ddg.example/html/"),
                 Mojeek(lambda: session, url="http://mojeek.example/search"),
                 BingNews(lambda: session, url="http://bing.example/news/search"),
@@ -1197,16 +1212,17 @@ def to(site: LocalSite, host: str) -> list[dict[str, Any]]:
 
 
 async def test_duckduckgo_lite_is_asked_with_its_own_form() -> None:
-    async with LocalSite({"/lite/": html("ddg_lite_results.html")}) as site:
+    async with LocalSite({"/": BROKEN, "/lite/": html("ddg_lite_results.html")}) as site:
         search, _clock = real_six(site)
         out = await search.search("llama.cpp router mode")
         assert (out.provider_id, out.provider_name, out.limited) == ("duckduckgo-lite", "DuckDuckGo Lite", False)
         assert [h.url for h in out.hits] == ROUTER_ADDRESSES
-        (request,) = site.requests  # one request, and nobody else was asked
+        (request,) = to(site, "lite.example")  # one request
+        assert [r["path"] for r in site.requests] == ["/", "/lite/"]  # Startpage first, and nobody after the answer
         assert (request["method"], request["path"]) == ("POST", "/lite/")
         assert request["form"] == {"q": "llama.cpp router mode", "kl": "wt-wt"}
-        assert request["headers"]["User-Agent"] == BROWSER_UA
-        assert request["headers"]["Referer"] == "http://lite.example/"
+        assert request["headers"]["User-Agent"] == HONEST_UA
+        assert "Referer" not in request["headers"]  # Oracle did not come from a page of theirs
         assert "Cookie" not in request["headers"]
         assert not any(name.lower().startswith(("x-oracle", "authorization")) for name in request["headers"])
 
@@ -1216,23 +1232,25 @@ async def test_duckduckgo_lite_is_asked_with_its_own_form() -> None:
     ((403, "text/html", b"Forbidden"), "resting"), ((503, "text/html", b"Later"), "error"),
     ((200, "text/html", b"<html><body>Under maintenance</body></html>"), "error"),
 ])
-async def test_duckduckgo_lite_refusing_or_broken_hands_over_to_startpage(answer: tuple, state: str) -> None:
-    routes = {"/lite/": answer, "/": html("startpage_home.html"), "/sp/search": html("startpage_results.html")}
+async def test_duckduckgo_lite_refusing_or_broken_hands_over_to_the_next_page(answer: tuple, state: str) -> None:
+    routes = {"/": BROKEN, "/lite/": answer, "/html/": html("ddg_results.html")}
     async with LocalSite(routes) as site:
         search, _clock = real_six(site)
-        assert (await search.search("llama")).provider_id == "startpage"
+        assert (await search.search("llama")).provider_id == "duckduckgo"
         assert states(search)["duckduckgo-lite"] == state
-        assert states(search)["startpage"] == "ok"
+        assert states(search)["duckduckgo"] == "ok"
 
 
-async def test_startpage_is_asked_through_the_form_of_its_home_page() -> None:
-    routes = {"/lite/": BROKEN, "/": html("startpage_home.html"), "/sp/search": html("startpage_results.html")}
+async def test_startpage_goes_first_and_is_asked_through_the_form_of_its_home_page() -> None:
+    routes = {"/lite/": html("ddg_lite_results.html"), "/": html("startpage_home.html"),
+              "/sp/search": html("startpage_results.html")}
     async with LocalSite(routes) as site:
         search, _clock = real_six(site)
         out = await search.search("llama.cpp router & mode")
         assert (out.provider_id, out.provider_name, out.limited) == ("startpage", "Startpage", False)
         assert [h.url for h in out.hits] == ROUTER_ADDRESSES
         home, form = to(site, "startpage.example")
+        assert len(site.requests) == 2  # it answered: nobody else was asked
         assert (home["method"], home["path"], home["query"]) == ("GET", "/", {})  # the home page learns nothing
         assert (form["method"], form["path"]) == ("POST", "/sp/search")
         assert form["form"] == {
@@ -1242,7 +1260,7 @@ async def test_startpage_is_asked_through_the_form_of_its_home_page() -> None:
         assert form["headers"]["Referer"] == "http://startpage.example/"
         assert form["headers"]["Origin"] == "http://startpage.example"
         for request in (home, form):
-            assert request["headers"]["User-Agent"] == BROWSER_UA
+            assert request["headers"]["User-Agent"] == HONEST_UA
             assert "Cookie" not in request["headers"]
             assert not any(name.lower().startswith(("x-oracle", "authorization")) for name in request["headers"])
 
@@ -1296,14 +1314,27 @@ async def test_startpage_finding_nothing_is_an_answer() -> None:
         assert to(site, "ddg.example") == []
 
 
-async def test_the_two_take_turns_with_the_real_classes() -> None:
+async def test_startpage_answers_every_search_while_it_answers_with_the_real_classes() -> None:
     routes = {"/lite/": html("ddg_lite_results.html"), "/": html("startpage_home.html"),
               "/sp/search": html("startpage_results.html")}
     async with LocalSite(routes) as site:
         search, _clock = real_six(site)
-        firsts = [(await search.search(f"question {i}")).provider_id for i in range(4)]
-        assert firsts == ["duckduckgo-lite", "startpage", "duckduckgo-lite", "startpage"]
-        assert [r["path"] for r in site.requests] == ["/lite/", "/", "/sp/search", "/lite/", "/", "/sp/search"]
+        firsts = [(await search.search(f"question {i}")).provider_id for i in range(3)]
+        assert firsts == ["startpage"] * 3
+        assert [r["path"] for r in site.requests] == ["/", "/sp/search"] * 3
+
+
+async def test_the_pages_that_refuse_are_asked_once_and_startpage_goes_on_answering() -> None:
+    """How it is on a home connection today: DuckDuckGo's two pages and Mojeek turn a program
+    away. They are never even reached while Startpage answers."""
+    routes = {"/lite/": html("ddg_block.html", 202), "/html/": html("ddg_block.html", 202),
+              "/search": (403, "text/html", b"<h1>403 Forbidden</h1>"), "/": html("startpage_home.html"),
+              "/sp/search": html("startpage_results.html")}
+    async with LocalSite(routes) as site:
+        search, _clock = real_six(site)
+        for i in range(3):
+            assert (await search.search(f"question {i}")).limited is False
+        assert {r["host"].split(":")[0] for r in site.requests} == {"startpage.example"}
 
 
 async def test_bing_news_and_wikipedia_answer_when_no_search_page_does() -> None:
@@ -1363,8 +1394,7 @@ async def test_six_services_and_nobody_home_is_offline() -> None:
 
 
 async def test_the_probe_covers_the_six_services(tmp_path: Path) -> None:
-    routes = {"/lite/": lambda request: html("ddg_lite_results.html",
-                                             200 if request.headers["User-Agent"] == BROWSER_UA else 202),
+    routes = {"/lite/": html("ddg_block.html", 202),
               "/": html("startpage_home.html"), "/sp/search": html("startpage_results.html"),
               "/html/": html("ddg_block.html", 202), "/search": html("mojeek_results.html"),
               "/news/search": FEED, "/w/api.php": ENCYCLOPEDIA}
@@ -1372,27 +1402,24 @@ async def test_the_probe_covers_the_six_services(tmp_path: Path) -> None:
         search, _clock = real_six(site)
         folder = tmp_path / "pages"
         report = await search.probe(folder)
-        assert [(e["id"], e["ua"], e["status"], e["results"], e["blocked"], e["error"]) for e in report] == [
-            ("duckduckgo-lite", "browser", 200, 4, False, ""),
-            ("duckduckgo-lite", "honest", 202, 0, True, "status 202"),
-            ("startpage", "browser", 200, 4, False, ""),
-            ("startpage", "honest", 200, 4, False, ""),
-            ("duckduckgo", "browser", 202, 0, True, "status 202"),
-            ("duckduckgo", "honest", None, 0, False, "resting"),
-            ("mojeek", "browser", 200, 3, False, ""),
-            ("mojeek", "honest", 200, 3, False, ""),
-            ("bing-news", "honest", 200, 4, False, ""),
-            ("wikipedia", "honest", 200, 4, False, ""),
+        assert [(e["id"], e["status"], e["results"], e["blocked"], e["error"]) for e in report] == [
+            ("startpage", 200, 4, False, ""),
+            ("duckduckgo-lite", 202, 0, True, "status 202"),
+            ("duckduckgo", 202, 0, True, "status 202"),
+            ("mojeek", 200, 3, False, ""),
+            ("bing-news", 200, 4, False, ""),
+            ("wikipedia", 200, 4, False, ""),
         ]
         assert sorted(p.name for p in folder.iterdir()) == [
-            "bing-news-honest.xml", "duckduckgo-browser.html", "duckduckgo-lite-browser.html",
-            "duckduckgo-lite-honest.html", "mojeek-browser.html", "mojeek-honest.html", "startpage-browser.html",
-            "startpage-honest.html", "wikipedia-honest.json"]
-        assert (folder / "startpage-browser.html").read_bytes() == raw("startpage_results.html")  # the results, not the home page
-        assert (folder / "bing-news-honest.xml").read_bytes() == raw("bing_news.xml")
+            "bing-news.xml", "duckduckgo-lite.html", "duckduckgo.html", "mojeek.html", "startpage.html",
+            "wikipedia.json"]
+        assert (folder / "startpage.html").read_bytes() == raw("startpage_results.html")  # the results, not the home page
+        assert (folder / "bing-news.xml").read_bytes() == raw("bing_news.xml")
         words = [r["form"].get("q") or r["form"].get("query") or r["query"].get("q") or r["query"].get("srsearch")
                  for r in site.requests if not (r["method"] == "GET" and r["path"] == "/")]
         assert set(words) == {"weather"}  # one fixed, harmless word
+        assert {r["headers"]["User-Agent"] for r in site.requests} == {HONEST_UA}
+        assert len(site.requests) == 7  # one each, and Startpage's home page
 
 
 async def test_the_probe_reports_startpage_closing_its_door() -> None:
@@ -1401,14 +1428,15 @@ async def test_the_probe_reports_startpage_closing_its_door() -> None:
               "/news/search": FEED, "/w/api.php": ENCYCLOPEDIA}
     async with LocalSite(routes) as site:
         search, _clock = real_six(site)
-        report = {(e["id"], e["ua"]): e for e in await search.probe()}
-        assert report[("startpage", "browser")] == {
-            "id": "startpage", "name": "Startpage", "ua": "browser", "status": None, "results": 0, "blocked": True,
+        report = {e["id"]: e for e in await search.probe()}
+        assert report["startpage"] == {
+            "id": "startpage", "name": "Startpage", "status": None, "results": 0, "blocked": True,
             "error": "no search form", "saved": ""}
-        assert report[("startpage", "honest")]["error"] == "resting"  # turned away a moment ago: not asked again
         assert states(search)["startpage"] == "resting"
         assert site.paths("startpage.example") == ["/"]
-        assert report[("bing-news", "honest")]["results"] == 4
+        assert report["bing-news"]["results"] == 4
+        assert (await search.search("llama")).provider_id == "duckduckgo-lite"  # the search after it goes past
+        assert site.paths("startpage.example") == ["/"]
 
 
 # ---------------------------------------------------------------------------
@@ -1445,25 +1473,28 @@ async def test_the_default_session_is_the_guarded_one() -> None:
         await session.close()
 
 
-def test_the_names_oracle_goes_by() -> None:
+def test_the_one_name_oracle_goes_by() -> None:
     assert HONEST_UA.startswith("Mozilla/5.0 (compatible; OracleLocalAI/")
     assert HONEST_UA.endswith("; +https://github.com/ExNihilo34/Oracle)")
-    assert netguard.FETCH_UA_MARK not in BROWSER_UA
-    assert "Oracle" not in BROWSER_UA
-    assert websearch.SEARCH_BROWSER_UA is True
+    assert netguard.FETCH_UA_MARK in HONEST_UA
+    # No second name: nothing in the module can make a request look like a browser's.
+    for gone in ("BROWSER_UA", "SEARCH_BROWSER_UA"):
+        assert not hasattr(websearch, gone)
+    source = Path(websearch.__file__).read_text(encoding="utf-8")
+    assert "Chrome/" not in source and "Firefox/" not in source and "Safari/" not in source
 
 
 def test_the_real_services_are_asked_over_https() -> None:
     search = Search()
     urls = [p.url for p in search._providers]  # type: ignore[attr-defined]
-    assert urls == ["https://lite.duckduckgo.com/lite/", "https://www.startpage.com/",
+    assert urls == ["https://www.startpage.com/", "https://lite.duckduckgo.com/lite/",
                     "https://html.duckduckgo.com/html/", "https://www.mojeek.com/search",
                     "https://www.bing.com/news/search", "https://{lang}.wikipedia.org/w/api.php"]
-    assert [p.id for p in search._providers] == ["duckduckgo-lite", "startpage", "duckduckgo", "mojeek", "bing-news",
+    # Startpage first: it is the one that answers a program that says what it is.
+    assert [p.id for p in search._providers] == ["startpage", "duckduckgo-lite", "duckduckgo", "mojeek", "bing-news",
                                                  "wikipedia"]
-    assert [p.name for p in search._providers] == ["DuckDuckGo Lite", "Startpage", "DuckDuckGo", "Mojeek",
+    assert [p.name for p in search._providers] == ["Startpage", "DuckDuckGo Lite", "DuckDuckGo", "Mojeek",
                                                    "Bing News", "Wikipedia"]
-    assert [p.id for p in search._providers if p.takes_turns] == ["duckduckgo-lite", "startpage"]  # type: ignore[attr-defined]
     assert websearch.LIMITED_IDS == ("bing-news", "wikipedia")
     assert [p["id"] for p in search.health()] == [p.id for p in search._providers]
 
@@ -1482,42 +1513,54 @@ def _probe_tool() -> Any:
     return module
 
 
-def _entry(ident: str, name: str, ua: str, status: int | None, found: int, blocked: bool = False, error: str = "",
+def _entry(ident: str, name: str, status: int | None, found: int, blocked: bool = False, error: str = "",
            saved: str = "") -> dict[str, Any]:
-    return {"id": ident, "name": name, "ua": ua, "status": status, "results": found, "blocked": blocked,
-            "error": error, "saved": saved}
+    return {"id": ident, "name": name, "status": status, "results": found, "blocked": blocked, "error": error,
+            "saved": saved}
 
 
 REPORT = [
-    _entry("duckduckgo", "DuckDuckGo", "browser", 200, 10, saved="duckduckgo-browser.html"),
-    _entry("duckduckgo", "DuckDuckGo", "honest", 202, 0, True, "block page"),
-    _entry("mojeek", "Mojeek", "browser", 200, 1),
-    _entry("mojeek", "Mojeek", "honest", None, 0, False, "could not connect"),
-    _entry("wikipedia", "Wikipedia", "honest", 200, 5),
+    _entry("startpage", "Startpage", 200, 10, saved="startpage.html"),
+    _entry("duckduckgo-lite", "DuckDuckGo Lite", 202, 0, True, "block page"),
+    _entry("duckduckgo", "DuckDuckGo", 200, 1),
+    _entry("mojeek", "Mojeek", None, 0, False, "could not connect"),
+    _entry("wikipedia", "Wikipedia", 200, 5),
 ]
 
 
-def test_the_probe_tool_prints_one_line_per_request() -> None:
+def test_the_probe_tool_prints_one_line_per_service() -> None:
     tool = _probe_tool()
     assert tool.report_lines(REPORT) == [
-        "DuckDuckGo  browser name  status 200  10 results  saved as duckduckgo-browser.html",
-        "DuckDuckGo  honest name   status 202  blocked (block page)",
-        "Mojeek      browser name  status 200  1 result",
-        "Mojeek      honest name   no answer   could not connect",
-        "Wikipedia   honest name   status 200  5 results",
+        "Startpage        status 200  10 results  saved as startpage.html",
+        "DuckDuckGo Lite  status 202  blocked (block page)",
+        "DuckDuckGo       status 200  1 result",
+        "Mojeek           no answer   could not connect",
+        "Wikipedia        status 200  5 results",
     ]
     assert tool.report_lines([]) == []
-    assert tool.advice(REPORT, True) == ["DuckDuckGo answers only the browser name.",
-                                         "Mojeek answers only the browser name."]
-    both = [_entry("duckduckgo", "DuckDuckGo", "browser", 200, 10), _entry("duckduckgo", "DuckDuckGo", "honest", 200, 9),
-            _entry("mojeek", "Mojeek", "browser", 200, 8), _entry("mojeek", "Mojeek", "honest", 200, 8)]
-    assert tool.advice(both, True) == ["DuckDuckGo answers Oracle's honest name too.",
-                                       "Mojeek answers Oracle's honest name too.",
-                                       "SEARCH_BROWSER_UA in oracle/websearch.py could be set to False."]
-    assert tool.advice(both, False) == []
-    nothing = [_entry("duckduckgo", "DuckDuckGo", "browser", 403, 0, True, "status 403"),
-               _entry("duckduckgo", "DuckDuckGo", "honest", None, 0, False, "resting")]
-    assert tool.advice(nothing, True) == ["DuckDuckGo gave no results from this connection."]
+    assert tool.report_lines([_entry("mojeek", "Mojeek", 403, 0, True)]) == ["Mojeek  status 403  blocked"]
+
+
+def test_the_probe_tool_says_what_the_answers_mean() -> None:
+    tool = _probe_tool()
+    assert tool.advice(REPORT) == ["Refused Oracle's own name: DuckDuckGo Lite.",
+                                   "A web search works from this connection."]
+    everybody = [_entry("startpage", "Startpage", 200, 10), _entry("mojeek", "Mojeek", 200, 8),
+                 _entry("wikipedia", "Wikipedia", 200, 5)]
+    assert tool.advice(everybody) == ["A web search works from this connection."]
+    # Headlines and an encyclopedia are no web search: their answering does not count.
+    nobody = [_entry("startpage", "Startpage", 403, 0, True, "status 403"),
+              _entry("duckduckgo", "DuckDuckGo", 202, 0, True, "block page"),
+              _entry("mojeek", "Mojeek", None, 0, False, "could not connect"),
+              _entry("bing-news", "Bing News", 200, 12), _entry("wikipedia", "Wikipedia", 200, 5)]
+    assert tool.advice(nobody) == [
+        "Refused Oracle's own name: Startpage, DuckDuckGo.",
+        "No search page answered: a search from this connection gets headlines and Wikipedia only. Your own SearXNG "
+        "(--searxng) is the way to a search that always answers."]
+    own = [_entry("searxng", "SearXNG", 200, 9), *nobody]
+    assert tool.advice(own) == ["Refused Oracle's own name: Startpage, DuckDuckGo.",
+                                "A web search works from this connection."]
+    assert tool.advice([]) == []
 
 
 def test_the_probe_tool_from_the_command_line(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
@@ -1565,6 +1608,6 @@ async def test_live_services_answer() -> None:
     finally:
         await search.close()
     for entry in report:
-        print(f"{entry['name']} ({entry['ua']}): status {entry['status']}, {entry['results']} results"
+        print(f"{entry['name']}: status {entry['status']}, {entry['results']} results"
               f"{', blocked' if entry['blocked'] else ''}{', ' + entry['error'] if entry['error'] else ''}")
     assert any(entry["results"] for entry in report)

@@ -1,16 +1,32 @@
 """Places nearby and routes, from OpenStreetMap.
 
-* ``Maps.nearby(what, centre)``: cafes, pharmacies, a shop by name... around a point. Two
-  services are asked at once and their answers put together: OpenStreetMap's own search
-  (Nominatim, inside a box around the point that grows when little is found; it knows opening
-  hours, phone numbers and web sites) and Photon (the same data, searched by closeness). The
-  nearest come first.
+* ``Maps.nearby(what, centre)``: cafes, pharmacies, pizza, a shop by its name... around a point.
+  ``plan_of`` reads what was asked for as one of three things, and each is looked for in the way
+  that finds the nearest ones:
+
+  - A kind of place ("coffee", "pharmacy"). OpenStreetMap's own search (Nominatim) is asked for
+    the places of that kind nearest to the point: it knows opening hours, phone numbers, web
+    sites and cuisines, and looks about 11 km far. Photon is asked for the same kind in order
+    of distance, up to 50 km, without those details. Put together, the nearest come first.
+  - A kind narrowed down by a word ("sushi restaurant", "pizza", "vegan cafe", "Shell gas
+    station", "24 hour pharmacy"). No service here can search by cuisine or brand, so the
+    nearest places of the kind are asked for and the ones picked whose cuisine, diet tags, name,
+    brand or opening hours say so; Photon adds places that have the word in their name. There
+    can be more than what is found this way, and the result says that it was picked.
+  - A name ("Starbucks", "Trader Joe's"): both services are asked for the name around the
+    point.
 * ``Maps.route(origin, destination, mode)``: the way by car, by bike or on foot, with its
   length, the time it takes without traffic and the turns (the routers of OpenStreetMap
-  Germany; for a car also OSRM's own).
+  Germany; for a car also OSRM's own). A stretch on a ferry or a car train is a step of its
+  own. Turns along ways without a name (on foot in a city, nearly every sidewalk) are folded
+  into one step that says how far they lead. Of a long way the start, the end, every crossing
+  and the longest stretches are kept, and what lies between them is counted.
 
 OpenStreetMap is made by volunteers: it has no ratings or reviews, opening hours can be
 missing or old, and a new shop may not be there yet. The tool says so.
+
+What leaves the PC for a search nearby: the point, rounded to about a hundred metres, and
+either the kind's tag ("amenity=cafe") or the words that were asked for.
 
 Dependency rule: this module imports the standard library, ``oracle.live.net`` and
 ``oracle.live.geo``.
@@ -19,17 +35,20 @@ Dependency rule: this module imports the standard library, ``oracle.live.net`` a
 from __future__ import annotations
 
 import asyncio
+import math
 import re
-from dataclasses import dataclass, field
+from collections.abc import Awaitable
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from oracle.live.geo import Place, _box, _norm, _number, _on_earth, _one_line, bearing, compass, haversine_km
 from oracle.live.net import Fetcher, LiveError
 
-__all__ = ["MODES", "Maps", "Nearby", "Route", "Spot", "Step", "kind_of"]
+__all__ = ["MODES", "Maps", "Nearby", "Plan", "Route", "Spot", "Step", "plan_of"]
 
 NOMINATIM_SEARCH = "https://nominatim.openstreetmap.org/search"
 PHOTON_SEARCH = "https://photon.komoot.io/api/"
+PHOTON_REVERSE = "https://photon.komoot.io/reverse"
 ROUTERS = {  # mode -> (service id, address) in the order they are tried
     "drive": (("osrm", "https://routing.openstreetmap.de/routed-car/route/v1/driving/"),
               ("osrm-demo", "https://router.project-osrm.org/route/v1/driving/")),
@@ -39,69 +58,211 @@ ROUTERS = {  # mode -> (service id, address) in the order they are tried
 MODES = tuple(ROUTERS)
 PLACES_TTL = 30 * 60.0
 ROUTE_TTL = 30 * 60.0
-RADII_KM = (2.5, 8.0, 30.0)  # the box around the point, widened while little is found
+WIDE_KM = 50.0  # how far around the point places are looked for at most
+NAME_KM = 6.0  # half the side of the first box a name is looked for in
+NOMINATIM_DEGREES = 0.1  # how far around a point OpenStreetMap's own search looks (its own rule)
+ROWS = 50  # places asked of a service at once (the most either gives)
+PHOTON_NAMES = 40  # names asked of Photon at once
+ENOUGH = 3  # fewer places found than this: look further away
+SAME_SPOT_KM = 0.06  # two entries of one name this close together are one place
 MAX_SPOTS = 12
 MAX_WHAT_CHARS = 80
 MAX_STEPS = 16  # turns of a route that are told
+MAX_LINES = 20  # lines of a long route: the turns that are told and the lines that stand for the others
+EDGE_STEPS = 3  # of a long route: this many turns at its start and at its end are always told
+SHORT_PATHS_M = 40.0  # turns without a street name that together are shorter than this are a crossing
+CROSSINGS = ("ferry", "train")  # OSRM's ``mode`` of a step that is not driven
 
-# What people ask for -> (the words OpenStreetMap's search knows the kind by, Photon's tag).
-_KINDS: dict[str, tuple[str, str]] = {}
-for _words, _phrase, _tag in (
-    ("coffee|coffee shop|cafe|café|coffeehouse|coffee house|espresso", "cafe", "amenity:cafe"),
-    ("restaurant|food|dinner|lunch|brunch|breakfast|place to eat|somewhere to eat|eat|eatery|dining",
-     "restaurant", "amenity:restaurant"),
+
+@dataclass(frozen=True)
+class _Kind:
+    name: str  # as the person reads it: "gas station"
+    tags: tuple[str, ...]  # OpenStreetMap's tags for it: ("amenity:fuel",)
+
+
+# What people ask for -> the kind of place on the map.
+_KINDS: dict[str, _Kind] = {}
+for _words, _name, _tags in (
+    ("coffee|coffee shop|cafe|coffeehouse|coffee house|espresso", "cafe", "amenity:cafe"),
+    ("restaurant|dinner|dining|sit down restaurant", "restaurant", "amenity:restaurant"),
+    ("food|eat|place to eat|somewhere to eat|eatery|lunch|meal|bite", "place to eat",
+     "amenity:restaurant|amenity:fast_food"),
     ("fast food|takeout|take out|takeaway|drive through|drive thru", "fast food", "amenity:fast_food"),
-    ("bar|cocktail bar|drinks", "bar", "amenity:bar"),
-    ("pub|brewery|taproom", "pub", "amenity:pub"),
-    ("ice cream|gelato", "ice cream", "amenity:ice_cream"),
-    ("gas|gas station|petrol|petrol station|fuel|filling station|gasoline", "fuel", "amenity:fuel"),
-    ("ev charger|ev charging|charging station|charger|car charger|electric car charging", "charging station",
-     "amenity:charging_station"),
+    ("bar|cocktail bar|drinks|tavern", "bar", "amenity:bar|amenity:pub"),
+    ("pub|brewery|taproom|brewpub", "pub", "amenity:pub|amenity:bar"),
+    ("nightclub|night club", "nightclub", "amenity:nightclub"),
+    ("ice cream|gelato|frozen yogurt", "ice cream shop", "amenity:ice_cream"),
+    ("gas|gas station|petrol|petrol station|fuel|filling station|gasoline", "gas station", "amenity:fuel"),
+    ("ev charger|ev charging|charging station|charger|car charger|electric car charging|ev charging station",
+     "charging station", "amenity:charging_station"),
     ("grocery|grocery store|groceries|supermarket|food store", "supermarket", "shop:supermarket"),
     ("convenience store|corner store|corner shop|bodega", "convenience store", "shop:convenience"),
     ("pharmacy|drugstore|drug store|chemist", "pharmacy", "amenity:pharmacy"),
     ("hospital|emergency room|er|a e|emergency", "hospital", "amenity:hospital"),
     ("clinic|urgent care|walk in clinic", "clinic", "amenity:clinic"),
-    ("doctor|doctors|physician|gp", "doctors", "amenity:doctors"),
+    ("doctor|doctors|physician|gp", "doctor's office", "amenity:doctors"),
     ("dentist|dental", "dentist", "amenity:dentist"),
-    ("vet|veterinarian|veterinary|animal hospital", "veterinary", "amenity:veterinary"),
-    ("atm|cash machine|cashpoint", "atm", "amenity:atm"),
+    ("vet|veterinarian|veterinary|animal hospital", "veterinarian", "amenity:veterinary"),
+    ("atm|cash machine|cashpoint", "ATM", "amenity:atm"),
     ("bank", "bank", "amenity:bank"),
     ("hotel|hotels|place to stay|lodging", "hotel", "tourism:hotel"),
+    ("motel", "motel", "tourism:motel"),
+    ("hostel", "hostel", "tourism:hostel"),
     ("parking|parking lot|car park|parking garage", "parking", "amenity:parking"),
     ("park|parks|green space", "park", "leisure:park"),
     ("playground", "playground", "leisure:playground"),
+    ("dog park", "dog park", "leisure:dog_park"),
     ("gym|fitness|fitness center|fitness centre|health club", "gym", "leisure:fitness_centre"),
     ("library", "library", "amenity:library"),
     ("post office|mail", "post office", "amenity:post_office"),
-    ("police|police station", "police", "amenity:police"),
+    ("police|police station", "police station", "amenity:police"),
+    ("fire station", "fire station", "amenity:fire_station"),
     ("cinema|movie theater|movie theatre|movies", "cinema", "amenity:cinema"),
     ("theatre|theater|playhouse", "theater", "amenity:theatre"),
     ("museum|museums|gallery", "museum", "tourism:museum"),
     ("attraction|attractions|things to do|sights|sightseeing|tourist attraction|landmark|landmarks", "attraction",
      "tourism:attraction"),
+    ("zoo", "zoo", "tourism:zoo"),
+    ("aquarium", "aquarium", "tourism:aquarium"),
+    ("viewpoint|lookout|scenic view", "viewpoint", "tourism:viewpoint"),
+    ("campground|campsite|camp site|camping", "campground", "tourism:camp_site"),
+    ("beach|beaches", "beach", "natural:beach"),
     ("bakery|bakeries", "bakery", "shop:bakery"),
+    ("butcher", "butcher", "shop:butcher"),
     ("hardware store|hardware|home improvement|diy store", "hardware store", "shop:hardware"),
-    ("bookstore|book store|bookshop|books", "bookshop", "shop:books"),
+    ("bookstore|book store|bookshop|books", "bookstore", "shop:books"),
     ("mall|shopping mall|shopping center|shopping centre", "mall", "shop:mall"),
-    ("laundromat|laundry|launderette", "laundry", "shop:laundry"),
+    ("department store", "department store", "shop:department_store"),
+    ("clothing store|clothes shop|clothes|clothing", "clothing store", "shop:clothes"),
+    ("shoe store|shoe shop|shoes", "shoe store", "shop:shoes"),
+    ("electronics store|electronics", "electronics store", "shop:electronics"),
+    ("furniture store|furniture", "furniture store", "shop:furniture"),
+    ("toy store|toy shop|toys", "toy store", "shop:toys"),
+    ("thrift store|thrift shop|second hand|charity shop", "thrift store", "shop:second_hand|shop:charity"),
+    ("bike shop|bicycle shop|bike store", "bike shop", "shop:bicycle"),
+    ("phone store|phone shop|cell phone store|mobile phone shop", "phone store", "shop:mobile_phone"),
+    ("optician|optometrist|eye doctor|glasses", "optician", "shop:optician"),
+    ("laundromat|laundry|launderette", "laundromat", "shop:laundry"),
+    ("dry cleaner|dry cleaners|dry cleaning", "dry cleaner", "shop:dry_cleaning"),
     ("car wash", "car wash", "amenity:car_wash"),
-    ("mechanic|car repair|auto repair|garage|auto shop", "car repair", "shop:car_repair"),
+    ("mechanic|car repair|auto repair|garage|auto shop", "car repair shop", "shop:car_repair"),
+    ("car rental|rental car|rent a car", "car rental", "amenity:car_rental"),
     ("hairdresser|barber|barbershop|hair salon|salon|haircut", "hairdresser", "shop:hairdresser"),
-    ("train station|railway station|rail station|station", "railway station", "railway:station"),
+    ("nail salon|beauty salon|nails|manicure", "beauty salon", "shop:beauty"),
+    ("train station|railway station|rail station|station|subway station|metro station", "train station",
+     "railway:station"),
     ("bus station|bus terminal", "bus station", "amenity:bus_station"),
+    ("bus stop", "bus stop", "highway:bus_stop"),
+    ("ferry terminal|ferry", "ferry terminal", "amenity:ferry_terminal"),
+    ("taxi stand|taxi|cab", "taxi stand", "amenity:taxi"),
     ("airport", "airport", "aeroway:aerodrome"),
     ("toilet|toilets|restroom|restrooms|bathroom|public toilet|washroom", "toilets", "amenity:toilets"),
+    ("drinking water|water fountain|drinking fountain", "drinking water", "amenity:drinking_water"),
     ("school", "school", "amenity:school"),
     ("university|college", "university", "amenity:university"),
-    ("church", "church", "amenity:place_of_worship"),
-    ("liquor store|wine shop|off licence|bottle shop", "alcohol shop", "shop:alcohol"),
-    ("pet store|pet shop|pet supplies", "pet shop", "shop:pet"),
+    ("kindergarten|daycare|day care|preschool|childcare", "kindergarten", "amenity:kindergarten"),
+    ("place of worship", "place of worship", "amenity:place_of_worship"),
+    ("courthouse", "courthouse", "amenity:courthouse"),
+    ("town hall|city hall", "town hall", "amenity:townhall"),
+    ("community center|community centre", "community center", "amenity:community_centre"),
+    ("market|farmers market", "market", "amenity:marketplace"),
+    ("liquor store|wine shop|off licence|bottle shop", "liquor store", "shop:alcohol"),
+    ("pet store|pet shop|pet supplies", "pet store", "shop:pet"),
     ("florist|flowers|flower shop", "florist", "shop:florist"),
     ("swimming pool|pool", "swimming pool", "leisure:swimming_pool"),
+    ("stadium", "stadium", "leisure:stadium"),
+    ("golf course|golf", "golf course", "leisure:golf_course"),
+    ("bowling alley|bowling", "bowling alley", "leisure:bowling_alley"),
 ):
     for _word in _words.split("|"):
-        _KINDS[_word] = (_phrase, _tag)
+        _KINDS[_word] = _Kind(_name, tuple(_tags.split("|")))
+
+
+@dataclass(frozen=True)
+class _Dish:
+    """Something a place serves or is, which the map tells by a tag and not by the kind."""
+
+    names: tuple[str, ...]  # the words people ask by; a place's name may hold them too
+    serves: frozenset[str]  # what OpenStreetMap's tags call it (see ``Spot.serves``)
+    tags: tuple[str, ...]  # the kinds of place it is found at
+    kind: str  # what those are called: "place to eat"
+
+
+_EATERIES = ("amenity:restaurant", "amenity:fast_food")
+# Kinds where a dish is eaten: asked for with a dish ("sushi bar"), the dish decides where to look.
+_EATING = frozenset({"amenity:restaurant", "amenity:fast_food", "amenity:bar", "amenity:pub"})
+_WORSHIP = ("amenity:place_of_worship",)
+# What people ask for to eat -> what the map's cuisine tag calls it ("diet x": its diet tags).
+_DISHES: dict[str, _Dish] = {}
+for _words, _values, _tags in (
+    ("pizza|pizzeria|deep dish pizza|deep dish", "pizza", ""),
+    ("sushi", "sushi", ""),
+    ("ramen", "ramen", ""),
+    ("noodle|noodles", "noodle|noodles|ramen|udon|soba|pho", ""),
+    ("pho", "pho|vietnamese", ""),
+    ("taco|taqueria", "tacos|taco|mexican|tex mex", ""),
+    ("burrito", "burrito|mexican|tex mex", ""),
+    ("mexican|mexican food", "mexican|tex mex|tacos|burrito", ""),
+    ("tex mex", "tex mex|mexican", ""),
+    ("burger|hamburger|cheeseburger", "burger", ""),
+    ("hot dog", "hot dog", ""),
+    ("sandwich|sub|hoagie|deli", "sandwich|deli", "amenity:fast_food|amenity:restaurant"),
+    ("bagel", "bagel", "amenity:fast_food|amenity:cafe"),
+    ("donut|doughnut", "donut|doughnut", "amenity:fast_food|amenity:cafe"),
+    ("bubble tea|boba|boba tea|milk tea", "bubble tea", "amenity:cafe|amenity:fast_food"),
+    ("tea|tea house|teahouse|tea room", "tea|teahouse|bubble tea", "amenity:cafe"),
+    ("juice|juice bar|smoothie", "juice|smoothie", "amenity:cafe|amenity:fast_food"),
+    ("chicken|fried chicken|wings|chicken wings|hot chicken", "chicken|wings|fried chicken", ""),
+    ("bbq|barbecue|barbeque", "barbecue|bbq", ""),
+    ("steak|steakhouse|steak house", "steak house|steak", ""),
+    ("seafood|fish", "seafood|fish", ""),
+    ("fish and chips", "fish and chips", ""),
+    ("chinese|chinese food", "chinese|cantonese|sichuan|dim sum", ""),
+    ("dim sum", "dim sum|cantonese", ""),
+    ("dumpling", "dumpling|dumplings|dim sum", ""),
+    ("japanese|japanese food", "japanese|sushi|ramen|udon|soba", ""),
+    ("korean|korean bbq|korean food", "korean", ""),
+    ("thai|thai food", "thai", ""),
+    ("vietnamese|banh mi|vietnamese food", "vietnamese|pho|banh mi", ""),
+    ("indian|curry|indian food", "indian|curry", ""),
+    ("italian|pasta|italian food", "italian|pasta", ""),
+    ("french|french food", "french", ""),
+    ("greek|gyro|greek food", "greek|gyros|gyro", ""),
+    ("spanish|tapas", "spanish|tapas", ""),
+    ("mediterranean", "mediterranean|greek|lebanese|turkish|middle eastern", ""),
+    ("middle eastern", "middle eastern|lebanese|arab|persian|turkish|falafel|shawarma|kebab", ""),
+    ("kebab|kebap|doner|shawarma", "kebab|doner|shawarma", ""),
+    ("falafel", "falafel", ""),
+    ("american|diner", "american|diner", ""),
+    ("cajun|creole", "cajun|creole", ""),
+    ("asian|asian food", "asian|pan asian|chinese|japanese|thai|vietnamese|korean", ""),
+    ("breakfast|brunch", "breakfast|brunch|pancake|diner", "amenity:restaurant|amenity:cafe"),
+    ("pancake|waffle", "pancake|waffle|breakfast|crepe", "amenity:restaurant|amenity:cafe"),
+    ("salad", "salad", ""),
+    ("poke", "poke|hawaiian", ""),
+    ("vegan|vegan food", "vegan|diet vegan", ""),
+    ("vegetarian|vegetarian food", "vegetarian|vegan|diet vegetarian|diet vegan", ""),
+    ("halal|halal food", "diet halal", ""),
+    ("kosher|kosher food", "diet kosher|kosher", ""),
+    ("gluten free", "diet gluten free", ""),
+):
+    _dish = _Dish(tuple(_words.split("|")), frozenset(_values.split("|")),
+                  tuple(_tags.split("|")) if _tags else _EATERIES, "place to eat")
+    for _word in _dish.names:
+        _DISHES[_word] = _dish
+for _words, _values in (("church", "religion christian"), ("mosque|masjid", "religion muslim"),
+                        ("synagogue", "religion jewish"),
+                        ("temple", "religion buddhist|religion hindu|religion sikh|religion jain|religion shinto"),
+                        ("gurdwara", "religion sikh")):
+    _dish = _Dish(tuple(_words.split("|")), frozenset(_values.split("|")), _WORSHIP, "place of worship")
+    for _word in _dish.names:
+        _DISHES[_word] = _dish
+
+# What a cafe serves when it is not a coffee place ("coffee" leaves those out when there are others).
+_NOT_COFFEE = frozenset({"bubble tea", "tea", "teahouse", "juice", "smoothie", "ice cream", "frozen yogurt",
+                         "dessert"})
+_COFFEE_NAME = re.compile(r"\b(?:coffee|coffeehouse|espresso|roasters?|roastery|kaffee|caffe)\b")
+_NOT_COFFEE_NAME = re.compile(r"\b(?:tea|teas|teahouse|boba|bubble|juice|smoothies?|gelato|yogurt|dessert)\b")
 
 # Words that say nothing about what is looked for.
 _FILLER = re.compile(r"\b(?:the|a|an|some|any|good|best|great|nice|top|cheap|nearest|closest|nearby|near|around|"
@@ -109,58 +270,149 @@ _FILLER = re.compile(r"\b(?:the|a|an|some|any|good|best|great|nice|top|cheap|nea
                      r"within|walking|distance|close|by|to|in|area|town|city|for|find|looking)\b")
 # Words for a kind that are too common inside names to be read as the kind ("Whole Foods").
 _VAGUE = frozenset({"food", "eat", "drink", "station", "book", "film", "mail", "pool", "park", "bank", "bar",
-                    "garage", "college", "school", "church", "hardware", "fitness", "dining", "lunch", "dinner",
-                    "breakfast", "brunch", "flower", "laundry", "salon", "fuel", "ga"})
-# Words that narrow a kind down in a way a name search can't ("24 hour pharmacy").
-_QUALIFIERS = frozenset({"24", "24h", "hour", "hours", "late", "night", "all", "day", "cheap", "free", "public",
-                         "big", "small", "new", "kid", "kids", "friendly", "family", "dog", "outdoor", "indoor",
-                         "drive", "thru", "through", "emergency", "urgent", "fast", "quick", "quiet", "fancy"})
-# Kinds of map objects that are never a place somebody goes to.
+                    "garage", "college", "school", "hardware", "fitness", "dining", "lunch", "dinner",
+                    "flower", "laundry", "salon", "fuel", "ga", "market", "golf", "shoe", "toy", "clothe",
+                    "clothing", "furniture", "electronic", "glasse", "ferry", "cab", "taxi", "nail", "meal", "bite",
+                    "bowling", "beache", "beach", "movie", "sight"})
+# Those of them that are a kind's own noun: at the end of a phrase nothing is named by ("rooftop bar"),
+# the kind itself is what was meant.
+_KIND_NOUNS = frozenset({"station", "pool", "park", "bank", "bar", "garage", "college", "school", "salon", "market",
+                         "beach", "beache"})
+# Words that narrow a kind down in a way no name or tag tells ("kid friendly restaurant").
+_QUALIFIERS = frozenset({"24", "24h", "24hr", "hour", "hours", "hr", "late", "night", "all", "day", "overnight",
+                         "cheap", "free", "public", "big", "small", "new", "kid", "kids", "friendly", "family", "dog",
+                         "outdoor", "indoor", "drive", "thru", "through", "emergency", "urgent", "fast", "quick",
+                         "quiet", "fancy", "authentic", "fresh", "delivery", "gourmet", "homemade", "traditional",
+                         "real", "delicious", "tasty", "famous", "popular", "healthy", "spicy", "romantic", "casual",
+                         "upscale", "affordable", "inexpensive", "rated", "highly"})
+# Kinds of map objects that are never a place somebody goes to (when a name is searched for).
 _NOT_SPOTS = frozenset({"highway", "boundary", "place", "landuse", "waterway", "natural"})
 
 
-def _kind(words: str) -> tuple[str, str] | None:
-    """The kind these words name exactly, also in the plural ("pharmacies", "coffee shops")."""
-    for form in (words, words[:-1] if words.endswith("s") else "", words[:-3] + "y" if words.endswith("ies") else "",
-                 words[:-2] if words.endswith("es") else ""):
-        if form and form in _KINDS:
-            return _KINDS[form]
-    return None
+def _plurals(words: str) -> tuple[str, ...]:
+    """The words and what they would be in the singular ("pharmacies", "coffee shops", "tacos")."""
+    return (words, words[:-1] if words.endswith("s") else "", words[:-3] + "y" if words.endswith("ies") else "",
+            words[:-2] if words.endswith("es") else "")
 
 
-def kind_of(what: str) -> list[tuple[str, str, str]]:
-    """The searches to try for what the model asked for, in order, each as (the words to search
-    for, the kind's name or "", Photon's tag or ""):
+def _kind(words: str) -> _Kind | None:
+    """The kind these words name exactly, also in the plural."""
+    return next((_KINDS[form] for form in _plurals(words) if form and form in _KINDS), None)
 
-    * "best coffee shops near me" is the kind "cafe": one search, by kind.
-    * "Starbucks" or "pizza" is a name: one search, by its words.
-    * "sushi restaurant", "Shell gas station" or "24 hour pharmacy" has a kind's words inside a
-      longer phrase: first the whole phrase by its words, then what is left without the kind's
-      words ("sushi", "Shell") among places of that kind, and last the kind alone.
 
-    [] when there is nothing to search for."""
+def _dish(words: str) -> _Dish | None:
+    """The dish (or diet, or faith) these words name exactly, also in the plural."""
+    return next((_DISHES[form] for form in _plurals(words) if form and form in _DISHES), None)
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What a search nearby is to look for (see ``plan_of``)."""
+
+    words: str  # what is looked for, in a word or two: "cafe", "sushi", "Trader Joe's"
+    kind: str = ""  # the kind's name as a person reads it ("" = a place by its name)
+    tags: tuple[str, ...] = ()  # the kind's OpenStreetMap tags: ("amenity:restaurant", "amenity:fast_food")
+    wish: str = ""  # the words that narrow the kind down: "sushi", "shell" ("" = every place of the kind)
+    serves: frozenset[str] = frozenset()  # what a place's tags must say to fulfil the wish
+    names: tuple[str, ...] = ()  # words in a place's name or brand that fulfil the wish as well
+    phrase: str = ""  # the words to look for among names, as they were written ("" = no search by name)
+    always: bool = False  # one that is open day and night was asked for
+    avoid: frozenset[str] = frozenset()  # places that serve only this are left out when there are others
+    fallback: str = ""  # a name that ends in a kind's word ("rooftop bar"): the kind ``tags`` are of, to
+    #                     show when nothing has the name
+
+
+def _raw(what: str) -> str:
+    """What was asked for as it was written, without the words that say nothing ("the nearest
+    Trader Joe's near me" -> "Trader Joe's")."""
+    what = what.replace("[", " ").replace("]", " ")  # (brackets mean a kind to OpenStreetMap's search)
+    kept = [word for word in what.split() if not _FILLER.fullmatch(_norm(word))]
+    return " ".join(kept).strip(" ?!.,;:") or " ".join(what.split())
+
+
+def _dish_plan(wish: str, dish: _Dish, kind: _Kind | None) -> Plan:
+    if kind is None or set(kind.tags) <= _EATING:  # "sushi", "sushi restaurant", "sushi bar"
+        tags = dish.tags
+        name = kind.name if kind is not None and kind.tags[0] in dish.tags else dish.kind
+    elif kind.tags == ("amenity:cafe",):  # "vegan cafe": cafes first, then where the dish is found
+        tags, name = (kind.tags[0], *(tag for tag in dish.tags if tag != kind.tags[0]))[:2], kind.name
+    else:  # "vegan bakery", "halal butcher": the kind that was asked for
+        tags, name = kind.tags, kind.name
+    if wish.endswith(" food") and wish[:-5] in dish.names:  # ("thai food": names say "Thai")
+        wish = wish[:-5]
+    names = dish.names if wish in dish.names else (*dish.names, wish)
+    return Plan(words=wish, kind=name, tags=tags, wish=wish, serves=dish.serves, names=names)
+
+
+def _name_query(plan: Plan) -> str:
+    """The words to look for among names for a wish: the wish, or for a longer way of saying a
+    dish its plain word ("deep dish pizza": "pizza")."""
+    longer = " " in plan.wish and plan.wish in plan.names[1:]
+    return plan.names[0] if longer else plan.wish
+
+
+def _all_day(words: list[str]) -> bool:
+    """"24 hour", "24/7", "all night"."""
+    return bool({"24", "24h", "24hr", "overnight"} & set(words)) or {"all", "night"} <= set(words)
+
+
+def plan_of(what: str) -> Plan | None:
+    """How to look for what the model asked for (None: there is nothing to look for).
+
+    * "best coffee shops near me" is the kind "cafe".
+    * "pizza", "sushi restaurant", "thai food" or "vegan cafe" is a dish (or a diet) at the kinds
+      of place that serve it.
+    * "Shell gas station" or "Hard Rock Cafe" has a kind's words inside a longer phrase: the
+      rest ("shell", "hard rock") is looked for among places of that kind, and the whole phrase
+      among names as well.
+    * "24 hour pharmacy" or "kid friendly restaurants" is a kind with words no map can search
+      by: the kind (the first one among those that say they are open day and night).
+    * "Starbucks", "Whole Foods" or "Burger King" is a name. So is "rooftop bar", which ends in a
+      word that is a kind but is common in names too: when nothing has the name, the kind is
+      shown."""
     words = _norm(what)
-    known = _kind(words)
-    trimmed = words
-    if known is None:
-        trimmed = " ".join(_FILLER.sub(" ", words).split())
-        known = _kind(trimmed)
-    if known is not None:
-        return [(known[0], known[0], known[1])]
-    if not (trimmed or words):
-        return []
-    parts = trimmed.split()
+    trimmed = " ".join(_FILLER.sub(" ", words).split())
+    for phrase in (words, trimmed):
+        known = _kind(phrase) if phrase else None
+        if known is not None:
+            coffee = bool(_COFFEE_NAME.search(phrase))
+            return Plan(words=known.name, kind=known.name, tags=known.tags,
+                        avoid=_NOT_COFFEE if coffee else frozenset())
+    phrase = trimmed or words
+    if not phrase:
+        return None
+    dish = _dish(phrase)
+    if dish is not None:
+        return _dish_plan(phrase, dish, None)
+    parts = phrase.split()
+    maybe: _Kind | None = None
     for size in range(min(3, len(parts) - 1), 0, -1):  # a kind inside a longer phrase, the longest first
         for start in (len(parts) - size, 0):  # (at its end, or at its beginning)
             inside = " ".join(parts[start:start + size])
-            inner = _kind(inside) if inside.rstrip("s") not in _VAGUE else None
-            if inner is not None:
-                rest = [w for w in parts[:start] + parts[start + size:]]
-                tries = [(trimmed, "", "")]
-                if any(not w.isdigit() and w not in _QUALIFIERS for w in rest):
-                    tries.append((" ".join(rest), inner[0], inner[1]))
-                return [*tries, (inner[0], inner[0], inner[1])]
-    return [(trimmed or words, "", "")]
+            rest = parts[:start] + parts[start + size:]
+            core = " ".join(word for word in rest if not word.isdigit() and word not in _QUALIFIERS)
+            for wish in (" ".join(rest), core):  # ("gluten free bakery": the rest as it stands comes first)
+                dish = _dish(wish) if wish else None
+                if dish is not None:
+                    break
+            known = _kind(inside)
+            if known is not None:
+                if core and dish is None and inside.rstrip("s") in _VAGUE:  # ("Whole Foods", "Central Park")
+                    if maybe is None and start and inside.rstrip("s") in _KIND_NOUNS:
+                        maybe = known
+                    continue
+                if not core:
+                    return Plan(words=known.name, kind=known.name, tags=known.tags, always=_all_day(rest))
+                if dish is not None:
+                    return _dish_plan(wish, dish, known)
+                return Plan(words=core, kind=known.name, tags=known.tags, wish=core, serves=frozenset({core}),
+                            names=(core,), phrase=_raw(what))
+            dish = _dish(inside)
+            if dish is not None and not core:  # ("late night pizza"; "Burger King" stays a name)
+                return _dish_plan(inside, dish, None)
+    name = _raw(what)
+    return Plan(words=_norm(name) or phrase, phrase=name, tags=maybe.tags if maybe is not None else (),
+                fallback=maybe.name if maybe is not None else "")
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +437,10 @@ class Spot:
     website: str = ""
     cuisine: str = ""
     osm: str = ""  # "node/123": its page is https://www.openstreetmap.org/node/123
+    diet: str = ""  # the diets it says it caters for: "vegan, vegetarian"
+    tag: str = ""  # OpenStreetMap's own tag for what it is: "amenity:fast_food"
+    brand: str = ""  # its brand or who runs it, when the map says
+    serves: frozenset[str] = frozenset()  # what its tags say: cuisines, "diet vegan", "religion christian"
 
 
 @dataclass
@@ -192,16 +448,30 @@ class Nearby:
     """What a search around a point found."""
 
     spots: list[Spot]  # the nearest first; empty: the services answered and know nothing like it there
-    radius_km: float  # how far around the point was searched
-    words: str = ""  # the words that found them
-    kind: str = ""  # the kind they were searched by ("" = by the words in their names)
+    radius_km: float  # how far around the point was looked
+    words: str = ""  # what was looked for
+    kind: str = ""  # the kind they are ("" = found by the words in their names)
     loose: bool = False  # the words that were asked for found nothing; these are all of the kind
+    picked: str = ""  # "wish": picked by a word among the places of the kind; "always": by being open
+    #                   day and night. Either way there can be more.
+    more: bool = False  # there are more than these (the nearest were kept)
+    exact: int = 0  # found by a name: this many at the front are called just that; the ones that only
+    #                 have the words in their name follow them (each group the nearest first)
+    sample: bool = False  # not known to be the nearest: some of what there is within the radius
 
 
 @dataclass(frozen=True)
 class Step:
-    text: str  # "Turn left onto North Clark Street"
+    """One line of the way. Most are turns; three other kinds stand for more than a turn."""
+
+    text: str  # "Turn left onto North Clark Street"; the name of a ferry line; "" for "paths" and "gap"
     metres: float
+    # "": a turn. "ferry", "train": a crossing on a ferry or a car train. "paths": a stretch along
+    # ways the map has no name for (on foot and by bike). "gap": turns of a long route that are
+    # not told.
+    kind: str = ""
+    turns: int = 0  # how many turns a "paths" or "gap" line stands for
+    seconds: float = 0.0  # how long a crossing takes
 
 
 @dataclass
@@ -211,13 +481,37 @@ class Route:
     seconds: float
     via: str = ""  # the main roads
     steps: list[Step] = field(default_factory=list)
-    more_steps: int = 0  # turns that were left out of ``steps``
+    more_steps: int = 0  # turns that are not told (the "gap" lines together)
     service: str = ""
+    crossing_metres: float = 0.0  # of the way: on ferries and car trains
+    crossing_seconds: float = 0.0
+    unnamed_metres: float = 0.0  # of the way: along ways without a name (the "paths" lines together)
+
+    @property
+    def crossings(self) -> list[Step]:
+        """The ferries and car trains of the way, in order."""
+        return [step for step in self.steps if step.kind in CROSSINGS]
 
 
 # ---------------------------------------------------------------------------
 # The service
 # ---------------------------------------------------------------------------
+
+
+def _reach_km(lat: float) -> float:
+    """How far OpenStreetMap's own search looks around a point, on its short side (east-west)."""
+    return NOMINATIM_DEGREES * 111.2 * max(0.2, math.cos(math.radians(lat)))
+
+
+def _bbox(lat: float, lon: float, km: float) -> str:
+    """A box of ``km`` kilometres around a point as Photon's ``bbox`` (left,bottom,right,top)."""
+    left, top, right, bottom = _box(lat, lon, km).split(",")
+    return f"{left},{bottom},{right},{top}"
+
+
+def _bracket(tag: str) -> str:
+    """"amenity:cafe" as OpenStreetMap's search takes a kind inside a query: "[amenity=cafe]"."""
+    return "[" + tag.replace(":", "=", 1) + "]"
 
 
 class Maps:
@@ -227,85 +521,160 @@ class Maps:
         self._net = fetcher
 
     async def nearby(self, what: str, centre: Place, *, limit: int = 8) -> Nearby:
-        """What is around the point. Raises ``LiveError`` when neither service answered
-        ("notfound": there was nothing to search for)."""
+        """What is around the point. Raises ``LiveError`` when no service answered ("notfound":
+        there was nothing to search for)."""
         limit = max(1, min(int(limit), MAX_SPOTS))
-        tries = kind_of(_one_line(what, MAX_WHAT_CHARS))
-        if not tries:
+        plan = plan_of(_one_line(what, MAX_WHAT_CHARS))
+        if plan is None:
             raise LiveError("notfound")
-        found = Nearby([], RADII_KM[-1])
-        for i, (query, kind, tag) in enumerate(tries):
-            last = i == len(tries) - 1
-            # A phrase that is only one of several readings is searched once, in the widest box.
-            radii = RADII_KM if len(tries) == 1 or last else RADII_KM[-1:]
-            spots, radius = await self._search(query, kind, tag, centre, limit, radii)
-            found = Nearby(spots, radius, words=query, kind=kind, loose=last and len(tries) > 1)
-            if spots:
-                break
+        lat, lon = round(centre.lat, 3), round(centre.lon, 3)
+        if not plan.kind:
+            found = await self._by_name(plan, lat, lon)
+        elif plan.wish or plan.always:
+            found = await self._by_wish(plan, lat, lon)
+        else:
+            found = await self._by_kind(plan, lat, lon)
+        found.more = len(found.spots) > limit
+        found.spots = found.spots[:limit]
         return found
 
-    async def _search(self, query: str, kind: str, tag: str, centre: Place, limit: int,
-                      radii: tuple[float, ...]) -> tuple[list[Spot], float]:
-        lat, lon = round(centre.lat, 3), round(centre.lon, 3)
-        spots: dict[str, Spot] = {}
-        errors: list[LiveError] = []
-        answered = False
-        radius = radii[0]
-        first = await asyncio.gather(self._nominatim(query, lat, lon, radius), self._photon(query, tag, lat, lon),
-                                     return_exceptions=True)
-        for found in first:
-            if isinstance(found, LiveError):
-                errors.append(found)
-            elif isinstance(found, BaseException):
+    @staticmethod
+    async def _all(*calls: Awaitable[list[Spot]]) -> list[list[Spot] | LiveError]:
+        """What every call ended with, in their order: its spots, or the error of its service."""
+        out: list[list[Spot] | LiveError] = []
+        for found in await asyncio.gather(*calls, return_exceptions=True):
+            if isinstance(found, BaseException) and not isinstance(found, LiveError):
                 raise found
-            else:
-                answered = True
-                _merge(spots, found)
-        for wider in radii[1:]:
-            if sum(1 for s in spots.values() if s.distance_km <= radius) >= min(limit, 3):
-                break
-            if any(e.service == "nominatim" for e in errors):
-                radius = radii[-1]  # (only Photon answered: it has no box, so take what is near enough)
-                break
-            radius = wider
-            try:
-                _merge(spots, await self._nominatim(query, lat, lon, radius))
-            except LiveError as exc:
-                errors.append(exc)
-                radius = radii[-1]
-                break
-        if not answered:
-            raise errors[0] if errors else LiveError("failed")
-        near = sorted((s for s in spots.values() if s.distance_km <= radius), key=lambda s: s.distance_km)
-        if kind:  # a kind was asked for: what the search found by a word in its name only comes after
-            wanted = (_norm(kind), _norm(tag.split(":")[-1].replace("_", " ")))
-            near.sort(key=lambda s: (0 if _norm(s.kind) in wanted else 1, s.distance_km))
-        return near[:limit], radius
+            out.append(found)
+        return out
 
-    async def _nominatim(self, query: str, lat: float, lon: float, radius_km: float) -> list[Spot]:
-        obj = await self._net.get_json("nominatim", NOMINATIM_SEARCH, ttl=PLACES_TTL, params={
-            "q": query, "format": "jsonv2", "addressdetails": 1, "extratags": 1, "limit": 30,
-            "viewbox": _box(lat, lon, radius_km), "bounded": 1, "layer": "poi,railway,natural,manmade",
-            "accept-language": "en"})
+    def _near(self, tag: str, lat: float, lon: float, kind: str) -> Awaitable[list[Spot]]:
+        """OpenStreetMap's own search for the places of a kind nearest to the point."""
+        return self._nominatim(f"{_bracket(tag)} {lat:.3f},{lon:.3f}", lat, lon, kind=kind)
+
+    async def _by_kind(self, plan: Plan, lat: float, lon: float) -> Nearby:
+        """Every place of a kind, the nearest first."""
+        count = len(plan.tags)
+        answers = await self._all(*(self._near(tag, lat, lon, plan.kind) for tag in plan.tags),
+                                  *(self._photon_around(tag, lat, lon, plan.kind) for tag in plan.tags))
+        errors = [found for found in answers if isinstance(found, LiveError)]
+        if len(errors) == len(answers):
+            raise errors[0]
+        spots = _together([found for found in answers if not isinstance(found, LiveError)])
+        wide = not any(isinstance(found, LiveError) for found in answers[count:])  # Photon looked 50 km far
+        radius, sample = (WIDE_KM if wide else _reach_km(lat)), False
+        if not wide and not spots:
+            # Only OpenStreetMap's own search answered and it has nothing close by. Asked for a
+            # wide box it gives some of what is inside, in no order.
+            boxed = await self._all(*(self._nominatim(_bracket(tag), lat, lon, kind=plan.kind, box_km=WIDE_KM)
+                                      for tag in plan.tags))
+            if not all(isinstance(found, LiveError) for found in boxed):
+                spots = _together([found for found in boxed if not isinstance(found, LiveError)])
+                radius, sample = WIDE_KM, bool(spots)
+        if plan.avoid:
+            liked = [spot for spot in spots if not _only_serves(spot, plan.avoid)]
+            if len(liked) >= ENOUGH:
+                spots = liked
+        return Nearby(spots, radius, words=plan.words, kind=plan.kind, sample=sample)
+
+    async def _by_wish(self, plan: Plan, lat: float, lon: float) -> Nearby:
+        """The places of a kind that a word picks out, the nearest first; when it picks none, the
+        places of the kind, said to be loose."""
+        count = len(plan.tags)
+        calls = [self._near(tag, lat, lon, plan.kind) for tag in plan.tags]
+        if plan.wish:
+            calls.append(self._photon_named(_name_query(plan), lat, lon, NAME_KM))
+        if plan.phrase:
+            calls.append(self._nominatim(f"{plan.phrase} {lat:.3f},{lon:.3f}", lat, lon, pois=True))
+            calls.append(self._photon_named(plan.phrase, lat, lon, NAME_KM))
+        answers = await self._all(*calls)
+        errors = [found for found in answers if isinstance(found, LiveError)]
+        if len(errors) == len(answers):
+            raise errors[0]
+        of_kind = _together([found for found in answers[:count] if not isinstance(found, LiveError)])
+        picked = [spot for spot in of_kind if _fulfils(plan, spot)]
+        named = answers[count] if plan.wish and not isinstance(answers[count], LiveError) else []
+        picked += [spot for spot in named if _fits_kind(plan, spot) and _says(plan, spot)]
+        for found in answers[count + 1:]:  # the whole phrase among names: what the services matched
+            picked += [] if isinstance(found, LiveError) else found
+        radius = _reach_km(lat)
+        if plan.wish and len(_together([picked])) < ENOUGH:
+            (wider,) = await self._all(self._photon_named(_name_query(plan), lat, lon, WIDE_KM))
+            if not isinstance(wider, LiveError):
+                picked += [spot for spot in wider if _fits_kind(plan, spot) and _says(plan, spot)]
+                radius = WIDE_KM
+        if picked:
+            return Nearby(_together([picked]), radius, words=plan.wish or plan.words, kind=plan.kind,
+                          picked="wish" if plan.wish else "always")
+        if of_kind:
+            return Nearby(of_kind, _reach_km(lat), words=plan.words, kind=plan.kind, loose=True)
+        try:  # nothing of the kind close by either: look as far as for a kind alone
+            found = await self._by_kind(replace(plan, wish="", always=False, phrase=""), lat, lon)
+        except LiveError:
+            return Nearby([], radius, words=plan.words, kind=plan.kind, loose=True)
+        found.loose = True
+        return found
+
+    async def _by_name(self, plan: Plan, lat: float, lon: float) -> Nearby:
+        """The places of a name, the nearest first."""
+        near, boxed = await self._all(
+            self._nominatim(f"{plan.phrase} {lat:.3f},{lon:.3f}", lat, lon, pois=True),
+            self._photon_named(plan.phrase, lat, lon, NAME_KM))
+        if isinstance(near, LiveError) and isinstance(boxed, LiveError):
+            raise near
+        lists = [found for found in (near, boxed) if not isinstance(found, LiveError)]
+        radius = max(_reach_km(lat), NAME_KM) if not isinstance(near, LiveError) else NAME_KM
+        if len(_together(lists)) < ENOUGH and not isinstance(boxed, LiveError):
+            (wider,) = await self._all(self._photon_named(plan.phrase, lat, lon, WIDE_KM))
+            if not isinstance(wider, LiveError):
+                lists.append(wider)
+                radius = WIDE_KM
+        spots = _together(lists)
+        if not spots and plan.fallback:  # ("rooftop bar": nothing has the name, so the bars)
+            try:
+                found = await self._by_kind(replace(plan, kind=plan.fallback, phrase=""), lat, lon)
+            except LiveError:
+                return Nearby([], radius, words=plan.words)
+            found.loose = True
+            return found
+        # Around Times Square a dozen hotels have "Central Park" in their names and stand nearer
+        # than the park. What is called just that comes before what only has the words.
+        wanted = _norm(plan.phrase)
+        exact = [spot for spot in spots if _norm(spot.name) == wanted]
+        if exact:
+            spots = exact + [spot for spot in spots if _norm(spot.name) != wanted]
+        return Nearby(spots, radius, words=plan.words, exact=len(exact))
+
+    async def _nominatim(self, query: str, lat: float, lon: float, *, kind: str = "", box_km: float = 0.0,
+                         pois: bool = False) -> list[Spot]:
+        """OpenStreetMap's own search. A query that ends in a point is answered with what is
+        nearest to it; ``kind``: the rows are of this kind (see ``nominatim_spot``); ``pois``:
+        only places, no streets or towns."""
+        params: dict[str, Any] = {"q": query, "format": "jsonv2", "addressdetails": 1, "extratags": 1,
+                                  "limit": ROWS, "accept-language": "en"}
+        if box_km:
+            params.update(viewbox=_box(lat, lon, box_km), bounded=1)
+        if pois:
+            params["layer"] = "poi,railway,natural,manmade"
+        obj = await self._net.get_json("nominatim", NOMINATIM_SEARCH, ttl=PLACES_TTL, params=params)
         out = []
         for row in obj if isinstance(obj, list) else ():
-            spot = nominatim_spot(row, lat, lon)
+            spot = nominatim_spot(row, lat, lon, kind=kind)
             if spot is not None:
                 out.append(spot)
         return out
 
-    async def _photon(self, query: str, tag: str, lat: float, lon: float) -> list[Spot]:
-        params: dict[str, Any] = {"q": query, "lat": lat, "lon": lon, "limit": 30, "lang": "en"}
-        if tag:
-            params["osm_tag"] = tag
-        obj = await self._net.get_json("photon", PHOTON_SEARCH, ttl=PLACES_TTL, params=params)
-        features = obj.get("features") if isinstance(obj, dict) else None
-        out = []
-        for feature in features if isinstance(features, list) else ():
-            spot = photon_spot(feature, lat, lon)
-            if spot is not None:
-                out.append(spot)
-        return out
+    async def _photon_around(self, tag: str, lat: float, lon: float, kind: str) -> list[Spot]:
+        """Photon's places of a kind around the point, which it gives in order of distance."""
+        obj = await self._net.get_json("photon", PHOTON_REVERSE, ttl=PLACES_TTL, params={
+            "lat": lat, "lon": lon, "radius": int(WIDE_KM), "limit": ROWS, "osm_tag": tag, "lang": "en"})
+        return _photon_spots(obj, lat, lon, kind=kind)
+
+    async def _photon_named(self, words: str, lat: float, lon: float, km: float) -> list[Spot]:
+        """Photon's places with these words in their name, inside a box around the point."""
+        obj = await self._net.get_json("photon", PHOTON_SEARCH, ttl=PLACES_TTL, params={
+            "q": words, "lat": lat, "lon": lon, "limit": PHOTON_NAMES, "lang": "en", "bbox": _bbox(lat, lon, km)})
+        return _photon_spots(obj, lat, lon)
 
     async def route(self, origin: Place, destination: Place, mode: str = "drive") -> Route:
         """The way from one place to the other. Raises ``LiveError``: "notfound" when there is no
@@ -331,13 +700,67 @@ class Maps:
         raise last or LiveError("failed")
 
 
-def _merge(spots: dict[str, Spot], found: list[Spot]) -> None:
-    """Add what a service found; the entry that knows more (opening hours, a phone number) stays."""
-    for spot in found:
-        key = spot.osm or f"{_norm(spot.name)}@{spot.lat:.4f},{spot.lon:.4f}"
-        old = spots.get(key)
-        if old is None or (not old.hours and spot.hours) or (not old.address and spot.address and not old.hours):
-            spots[key] = spot
+def _photon_spots(obj: object, lat: float, lon: float, *, kind: str = "") -> list[Spot]:
+    features = obj.get("features") if isinstance(obj, dict) else None
+    out = []
+    for feature in features if isinstance(features, list) else ():
+        spot = photon_spot(feature, lat, lon, kind=kind)
+        if spot is not None:
+            out.append(spot)
+    return out
+
+
+def _known(spot: Spot) -> int:
+    """How much an entry tells about its place."""
+    return sum(1 for value in (spot.hours, spot.phone, spot.website, spot.address, spot.cuisine, spot.diet) if value)
+
+
+def _together(lists: list[list[Spot]]) -> list[Spot]:
+    """What several searches found as one list, the nearest first. A place that came twice (from
+    both services, or drawn twice on the map) stays once, as the entry that tells more."""
+    out: list[Spot] = []
+    seen: set[str] = set()
+    for spot in sorted((spot for spots in lists for spot in spots), key=lambda s: (-_known(s), s.distance_km)):
+        if spot.osm and spot.osm in seen:
+            continue
+        name = _norm(spot.name)
+        if any(_norm(other.name) == name and haversine_km(other.lat, other.lon, spot.lat, spot.lon) <= SAME_SPOT_KM
+               for other in out):
+            continue
+        seen.add(spot.osm)
+        out.append(spot)
+    return sorted(out, key=lambda s: s.distance_km)
+
+
+def _says(plan: Plan, spot: Spot) -> bool:
+    """The place's name or brand holds the words that were wished for (also in the plural)."""
+    words = f" {_norm(spot.name)} {_norm(spot.brand)} "
+    return any(re.search(rf" {re.escape(name)}(?:e?s)? ", words) for name in plan.names)
+
+
+def _fulfils(plan: Plan, spot: Spot) -> bool:
+    """Is this place of the kind what was wished for?"""
+    if plan.wish:
+        return bool(plan.serves & spot.serves) or _says(plan, spot)
+    return plan.always and spot.hours.replace(" ", "").startswith("24/7")
+
+
+def _fits_kind(plan: Plan, spot: Spot) -> bool:
+    """A place Photon found by a word in its name: is it of the kind that was asked for? (A dish
+    is also served at a pub or a cafe that has it in its name.)"""
+    if spot.tag in plan.tags:
+        return True
+    return set(plan.tags) <= _EATING | {"amenity:cafe"} and spot.tag in _EATING | {"amenity:cafe", "amenity:food_court"}
+
+
+def _only_serves(spot: Spot, what: frozenset[str]) -> bool:
+    """A place that, by its tags or else by its name, serves nothing but this (a tea house, when
+    coffee was asked for)."""
+    cuisines = {value for value in spot.serves if not value.startswith(("diet ", "religion "))}
+    if cuisines:
+        return cuisines <= what
+    name = _norm(spot.name)
+    return bool(_NOT_COFFEE_NAME.search(name)) and not _COFFEE_NAME.search(name)
 
 
 def _osm_ref(sort: object, number: object) -> str:
@@ -352,32 +775,67 @@ def _words(value: object) -> str:
     return _one_line(str(value).replace("_", " ").replace(";", ", "), 60) if isinstance(value, str) else ""
 
 
-def nominatim_spot(row: object, lat: float, lon: float) -> Spot | None:
-    """A row of Nominatim's answer as a spot (None for a street, a boundary, a row without a name)."""
+def _nameless(kind: str) -> str:
+    """What a place without a name is called: its kind ("Toilets", "ATM")."""
+    return kind[:1].upper() + kind[1:]
+
+
+def _plain(value: object) -> str:
+    """A value of an OpenStreetMap tag in plain words: "fish_and_chips" is "fish and chips"."""
+    return _norm(value.replace("_", " "))[:40] if isinstance(value, str) else ""
+
+
+def _serves(extra: dict) -> tuple[frozenset[str], str]:
+    """(what a place's tags say it serves or is, the diets it caters for in words)."""
+    said = {_plain(value) for value in str(extra.get("cuisine") or "").split(";")[:12]}
+    diets = []
+    for key, value in list(extra.items())[:60]:
+        if isinstance(key, str) and key.startswith("diet:") and value in ("yes", "only"):
+            diet = _plain(key[5:])[:30]
+            if diet:
+                said.add(f"diet {diet}")
+                diets.append(diet + (" only" if value == "only" else ""))
+    if _plain(extra.get("religion")):
+        said.add(f"religion {_plain(extra['religion'])}")
+    return frozenset(value for value in said if value), ", ".join(sorted(diets)[:6])
+
+
+def nominatim_spot(row: object, lat: float, lon: float, *, kind: str = "") -> Spot | None:
+    """A row of Nominatim's answer as a spot. ``kind``: the rows were asked for by this kind, so a
+    row without a name is one too (it is called by its brand, or by the kind); without it, None
+    for a street, a boundary, a row without a name."""
     if not isinstance(row, dict):
         return None
     y, x = _number(row.get("lat")), _number(row.get("lon"))
     category = _one_line(row.get("category"), 40)
-    name = _one_line(row.get("name"), 100)
-    if y is None or x is None or not _on_earth(y, x) or not name or category in _NOT_SPOTS:
-        return None
     address = row.get("address") if isinstance(row.get("address"), dict) else {}
     extra = row.get("extratags") if isinstance(row.get("extratags"), dict) else {}
-    street = " ".join(part for part in (_one_line(address.get("house_number"), 20),
-                                        _one_line(address.get("road"), 80)) if part)
+    brand = _one_line(extra.get("brand") or extra.get("operator"), 60)
+    name = _one_line(row.get("name"), 100) or (brand or _nameless(kind) if kind else "")
+    if y is None or x is None or not _on_earth(y, x) or not name or (not kind and category in _NOT_SPOTS):
+        return None
+    road = _one_line(address.get("road"), 80)
+    if road:
+        street = " ".join(part for part in (_one_line(address.get("house_number"), 20), road) if part)
+    else:  # (no street: a bare house number says nothing, the part of town does)
+        street = next((_one_line(address.get(key), 80) for key in ("neighbourhood", "quarter")
+                       if _one_line(address.get(key), 80)), "")
     town = next((_one_line(address.get(key), 60) for key in ("city", "town", "village", "hamlet", "suburb")
                  if _one_line(address.get(key), 60)), "")
+    serves, diet = _serves(extra)
     return Spot(
         name=name, kind=_words(row.get("type")), lat=y, lon=x, distance_km=haversine_km(lat, lon, y, x),
         heading=bearing(lat, lon, y, x), address=street, town=town,
         hours=_one_line(extra.get("opening_hours"), 160),
         phone=_one_line(extra.get("phone") or extra.get("contact:phone"), 40),
         website=_one_line(extra.get("website") or extra.get("contact:website"), 200),
-        cuisine=_words(extra.get("cuisine")), osm=_osm_ref(row.get("osm_type"), row.get("osm_id")))
+        cuisine=_words(extra.get("cuisine")), osm=_osm_ref(row.get("osm_type"), row.get("osm_id")), diet=diet,
+        tag=f"{category}:{_one_line(row.get('type'), 40)}", brand=brand, serves=serves)
 
 
-def photon_spot(feature: object, lat: float, lon: float) -> Spot | None:
-    """A feature of Photon's answer as a spot (None for a street, a town, a feature without a name)."""
+def photon_spot(feature: object, lat: float, lon: float, *, kind: str = "") -> Spot | None:
+    """A feature of Photon's answer as a spot. ``kind``: as for ``nominatim_spot``; without it,
+    None for a street, a town, a feature without a name."""
     if not isinstance(feature, dict):
         return None
     props = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
@@ -386,16 +844,18 @@ def photon_spot(feature: object, lat: float, lon: float) -> Spot | None:
     if not isinstance(coords, list) or len(coords) < 2:
         return None
     x, y = _number(coords[0]), _number(coords[1])
-    name = _one_line(props.get("name"), 100)
+    name = _one_line(props.get("name"), 100) or (_nameless(kind) if kind else "")
     if y is None or x is None or not _on_earth(y, x) or not name:
         return None
-    if _one_line(props.get("osm_key"), 40) in _NOT_SPOTS or props.get("type") not in ("house", "other", None):
+    key = _one_line(props.get("osm_key"), 40)
+    if not kind and (key in _NOT_SPOTS or props.get("type") not in ("house", "other", None)):
         return None
     street = " ".join(part for part in (_one_line(props.get("housenumber"), 20),
                                         _one_line(props.get("street"), 80)) if part)
     return Spot(name=name, kind=_words(props.get("osm_value")), lat=y, lon=x,
                 distance_km=haversine_km(lat, lon, y, x), heading=bearing(lat, lon, y, x), address=street,
-                town=_one_line(props.get("city"), 60), osm=_osm_ref(props.get("osm_type"), props.get("osm_id")))
+                town=_one_line(props.get("city"), 60), osm=_osm_ref(props.get("osm_type"), props.get("osm_id")),
+                tag=f"{key}:{_one_line(props.get('osm_value'), 40)}")
 
 
 # ---------------------------------------------------------------------------
@@ -458,6 +918,71 @@ def _instruction(step: dict) -> str:
     return ""
 
 
+def _folded(told: list[Step], nameless: list[bool]) -> list[Step]:
+    """The steps with every run of turns onto ways without a name as one "paths" line. On foot
+    the router follows sidewalks and park paths, which the map draws but seldom names: thirty
+    lines of "Turn right", "Turn left" say less than the one line that stands for them. A run
+    too short to be more than the crossing of a street is part of the way before it."""
+    out: list[Step] = []
+    at = 0
+    while at < len(told):
+        end = at
+        while end < len(told) and nameless[end]:
+            end += 1
+        if end - at < 2:
+            out.append(told[at])
+            at += 1
+            continue
+        metres = sum(step.metres for step in told[at:end])
+        if metres < SHORT_PATHS_M and out:
+            out[-1] = replace(out[-1], metres=out[-1].metres + metres)
+        else:
+            out.append(Step("", metres, kind="paths", turns=end - at))
+        at = end
+    return out
+
+
+def _with_gaps(steps: list[Step], keep: set[int]) -> list[Step]:
+    """The steps at ``keep``, with a "gap" line wherever others were left out."""
+    out: list[Step] = []
+    skipped: list[Step] = []
+
+    def close() -> None:
+        if len(skipped) == 1:  # (one turn takes no more room than the line that would stand for it)
+            out.append(skipped[0])
+        elif skipped:
+            out.append(Step("", sum(step.metres for step in skipped), kind="gap",
+                            turns=sum(max(1, step.turns) for step in skipped)))
+        skipped.clear()
+
+    for at, step in enumerate(steps):
+        if at in keep:
+            close()
+            out.append(step)
+        else:
+            skipped.append(step)
+    close()
+    return out
+
+
+def _chosen(steps: list[Step]) -> list[Step]:
+    """The lines of a long route that are told: its first and last turns, every crossing, and
+    of the rest the longest stretches (they are the roads the way is made of), with a "gap"
+    line wherever turns were left out. The lines that stand for turns take room as well, so
+    fewer stretches are told when there would be more than ``MAX_LINES`` lines."""
+    if len(steps) <= MAX_STEPS:
+        return steps
+    fixed = set(range(EDGE_STEPS)) | set(range(len(steps) - EDGE_STEPS, len(steps)))
+    fixed |= {at for at, step in enumerate(steps) if step.kind in CROSSINGS}
+    rest = sorted((at for at in range(len(steps)) if at not in fixed), key=lambda at: -steps[at].metres)
+    out = steps
+    for more in range(max(0, MAX_STEPS - len(fixed)), -1, -1):
+        out = _with_gaps(steps, fixed | set(rest[:more]))
+        if len(out) <= MAX_LINES:
+            break
+    return out
+
+
 def read_route(obj: object, mode: str) -> Route | None:
     """An OSRM route answer (``steps=true``). None when it holds no route."""
     if not isinstance(obj, dict) or obj.get("code") != "Ok":
@@ -471,30 +996,52 @@ def read_route(obj: object, mode: str) -> Route | None:
         return None
     route = Route(mode=mode, metres=metres, seconds=seconds)
     told: list[Step] = []
+    nameless: list[bool] = []  # beside ``told``: a turn onto a way without a name
     roads: list[str] = []
+    carry = 0.0  # metres driven without a word right after a crossing: they are the next turn's, not the boat's
     for leg in first.get("legs") if isinstance(first.get("legs"), list) else ():
         if not isinstance(leg, dict):
             continue
-        summary = _one_line(leg.get("summary"), 120)
-        if summary:
-            roads.append(summary)
+        for road in _one_line(leg.get("summary"), 120).split(", "):
+            if road and road not in roads:  # (a road the way leaves and comes back to is named twice)
+                roads.append(road)
         for step in leg.get("steps") if isinstance(leg.get("steps"), list) else ():
             if not isinstance(step, dict):
                 continue
-            text = _instruction(step)
-            length = _number(step.get("distance")) or 0.0
-            if not text:
-                if told:  # (a step without words is part of the way of the one before)
-                    told[-1] = Step(told[-1].text, told[-1].metres + length)
+            length = max(0.0, _number(step.get("distance")) or 0.0)
+            how = step.get("mode")
+            if how in CROSSINGS:
+                # Part of the way is not driven at all: the car goes on a ferry (or on a train
+                # through a tunnel), which has a timetable and a fare the router knows nothing of.
+                line, took = _road(step), max(0.0, _number(step.get("duration")) or 0.0)
+                if told and told[-1].kind == how and told[-1].text == line:
+                    told[-1] = replace(told[-1], metres=told[-1].metres + length, seconds=told[-1].seconds + took)
+                else:
+                    told.append(Step(line, length, kind=how, seconds=took))
+                    nameless.append(False)
                 continue
-            if told and told[-1].text == text:
-                told[-1] = Step(text, told[-1].metres + length)
-            else:
-                told.append(Step(text, length))
-    route.via = ", ".join(roads)[:160]
-    if len(told) > MAX_STEPS:
-        half = MAX_STEPS // 2
-        route.more_steps = len(told) - 2 * half
-        told = told[:half] + told[-half:]
-    route.steps = told
+            words = _instruction(step)
+            if not words:
+                if told and told[-1].kind in CROSSINGS:
+                    carry += length
+                elif told:  # (a step without words is part of the way of the one before)
+                    told[-1] = replace(told[-1], metres=told[-1].metres + length)
+                continue
+            maneuver = step.get("maneuver") if isinstance(step.get("maneuver"), dict) else {}
+            bare = maneuver.get("type") != "depart" and not _road(step) and not _one_line(step.get("destinations"), 80)
+            if told and not bare and not told[-1].kind and told[-1].text == words:
+                told[-1] = replace(told[-1], metres=told[-1].metres + length)  # (one road, said twice)
+            else:  # (two turns without a name are two turns, even when both go left)
+                told.append(Step(words, length + carry))
+                nameless.append(bare)
+                carry = 0.0
+    crossings = [step for step in told if step.kind in CROSSINGS]
+    route.crossing_metres = sum(step.metres for step in crossings)
+    route.crossing_seconds = sum(step.seconds for step in crossings)
+    route.via = ", ".join(road for road in roads if road not in {step.text for step in crossings})[:160]
+    if mode != "drive":  # (by car a turn without a name is a ramp or a driveway, and is told)
+        told = _folded(told, nameless)
+        route.unnamed_metres = sum(step.metres for step in told if step.kind == "paths")
+    route.steps = _chosen(told)
+    route.more_steps = sum(step.turns for step in route.steps if step.kind == "gap")
     return route

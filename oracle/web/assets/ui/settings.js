@@ -1598,9 +1598,9 @@ function openAddMachine(view, done) {
 
 // ---- Tools ----------------------------------------------------------------------------------
 
-const WEB_PRIVACY = 'When web search is on in a chat, the words the model searches for are sent to a search service (DuckDuckGo, Startpage or Mojeek, with Bing News and Wikipedia as the last resort, or your own SearXNG), and the sites it reads see your internet address, just as when you browse. Your chats stay on this PC. Every search and every page it reads is shown in the chat.';
+const WEB_PRIVACY = 'When web search is on in a chat, the words the model searches for are sent to a search service (Startpage, DuckDuckGo or Mojeek, with Bing News and Wikipedia as the last resort, or your own SearXNG), and the sites it reads see your internet address, just as when you browse. Your chats stay on this PC. Every search and every page it reads is shown in the chat.';
 const WEB_OFFLINE = "This PC doesn't seem to be connected to the internet.";
-const WEB_ORDER = 'Oracle tries them from the top; DuckDuckGo Lite and Startpage take turns at going first. Bing News and Wikipedia are the last resort, and an answer that only had those says so.';
+const WEB_ORDER = 'Oracle tries them from the top and always says that it is Oracle, never a browser. A service that refuses programs is left alone for half an hour. Bing News and Wikipedia are the last resort, and an answer that only had those says so.';
 const PROVIDER_DOTS = { ok: 'ok', resting: 'warn', error: 'err' };
 
 /** On a paired device a PC-only switch is shown as its state in words. */
