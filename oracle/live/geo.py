@@ -153,6 +153,8 @@ _COUNTRY_ALIASES = {
 # country named by itself as the largest city does for a state: the middle of a country is a
 # desert, a mountain or the sea. (Left out on purpose: the places whose capital is in dispute,
 # and the lands without a town. They are answered at their middle, and the answer says so.)
+# The names are the ones GeoNames gives the towns, since Open-Meteo answers from its data
+# ("Nay Pyi Taw", "Ulan Bator"); the table was compared with GeoNames' own in December 2026.
 _CAPITALS = {
     "AD": "Andorra la Vella", "AE": "Abu Dhabi", "AF": "Kabul", "AG": "Saint John's", "AI": "The Valley",
     "AL": "Tirana", "AM": "Yerevan", "AO": "Luanda", "AR": "Buenos Aires", "AS": "Pago Pago", "AT": "Vienna",
@@ -168,8 +170,9 @@ _CAPITALS = {
     "FJ": "Suva", "FK": "Stanley", "FM": "Palikir", "FO": "Torshavn", "FR": "Paris", "GA": "Libreville",
     "GB": "London", "GD": "Saint George's", "GE": "Tbilisi", "GF": "Cayenne", "GG": "Saint Peter Port",
     "GH": "Accra", "GI": "Gibraltar", "GL": "Nuuk", "GM": "Banjul", "GN": "Conakry", "GP": "Basse-Terre",
-    "GQ": "Malabo", "GR": "Athens", "GT": "Guatemala City", "GU": "Hagatna", "GW": "Bissau", "GY": "Georgetown",
-    "HK": "Hong Kong", "HN": "Tegucigalpa", "HR": "Zagreb", "HT": "Port-au-Prince", "HU": "Budapest",
+    "GQ": "Ciudad de la Paz", "GR": "Athens", "GT": "Guatemala City", "GU": "Hagatna", "GW": "Bissau",
+    "GY": "Georgetown", "HK": "Hong Kong", "HN": "Tegucigalpa", "HR": "Zagreb", "HT": "Port-au-Prince",
+    "HU": "Budapest",
     "ID": "Jakarta", "IE": "Dublin", "IM": "Douglas", "IN": "New Delhi", "IQ": "Baghdad", "IR": "Tehran",
     "IS": "Reykjavik", "IT": "Rome", "JE": "Saint Helier", "JM": "Kingston", "JO": "Amman", "JP": "Tokyo",
     "KE": "Nairobi", "KG": "Bishkek", "KH": "Phnom Penh", "KI": "Tarawa", "KM": "Moroni", "KN": "Basseterre",
@@ -177,7 +180,7 @@ _CAPITALS = {
     "LB": "Beirut", "LC": "Castries", "LI": "Vaduz", "LK": "Colombo", "LR": "Monrovia", "LS": "Maseru",
     "LT": "Vilnius", "LU": "Luxembourg", "LV": "Riga", "LY": "Tripoli", "MA": "Rabat", "MC": "Monaco",
     "MD": "Chisinau", "ME": "Podgorica", "MF": "Marigot", "MG": "Antananarivo", "MH": "Majuro", "MK": "Skopje",
-    "ML": "Bamako", "MM": "Naypyidaw", "MN": "Ulaanbaatar", "MO": "Macau", "MP": "Saipan", "MQ": "Fort-de-France",
+    "ML": "Bamako", "MM": "Nay Pyi Taw", "MN": "Ulan Bator", "MO": "Macau", "MP": "Saipan", "MQ": "Fort-de-France",
     "MR": "Nouakchott", "MT": "Valletta", "MU": "Port Louis", "MV": "Male", "MW": "Lilongwe", "MX": "Mexico City",
     "MY": "Kuala Lumpur", "MZ": "Maputo", "NA": "Windhoek", "NC": "Noumea", "NE": "Niamey", "NF": "Kingston",
     "NG": "Abuja", "NI": "Managua", "NL": "Amsterdam", "NO": "Oslo", "NP": "Kathmandu", "NR": "Yaren",

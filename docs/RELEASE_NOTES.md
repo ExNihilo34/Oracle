@@ -142,6 +142,22 @@ internet address, as any website does when you browse. None of it is written to 
   come from Google News, and from Bing News when Google News turns Oracle away.
 * **The Android app** shows the new lookups as plain steps, without their own icons yet.
 
+## How it was tried
+
+* **On a real Windows PC, against the real services,** twice in December 2026. Oracle's own
+  lookup code answered 269 questions of all eight kinds with 801 requests, and was asked for
+  21 postal codes and 74 states, provinces and nations besides. In the second run every one of
+  the 523 requests went out under Oracle's own name, and Startpage answered all 16 searches.
+  What those answers showed is fixed in this release: the point of a ZIP code, the states, the
+  famous sights, the news sections, the places far away.
+* **The last fixes have not met the live services yet.** Answering a country by its capital,
+  letting a famous sight win, reading Bing's own news page and turning down a made-up ZIP code
+  were built from the answers recorded in the second run and are covered by Oracle's tests.
+  The table of capitals was compared with the list GeoNames publishes: 227 of 235 names are
+  the same, the other eight were looked at one by one, and a capital that moved in 2026 was
+  corrected. None of this has run against the live services.
+* **Not tried on a Mac.** The iPhone app's part was compiled, not run on a phone.
+
 # What came in 3.3.0
 
 **Oracle can work on your other machines: in their folders, and on their screens.**

@@ -1065,6 +1065,10 @@ def test_the_table_of_capitals() -> None:
         assert capital == capital.strip() and capital and capital.isascii(), code  # (typed plainly: no accents)
     assert (table["JP"], table["US"], table["GB"], table["AU"], table["CA"], table["PR"]) == (
         "Tokyo", "Washington", "London", "Canberra", "Ottawa", "San Juan")
+    # The towns are asked for by the name GeoNames gives them (Open-Meteo answers from its data),
+    # and a capital that moved has moved here too: Equatorial Guinea's in January 2026.
+    assert (table["MM"], table["MN"], table["KZ"], table["UA"], table["GQ"], table["ID"]) == (
+        "Nay Pyi Taw", "Ulan Bator", "Astana", "Kyiv", "Ciudad de la Paz", "Jakarta")
     # The capitals in dispute are named by nobody here, and every other country people call by
     # another name has one.
     assert not {"IL", "PS", "EH", "AQ"} & set(table)
