@@ -14,6 +14,8 @@ const STEP_ICONS = {
   search: 'search', page: 'fileText', files: 'folder', screen: 'monitor',
   thread: 'thread', 'thread-info': 'thread', memory: 'bookmark', checklist: 'checklist', council: 'council',
   folder: 'folder', chats: 'chat', code: 'terminal', reminder: 'clock',
+  // Live information (Oracle 3.2)
+  weather: 'cloudSun', places: 'pin', route: 'route', clock: 'clock', money: 'banknote', scores: 'trophy', news: 'news',
 };
 /** The summary phrase that says every web search of a reply failed (shown in the warning colour). */
 export const FAILED_PHRASE = "Web search didn't work";
@@ -131,6 +133,15 @@ const WORK_PHRASES = [
   ['run_python', 'Ran a program'],
   ['set_reminder', 'Set a reminder'],
   ['cancel_reminder', 'Cancelled a reminder'],
+  // The live tools (Oracle 3.2)
+  ['get_weather', 'Checked the weather'],
+  ['find_places', 'Looked for places'],
+  ['get_news', 'Read the news'],
+  ['get_time', 'Checked the time'],
+  ['get_directions', 'Got directions'],
+  ['convert_currency', 'Converted currency'],
+  ['get_quote', 'Looked up a price'],
+  ['get_scores', 'Checked the scores'],
 ];
 
 /**

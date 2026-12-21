@@ -41,6 +41,7 @@ filterwarnings = ["ignore::DeprecationWarning:pystray.*"]
 markers = [
   "artifact_guide: the reply's system message carries the real artifact guide (tests/conftest.py)",
   "oracle26: replies get Oracle's own tools and the date and time, as since Oracle 2.6 (tests/conftest.py)",
+  "oracle32: replies get the live tools and the note about where the user is, as since Oracle 3.2 (tests/conftest.py)",
 ]
 
 [tool.ruff]

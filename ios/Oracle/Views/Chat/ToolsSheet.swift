@@ -22,7 +22,7 @@ struct ToolsSheet: View {
     static let noPictures = "This model can't see pictures."
     static let noTools = "This model can't use tools."
     static let masterOff = "Web search is turned off on your PC: Settings → Tools."
-    static let webNote = "The words the model searches for go to a search service (DuckDuckGo unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC. The PC does the searching."
+    static let webNote = "The words the model searches for go to a search service (DuckDuckGo or Startpage unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC. The PC does the searching."
 
     var body: some View {
         NavigationStack {

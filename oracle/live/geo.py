@@ -1,0 +1,938 @@
+"""Places on the map: turning words into a place, a point into a place, and finding out where
+this PC is.
+
+* ``Geo.geocode(text)``: a city, a postal code, an address or a landmark becomes a ``Place``.
+  Cities and postal codes are asked of Open-Meteo's geocoder first (it also tells the time
+  zone); addresses, landmarks and whatever it doesn't know go to OpenStreetMap's search
+  (Nominatim), then to Photon. "Paris, Texas", "Austin TX" and "60601" are understood, and a
+  place of the same name near the user wins over a far one of similar size.
+* ``Geo.reverse(lat, lon)``: the town at a point.
+* ``Geo.locate_ip()``: roughly where this PC is, from the address it has on the internet. Five
+  services are tried in turn; each is sent nothing but the request itself.
+* ``Geo.timezone_of(place)``: the place's time zone, when the geocoder did not say it.
+* ``Locator``: where the user is, as the settings say (found automatically, set by hand, or
+  not at all), kept between starts, never looked up while a reply waits.
+
+What leaves the PC: the words of the place (to a geocoder), or a point rounded to about a
+kilometre (to the reverse geocoder and the weather services). Nothing else, and none of it is
+written to the log.
+
+Dependency rule: this module imports the standard library and ``oracle.live.net``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import re
+import time
+import unicodedata
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from oracle.live.net import Fetcher, LiveError
+
+__all__ = [
+    "Geo", "Locator", "Place", "clean_place", "compass", "haversine_km", "is_here", "parse_coords", "zone",
+]
+
+log = logging.getLogger(__name__)
+
+MAX_PLACE_CHARS = 120  # of the words sent to a geocoder
+GEOCODE_TTL = 24 * 3600.0  # a place does not move
+IP_TTL = 15 * 60.0
+NEAR_KM = 300.0  # "near the user", for places of the same name
+NEAR_FACTOR = 20  # a near place wins over a far one of the same name up to this many times its size
+
+OPEN_METEO_GEOCODE = "https://geocoding-api.open-meteo.com/v1/search"
+OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast"
+NOMINATIM_SEARCH = "https://nominatim.openstreetmap.org/search"
+NOMINATIM_REVERSE = "https://nominatim.openstreetmap.org/reverse"
+PHOTON_SEARCH = "https://photon.komoot.io/api/"
+PHOTON_REVERSE = "https://photon.komoot.io/reverse"
+BIGDATACLOUD_REVERSE = "https://api.bigdatacloud.net/data/reverse-geocode-client"
+NWS_POINTS = "https://api.weather.gov/points/{lat},{lon}"
+
+_US = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado",
+    "CT": "Connecticut", "DE": "Delaware", "DC": "District of Columbia", "FL": "Florida", "GA": "Georgia",
+    "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas", "KY": "Kentucky",
+    "LA": "Louisiana", "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota",
+    "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire",
+    "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York", "NC": "North Carolina", "ND": "North Dakota",
+    "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island",
+    "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont",
+    "VA": "Virginia", "WA": "Washington", "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+    "PR": "Puerto Rico",
+}
+_CANADA = {
+    "AB": "Alberta", "BC": "British Columbia", "MB": "Manitoba", "NB": "New Brunswick",
+    "NL": "Newfoundland and Labrador", "NS": "Nova Scotia", "NT": "Northwest Territories", "NU": "Nunavut",
+    "ON": "Ontario", "PE": "Prince Edward Island", "QC": "Quebec", "SK": "Saskatchewan", "YT": "Yukon",
+}
+_AUSTRALIA = {
+    "NSW": "New South Wales", "VIC": "Victoria", "QLD": "Queensland", "WA": "Western Australia",
+    "SA": "South Australia", "TAS": "Tasmania", "ACT": "Australian Capital Territory", "NT": "Northern Territory",
+}
+# How people write a country when the geocoder's own name for it is another one.
+_COUNTRY_ALIASES = {
+    "us": "US", "usa": "US", "u s": "US", "u s a": "US", "united states of america": "US", "america": "US",
+    "the united states": "US", "the us": "US", "the usa": "US", "the states": "US",
+    "uk": "GB", "u k": "GB", "great britain": "GB", "britain": "GB", "the uk": "GB", "the united kingdom": "GB",
+    "uae": "AE", "the uae": "AE", "emirates": "AE", "korea": "KR", "south korea": "KR", "north korea": "KP",
+    "russia": "RU", "czech republic": "CZ", "holland": "NL", "the netherlands": "NL", "ivory coast": "CI",
+    "turkey": "TR", "vietnam": "VN", "taiwan": "TW", "macau": "MO", "the philippines": "PH", "the bahamas": "BS",
+    "burma": "MM", "laos": "LA", "syria": "SY", "iran": "IR", "tanzania": "TZ", "bolivia": "BO", "venezuela": "VE",
+    "moldova": "MD", "brunei": "BN", "cape verde": "CV", "swaziland": "SZ", "east timor": "TL", "palestine": "PS",
+}
+# Words for "where the user is": a tool that is given one of them uses the user's own place.
+_HERE = frozenset({
+    "here", "near me", "nearby", "near here", "around me", "around here", "me", "my location", "my place",
+    "my area", "my city", "my town", "my current location", "current location", "current", "local", "locally",
+    "user", "the user", "user location", "users location", "user s location", "the user s location",
+    "the users location", "where i am", "where i live", "home", "my home", "this location", "this area", "this city",
+    "default", "auto", "none", "null", "unknown", "n a",
+})
+_INVISIBLE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]")
+_COORDS = re.compile(r"\s*\(?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?\s*([NSns])?\s*[,;/ ]\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?"
+                     r"\s*([EWew])?\s*\)?\s*")
+# A postal code of digits only ("60601", "60601-1234", "2000", "110001"): which country it is in
+# can't be told from the code, so the user's country decides.
+_DIGIT_CODE = re.compile(r"(\d{4,6})(?:-\d{4})?")
+_HOUSE = re.compile(r"\d+[a-z]?\s+\S|\S\s+\d+[a-z]?$|\d+\s*(?:st|nd|rd|th)\b", re.IGNORECASE)
+# A street by its last word ("Baker Street", "5th Ave", "Hauptstraße") or its first ("Rue de Rivoli").
+_STREET_END = re.compile(r"(?:\s(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|hwy|highway|way|"
+                         r"court|ct|pkwy|parkway|terrace|strasse|straße|platz|gasse|weg)|stra(?:ss|ß)e)\.?$",
+                         re.IGNORECASE)
+_STREET_START = re.compile(r"(?:rue|via|calle|avenida|rua|piazza|plaza|place|avenue|boulevard)\s+\S", re.IGNORECASE)
+
+
+# ---------------------------------------------------------------------------
+# A place
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Place:
+    """A point on the map with the names that go with it (outside text: not yet safe for a prompt)."""
+
+    name: str  # the town, or the landmark or address that was asked for
+    lat: float
+    lon: float
+    locality: str = ""  # the town a landmark or address is in ("" when ``name`` is the town)
+    region: str = ""  # state, province
+    country: str = ""
+    country_code: str = ""  # two letters, upper case; "" when not known
+    timezone: str = ""  # IANA name; "" when the geocoder did not say
+    kind: str = "city"  # "city" | "postcode" | "address" | "poi" | "area" | "coords" | "ip"
+    postcode: str = ""
+    detail: str = ""  # the street address of a landmark or address
+    source: str = ""  # the id of the service that found it
+
+    def label(self) -> str:
+        """"Chicago, Illinois, United States": the names from small to large, none twice."""
+        parts: list[str] = []
+        for part in (self.name, self.locality, self.region, self.country or self.country_code):
+            part = " ".join(str(part or "").split())
+            if part and part.casefold() not in (p.casefold() for p in parts):
+                parts.append(part)
+        return ", ".join(parts) or f"{self.lat:.2f}, {self.lon:.2f}"
+
+    def town(self) -> str:
+        """The town's name: the locality of a landmark or address, else the name."""
+        return self.locality or self.name
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: object) -> Place | None:
+        """A place that was saved with ``as_dict`` (None when it can't be read)."""
+        if not isinstance(raw, dict):
+            return None
+        lat, lon = _number(raw.get("lat")), _number(raw.get("lon"))
+        if lat is None or lon is None or not _on_earth(lat, lon):
+            return None
+        texts = {key: _one_line(raw.get(key), 120) for key in (
+            "name", "locality", "region", "country", "timezone", "postcode", "detail", "source")}
+        return cls(lat=lat, lon=lon, country_code=_code(raw.get("country_code")),
+                   kind=_one_line(raw.get("kind"), 20) or "city", **texts)
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError:
+            return None
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return float(value)
+    return None
+
+
+def _on_earth(lat: float, lon: float) -> bool:
+    return -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0 and not (lat == 0.0 and lon == 0.0)
+
+
+def _one_line(value: object, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(_INVISIBLE.sub(" ", value).split())[:limit].rstrip()
+
+
+def _norm(text: object) -> str:
+    """For comparing names: lower case, no accents, no punctuation, single spaces."""
+    if not isinstance(text, str):
+        return ""
+    plain = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+    return " ".join(re.sub(r"[^\w]+", " ", plain.casefold()).split())
+
+
+def clean_place(text: object) -> str:
+    """The words of a place as they are sent to a geocoder: one line, at most 120 characters."""
+    if isinstance(text, (list, tuple)):
+        text = text[0] if text else ""
+    if isinstance(text, (int, float)) and not isinstance(text, bool):
+        text = str(text)
+    out = _one_line(text, MAX_PLACE_CHARS).strip(" ,;.")
+    return out
+
+
+def is_here(text: object) -> bool:
+    """True when the words name no place but "where the user is" ("here", "near me", "")."""
+    return _norm(clean_place(text)) in _HERE or not clean_place(text)
+
+
+def parse_coords(text: str) -> tuple[float, float] | None:
+    """(lat, lon) for "41.88, -87.63" or "41.88 N 87.63 W"; None for anything else."""
+    found = _COORDS.fullmatch(text or "")
+    if found is None:
+        return None
+    lat, lon = float(found.group(1)), float(found.group(3))
+    if found.group(2) and found.group(2).upper() == "S":
+        lat = -abs(lat)
+    if found.group(4) and found.group(4).upper() == "W":
+        lon = -abs(lon)
+    if "." not in found.group(1) and "." not in found.group(3) and not (found.group(2) or found.group(4)):
+        return None  # two whole numbers: a house number and a postal code, not a point
+    return (lat, lon) if _on_earth(lat, lon) else None
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """The distance between two points along the earth's surface, in kilometres."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 6371.0088 * 2 * math.asin(min(1.0, math.sqrt(a)))
+
+
+_COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+
+def compass(degrees: float) -> str:
+    """"NW" for 315: where a wind comes from, or which way a place lies."""
+    return _COMPASS[int((degrees % 360) / 45 + 0.5) % 8]
+
+
+def bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """The direction from the first point to the second, in degrees from north."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    d = math.radians(lon2 - lon1)
+    y = math.sin(d) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(d)
+    return math.degrees(math.atan2(y, x)) % 360
+
+
+def zone(name: object) -> ZoneInfo | None:
+    """The time zone of that IANA name, or None (an unknown name, no time zone data)."""
+    if not isinstance(name, str) or not name or len(name) > 64 or not re.fullmatch(r"[A-Za-z0-9_+\-/]+", name):
+        return None
+    try:
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001 - ZoneInfoNotFoundError, ValueError, OSError on odd names
+        return None
+
+
+def looks_like_address(text: str) -> bool:
+    """A street address or the like ("1060 W Addison St, Chicago"), not the name of a town."""
+    first = text.split(",")[0].strip()
+    if _DIGIT_CODE.fullmatch(text.strip()) or not first:
+        return False
+    return bool(_STREET_END.search(first) or _STREET_START.match(first) or _HOUSE.search(first))
+
+
+def _region_matches(qualifier: str, row_country: str, row_regions: list[str]) -> bool:
+    """"TX" or "Texas" against a row's country and region names."""
+    code = qualifier.strip().upper().replace(".", "")
+    for table, country in ((_US, "US"), (_CANADA, "CA"), (_AUSTRALIA, "AU")):
+        name = table.get(code)
+        if name and row_country == country and _norm(name) in row_regions:
+            return True
+    return code == "DC" and row_country == "US" and any("columbia" in r or r == "washington d c"
+                                                        for r in row_regions)
+
+
+# ---------------------------------------------------------------------------
+# The geocoders
+# ---------------------------------------------------------------------------
+
+
+class Geo:
+    """Words to places and back (see the module's text). ``fetcher`` is the PC's one
+    ``net.Fetcher``."""
+
+    def __init__(self, fetcher: Fetcher) -> None:
+        self._net = fetcher
+        self._zones: dict[tuple[float, float], str] = {}
+
+    # -- words to a place ------------------------------------------------------
+
+    async def geocode(self, text: object, *, near: Place | None = None, country: str = "") -> Place:
+        """The place these words name. ``near``: where the user is (a place of the same name
+        close by is preferred); ``country``: the user's country, for a bare postal code.
+        Raises ``LiveError``: "notfound" when the geocoders answered and know no such place."""
+        query = clean_place(text)
+        if not query:
+            raise LiveError("notfound")
+        coords = parse_coords(query)
+        if coords is not None:
+            return await self.reverse(*coords, fallback=True)
+        steps = [self._by_nominatim, self._by_photon] if looks_like_address(query) else \
+            [self._by_open_meteo, self._by_nominatim, self._by_photon]
+        errors: list[LiveError] = []
+        answered = False
+        for step in steps:
+            try:
+                place = await step(query, near, country)
+            except LiveError as exc:
+                if exc.kind == "notfound":
+                    answered = True
+                else:
+                    errors.append(exc)
+                continue
+            if place is not None:
+                return place
+            answered = True
+        if answered or not errors:
+            raise LiveError("notfound")
+        raise _worst(errors)
+
+    async def _by_open_meteo(self, query: str, near: Place | None, country: str) -> Place | None:
+        digits = _DIGIT_CODE.fullmatch(query)
+        if digits is not None:
+            code = digits.group(1)
+            rows = await self._open_meteo_rows(code, country)
+            rows = [r for r in rows if code in (r.get("postcodes") or ())]
+            return _open_meteo_place(rows[0], kind="postcode", postcode=code) if rows else None
+        head, qualifiers = _split_qualifiers(query)
+        rows = await self._open_meteo_rows(query, "")
+        picked = _pick_row(rows, head, qualifiers, near, strict=False)
+        if picked is None:
+            # "Austin TX", "Paris France", or a comma form the geocoder did not take: ask for
+            # the name alone and keep the rows the rest of the words fit.
+            for name, rest in _peelings(query):
+                rows = await self._open_meteo_rows(name, "")
+                picked = _pick_row(rows, name, rest, near, strict=True)
+                if picked is not None:
+                    break
+        return _open_meteo_place(picked) if picked is not None else None
+
+    async def _open_meteo_rows(self, name: str, country: str) -> list[dict]:
+        params: dict[str, Any] = {"name": name, "count": 10, "language": "en", "format": "json"}
+        if re.fullmatch(r"[A-Za-z]{2}", country or ""):
+            params["countryCode"] = country.upper()
+        obj = await self._net.get_json("open-meteo", OPEN_METEO_GEOCODE, params=params, ttl=GEOCODE_TTL)
+        rows = obj.get("results") if isinstance(obj, dict) else None
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    async def _by_nominatim(self, query: str, near: Place | None, country: str) -> Place | None:
+        params: dict[str, Any] = {"q": query, "format": "jsonv2", "addressdetails": 1, "limit": 5,
+                                  "accept-language": "en"}
+        if _DIGIT_CODE.fullmatch(query) and re.fullmatch(r"[A-Za-z]{2}", country or ""):
+            params["countrycodes"] = country.lower()
+        if near is not None:  # (a hint, not a fence: results outside the box still come)
+            params["viewbox"] = _box(near.lat, near.lon, 150.0)
+        obj = await self._net.get_json("nominatim", NOMINATIM_SEARCH, params=params, ttl=GEOCODE_TTL)
+        for row in obj if isinstance(obj, list) else ():
+            place = nominatim_place(row)
+            if place is not None:
+                return place
+        return None
+
+    async def _by_photon(self, query: str, near: Place | None, country: str) -> Place | None:
+        params: dict[str, Any] = {"q": query, "limit": 5, "lang": "en"}
+        if near is not None:
+            params.update(lat=round(near.lat, 2), lon=round(near.lon, 2))
+        obj = await self._net.get_json("photon", PHOTON_SEARCH, params=params, ttl=GEOCODE_TTL)
+        features = obj.get("features") if isinstance(obj, dict) else None
+        for feature in features if isinstance(features, list) else ():
+            place = photon_place(feature)
+            if place is not None:
+                return place
+        return None
+
+    # -- a point to a place ----------------------------------------------------
+
+    async def reverse(self, lat: float, lon: float, *, fallback: bool = False) -> Place:
+        """The town at a point (the point is sent rounded to about a kilometre). With
+        ``fallback`` a point nobody could name comes back as a place without names; without
+        it, raises ``LiveError``."""
+        lat, lon = round(lat, 2), round(lon, 2)
+        errors: list[LiveError] = []
+        for step in (self._reverse_nominatim, self._reverse_photon, self._reverse_bigdatacloud):
+            try:
+                place = await step(lat, lon)
+            except LiveError as exc:
+                errors.append(exc)
+                continue
+            if place is not None:
+                return place
+        if fallback:
+            return Place(name="", lat=lat, lon=lon, kind="coords")
+        raise _worst(errors) if errors else LiveError("notfound")
+
+    async def _reverse_nominatim(self, lat: float, lon: float) -> Place | None:
+        obj = await self._net.get_json("nominatim", NOMINATIM_REVERSE, ttl=GEOCODE_TTL, params={
+            "lat": lat, "lon": lon, "format": "jsonv2", "zoom": 12, "addressdetails": 1, "accept-language": "en"})
+        place = nominatim_place(obj) if isinstance(obj, dict) and "error" not in obj else None
+        return replace(place, lat=lat, lon=lon, kind="coords", detail="") if place is not None else None
+
+    async def _reverse_photon(self, lat: float, lon: float) -> Place | None:
+        obj = await self._net.get_json("photon", PHOTON_REVERSE, ttl=GEOCODE_TTL,
+                                       params={"lat": lat, "lon": lon, "lang": "en"})
+        features = obj.get("features") if isinstance(obj, dict) else None
+        for feature in features if isinstance(features, list) else ():
+            props = feature.get("properties") if isinstance(feature, dict) else None
+            if isinstance(props, dict) and _one_line(props.get("city") or props.get("county"), 80):
+                return Place(name=_one_line(props.get("city") or props.get("county"), 80), lat=lat, lon=lon,
+                             region=_one_line(props.get("state"), 80), country=_one_line(props.get("country"), 80),
+                             country_code=_code(props.get("countrycode")), kind="coords", source="photon")
+        return None
+
+    async def _reverse_bigdatacloud(self, lat: float, lon: float) -> Place | None:
+        obj = await self._net.get_json("bigdatacloud", BIGDATACLOUD_REVERSE, ttl=GEOCODE_TTL,
+                                       params={"latitude": lat, "longitude": lon, "localityLanguage": "en"})
+        if not isinstance(obj, dict):
+            return None
+        name = _one_line(obj.get("city") or obj.get("locality"), 80)
+        if not name:
+            return None
+        return Place(name=name, lat=lat, lon=lon, region=_one_line(obj.get("principalSubdivision"), 80),
+                     country=_one_line(obj.get("countryName"), 80), country_code=_code(obj.get("countryCode")),
+                     kind="coords", source="bigdatacloud")
+
+    # -- where this PC is --------------------------------------------------------
+
+    async def locate_ip(self) -> Place:
+        """Roughly where this PC is, from its address on the internet (the town of the
+        internet provider's nearest point: often right, sometimes a neighbouring town, and
+        wrong behind a VPN). Raises ``LiveError`` when no service answered."""
+        errors: list[LiveError] = []
+        for service_id, url, read in _IP_SERVICES:
+            try:
+                obj = await self._net.get_json(service_id, url, ttl=IP_TTL, timeout=8.0, max_bytes=200_000)
+            except LiveError as exc:
+                errors.append(exc)
+                continue
+            try:
+                place = read(obj) if isinstance(obj, dict) else None
+            except (TypeError, ValueError, AttributeError):
+                place = None
+            if place is not None:
+                return replace(place, lat=round(place.lat, 2), lon=round(place.lon, 2), kind="ip", source=service_id)
+            errors.append(LiveError("failed", service_id, "an answer without a place"))
+        raise _worst(errors)
+
+    # -- time zones --------------------------------------------------------------
+
+    async def timezone_of(self, place: Place) -> str:
+        """The place's time zone (IANA name), asking a weather service when the geocoder did
+        not say it. "" when nobody could tell."""
+        if zone(place.timezone) is not None:
+            return place.timezone
+        key = (round(place.lat, 1), round(place.lon, 1))
+        if key in self._zones:
+            return self._zones[key]
+        name = ""
+        try:
+            obj = await self._net.get_json("open-meteo", OPEN_METEO_FORECAST, ttl=GEOCODE_TTL, params={
+                "latitude": round(place.lat, 2), "longitude": round(place.lon, 2), "current": "temperature_2m",
+                "timezone": "auto", "forecast_days": 1})
+            name = obj.get("timezone") if isinstance(obj, dict) and isinstance(obj.get("timezone"), str) else ""
+        except LiveError:
+            name = ""
+        if zone(name) is None and place.country_code in ("US", ""):
+            try:
+                obj = await self._net.get_json(
+                    "nws", NWS_POINTS.format(lat=round(place.lat, 2), lon=round(place.lon, 2)), ttl=GEOCODE_TTL,
+                    accept="application/geo+json")
+                props = obj.get("properties") if isinstance(obj, dict) else None
+                name = props.get("timeZone") if isinstance(props, dict) and isinstance(props.get("timeZone"), str) \
+                    else ""
+            except LiveError:
+                name = ""
+        if zone(name) is None:
+            return ""
+        self._zones[key] = name
+        return name
+
+
+def _worst(errors: list[LiveError]) -> LiveError:
+    """The one error that says most about several failed tries: offline only when nobody could
+    be reached, else the first failure that is not Oracle's own limit."""
+    if errors and all(e.kind == "offline" for e in errors):
+        return errors[0]
+    for kind in ("blocked", "failed", "limit", "offline"):
+        for error in errors:
+            if error.kind == kind:
+                return LiveError("failed" if kind == "offline" else kind, error.service, error.detail)
+    return LiveError("failed")
+
+
+def _code(value: object) -> str:
+    code = _one_line(value, 3).upper()
+    return code if re.fullmatch(r"[A-Z]{2}", code) else ""
+
+
+def _box(lat: float, lon: float, km: float) -> str:
+    """A box of ``km`` kilometres around a point, as Nominatim's ``viewbox`` (left,top,right,bottom)."""
+    dlat = km / 111.0
+    dlon = km / (111.0 * max(0.2, math.cos(math.radians(lat))))
+    left, right = max(-180.0, lon - dlon), min(180.0, lon + dlon)
+    top, bottom = min(90.0, lat + dlat), max(-90.0, lat - dlat)
+    return f"{left:.4f},{top:.4f},{right:.4f},{bottom:.4f}"
+
+
+def _split_qualifiers(query: str) -> tuple[str, list[str]]:
+    """("Paris", ["Texas"]) for "Paris, Texas"."""
+    parts = [p.strip() for p in query.split(",") if p.strip()]
+    return (parts[0], parts[1:]) if parts else (query, [])
+
+
+def _peelings(query: str) -> list[tuple[str, list[str]]]:
+    """Ways to read the words as a name and what narrows it down: "Paris, Texas" as ("Paris",
+    ["Texas"]); "San Jose Costa Rica" as ("San Jose Costa", ["Rica"]), ("San Jose", ["Costa
+    Rica"]). At most four, the longest name first."""
+    head, qualifiers = _split_qualifiers(query)
+    out: list[tuple[str, list[str]]] = []
+    if qualifiers:
+        out.append((head, qualifiers))
+    words = head.split()
+    for cut in range(1, min(3, len(words) - 1) + 1):
+        out.append((" ".join(words[:-cut]), [" ".join(words[-cut:]), *qualifiers]))
+    return out[:4]
+
+
+def _row_fits(row: dict, qualifier: str) -> bool:
+    """Does this word ("Texas", "TX", "France", "UK") narrow the search down to this row?"""
+    wanted = _norm(qualifier)
+    if not wanted:
+        return True
+    country = _code(row.get("country_code"))
+    regions = [_norm(row.get(key)) for key in ("admin1", "admin2", "admin3", "admin4") if row.get(key)]
+    names = regions + [_norm(row.get("country")), country.lower()]
+    if wanted in names or _COUNTRY_ALIASES.get(wanted) == country:
+        return True
+    return _region_matches(qualifier, country, regions) or wanted in (row.get("postcodes") or ())
+
+
+def _pick_row(rows: list[dict], head: str, qualifiers: list[str], near: Place | None, *,
+              strict: bool) -> dict | None:
+    """The row of Open-Meteo's answer that the words most likely mean. ``strict``: the rows were
+    found by the name alone, so every qualifier must fit one."""
+    rows = [r for r in rows if _number(r.get("latitude")) is not None and _number(r.get("longitude")) is not None
+            and isinstance(r.get("name"), str) and r["name"].strip()]
+    if not rows:
+        return None
+    wanted = _norm(head)
+    exact = [r for r in rows if _norm(r.get("name")) == wanted]
+    if exact:
+        rows = exact
+    elif strict:
+        return None
+    if qualifiers:
+        fitting = [r for r in rows if all(_row_fits(r, q) for q in qualifiers)]
+        if fitting:
+            rows = fitting
+        elif strict:
+            return None
+    top = rows[0]
+    if near is not None and len(rows) > 1:
+        def size(row: dict) -> float:
+            return max(1.0, _number(row.get("population")) or 1.0)
+
+        close = [r for r in rows if haversine_km(near.lat, near.lon, float(r["latitude"]), float(r["longitude"]))
+                 <= NEAR_KM and size(r) * NEAR_FACTOR >= size(top)]
+        if close:
+            top = min(close, key=lambda r: haversine_km(near.lat, near.lon, float(r["latitude"]),
+                                                        float(r["longitude"])))
+    return top
+
+
+def _open_meteo_place(row: dict, *, kind: str = "city", postcode: str = "") -> Place | None:
+    lat, lon = _number(row.get("latitude")), _number(row.get("longitude"))
+    if lat is None or lon is None or not _on_earth(lat, lon):
+        return None
+    tz = row.get("timezone") if zone(row.get("timezone")) is not None else ""
+    return Place(name=_one_line(row.get("name"), 80), lat=lat, lon=lon, region=_one_line(row.get("admin1"), 80),
+                 country=_one_line(row.get("country"), 80), country_code=_code(row.get("country_code")),
+                 timezone=tz, kind=kind, postcode=postcode, source="open-meteo")
+
+
+_TOWN_KEYS = ("city", "town", "village", "hamlet", "municipality", "suburb", "county")
+_NOMINATIM_TOWNS = {"city", "town", "village", "hamlet", "municipality", "suburb", "neighbourhood", "quarter",
+                    "borough", "city_district", "administrative", "county", "state", "country", "island"}
+
+
+def nominatim_place(row: object) -> Place | None:
+    """A row of Nominatim's search answer (``format=jsonv2`` with ``addressdetails=1``)."""
+    if not isinstance(row, dict):
+        return None
+    lat, lon = _number(row.get("lat")), _number(row.get("lon"))
+    if lat is None or lon is None or not _on_earth(lat, lon):
+        return None
+    address = row.get("address") if isinstance(row.get("address"), dict) else {}
+    category, sort = _one_line(row.get("category"), 40), _one_line(row.get("type"), 40)
+    name = _one_line(row.get("name"), 100)
+    town = next((_one_line(address.get(key), 80) for key in _TOWN_KEYS if _one_line(address.get(key), 80)), "")
+    if sort == "postcode" or _one_line(row.get("addresstype"), 40) == "postcode":
+        kind = "postcode"
+    elif category in ("place", "boundary") and sort in _NOMINATIM_TOWNS:
+        kind = "city" if category == "place" else "area"
+    elif category in ("highway", "building", "place"):
+        kind = "address"
+    else:
+        kind = "poi"
+    street = " ".join(part for part in (_one_line(address.get("house_number"), 20),
+                                        _one_line(address.get("road"), 80)) if part)
+    if not name:
+        name = street or town or _one_line(str(row.get("display_name") or "").split(",")[0], 100)
+    if kind == "postcode" and town:
+        name = town
+    if not name:
+        return None
+    return Place(name=name, lat=lat, lon=lon,
+                 locality="" if kind in ("city", "area", "postcode") or _norm(town) == _norm(name) else town,
+                 region=_one_line(address.get("state") or address.get("province") or address.get("region"), 80),
+                 country=_one_line(address.get("country"), 80), country_code=_code(address.get("country_code")),
+                 kind=kind, postcode=_one_line(address.get("postcode"), 16),
+                 detail=street if kind in ("address", "poi") and _norm(street) != _norm(name) else "",
+                 source="nominatim")
+
+
+_PHOTON_TOWNS = {"city", "district", "locality", "county", "state", "country"}
+
+
+def photon_place(feature: object) -> Place | None:
+    """A feature of Photon's answer."""
+    if not isinstance(feature, dict):
+        return None
+    props = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
+    geometry = feature.get("geometry") if isinstance(feature.get("geometry"), dict) else {}
+    coords = geometry.get("coordinates")
+    if not isinstance(coords, list) or len(coords) < 2:
+        return None
+    lon, lat = _number(coords[0]), _number(coords[1])
+    if lat is None or lon is None or not _on_earth(lat, lon):
+        return None
+    sort = _one_line(props.get("type"), 40)
+    town = _one_line(props.get("city") or props.get("county"), 80)
+    street = " ".join(part for part in (_one_line(props.get("housenumber"), 20),
+                                        _one_line(props.get("street"), 80)) if part)
+    name = _one_line(props.get("name"), 100) or street or town
+    if not name:
+        return None
+    kind = "city" if sort in _PHOTON_TOWNS else ("address" if sort in ("house", "street") and not props.get("name")
+                                                 else "poi")
+    return Place(name=name, lat=lat, lon=lon, locality="" if kind == "city" or _norm(town) == _norm(name) else town,
+                 region=_one_line(props.get("state"), 80), country=_one_line(props.get("country"), 80),
+                 country_code=_code(props.get("countrycode")), kind=kind,
+                 postcode=_one_line(props.get("postcode"), 16),
+                 detail=street if kind != "city" and _norm(street) != _norm(name) else "", source="photon")
+
+
+# -- the services that tell where an internet address is ------------------------
+
+
+def _ip_place(obj: dict, *, city: str, region: str, country: str, code: str, lat: object, lon: object,
+              tz: object, postcode: str = "") -> Place | None:
+    latitude, longitude = _number(lat), _number(lon)
+    name = _one_line(obj.get(city), 80)
+    if latitude is None or longitude is None or not _on_earth(latitude, longitude) or not name:
+        return None
+    country_name = _one_line(obj.get(country), 80) if country else ""
+    country_code = _code(obj.get(code)) if code else ""
+    if not country_code and len(country_name) == 2:  # (a service that gives only the two letters)
+        country_code, country_name = _code(country_name), ""
+    return Place(name=name, lat=latitude, lon=longitude, region=_one_line(obj.get(region), 80),
+                 country=country_name, country_code=country_code,
+                 timezone=tz if isinstance(tz, str) and zone(tz) is not None else "",
+                 postcode=_one_line(obj.get(postcode), 16) if postcode else "")
+
+
+def _read_ipwho(obj: dict) -> Place | None:
+    if obj.get("success") is False:
+        return None
+    tz = obj.get("timezone") if isinstance(obj.get("timezone"), dict) else {}
+    return _ip_place(obj, city="city", region="region", country="country", code="country_code",
+                     lat=obj.get("latitude"), lon=obj.get("longitude"), tz=tz.get("id"), postcode="postal")
+
+
+def _read_geojs(obj: dict) -> Place | None:
+    return _ip_place(obj, city="city", region="region", country="country", code="country_code",
+                     lat=obj.get("latitude"), lon=obj.get("longitude"), tz=obj.get("timezone"))
+
+
+def _read_ipapi_is(obj: dict) -> Place | None:
+    inner = obj.get("location") if isinstance(obj.get("location"), dict) else None
+    if inner is not None:  # (the long form of the answer)
+        return _ip_place(inner, city="city", region="state", country="country", code="country_code",
+                         lat=inner.get("latitude"), lon=inner.get("longitude"), tz=inner.get("timezone"),
+                         postcode="zip")
+    return _ip_place(obj, city="city", region="region", country="country", code="",
+                     lat=obj.get("lat"), lon=obj.get("lon"), tz=obj.get("timezone"))
+
+
+def _read_ifconfig(obj: dict) -> Place | None:
+    return _ip_place(obj, city="city", region="region_name", country="country", code="country_iso",
+                     lat=obj.get("latitude"), lon=obj.get("longitude"), tz=obj.get("time_zone"), postcode="zip_code")
+
+
+def _read_ipinfo(obj: dict) -> Place | None:
+    loc = obj.get("loc") if isinstance(obj.get("loc"), str) else ""
+    lat, _, lon = loc.partition(",")
+    return _ip_place(obj, city="city", region="region", country="", code="country", lat=lat, lon=lon,
+                     tz=obj.get("timezone"), postcode="postal")
+
+
+_IP_SERVICES: tuple[tuple[str, str, Callable[[dict], Place | None]], ...] = (
+    ("ipwho", "https://ipwho.is/", _read_ipwho),
+    ("geojs", "https://get.geojs.io/v1/ip/geo.json", _read_geojs),
+    ("ipapi-is", "https://api.ipapi.is/", _read_ipapi_is),
+    ("ifconfig", "https://ifconfig.co/json", _read_ifconfig),
+    ("ipinfo", "https://ipinfo.io/json", _read_ipinfo),
+)
+
+
+# ---------------------------------------------------------------------------
+# Where the user is
+# ---------------------------------------------------------------------------
+
+MODES = ("auto", "manual", "off")
+AUTO_FRESH = 6 * 3600.0  # seconds an automatic place is good before it is looked up again
+RETRY_AFTER = 10 * 60.0  # seconds before a failed lookup is tried again by itself
+
+MSG_OFF = "Oracle doesn't use a location."
+MSG_NOT_YET = "Oracle hasn't looked yet."
+MSG_AUTO = "Found from this computer's internet connection. It is approximate."
+MSG_MANUAL = "Set by you."
+MSG_MANUAL_EMPTY = "Type a city, an address or a postal code."
+MSG_MANUAL_UNKNOWN = "Oracle couldn't find that place. Try a city and country, or a postal code."
+MSG_AUTO_FAILED = "Oracle couldn't find out where this computer is. You can type your place instead."
+MSG_AUTO_OFFLINE = "Oracle couldn't look: this computer doesn't seem to be connected to the internet."
+MSG_AUTO_UNSURE = ("This computer's internet connection points to {place}, but its clock is set to another time "
+                   "zone, so Oracle isn't using that (a VPN does this). You can type your place instead.")
+
+
+def _local_offset() -> timedelta | None:
+    return datetime.now().astimezone().utcoffset()
+
+
+class Locator:
+    """Where the user is (see the module's text).
+
+    ``settings()`` returns the current settings: ``liveInfo`` (off: no location at all),
+    ``location`` ("auto": found from the PC's internet address; "manual": the words of
+    ``locationPlace``; "off") and ``locationPlace``. ``load()`` and ``save(state)`` keep what
+    was found between starts (``config.ToolState``). ``on_change()`` is called when the place
+    or its message changed. For tests: ``wall`` (seconds since 1970) and ``local_offset`` (the
+    PC clock's distance from UTC).
+
+    * ``current()``: the place to use now, or None. Never waits for anything.
+    * ``status()``: what Settings shows.
+    * ``refresh(force)``: look now (``force``: even when what is known is fresh).
+    * ``kick()``: start a look in the background when what is known is old; cheap, for every
+      reply.
+    * ``settle()``: the place after waiting a moment for a look that is under way."""
+
+    def __init__(self, geo: Geo, *, settings: Callable[[], dict], load: Callable[[], dict] | None = None,
+                 save: Callable[[dict], None] | None = None, on_change: Callable[[], None] | None = None,
+                 wall: Callable[[], float] = time.time,
+                 local_offset: Callable[[], timedelta | None] = _local_offset) -> None:
+        self._geo = geo
+        self._settings = settings
+        self._save = save
+        self._on_change = on_change
+        self._wall = wall
+        self._local_offset = local_offset
+        raw = load() if load is not None else {}
+        self._state: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+        self._task: asyncio.Task | None = None
+        self._tried: tuple[str, str, float] = ("", "", 0.0)  # the settings last looked up, and when
+
+    # -- the settings ----------------------------------------------------------
+
+    def _wanted(self) -> tuple[str, str]:
+        """(mode, the words of a place set by hand) as the settings say now."""
+        try:
+            settings = self._settings()
+        except Exception:  # noqa: BLE001 - no settings: no location
+            return "off", ""
+        if settings.get("liveInfo") is not True:
+            return "off", ""
+        mode = settings.get("location")
+        mode = mode if mode in MODES else "auto"
+        return mode, clean_place(settings.get("locationPlace")) if mode == "manual" else ""
+
+    def _known(self) -> tuple[Place | None, float]:
+        """(the place that was found for the settings as they are now, when) or (None, 0)."""
+        mode, query = self._wanted()
+        state = self._state
+        if mode == "off" or state.get("mode") != mode or (mode == "manual" and state.get("query") != query):
+            return None, 0.0
+        at = _number(state.get("at")) or 0.0
+        return Place.from_dict(state.get("place")), at
+
+    # -- what is known -----------------------------------------------------------
+
+    def current(self) -> Place | None:
+        place, _at = self._known()
+        if place is None or self._state.get("sure") is False:
+            return None
+        return place
+
+    def status(self) -> dict[str, Any]:
+        """``{"mode", "place", "message", "ok", "at", "looking"}``: ``place`` is the label of the
+        place in use ("" for none), ``message`` one sentence about it, ``at`` when it was found
+        (ISO 8601, "" for never)."""
+        mode, query = self._wanted()
+        place, at = self._known()
+        looking = self._task is not None and not self._task.done()
+        if mode == "off":
+            message = MSG_OFF
+        elif mode == "manual" and not query:
+            message = MSG_MANUAL_EMPTY
+        elif place is None:
+            same = self._state.get("mode") == mode and (mode != "manual" or self._state.get("query") == query)
+            message = (str(self._state.get("problem") or "") if same else "") or MSG_NOT_YET
+        elif self._state.get("sure") is False:
+            message = MSG_AUTO_UNSURE.format(place=place.label())
+        else:
+            message = MSG_MANUAL if mode == "manual" else MSG_AUTO
+        used = self.current()
+        when = datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds") if at > 0 else ""
+        return {"mode": mode, "place": used.label() if used is not None else "", "message": message,
+                "ok": used is not None, "at": when, "looking": looking}
+
+    def stale(self) -> bool:
+        """What is known should be looked up again (or was never looked up)."""
+        mode, query = self._wanted()
+        if mode == "off" or (mode == "manual" and not query):
+            return False
+        place, at = self._known()
+        now = self._wall()
+        # (A look that failed is not repeated at once; a look for other settings doesn't count.)
+        waited = now - self._tried[2] if self._tried[:2] == (mode, query) else math.inf
+        if place is None:
+            return waited >= RETRY_AFTER
+        if mode == "manual":
+            return False
+        return now - at >= AUTO_FRESH and waited >= RETRY_AFTER
+
+    def kick(self) -> None:
+        """Look in the background when it is time to. Never raises."""
+        try:
+            if not self.stale() or (self._task is not None and not self._task.done()):
+                return
+            self._task = asyncio.get_running_loop().create_task(self.refresh())
+            self._task.add_done_callback(lambda task: task.cancelled() or task.exception())
+        except RuntimeError:
+            return  # (no event loop: the next reply asks again)
+
+    async def settle(self, timeout: float = 8.0) -> Place | None:
+        """The place to use, after waiting (at most ``timeout`` seconds) for a look that is due
+        or under way. For a tool that needs the place in a reply that came before it was found."""
+        self.kick()
+        task = self._task
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout)
+            except asyncio.TimeoutError:
+                pass  # (the look goes on; this reply does without)
+            except Exception:  # noqa: BLE001 - the look failed: no place
+                log.debug("Finding the location failed.", exc_info=True)
+        return self.current()
+
+    async def close(self) -> None:
+        task, self._task = self._task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001 - on the way out
+                pass
+
+    # -- looking -----------------------------------------------------------------
+
+    async def refresh(self, *, force: bool = False) -> dict[str, Any]:
+        """Find the place the settings ask for and remember it. Returns ``status()``."""
+        mode, query = self._wanted()
+        if mode == "off" or (mode == "manual" and not query):
+            return self.status()
+        if not force and not self.stale():
+            return self.status()
+        self._tried = (mode, query, self._wall())
+        before = (self.current(), self.status()["message"])
+        try:
+            if mode == "manual":
+                place = await self._geo.geocode(query)
+                if not place.timezone:
+                    place = replace(place, timezone=await self._geo.timezone_of(place))
+                self._remember(mode, query, place, sure=True)
+            else:
+                place = await self._geo.locate_ip()
+                self._remember(mode, "", place, sure=self._clock_agrees(place))
+        except LiveError as exc:
+            if exc.kind == "notfound" and mode == "manual":
+                self._remember(mode, query, None, problem=MSG_MANUAL_UNKNOWN)
+            elif self._known()[0] is None:  # (an older place stays in use over a failed look)
+                self._remember(mode, query, None,
+                               problem=MSG_AUTO_OFFLINE if exc.kind == "offline" else MSG_AUTO_FAILED)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a lookup must never break what called it
+            log.warning("Finding the location failed unexpectedly.", exc_info=True)
+        if (self.current(), self.status()["message"]) != before and self._on_change is not None:
+            try:
+                self._on_change()
+            except Exception:  # noqa: BLE001
+                log.debug("on_change failed", exc_info=True)
+        return self.status()
+
+    def _clock_agrees(self, place: Place) -> bool:
+        """False when the PC's clock is in another time zone than the place its internet
+        address points to: the address is then a VPN's or a far-away provider's, not the PC's."""
+        tz = zone(place.timezone)
+        try:
+            local = self._local_offset()
+        except Exception:  # noqa: BLE001
+            local = None
+        if tz is None or local is None:
+            return True
+        there = datetime.now(timezone.utc).astimezone(tz).utcoffset()
+        return there is None or there == local
+
+    def _remember(self, mode: str, query: str, place: Place | None, *, sure: bool = True,
+                  problem: str = "") -> None:
+        self._state = {"mode": mode, "query": query, "place": place.as_dict() if place is not None else None,
+                       "at": self._wall() if place is not None else 0, "sure": bool(sure), "problem": problem}
+        if self._save is not None:
+            try:
+                self._save(dict(self._state))
+            except Exception:  # noqa: BLE001 - it is looked up again after the next start
+                log.warning("Saving the location failed.", exc_info=True)

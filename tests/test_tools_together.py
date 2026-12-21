@@ -24,6 +24,7 @@ from oracle.tools import RunPlan
 from oracle.tools import loop as loop_mod
 from oracle.tools import prompt as texts
 from oracle.tools.web import MSG_PROVENANCE, ReadPageTool, WebSearchTool
+from oracle.websearch import SearchOutcome
 from tests.fakes_tools import FakePages, FakeSearch, ScriptedCompleter, call, hits, said, unavailable
 
 MODEL = ("qwen3.6-test", "Qwen Test")
@@ -307,6 +308,32 @@ async def test_when_no_search_works_the_answer_says_so(store: ChatStore, make_ma
     assert final["notices"] == [texts.NOTICE_SEARCH_FAILED]
     assert "sources" not in final and "error" not in final
     assert final == store.get(chat["id"])["messages"][-1]
+
+
+async def test_when_only_the_last_resort_answered_the_answer_says_so(store: ChatStore, make_manager: Any) -> None:
+    """Oracle 3.2: no search page answered, so the search brought news headlines and Wikipedia.
+    The model is told, the step says so, and the finished answer carries the quiet line."""
+    thin = SearchOutcome(hits(2), "bing-news+wikipedia", "Bing News and Wikipedia", False, True)
+    search = FakeSearch([thin])
+    provider = WebProvider(search, FakePages())
+    comp = ScriptedCompleter([said(calls=[call("web_search", {"query": "router mode"})]),
+                              said("A full search wasn't possible just now. From the headlines: it shipped [1].")])
+    mgr = make_manager(store, comp, provider)
+    chat = store.create()
+    events = await ask(mgr, provider, chat["id"], "What is new in router mode?")
+
+    final = events[-1]["message"]
+    (step,) = final["steps"]
+    assert (step["status"], step["result"], step["limited"]) == ("done", "2 results · Bing News and Wikipedia", True)
+    (told,) = tool_texts(comp.requests[1])
+    assert "(Bing News and Wikipedia only, 2 results, " in told
+    assert "Only news headlines and Wikipedia could be searched just now" in told
+    assert final["notices"] == [texts.NOTICE_SEARCH_LIMITED]
+    assert final["stepsSummary"] == "Searched the web"
+    assert [s["n"] for s in final["sources"]] == [1, 2]
+    assert final == store.get(chat["id"])["messages"][-1]
+    stored = [s for e in events if e.get("type") == "step" for s in [e["step"]] if s["status"] == "done"]
+    assert stored and stored[-1]["limited"] is True  # every device that follows the reply sees it too
 
 
 async def test_the_per_tool_limit_ends_in_one_forced_answer(store: ChatStore, make_manager: Any) -> None:

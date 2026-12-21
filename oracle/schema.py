@@ -106,7 +106,7 @@ class RemoteStatus(TypedDict, total=False):
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
 FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk",
-            "messages", "council", "context", "folders", "ownTools", "lessons")
+            "messages", "council", "context", "folders", "ownTools", "lessons", "live")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -410,6 +410,8 @@ class Step(TypedDict, total=False):
     kind: str  # "search" | "page" | "files" | "folder" | "screen" | "thread" | "thread-info" | "memory" | "checklist"
     #            | "council" (a seat's turn, Oracle 2.3: also "seat" and "stage"; picks the icon;
     #            unknown = generic) | Oracle 2.6: "chats" | "code" | "reminder"
+    #            | Oracle 3.2 (live information): "weather" | "places" | "route" | "clock" | "money" |
+    #            "scores" | "news"
     tool: str  # the tool's name
     status: str  # "running" | "waiting" | "done" | "error" | "refused" | "stopped"
     title: str  # "Searching the web" / "Searched the web"
@@ -438,6 +440,9 @@ class Step(TypedDict, total=False):
     # A waiting step's question has a name of its own (Oracle 2.6; folder and code steps). The
     # answer sends it back, so an answer that comes late can't answer a later question.
     askId: str
+    # Search steps (Oracle 3.2): True when no search page answered and the results are only news
+    # headlines and Wikipedia articles. A reply whose searches were all like that says so in a notice.
+    limited: bool
 
 
 class MessageStats(TypedDict, total=False):
@@ -964,6 +969,20 @@ class WebStatus(TypedDict, total=False):
     offline: bool  # POST /api/web/test only: nothing answered at all
 
 
+class LiveStatus(TypedDict, total=False):
+    """GET /api/live/status and POST /api/live/locate (Oracle 3.2): live information and where
+    Oracle thinks the user is."""
+
+    enabled: bool  # the setting liveInfo
+    mode: str  # the setting location: "auto" | "manual" | "off"
+    place: str  # the place in use, as a name ("" = none)
+    message: str  # one plain sentence about it
+    ok: bool  # a place is in use
+    at: str  # when it was found (ISO 8601; "" = never)
+    looking: bool  # Oracle is finding it right now
+    unitsNow: str  # the units in use: "°F and miles" | "°C and kilometers" | "°C and miles"
+
+
 class ScreenCheck(TypedDict, total=False):
     """POST /api/screen/check ("Check this PC")."""
 
@@ -1077,6 +1096,11 @@ class Settings(TypedDict, total=False):
     chatSearch: bool  # the model can search earlier chats (default True)
     reminders: bool  # the model can set reminders (default True); off: waiting ones still appear
     codeRun: bool  # the model can run Python programs on the PC, asking first every time (default False)
+    # Live information (Oracle 3.2): only the PC may change the first three, any device "units"
+    liveInfo: bool  # chats can look up the weather, places, news, the time, routes, money and scores (default True)
+    location: Literal["auto", "manual", "off"]  # where the user is: found from the internet connection, set by hand, or not known
+    locationPlace: str  # location "manual": a city, an address or a postal code (at most 120 characters)
+    units: Literal["auto", "us", "metric"]  # "auto": by the country the user is in
     # The Council (Oracle 2.3)
     council: bool  # the Council button in the message box (default True)
     councilLineups: dict[str, CouncilLineup]  # style -> its lineup (a PUT may send only some styles)
@@ -1330,6 +1354,11 @@ class Backend(Protocol):
     async def web_status(self) -> WebStatus: ...
     async def web_test(self) -> WebStatus:
         """One live query per search service. PC-only in the gateway."""
+
+    # Live information (Oracle 3.2)
+    async def live_status(self) -> LiveStatus: ...
+    async def live_locate(self) -> LiveStatus:
+        """Find where the user is again, now. PC-only in the gateway."""
 
     # Screen control and the test report (all but stop_screen are PC-only in the gateway)
     async def stop_screen(self) -> None:

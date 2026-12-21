@@ -154,8 +154,9 @@ Dev-only helpers for tests (all POST, except the two GETs above):
                                         ready and a MacBook Air that can't be reached), lending (this
                                         machine lends itself and a PC uses it now). "Add a machine"
                                         finds two machines; any six-digit code pairs except 000 000
-    /__preview/web?state=S              how the search services did: ok, resting (DuckDuckGo turned
-                                        Oracle away until 14:30) or offline (nothing answers)
+    /__preview/web?state=S              how the search services did: ok, resting (DuckDuckGo and
+                                        Mojeek turned Oracle away until 14:30, the others answer)
+                                        or offline (nothing answers)
     /__preview/find?kind=K&seconds=N    how the search for models on the PC ends from now on: found
                                         (two folders), none, ollama (none, but Ollama has models),
                                         partial (found, but it ran out of time), busy (it can't
@@ -274,6 +275,9 @@ PC_ONLY_SETTINGS = {
     "voiceDevice": "Where voice typing runs",
     "folderAsk": "What Oracle asks about before changing files",
     "codeRun": "“Run programs”",
+    "liveInfo": "Live information",
+    "location": "Your location",
+    "locationPlace": "Your location",
     "lendMachine": "Lending this machine to your other machines",
     "machineName": "This machine's name",
     "lendMemory": "Lending this computer's memory",
@@ -590,6 +594,9 @@ TOOL_THINK_2 = "The first result explains it directly. Let me read that page bef
 TOOL_THINK_3 = "The page covers how models are loaded and unloaded. That's enough to answer."
 FAIL_ANSWER = ("I couldn't search the web just now, so this comes from what I already know: router mode lets one "
                "llama.cpp server switch between several models, loading each one the first time it is asked for.")
+LIMITED_ANSWER = ("A full web search wasn't possible just now, so I only had news headlines and Wikipedia to go on. "
+                  "Router mode lets one llama.cpp server keep several models ready [1][2]. For the details, ask me "
+                  "again in a while.")
 MSG_OFFLINE = "This PC doesn't seem to be connected to the internet."
 MSG_SEARCH_BREAK = "That's a lot of searches. Web search is taking a short break until 14:30."
 
@@ -665,8 +672,10 @@ PROJECT_ANSWER = ("The offer from Example Roofing comes to **EUR 14,200 plus VAT
                   "your notes suggest [2].")
 
 
-def search_step(sid: str, query: str, *, result: str = "5 results · DuckDuckGo", error: str = "") -> list[tuple]:
-    """A web search as the PC reports it: running, then done (or error)."""
+def search_step(sid: str, query: str, *, result: str = "5 results · DuckDuckGo", error: str = "",
+                limited: bool = False) -> list[tuple]:
+    """A web search as the PC reports it: running, then done (or error). ``limited``: no search
+    page answered, so the results are news headlines and Wikipedia only (Oracle 3.2)."""
     running = {"id": sid, "kind": "search", "tool": "web_search", "status": "running", "title": "Searching the web",
                "detail": query}
     end = {**running, "status": "error" if error else "done", "title": "Searched the web", "ms": 1240}
@@ -674,6 +683,8 @@ def search_step(sid: str, query: str, *, result: str = "5 results · DuckDuckGo"
         end["error"] = error
     else:
         end["result"] = result
+        if limited:
+            end["limited"] = True
     return [("step", running), ("wait", 0.9), ("step", end)]
 
 
@@ -683,6 +694,29 @@ def page_step(sid: str, site: str, title: str) -> list[tuple]:
     end = {**running, "status": "done", "title": "Read a page", "detail": f"{site} · {title}", "result": "Part 1 of 3",
            "ms": 2110}
     return [("step", running), ("wait", 1.0), ("step", end)]
+
+
+def live_step(sid: str, kind: str, tool: str, titles: tuple[str, str], detail: str, *, result: str = "",
+              error: str = "") -> list[tuple]:
+    """A live lookup (Oracle 3.2) as the PC reports it: running, then done (or error)."""
+    running = {"id": sid, "kind": kind, "tool": tool, "status": "running", "title": titles[0], "detail": detail}
+    end = {**running, "status": "error" if error else "done", "title": titles[1], "ms": 640}
+    if error:
+        end["error"] = error
+    else:
+        end["result"] = result
+    return [("step", running), ("wait", 0.7), ("step", end)]
+
+
+LIVE_WEATHER_ANSWER = ("It's **41°F** and cloudy in Chicago right now, with a light west wind [1]. This afternoon "
+                       "reaches 44°F, and rain is likely after 6 PM, so take a coat if you're out this evening [1].")
+LIVE_PLACES_ANSWER = ("Three coffee shops are close to you:\n\n"
+                      "1. **Example Roasters**, 0.2 mi north, open until 6 PM [1]\n"
+                      "2. **Corner Cup**, 0.4 mi east, open until 8 PM [2]\n"
+                      "3. **Bean There**, 0.6 mi south [3]\n\n"
+                      "Distances are from the center of Chicago, because I only know your town.")
+LIVE_NO_PLACE = "Oracle doesn't know where you are. Name a place, or set your location in Settings → Tools."
+LIVE_NO_PLACE_ANSWER = "I don't know where you are. Which city or postal code should I check the weather for?"
 
 
 def tool_script(prompt: str, *, force: str = "", model_name: str = "the model") -> dict[str, Any] | None:
@@ -718,6 +752,15 @@ def _scenario(p: str, model_name: str) -> dict[str, Any] | None:
                             ("think", "That didn't work. Let me try once more with other words."),
                             *search_step("s2", "llama-server several models", error=MSG_SEARCH_BREAK),
                             ("text", FAIL_ANSWER)], "sources": {}, "calls": 3}
+    if "search limited" in p:  # (Oracle 3.2) only the last resort answered: the reply gets the quiet line
+        limited = [{"n": 1, "kind": "web", "title": "Router mode arrives in llama.cpp's server",
+                    "url": "https://news.example.com/2026/router-mode", "site": "news.example.com"},
+                   {"n": 2, "kind": "web", "title": "Llama.cpp", "url": "https://en.wikipedia.org/wiki/Llama.cpp",
+                    "site": "en.wikipedia.org"}]
+        return {"actions": [("think", TOOL_THINK_1),
+                            *search_step("s1", "llama.cpp router mode", result="2 results · Bing News and Wikipedia",
+                                         limited=True),
+                            ("text", LIMITED_ANSWER)], "sources": {"s1": limited}, "calls": 2}
     if "search text" in p:
         return {"actions": [("text", "Let me look that up so the answer is current."),
                             *search_step("s1", "llama.cpp router mode"),
@@ -742,6 +785,26 @@ def _scenario(p: str, model_name: str) -> dict[str, Any] | None:
                             f"chat, or raise it: Settings → Models → {model_name} → Context size."]}
     if "no search" in p:
         return None
+    # Live information (Oracle 3.2): "weather nowhere" (Oracle doesn't know the place), "weather",
+    # "near me" (places with a source each).
+    if "weather nowhere" in p:
+        return {"actions": [*live_step("s1", "weather", "get_weather", ("Checking the weather", "Checked the weather"),
+                                       "", error=LIVE_NO_PLACE),
+                            ("text", LIVE_NO_PLACE_ANSWER)], "sources": {}, "calls": 2}
+    if "weather" in p:
+        return {"actions": [("think", "The user wants the weather where they are. I'll look it up."),
+                            *live_step("s1", "weather", "get_weather", ("Checking the weather", "Checked the weather"),
+                                       "", result="41°F, cloudy"),
+                            ("text", LIVE_WEATHER_ANSWER)],
+                "sources": {"s1": [{"n": 1, "kind": "web", "title": "Weather for Chicago, Illinois, United States",
+                                    "url": "https://open-meteo.com/en/docs", "site": "open-meteo.com"}]}, "calls": 2}
+    if "near me" in p:
+        spots = [{"n": n, "kind": "web", "title": name, "url": f"https://www.openstreetmap.org/node/{9000 + n}",
+                  "site": "openstreetmap.org"}
+                 for n, name in enumerate(("Example Roasters", "Corner Cup", "Bean There"), 1)]
+        return {"actions": [*live_step("s1", "places", "find_places", ("Looking for places", "Looked for places"),
+                                       "coffee", result="3 places"),
+                            ("text", LIVE_PLACES_ANSWER)], "sources": {"s1": spots}, "calls": 2}
     if re.search(r"\bsearch\b", p):
         return {"actions": [("think", TOOL_THINK_1), *search_step("s1", "llama.cpp router mode"),
                             ("think", TOOL_THINK_2), *page_step("s2", "example.org", "Router mode explained"),
@@ -828,23 +891,76 @@ def apply_event(msg: dict[str, Any], ev: dict[str, Any]) -> None:
         msg["sources"] = [have[n] for n in sorted(have)]
 
 
+# Live information (Oracle 3.2): how finding the PC's place ends (see /__preview/live), where the
+# "PC" is, and the places Settings knows when one is typed.
+LIVE_STATES = ("found", "unsure", "failed", "offline")
+LIVE_LOOK_SECONDS = 1.2  # how long the "PC" takes to find a place
+LIVE_PLACE = "Chicago, Illinois, United States"
+LIVE_TYPED = {"paris": "Paris, Île-de-France, France", "60601": "Chicago, Illinois 60601, United States",
+              "chicago": "Chicago, Illinois, United States", "berlin": "Berlin, Germany"}
+LIVE_METRIC_WORDS = ("france", "germany")
+
+
+def live_status(settings: dict[str, Any], state: str, looking: bool) -> dict[str, Any]:
+    """GET /api/live/status with the real sentences of oracle.live.geo (state: one of LIVE_STATES).
+    A typed place is "found" when LIVE_TYPED knows it or it has no "nowhere" in it."""
+    from oracle.live import geo
+
+    on = settings.get("liveInfo") is True
+    mode = settings.get("location") if settings.get("location") in geo.MODES else "auto"
+    place, at = "", ""
+    if not on or mode == "off":
+        mode, message, looking = "off", geo.MSG_OFF, False
+    elif mode == "manual":
+        words = " ".join(str(settings.get("locationPlace") or "").split())
+        if not words:
+            message, looking = geo.MSG_MANUAL_EMPTY, False
+        elif looking:
+            message = geo.MSG_NOT_YET
+        elif "nowhere" in words.lower():
+            message = geo.MSG_MANUAL_UNKNOWN
+        else:
+            place, message = LIVE_TYPED.get(words.lower(), words), geo.MSG_MANUAL
+    elif looking:
+        message = geo.MSG_NOT_YET
+    elif state == "found":
+        place, message = LIVE_PLACE, geo.MSG_AUTO
+    elif state == "unsure":
+        message = geo.MSG_AUTO_UNSURE.format(place="Frankfurt, Hesse, Germany")
+    else:
+        message = geo.MSG_AUTO_OFFLINE if state == "offline" else geo.MSG_AUTO_FAILED
+    if place:
+        at = "2026-12-20T10:00:00+00:00"
+    units = settings.get("units")
+    metric = units == "metric" or (units != "us" and any(w in place.lower() for w in LIVE_METRIC_WORDS))
+    return {"enabled": on, "mode": mode, "place": place, "message": message, "ok": bool(place), "at": at,
+            "looking": bool(looking), "unitsNow": "°C and kilometers" if metric else "°F and miles"}
+
+
+# The search services in oracle.websearch's order: the search pages, then the last resort.
+WEB_SERVICES = (("duckduckgo-lite", "DuckDuckGo Lite"), ("startpage", "Startpage"), ("duckduckgo", "DuckDuckGo"),
+                ("mojeek", "Mojeek"), ("bing-news", "Bing News"), ("wikipedia", "Wikipedia"))
+
+
 def web_providers(state: str, searxng: str) -> dict[str, Any]:
-    """GET /api/web/status as the real oracle.websearch words it (state: one of WEB_STATES)."""
+    """GET /api/web/status as the real oracle.websearch words it (state: one of WEB_STATES).
+    "resting" is the day this was built for: DuckDuckGo's no-JavaScript page and Mojeek turned
+    Oracle away, DuckDuckGo Lite and Startpage answered."""
     out = []
     if searxng:
         out.append({"id": "searxng", "name": "SearXNG", "state": "error",
                     "message": "Your SearXNG: nothing answers at that address. Is it running?", "until": ""})
-    if state == "offline":
-        for pid, name in (("duckduckgo", "DuckDuckGo"), ("mojeek", "Mojeek"), ("wikipedia", "Wikipedia")):
-            out.append({"id": pid, "name": name, "state": "error", "message": f"{name}: couldn't be reached", "until": ""})
-    else:
-        ddg = ({"state": "resting", "message": "DuckDuckGo: resting until 14:30 (it refused automated searches)",
-                "until": "2026-12-05T14:30:00+01:00"} if state == "resting"
-               else {"state": "ok", "message": "DuckDuckGo: working", "until": ""})
-        out.append({"id": "duckduckgo", "name": "DuckDuckGo", **ddg})
-        out.append({"id": "mojeek", "name": "Mojeek", "state": "ok", "message": "Mojeek: working", "until": ""})
-        out.append({"id": "wikipedia", "name": "Wikipedia", "state": "unknown", "message": "Wikipedia: not tried yet",
-                    "until": ""})
+    for pid, name in WEB_SERVICES:
+        if state == "offline":
+            entry = {"state": "error", "message": f"{name}: couldn't be reached", "until": ""}
+        elif state == "resting" and pid in ("duckduckgo", "mojeek"):
+            entry = {"state": "resting", "message": f"{name}: resting until 14:30 (it refused automated searches)",
+                     "until": "2026-12-05T14:30:00+01:00"}
+        elif pid in ("bing-news", "wikipedia"):
+            entry = {"state": "unknown", "message": f"{name}: not tried yet", "until": ""}
+        else:
+            entry = {"state": "ok", "message": f"{name}: working", "until": ""}
+        out.append({"id": pid, "name": name, **entry})
     return {"providers": out}
 
 
@@ -2725,6 +2841,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.vc_runtime_ok = True
         self.find_kind, self.find_seconds = "found", FIND_SECONDS  # see /__preview/find
         self.web_state = "ok"  # see /__preview/web
+        self.live_state = "found"  # see /__preview/live
+        self.live_looking_until = 0.0  # the "PC" is finding the place until then (time.monotonic)
         self.find_cancel = asyncio.Event()
         self.jobs: set[asyncio.Task] = set()  # folder scans under way
         self.server_error = ""
@@ -2769,6 +2887,10 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "chatSearch": True,
             "reminders": True,
             "codeRun": False,
+            "liveInfo": True,  # Oracle 3.2 (oracle.live)
+            "location": "auto",
+            "locationPlace": "",
+            "units": "auto",
             "artifacts": True,
             "memory": True,
             "memoryAuto": True,
@@ -2811,7 +2933,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
                          "talk", "messages", "council", "context", "folders", "ownTools", "lessons",
-                         "monitor"]  # see /__preview/features
+                         "monitor", "live"]  # see /__preview/features
         self.init_folders()
         self.init_own()
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
@@ -3982,9 +4104,11 @@ def err(message: str, status: int = 400) -> web.Response:
 def create_app(fake: Fake) -> web.Application:
     from oracle import artifacts as real_artifacts
     from oracle import projects as real_projects
-    from oracle.gateway.server import ARTIFACT_CSP
+    from oracle.gateway.server import ARTIFACT_CSP, MSG_PC_ONLY_LOCATE
     from oracle.artifacts import MSG_VERSION_GONE
     from oracle.gateway.server import download_headers
+    from oracle.app import MSG_LOCATION_PLACE
+    from oracle.config import CHOICES, clean_location_place
     from oracle.schema import MSG_FILE_GONE, MSG_PROJECT_GONE, UserError
 
     routes = web.RouteTableDef()
@@ -5672,6 +5796,33 @@ def create_app(fake: Fake) -> web.Application:
                                   **web_providers(fake.web_state, fake.settings["searxngUrl"]),
                                   "offline": fake.web_state == "offline"})
 
+    # ---- live information (Oracle 3.2) -----------------------------------------------------
+
+    def live_now() -> dict[str, Any]:
+        return live_status(fake.settings, fake.live_state, time.monotonic() < fake.live_looking_until)
+
+    @routes.get("/api/live/status")
+    async def live_status_route(_r):
+        return web.json_response(live_now())
+
+    @routes.post("/api/live/locate")
+    async def live_locate(request):
+        refused = pc_only(request, MSG_PC_ONLY_LOCATE)
+        if refused:
+            return refused
+        await asyncio.sleep(LIVE_LOOK_SECONDS / 2)
+        fake.live_looking_until = 0.0
+        return web.json_response(live_now())
+
+    @routes.post("/__preview/live")
+    async def live_preview(request):
+        state = request.query.get("state", "found")
+        if state not in LIVE_STATES:
+            return err(f"state must be one of {', '.join(LIVE_STATES)}.")
+        fake.live_state = state
+        fake.live_looking_until = 0.0
+        return web.json_response({})
+
     @routes.post("/api/diagnose")
     async def diagnose(request):
         """"Save a test report": the real one runs for minutes; here a moment."""
@@ -5741,6 +5892,17 @@ def create_app(fake: Fake) -> web.Application:
         if changed.get("screenControl") is False and fake.settings.get("screenControl") is True:
             fake.stop_screen("setting")
             fake.screen_armed.clear()
+        for key in ("location", "units"):  # (Oracle 3.2: live information)
+            if key in changed and changed[key] not in CHOICES[key]:
+                return err(f"{'Your location' if key == 'location' else 'Units'} must be one of: "
+                           f"{', '.join(CHOICES[key])}.")
+        if "locationPlace" in changed:
+            cleaned = clean_location_place(changed["locationPlace"])
+            if cleaned is None:
+                return err(MSG_LOCATION_PLACE)
+            changed["locationPlace"] = cleaned
+        if any(k in changed for k in ("liveInfo", "location", "locationPlace")):
+            fake.live_looking_until = time.monotonic() + LIVE_LOOK_SECONDS
         if "chatsHome" in changed:  # (Oracle 3.0: one of the machines this one uses, or "")
             home = changed["chatsHome"]
             if not isinstance(home, str):

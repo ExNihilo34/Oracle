@@ -38,6 +38,7 @@ from oracle import engine as engine_mod
 from oracle import hardware as hardware_mod
 from oracle import llamasrv
 from oracle import lessons as lessons_mod
+from oracle import live as live_mod
 from oracle import memkeeper as memkeeper_mod
 from oracle import memory as memory_mod
 from oracle import models as models_mod
@@ -58,8 +59,8 @@ from oracle import websearch
 from oracle import workfolders as folders_mod
 from oracle import extract as extract_mod
 from oracle.config import (
-    CHOICES, INT_RANGES, MAX_IDLE_UNLOAD_MINUTES, MAX_SEARXNG_URL, SCREEN_KEEP_DAYS, ConfigStore, Paths, ToolState,
-    clean_searxng_url, default_settings,
+    CHOICES, INT_RANGES, MAX_IDLE_UNLOAD_MINUTES, MAX_LOCATION_PLACE, MAX_SEARXNG_URL, SCREEN_KEEP_DAYS, ConfigStore,
+    Paths, ToolState, clean_location_place, clean_searxng_url, default_settings,
 )
 from oracle.schema import (
     MSG_LOCKED_DEVICE,
@@ -87,12 +88,14 @@ from oracle.schema import (
     StreamEvent,
     UserError,
     WebStatus,
+    LiveStatus,
 )
 from oracle.gateway import proxy as gateway_proxy
 from oracle.gateway.homegate import HomeGate
 from oracle.gateway.routergate import RouterGate
 from oracle.tools import clean_name
 from oracle.tools.folders import FolderKit, TextCache
+from oracle.tools.live import LiveKit, make_live_tools, units_for
 from oracle.tools.own import OwnKit, make_own_tools
 from oracle.tools.web import PageReader
 
@@ -208,6 +211,8 @@ _SETTING_LABELS = {
     "screenKeepDays": "How long screenshots are kept",
     "tellTime": "Telling the model the date and time", "chatSearch": "Searching earlier chats",
     "reminders": "Reminders", "codeRun": "Run programs",
+    "liveInfo": "Live information", "location": "Your location", "locationPlace": "Your place",
+    "units": "Units",
     "council": "Council", "councilLineups": "The council's seats",
     "councilDefault": "The council style of new chats", "councilLength": "How long a seat's answer may be",
     "councilSideBySide": "Run seats at the same time", "councilModelsAtOnce": "Models loaded at once",
@@ -223,6 +228,8 @@ MSG_PERSONALITY = (f"Oracle's personality must be text of at most {persona_mod.M
 MSG_SEARXNG_URL = (f"The address of your own search service must start with http:// or https:// and have no "
                    f"user name or password (at most {MAX_SEARXNG_URL} characters).")
 MSG_SCREEN_KEEP_DAYS = "Screenshots can be kept for 0 days (deleted after each run), 1 day or 7 days."
+MSG_LOCATION_PLACE = (f"Your place must be a city, an address or a postal code of at most {MAX_LOCATION_PLACE} "
+                      "characters.")
 # Why screen control was switched off for a chat (design 1.4): a device that is not the PC wrote
 # to the chat or to its project. {device} is the device's name.
 MSG_DISARMED_BY_DEVICE = "Switched off: this chat was changed from {device}."
@@ -508,6 +515,18 @@ class App:
         self.reminder_store = reminders_mod.ReminderStore(self.paths.reminders_file, changed=self._reminders_changed)
         self._reminder_wake = asyncio.Event()
         self.toolkit.own = self._own_tools
+        # Oracle 3.2: live information (oracle.live): the weather, places, the news, the time,
+        # routes, money, prices and scores from free services on the internet, and where the user
+        # is. Nothing is asked until a reply or the Settings page needs it. In test mode the
+        # chats don't get it: the tests never touch the internet.
+        self.live = live_mod.Live()
+        self.locator = live_mod.Locator(
+            self.live.geo, settings=lambda: self.config.get()["settings"], load=self.toolstate.location,
+            save=self.toolstate.set_location, on_change=self._emit)
+        self._pc_region: Optional[str] = None  # the country this computer is set to; read when first needed
+        if not self.testing:
+            self.toolkit.live = self._live_tools
+            self.toolkit.where = self._where
         self.keeper = memkeeper_mod.MemoryKeeper(
             self.memory_store, self.chat_store, self.paths.memory_dir / "keeper.json",
             complete=self._keeper_complete, model=self._keeper_model,
@@ -676,6 +695,11 @@ class App:
                 await asyncio.wait_for(self.toolkit.close(), 5)
             except Exception:  # noqa: BLE001
                 log.debug("closing the web search connections failed", exc_info=True)
+        for part in (self.locator, self.live):
+            try:
+                await asyncio.wait_for(part.close(), 5)
+            except Exception:  # noqa: BLE001
+                log.debug("closing the live information connections failed", exc_info=True)
         try:
             await asyncio.wait_for(self.remote.close(), 5)
         except Exception:  # noqa: BLE001
@@ -831,7 +855,7 @@ class App:
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
-            "context", "folders", "ownTools", "lessons", "monitor"]
+            "context", "folders", "ownTools", "lessons", "monitor", "live"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -3771,6 +3795,55 @@ class App:
             kit.reminders = self.reminder_store
         return make_own_tools(kit)
 
+    # -- live information (Oracle 3.2): the weather, places, news ... and where the user is ----
+
+    def _region(self) -> str:
+        """The country this computer is set to (two letters, "" when it doesn't say)."""
+        if self._pc_region is None:
+            try:
+                self._pc_region = live_mod.pc_region()
+            except Exception:  # noqa: BLE001 - not known: the units are then the United States'
+                log.debug("reading the computer's region failed", exc_info=True)
+                self._pc_region = ""
+        return self._pc_region
+
+    def _where(self) -> tuple[str, bool]:
+        """toolkit.where: (the place the user is in, True when they set it by hand), ("", False)
+        when Oracle doesn't know. Also the moment to look again when what is known is old."""
+        self.locator.kick()
+        place = self.locator.current()
+        if place is None:
+            return "", False
+        return place.label(), self.config.get()["settings"].get("location") == "manual"
+
+    def _live_tools(self, chat: Chat, *, web: bool, from_pc: bool) -> list:
+        """The live tools for a reply in ``chat`` (toolkit.live)."""
+        settings = self.config.get()["settings"]
+        self.locator.kick()
+        kit = LiveKit(live=self.live, here=self.locator.current, here_exact=settings.get("location") == "manual",
+                      units=str(settings.get("units") or "auto"), region=self._region(), web=web,
+                      now=lambda: datetime.datetime.now().astimezone(), find_here=self.locator.settle)
+        return make_live_tools(kit)
+
+    async def live_status(self) -> LiveStatus:
+        """GET /api/live/status: whether live information is on, and where Oracle thinks the user
+        is. Looks the place up in the background when it is time to."""
+        settings = self.config.get()["settings"]
+        self.locator.kick()
+        status = self.locator.status()
+        place = self.locator.current()
+        units = units_for(settings.get("units"), (place.country_code if place is not None else "")
+                          or self._region())
+        return {"enabled": settings.get("liveInfo") is True, "mode": status["mode"], "place": status["place"],
+                "message": status["message"], "ok": bool(status["ok"]), "at": status["at"],
+                "looking": bool(status["looking"]),
+                "unitsNow": ("°F" if units.fahrenheit else "°C") + " and " + ("miles" if units.miles else "kilometers")}
+
+    async def live_locate(self) -> LiveStatus:
+        """POST /api/live/locate ("Check now"): find the place again, now. PC-only in the gateway."""
+        await self.locator.refresh(force=True)
+        return await self.live_status()
+
     def _living_project(self, project_id: Any) -> str:
         """A chat's project, or "" when it has none or the project was deleted (such a chat is
         an ordinary chat everywhere else too)."""
@@ -4650,6 +4723,8 @@ class App:
             self._reshare()
         if new.get("smartSplit") != old.get("smartSplit"):
             self._pool_changed()  # (presets.ini is written again, at once or before the next load)
+        if any(new.get(k) != old.get(k) for k in ("liveInfo", "location", "locationPlace")):
+            self.locator.kick()  # (the place the new settings ask for is looked up now)
         if any(new.get(k) != old.get(k) for k in ("lendMachine", "machineName", "lendMemory")):
             await self.cluster.apply_settings()
             for link in self.cluster.links.values():
@@ -4693,6 +4768,10 @@ class App:
                 v = clean_searxng_url(v)
                 if v is None:
                     raise UserError(MSG_SEARXNG_URL)
+            elif key == "locationPlace":
+                v = clean_location_place(v)
+                if v is None:
+                    raise UserError(MSG_LOCATION_PLACE)
             elif key in CHOICES:
                 if v not in CHOICES[key]:
                     raise UserError(f"{_SETTING_LABELS.get(key, key)} must be one of: "

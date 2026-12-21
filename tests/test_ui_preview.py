@@ -327,7 +327,7 @@ async def test_status_lists_tools_and_what_each_model_can_do(pc):
     st = await (await pc.get("/api/status")).json()
     assert [f for f in st["features"] if f != "screen"] == ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads",
                                                            "appUpdate", "voice", "talk", "messages", "council", "context", "folders", "ownTools",
-                                                           "lessons", "monitor"]
+                                                           "lessons", "monitor", "live"]
     assert st["model"]["tools"] is True and st["model"]["contextSize"] > 0
     models = {m["id"]: m for m in (await (await pc.get("/api/models")).json())["models"]}
     assert models["llama-3.3-8b-instruct-Q8_0"]["tools"] is False
@@ -426,7 +426,9 @@ def test_plain_prompts_have_no_tool_script():
 
 async def test_web_status_and_the_pc_only_test(pc, device):
     st = await (await pc.get("/api/web/status")).json()
-    assert st["enabled"] is True and [p["message"] for p in st["providers"]][0] == "DuckDuckGo: working"
+    assert st["enabled"] is True and [p["message"] for p in st["providers"]] == [
+        "DuckDuckGo Lite: working", "Startpage: working", "DuckDuckGo: working", "Mojeek: working",
+        "Bing News: not tried yet", "Wikipedia: not tried yet"]
     assert (await pc.post("/__preview/web?state=offline")).status == 200
     tested = await (await pc.post("/api/web/test", json={})).json()
     assert tested["offline"] is True and all(p["state"] == "error" for p in tested["providers"])

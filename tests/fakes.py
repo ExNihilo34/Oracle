@@ -190,6 +190,9 @@ class FakeBackend:
         self.call_kwargs: list[tuple[str, dict[str, Any]]] = []
         # The toolkit (see the module docstring for the hooks)
         self.features: list[str] = list(FEATURES)
+        # Live information (Oracle 3.2): where "auto" finds the user, and the sentence about it
+        self.live_place = "Chicago, Illinois, United States"
+        self.live_message = "Found from your internet connection, so it is approximate."
         self.screen: dict[str, Any] = {
             "enabled": False, "available": "", "checked": False, "model": "", "active": False, "chatId": "",
             "action": 0, "maxActions": 15, "state": "", "phase": "", "seconds": 0, "ask": ""}
@@ -1260,6 +1263,24 @@ class FakeBackend:
         self._call("web_test")
         return {"enabled": bool(self._settings.get("webSearch")), "providers": copy.deepcopy(self.web_providers),
                 "offline": False}
+
+    def _live(self) -> dict[str, Any]:
+        mode = str(self._settings.get("location") or "auto")
+        place = self.live_place if mode == "auto" else str(self._settings.get("locationPlace") or "")
+        if mode == "off":
+            place = ""
+        units = str(self._settings.get("units") or "auto")
+        return {"enabled": bool(self._settings.get("liveInfo")), "mode": mode, "place": place,
+                "message": self.live_message, "ok": bool(place), "at": "2026-12-20T10:00:00.000Z" if place else "",
+                "looking": False, "unitsNow": "°C and kilometers" if units == "metric" else "°F and miles"}
+
+    async def live_status(self) -> dict[str, Any]:
+        self._call("live_status")
+        return self._live()
+
+    async def live_locate(self) -> dict[str, Any]:
+        self._call("live_locate")
+        return self._live()
 
     async def stop_screen(self) -> None:
         self._call("stop_screen")

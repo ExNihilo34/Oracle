@@ -12,6 +12,11 @@ os.environ.setdefault(ENV_HOME, str(ROOT / ".pytest-oracle-home"))
 # change which folder the tests use. tests/test_main.py covers the legacy rule itself.
 os.environ.pop(LEGACY_ENV_HOME, None)
 
+# No test asks a live service on the internet (oracle.live): a request ends as "not connected"
+# unless the test gives the Fetcher a network of its own. Set here, before anything starts, so
+# an Oracle that a test starts as a program of its own keeps to it too.
+os.environ.setdefault("ORACLE_NO_LIVE_INFO", "1")
+
 import pytest  # noqa: E402
 
 from oracle import artifacts as _artifacts  # noqa: E402
@@ -39,6 +44,19 @@ def _replies_as_before_oracle_26(request, monkeypatch):
     if request.node.get_closest_marker("oracle26") is None:
         monkeypatch.setattr(_toolkit.Toolkit, "_own_tools", lambda self, chat: [])
         monkeypatch.setattr(_toolkit.Toolkit, "_tells_time", lambda self: False)
+
+
+@pytest.fixture(autouse=True)
+def _replies_as_before_oracle_32(request, monkeypatch):
+    """Since Oracle 3.2 every ordinary reply may use the live tools (the weather, places, the
+    news, the time, routes, money, prices, scores), and its system message says where the user
+    is. The tests written before that describe requests without either, and most tests are not
+    about them, so both are off unless a test (or its whole file, with ``pytestmark``) asks for
+    them with ``@pytest.mark.oracle32``. (No test looks the user's place up on the internet:
+    ``App`` leaves that to the tests that give it a place.)"""
+    if request.node.get_closest_marker("oracle32") is None:
+        monkeypatch.setattr(_toolkit.Toolkit, "_live_tools", lambda self, chat, *, web, from_pc: [])
+        monkeypatch.setattr(_toolkit.Toolkit, "_whereabouts", lambda self, chat, *, away: "")
 
 
 @pytest.fixture(autouse=True)

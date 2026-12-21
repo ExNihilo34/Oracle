@@ -369,3 +369,20 @@ def test_step_notices_say_when_no_search_worked() -> None:
     assert step_notices([step("search", "stopped")]) == []
     assert step_notices([step("page", "error")]) == [] and step_notices([]) == []
     assert step_notices(None) == [] and step_notices(["s1", {"kind": "search"}]) == []  # type: ignore[arg-type]
+
+
+def test_step_notices_say_when_every_search_was_limited() -> None:
+    """Oracle 3.2: a search that got only news headlines and Wikipedia carries ``limited``."""
+    limited = [texts.NOTICE_SEARCH_LIMITED]
+    assert texts.NOTICE_SEARCH_LIMITED == ("Web search was limited this time: the search services weren't answering, "
+                                           "so only news headlines and Wikipedia were searched.")
+    thin = {**step("search"), "limited": True}
+    assert step_notices([thin]) == limited
+    assert step_notices([thin, {**thin, "id": "s2"}, step("page")]) == limited
+    assert step_notices([step("search", "error"), thin]) == limited  # one failed, the other was limited
+    # One full search is enough; a limited search that failed or was stopped says nothing here.
+    assert step_notices([thin, step("search")]) == []
+    assert step_notices([{**step("search", "stopped"), "limited": True}]) == []
+    assert step_notices([{**step("search", "error"), "limited": True}]) == [texts.NOTICE_SEARCH_FAILED]
+    assert step_notices([{**step("search"), "limited": "yes"}]) == []  # only a real True counts
+    assert step_notices([{**step("weather"), "limited": True}]) == []  # a word for web searches only

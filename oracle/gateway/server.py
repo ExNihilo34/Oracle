@@ -160,6 +160,10 @@ PC_ONLY_SETTINGS = {
     "folderAsk": "What Oracle asks about before changing files",
     # Running programs (Oracle 2.6): what may act on the PC.
     "codeRun": "“Run programs”",
+    # Live information (Oracle 3.2): what is asked on the internet, and where the user is.
+    "liveInfo": "Live information",
+    "location": "Your location",
+    "locationPlace": "Your location",
 }
 # Settings whose change waits for a click on the PC while screen control is switched on
 # (``Backend.confirm_native``; the value is what it is asked about). A script left behind in
@@ -196,6 +200,7 @@ _REMINDER_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 MAX_SEARCH_QUERY = 200  # characters of GET /api/chats/search?q=
 MSG_REMINDER_GONE = "This reminder isn't in the list any more."
 MSG_PC_ONLY_WEB_TEST = "Web search can only be tested on the PC itself."
+MSG_PC_ONLY_LOCATE = "Your location can only be looked up from the PC itself."
 MSG_PC_ONLY_SCREEN = "For your security, screen control can only be set up and tested on the PC itself."
 MSG_PC_ONLY_SHOTS = "Screenshots of screen control can only be seen on the PC itself."
 MSG_PC_ONLY_SHOTS_DELETE = "Screenshots of screen control can only be deleted on the PC itself."
@@ -1967,6 +1972,16 @@ class _Api:
         _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_WEB_TEST)
         return json_response(await self.backend.web_test())
 
+    # -- live information (Oracle 3.2) -------------------------------------
+
+    async def live_status(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.live_status())
+
+    async def live_locate(self, request: web.Request) -> web.Response:
+        # Asks a service on the internet where the PC's connection is: the owner's own decision.
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_LOCATE)
+        return json_response(await self.backend.live_locate())
+
     # -- voice typing (Oracle 2.2) -----------------------------------------
     #
     # Every paired device may dictate and start the one-time download (a fixed program from
@@ -2317,6 +2332,8 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
 
     r.add_get("/api/web/status", api.web_status)
     r.add_post("/api/web/test", api.web_test)
+    r.add_get("/api/live/status", api.live_status)
+    r.add_post("/api/live/locate", api.live_locate)
 
     r.add_post("/api/screen/stop", api.stop_screen, name=ROUTE_SCREEN_STOP)
     r.add_post("/api/screen/check", api.screen_check)
