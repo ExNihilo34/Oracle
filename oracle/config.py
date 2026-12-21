@@ -248,6 +248,11 @@ def default_settings() -> dict[str, Any]:
         # that paired with it show its chats.
         "chatsHome": "",
         "shareChats": True,
+        # Oracle 3.3 (oracle.reach): whether the machines that paired with this one may work in
+        # this machine's folders (those of Settings → Folders, with the access each has), and
+        # whether they may use its screen. Off until the person switches them on, on this machine.
+        "shareFolders": False,
+        "shareScreen": False,
     }
 
 

@@ -18,6 +18,7 @@ export const PC_ONLY_SETTINGS = Object.freeze([
   'codeRun',
   'lendMachine', 'machineName', 'lendMemory',
   'chatsHome', 'shareChats',
+  'shareFolders', 'shareScreen',
 ]);
 
 /** The one line shown where a PC-only control would be. */

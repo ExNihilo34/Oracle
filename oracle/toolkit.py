@@ -467,6 +467,9 @@ class Toolkit:
         # Oracle 2.4: folders(chat) -> the tools.folders.FolderKit of a reply in that chat, or None
         # (no folders switched on). Set by the app; None: no folders at all.
         self.folders: Callable[[Chat], Any] | None = None
+        # Oracle 3.3: the oracle.reach.Reach (the screens of the person's other machines). Set by
+        # the app; None: a reply can only use this machine's own screen.
+        self.reach: Any = None
         # Oracle 2.6: own(chat) -> Oracle's own tools for a reply in that chat (oracle.tools.own;
         # the settings decide which). Set by the app; None: none at all.
         self.own: Callable[[Chat], Sequence[Tool]] | None = None
@@ -588,6 +591,14 @@ class Toolkit:
             return await self._screen_plan(chat, model_id=model_id, caps=caps, newest=newest, persona=persona)
         if screen_notice:
             notices.append(screen_notice)
+        if not seat and not chat.get("kind") and caps is not None:
+            # Oracle 3.3: the chat is switched on for the screen of another of the person's machines.
+            machine, remote_notice = self._remote_screen_gate(chat, model_id=model_id, caps=caps)
+            if machine:
+                return await self._screen_plan(chat, model_id=model_id, caps=caps, newest=newest, persona=persona,
+                                               machine=machine)
+            if remote_notice:
+                notices.append(remote_notice)
 
         tools: list[Tool] = []
         switches = chat.get("tools") if isinstance(chat.get("tools"), dict) else {}
@@ -753,6 +764,12 @@ class Toolkit:
         and the person wrote at the PC): the council sits it out. Only the cheap conditions."""
         ctl = self.screen
         chat_id = str(chat.get("id") or "")
+        if chat_id and not chat.get("kind") and self.reach is not None:
+            try:
+                if self.reach.armed(chat_id):  # (Oracle 3.3: another machine's screen, from any device)
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
         if ctl is None or not chat_id or chat.get("kind") or not from_pc:
             return False
         try:
@@ -886,10 +903,56 @@ class Toolkit:
             notice = owed
         return ok, notice
 
+    def remote_screen_problem(self, chat: Chat, model_id: str) -> str:
+        """Oracle 3.3: "" when the loaded model can run a screen on another machine in this chat,
+        else the line why not (the same conditions as for this machine's own screen: it sees
+        pictures, uses tools, has the context size, and passed "Test this model" here)."""
+        ctl = self.screen
+        if ctl is None:
+            return screen_mod.ARM_UNTESTED
+        if not model_id:
+            return "Choose a model first."
+        caps = self._known_caps(model_id)
+        if self._sees_pictures is not None and not self._sees(model_id):
+            return screen_mod.ARM_SEE
+        if caps is not None and not caps.tools:
+            return screen_mod.ARM_TOOLS
+        passed = ctl.model_passed(self._key(model_id))
+        if passed == "":
+            return screen_mod.ARM_UNTESTED
+        if passed == "fail":
+            return screen_mod.ARM_FAILED
+        if caps is not None and 0 < caps.n_ctx < screen_mod.MIN_CONTEXT:
+            return screen_mod.ARM_CONTEXT.format(model=self._name(model_id))
+        if screen_mod.has_web_sources(chat):
+            return screen_mod.ARM_WEB
+        return ""
+
+    def _remote_screen_gate(self, chat: Chat, *, model_id: str, caps: ModelCaps) -> tuple[str, str]:
+        """(machine id, "") when this reply runs the screen of another machine; ("", notice) when
+        the chat is switched on for one but this reply can't; ("", "") otherwise."""
+        reach = self.reach
+        if reach is None or not model_id:
+            return "", ""
+        try:
+            machine, notice = reach.gate(chat)
+            if not machine:
+                return "", notice
+            problem = self.remote_screen_problem(chat, model_id)
+            if not problem and caps.n_ctx < screen_mod.MIN_CONTEXT:
+                problem = screen_mod.ARM_CONTEXT.format(model=self._name(model_id))
+            if problem:
+                return "", screen_mod.SKIPPED_NOTICE.format(reason=problem.rstrip("."))
+            return machine, ""
+        except Exception:  # noqa: BLE001 - no screen for this reply; the reply goes on
+            log.exception("Asking whether a reply may use another machine's screen failed")
+            return "", ""
+
     async def _screen_plan(self, chat: Chat, *, model_id: str, caps: ModelCaps, newest: Message | None,
-                           persona: str = "") -> RunPlan:
+                           persona: str = "", machine: str = "") -> RunPlan:
         """The plan of a screen run: ``computer`` and nothing else, the run's own budget and
-        limits (design 2.4, 2.5, 6.1), and the run itself as ``plan.session``."""
+        limits (design 2.4, 2.5, 6.1), and the run itself as ``plan.session``. ``machine``
+        (Oracle 3.3): the run is on that other machine's screen (``oracle.reach``)."""
         ctl = self.screen
         chat_id = str(chat.get("id") or "")
         n_ctx = caps.n_ctx
@@ -901,8 +964,12 @@ class Toolkit:
             if project.knowledge.notice:
                 notices.append(project.knowledge.notice)
         coords = ctl.coords(self._key(model_id))
-        tool = ctl.tool(coords, image_role=screen_mod.IMAGE_ROLE)
+        tool = (self.reach.tool(coords, image_role=screen_mod.IMAGE_ROLE) if machine
+                else ctl.tool(coords, image_role=screen_mod.IMAGE_ROLE))
         section = texts.tools_section(today=self._today(), web=False, screen=True, coords=coords)
+        if machine:
+            section += ("\n\nThe screen you control is the user's other computer, "
+                        f"{self.reach.machine_name(machine) or 'another machine'}, not the one this chat runs on.")
         block = project.block if project is not None else ""
         system_text = "\n\n".join(part for part in (block, section) if part)
         budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, section), [tool.spec]),
@@ -926,7 +993,9 @@ class Toolkit:
                        keep_images=screen_mod.KEEP_IMAGES, image_role=screen_mod.IMAGE_ROLE,
                        call_content=screen_mod.CALL_CONTENT if screen_mod.IMAGE_ROLE == "user" else "",
                        compact=True, count=self._counter(model_id),
-                       session=ctl.session(chat_id, task=task, stop=stop, max_actions=max_actions, coords=coords))
+                       session=self.reach.session(chat_id, machine, task=task, stop=stop, max_actions=max_actions,
+                                                  coords=coords) if machine
+                       else ctl.session(chat_id, task=task, stop=stop, max_actions=max_actions, coords=coords))
         plan.verify = self._verifier(model_id)
         plan.refresh = self._refresher(model_id, n_ctx)
         return plan

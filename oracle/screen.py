@@ -90,6 +90,7 @@ SETTLE_SECONDS = 0.7  # after an action, before the screenshot
 OPEN_APP_SECONDS = 5.0  # open_app: until the active window changes, at most this long
 ARM_SECONDS = 30 * 60  # a chat's switch turns itself off after 30 idle minutes
 QUESTION_SECONDS = 60.0  # no answer on the bar: Skip, and the run pauses
+REMOTE_QUESTION_SECONDS = 180.0  # Oracle 3.3: ... when the answer comes from a chat on another machine
 ALLOW_AFTER = 0.4  # an Allow counts only this long after the question appeared
 HOLD_SECONDS = 1.0  # a risky question needs F8 held this long
 PAUSE_SECONDS = 120.0  # a pause that lasts this long ends the run
@@ -1797,15 +1798,26 @@ class ScreenController:
 
     # -- the run ---------------------------------------------------------------------------
 
+    def remote_problem(self) -> str:
+        """Oracle 3.3: "" when another of the person's machines may start a run on this screen
+        now, else why not, as a clause ("screen control is switched off there")."""
+        if not self.enabled():
+            return "screen control is switched off there"
+        if not self.pc_checked():
+            return "“Check this PC” has not passed there (Settings → Tools → Screen control on that machine)"
+        if self._session is not None:
+            return "its screen is already being used by Oracle"
+        return self.available()
+
     def session(self, chat_id: str, *, task: str, stop: Callable[[str], None], max_actions: int | None = None,
-                coords: str = "grid") -> ScreenSession:
+                coords: str = "grid", remote: str = "") -> ScreenSession:
         """The run of one reply: an async context manager the reply holds while it runs. ``task``:
         the user's message as stored. ``stop(notice)``: stops the reply (the chat engine's ordinary
         stop), called on the event loop when the person stops the run; ``notice`` is the line for
         the reply ("Screen control stopped: you pressed Esc.")."""
         return ScreenSession(self, chat_id, task=task, stop=stop,
                              max_actions=max_actions if max_actions is not None else self.max_actions(),
-                             coords=coords)
+                             coords=coords, remote=remote)
 
     def stop(self, reason: str = "chat") -> None:
         """Stop the run, from any thread (Esc, a corner, the bar, the tray, the chat, quitting).
@@ -1948,8 +1960,15 @@ class ScreenSession:
     bar hidden, the API unfrozen, the lock released."""
 
     def __init__(self, controller: ScreenController, chat_id: str, *, task: str, stop: Callable[[str], None],
-                 max_actions: int, coords: str) -> None:
+                 max_actions: int, coords: str, remote: str = "") -> None:
         self.c = controller
+        # Oracle 3.3: the name of the person's other machine that runs this (its model decides
+        # the steps; the chat is over there). The questions of the bar can then also be answered
+        # in that chat (``answer``), since nobody may be sitting here; the bar and its keys work
+        # as always for whoever is.
+        self.remote = clean_name(remote, 60)
+        self._ask_id = ""
+        self._chat_answer = ""
         self.backend = controller.backend
         self.chat_id = chat_id
         self.task = " ".join(str(task or "").split())[:300]
@@ -2361,15 +2380,33 @@ class ScreenSession:
         if action.kind == "type":
             fields.update(detail=action.text, typed=typed,
                           public={"ask": public, "detail": f"Type ({typed} characters)"})
+        self._open_question(fields, "screen")
         ctx.update_step(**fields)
         try:
-            answer = await self._wait_answer(view, risky, QUESTION_SECONDS)
+            answer = await self._wait_answer(view, risky, REMOTE_QUESTION_SECONDS if self.remote else QUESTION_SECONDS)
         finally:
+            self._ask_id = self._chat_answer = ""
             self.ask, self.ask_typed, self.ask_public = "", None, ""
             self.status = "running"
             ctx.update_step(status="running")
         await self._after_answer()
         return answer
+
+    def answer(self, ask_id: str, value: str) -> bool:
+        """Oracle 3.3: the answer given in the chat on the machine that runs this ("allow" or
+        "skip") to the question that is open now (``ask_id``: its Step.askId). False when that
+        question is no longer the open one, or this run is not another machine's."""
+        if not self.remote or not self._ask_id or ask_id != self._ask_id or value not in ("allow", "skip"):
+            return False
+        self._chat_answer = value
+        return True
+
+    def _open_question(self, fields: dict[str, Any], kind: str) -> None:
+        """Name the question for an answer from the chat (a run of another machine's only)."""
+        self._chat_answer = ""
+        self._ask_id = os.urandom(8).hex() if self.remote else ""
+        if self._ask_id:
+            fields.update(askId=self._ask_id, askKind=kind)
 
     async def _wait_answer(self, view: BarView, risky: bool, timeout: float) -> str:
         """Show the question (or the pause) and wait for its answer: "allow", "skip" or
@@ -2386,6 +2423,8 @@ class ScreenSession:
             answer, hold = self._answering.poll(clock())
             if answer:
                 return answer
+            if self._chat_answer:  # (answered in the chat on the machine that runs this)
+                return self._chat_answer
             if risky and abs(hold - shown_hold) >= 0.05:
                 shown_hold = hold
                 await self._show(replace(view, hold=hold))
@@ -2408,7 +2447,9 @@ class ScreenSession:
         self.status = "paused"
         self.ask, self.ask_typed, self.ask_public = text, None, ""
         self._set_phase("asking")
-        ctx.update_step(status="waiting", ask=text)
+        fields: dict[str, Any] = {"status": "waiting", "ask": text}
+        self._open_question(fields, "pause")
+        ctx.update_step(**fields)
         self._questions += 1
         view = BarView(phase="paused", question=self._questions, what=text, keys=KEYS_PAUSED,
                        buttons=("continue", "stop"),
@@ -2416,6 +2457,7 @@ class ScreenSession:
         try:
             answer = await self._wait_answer(view, False, PAUSE_SECONDS)
         finally:
+            self._ask_id = self._chat_answer = ""
             self.ask, self.status = "", "running"
             ctx.update_step(status="running")
         if answer != "allow":

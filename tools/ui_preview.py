@@ -203,8 +203,8 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.1.1"
-PREVIEW_NEXT_VERSION = "3.1.2"  # the newer release the preview's update check "finds"
+VERSION = "3.3.0"
+PREVIEW_NEXT_VERSION = "3.3.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -279,6 +279,8 @@ PC_ONLY_SETTINGS = {
     "lendMemory": "Lending this computer's memory",
     "chatsHome": "Whose chats this machine shows",
     "shareChats": "Sharing this machine's chats",
+    "shareFolders": "Letting your other machines use this machine's folders",
+    "shareScreen": "Letting your other machines use this machine's screen",
 }
 MSG_PC_ONLY_MACHINES = ("For your security, machines can only be added, removed or switched on and off on the "
                         "machine itself.")
@@ -2307,8 +2309,48 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
 
     @routes.get("/api/workfolders")
     async def work_folders(_r):
-        return web.json_response(copy.deepcopy(fake.work_folders))
+        return web.json_response(copy.deepcopy(fake.work_folders) + fake.reach_folders())
 
+    # Oracle 3.3 (oracle.reach): what this machine lets its other machines use. Its folders are
+    # the same list, reached under /api/reach/folders too.
+    @routes.get("/api/reach")
+    async def reach_view(_r):
+        screen = fake.screen_status() if "screen" in fake.features else {}
+        return web.json_response({
+            "shareFolders": fake.settings.get("shareFolders") is True, "shareScreen": fake.settings.get("shareScreen") is True,
+            "lending": fake.settings.get("lendMachine") is True, "folders": copy.deepcopy(fake.work_folders),
+            "users": [], "usedBy": [],
+            "screen": {"has": "screen" in fake.features, "enabled": screen.get("enabled") is True,
+                       "checked": screen.get("checked") is True, "available": "", "checkMessage": ""}})
+
+    @routes.post("/__preview/reach")
+    async def reach_script(request):
+        """The paired machines share their folders and screens from now on (?share=0: no more)."""
+        fake.reach_shared = request.query.get("share", "1") != "0"
+        fake.folders_changed()
+        return web.json_response(fake.reach_status())
+
+    @routes.post("/api/chats/{id}/screen-machine")
+    async def screen_machine(request):
+        c = fake.chats.get(request.match_info["id"])
+        if c is None:
+            return err("This chat was deleted.", 404)
+        machine = (await body(request)).get("machine", "")
+        if not isinstance(machine, str) or not re.fullmatch(r"[0-9a-f]{32}|", machine):
+            return err("“machine” must be the id of one of your machines, or empty.")
+        if not machine:
+            fake.reach_screens.pop(c["id"], None)
+        else:
+            found = next((m for m in fake.reach_status()["machines"] if m["id"] == machine), None)
+            if found is None:
+                return err("That machine isn't on the Machines page any more.", 409)
+            if not found["screen"]:
+                return err(f"{found['name']} doesn't let your other machines use its screen.", 409)
+            fake.reach_screens[c["id"]] = machine
+        fake.emit()
+        return web.json_response({"machine": machine})
+
+    @routes.post("/api/reach/folders")
     @routes.post("/api/workfolders")
     async def add_work_folder(request):
         if (refused := pc_only(request, MSG_PC_ONLY_WORK_FOLDERS)) is not None:
@@ -2317,6 +2359,7 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
         out, status = fake.add_work_folder(str(data.get("path") or ""), data.get("access", "read"), str(data.get("name") or ""))
         return web.json_response(out, status=status)
 
+    @routes.patch("/api/reach/folders/{folder}")
     @routes.patch("/api/workfolders/{folder}")
     async def update_work_folder(request):
         from oracle.app import MSG_PC_ONLY_FOLDER_EDIT
@@ -2337,6 +2380,7 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
         fake.folders_changed()
         return web.json_response(copy.deepcopy(f))
 
+    @routes.delete("/api/reach/folders/{folder}")
     @routes.delete("/api/workfolders/{folder}")
     async def remove_work_folder(request):
         f = find(request)
@@ -2746,6 +2790,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "smartSplit": True,  # Oracle 3.1 (oracle.split)
             "chatsHome": "",  # Oracle 3.0 (oracle.sync): "" = this machine's own chats
             "shareChats": True,
+            "shareFolders": False,  # Oracle 3.3 (oracle.reach)
+            "shareScreen": False,
             "requireLoginOnPC": unauth,
             "idleUnloadMinutes": 0,
             "engineBackend": "auto",
@@ -2811,7 +2857,11 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
                          "talk", "messages", "council", "context", "folders", "ownTools", "lessons",
-                         "monitor"]  # see /__preview/features
+                         "monitor", "reach"]  # see /__preview/features
+        # Oracle 3.3 (oracle.reach): what the paired machines let this one use (/__preview/reach),
+        # and the chats switched on for another machine's screen.
+        self.reach_shared = False
+        self.reach_screens: dict[str, str] = {}
         self.init_folders()
         self.init_own()
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
@@ -3402,7 +3452,26 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
                if "appUpdate" in self.features else {}),
             "machines": self.machines_summary(),
             "sync": self.sync_status(),
+            **({"reach": self.reach_status()} if "reach" in self.features else {}),
         }
+
+    def reach_status(self) -> dict[str, Any]:
+        """Status.reach (Oracle 3.3): the paired machines and what each lets this one use."""
+        machines = []
+        for m in getattr(self, "machine_list", []):
+            online = m.get("state") != "offline"
+            shares = self.reach_shared and online
+            machines.append({"id": m["id"], "name": m["name"], "online": online, "shares": shares,
+                             "folders": 1 if shares else 0, "screen": shares, "screenWhy": ""})
+        known = {m["id"] for m in machines}
+        return {"machines": machines, "screens": {c: m for c, m in self.reach_screens.items() if m in known},
+                "running": {}}
+
+    def reach_folders(self) -> list[dict[str, Any]]:
+        """The folders the paired machines offer, as GET /api/workfolders lists them after its own."""
+        return [{"id": f"{m['id']}.{'a' * 12}", "name": f"Documents on {m['name']}", "access": "edit",
+                 "remote": m["id"], "machine": m["name"], "there": "Documents", "path": ""}
+                for m in self.reach_status()["machines"] if m["shares"]]
 
     def speech_status(self) -> dict[str, Any]:
         from oracle.speech import SPEAK_VOICES
@@ -5489,7 +5558,7 @@ def create_app(fake: Fake) -> web.Application:
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
         known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council", "folders",
-                 "ownTools", "lessons", "monitor")
+                 "ownTools", "lessons", "monitor", "reach")
         fake.features = [f for f in request.query.get("list", "").split(",") if f in known]
         fake.emit()
         return web.json_response({"features": fake.features})

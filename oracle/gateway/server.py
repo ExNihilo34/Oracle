@@ -149,6 +149,9 @@ PC_ONLY_SETTINGS = {
     # Oracle 3.0: whose chats this machine shows, and who may show its chats.
     "chatsHome": "Whose chats this machine shows",
     "shareChats": "Sharing this machine's chats",
+    # Oracle 3.3: what this machine lets the person's other machines use.
+    "shareFolders": "Letting your other machines use this machine's folders",
+    "shareScreen": "Letting your other machines use this machine's screen",
     "screenControl": "Screen control",
     "screenConfirm": "How screen control asks",
     "screenMaxActions": "The limits of screen control",
@@ -870,14 +873,19 @@ def _is_screen_step(step: Any) -> bool:
 
 
 def _screen_reply(message: Any) -> bool:
-    """A reply in which screen control acted (it has a screen step)."""
+    """A reply in which screen control acted on this PC (it has a screen step that is not of a
+    run on another machine)."""
     steps = message.get("steps") if isinstance(message, dict) else None
-    return isinstance(steps, list) and any(_is_screen_step(s) for s in steps)
+    return isinstance(steps, list) and any(_is_screen_step(s) and not s.get("remote") for s in steps)
 
 
 def public_step(step: Any) -> Any:
-    """A Step without its screenshot and without typed text."""
+    """A Step without its screenshot and without typed text. A step of a run on *another*
+    machine's screen (Oracle 3.3, ``remote``) is passed on whole: the person follows and answers
+    that run from whichever device they hold, so there is no "PC itself" to keep it to."""
     if not isinstance(step, dict):
+        return step
+    if isinstance(step.get("remote"), str) and step["remote"]:
         return step
     out = {k: v for k, v in step.items() if k not in ("shot", "public")}
     screen = _is_screen_step(step)
@@ -920,7 +928,8 @@ def public_event(event: Any, screened: Optional[set[str]] = None) -> Any:
     out = event
     mid = event.get("messageId")
     if screened is not None and isinstance(mid, str) and (
-            _is_screen_step(event.get("step")) or _screen_reply(event.get("message"))):
+            (_is_screen_step(event.get("step")) and not event["step"].get("remote"))
+            or _screen_reply(event.get("message"))):
         screened.add(mid)
     if "step" in event:
         out = {**out, "step": public_step(event["step"])}
@@ -2084,16 +2093,26 @@ class _Api:
         program on the PC that is handed the address (llama-server fetching a picture, a
         script) is "the PC" too, but it does not send ``Sec-Fetch-Site: same-origin``; and a
         page of another site cannot send it."""
-        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SHOTS)
-        if single_header(request, "Sec-Fetch-Site") != "same-origin":
-            raise UserError(MSG_PC_ONLY_SHOTS, 403)
         chat_id = _chat_id(request)
         run_id = request.match_info.get("run", "")
         name = _SHOT_NAME_RE.match(request.match_info.get("name", ""))
         if not _SHOT_RUN_RE.match(run_id) or name is None:
             raise UserError(MSG_SHOT_GONE, 404)
-        path = self.backend.screenshot_path(chat_id, run_id, int(name.group(1)))
+        from_pc = request[AUTH_RESULT].from_pc
+        local = from_pc and single_header(request, "Sec-Fetch-Site") == "same-origin"
+        if from_pc and not local:
+            raise UserError(MSG_PC_ONLY_SHOTS, 403)  # (a program on the PC, not Oracle's page)
+        try:
+            path = self.backend.screenshot_path(chat_id, run_id, int(name.group(1)))
+        except UserError:
+            if not local:
+                raise UserError(MSG_PC_ONLY_SHOTS, 403) from None
+            raise
         found = await asyncio.to_thread(_find_shot, path, chat_id, run_id)
+        # (Oracle 3.3: the screenshots of a run on another machine's screen are for every device
+        # of the person's: the run is followed and answered from wherever they are.)
+        if not local and (found is None or not await asyncio.to_thread((found.parent / "remote").is_file)):
+            raise UserError(MSG_PC_ONLY_SHOTS, 403)
         if found is None:
             raise UserError(MSG_SHOT_GONE, 404)
         return web.FileResponse(found, headers={"Content-Type": "image/jpeg", "Cache-Control": "no-store"})
@@ -2155,6 +2174,33 @@ class _Api:
         if not _CHANGE_ID_RE.match(change_id):
             raise UserError("Oracle doesn't have this change any more (changes are kept for 7 days).", 404)
         return json_response({"ok": True, "change": await self.backend.undo_change(change_id)})
+
+    # -- Oracle 3.3: this machine's folders and screen for the person's other machines ---------
+    #
+    # /api/reach is about this machine itself, also while it shows another machine's chats (then
+    # /api/workfolders is the home's): what it shares, and its own folders. What is shared, and
+    # which folders, is decided on the machine itself.
+
+    async def reach(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.reach_view())
+
+    async def add_own_folder(self, request: web.Request) -> web.Response:
+        return await self.add_work_folder(request)
+
+    async def update_own_folder(self, request: web.Request) -> web.Response:
+        return await self.update_work_folder(request)
+
+    async def remove_own_folder(self, request: web.Request) -> web.Response:
+        return await self.remove_work_folder(request)
+
+    async def screen_machine(self, request: web.Request) -> web.Response:
+        """Switch a chat on for the screen of another of the person's machines, or off."""
+        chat_id = _chat_id(request)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        machine = body.get("machine", "")
+        if not isinstance(machine, str) or not re.fullmatch(r"[0-9a-f]{32}|", machine):
+            raise UserError("“machine” must be the id of one of your machines, or empty.", 400)
+        return json_response(await self.backend.set_screen_machine(chat_id, machine))
 
     # -- Oracle 2.6: searching the text of chats, reminders ---------------------------------
 
@@ -2310,6 +2356,11 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_patch("/api/workfolders/{folder}", api.update_work_folder)
     r.add_delete("/api/workfolders/{folder}", api.remove_work_folder)
     r.add_post("/api/workfolders/changes/{change}/undo", api.undo_change)
+    r.add_get("/api/reach", api.reach)
+    r.add_post("/api/reach/folders", api.add_own_folder)
+    r.add_patch("/api/reach/folders/{folder}", api.update_own_folder)
+    r.add_delete("/api/reach/folders/{folder}", api.remove_own_folder)
+    r.add_post("/api/chats/{id}/screen-machine", api.screen_machine)
     r.add_post("/api/chats/{id}/steps/{step}/answer", api.answer_step)
     r.add_get("/api/reminders", api.reminders)
     r.add_delete("/api/reminders/{reminder}", api.delete_reminder)

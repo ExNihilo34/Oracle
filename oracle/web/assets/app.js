@@ -17,6 +17,7 @@ import { mountPairing } from './ui/pairing.js';
 import { mountOnboarding } from './ui/onboarding.js';
 import { initScreenUI } from './ui/screenbar.js';
 import { initFolderUI } from './ui/workfolders.js';
+import { initReachUI } from './ui/reach.js';
 import { initReminders } from './ui/reminders.js';
 import { coverShown, rememberAppWindow, isAppWindow } from './ui/screenstate.js';
 import { mountArtifactPanel } from './ui/artifacts.js';
@@ -596,6 +597,7 @@ function buildShell() {
     initDownloadWatch();
     initScreenUI({ openModelPicker });
     initFolderUI();
+    initReachUI();
     initReminders();
     initUpdateNotices({
       on, state, toast, navigate, storage,

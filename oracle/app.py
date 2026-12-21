@@ -47,6 +47,7 @@ from oracle import procutil
 from oracle import projects as projects_mod
 from oracle import reminders as reminders_mod
 from oracle import remote as remote_mod
+from oracle import reach as reach_mod
 from oracle import screen as screen_mod
 from oracle import selfupdate
 from oracle import threads as threads_mod
@@ -216,6 +217,7 @@ _SETTING_LABELS = {
     "personality": "Oracle's personality", "personalityOn": "Oracle's personality",
     "lendMachine": "Let my other machines use this one", "machineName": "This machine's name",
     "chatsHome": "Show the chats of", "shareChats": "Share this machine's chats",
+    "shareFolders": "Let my other machines use these folders", "shareScreen": "Let my other machines use this screen",
     "lendMemory": "Lend this computer's memory too",
     "smartSplit": "Use my other machines sparingly",
 }
@@ -501,6 +503,21 @@ class App:
         self.folder_asks = folders_mod.Asks()
         self._folder_texts = TextCache()
         self.toolkit.folders = self._folder_kit
+        # Oracle 3.3 (oracle.reach): what replies here can use on the person's other machines (their
+        # folders, their screen), and the gate through which a paired machine's replies use this
+        # machine's folders and screen once that is switched on here.
+        self._reach_rev = 0
+        self.reach = reach_mod.Reach(
+            links=lambda: list(self.cluster.links.values()), asks=self.folder_asks,
+            changes_path=self.paths.data_dir / "remote-changes.json", shots_dir=self.screen.shots_dir,
+            on_change=self._emit)
+        self._reach_gate = reach_mod.ReachGate(
+            folders_on=lambda: self.config.get()["settings"].get("shareFolders") is True,
+            folder_list=self.folder_store.list, folder_kit=self._kit_for_machine, asks=self.folder_asks,
+            undo=self._undo_here, screen=self.screen,
+            screen_on=lambda: self.config.get()["settings"].get("shareScreen") is True,
+            on_change=self._emit, name=lambda: self.cluster.name())
+        self.toolkit.reach = self.reach
         # Oracle 2.6: Oracle's own tools (searching earlier chats, the memory, running a program,
         # reminders), the text of chats for searching, and the reminders with what shows them.
         self.chat_texts = chatsearch_mod.ChatTexts(self.chat_store.load_file)
@@ -556,8 +573,10 @@ class App:
                                            installing=lambda: dict(self._rpc_installing)
                                            if self._rpc_installing else None,
                                            problem=self._rpc_problem, router=self._own_router,
-                                           home=self._home_for_machine, home_forget=self._home_forget),
+                                           home=self._home_for_machine, home_forget=self._home_forget,
+                                           reach=self._reach_gate.offer, reach_forget=self._reach_gate.forget),
             settings=lambda: self.config.get()["settings"], on_change=self._pool_changed, on_status=self._emit)
+        self.cluster.on_reach = self._reach_changed
         # Oracle 3.0: the live monitor (oracle/monitor.py), measured only while someone looks.
         self.activity = monitor_mod.Activity()
         self.sampler = monitor_mod.Sampler(lambda: self._hw)
@@ -641,6 +660,10 @@ class App:
         except Exception:  # noqa: BLE001 - the other machines just can't show this one's chats
             log.exception("starting the gate for the chats failed")
         try:
+            await self._reach_gate.start()
+        except Exception:  # noqa: BLE001 - the other machines just can't use this one's folders and screen
+            log.exception("starting the gate for folders and the screen failed")
+        try:
             await self.cluster.start()
         except Exception:  # noqa: BLE001 - everything else works without the other machines
             log.exception("starting the machines feature failed")
@@ -700,6 +723,12 @@ class App:
             await asyncio.wait_for(self._home_gate.stop(), 5)
         except Exception:  # noqa: BLE001
             log.exception("stopping the gate for the chats failed")
+        try:
+            self.reach.stop()
+            await asyncio.wait_for(self._reach_gate.stop(), 8)
+            await asyncio.wait_for(self.reach.close(), 5)
+        except Exception:  # noqa: BLE001
+            log.exception("stopping the gate for folders and the screen failed")
         try:
             await asyncio.wait_for(self.cluster.stop(), 10)
         except Exception:  # noqa: BLE001
@@ -813,7 +842,12 @@ class App:
             "screen": self._screen_status(cfg),
             "memory": {"version": self._memory_rev, "learning": self.keeper.learning},
             "lessons": {"version": self.lesson_book.version, "reviewing": self.lesson_book.reviewing},
-            "workFolders": {"version": self.folder_store.version},
+            # (Oracle 3.3: ... or the folders the other machines offer do)
+            "workFolders": {"version": self.folder_store.version + self._reach_rev},
+            # Oracle 3.3: the paired machines and what each lets this one use, and the chats
+            # switched on for another machine's screen ("screens") or using one now ("running").
+            "reach": {"machines": self.reach.machines(), "screens": self.reach.armed_all(),
+                      "running": self.reach.active()},
             "reminders": {"version": self.reminder_store.version, "unseen": len(self.reminder_store.unseen())},
             "threads": self.threads.status(),
             "voice": self.voice.status(),
@@ -836,7 +870,7 @@ class App:
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
-            "context", "folders", "ownTools", "lessons", "monitor"]
+            "context", "folders", "ownTools", "lessons", "monitor", "reach"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -3525,7 +3559,7 @@ class App:
         web search stays off. It starts with the council style of councilDefault (Oracle 2.3)."""
         switches = self._check_chat_extras(project_id, tools)
         if folders is not None:
-            folders = self.folder_store.clean_ids(folders)
+            folders = self._clean_folder_ids(folders)
         screen = tools.get("screen") if isinstance(tools, dict) else None
         if screen is True:
             self._screen_problem({}, from_pc=from_pc)
@@ -3563,7 +3597,7 @@ class App:
         from a device switches screen control off for the chat."""
         switches = self._check_chat_extras(project_id, tools)
         if folders is not None:
-            folders = self.folder_store.clean_ids(folders)
+            folders = self._clean_folder_ids(folders)
         screen = tools.get("screen") if isinstance(tools, dict) else None
         if screen is True:
             self._screen_problem(await self.chat_store.get_async(chat_id), from_pc=from_pc)
@@ -3587,6 +3621,7 @@ class App:
             await self.chat_manager.stop(chat_id)
         self.chat_store.delete(chat_id)
         self._screen_switch(chat_id, False)
+        self.reach.disarm(chat_id)
         await asyncio.to_thread(self.screen.delete_chat, chat_id)  # its screenshots go with it
         await asyncio.to_thread(self.artifact_store.delete_for_chat, chat_id)  # ... and what it made
         self.threads.chat_deleted(chat_id)
@@ -3750,14 +3785,43 @@ class App:
         return own
 
     def _folder_kit(self, chat: Chat) -> Optional[FolderKit]:
-        """The folders of a reply in ``chat`` (toolkit.folders), or None when it has none."""
+        """The folders of a reply in ``chat`` (toolkit.folders), or None when it has none: the
+        ones on this machine, and (Oracle 3.3) the ones on the person's other machines that the
+        chat switched on and that are offered right now."""
         folders = self.folder_store.in_use(chat)
-        if not folders:
+        elsewhere = self.reach.in_use(chat, self._folder_names())
+        if not folders and not elsewhere:
             return None
+        kit = self._kit_for_machine(folders + elsewhere)
+        if elsewhere:
+            kit.remote = self.reach.runner(elsewhere)
+        return kit
+
+    def _kit_for_machine(self, folders: list[dict]) -> FolderKit:
+        """This machine's kit for a reply with these folders (its own reply's, or a paired
+        machine's: ``oracle.reach.ReachGate``)."""
         ask = self.config.get()["settings"].get("folderAsk")
         return FolderKit(folders=folders, history=self.folder_history, asks=self.folder_asks,
                          ask_mode=ask if ask in folders_mod.ASK_MODES else "changes", temp_dir=self.paths.temp_dir,
                          extract=extract_mod.extract_in_child, cache=self._folder_texts)
+
+    def _folder_names(self) -> list[str]:
+        return [f["name"] for f in self.folder_store.list()]
+
+    def _reach_changed(self) -> None:
+        """What a paired machine lets this one use changed: every page loads the folders again."""
+        self._reach_rev += 1
+        self._emit()
+
+    def _clean_folder_ids(self, ids: Any) -> list[str]:
+        """The ids of the folders a chat may switch on: this machine's own (which must exist)
+        and those on other machines (kept while that machine is away: they come back with it)."""
+        if not isinstance(ids, list) or len(ids) > 2 * folders_mod.MAX_FOLDERS \
+                or not all(isinstance(i, str) for i in ids):
+            raise UserError("“folders” must be a list of folder ids.", 400)
+        elsewhere = self.reach.clean_ids(ids)
+        here = self.folder_store.clean_ids([i for i in ids if i not in elsewhere])
+        return list(dict.fromkeys([i for i in ids if i in here or i in elsewhere]))
 
     # -- Oracle's own tools (Oracle 2.6): earlier chats, the memory, programs, reminders -----
 
@@ -3992,7 +4056,59 @@ class App:
             raise NotFound(MSG_REMINDER_GONE)
 
     async def work_folders(self) -> list[dict]:
+        """GET /api/workfolders: this machine's folders, then (Oracle 3.3) the folders the
+        person's other machines let this one use (``remote``: that machine's id; ``machine``:
+        its name; they are changed and removed on that machine)."""
+        here = await asyncio.to_thread(self.folder_store.list)
+        return here + self.reach.folders([f["name"] for f in here])
+
+    async def own_folders(self) -> list[dict]:
+        """This machine's own folders (GET /api/reach; never the home's, see gateway.linked)."""
         return await asyncio.to_thread(self.folder_store.list)
+
+    async def reach_view(self) -> dict:
+        """GET /api/reach: what this machine lets its other machines use, as its own Settings →
+        Machines page shows it (answered here even while this machine shows another one's chats)."""
+        settings = self.config.get()["settings"]
+        screen = self.screen
+        problem = ""
+        if screen is not None:
+            problem = await asyncio.to_thread(screen.available)
+        try:
+            check = self.toolstate.screen_check() or {}
+        except Exception:  # noqa: BLE001
+            check = {}
+        return {"shareFolders": settings.get("shareFolders") is True, "shareScreen": settings.get("shareScreen") is True,
+                "lending": settings.get("lendMachine") is True,
+                "folders": await self.own_folders(),
+                "users": [u.name for u in self.cluster.store.users.values()],
+                "usedBy": self._reach_gate.used_by(),
+                "screen": {"has": screen is not None and screen.backend is not None,
+                           "enabled": settings.get("screenControl") is True,
+                           "checked": bool(screen is not None and screen.pc_checked()),
+                           "available": problem,
+                           "checkMessage": check.get("message") if isinstance(check.get("message"), str) else ""}}
+
+    async def set_screen_machine(self, chat_id: str, machine_id: str) -> dict:
+        """POST /api/chats/{id}/screen-machine: switch a chat on for the screen of another of
+        the person's machines (``machine_id``), or off (""). Any of the person's devices may:
+        the machine itself decides whether its screen may be used (its own setting), and every
+        action is asked about in the chat."""
+        chat = await self.chat_store.get_async(chat_id)
+        if not machine_id:
+            self.reach.disarm(chat_id)
+            return {"machine": ""}
+        if chat.get("kind"):
+            raise UserError("A project's own chat and its threads work without anybody watching, so they can't use "
+                            "a screen.", 409)
+        problem = self.reach.arm_problem(machine_id) or self.toolkit.remote_screen_problem(
+            chat, self.config.get()["lastModelId"])
+        if problem:
+            raise UserError(problem, 409)
+        if self.screen.armed(chat_id):
+            self._screen_switch(chat_id, False)  # (one screen per chat)
+        self.reach.arm(chat_id, machine_id)
+        return {"machine": machine_id}
 
     async def add_work_folder(self, path: str, access: str = "read", name: str = "") -> dict:
         return await asyncio.to_thread(self.folder_store.add, path, access, name)
@@ -4015,10 +4131,17 @@ class App:
         if not self.folder_asks.answer(chat_id, step_id, answer, ask_id):
             raise UserError("This question isn't waiting for an answer any more.", 409)
 
-    async def undo_change(self, change_id: str) -> dict:
-        """Put back what a change in a folder replaced, and mark its step as undone."""
+    async def _undo_here(self, change_id: str) -> dict:
+        """Put back what a change in one of this machine's folders replaced."""
         roots = [f["path"] for f in self.folder_store.list()]
-        info = await asyncio.to_thread(self.folder_history.undo, change_id, roots)
+        return await asyncio.to_thread(self.folder_history.undo, change_id, roots)
+
+    async def undo_change(self, change_id: str) -> dict:
+        """Put back what a change in a folder replaced, and mark its step as undone. A change
+        made on another machine (Oracle 3.3) is undone there, by that machine."""
+        info = await self.reach.undo(change_id)
+        if info is None:
+            info = await self._undo_here(change_id)
         chat_id = info.get("chatId") or ""
         if chat_id:
             def mark(chat: Chat) -> bool:
@@ -4040,7 +4163,7 @@ class App:
         """Switch exactly these folders on in a chat (None: leave them as they are)."""
         if folders is None:
             return None
-        ids = self.folder_store.clean_ids(folders)
+        ids = self._clean_folder_ids(folders)
 
         def change(chat: Chat) -> bool:
             if (chat.get("folders") or []) == ids:
@@ -4664,6 +4787,8 @@ class App:
                 link.poke()  # (each machine learns at once whether this one shows its chats)
         if new.get("shareChats") is True and old.get("shareChats") is not True:
             self._reshare()
+        if old.get("shareScreen") is True and new.get("shareScreen") is not True:
+            self._reach_gate.forget_runs()  # (a run another machine has on this screen ends now)
         if new.get("smartSplit") != old.get("smartSplit"):
             self._pool_changed()  # (presets.ini is written again, at once or before the next load)
         if any(new.get(k) != old.get(k) for k in ("lendMachine", "machineName", "lendMemory")):

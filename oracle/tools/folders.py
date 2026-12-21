@@ -17,6 +17,11 @@ does. The rules every tool keeps:
   inside ``wrap_untrusted("file content", ...)``.
 * File work runs in a worker thread; a document (PDF, Word, Excel, PowerPoint, EPUB) is read
   from a copy in Oracle's own temporary folder by the same child process as project files.
+* Oracle 3.3: a folder may be on another of the person's computers (its entry has ``remote``: that
+  machine's id, and no ``path``). A call whose path names such a folder is not carried out here:
+  it is handed to ``FolderKit.remote``, which has that machine's own Oracle run the same tool
+  with that machine's own rules (``oracle.reach``). Nothing here ever makes a path on this
+  computer out of a folder on another one: ``FolderKit.locate`` only knows the folders here.
 """
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ import tempfile
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -147,7 +152,8 @@ class TextCache:
 @dataclass
 class FolderKit:
     """What the folder tools of one reply share: the reply's folders, and the PC's history,
-    questions, setting and document reader."""
+    questions, setting and document reader. ``remote(machine id, tool name, args, ctx)`` (Oracle
+    3.3) carries a call out on another computer, for the folders that have ``remote``."""
 
     folders: list[dict]
     history: wf.History
@@ -156,9 +162,19 @@ class FolderKit:
     temp_dir: Path | None = None
     extract: Callable[[Path, str], Awaitable[Any]] | None = None  # oracle.extract.extract_in_child
     cache: TextCache = field(default_factory=TextCache)
+    remote: Callable[[str, str, dict, ToolContext], Awaitable[ToolResult]] | None = None
+
+    @property
+    def here(self) -> list[dict]:
+        """The folders on this computer."""
+        return [f for f in self.folders if not f.get("remote")]
 
     def locate(self, raw: Any) -> wf.Located:
-        return wf.locate(self.folders, raw)
+        here = self.here
+        if not here and self.folders:
+            raise wf.FolderError("Start the path with the name of a folder: " + wf.folders_line(self.folders) + ".",
+                                 invalid=True)
+        return wf.locate(here, raw)
 
     def editable(self, located: wf.Located) -> None:
         if located.folder.get("access") != "edit":
@@ -167,6 +183,82 @@ class FolderKit:
     @property
     def can_edit(self) -> bool:
         return any(f.get("access") == "edit" for f in self.folders)
+
+    def elsewhere(self, raw: Any) -> dict | None:
+        """The folder on another computer that the path ``raw`` names (by its first part, or
+        because it is the reply's only folder), else None."""
+        if not any(f.get("remote") for f in self.folders):
+            return None
+        text = raw.strip().strip('"').strip("'").strip() if isinstance(raw, str) else ""
+        pieces = [p for p in text.replace("\\", "/").split("/") if p not in ("", ".")]
+        if pieces:
+            first = pieces[0].lower()
+            for f in self.folders:
+                if f["name"].lower() == first:
+                    return f if f.get("remote") else None
+        if len(self.folders) == 1:
+            return self.folders[0]
+        return None
+
+
+MSG_TWO_COMPUTERS = ("Oracle can't move a file from one computer to another. Open the file with open_file and write it "
+                     "in the other folder with write_file instead.")
+MSG_NO_REMOTE = "That folder is on another computer, and Oracle can't reach it right now. Tell the user."
+
+
+class _Routed:
+    """A folder tool: a call for a folder on another computer goes to that computer (Oracle
+    3.3), any other is carried out here (``run_here``)."""
+
+    kit: FolderKit
+    spec: ToolSpec
+
+    async def run_here(self, args: dict, ctx: ToolContext) -> ToolResult:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+        kit = self.kit
+        remotes = [f for f in kit.folders if f.get("remote")]
+        if not remotes:
+            return await self.run_here(args, ctx)
+        name = self.spec.name
+        where_names = ("path", "folder", "dir", "directory", "where") if name == "find_in_folder" else _PATH_NAMES
+        where = _text_arg(args, where_names)
+        target = kit.elsewhere(where)
+        if name == "move_file":
+            other = kit.elsewhere(_text_arg(args, _TO_NAMES))
+            if (target or {}).get("remote") != (other or {}).get("remote"):
+                return _failed(MSG_TWO_COMPUTERS)
+        if target is None:
+            nowhere = where is None or not where.strip("/\\ .")
+            if name == "find_in_folder" and nowhere and len(kit.folders) > 1:
+                return await self._find_everywhere(args, ctx, remotes)
+            return await self.run_here(args, ctx)
+        if kit.remote is None:
+            return _failed(MSG_NO_REMOTE)
+        return await kit.remote(str(target["remote"]), name, args if isinstance(args, dict) else {}, ctx)
+
+    async def _find_everywhere(self, args: dict, ctx: ToolContext, remotes: list[dict]) -> ToolResult:
+        """find_in_folder without a place, with folders on more than one computer: each
+        computer searches its own, and the model gets the answers one after the other."""
+        kit = self.kit
+        machines = list(dict.fromkeys(str(f["remote"]) for f in remotes))
+        shares = len(machines) + (1 if kit.here else 0)
+        part = replace(ctx, budget_chars=max(300, ctx.budget_chars // max(1, shares)))
+        results: list[ToolResult] = []
+        if kit.here:
+            results.append(await self.run_here(args, part))
+        for machine in machines:
+            if kit.remote is None:
+                results.append(_failed(MSG_NO_REMOTE))
+            else:
+                results.append(await kit.remote(machine, self.spec.name, args if isinstance(args, dict) else {}, part))
+        good = [r for r in results if r.ok]
+        if not good:
+            return results[0]
+        found = [r.summary for r in good if r.summary and r.summary != "Nothing found"]
+        return ToolResult(text="\n\n".join(r.text for r in results if r.text),
+                          summary="; ".join(found) if found else "Nothing found")
 
 
 async def _confirm(kit: FolderKit, ctx: ToolContext, question: str, *, delete: bool = False,
@@ -247,7 +339,7 @@ def _listing(kit: FolderKit, raw: Any) -> tuple[str, int, str]:
     return "\n".join(lines), len(rows), place.shown
 
 
-class ListFolderTool:
+class ListFolderTool(_Routed):
     """The tool ``list_folder``."""
 
     spec = ToolSpec(
@@ -266,7 +358,7 @@ class ListFolderTool:
     def describe(self, args: dict, done: bool) -> tuple[str, str]:
         return ("Looked in a folder" if done else "Looking in a folder"), _detail(_text_arg(args, _PATH_NAMES) or "")
 
-    async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def run_here(self, args: dict, ctx: ToolContext) -> ToolResult:
         try:
             body, count, shown = await asyncio.to_thread(_listing, self.kit, _text_arg(args, _PATH_NAMES))
         except wf.FolderError as exc:
@@ -291,7 +383,8 @@ def _looks_text(path: str) -> bool:
 def _search(kit: FolderKit, query: str, where: Any, scope: str) -> tuple[str, int]:
     places: list[wf.Located]
     if where is None or (isinstance(where, str) and not where.strip("/\\ .")):
-        places = [kit.locate(f["name"]) for f in kit.folders] if len(kit.folders) > 1 else [kit.locate("")]
+        here = kit.here
+        places = [kit.locate(f["name"]) for f in here] if len(here) > 1 else [kit.locate("")]
     else:
         places = [kit.locate(where)]
     pattern = "*" in query or "?" in query
@@ -359,7 +452,7 @@ def _search(kit: FolderKit, query: str, where: Any, scope: str) -> tuple[str, in
     return "\n".join(lines), len(names) + len(hits)
 
 
-class FindInFolderTool:
+class FindInFolderTool(_Routed):
     """The tool ``find_in_folder``."""
 
     spec = ToolSpec(
@@ -381,7 +474,7 @@ class FindInFolderTool:
         query = _text_arg(args, ("query", "q", "pattern", "words", "keywords", "search")) or ""
         return ("Searched your folders" if done else "Searching your folders"), _detail(query)
 
-    async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def run_here(self, args: dict, ctx: ToolContext) -> ToolResult:
         query = _text_arg(args, ("query", "q", "pattern", "words", "keywords", "search", "text", "name"))
         query = " ".join((query or "").split())[:200]
         if not query:
@@ -449,7 +542,7 @@ async def _document_text(kit: FolderKit, path: str, kind: str) -> tuple[str, str
     return value
 
 
-class OpenFileTool:
+class OpenFileTool(_Routed):
     """The tool ``open_file``."""
 
     spec = ToolSpec(
@@ -468,7 +561,7 @@ class OpenFileTool:
     def describe(self, args: dict, done: bool) -> tuple[str, str]:
         return ("Read a file" if done else "Reading a file"), _detail(_text_arg(args, _PATH_NAMES) or "")
 
-    async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def run_here(self, args: dict, ctx: ToolContext) -> ToolResult:
         raw = _text_arg(args, _PATH_NAMES)
         if not raw:
             return _failed('open_file needs a file, for example {"path": "' + self.kit.folders[0]["name"]
@@ -561,7 +654,7 @@ def _lines(text: str) -> int:
     return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
 
 
-class WriteFileTool:
+class WriteFileTool(_Routed):
     """The tool ``write_file``: a new text file, or all the text of one that exists."""
 
     spec = ToolSpec(
@@ -579,7 +672,7 @@ class WriteFileTool:
     def describe(self, args: dict, done: bool) -> tuple[str, str]:
         return ("Wrote a file" if done else "Writing a file"), _detail(_text_arg(args, _PATH_NAMES) or "")
 
-    async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def run_here(self, args: dict, ctx: ToolContext) -> ToolResult:
         raw = _text_arg(args, _PATH_NAMES)
         content = _text_arg(args, _TEXT_NAMES)
         if not raw or content is None:
@@ -638,7 +731,7 @@ async def _apply(kit: FolderKit, ctx: ToolContext, place: wf.Located, text: str,
                       step={"detail": _detail(place.shown), "change": change, "diff": diff})
 
 
-class EditFileTool:
+class EditFileTool(_Routed):
     """The tool ``edit_file``: one piece of text in a text file replaced by another."""
 
     spec = ToolSpec(
@@ -658,7 +751,7 @@ class EditFileTool:
     def describe(self, args: dict, done: bool) -> tuple[str, str]:
         return ("Edited a file" if done else "Editing a file"), _detail(_text_arg(args, _PATH_NAMES) or "")
 
-    async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def run_here(self, args: dict, ctx: ToolContext) -> ToolResult:
         raw = _text_arg(args, _PATH_NAMES)
         old_text = _text_arg(args, _OLD_NAMES)
         new_text = _text_arg(args, _NEW_NAMES)
@@ -732,7 +825,7 @@ def _move_check(kit: FolderKit, src_raw: str, dst_raw: str) -> tuple[wf.Located,
     return src, dst
 
 
-class MoveFileTool:
+class MoveFileTool(_Routed):
     """The tool ``move_file``: move or rename a file or a folder."""
 
     spec = ToolSpec(
@@ -752,7 +845,7 @@ class MoveFileTool:
         src, dst = _text_arg(args, _PATH_NAMES) or "", _text_arg(args, _TO_NAMES) or ""
         return ("Moved a file" if done else "Moving a file"), _detail(f"{src} → {dst}" if dst else src)
 
-    async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def run_here(self, args: dict, ctx: ToolContext) -> ToolResult:
         src_raw, dst_raw = _text_arg(args, _PATH_NAMES), _text_arg(args, _TO_NAMES)
         if not src_raw or not dst_raw:
             return _failed('move_file needs a path and where to, for example {"path": "Notes/a.txt", "to": '
@@ -804,7 +897,7 @@ def _delete_check(kit: FolderKit, raw: str) -> tuple[wf.Located, str]:
     return place, f"Delete {place.shown} ({_size(os.path.getsize(place.path))})?"
 
 
-class DeleteFileTool:
+class DeleteFileTool(_Routed):
     """The tool ``delete_file``: always asks; the deleted file is kept for undo."""
 
     spec = ToolSpec(
@@ -821,7 +914,7 @@ class DeleteFileTool:
     def describe(self, args: dict, done: bool) -> tuple[str, str]:
         return ("Deleted a file" if done else "Deleting a file"), _detail(_text_arg(args, _PATH_NAMES) or "")
 
-    async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def run_here(self, args: dict, ctx: ToolContext) -> ToolResult:
         raw = _text_arg(args, _PATH_NAMES)
         if not raw:
             return _failed('delete_file needs a path, for example {"path": "Notes/old.txt"}.', invalid=True)

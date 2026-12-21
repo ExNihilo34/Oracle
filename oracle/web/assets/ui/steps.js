@@ -8,6 +8,7 @@
 // safeUrl says it is http or https.
 import { icon as iconSvg } from '../icons.js';
 import { safeUrl } from '../markdown.js';
+import { T as REACH, isRemoteStep, remoteAnswers } from './reachstate.js';
 
 export const STEP_STATUSES = Object.freeze(['running', 'waiting', 'done', 'error', 'refused', 'stopped']);
 const STEP_ICONS = {
@@ -201,6 +202,8 @@ export function summaryParts(summary) {
 export function activeLabel(step) {
   if (step.status === 'waiting') {
     if (asksOnStep(step)) return FOLDER_WAITING;
+    // (A run on another machine's screen, Oracle 3.3: the answer is given in the chat.)
+    if (isRemoteStep(step)) return remoteAnswers(step) ? FOLDER_WAITING : REACH.waiting(step.remote);
     return step.kind === 'screen' ? SCREEN_WAITING : 'Waiting for your answer on the bar…';
   }
   const title = str(step.title).trim() || 'Using a tool';
@@ -531,7 +534,13 @@ export function stepLine(step) {
   if (failed && str(step.error).trim()) kids.push(el('div', { class: 'step-error' }, step.error));
   // (Another device gets the same words for the detail and the question of a typing step: once is enough.)
   if (status === 'waiting' && str(step.ask).trim() && str(step.ask).trim() !== str(step.detail).trim()) kids.push(el('div', { class: 'step-ask' }, step.ask));
-  if (status === 'waiting' && step.kind === 'screen') kids.push(el('div', { class: 'step-ask step-wait' }, SCREEN_WAITING));
+  if (status === 'waiting' && step.kind === 'screen') {
+    // On another machine's screen (Oracle 3.3) the person answers here, in the chat; the bar on
+    // that machine's own screen works too.
+    const answers = remoteAnswers(step);
+    kids.push(el('div', { class: 'step-ask step-wait' }, isRemoteStep(step) ? REACH.waiting(step.remote) : SCREEN_WAITING));
+    if (answers) kids.push(folderAsk(step, answers));
+  }
   if (step.kind === 'folder') {
     if (str(step.diff).trim() && (status === 'waiting' || status === 'done')) {
       const view = diffView(step.diff);

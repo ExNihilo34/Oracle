@@ -744,6 +744,17 @@ One set of chats on every machine ([SYNC.md](SYNC.md)). `sync.HomeSync` follows 
 answers. `gateway.homegate.HomeGate` is the home's end: requests from the tunnel (service "home")
 reach the gateway as the paired device made for that machine, never as local trust.
 
+## oracle/reach.py  (3.3)
+
+Working on the person's other machines ([REACH.md](REACH.md)). `ReachGate` is the end on the
+machine that is worked on: `start()` / `stop()`, `offer(user)` (`cluster.EngineHooks.reach`: the
+port, that machine's token, the folders, the screen), `forget(user)`, `forget_runs()`,
+`used_by()`. `Reach` is the end on the machine that runs the reply: `machines()`, `folders(taken)`,
+`clean_ids`, `in_use(chat)`, `runner(folders)` (`FolderKit.remote`), `undo(change)`, `arm` /
+`disarm` / `armed` / `gate(chat)`, `session(...)` and `tool(...)` (`RemoteScreenSession`,
+`RemoteComputerTool`), `stop(chat_id)`. `result_in` and `step_in` keep only well-formed fields of
+what the other machine sends.
+
 ## oracle/voice.py  (2.2)
 
 Voice typing. `Voice(root, temp_dir, settings=, hardware=, changed=, log_sink=, ...)`:
