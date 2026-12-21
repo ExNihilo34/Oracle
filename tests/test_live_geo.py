@@ -127,6 +127,11 @@ def test_a_saved_place_is_read_with_care() -> None:
     ("  Chicago,\n Illinois. ", "Chicago, Illinois"), (["Chicago", "Paris"], "Chicago"), ([], ""), (60601, "60601"),
     (None, ""), (True, ""), ({"city": "Chicago"}, ""), ("Chicago\x00Illinois", "Chicago Illinois"),
     (";Paris;", "Paris"),
+    # Quotation marks around the words are not part of the name; an apostrophe that belongs to it is.
+    ('"Central Park, New York"', "Central Park, New York"), ("“Big Ben, London”.", "Big Ben, London"),
+    ("'Yosemite'", "Yosemite"), ("‘60601’", "60601"), ("`Paris`", "Paris"), ("«Paris»", "Paris"),
+    ('"Paris', "Paris"), ('" Paris, "', "Paris"), ('""', ""), ("'s-Hertogenbosch", "'s-Hertogenbosch"),
+    ("O'Hare", "O'Hare"), ("Hawai'i", "Hawai'i"), ("'", "'"), ("Rock 'n' Roll Hall of Fame", "Rock 'n' Roll Hall of Fame"),
 ])
 def test_the_words_of_a_place_are_made_one_clean_line(given: object, sent: str) -> None:
     assert clean_place(given) == sent
@@ -1458,6 +1463,7 @@ async def test_a_code_the_users_country_does_not_have_is_looked_for_everywhere()
     place = await Geo(fetcher(web)).geocode("2000", country="US")
     assert (place.name, place.country_code, place.lat, place.timezone) == ("Sydney", "AU", -33.8698,
                                                                            "Australia/Sydney")
+    assert place.not_in == "US"  # (and the place says that it is not a code of the user's country)
     assert [(r["host"].split(".")[0], r["query"].get("countryCode") or r["query"].get("countrycodes") or
              r["path"].strip("/")) for r in web.requests] == [
         ("geocoding-api", "US"), ("nominatim", "us"), ("api", "us/2000"), ("geocoding-api", "v1/search"),
@@ -1548,6 +1554,233 @@ async def test_a_service_that_does_not_answer_is_not_a_code_that_does_not_exist(
     with pytest.raises(LiveError) as caught:
         await Geo(fetcher(gone)).geocode("10115", country="DE")
     assert caught.value.kind == "offline"
+
+
+# -- postal codes of the territories of the United States, and codes found abroad -------
+
+ADJUNTAS = osm_postcode("00601", 18.1691, -66.7324, city_district="Garzas", town="Adjuntas", county="Adjuntas",
+                        state="Puerto Rico", **{"ISO3166-2-lvl4": "US-PR"})
+ZIP_ADJUNTAS = zippopotam("00601", 18.1653, -66.7226, place="Adjuntas", state="Pr", country="Puerto Rico",
+                          abbreviation="PR")
+ZIP_SAIPAN = {"country": "Northern Mariana Islands", "country abbreviation": "MP", "post code": "96950", "places": [
+    {"place name": "Saipan", "longitude": "145.7408", "latitude": "15.1901", "state": "Mp", "state abbreviation": "69"},
+    {"place name": "Saipan", "longitude": "-145.755", "latitude": "15.182", "state": "Northern Mariana Islands ",
+     "state abbreviation": "MP"}]}
+SAIPAN = Place(name="Saipan", lat=15.1901, lon=145.7408, country="Northern Mariana Islands", country_code="MP",
+               kind="postcode", postcode="96950", source="zippopotam")
+# The map's 96950: a point in the Philippine Sea, 1,750 km west of Saipan, with no town or state to its name.
+ADRIFT = nominatim_row("96950", 17.4964, 129.6153, sort="postcode", addresstype="postcode", place_rank=21,
+                       address={"postcode": "96950", "country": "United States", "country_code": "us"})
+
+
+def asked_where(web: FakeNet) -> list[tuple[str, str]]:
+    """Who was asked about a code, and in which country: ("nominatim", "us"), ("api", "pr/00601")."""
+    return [(r["host"].split(".")[0], r["query"].get("countryCode") or r["query"].get("countrycodes") or
+             r["path"].strip("/")) for r in web.requests]
+
+
+def unnamed(row: dict[str, Any]) -> dict[str, Any]:
+    """The row as Open-Meteo sends those of Guam and American Samoa: with no "country" at all."""
+    return {key: value for key, value in row.items() if key != "country"}
+
+
+async def test_a_postal_code_of_puerto_rico_is_a_code_of_the_united_states() -> None:
+    """What a real PC showed: 00601 was "not found". The map has it, under the United States.
+    Open-Meteo lists no codes of the island, so a second witness is owed, and Zippopotam files
+    the island's codes under "pr": at "us/00601" there is nothing."""
+    web = cities().on(geo.NOMINATIM_SEARCH, [ADJUNTAS]).on(ZIPPOPOTAM, (404, "{}"))
+    web.on(ZIPPOPOTAM + "pr/00601", ZIP_ADJUNTAS)
+    place = await Geo(fetcher(web)).geocode("00601", country="US")
+    assert place == Place(name="Adjuntas", lat=18.1691, lon=-66.7324, region="Puerto Rico", country="United States",
+                          country_code="US", kind="postcode", postcode="00601", source="nominatim")
+    assert asked_where(web) == [("geocoding-api", "PR"), ("nominatim", "us"), ("api", "pr/00601")]
+    # It is the same code for somebody on the island, whose own country reads "PR", and for
+    # somebody whose country Oracle does not know.
+    for country in ("PR", "pr", ""):
+        assert await Geo(fetcher(web)).geocode("00601", country=country) == place, country
+    # The second witness is still owed: a code of the island it does not have is no code.
+    nobody = cities().on(geo.NOMINATIM_SEARCH, [ADJUNTAS]).on(ZIPPOPOTAM, (404, "{}"))
+    with pytest.raises(LiveError) as caught:
+        await Geo(fetcher(nobody)).geocode("00601", country="US")
+    assert caught.value.kind == "notfound"
+    assert [r["path"] for r in nobody.to("api.zippopotam.us")] == ["/pr/00601", "/pr/00601"]
+
+
+async def test_the_list_of_codes_calls_a_territory_its_own_state_and_that_is_left_out() -> None:
+    """Zippopotam's "state" of a code in Puerto Rico is "Pr", and one of Saipan's is the
+    territory's whole name again."""
+    web = cities().on(geo.NOMINATIM_SEARCH, []).on(ZIPPOPOTAM + "pr/00601", ZIP_ADJUNTAS)
+    place = await Geo(fetcher(web)).geocode("00601", country="US")
+    assert place == Place(name="Adjuntas", lat=18.1653, lon=-66.7226, country="Puerto Rico", country_code="PR",
+                          kind="postcode", postcode="00601", source="zippopotam")
+    assert place.label() == "Adjuntas, Puerto Rico"
+    second_first = {**ZIP_SAIPAN, "places": ZIP_SAIPAN["places"][::-1]}
+    web = cities().on(geo.NOMINATIM_SEARCH, []).on(ZIPPOPOTAM + "mp/96950", second_first)
+    place = await Geo(fetcher(web)).geocode("96950", country="US")
+    assert (place.name, place.region, place.label()) == ("Saipan", "", "Saipan, Northern Mariana Islands")
+    # A state that is a state stays.
+    web = cities().on(geo.NOMINATIM_SEARCH, []).on(ZIPPOPOTAM + "us/73301", zippopotam(
+        "73301", 30.3264, -97.7713, place="Austin", state="Texas"))
+    assert (await Geo(fetcher(web)).geocode("73301", country="US")).region == "Texas"
+
+
+async def test_a_point_the_map_can_put_in_no_town_or_state_is_nowhere() -> None:
+    """What a real PC showed: the map's 96950 is "96950, United States", in the open sea 1,750 km
+    west of Saipan. The map works a code's point out from whatever carries the code; where it
+    can name no town, county or state around the point, the point is not a place."""
+    web = cities().on(geo.NOMINATIM_SEARCH, [ADRIFT]).on(ZIPPOPOTAM, (404, "{}")).on(ZIPPOPOTAM + "mp/96950", ZIP_SAIPAN)
+    assert await Geo(fetcher(web)).geocode("96950", country="US") == SAIPAN
+    assert asked_where(web) == [("geocoding-api", "MP"), ("nominatim", "us"), ("api", "mp/96950")]
+    # With the list of codes out of reach there is no answer, and it is not "no such place".
+    down = cities().on(geo.NOMINATIM_SEARCH, [ADRIFT]).on(ZIPPOPOTAM, (503, ""))
+    with pytest.raises(LiveError) as caught:
+        await Geo(fetcher(down)).geocode("96950", country="US")
+    assert (caught.value.kind, caught.value.service) == ("failed", "zippopotam")
+    # A point in a state is a place, though the map names no town there.
+    web = cities().on(geo.NOMINATIM_SEARCH, [osm_postcode("60613", 41.9543, -87.6575, state="Illinois")])
+    web.on(ZIPPOPOTAM, {"places": []})
+    assert (await Geo(fetcher(web)).geocode("60613", country="US")).source == "nominatim"
+
+
+async def test_two_witnesses_have_to_mean_the_same_code() -> None:
+    """The map's point for a code Open-Meteo does not list is believed when the list of codes
+    has the code too. It has to have it in the same part of the world: a point of the map's
+    hundreds of kilometres from the code's town is not the code's (one stray entry on the map
+    moves it that far), and the town of the list of codes is the answer."""
+    stray = osm_postcode("96950", 13.5139, 144.8394, village="Dededo", state="Guam",  # (210 km from Saipan)
+                         **{"ISO3166-2-lvl4": "US-GU"})
+    web = cities().on(geo.NOMINATIM_SEARCH, [stray]).on(ZIPPOPOTAM + "mp/96950", ZIP_SAIPAN)
+    assert await Geo(fetcher(web)).geocode("96950", country="US") == SAIPAN
+    near = osm_postcode("96950", 15.2123, 145.7545, village="Garapan", state="Northern Mariana Islands",
+                        **{"ISO3166-2-lvl4": "US-MP"})
+    web = cities().on(geo.NOMINATIM_SEARCH, [near]).on(ZIPPOPOTAM + "mp/96950", ZIP_SAIPAN)
+    place = await Geo(fetcher(web)).geocode("96950", country="US")
+    assert (place.name, place.lat, place.region, place.source) == ("Garapan", 15.2123, "Northern Mariana Islands",
+                                                                   "nominatim")
+
+
+async def test_a_territory_open_meteo_knows_only_by_two_letters_gets_its_name() -> None:
+    """Open-Meteo has 96799 as Pago Pago, with the time zone, under the country "AS" and with no
+    country's name. The map's point for the code is in the next village, 2 km on."""
+    pago_pago = unnamed(om_row("Pago Pago", -14.27806, -170.7025, country_code="AS", admin1="Eastern District",
+                               timezone="Pacific/Pago_Pago", population=11_500, postcodes=("96799",),
+                               feature_code="PPLC"))
+    web = cities().on(geo.OPEN_METEO_GEOCODE, lambda request: {"results": [pago_pago]}
+                      if request["query"].get("countryCode") == "AS" else NOBODY_HOME)
+    web.on(geo.NOMINATIM_SEARCH, [osm_postcode("96799", -14.2998, -170.6997, village="Faganeanea",
+                                               municipality="Ituʻau County", county="Eastern District",
+                                               state="American Samoa", **{"ISO3166-2-lvl4": "US-AS"})])
+    place = await Geo(fetcher(web)).geocode("96799", country="US")
+    assert place == Place(name="Pago Pago", lat=-14.2998, lon=-170.6997, region="Eastern District",
+                          country="American Samoa", country_code="AS", timezone="Pacific/Pago_Pago", kind="postcode",
+                          postcode="96799", source="nominatim")
+    assert asked_where(web) == [("geocoding-api", "AS"), ("nominatim", "us")]
+    # By its name the town is in American Samoa too, not in "AS".
+    web = cities({"Pago Pago": [pago_pago]})
+    assert (await Geo(fetcher(web)).geocode("Pago Pago")).label() == "Pago Pago, Eastern District, American Samoa"
+    # (Two letters that are no territory's stay two letters.)
+    assert geo._open_meteo_place(unnamed(om_row("Example", 1.0, 1.0, country_code="ZZ"))).label() == "Example, ZZ"  # type: ignore[union-attr]
+
+
+GUAM = [unnamed(om_row(name, lat, lon, country_code="GU", admin1=district, timezone="Pacific/Guam", population=people,
+                       postcodes=codes, feature_code=sort))
+        for name, lat, lon, district, people, codes, sort in (
+            ("Mongmong-Toto-Maite Village", 13.46857, 144.78214, "Mongmong-Toto-Maite Municipality", 6_825,
+             ("96910",), "PPLA"),
+            ("Agana Heights Village", 13.46559, 144.74796, "Agana Heights", 3_940, ("96910", "96919"), "PPLA"),
+            ("Hagåtña", 13.47567, 144.74886, "Hagatna", 1_051, ("96910", "96932 PO BOX"), "PPLC"),
+            ("Hagåtña Village", 13.47279, 144.75803, "Hagatna", 1_051, ("96910", "96932 PO BOX"), "PPL"))]
+
+
+async def test_a_code_open_meteo_lists_under_several_towns_is_the_town_the_others_name() -> None:
+    """What a real PC showed: Open-Meteo has 96910 under ten villages of Guam, the largest first,
+    and Oracle 3.4.0 said "Mongmong-Toto-Maite Village". The map and the list of codes both say
+    whose code it is: Hagåtña's, the capital, sixth of the ten."""
+    def guam() -> FakeNet:
+        return cities().on(geo.OPEN_METEO_GEOCODE, lambda request: {"results": GUAM}
+                           if request["query"].get("countryCode") == "GU" else NOBODY_HOME)
+
+    web = guam().on(geo.NOMINATIM_SEARCH, [osm_postcode("96910", 13.4736, 144.7522, town="Hagåtña",
+                                                        county="Hagåtña Municipality", state="Guam",
+                                                        **{"ISO3166-2-lvl4": "US-GU"})])
+    place = await Geo(fetcher(web)).geocode("96910", country="US")
+    assert place == Place(name="Hagåtña", lat=13.4736, lon=144.7522, region="Hagatna", country="Guam",
+                          country_code="GU", timezone="Pacific/Guam", kind="postcode", postcode="96910",
+                          source="nominatim")
+    assert place.label() == "Hagåtña, Hagatna, Guam"
+    assert asked_where(web) == [("geocoding-api", "GU"), ("nominatim", "us")]
+    # The list of codes writes "Hagatna" and has it 5 km from the centre: the same town.
+    web = guam().on(geo.NOMINATIM_SEARCH, []).on(ZIPPOPOTAM + "gu/96910", zippopotam(
+        "96910", 13.4443, 144.7863, place="Hagatna", state="Gu", country="Guam", abbreviation="GU"))
+    place = await Geo(fetcher(web)).geocode("96910", country="US")
+    assert (place.name, place.lat, place.lon, place.source) == ("Hagåtña", 13.4443, 144.7863, "zippopotam")
+    # With nobody to say which, it is the first of them, as before.
+    alone = await Geo(fetcher(guam())).geocode("96910", country="US")
+    assert (alone.name, alone.lat, alone.source) == ("Mongmong-Toto-Maite Village", 13.46857, "open-meteo")
+    # A town of the list that nobody names does not take a point from far away.
+    web = guam().on(geo.NOMINATIM_SEARCH, [osm_postcode("96910", 13.5139, 144.8394, village="Dededo", state="Guam",
+                                                        **{"ISO3166-2-lvl4": "US-GU"})])
+    place = await Geo(fetcher(web)).geocode("96910", country="US")
+    assert (place.name, place.lat, place.source) == ("Mongmong-Toto-Maite Village", 13.46857, "open-meteo")
+
+
+@pytest.mark.parametrize(("code", "letters"), [
+    ("00601", "PR"), ("00795", "PR"), ("00901", "PR"), ("00999", "PR"), ("00802", "VI"), ("00851", "VI"),
+    ("96799", "AS"), ("96910", "GU"), ("96932", "GU"), ("96950", "MP"), ("96952", "MP"),
+    # Not theirs: the codes of New York and Hawaii next to them, the ones of Palau, Micronesia
+    # and the Marshall Islands between them, and a code of another length.
+    ("00501", ""), ("00599", ""), ("01001", ""), ("96798", ""), ("96801", ""), ("96939", ""), ("96941", ""),
+    ("96960", ""), ("60601", ""), ("0060", ""), ("006010", ""), ("٠٠٦٠١", ""), ("", "")])
+def test_which_codes_belong_to_a_territory(code: str, letters: str) -> None:
+    assert geo._territory(code) == letters
+
+
+@pytest.mark.parametrize("country", ["PR", "VI", "GU", "AS", "MP", "gu"])
+async def test_somebody_in_a_territory_has_the_codes_of_the_united_states(country: str) -> None:
+    web = chicago_codes("60601")
+    place = await Geo(fetcher(web)).geocode("60601", country=country)
+    assert (place.name, place.not_in) == ("Chicago", "")
+    assert web.requests[0]["query"]["countryCode"] == "US"
+    assert [r["path"] for r in web.to("api.zippopotam.us")] == ["/us/60601"]
+
+
+async def test_a_code_found_only_abroad_says_whose_code_it_is_not() -> None:
+    """What a real PC showed: there is no code 12346 in the United States, and "the weather in
+    12346" was the weather of a village in Ukraine without a word about it. The place says
+    that it was found abroad (``Place.not_in``), and the tools pass that on."""
+    ukraine = osm_postcode("12346", 50.3772, 28.7488, municipality="Oliivka Rural Hromada", county="Zhytomyr Raion",
+                           state="Zhytomyr Oblast", country="Ukraine", country_code="ua")
+    sweden = osm_postcode("123 46", 59.2369, 18.0911, city="Stockholm", state="Stockholm County", country="Sweden",
+                          country_code="se")
+    web = cities().on(geo.NOMINATIM_SEARCH, lambda request: [ukraine, sweden]
+                      if request["query"].get("countrycodes", "ua") == "ua" else []).on(ZIPPOPOTAM, (404, "{}"))
+    place = await Geo(fetcher(web)).geocode("12346", country="US")
+    assert place == Place(name="Oliivka Rural Hromada", lat=50.3772, lon=28.7488, region="Zhytomyr Oblast",
+                          country="Ukraine", country_code="UA", kind="postcode", postcode="12346", source="nominatim",
+                          not_in="US")
+    assert asked_where(web) == [("geocoding-api", "US"), ("nominatim", "us"), ("api", "us/12346"),
+                                ("geocoding-api", "v1/search"), ("nominatim", "search")]
+    # It belongs to that one answer: a place that is saved does not carry it.
+    assert "not_in" not in place.as_dict()
+    assert Place.from_dict({**place.as_dict(), "not_in": "US"}) == replace(place, not_in="")
+    # At home, and for somebody whose country is not known, it is simply the code.
+    for country in ("UA", ""):
+        assert (await Geo(fetcher(web)).geocode("12346", country=country)).not_in == "", country
+    # A territory is not abroad for an American: also not with a code that is found there only
+    # when every country is asked (one that Oracle's table of their codes does not have).
+    island = cities().on(geo.NOMINATIM_SEARCH, []).on(ZIPPOPOTAM + "pr/00601", ZIP_ADJUNTAS)
+    assert (await Geo(fetcher(island)).geocode("00601", country="US")).not_in == ""
+    dededo = unnamed(om_row("Dededo Village", 13.5139, 144.8394, country_code="GU", timezone="Pacific/Guam",
+                            population=44_943, postcodes=("96933",)))
+    island = cities().on(geo.OPEN_METEO_GEOCODE, lambda request: NOBODY_HOME if "countryCode" in request["query"]
+                         else {"results": [dededo]})
+    place = await Geo(fetcher(island)).geocode("96933", country="US")
+    assert (place.label(), place.not_in) == ("Dededo Village, Guam", "")
+    # An American code is abroad for a German.
+    web = cities().on(geo.NOMINATIM_SEARCH, lambda request: [osm_postcode("60613", 41.9543, -87.6575)]
+                      if request["query"].get("countrycodes", "us") == "us" else [])
+    web.on(ZIPPOPOTAM, (404, "{}")).on(ZIPPOPOTAM + "us/60613", zippopotam("60613", 41.9530, -87.6600))
+    assert (await Geo(fetcher(web)).geocode("60613", country="DE")).not_in == "DE"
 
 
 # -- a state named as if it were a town ---------------------------------------------

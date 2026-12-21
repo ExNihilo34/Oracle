@@ -547,12 +547,23 @@ def _name(text: object, limit: int = 100) -> str:
     return " ".join(str(text or "").split())[:limit]
 
 
-def _whole_note(place: Place, this: str, other: str = "name a town for another part of it") -> str:
-    """The line that says something larger than a town was asked for, and what answers for it
-    ("" for any other place). A state is answered by its largest city: "(Florida is a whole
-    region, not one town. This is the weather in Jacksonville, its largest city; name a town for
-    another part of it.)". A country is answered by its capital, or by a point in its middle
-    when Oracle knows no capital for it."""
+def _place_note(place: Place, this: str, other: str = "name a town for another part of it") -> str:
+    """The line that says a place is not quite what was asked for ("" for any other place).
+
+    Something larger than a town was asked for: a state is answered by its largest city
+    ("(Florida is a whole region, not one town. This is the weather in Jacksonville, its largest
+    city; name a town for another part of it.)"), a country by its capital, or by a point in its
+    middle when Oracle knows no capital for it.
+
+    A postal code was asked for that the user's own country does not have, and another country
+    does (``Place.not_in``): the answer is for that one, and a mistyped code is likelier than a
+    question about a village on the other side of the world."""
+    if place.not_in and place.postcode:
+        code, country = _name(place.postcode, 16), _name(place.country or place.country_code, 60)
+        if geo_mod.with_article(country) != country:
+            country = f"the {country}"  # ("in the Netherlands")
+        return (f"(There is no postal code {code} in the user's own country. This is {code} in {country}; if "
+                "another place was meant, the name of its town will find it.)")
     sort = geo_mod.whole(place)
     if not sort:
         return ""
@@ -563,6 +574,11 @@ def _whole_note(place: Place, this: str, other: str = "name a town for another p
     if sort == "country":
         return f"({called} is a whole country or region, not one town. {this} {town}, its capital; {other}.)"
     return f"({called} is a whole region, not one town. {this} {town}, its largest city; {other}.)"
+
+
+def _how_far(spot: maps_mod.Spot) -> float:
+    """The key that sorts places the nearest first."""
+    return spot.distance_km
 
 
 def _strip_here(words: str) -> str:
@@ -716,9 +732,9 @@ def weather_lines(found: weather_mod.Weather, units: Units, *, days: int, rough:
     lines = [f"Weather for {_label(found.place)} (from {service}{when})"]
     if rough:
         lines.append("(This is where the user's internet connection is: the user's town, roughly.)")
-    whole = _whole_note(found.place, "This is the weather in")
-    if whole:
-        lines.append(whole)
+    note = _place_note(found.place, "This is the weather in")
+    if note:
+        lines.append(note)
     if found.now is not None:
         lines.append(_weather_now(found.now, units))
     if found.air is not None:
@@ -774,7 +790,8 @@ class GetWeatherTool(_LiveTool):
                      "for where the user is."),
         parameters={"type": "object", "properties": {
             "place": {"type": "string",
-                      "description": "A city, address or postal code, for example Paris or 60601."},
+                      "description": ("A city, landmark, address or postal code, for example Paris, 60601 or "
+                                      '"Big Ben, London".')},
             "days": {"type": "integer", "description": "Days of forecast, 1 to 10. Default 3."}},
             "required": []},
         kind="weather")
@@ -863,7 +880,8 @@ class FindPlacesTool(_LiveTool):
             "what": {"type": "string",
                      "description": "What to look for, for example coffee, pharmacy, sushi restaurant, Costco."},
             "near": {"type": "string",
-                     "description": "A city, address or postal code. Leave out for where the user is."}},
+                     "description": ("A city, landmark, address or postal code. Leave out for where the user "
+                                     "is.")}},
             "required": ["what"]},
         kind="places")
 
@@ -897,10 +915,14 @@ class FindPlacesTool(_LiveTool):
             # A name nothing nearby has may be a sight in another town, or a part of this one.
             elsewhere = None if found.kind else await self._elsewhere(what, centre)
             if elsewhere is None:
-                whole = _whole_note(centre, "The search was around the center of")
-                return self._nothing(nothing + (f" {clean_name(whole, 300)}" if whole else ""), "Nothing found")
+                note = _place_note(centre, "The search was around the center of")
+                return self._nothing(nothing + (f" {clean_name(note, 300)}" if note else ""), "Nothing found")
             return self._far(elsewhere, centre, asked, where, origin, units, found.radius_km, ctx)
-        spots = sorted(found.spots, key=lambda spot: spot.distance_km)
+        # What is called just what was asked for comes first (``Nearby.exact``), and each group
+        # the nearest first. Around Times Square a row of hotels named after Central Park stands
+        # nearer than the park: by distance alone the park was the last line of eight.
+        just = min(found.exact, len(found.spots))
+        spots = sorted(found.spots[:just], key=_how_far) + sorted(found.spots[just:], key=_how_far)
         rough = self._rough(own)
         sources = _Sources(ctx)
         town = _name(centre.town(), 60).casefold()
@@ -911,11 +933,15 @@ class FindPlacesTool(_LiveTool):
             n = sources.add(page, spot.name) if page else 0
             rows.append(_spot_line(f"[{n}]" if n else "-", spot, units, far=far))
         count = len(rows)
+        mixed = 0 < just < count  # (some are called just that and some only have the words)
         if found.sample:
             told = (f"{_plural(count, 'place')} out of those within {_distance(found.radius_km, units)}; there may "
                     "be nearer ones")
-        elif found.picked or (found.more and 0 < found.exact < count):
+        elif found.picked:
             told = f"{_plural(count, 'place')} found, nearest first"
+        elif mixed:
+            told = f"{_plural(count, 'place')} found" if found.more else \
+                f"{_plural(count, 'place')} within {_distance(found.radius_km, units)}"
         elif found.more:
             told = f"the {count} nearest, all within {_distance(spots[-1].distance_km, units)}" if count > 1 else \
                 "the nearest one"
@@ -933,15 +959,17 @@ class FindPlacesTool(_LiveTool):
         elif found.picked:
             head.append("(Picked by what each place's entry on the map says: its name, cuisine, diet tags or brand. "
                         "Places the map does not describe that way are missing.)")
-        elif found.more and 0 < found.exact < count:
-            head.append("(Every place found that is called just that is here. Of the ones that only have the words "
-                        "in their name these are the nearest; there are more.)")
+        elif mixed:
+            front = "The first one is called just that." if just == 1 else \
+                f"The first {just} are called just that, nearest first."
+            head.append(f"({front} The others only have the words in their name; they are listed nearest first"
+                        f"{', and there are more of them' if found.more else ''}.)")
         if rough:
             head.append(f"(Oracle knows the user's place only roughly, so distances are from the center of "
                         f"{_name(centre.town(), 60)}.)")
-        whole = _whole_note(centre, "These are around the center of")
-        if whole:
-            head.append(whole)
+        note = _place_note(centre, "These are around the center of")
+        if note:
+            head.append(note)
         closing = _PLACES_CLOSE.format(origin=origin)
         first = next((int(row[1:row.index("]")]) for row in rows if row.startswith("[")), 0)
         body = _fit(head + rows, ctx.budget_chars - len(closing) - 120)
@@ -1093,9 +1121,9 @@ class GetDirectionsTool(_LiveTool):
                          f"at the center of {_name(first.town(), 60)}. "
                          f"{'An' if home else 'A start'} address makes it exact.)")
         for end, this in ((origin, "The route starts in"), (destination, "The route goes to")):
-            whole = _whole_note(end, this)
-            if whole:
-                lines.append(whole)
+            note = _place_note(end, this)
+            if note:
+                lines.append(note)
         time_note = " without traffic" if mode == "drive" else ""
         lines.append(f"Distance: {_distance(route.metres / 1000, units)}. Time: about {_duration(route.seconds)}"
                      f"{time_note}.")
@@ -1238,14 +1266,14 @@ class GetTimeTool(_LiveTool):
                     f"({_offset_text(now.utcoffset())}).")
             return ToolResult(text=text, summary=_clock(now))
         zone, called = zone_named(words)
-        label, whole = called, ""
+        label, note = called, ""
         if zone is None:
             place, _own, problem = await self._place(words)
             if place is None:
                 return problem  # type: ignore[return-value]
-            whole = _whole_note(place, "This is the time in", "another part of it can be in another time zone")
+            note = _place_note(place, "This is the time in", "another part of it can be in another time zone")
             if geo_mod.whole(place) == "country" and place.country_code not in geo_mod.SEVERAL_CLOCKS:
-                whole = ""  # (one clock for the whole country: the capital's time is the answer)
+                note = ""  # (one clock for the whole country: the capital's time is the answer)
             name = place.timezone if geo_mod.zone(place.timezone) is not None else \
                 await kit.live.geo.timezone_of(place)
             zone = geo_mod.zone(name)
@@ -1260,8 +1288,8 @@ class GetTimeTool(_LiveTool):
         gap = _gap_text(there.utcoffset() or timedelta(0), now.utcoffset() or timedelta(0))
         body = (f"In {label} it is {_clock(there)} on {texts.date_text(there.date())} ({extra}). That is {gap} "
                 f"({_clock(now)} on {texts.date_text(now.date())}).")
-        if whole:
-            body += "\n" + whole
+        if note:
+            body += "\n" + note
         text = wrap_untrusted(LABEL, body) + "\nThis comes from the computer's clock and the time zone tables."
         return ToolResult(text=text, summary=f"{_clock(there)}, {_day(there.date())}")
 

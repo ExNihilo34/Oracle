@@ -61,6 +61,7 @@ NEAR_FACTOR = 20  # a near place wins over a far one of the same name up to this
 BIG_TOWN = 100_000  # people: a town this big can be meant by its name in another language
 NAMESAKE_TOWN = 20_000  # people: a town of a state's name this big can be meant instead of the state
 CODE_TOWN_KM = 5.0  # a postal code's own point this close to the centre of a town is in that town
+CODE_AGREE_KM = 100.0  # two services that put a postal code this close together mean the same code
 SMALL_TOWN = 10_000  # people: a smaller place far from the user can share its name with a landmark
 SAME_SPOT_KM = 30.0  # two services that put a name this close together mean the same place
 NEXT_DOOR_KM = 5.0  # this close to a place, a thing is in its time zone
@@ -257,6 +258,7 @@ _COORDS = re.compile(r"\s*\(?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?\s*([NSns])?\s*[,;
 # A postal code of digits only ("60601", "60601-1234", "2000", "110001"): which country it is in
 # can't be told from the code, so the user's country decides.
 _DIGIT_CODE = re.compile(r"(\d{4,6})(?:-\d{4})?")
+_QUOTED = re.compile("'(.+)'|‘(.+)’|`(.+)`|«(.+)»|‹(.+)›")
 _METRO = re.compile(r"\s+metropolitan\s+area$", re.IGNORECASE)
 _HOUSE = re.compile(r"\d+[a-z]?\s+\S|\S\s+\d+[a-z]?$|\d+\s*(?:st|nd|rd|th)\b", re.IGNORECASE)
 # A street by its last word ("Baker Street", "5th Ave", "Hauptstraße") or its first ("Rue de Rivoli").
@@ -288,6 +290,7 @@ class Place:
     detail: str = ""  # the street address of a landmark or address
     source: str = ""  # the id of the service that found it
     instead_of: str = ""  # the state or country that was asked for, when this is its largest city or capital
+    not_in: str = ""  # the user's country (two letters), when a postal code is no code there and was found abroad
 
     def label(self) -> str:
         """"Chicago, Illinois, United States": the names from small to large, none twice."""
@@ -303,7 +306,10 @@ class Place:
         return self.locality or self.name
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        """The place as it is saved (without ``not_in``, which belongs to one answer)."""
+        saved = asdict(self)
+        del saved["not_in"]
+        return saved
 
     @classmethod
     def from_dict(cls, raw: object) -> Place | None:
@@ -358,6 +364,12 @@ def clean_place(text: object) -> str:
     if isinstance(text, (int, float)) and not isinstance(text, bool):
         text = str(text)
     out = _one_line(text, MAX_PLACE_CHARS).strip(" ,;.")
+    # Quotation marks around the words (a model's, or copied with them) are not part of a name.
+    # One apostrophe at one end can be ("'s-Hertogenbosch"): only a pair of those is taken off.
+    out = out.strip('"“”„').strip(" ,;.")
+    pair = _QUOTED.fullmatch(out)
+    if pair is not None:
+        out = next(inner for inner in pair.groups() if inner is not None).strip(" ,;.")
     return out
 
 
@@ -498,10 +510,14 @@ class Geo:
         found = _DIGIT_CODE.fullmatch(query)
         code = found.group(1) if found is not None else query
         home = country.upper() if re.fullmatch(r"[A-Za-z]{2}", country or "") else ""
+        if home in _US_TERRITORIES:  # (Puerto Rico's codes are codes of the United States, and so the other way)
+            home = "US"
         errors: list[LiveError] = []
         place = await self._code_in(code, home, errors)
         if place is None and home and not errors:
             place = await self._code_in(code, "", errors)
+            if place is not None and place.country_code not in ("", home, *(_US_TERRITORIES if home == "US" else ())):
+                place = replace(place, not_in=home)  # (the answer says so: see ``Place.not_in``)
         if place is None and errors:
             raise _worst(errors)  # (somebody did not answer: that is not "no such place")
         return place
@@ -511,17 +527,24 @@ class Geo:
         its time zone come from Open-Meteo, which knows the codes of some countries but puts
         each at the centre of its town (14 km off in the north of Chicago). The code's own
         point comes from OpenStreetMap; where that is missing or lies in another town (it has
-        a few such), from Zippopotam. Without either, the centre of the town it is."""
-        town: Place | None = None
-        reach = CODE_TOWN_KM
+        a few such), from Zippopotam. Without either, the centre of the town it is.
+
+        The codes of Puerto Rico and the other territories of the United States are codes of
+        the United States to the people who use them and to the map. Open-Meteo and Zippopotam
+        file them under the territory ("us/00601" is not there, "pr/00601" is)."""
+        towns: list[tuple[Place, float]] = []  # the towns Open-Meteo lists for the code, and how far each reaches
         listed = False  # Open-Meteo answered: it knows the code or it does not
+        territory = _territory(code) if country == "US" else ""
         try:
-            rows = [r for r in await self._open_meteo_rows(code, country) if code in (r.get("postcodes") or ())]
-            town = _open_meteo_place(rows[0], kind="postcode", postcode=code) if rows else None
-            reach = _town_reach(rows[0]) if rows else reach
+            for row in await self._open_meteo_rows(code, territory or country):
+                listed_here = _open_meteo_place(row, kind="postcode", postcode=code) \
+                    if code in (row.get("postcodes") or ()) else None
+                if listed_here is not None:
+                    towns.append((listed_here, _town_reach(row)))
             listed = True
         except LiveError as exc:
             errors.append(exc)
+        town = towns[0][0] if towns else None
         where = country or (town.country_code if town is not None else "")
         waiting: Place | None = None  # the map's point for a code that needs a second witness
         for find in (self._code_by_nominatim, self._code_by_zippopotam):
@@ -542,12 +565,22 @@ class Geo:
                 if listed and waiting is None and spot.source == "nominatim" and spot.country_code == "US":
                     waiting, where = spot, "US"
                     continue
+                # The two have to mean the same code. The map works a code's point out from
+                # whatever carries the code, and one stray entry moves it a long way; the list
+                # of codes knows the town. Far from that town, the map's point is not the code's.
+                if waiting is not None and haversine_km(waiting.lat, waiting.lon, spot.lat, spot.lon) > CODE_AGREE_KM:
+                    return spot
                 return waiting or spot
-            far = haversine_km(town.lat, town.lon, spot.lat, spot.lon)
+            # Open-Meteo can list one code under several towns, the largest first (96910 is ten
+            # villages of Guam there, and Hagåtña the sixth): the one this service names for the
+            # code is the code's town.
+            meant, reach = next(((listed_here, km) for listed_here, km in towns if _norm(listed_here.name) in names),
+                                towns[0])
+            far = haversine_km(meant.lat, meant.lon, spot.lat, spot.lon)
             # A point under the town's own name counts as far out as a town of that size
             # reaches (GeoNames puts 00501 of Holtsville, New York, 36 km east of Holtsville).
-            if far <= CODE_TOWN_KM or (_norm(town.name) in names and far <= reach):
-                return replace(town, lat=spot.lat, lon=spot.lon, source=spot.source)
+            if far <= CODE_TOWN_KM or (_norm(meant.name) in names and far <= reach):
+                return replace(meant, lat=spot.lat, lon=spot.lon, source=spot.source)
         return town or waiting
 
     async def _code_by_nominatim(self, code: str, country: str) -> tuple[Place | None, set[str]]:
@@ -563,27 +596,37 @@ class Geo:
                 continue
             address = row.get("address") if isinstance(row.get("address"), dict) else {}
             names = {_norm(value) for key, value in address.items()
-                     if key not in _NOT_TOWN_KEYS and not str(key).startswith("ISO")}
-            return place, names - {""}
+                     if key not in _NOT_TOWN_KEYS and not str(key).startswith("ISO")} - {""}
+            if not names and not place.region:
+                # The map works a code's point out from whatever carries the code. A point it can
+                # put in no town, county or state is nowhere (96950 of Saipan: in the open sea).
+                continue
+            return place, names
         return None, set()
 
     async def _code_by_zippopotam(self, code: str, country: str) -> tuple[Place | None, set[str]]:
-        """The same from Zippopotam (GeoNames' list of postal codes), which needs the country."""
+        """The same from Zippopotam (GeoNames' list of postal codes), which needs the country,
+        and for a code of a territory of the United States the territory."""
         if not country:
             return None, set()
+        if country.upper() == "US":
+            country = _territory(code) or country
         obj = await self._net.get_json("zippopotam", ZIPPOPOTAM.format(country=country.lower(), code=code),
                                        ttl=GEOCODE_TTL, max_bytes=200_000)
         rows = obj.get("places") if isinstance(obj, dict) else None
         rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
         names = {_norm(row.get("place name")) for row in rows} - {""}
+        whole_name = _one_line(obj.get("country"), 80) if isinstance(obj, dict) else ""
+        letters = (_code(obj.get("country abbreviation")) if isinstance(obj, dict) else "") or country.upper()
         for row in rows:
             lat, lon = _number(row.get("latitude")), _number(row.get("longitude"))
             name = _one_line(row.get("place name"), 80)
             if lat is None or lon is None or not _on_earth(lat, lon) or not name:
                 continue
-            return Place(name=name, lat=lat, lon=lon, region=_one_line(row.get("state"), 80),
-                         country=_one_line(obj.get("country"), 80),
-                         country_code=_code(obj.get("country abbreviation")) or country.upper(),
+            state = _one_line(row.get("state"), 80)
+            if _norm(state) in (letters.lower(), _norm(whole_name)):
+                state = ""  # (a territory has no states: the list says "Pr" for Puerto Rico's)
+            return Place(name=name, lat=lat, lon=lon, region=state, country=whole_name, country_code=letters,
                          kind="postcode", postcode=code, source="zippopotam"), names
         return None, set()
 
@@ -1003,6 +1046,24 @@ def _worst(errors: list[LiveError]) -> LiveError:
 def _code(value: object) -> str:
     code = _one_line(value, 3).upper()
     return code if re.fullmatch(r"[A-Z]{2}", code) else ""
+
+
+# The territories of the United States that have its postal codes (Open-Meteo gives some of them
+# no name, only the two letters), and which of its five-digit codes are theirs. (The codes between
+# Guam's and the Northern Marianas' belong to countries of their own, Palau and Micronesia.)
+_TERRITORY_NAMES = {"PR": "Puerto Rico", "VI": "U.S. Virgin Islands", "GU": "Guam", "AS": "American Samoa",
+                    "MP": "Northern Mariana Islands"}
+_US_TERRITORIES = frozenset(_TERRITORY_NAMES)
+_TERRITORY_CODES = ((600, 799, "PR"), (800, 899, "VI"), (900, 999, "PR"), (96799, 96799, "AS"),
+                    (96910, 96932, "GU"), (96950, 96952, "MP"))
+
+
+def _territory(code: str) -> str:
+    """The territory of the United States a postal code belongs to ("PR"), or "" for any other
+    code."""
+    if len(code) != 5 or not (code.isascii() and code.isdigit()):
+        return ""
+    return next((letters for first, last, letters in _TERRITORY_CODES if first <= int(code) <= last), "")
 
 
 def _town_reach(row: dict) -> float:
@@ -1560,8 +1621,9 @@ def _open_meteo_place(row: dict, *, kind: str = "city", postcode: str = "") -> P
     if str(row.get("feature_code") or "").startswith("PPL"):
         # (Open-Meteo calls the city of Billings, Montana, "Billings Metropolitan Area".)
         name = _METRO.sub("", name) or name
+    letters = _code(row.get("country_code"))
     return Place(name=name, lat=lat, lon=lon, region=_one_line(row.get("admin1"), 80),
-                 country=_one_line(row.get("country"), 80), country_code=_code(row.get("country_code")),
+                 country=_one_line(row.get("country"), 80) or _TERRITORY_NAMES.get(letters, ""), country_code=letters,
                  timezone=tz, kind=kind, postcode=postcode, source="open-meteo")
 
 

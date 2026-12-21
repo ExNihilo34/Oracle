@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -854,28 +855,58 @@ async def test_every_line_names_its_town_when_a_place_is_in_another_one() -> Non
     assert inside(alone).split("\n")[1] == "- Example Diner (restaurant), 0.2 mi N: 1 Main Street."
 
 
-async def test_a_name_that_other_places_only_contain_says_how_the_list_was_made() -> None:
-    """"Central Park" near a row of hotels called "... Central Park": the park is in the list
-    although the hotels are nearer, so "the 3 nearest" would not be true."""
+async def test_a_place_called_just_what_was_asked_for_comes_before_the_ones_that_only_have_the_words() -> None:
+    """What a real PC showed: "Central Park" near Times Square, where a row of hotels is called
+    "... Central Park". By distance alone the park was the last line of eight, and "the 8
+    nearest" was not true either: the park is in the list although others are nearer."""
     spots = [Spot(name="Hotel Central Park", kind="hotel", lat=0, lon=0, distance_km=0.2, heading=0.0, osm="node/1"),
              Spot(name="Central Park", kind="park", lat=0, lon=0, distance_km=1.5, heading=0.0, osm="relation/2"),
              Spot(name="Central Park Cafe", kind="cafe", lat=0, lon=0, distance_km=0.4, heading=0.0, osm="node/3")]
-    world = _places_world(Nearby(spots=[spots[1], spots[0], spots[2]], radius_km=8.3, words="central park", exact=1,
+    world = _places_world(Nearby(spots=[spots[1], spots[2], spots[0]], radius_km=8.3, words="central park", exact=1,
                                  more=True))
     result = await run_live(FindPlacesTool, live_kit(world, exact=True), {"what": "Central Park"})
     assert inside(result).split("\n") == [
-        '"Central Park" near Chicago, Illinois, United States (OpenStreetMap; 3 places found, nearest first)',
-        "(Every place found that is called just that is here. Of the ones that only have the words in their name "
-        "these are the nearest; there are more.)",
-        "[1] Hotel Central Park, 0.1 mi N.",  # (a name that says what the place is needs no "(hotel)")
-        "[2] Central Park Cafe, 0.2 mi N.",
-        "[3] Central Park, 0.9 mi N.",
+        '"Central Park" near Chicago, Illinois, United States (OpenStreetMap; 3 places found)',
+        "(The first one is called just that. The others only have the words in their name; they are listed nearest "
+        "first, and there are more of them.)",
+        "[1] Central Park, 0.9 mi N.",
+        "[2] Hotel Central Park, 0.1 mi N.",  # (a name that says what the place is needs no "(hotel)")
+        "[3] Central Park Cafe, 0.2 mi N.",
+    ]
+    assert after(result)[-1] == "When you use this in your answer, cite it like [1]."  # (the park's number)
+    assert [(source["n"], source["url"]) for source in result.sources][0] == (
+        1, "https://www.openstreetmap.org/relation/2")
+    # Several called just that: they are the nearest first among themselves, and the rest after them.
+    north = replace(spots[1], distance_km=3.0, osm="relation/4")
+    few = Nearby(spots=[north, spots[1], spots[2], spots[0]], radius_km=8.3, words="central park", exact=2)
+    result = await run_live(FindPlacesTool, live_kit(_places_world(few), exact=True), {"what": "Central Park"})
+    assert inside(result).split("\n") == [
+        '"Central Park" near Chicago, Illinois, United States (OpenStreetMap; 4 places within 5.2 mi)',
+        "(The first 2 are called just that, nearest first. The others only have the words in their name; they are "
+        "listed nearest first.)",
+        "[1] Central Park, 0.9 mi N.",
+        "[2] Central Park, 1.9 mi N.",
+        "[3] Hotel Central Park, 0.1 mi N.",
+        "[4] Central Park Cafe, 0.2 mi N.",
     ]
     # When every one of them is called just that, they are simply the nearest.
-    same = Nearby(spots=[spots[1], spots[1]], radius_km=8.3, words="central park", exact=2, more=True)
+    same = Nearby(spots=[north, spots[1]], radius_km=8.3, words="central park", exact=2, more=True)
     result = await run_live(FindPlacesTool, live_kit(_places_world(same), exact=True), {"what": "Central Park"})
-    assert inside(result).split("\n")[0].endswith("(OpenStreetMap; the 2 nearest, all within 0.9 mi)")
-    assert "called just that" not in result.text
+    assert inside(result).split("\n") == [
+        '"Central Park" near Chicago, Illinois, United States (OpenStreetMap; the 2 nearest, all within 1.9 mi)',
+        "[1] Central Park, 0.9 mi N.", "[2] Central Park, 1.9 mi N."]
+    # So are more of them than the list holds (``exact`` counts them all), and none of them.
+    many = Nearby(spots=[north, spots[1]], radius_km=8.3, words="central park", exact=5, more=True)
+    result = await run_live(FindPlacesTool, live_kit(_places_world(many), exact=True), {"what": "Central Park"})
+    assert inside(result).split("\n")[0].endswith("(OpenStreetMap; the 2 nearest, all within 1.9 mi)")
+    none = Nearby(spots=[spots[2], spots[0]], radius_km=8.3, words="central park")
+    result = await run_live(FindPlacesTool, live_kit(_places_world(none), exact=True), {"what": "Central Park"})
+    assert inside(result).split("\n") == [
+        '"Central Park" near Chicago, Illinois, United States (OpenStreetMap; 2 places within 5.2 mi, nearest first)',
+        "[1] Hotel Central Park, 0.1 mi N.", "[2] Central Park Cafe, 0.2 mi N."]
+    for told in (same, many, none):
+        assert "called just that" not in (await run_live(FindPlacesTool, live_kit(_places_world(told), exact=True),
+                                                         {"what": "Central Park"})).text
 
 
 async def test_a_name_nothing_nearby_has_is_looked_up_on_the_whole_map() -> None:
@@ -1220,6 +1251,59 @@ async def test_the_time_in_a_country_is_its_capitals_and_says_so_where_the_clock
     assert len(inside(await run_live(GetTimeTool, live_kit(world), {"place": "Israel"})).split("\n")) == 1
     wide = await run_live(GetTimeTool, live_kit(world), {"place": "Australia"})
     assert inside(wide).split("\n")[1] == MIDDLE.format(whole="Australia", other=clocks)
+
+
+# -- a postal code found only abroad ----------------------------------------------
+
+OLIIVKA = Place(name="Oliivka Rural Hromada", lat=50.3772, lon=28.7488, region="Zhytomyr Oblast", country="Ukraine",
+                country_code="UA", kind="postcode", postcode="12346", source="nominatim", not_in="US")
+ABROAD = ("(There is no postal code 12346 in the user's own country. This is 12346 in {country}; if another place "
+          "was meant, the name of its town will find it.)")
+
+
+async def test_the_weather_at_a_code_found_only_abroad_says_where_that_is() -> None:
+    """What a real PC showed: "the weather in 12346" was the weather of a village in Ukraine, and
+    nothing said that the United States have no such code. A mistyped code is likelier than that
+    village, so the model must be able to say what it was given."""
+    world = _weather_world()
+    world.places["12346"] = OLIIVKA
+    lines = inside(await run_live(GetWeatherTool, live_kit(world), {"place": "12346"})).split("\n")
+    assert lines[0].startswith("Weather for Oliivka Rural Hromada, Zhytomyr Oblast, Ukraine (from Open-Meteo; ")
+    assert lines[1] == ABROAD.format(country="Ukraine")
+    assert lines[2].startswith("Now: ")
+    # A country's name is said the way a sentence needs it, and two letters do when that is all there is.
+    for country, said in (("Netherlands", "the Netherlands"), ("United States", "the United States"),
+                          ("The Bahamas", "The Bahamas"), ("", "UA")):
+        world.places["12346"] = replace(OLIIVKA, country=country)
+        lines = inside(await run_live(GetWeatherTool, live_kit(world), {"place": "12346"})).split("\n")
+        assert lines[1] == ABROAD.format(country=said), country
+    # The same code found at home (or by somebody whose country Oracle does not know) is simply the code.
+    world.places["12346"] = replace(OLIIVKA, not_in="")
+    assert "postal code" not in (await run_live(GetWeatherTool, live_kit(world), {"place": "12346"})).text
+
+
+async def test_the_other_tools_say_it_too() -> None:
+    world = LiveWorld()
+    world.places["12346"] = OLIIVKA
+    world.zone_names["Oliivka Rural Hromada"] = "Europe/Kyiv"
+    clock = await run_live(GetTimeTool, live_kit(world), {"place": "12346"})
+    assert inside(clock).split("\n") == [
+        "In Oliivka Rural Hromada, Zhytomyr Oblast, Ukraine it is 12:30 AM on Monday, 21 December 2026 (EET, UTC+2). "
+        "That is 8 hours ahead of the user's clock (4:30 PM on Sunday, 20 December 2026).",
+        ABROAD.format(country="Ukraine")]
+    world = _places_world()
+    world.places["12346"] = OLIIVKA
+    near = await run_live(FindPlacesTool, live_kit(world), {"what": "coffee", "near": "12346"})
+    assert inside(near).split("\n")[:2] == [
+        '"coffee" near Oliivka Rural Hromada, Zhytomyr Oblast, Ukraine (OpenStreetMap; 3 places within 1.6 mi, '
+        "nearest first)", ABROAD.format(country="Ukraine")]
+    world.spots = Nearby(spots=[], radius_km=30.0, words="sauna")
+    nothing = await run_live(FindPlacesTool, live_kit(world), {"what": "sauna", "near": "12346"})
+    assert nothing.text.endswith("it is not on the map. " + ABROAD.format(country="Ukraine"))
+    world = _route_world()
+    world.places["12346"] = OLIIVKA
+    there = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "12346"})
+    assert inside(there).split("\n")[1] == ABROAD.format(country="Ukraine")
 
 
 FERRY_LINE = "Portsmouth (UK) - Cherbourg-en-Cotentin (F)"
