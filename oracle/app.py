@@ -43,6 +43,7 @@ from oracle import memkeeper as memkeeper_mod
 from oracle import memory as memory_mod
 from oracle import models as models_mod
 from oracle import monitor as monitor_mod
+from oracle import dispatch as dispatch_mod
 from oracle import persona as persona_mod
 from oracle import procutil
 from oracle import projects as projects_mod
@@ -56,6 +57,7 @@ from oracle import toolkit as toolkit_mod
 from oracle import speech as speech_mod
 from oracle import split as split_mod
 from oracle import sync as sync_mod
+from oracle import sharedfolder as shared_mod
 from oracle import voice as voice_mod
 from oracle import websearch
 from oracle import workfolders as folders_mod
@@ -224,6 +226,7 @@ _SETTING_LABELS = {
     "chatsHome": "Show the chats of", "shareChats": "Share this machine's chats",
     "shareFolders": "Let my other machines use these folders", "shareScreen": "Let my other machines use this screen",
     "lendMemory": "Lend this computer's memory too",
+    "shareWork": "Share the work", "sharedFolder": "Shared folder", "sharedFolderPath": "Where the shared folder is",
     "smartSplit": "Use my other machines sparingly",
 }
 MSG_SCREEN_CONFIRM = "Oracle 2.0 asks before every action."
@@ -488,7 +491,8 @@ class App:
             blocked=lambda: bool(self.screen.active_chat()),
             sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done,
             on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text),
-            council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]))
+            council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]),
+            route=self._route_reply)
         # Oracle 2.1: project threads (chats of a project that work by themselves, one at a
         # time) and the keeper that updates the memory after a reply, when the PC is quiet.
         self.threads = threads_mod.ThreadRunner(
@@ -620,6 +624,14 @@ class App:
                                  reminders=self.reminder_store, busy=self._busy_for_moving,
                                  machine_id=lambda: self.cluster.store.id, machine_name=self.cluster.name,
                                  folder=self.paths.data_dir / "sync"))
+        # Oracle 3.5 (oracle.sharedfolder): one shared folder on every machine. The home keeps the
+        # main copy; a machine that shows the home's chats keeps its own copy in step with it.
+        self._shared_folder: Optional[shared_mod.Folder] = None
+        self._shared_seen: dict[str, float] = {}  # machine (device) name -> when it last compared its copy
+        self._shared_stats: tuple[float, dict[str, Any]] = (0.0, {})
+        self.mirror = shared_mod.Mirror(
+            folder=self._shared, link=self.sync.link, session=self.sync.session,
+            state_path=self.paths.data_dir / "shared" / "state.json", machine=self.cluster.name, changed=self._emit)
         self.chat_store.on_change = self._emit
         self.project_store.on_list_change = self._emit
         self.gateway = None  # created in start()
@@ -688,6 +700,11 @@ class App:
             log.exception("starting the machines feature failed")
         self._spawn(self.cluster.refresh_addresses())
         self.sync.start()
+        try:
+            await asyncio.to_thread(self._shared_setup)
+        except Exception:  # noqa: BLE001 - everything else works without the shared folder
+            log.exception("setting up the shared folder failed")
+        self.mirror.start()
         self._emit()
 
     async def stop(self) -> None:
@@ -740,6 +757,7 @@ class App:
         await self._cancel_background(STOP_TASKS_SECONDS)
         await self._stop_supervisor(stopped)
         try:
+            await asyncio.wait_for(self.mirror.close(), 5)
             await asyncio.wait_for(self.sync.close(), 5)
         except Exception:  # noqa: BLE001
             log.exception("stopping the sync of chats failed")
@@ -1041,6 +1059,10 @@ class App:
             return None
         tokens = await client.tokenize(model_id, text, parse_special=False)
         return len(tokens) if tokens is not None else None
+
+    def device_label(self, device_id: str) -> str:
+        """A paired device's name for people ("another device" when not known)."""
+        return self._device_name(device_id) or "another device"
 
     def _device_name(self, device_id: str) -> str:
         """The name a paired device was given ("" when not known)."""
@@ -3226,6 +3248,241 @@ class App:
         out["models"] = sorted(self._pooled)
         return out
 
+    # -- sharing the work between machines (Oracle 3.5, oracle.dispatch) -----------
+
+    def _share_mode(self) -> str:
+        mode = self.config.get()["settings"].get("shareWork")
+        return mode if mode in dispatch_mod.MODES else dispatch_mod.DEFAULT_MODE
+
+    def _own_busy(self) -> int:
+        """How many replies and requests use this machine's own models right now."""
+        n = sum(1 for j in self.chat_manager.jobs()
+                if j["state"] == "writing" and j["model"] and not engines_mod.is_remote(j["model"]))
+        n += int(getattr(self._gate, "in_flight", 0) or 0)  # (the user's other machines)
+        n += gateway_proxy.requests_in_flight()  # (other apps through /v1)
+        if self.screen.locked():
+            n += 1
+        return n
+
+    def _own_loaded(self) -> list[dispatch_mod.Loaded]:
+        sizes = {m.id: m.size_bytes for m in self._local}
+        return [dispatch_mod.Loaded(model_id=mid, name=self._model_name(mid), base=mid, size=sizes.get(mid, 0))
+                for mid, rm in self._router_models.items()
+                if not engines_mod.is_remote(mid) and _router_state(rm) == "loaded"]
+
+    async def _work_machines(self) -> list[dispatch_mod.Machine]:
+        """This machine and each paired machine whose models can be used, as oracle.dispatch sees
+        them: how busy each is now and which models it has loaded (its live reading)."""
+        ours: dict[str, int] = {}
+        for j in self.chat_manager.jobs():
+            if j["state"] == "writing" and j["model"]:
+                key = engines_mod.split_id(j["model"])[1]
+                ours[key] = ours.get(key, 0) + 1
+        out = [dispatch_mod.Machine(key="", name=self.cluster.name(), busy=self._own_busy(),
+                                    loaded=self._own_loaded())]
+
+        async def one(r: engines_mod.Remote) -> dispatch_mod.Machine:
+            link = self.cluster.links.get(r.machine_id)
+            unknown = dispatch_mod.Machine(key=r.key, name=r.name, known=False)
+            if link is None:
+                return unknown
+            try:
+                live = await asyncio.wait_for(link.live(), cluster_mod.LIVE_TIMEOUT + 0.5)
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001 - then that machine isn't used
+                return unknown
+            snap = live.get("live") if isinstance(live, dict) and live.get("state") == "ok" else None
+            models = snap.get("models") if isinstance(snap, dict) else None
+            if not isinstance(models, dict):
+                return unknown
+            mine = ours.get(r.key, 0)
+            others = models.get("forOthers")
+            others = others if isinstance(others, int) and not isinstance(others, bool) else 0
+            own_replies = sum(1 for x in models.get("replies") or () if isinstance(x, dict) and not x.get("machine"))
+            loaded = []
+            for x in models.get("loaded") or ():
+                if isinstance(x, dict) and x.get("state") == "loaded" and isinstance(x.get("id"), str) and x["id"]:
+                    rid = engines_mod.remote_id(x["id"], r.machine_id)
+                    loaded.append(dispatch_mod.Loaded(model_id=rid, name=self._model_name(rid), base=x["id"],
+                                                      size=self._router_size(rid)))
+            return dispatch_mod.Machine(key=r.key, name=r.name, busy=mine + max(0, others - mine) + own_replies,
+                                        loaded=loaded)
+
+        out.extend(await asyncio.gather(*(one(r) for r in list(self._remotes.values()))))
+        return out
+
+    def _router_size(self, mid: str) -> int:
+        rm = self._router_models.get(mid)
+        size = getattr(rm, "size", 0) if rm is not None else 0
+        return size if isinstance(size, int) and not isinstance(size, bool) else 0
+
+    async def _route_reply(self, model_id: str, pictures: bool) -> Optional[tuple[str, str, str]]:
+        """ChatManager's ``route``: when the machine of the chat's model is busy, a free machine's
+        copy of it (or, with Share the work set to "any", another loaded model) writes the reply."""
+        mode = self._share_mode()
+        if mode == "off" or not self._remotes:
+            return None
+        base, key = engines_mod.split_id(model_id)
+        if key == "" and self._own_busy() <= 0:
+            return None  # (the usual case: asked nobody)
+        machines = await self._work_machines()
+        choice = dispatch_mod.pick(model_id, base, key, machines, mode,
+                                   usable=(self._model_vision if pictures else None))
+        if choice is None:
+            return None
+        own = next((m.name for m in machines if m.key == key), "") or "Your model's machine"
+        log.info("a reply goes to %s (%s): %s was busy", choice.machine, choice.model_id, own)
+        return choice.model_id, choice.name, dispatch_mod.notice(choice, own, self._model_name(model_id))
+
+    def jobs_view(self) -> dict[str, Any]:
+        """``GET /api/jobs`` (Oracle 3.5): the replies being written now, where, and with which
+        model, for the Monitor. On a machine that shows another one's chats the home answers."""
+        def machine(mid: str) -> str:
+            key = engines_mod.split_id(mid)[1]
+            return (self._machine_name(key) or "another machine") if key else self.cluster.name()
+
+        jobs = []
+        for j in self.chat_manager.jobs():
+            mid, src = j["model"], j["routedFrom"]
+            jobs.append({**j, "modelName": self._model_name(mid) if mid else "", "machine": machine(mid) if mid else "",
+                         "routedFromMachine": machine(src) if src else ""})
+        return {"jobs": jobs, "shareWork": self._share_mode(), "machine": self.cluster.name()}
+
+    # -- the shared folder (Oracle 3.5, oracle.sharedfolder) ----------------------
+
+    def _shared_root(self) -> Path:
+        path = self.config.get()["settings"].get("sharedFolderPath")
+        return Path(path) if isinstance(path, str) and path else shared_mod.default_path()
+
+    def _shared(self) -> Optional[shared_mod.Folder]:
+        """This machine's shared folder while it is switched on here, else None."""
+        if self.config.get()["settings"].get("sharedFolder") is not True:
+            return None
+        root = self._shared_root()
+        if self._shared_folder is None or self._shared_folder.root != root:
+            self._shared_folder = shared_mod.Folder(root, self.paths.data_dir / "shared")
+        return self._shared_folder
+
+    def _check_shared_path(self, value: Any) -> str:
+        """The setting sharedFolderPath as stored, or UserError: "" (the default place) or a
+        folder that may hold work (not a system folder, not Oracle's own, not the whole home)."""
+        if not isinstance(value, str) or len(value) > 1000:
+            raise UserError("The shared folder's place must be a folder path.")
+        value = value.strip()
+        if not value:
+            return ""
+        expanded = os.path.expanduser(os.path.expandvars(value))
+        if not os.path.isabs(expanded):
+            raise UserError("Give the shared folder's whole path (for example /Users/alex/Oracle Shared).")
+        target = expanded if os.path.isdir(expanded) else os.path.dirname(expanded.rstrip("\\/"))
+        problem = folders_mod.folder_problem(target, protected=self._own_folders()) if os.path.isdir(target) \
+            else "That folder's parent folder doesn't exist."
+        if problem:
+            raise UserError(problem)
+        return expanded
+
+    def _shared_setup(self) -> None:
+        """Make the folder (when switched on) and, on the machine that keeps the chats, add it to
+        the work folders as "Shared" (the model can read and change it in any chat that switches
+        it on, with Settings → Folders' usual questions). Leftover upload pieces are cleared."""
+        folder = self._shared()
+        if folder is None:
+            return
+        folder.ensure()
+        folder.clean_uploads_folder()
+        folder.clean_trash()
+        if self.config.get()["settings"].get("chatsHome"):
+            return  # (this machine shows another one's chats: the model works in the home's copy)
+        real = os.path.realpath(folder.root)
+        if any(os.path.normcase(os.path.realpath(f["path"])) == os.path.normcase(real)
+               for f in self.folder_store.list()):
+            return
+        try:
+            self.folder_store.add(str(folder.root), "edit", name=shared_mod.WORK_FOLDER_NAME)
+        except UserError as e:
+            log.warning("the shared folder couldn't be added to the work folders: %s", e.message)
+
+    def _shared_or_off(self) -> shared_mod.Folder:
+        folder = self._shared()
+        if folder is None:
+            raise UserError(shared_mod.MSG_OFF, 404, code="off")
+        return folder
+
+    @staticmethod
+    def _shared_call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except shared_mod.SharedError as e:
+            raise UserError(e.message, e.status, code=e.code) from None
+
+    async def shared_view(self) -> dict[str, Any]:
+        """``GET /api/shared``: the shared folder on this machine, for Settings and the Monitor."""
+        s = self.config.get()["settings"]
+        on = s.get("sharedFolder") is True
+        out: dict[str, Any] = {"on": on, "shareWork": self._share_mode(), "path": str(self._shared_root()),
+                               "default": str(shared_mod.default_path()),
+                               "custom": bool(s.get("sharedFolderPath")), "maxGb": shared_mod.MAX_FILE_BYTES // 1024 ** 3}
+        if not on:
+            out["role"] = "off"
+            return out
+        if s.get("chatsHome"):
+            out["role"] = "copy"
+            out["mirror"] = self.mirror.view()
+            return out
+        out["role"] = "home"
+        now = time.monotonic()
+        out["copiedBy"] = [{"name": n, "seconds": int(now - t)} for n, t in sorted(self._shared_seen.items())
+                           if now - t < 600]
+        at, stats = self._shared_stats
+        if now - at > 10:
+            folder = self._shared_or_off()
+            try:
+                index = await asyncio.to_thread(folder.index)
+                stats = {"files": len(index), "bytes": sum(v["size"] for v in index.values()),
+                         "tooBig": len(folder.too_big), "tooMany": folder.too_many}
+            except (OSError, shared_mod.SharedError):
+                stats = {"missing": True}
+            self._shared_stats = (now, stats)
+        out.update(stats)
+        return out
+
+    async def shared_index(self, caller: str) -> dict[str, Any]:
+        folder = self._shared_or_off()
+        if caller:
+            self._shared_seen[caller[:80]] = time.monotonic()
+        index = await asyncio.to_thread(self._shared_call, folder.index)
+        return {"files": index, "name": self.cluster.name()}
+
+    def shared_file(self, rel: str) -> Path:
+        folder = self._shared_or_off()
+        path = self._shared_call(folder.path_of, rel)
+        if not path.is_file():
+            raise UserError("That file isn't in the shared folder (any more).", 404, code="gone")
+        return path
+
+    async def shared_upload(self, rel: Any, base: Any, size: Any, sha: Any) -> str:
+        folder = self._shared_or_off()
+        return await asyncio.to_thread(self._shared_call, folder.begin_upload, rel, base, size, sha)
+
+    async def shared_chunk(self, upload: str, offset: Any, data: bytes) -> int:
+        folder = self._shared_or_off()
+        return await asyncio.to_thread(self._shared_call, folder.add_chunk, upload, offset, data)
+
+    async def shared_done(self, upload: str) -> str:
+        folder = self._shared_or_off()
+        sha = await asyncio.to_thread(self._shared_call, folder.finish_upload, upload)
+        self._shared_stats = (0.0, {})
+        return sha
+
+    async def shared_delete(self, rel: Any, base: Any) -> None:
+        folder = self._shared_or_off()
+        rel = self._shared_call(shared_mod.clean_rel, rel)
+        await asyncio.to_thread(self._shared_call, folder.delete, rel, base)
+        self._shared_stats = (0.0, {})
+
+    async def shared_sync_now(self) -> dict[str, Any]:
+        self.mirror.poke()
+        return await self.shared_view()
+
     # -- the live monitor (Oracle 3.0) ----------------------------------------
 
     async def live_reading(self) -> dict[str, Any]:
@@ -4865,6 +5122,9 @@ class App:
             self._reshare()
         if old.get("shareScreen") is True and new.get("shareScreen") is not True:
             self._reach_gate.forget_runs()  # (a run another machine has on this screen ends now)
+        if any(new.get(k) != old.get(k) for k in ("sharedFolder", "sharedFolderPath", "chatsHome")):
+            await asyncio.to_thread(self._shared_setup)
+            self.mirror.poke()
         if new.get("smartSplit") != old.get("smartSplit"):
             self._pool_changed()  # (presets.ini is written again, at once or before the next load)
         if any(new.get(k) != old.get(k) for k in ("liveInfo", "location", "locationPlace")):
@@ -4912,6 +5172,8 @@ class App:
                 v = clean_searxng_url(v)
                 if v is None:
                     raise UserError(MSG_SEARXNG_URL)
+            elif key == "sharedFolderPath":
+                v = await asyncio.to_thread(self._check_shared_path, v)
             elif key == "locationPlace":
                 v = clean_location_place(v)
                 if v is None:

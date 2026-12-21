@@ -2087,6 +2087,8 @@ class _Generation:
         self.answering = False  # the model is ready and this reply is using it (see ChatManager.answering)
         self.dirty = False
         self.t_start = time.monotonic()
+        self.t_created = self.t_start  # (t_start is set again when the text begins)
+        self.routed_from = ""  # Oracle 3.5: the chat's own model, when a free machine's wrote the reply
         self.t_reasoning: Optional[float] = None
         self.t_content: Optional[float] = None
 
@@ -2284,7 +2286,8 @@ class ChatManager:
                  on_start: Optional[Callable[[str], None]] = None,
                  on_done: Optional[Callable[[str, Message, str], None]] = None,
                  on_feedback: Optional[Callable[[str, str], None]] = None,
-                 council: Optional[council_mod.Desk] = None):
+                 council: Optional[council_mod.Desk] = None,
+                 route: Optional[Callable[[str, bool], Awaitable[Optional[tuple[str, str, str]]]]] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
         hears that it can't read them); pictures from earlier in the chat are left out.
@@ -2318,8 +2321,14 @@ class ChatManager:
         ``council`` (Oracle 2.3, ``oracle.council.Desk``): writes the reply of a chat whose council
         style isn't "off" with the seats of the council first (None: every reply is ordinary).
         Its hooks load the models the seats and the final answer need; the final answer of such a
-        reply keeps its model loaded until it ends (``Hooks.hold``)."""
+        reply keeps its model loaded until it ends (``Hooks.hold``).
+
+        ``route(model_id, pictures)`` (Oracle 3.5, oracle.dispatch): asked once an ordinary reply's
+        model is loaded; returns ``(model id, model name, notice)`` when another machine should
+        write the reply because the chat's model's machine is busy, or None to keep the chat's
+        model. ``pictures``: the newest message has pictures (the other model must read them)."""
         self._store = store
+        self._route = route
         self._complete = complete
         self._current_model = current_model
         self._ensure_loaded = ensure_loaded
@@ -3121,6 +3130,8 @@ class ChatManager:
                 if hold is None:
                     await self._ensure_loaded()
                     model_id, model_name = self._model()
+                    if model_id and self._route is not None and not self._screen_armed(gen):
+                        model_id, model_name = await self._routed(gen, model_id, model_name, upto)
                 else:  # (the council's choice, loaded and held by ``hold``)
                     model_id, model_name = gen.fixed_model, gen.delib.final_name if gen.delib else ""
                 if not model_id:
@@ -3182,6 +3193,49 @@ class ChatManager:
             log.exception("Writing a reply in chat %s failed", gen.chat_id)
             error = GENERIC_ERROR
         await self._finish(gen, result, error)
+
+    async def _routed(self, gen: _Generation, model_id: str, model_name: str, upto: int) -> tuple[str, str]:
+        """The model that writes this reply (Oracle 3.5): the chat's own, or a free machine's
+        (see ``route`` in __init__). Never fails the reply: when in doubt, the chat's model."""
+        assert self._route is not None
+        last = next((m for m in reversed(gen.chat["messages"][:upto]) if m.get("role") == "user"), None)
+        pictures = bool(last and last.get("images"))
+        try:
+            routed = await self._route(model_id, pictures)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - sharing the work is a nicety, never a failure
+            log.warning("Choosing a free machine for a reply failed", exc_info=True)
+            return model_id, model_name
+        if not routed:
+            return model_id, model_name
+        new_id, new_name, text = routed
+        if not isinstance(new_id, str) or not new_id:
+            return model_id, model_name
+        gen.routed_from = model_id
+        if text:
+            gen.notice(text)
+        return new_id, (new_name if isinstance(new_name, str) else "") or new_id
+
+    def jobs(self) -> list[dict[str, Any]]:
+        """The replies being written now (Oracle 3.5, the Monitor's "Jobs"), oldest first:
+        ``{"chatId", "title", "model", "state": "waiting" | "writing", "seconds", "council",
+        "routedFrom"}``. "waiting": for its model to load (or for the council to convene)."""
+        now = time.monotonic()
+        out: list[dict[str, Any]] = []
+        for gen in sorted(self._gens.values(), key=lambda g: g.t_created):
+            if gen.finishing:
+                continue
+            out.append({
+                "chatId": gen.chat_id,
+                "title": str(gen.chat.get("title") or ""),
+                "model": gen.active_model,
+                "state": "writing" if gen.answering else "waiting",
+                "seconds": max(0, int(now - gen.t_created)),
+                "council": gen.council != "off",
+                "routedFrom": gen.routed_from,
+            })
+        return out
 
     # -- the council (Oracle 2.3, oracle.council) ------------------------------------------
 
