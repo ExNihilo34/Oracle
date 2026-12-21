@@ -8,13 +8,14 @@
 // safeUrl says it is http or https.
 import { icon as iconSvg } from '../icons.js';
 import { safeUrl } from '../markdown.js';
+import { T as REACH, isRemoteStep, remoteAnswers } from './reachstate.js';
 
 export const STEP_STATUSES = Object.freeze(['running', 'waiting', 'done', 'error', 'refused', 'stopped']);
 const STEP_ICONS = {
   search: 'search', page: 'fileText', files: 'folder', screen: 'monitor',
   thread: 'thread', 'thread-info': 'thread', memory: 'bookmark', checklist: 'checklist', council: 'council',
   folder: 'folder', chats: 'chat', code: 'terminal', reminder: 'clock',
-  // Live information (Oracle 3.2)
+  // Live information (Oracle 3.4)
   weather: 'cloudSun', places: 'pin', route: 'route', clock: 'clock', money: 'banknote', scores: 'trophy', news: 'news',
 };
 /** The summary phrase that says every web search of a reply failed (shown in the warning colour). */
@@ -133,7 +134,7 @@ const WORK_PHRASES = [
   ['run_python', 'Ran a program'],
   ['set_reminder', 'Set a reminder'],
   ['cancel_reminder', 'Cancelled a reminder'],
-  // The live tools (Oracle 3.2)
+  // The live tools (Oracle 3.4)
   ['get_weather', 'Checked the weather'],
   ['find_places', 'Looked for places'],
   ['get_news', 'Read the news'],
@@ -145,7 +146,7 @@ const WORK_PHRASES = [
 ];
 
 /**
- * The live lookups (Oracle 3.2): what the summary says when one was tried and never worked, in
+ * The live lookups (Oracle 3.4): what the summary says when one was tried and never worked, in
  * the place of its phrase above (the PC's list: tools/prompt.py, _LIVE_FAILED).
  */
 const LIVE_FAILED = [
@@ -237,6 +238,8 @@ export function summaryParts(summary) {
 export function activeLabel(step) {
   if (step.status === 'waiting') {
     if (asksOnStep(step)) return FOLDER_WAITING;
+    // (A run on another machine's screen, Oracle 3.3: the answer is given in the chat.)
+    if (isRemoteStep(step)) return remoteAnswers(step) ? FOLDER_WAITING : REACH.waiting(step.remote);
     return step.kind === 'screen' ? SCREEN_WAITING : 'Waiting for your answer on the bar…';
   }
   const title = str(step.title).trim() || 'Using a tool';
@@ -567,7 +570,13 @@ export function stepLine(step) {
   if (failed && str(step.error).trim()) kids.push(el('div', { class: 'step-error' }, step.error));
   // (Another device gets the same words for the detail and the question of a typing step: once is enough.)
   if (status === 'waiting' && str(step.ask).trim() && str(step.ask).trim() !== str(step.detail).trim()) kids.push(el('div', { class: 'step-ask' }, step.ask));
-  if (status === 'waiting' && step.kind === 'screen') kids.push(el('div', { class: 'step-ask step-wait' }, SCREEN_WAITING));
+  if (status === 'waiting' && step.kind === 'screen') {
+    // On another machine's screen (Oracle 3.3) the person answers here, in the chat; the bar on
+    // that machine's own screen works too.
+    const answers = remoteAnswers(step);
+    kids.push(el('div', { class: 'step-ask step-wait' }, isRemoteStep(step) ? REACH.waiting(step.remote) : SCREEN_WAITING));
+    if (answers) kids.push(folderAsk(step, answers));
+  }
   if (step.kind === 'folder') {
     if (str(step.diff).trim() && (status === 'waiting' || status === 'done')) {
       const view = diffView(step.diff);

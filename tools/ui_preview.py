@@ -51,7 +51,7 @@ marks, notices and stepsSummary come from the real oracle.tools.prompt, as on th
 ``--export-fixtures DIR`` writes the JSON of the "search" reply (chat, stream events, damaged
 variants) for the iPhone app's tests and exits.
 
-Live information (Oracle 3.2): Status lists "live"; the settings liveInfo, location, locationPlace
+Live information (Oracle 3.4): Status lists "live"; the settings liveInfo, location, locationPlace
 and units are checked with the PC's rules, and GET /api/live/status and POST /api/live/locate (PC
 only) say where the "PC" is, in the PC's own sentences (other words for a paired device, as from
 the real gateway). More prompt keywords, checked before "search": "search limited" (only the last
@@ -216,8 +216,8 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.2.0"
-PREVIEW_NEXT_VERSION = "3.2.1"  # the newer release the preview's update check "finds"
+VERSION = "3.4.0"
+PREVIEW_NEXT_VERSION = "3.4.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -295,6 +295,8 @@ PC_ONLY_SETTINGS = {
     "lendMemory": "Lending this computer's memory",
     "chatsHome": "Whose chats this machine shows",
     "shareChats": "Sharing this machine's chats",
+    "shareFolders": "Letting your other machines use this machine's folders",
+    "shareScreen": "Letting your other machines use this machine's screen",
 }
 MSG_PC_ONLY_MACHINES = ("For your security, machines can only be added, removed or switched on and off on the "
                         "machine itself.")
@@ -687,7 +689,7 @@ PROJECT_ANSWER = ("The offer from Example Roofing comes to **EUR 14,200 plus VAT
 def search_step(sid: str, query: str, *, result: str = "5 results · DuckDuckGo", error: str = "",
                 limited: bool = False) -> list[tuple]:
     """A web search as the PC reports it: running, then done (or error). ``limited``: no search
-    page answered, so the results are news headlines and Wikipedia only (Oracle 3.2)."""
+    page answered, so the results are news headlines and Wikipedia only (Oracle 3.4)."""
     running = {"id": sid, "kind": "search", "tool": "web_search", "status": "running", "title": "Searching the web",
                "detail": query}
     end = {**running, "status": "error" if error else "done", "title": "Searched the web", "ms": 1240}
@@ -710,7 +712,7 @@ def page_step(sid: str, site: str, title: str) -> list[tuple]:
 
 def live_step(sid: str, kind: str, tool: str, titles: tuple[str, str], detail: str, *, result: str = "",
               error: str = "", outage: bool = False) -> list[tuple]:
-    """A live lookup (Oracle 3.2) as the PC reports it: running, then done (or error). A lookup
+    """A live lookup (Oracle 3.4) as the PC reports it: running, then done (or error). A lookup
     that failed keeps the title it ran under, as in the real loop (oracle.tools.loop); ``outage``:
     the service did not answer (Step.outage), so the reply says so under its answer."""
     running = {"id": sid, "kind": kind, "tool": tool, "status": "running", "title": titles[0], "detail": detail}
@@ -772,7 +774,7 @@ def _scenario(p: str, model_name: str) -> dict[str, Any] | None:
                             ("think", "That didn't work. Let me try once more with other words."),
                             *search_step("s2", "llama-server several models", error=MSG_SEARCH_BREAK),
                             ("text", FAIL_ANSWER)], "sources": {}, "calls": 3}
-    if "search limited" in p:  # (Oracle 3.2) only the last resort answered: the reply gets the quiet line
+    if "search limited" in p:  # (Oracle 3.4) only the last resort answered: the reply gets the quiet line
         limited = [{"n": 1, "kind": "web", "title": "Router mode arrives in llama.cpp's server",
                     "url": "https://news.example.com/2026/router-mode", "site": "news.example.com"},
                    {"n": 2, "kind": "web", "title": "Llama.cpp", "url": "https://en.wikipedia.org/wiki/Llama.cpp",
@@ -805,7 +807,7 @@ def _scenario(p: str, model_name: str) -> dict[str, Any] | None:
                             f"chat, or raise it: Settings → Models → {model_name} → Context size."]}
     if "no search" in p:
         return None
-    # Live information (Oracle 3.2): "weather nowhere" (Oracle doesn't know the place), "weather
+    # Live information (Oracle 3.4): "weather nowhere" (Oracle doesn't know the place), "weather
     # down" (the service did not answer: the reply says so under its answer), "weather", "near me"
     # (places with a source each).
     if "weather down" in p:
@@ -916,7 +918,7 @@ def apply_event(msg: dict[str, Any], ev: dict[str, Any]) -> None:
         msg["sources"] = [have[n] for n in sorted(have)]
 
 
-# Live information (Oracle 3.2): how finding the PC's place ends (see /__preview/live), where the
+# Live information (Oracle 3.4): how finding the PC's place ends (see /__preview/live), where the
 # "PC" is, and the places Settings knows when one is typed.
 LIVE_STATES = ("found", "unsure", "failed", "offline")
 LIVE_LOOK_SECONDS = 1.2  # how long the "PC" takes to find a place
@@ -2451,8 +2453,48 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
 
     @routes.get("/api/workfolders")
     async def work_folders(_r):
-        return web.json_response(copy.deepcopy(fake.work_folders))
+        return web.json_response(copy.deepcopy(fake.work_folders) + fake.reach_folders())
 
+    # Oracle 3.3 (oracle.reach): what this machine lets its other machines use. Its folders are
+    # the same list, reached under /api/reach/folders too.
+    @routes.get("/api/reach")
+    async def reach_view(_r):
+        screen = fake.screen_status() if "screen" in fake.features else {}
+        return web.json_response({
+            "shareFolders": fake.settings.get("shareFolders") is True, "shareScreen": fake.settings.get("shareScreen") is True,
+            "lending": fake.settings.get("lendMachine") is True, "folders": copy.deepcopy(fake.work_folders),
+            "users": [], "usedBy": [],
+            "screen": {"has": "screen" in fake.features, "enabled": screen.get("enabled") is True,
+                       "checked": screen.get("checked") is True, "available": "", "checkMessage": ""}})
+
+    @routes.post("/__preview/reach")
+    async def reach_script(request):
+        """The paired machines share their folders and screens from now on (?share=0: no more)."""
+        fake.reach_shared = request.query.get("share", "1") != "0"
+        fake.folders_changed()
+        return web.json_response(fake.reach_status())
+
+    @routes.post("/api/chats/{id}/screen-machine")
+    async def screen_machine(request):
+        c = fake.chats.get(request.match_info["id"])
+        if c is None:
+            return err("This chat was deleted.", 404)
+        machine = (await body(request)).get("machine", "")
+        if not isinstance(machine, str) or not re.fullmatch(r"[0-9a-f]{32}|", machine):
+            return err("“machine” must be the id of one of your machines, or empty.")
+        if not machine:
+            fake.reach_screens.pop(c["id"], None)
+        else:
+            found = next((m for m in fake.reach_status()["machines"] if m["id"] == machine), None)
+            if found is None:
+                return err("That machine isn't on the Machines page any more.", 409)
+            if not found["screen"]:
+                return err(f"{found['name']} doesn't let your other machines use its screen.", 409)
+            fake.reach_screens[c["id"]] = machine
+        fake.emit()
+        return web.json_response({"machine": machine})
+
+    @routes.post("/api/reach/folders")
     @routes.post("/api/workfolders")
     async def add_work_folder(request):
         if (refused := pc_only(request, MSG_PC_ONLY_WORK_FOLDERS)) is not None:
@@ -2461,6 +2503,7 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
         out, status = fake.add_work_folder(str(data.get("path") or ""), data.get("access", "read"), str(data.get("name") or ""))
         return web.json_response(out, status=status)
 
+    @routes.patch("/api/reach/folders/{folder}")
     @routes.patch("/api/workfolders/{folder}")
     async def update_work_folder(request):
         from oracle.app import MSG_PC_ONLY_FOLDER_EDIT
@@ -2481,6 +2524,7 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
         fake.folders_changed()
         return web.json_response(copy.deepcopy(f))
 
+    @routes.delete("/api/reach/folders/{folder}")
     @routes.delete("/api/workfolders/{folder}")
     async def remove_work_folder(request):
         f = find(request)
@@ -2892,6 +2936,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "smartSplit": True,  # Oracle 3.1 (oracle.split)
             "chatsHome": "",  # Oracle 3.0 (oracle.sync): "" = this machine's own chats
             "shareChats": True,
+            "shareFolders": False,  # Oracle 3.3 (oracle.reach)
+            "shareScreen": False,
             "requireLoginOnPC": unauth,
             "idleUnloadMinutes": 0,
             "engineBackend": "auto",
@@ -2915,7 +2961,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "chatSearch": True,
             "reminders": True,
             "codeRun": False,
-            "liveInfo": True,  # Oracle 3.2 (oracle.live)
+            "liveInfo": True,  # Oracle 3.4 (oracle.live)
             "location": "auto",
             "locationPlace": "",
             "units": "auto",
@@ -2961,7 +3007,11 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
                          "talk", "messages", "council", "context", "folders", "ownTools", "lessons",
-                         "monitor", "live"]  # see /__preview/features
+                         "monitor", "reach", "live"]  # see /__preview/features
+        # Oracle 3.3 (oracle.reach): what the paired machines let this one use (/__preview/reach),
+        # and the chats switched on for another machine's screen.
+        self.reach_shared = False
+        self.reach_screens: dict[str, str] = {}
         self.init_folders()
         self.init_own()
         # Voice typing: "missing" until the (fake, ~2 s) download; --voice ready skips it. Dictations
@@ -3552,7 +3602,26 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
                if "appUpdate" in self.features else {}),
             "machines": self.machines_summary(),
             "sync": self.sync_status(),
+            **({"reach": self.reach_status()} if "reach" in self.features else {}),
         }
+
+    def reach_status(self) -> dict[str, Any]:
+        """Status.reach (Oracle 3.3): the paired machines and what each lets this one use."""
+        machines = []
+        for m in getattr(self, "machine_list", []):
+            online = m.get("state") != "offline"
+            shares = self.reach_shared and online
+            machines.append({"id": m["id"], "name": m["name"], "online": online, "shares": shares,
+                             "folders": 1 if shares else 0, "screen": shares, "screenWhy": ""})
+        known = {m["id"] for m in machines}
+        return {"machines": machines, "screens": {c: m for c, m in self.reach_screens.items() if m in known},
+                "running": {}}
+
+    def reach_folders(self) -> list[dict[str, Any]]:
+        """The folders the paired machines offer, as GET /api/workfolders lists them after its own."""
+        return [{"id": f"{m['id']}.{'a' * 12}", "name": f"Documents on {m['name']}", "access": "edit",
+                 "remote": m["id"], "machine": m["name"], "there": "Documents", "path": ""}
+                for m in self.reach_status()["machines"] if m["shares"]]
 
     def speech_status(self) -> dict[str, Any]:
         from oracle.speech import SPEAK_VOICES
@@ -5641,7 +5710,7 @@ def create_app(fake: Fake) -> web.Application:
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
         known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council", "folders",
-                 "ownTools", "lessons", "monitor")
+                 "ownTools", "lessons", "monitor", "reach", "live")
         fake.features = [f for f in request.query.get("list", "").split(",") if f in known]
         fake.emit()
         return web.json_response({"features": fake.features})
@@ -5845,7 +5914,7 @@ def create_app(fake: Fake) -> web.Application:
                                   **web_providers(fake.web_state, fake.settings["searxngUrl"]),
                                   "offline": fake.web_state == "offline"})
 
-    # ---- live information (Oracle 3.2) -----------------------------------------------------
+    # ---- live information (Oracle 3.4) -----------------------------------------------------
 
     def live_now(request: web.Request) -> dict[str, Any]:
         return live_status(fake.settings, fake.live_state, time.monotonic() < fake.live_looking_until,
@@ -5942,7 +6011,7 @@ def create_app(fake: Fake) -> web.Application:
         if changed.get("screenControl") is False and fake.settings.get("screenControl") is True:
             fake.stop_screen("setting")
             fake.screen_armed.clear()
-        for key in ("location", "units"):  # (Oracle 3.2: live information)
+        for key in ("location", "units"):  # (Oracle 3.4: live information)
             if key in changed and changed[key] not in CHOICES[key]:
                 return err(f"{'Your location' if key == 'location' else 'Units'} must be one of: "
                            f"{', '.join(CHOICES[key])}.")

@@ -24,6 +24,7 @@ import { onPC, canManageDevice, reachableFromOtherDevices, remoteConflictView, P
 import { openApiKeyDialog } from './apikey.js';
 import { downloadSlot, downloadState } from './downloads.js';
 import { openFolderPicker } from './folderpicker.js';
+import { shareGroup } from './reach.js';
 import { screenSettings } from './screenbar.js';
 import { openMemory, loadMemory } from './memory.js';
 import { T as MEMORY_T, memoryLine, recentOf } from './memorystate.js';
@@ -1211,9 +1212,11 @@ function machinesPage(ctx) {
   let view = null;
   let shown = '';
   let deadline = 0; // when the pairing code shown stops working (Date.now() ms)
+  let share = null; // the "Let my other machines work on this one" group (ui/reach.js)
   let codeLeft = null; // the countdown under the code, while one is shown
 
   async function refresh() {
+    share?.refresh();
     try {
       paint(await api.get('/api/machines'));
     } catch (err) {
@@ -1236,7 +1239,9 @@ function machinesPage(ctx) {
   }
 
   function render() {
-    body.replaceChildren(...[syncGroup(), poolGroup(), useGroup(), lendGroup()].filter(Boolean));
+    // (The last group keeps itself up to date: what this machine lets the others use of it, Oracle 3.3.)
+    share = share || shareGroup({ row, group, selectControl, saveSettings }, pc);
+    body.replaceChildren(...[syncGroup(), poolGroup(), useGroup(), lendGroup(), share.el].filter(Boolean));
     tick();
   }
 

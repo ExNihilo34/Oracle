@@ -1,4 +1,4 @@
-"""Oracle 3.2: how the live tools and the user's place reach a reply.
+"""Oracle 3.4: how the live tools and the user's place reach a reply.
 
 The words the model is told (oracle.tools.prompt): the lines about the live tools, the note
 about where the user is, a place's name cut down to a name, the call examples and the work
@@ -23,7 +23,7 @@ from tests.fakes_live import live_kit
 from tests.fakes_tools import FakeTool
 from tests.test_toolkit import MODEL, TODAY, FakeRouter, _chat, make_toolkit, names, screen_toolkit
 
-pytestmark = pytest.mark.oracle32
+pytestmark = pytest.mark.oracle34
 
 LIVE = list(TOOL_NAMES)
 CORE = list(CORE_TOOLS)

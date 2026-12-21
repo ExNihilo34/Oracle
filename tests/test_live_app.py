@@ -1,4 +1,4 @@
-"""Oracle 3.2 in the app: the settings for live information, the tools a chat gets, where the
+"""Oracle 3.4 in the app: the settings for live information, the tools a chat gets, where the
 user is (found, kept between starts, shown in Settings), and one reply that looks the weather up
 through the real services' code on an internet that is made up (oracle.app)."""
 
@@ -26,7 +26,7 @@ from tests.test_app import loaded_in_oracle_and_llama, local, reply_of, wait_for
 
 make_app = app_tests.make_app  # the fixture: an App in a folder of its own, with the mock engine when asked
 
-pytestmark = pytest.mark.oracle32
+pytestmark = pytest.mark.oracle34
 
 CHICAGO = "Chicago, Illinois, United States"
 PARIS = "Paris, Île-de-France, France"

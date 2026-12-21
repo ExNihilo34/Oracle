@@ -410,7 +410,7 @@ class Step(TypedDict, total=False):
     kind: str  # "search" | "page" | "files" | "folder" | "screen" | "thread" | "thread-info" | "memory" | "checklist"
     #            | "council" (a seat's turn, Oracle 2.3: also "seat" and "stage"; picks the icon;
     #            unknown = generic) | Oracle 2.6: "chats" | "code" | "reminder"
-    #            | Oracle 3.2 (live information): "weather" | "places" | "route" | "clock" | "money" |
+    #            | Oracle 3.4 (live information): "weather" | "places" | "route" | "clock" | "money" |
     #            "scores" | "news"
     tool: str  # the tool's name
     status: str  # "running" | "waiting" | "done" | "error" | "refused" | "stopped"
@@ -440,10 +440,10 @@ class Step(TypedDict, total=False):
     # A waiting step's question has a name of its own (Oracle 2.6; folder and code steps). The
     # answer sends it back, so an answer that comes late can't answer a later question.
     askId: str
-    # Search steps (Oracle 3.2): True when no search page answered and the results are only news
+    # Search steps (Oracle 3.4): True when no search page answered and the results are only news
     # headlines and Wikipedia articles. A reply whose searches were all like that says so in a notice.
     limited: bool
-    # Live lookups (Oracle 3.2) that ended "error": True when nothing was wrong with what was asked
+    # Live lookups (Oracle 3.4) that ended "error": True when nothing was wrong with what was asked
     # and the internet or the service did not answer. A reply in which such a lookup never worked
     # says so in a notice, so an answer written without it can't pass for a live one.
     outage: bool
@@ -974,7 +974,7 @@ class WebStatus(TypedDict, total=False):
 
 
 class LiveStatus(TypedDict, total=False):
-    """GET /api/live/status and POST /api/live/locate (Oracle 3.2): live information and where
+    """GET /api/live/status and POST /api/live/locate (Oracle 3.4): live information and where
     Oracle thinks the user is."""
 
     enabled: bool  # the setting liveInfo
@@ -1046,6 +1046,9 @@ class Settings(TypedDict, total=False):
     # whether the machines that paired with this one may show its chats.
     chatsHome: str
     shareChats: bool
+    # Oracle 3.3 (oracle.reach): the machines paired with this one may work in its folders / use its screen.
+    shareFolders: bool
+    shareScreen: bool
     userName: str  # used in the greeting ("Good evening, Alex") and in the personality ({name})
     # Personality (Oracle 2.8, oracle.persona): the top of every reply's system message, for every
     # model and in every chat, project chat and thread. "" = the default (GET also sends it as
@@ -1100,7 +1103,7 @@ class Settings(TypedDict, total=False):
     chatSearch: bool  # the model can search earlier chats (default True)
     reminders: bool  # the model can set reminders (default True); off: waiting ones still appear
     codeRun: bool  # the model can run Python programs on the PC, asking first every time (default False)
-    # Live information (Oracle 3.2): only the PC may change the first three, any device "units"
+    # Live information (Oracle 3.4): only the PC may change the first three, any device "units"
     liveInfo: bool  # chats can look up the weather, places, news, the time, routes, money and scores (default True)
     location: Literal["auto", "manual", "off"]  # where the user is: found from the internet connection, set by hand, or not known
     locationPlace: str  # location "manual": a city, an address or a postal code (at most 120 characters)
@@ -1345,6 +1348,16 @@ class Backend(Protocol):
         """Undo a change the model made in a folder. Returns {"id", "kind", "shown", "undone",
         "chatId"}; NotFound when it is gone, UserError 409 when it can't be undone."""
 
+    # Oracle 3.3 (oracle.reach): working on the person's other machines.
+    async def reach_view(self) -> dict:
+        """What this machine lets its other machines use: {"shareFolders", "shareScreen",
+        "lending", "folders": its own WorkFolders, "users": the names of the machines that use it,
+        "usedBy": those using its screen now, "screen": {"has", "enabled", "checked", "available",
+        "checkMessage"}}."""
+    async def set_screen_machine(self, chat_id: str, machine_id: str) -> dict:
+        """Switch a chat on for the screen of the paired machine ``machine_id`` ("" switches it
+        off). Returns {"machine"}; UserError 409 with the reason when that machine can't be used."""
+
     # Oracle 2.6: searching the text of chats (the sidebar), and reminders.
     async def search_chats(self, query: str) -> list[ChatSearchHit]:
         """The ordinary chats whose text or title has the words of ``query``, best first."""
@@ -1359,7 +1372,7 @@ class Backend(Protocol):
     async def web_test(self) -> WebStatus:
         """One live query per search service. PC-only in the gateway."""
 
-    # Live information (Oracle 3.2)
+    # Live information (Oracle 3.4)
     async def live_status(self, *, from_pc: bool = True) -> LiveStatus:
         """Whether live information is on and where Oracle thinks the user is. ``from_pc``: the
         PC's own page asks (another device gets ``message`` in words that are right there)."""

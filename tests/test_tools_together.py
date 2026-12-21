@@ -311,7 +311,7 @@ async def test_when_no_search_works_the_answer_says_so(store: ChatStore, make_ma
 
 
 async def test_when_only_the_last_resort_answered_the_answer_says_so(store: ChatStore, make_manager: Any) -> None:
-    """Oracle 3.2: no search page answered, so the search brought news headlines and Wikipedia.
+    """Oracle 3.4: no search page answered, so the search brought news headlines and Wikipedia.
     The model is told, the step says so, and the finished answer carries the quiet line."""
     thin = SearchOutcome(hits(2), "bing-news+wikipedia", "Bing News and Wikipedia", False, True)
     search = FakeSearch([thin])

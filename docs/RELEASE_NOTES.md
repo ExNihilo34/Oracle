@@ -1,11 +1,11 @@
-# Oracle v3.2.0
+# Oracle v3.4.0
 
 **Oracle looks things up live, like the Claude app: the weather, places near you, the news,
 directions, money, sports scores and the time anywhere. And its web search works again.**
 
 Until now a local model could only answer "what's the weather?" by searching the web, and the
 two search services Oracle used had started turning it away, so the model got Wikipedia pages
-and had to say it couldn't tell. Oracle 3.2 asks the services that publish the facts and hands
+and had to say it couldn't tell. Oracle 3.4 asks the services that publish the facts and hands
 the model the numbers.
 
 ## Live information
@@ -76,7 +76,7 @@ there.
   first. DuckDuckGo's two pages and Mojeek stay in the list behind it, for the day one of
   them answers again; a service that refuses is left alone for half an hour.
 * **Oracle always says that it is Oracle.** Earlier versions asked DuckDuckGo and Mojeek the
-  way a browser does. It didn't help, and Oracle shouldn't pretend, so 3.2 stops doing it:
+  way a browser does. It didn't help, and Oracle shouldn't pretend, so 3.4 stops doing it:
   every service, the search pages included, is asked under Oracle's own name.
 * When no search page answers, Oracle falls back to **Bing News headlines and Wikipedia**, and
   says so: a quiet line under the reply reads that web search was limited this time. Before, a
@@ -134,7 +134,76 @@ internet address, as any website does when you browse. None of it is written to 
   where one exists, and Oracle says plainly when none answered.
 * **The Android app** shows the new lookups as plain steps, without their own icons yet.
 
+# What came in 3.3.0
+
+**Oracle can work on your other machines: in their folders, and on their screens.**
+
+Until now a chat could only read and change files on the machine that keeps your chats, and only
+use that machine's own screen. Now a chat can reach the other machines you paired on the Machines
+page, the way the Claude app works on a computer you are not sitting at.
+
+## Folders on another machine
+
+* **Share folders from the machine they are on.** On that machine: Settings → Machines → **Let my
+  other machines work on this one** → switch on **Work in these folders** and add the folders
+  (read only, or read and edit). Nothing is shared until you do this there; it can't be switched
+  on from a phone or from another machine.
+* **Use them in any chat.** They appear in the + menu as "Notes on Gaming PC". Oracle can list,
+  search, open and (where you allowed it) create, change, move and delete files there.
+* **Same safety as before.** Oracle asks in the chat before it changes or deletes a file, shows
+  what changes, and every change can be undone for 7 days. The other machine itself checks every
+  request against its own folder list, and keeps the old versions for Undo.
+* A file can't be moved from one computer to another in one step: Oracle opens it on one and
+  writes it on the other, and says so.
+
+## The screen of another machine
+
+* **Share the screen from the machine itself.** Same place: switch on **Use this screen**.
+  Screen control must be on there and **Check this machine** must have passed there.
+* **Switch it on in a chat.** + menu → **Screen of Gaming PC**. Any of your devices can do this,
+  also a phone in the browser.
+* **You approve every action in the chat.** Each click, key press and typed text is shown with
+  **Allow** and **Skip** buttons in the chat, wherever you are. The bar on the other machine's
+  own screen still works too, and Esc there still stops everything at once.
+* The machine being controlled shows its bar the whole time and says which machine is using it.
+  One run at a time; if the machine that started a run goes quiet for over a minute, the run ends.
+
+## Setting it up
+
+The machine that keeps your chats (your "home", for example the Mac mini) reaches the others. So:
+
+1. On the machine you want to work on: Settings → Machines → **Let my other machines use this
+   one** on, then make a pairing code.
+2. On the home machine: Settings → Machines → add that machine with the code (skip this if it is
+   already listed there).
+3. On the machine you want to work on: switch on **Work in these folders** and/or **Use this
+   screen**.
+4. For screens: the model must have passed **Test this model** (Settings → Tools → Screen control)
+   on the home machine, as for screen control before.
+
+Every machine involved needs Oracle 3.3.
+
+## Honest limits
+
+* **Approving in the chat is a real change.** Until now an action on a screen could only be
+  allowed with a key on that computer itself. For another machine's screen, any device paired
+  with your Oracle can press Allow. That is what makes it usable from elsewhere, and it is why
+  the switch is off until you turn it on at that machine.
+* **Screenshots travel.** The pictures of a run on another machine's screen are kept with the
+  chat on the home machine and can be seen on your other devices (pictures of a machine's own
+  screen still never leave it). Typed text of such a run is shown in the chat as well.
+* **The iPhone and Android apps** don't show the new switches or the Allow and Skip buttons for
+  screens yet. Use Oracle in the phone's browser for those. Folder questions work in the apps.
+* **Projects** can only link folders of the home machine. Folders on other machines are
+  switched on per chat.
+* A model that controls a screen over the network is slower than on its own machine: every
+  step sends a screenshot across.
+* This was tested with Oracle's own tests (two Oracles in one process, a real encrypted link,
+  real files, a stand-in for the screen). It has not yet run on your real machines.
+
 # What came in 3.1.1
+
+**Oracle says when your model is unloaded, and models in a moved folder work again.**
 
 * **The message box says when the model isn't loaded.** A line under it reads "Model unloaded ·
   loads when you send" with a **Load now** button, or "unloaded while idle" when llama.cpp freed
@@ -173,20 +242,20 @@ internet address, as any website does when you browse. None of it is written to 
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.2.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.4.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.2.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.4.0-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.2.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.4.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.2.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.4.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

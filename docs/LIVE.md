@@ -1,7 +1,7 @@
 # Live information and your location
 
 A model that runs on your own computer knows only what it learned before it was made. Ask it
-about today's weather and it can only guess. Since Oracle 3.2 it doesn't have to: in any
+about today's weather and it can only guess. Since Oracle 3.4 it doesn't have to: in any
 ordinary chat the model can look things up, straight from free public services, and tell you
 where its numbers came from.
 
@@ -111,9 +111,9 @@ How Oracle behaves towards these services:
   (`OracleLocalAI`, with a link to this repository), the search pages of web search included.
   Oracle never poses as a browser. Some search pages are made for browsers and turn programs
   away: tried from a home connection in December 2026, Startpage answered every time, and
-  DuckDuckGo and Mojeek refused every time. That is why Startpage is asked first. (Until 3.1,
+  DuckDuckGo and Mojeek refused every time. That is why Startpage is asked first. (Until 3.3,
   Oracle asked DuckDuckGo and Mojeek the way a browser does. They refused it all the same, and
-  3.2 no longer does that.) Your own SearXNG (Settings → Tools) is always asked first, and is
+  3.4 no longer does that.) Your own SearXNG (Settings → Tools) is always asked first, and is
   the dependable choice if you search a lot.
 * It pauses between requests, keeps to a limit per hour for each service, remembers an answer
   for a while instead of asking twice, and leaves a service alone for 15 to 30 minutes after
@@ -179,5 +179,5 @@ These can only be changed on the computer that runs Oracle, not from a phone.
 * **A ZIP code gives the wrong town.** Add the country or the state ("60601, USA"), or type
   the town's name. A code of digits alone is looked for in your own country first.
 
-For developers: the HTTP side is in [API.md](API.md#live-information-32), the modules in
+For developers: the HTTP side is in [API.md](API.md#live-information-34), the modules in
 [dev/MODULES.md](dev/MODULES.md).

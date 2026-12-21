@@ -1,4 +1,4 @@
-"""Live information (Oracle 3.2): the weather, the time anywhere, places nearby, directions,
+"""Live information (Oracle 3.4): the weather, the time anywhere, places nearby, directions,
 exchange rates, market prices, scores and headlines, straight from free public services, and
 where the user is.
 

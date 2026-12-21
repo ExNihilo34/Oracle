@@ -75,8 +75,8 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `PATCH /api/workfolders/{id}` with `"access": "edit"` | `For your security, Oracle can only be allowed to change files on the PC itself. …` Lowering to `read`, renaming and `DELETE` are fine. |
 | `PUT /api/settings` changing `folderAsk` | when Oracle asks before it changes a file |
 | `PUT /api/settings` changing `codeRun` | whether a model may run programs on the PC (2.6) |
-| `PUT /api/settings` changing `liveInfo`, `location` or `locationPlace` | what is asked on the internet, and where the user is (3.2). `units` may be changed by any device. |
-| `POST /api/live/locate` | `Your location can only be looked up from the PC itself.` (3.2) |
+| `PUT /api/settings` changing `liveInfo`, `location` or `locationPlace` | what is asked on the internet, and where the user is (3.4). `units` may be changed by any device. |
+| `POST /api/live/locate` | `Your location can only be looked up from the PC itself.` (3.4) |
 | `PUT /api/settings` changing `lendMachine`, `machineName` or `lendMemory` | what this machine lends to the user's other machines |
 | `POST /api/machines`, `POST /api/machines/search`, `POST` / `DELETE /api/machines/pairing`, `PATCH` / `DELETE /api/machines/{id}`, `DELETE /api/machines/users/{id}`, `DELETE /api/machines/cache` | `For your security, machines can only be added, removed or switched on and off on the machine itself.` Reading (`GET /api/machines`) is fine. |
 
@@ -374,6 +374,10 @@ In chats (`GET`, and the answers to `POST` and `PATCH`), in the `snapshot`, `ste
   `screen`), and in its `delta` events from the first screen step on: the model thinks about
   what it sees on the screen.
 
+A step of a run on *another* machine's screen (Oracle 3.3, `"remote": "<machine name>"`) is the
+exception: it is sent whole to every device, with its picture, and such a reply keeps its
+`reasoning`. The person follows and answers that run from the device they hold.
+
 (For implementers of the backend: a step, or `Status.screen`, says that it shows typed text with
 `"typed": <number of characters>`, and may give the wording for other readers in
 `"public": {"detail": "...", "ask": "..."}`. The gateway removes `public`, and replaces lines that
@@ -590,6 +594,41 @@ doesn't follow it (`loop`).
 |---|---|---|
 | POST | `/api/chats/import` | Only for another machine's Oracle (the paired device this machine made for it; 403 for anyone else). `{"chat": Chat, "origin": "<machine id>:<chat id>", "projectId"?, "reminders"?: [{"message", "at"}]}` → 201 with the chat kept here under a new id, or 200 with the one kept before for the same `origin` (then nothing else is added). The chat's own project, queue and unknown keys are dropped; a reply that was being written is marked interrupted; its artifacts are kept again here; `reminders` (at most 50, `at` in seconds since 1970) wait here from then on, in that chat. |
 
+## Working on your other machines (3.3)
+
+How it works: [docs/dev/REACH.md](dev/REACH.md). `features` has `"reach"`. Settings:
+`shareFolders` and `shareScreen` (bool, default false, PC-only): the machines paired with this one
+may work in its folders / use its screen.
+
+`Status.reach` (from the home while this machine shows another one's chats):
+
+```json
+"reach": { "machines": [{"id": "<machine id>", "name": "Gaming PC", "online": true, "shares": true,
+                         "folders": 1, "screen": true, "screenWhy": ""}],
+           "screens": {"<chat id>": "<machine id>"}, "running": {"<chat id>": "Gaming PC"} }
+```
+
+`machines`: the machines this one uses, and what each lets it use. `screens`: the chats switched
+on for another machine's screen. `running`: the runs under way.
+
+`GET /api/workfolders` lists, after this machine's own folders, the folders on those machines:
+`{"id": "<machine id>.<folder id there>", "name": "Notes on Gaming PC", "access", "remote":
+"<machine id>", "machine": "Gaming PC", "there": "Notes", "path": ""}`. Their ids go into a
+chat's `folders` like any other (not into a project's). They are added, changed and removed on
+their own machine. `Status.workFolders.version` changes when they do.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/reach` | What *this* machine lets its other machines use (always this machine, also while it shows another one's chats): `{"shareFolders", "shareScreen", "lending", "folders": [WorkFolder], "users": [names], "usedBy": [names of machines using its screen now], "screen": {"has", "enabled", "checked", "available", "checkMessage"}}`. |
+| POST / PATCH / DELETE | `/api/reach/folders`, `/api/reach/folders/{id}` | The same as `/api/workfolders…`, for this machine's own list (always this machine). |
+| POST | `/api/chats/{id}/screen-machine` | `{"machine": "<machine id>"}` switches the chat on for that machine's screen, `{"machine": ""}` off → `{"machine"}`. Any paired device may. `409` with the reason when that machine isn't paired, doesn't answer, doesn't share its screen, or the loaded model can't run a screen. |
+
+A step of a run on another machine's screen has `"remote": "<machine name>"`. While it waits it
+has `askId` and `askKind` (`"screen"`: Allow / Skip, `"pause"`: Continue / Stop) and is answered
+with `POST /api/chats/{id}/steps/{step}/answer {"answer": "allow" | "deny", "askId"}` from any
+device. Such steps are sent whole to paired devices (see "What a paired device is not sent"), and
+`GET /api/chats/{id}/shots/{run}/{n}.jpg` serves their pictures to paired devices too.
+
 ## Projects
 
 Chats grouped under instructions and files. Listed in `Status.features` as `"projects"`. Paired
@@ -758,7 +797,7 @@ switch is the setting `webSearch`.
 | GET | `/api/web/status` | `{"enabled":bool,"providers":[{"id","name","state","message","until"}]}`: `enabled` = the setting `webSearch`; one entry per search service in the order they are tried; `state` = `"ok"`, `"resting"` (it turned Oracle away; tried again at `until`), `"unknown"` or `"error"`; `message` is a plain sentence. |
 | POST | `/api/web/test` | PC only. `{}` → the same shape after one live query per service, plus `"offline":bool` (nothing answered at all). |
 
-The services since 3.2, in the order they are tried (`id`): the owner's `searxng` (only when
+The services since 3.4, in the order they are tried (`id`): the owner's `searxng` (only when
 the setting `searxngUrl` has an address), then the search pages `startpage`, `duckduckgo-lite`,
 `duckduckgo` and `mojeek`, then the last resort `bing-news` and `wikipedia`, which are asked
 together only when no search page answered. Every one is asked under Oracle's own name
@@ -1099,7 +1138,7 @@ it shows a Windows notification, and it changes `Status.reminders`:
 
 Reminders are made by the model's `set_reminder` tool; there is no route to add one.
 
-## Live information (3.2)
+## Live information (3.4)
 
 Listed in `Status.features` as `"live"`. In every ordinary chat (not a project chat or a thread,
 not a council seat, not a screen run) a model that can call tools and has at least 12,000 tokens

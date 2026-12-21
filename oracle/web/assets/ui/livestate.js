@@ -1,4 +1,4 @@
-// Live information (Oracle 3.2): what Settings → Tools says about it. Pure functions without the
+// Live information (Oracle 3.4): what Settings → Tools says about it. Pure functions without the
 // DOM, unit-tested (tests/web/livestate.test.mjs). The part that draws is ui/live.js.
 //
 // A PC that has it lists "live" in Status.features. GET /api/live/status says whether it is on,

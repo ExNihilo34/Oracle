@@ -48,13 +48,13 @@ def _replies_as_before_oracle_26(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _replies_as_before_oracle_32(request, monkeypatch):
-    """Since Oracle 3.2 every ordinary reply may use the live tools (the weather, places, the
+    """Since Oracle 3.4 every ordinary reply may use the live tools (the weather, places, the
     news, the time, routes, money, prices, scores), and its system message says where the user
     is. The tests written before that describe requests without either, and most tests are not
     about them, so both are off unless a test (or its whole file, with ``pytestmark``) asks for
-    them with ``@pytest.mark.oracle32``. (No test looks the user's place up on the internet:
+    them with ``@pytest.mark.oracle34``. (No test looks the user's place up on the internet:
     ``App`` leaves that to the tests that give it a place.)"""
-    if request.node.get_closest_marker("oracle32") is None:
+    if request.node.get_closest_marker("oracle34") is None:
         monkeypatch.setattr(_toolkit.Toolkit, "_live_tools", lambda self, chat, *, web, from_pc: [])
         monkeypatch.setattr(_toolkit.Toolkit, "_whereabouts", lambda self, chat, *, away: "")
 

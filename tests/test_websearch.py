@@ -472,7 +472,7 @@ async def test_only_wikipedia_answering_is_said() -> None:
 
 
 def six(*answers: Any, clock: Clock | None = None) -> tuple[Search, dict[str, Service], Clock]:
-    """A ``Search`` over stand-ins for the six services of Oracle 3.2, in their order: the four
+    """A ``Search`` over stand-ins for the six services of Oracle 3.4, in their order: the four
     search pages, and the last resort (news and Wikipedia)."""
     clock = clock or Clock()
     names = [("startpage", "Startpage"), ("duckduckgo-lite", "DuckDuckGo Lite"), ("duckduckgo", "DuckDuckGo"),
@@ -1182,7 +1182,7 @@ async def test_a_probe_that_is_sent_elsewhere_counts_that_as_a_refusal() -> None
 
 
 # ---------------------------------------------------------------------------
-# The six services of Oracle 3.2, against a server on this PC
+# The six services of Oracle 3.4, against a server on this PC
 # ---------------------------------------------------------------------------
 
 FEED = (200, "application/rss+xml; charset=utf-8", raw("bing_news.xml"))

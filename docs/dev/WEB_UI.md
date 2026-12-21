@@ -1040,7 +1040,7 @@ on them. All new files are in `sw.js`'s `SHELL`.
   `--t-panel` (`.msg.is-entering`, removed when the animation ends). Opening a chat draws it at
   once, and nothing moves under `prefers-reduced-motion`.
 
-## Oracle 3.2: live information
+## Oracle 3.4: live information
 
 Shown only when `Status.features` has `"live"` (`liveSupported` in `ui/livestate.js`, the pure
 part: the words, the choices and the decisions, tested in `tests/web/livestate.test.mjs`).
@@ -1072,7 +1072,7 @@ part: the words, the choices and the decisions, tested in `tests/web/livestate.t
   (`FAILED_PHRASES`; the PC's list is `_LIVE_FAILED` in `oracle/tools/prompt.py`), and the
   quiet line under the reply says the same in a sentence.
 * **Web search's services** (Settings → Tools → Search services): the list comes from
-  `GET /api/web/status` in the order they are tried, Startpage first since 3.2; the note under
+  `GET /api/web/status` in the order they are tried, Startpage first since 3.4; the note under
   it (`WEB_ORDER`) says that Oracle always says it is Oracle and that a service that refuses
   programs is left alone for half an hour.
 * `tools/ui_preview.py` plays all of it without a PC: `/__preview/live?state=…` decides how

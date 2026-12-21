@@ -118,7 +118,7 @@ anything on the PC's screen.
   enums; unknown values fall back to a neutral look. A `steps`, `sources` or `notices` field that
   is not a list becomes empty and entries that don't decode are dropped (`Lossy<T>`), so a damaged
   reply never fails its chat. A step without an `id` is dropped.
-* **Live information (3.2)** needs nothing new from the app: the lookups run on the PC and
+* **Live information (3.4)** needs nothing new from the app: the lookups run on the PC and
   arrive as steps and sources like any other. The app gives the seven new step kinds icons of
   their own (`ToolModels.swift`: `weather`, `places`, `route`, `clock`, `money`, `scores`,
   `news`), and marks a summary phrase that says a lookup never worked (`Couldn't check the

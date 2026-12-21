@@ -48,7 +48,7 @@ NOTICE_SEARCH_FAILED = ("Web search didn't work this time, so this answer comes 
                         "already knows.")
 NOTICE_SEARCH_LIMITED = ("Web search was limited this time: the search services weren't answering, so only news "
                          "headlines and Wikipedia were searched.")
-# A live lookup (Oracle 3.2) that the internet or its service did not answer, and that never worked
+# A live lookup (Oracle 3.4) that the internet or its service did not answer, and that never worked
 # in the reply. {what}: "The weather lookup", or NOTICE_LIVE_SEVERAL for more than one kind.
 NOTICE_LIVE_FAILED = "{what} didn't work this time, so this answer comes from what the model already knows."
 NOTICE_LIVE_FAILED_PART = "{what} didn't work this time."  # (something else in the reply was looked up)
@@ -134,7 +134,7 @@ _TOOLS_OWN = (
      "time on the user's newest message, or give in_minutes. A reminder is shown once; it cannot repeat. "
      "list_reminders and cancel_reminder show and remove reminders."),
 )
-# The live tools (Oracle 3.2, oracle.tools.live). The first line names the ones the reply has
+# The live tools (Oracle 3.4, oracle.tools.live). The first line names the ones the reply has
 # (their names say what they are for); the others say how to use them. They stand before the
 # lines about web search, which then speak of "the tools above".
 _LIVE_ORDER = ("get_weather", "find_places", "get_news", "get_time", "get_directions", "convert_currency",
@@ -155,7 +155,7 @@ _TOOLS_WEB_BESIDE_LIVE = (
     "- For recent events, facts that may have changed, or anything you are not sure about that the tools above "
     "don't cover, call web_search before you answer. If the user asks you to search or look something up, always "
     "call web_search.")
-# Where the user is (Oracle 3.2): a part of the house text of an ordinary reply, when the setting
+# Where the user is (Oracle 3.4): a part of the house text of an ordinary reply, when the setting
 # ``liveInfo`` is on and Oracle knows the place. ``{place}`` went through ``place_words``.
 LOCATION_NOTE_AUTO = (
     "# Where the user is\n"
@@ -262,7 +262,7 @@ def tools_section(*, today: date, web: bool, screen: bool, coords: str = "grid",
     ``web``: ``web_search`` is offered. ``screen``: ``computer`` is offered (then it is the only
     tool); ``coords`` is "grid" (0 to 1000) or "pixels" (of the screenshot). ``own``: the names
     of Oracle's own tools that are offered (``oracle.tools.own``). ``live``: the names of the
-    live tools that are offered (``oracle.tools.live``, Oracle 3.2). With none of these (only
+    live tools that are offered (``oracle.tools.live``, Oracle 3.4). With none of these (only
     the two file tools) the section is its first four lines."""
     lines = [line.format(today=date_text(today)) if "{today}" in line else line for line in _TOOLS_HEAD]
     wanted = set(live)
@@ -1072,7 +1072,7 @@ _WORK_PHRASES = (
     ("run_python", "Ran a program"),
     ("set_reminder", "Set a reminder"),
     ("cancel_reminder", "Cancelled a reminder"),
-    # The live tools (Oracle 3.2, oracle.tools.live)
+    # The live tools (Oracle 3.4, oracle.tools.live)
     ("get_weather", "Checked the weather"),
     ("find_places", "Looked for places"),
     ("get_news", "Read the news"),
@@ -1084,7 +1084,7 @@ _WORK_PHRASES = (
 )
 
 
-#: The live lookups (Oracle 3.2): (tool, what the summary says when it was tried and never
+#: The live lookups (Oracle 3.4): (tool, what the summary says when it was tried and never
 #: worked, how a notice names it). The phrase stands where the tool's phrase of ``_WORK_PHRASES``
 #: would, as "Web search didn't work" does for a search. The page marks these phrases like that
 #: one (web/assets/ui/steps.js has the same list).

@@ -1,4 +1,4 @@
-"""Live information tools (Oracle 3.2): what a model can look up in an ordinary chat without a
+"""Live information tools (Oracle 3.4): what a model can look up in an ordinary chat without a
 web search.
 
 * ``get_weather``: the weather now and the forecast for a place, with warnings in force.

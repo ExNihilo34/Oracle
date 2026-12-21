@@ -226,7 +226,7 @@ def default_settings() -> dict[str, Any]:
         # ... and it can run a Python program on this PC (asking first, every time). Off until
         # the owner switches it on, and only the PC may.
         "codeRun": False,
-        # Live information (Oracle 3.2, oracle.live): every ordinary chat can look up the weather,
+        # Live information (Oracle 3.4, oracle.live): every ordinary chat can look up the weather,
         # places, the news, the time elsewhere, routes, exchange rates, prices and scores, from
         # free services on the internet. Only the PC may change the first three; any device, the units.
         "liveInfo": True,
@@ -258,6 +258,11 @@ def default_settings() -> dict[str, Any]:
         # that paired with it show its chats.
         "chatsHome": "",
         "shareChats": True,
+        # Oracle 3.3 (oracle.reach): whether the machines that paired with this one may work in
+        # this machine's folders (those of Settings → Folders, with the access each has), and
+        # whether they may use its screen. Off until the person switches them on, on this machine.
+        "shareFolders": False,
+        "shareScreen": False,
     }
 
 
@@ -543,7 +548,7 @@ class ToolState:
     * ``screenCheck``: the result of "Check this PC" (with the display scaling and the time).
     * ``screenModels``: key (model id plus the projector file's size and date) -> the result of
       "Test this model".
-    * ``location``: where the user is, as ``oracle.live.geo.Locator`` last found it (Oracle 3.2).
+    * ``location``: where the user is, as ``oracle.live.geo.Locator`` last found it (Oracle 3.4).
 
     Thread-safe. Values are plain JSON; get() and the readers return copies. A file that is
     missing or damaged counts as empty; keys this version doesn't know are kept. When the file

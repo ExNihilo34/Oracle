@@ -6786,7 +6786,7 @@ async function polishPart(browser, base, P) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Live information (Oracle 3.2): a lookup in a reply, and Settings → Tools → Live information on
+// Live information (Oracle 3.4): a lookup in a reply, and Settings → Tools → Live information on
 // the PC and on a paired phone
 // ---------------------------------------------------------------------------------------------
 

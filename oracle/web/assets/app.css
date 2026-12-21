@@ -2263,7 +2263,7 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 .provider-row { min-height: 44px; gap: var(--s3); }
 .provider-row .row-desc { margin-top: 0; color: var(--text); font-size: var(--fs-14); }
 .searx-row .row-control .input { width: 260px; }
-/* Settings → Tools → Live information (Oracle 3.2, ui/live.js): where Oracle thinks you are. */
+/* Settings → Tools → Live information (Oracle 3.4, ui/live.js): where Oracle thinks you are. */
 .live-place { margin-top: var(--s2); align-items: flex-start; color: var(--text); }
 .live-place .dot { margin-top: 7px; }
 .live-check { margin-top: var(--s2); }

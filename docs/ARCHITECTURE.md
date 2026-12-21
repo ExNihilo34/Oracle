@@ -19,7 +19,7 @@ Oracle is a Python app for Windows that makes llama.cpp feel like a polished cha
 * **The Council (2.3)**: several local models answer one message together, convened in one of
   six styles (Merge, Review, Debate, Route, the Triumvirate and the Magi), chosen per chat with
   the Council button. Every seat's work can be read while it is written.
-* **Live information (3.2)**: in any ordinary chat the model can look up the weather, places
+* **Live information (3.4)**: in any ordinary chat the model can look up the weather, places
   nearby, directions, the time anywhere, money, scores and the news straight from free public
   services, and Oracle can know where the user is (found from the internet connection, typed
   in, or not at all).
@@ -197,7 +197,7 @@ offered (`RunPlan`), sized for local models of 27B to 35B: few tools, short desc
 capped to the room left in the context.
 
 * **Web search** (`websearch.py`, `tools/web.py`): the owner's own SearXNG if set, then the
-  search pages (since 3.2: Startpage, DuckDuckGo's two plain pages, Mojeek), and when none of
+  search pages (since 3.4: Startpage, DuckDuckGo's two plain pages, Mojeek), and when none of
   them answers Bing News and Wikipedia together, marked as a limited search. Every service is
   asked under Oracle's own name; a page that refuses programs rests for half an hour. Pages are
   fetched by Oracle itself,
@@ -390,12 +390,12 @@ asking.
   `tzdata` for time zones). It is **not a sandbox**: the program can do what the person can,
   which is exactly why it is shown first and why the setting can only be switched on at the PC.
 
-## Live information (3.2)
+## Live information (3.4)
 
 A web search answers "what's the weather?" with whatever a result page happens to say, when
-the search works at all. Since 3.2 Oracle asks the services that publish the facts and hands
+the search works at all. Since 3.4 Oracle asks the services that publish the facts and hands
 the model the numbers. docs/LIVE.md is the user's guide and lists every service and what it is
-sent; docs/API.md ("Live information (3.2)") has the settings, the routes and the step record.
+sent; docs/API.md ("Live information (3.4)") has the settings, the routes and the step record.
 
 * **Eight tools** (`oracle/tools/live.py`): `get_weather`, `find_places`, `get_news`,
   `get_time`, `get_directions`, `convert_currency`, `get_quote`, `get_scores`. `Toolkit.plan`
@@ -454,7 +454,7 @@ sent; docs/API.md ("Live information (3.2)") has the settings, the routes and th
 | `oracle/workfolders.py`, `oracle/tools/folders.py` | Folders on the PC the model may work in: the list, asking first, kept old versions and Undo; the seven folder tools. |
 | `oracle/tools/own.py` | Oracle's own tools (2.6): `search_chats`, `remember`, `recall`, `run_python`, `set_reminder`, `list_reminders`, `cancel_reminder`. |
 | `oracle/chatsearch.py`, `oracle/reminders.py`, `oracle/coderun.py` | What those tools stand on: searching the text of chats; the reminders on disk and reading a time; running a program in a process of its own. |
-| `oracle/live/` | Live information (3.2): the one `Fetcher` (`net`), places and where the user is (`geo`), `weather`, `maps` (places nearby and routes), `money`, `sports`, `news`, `region`. |
+| `oracle/live/` | Live information (3.4): the one `Fetcher` (`net`), places and where the user is (`geo`), `weather`, `maps` (places nearby and routes), `money`, `sports`, `news`, `region`. |
 | `oracle/tools/live.py`, `oracle/feeds.py` | The eight live tools the model sees; reading an RSS feed safely (headlines, and the web search's last resort). |
 | `oracle/remote.py` | Tailscale status / `serve`, LAN addresses. |
 | `oracle/gateway/` | aiohttp server: auth, pairing, API, proxies, static web app. |

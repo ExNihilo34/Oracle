@@ -17,6 +17,7 @@ import { onPC } from './access.js';
 import { addToolRow, addToolPill, toolRow } from './toolsmenu.js';
 import { setStepActions } from './steps.js';
 import { screenArmed } from './screenstate.js';
+import { T as RT } from './reachstate.js';
 
 export const T = Object.freeze({
   page: 'Folders',
@@ -362,10 +363,20 @@ export function foldersPage(ctx, { row, group, pageHead, selectControl, saveSett
     return row({ label: h('div', { class: 'row-label wf-name' }, icon('folder', 16, 'wf-icon'), h('span', {}, f.name)), desc, control: more, cls: 'wf-row' });
   }
 
+  /** A folder on another of the person's machines (Oracle 3.3): shown, never changed from here. */
+  function remoteRow(f) {
+    return row({
+      label: h('div', { class: 'row-label wf-name' }, icon('folder', 16, 'wf-icon'), h('span', {}, f.name)),
+      control: h('span', { class: 'row-value' }, accessText(f)), cls: 'wf-row',
+    });
+  }
+
   function draw() {
-    const list = folders();
+    const list = folders().filter((f) => !f.remote);
+    const remote = folders().filter((f) => f.remote);
     const rows = list.length ? list.map(folderRow) : [row({ label: T.none, desc: pc ? T.intro : T.addPhone })];
-    listBox.replaceChildren(group('Your folders', rows, { action: addBtn, note: pc ? T.listNote : T.addPhone }));
+    listBox.replaceChildren(group('Your folders', rows, { action: addBtn, note: pc ? T.listNote : T.addPhone }),
+      ...(remote.length ? [group(RT.elsewhere, remote.map(remoteRow), { note: RT.elsewhereNote })] : []));
   }
 
   const ask = state.settings?.folderAsk === 'deletes' ? 'deletes' : 'changes';
@@ -399,7 +410,9 @@ export async function openProjectFolders(p) {
   const list = h('div', { class: 'group-body' });
   let linked = new Set(projectFolders(p.id).map((f) => f.id));
   const draw = () => {
-    const all = folders();
+    // (A project's folders are on the machine that keeps it; folders on other machines are
+    // switched on in a chat.)
+    const all = folders().filter((f) => !f.remote);
     if (!all.length) {
       list.replaceChildren(h('p', { class: 'box-help' }, onPC(state.auth) ? 'No folders yet. Add one in Settings → Folders.' : T.addPhone));
       return;

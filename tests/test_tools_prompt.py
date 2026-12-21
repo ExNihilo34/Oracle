@@ -372,7 +372,7 @@ def test_step_notices_say_when_no_search_worked() -> None:
 
 
 def test_step_notices_say_when_every_search_was_limited() -> None:
-    """Oracle 3.2: a search that got only news headlines and Wikipedia carries ``limited``."""
+    """Oracle 3.4: a search that got only news headlines and Wikipedia carries ``limited``."""
     limited = [texts.NOTICE_SEARCH_LIMITED]
     assert texts.NOTICE_SEARCH_LIMITED == ("Web search was limited this time: the search services weren't answering, "
                                            "so only news headlines and Wikipedia were searched.")

@@ -48,7 +48,7 @@ EVENT_TIMEOUT = aiohttp.ClientTimeout(total=None, connect=10, sock_connect=10, s
 CALL_TIMEOUT = aiohttp.ClientTimeout(total=300, connect=10, sock_connect=10)
 
 # What of the home's status is about the chats (the rest is about this machine).
-HOME_KEYS = ("model", "memory", "lessons", "reminders", "threads", "chats", "workFolders")
+HOME_KEYS = ("model", "memory", "lessons", "reminders", "threads", "chats", "workFolders", "reach")
 # Status.features that are about this machine itself (its updates, voice typing, Oracle's voice,
 # the live monitor): this machine's own, not the home's. The rest say what the chats can do there.
 MACHINE_FEATURES = ("appUpdate", "voice", "talk", "monitor", "screen")

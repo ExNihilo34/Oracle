@@ -6,7 +6,7 @@ import Foundation
 enum StepMerge {
     /// The summary phrase that says every web search of a reply failed (drawn in the warning colour).
     static let failedPhrase = "Web search didn't work"
-    /// The summary phrases that say a live lookup (Oracle 3.2) was tried and never worked, as the
+    /// The summary phrases that say a live lookup (Oracle 3.4) was tried and never worked, as the
     /// PC writes them (oracle/tools/prompt.py, _LIVE_FAILED). Drawn in the warning colour too.
     static let liveFailedPhrases = [
         "Couldn't check the weather", "Couldn't look for places", "Couldn't read the news",

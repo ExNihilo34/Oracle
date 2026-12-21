@@ -869,6 +869,8 @@ def tunnel_sealers(secret: bytes, data: bytes) -> tuple[Sealer, Sealer]:
 
 ROUTER_KEY_INFO = b"oracle router key"
 HOME_KEY_INFO = b"oracle home token"  # (Oracle 3.0: the token for the chats on that machine)
+REACH_KEY_INFO = b"oracle reach token"  # (Oracle 3.3: the token for the folders and screen of that machine)
+MAX_REACH_FOLDERS = 20
 
 
 def seal_router_key(secret: bytes, key: str, info: bytes = ROUTER_KEY_INFO) -> tuple[str, str]:
@@ -892,6 +894,27 @@ def open_router_key(secret: bytes, nonce: Any, sealed: Any, info: bytes = ROUTER
     except UnicodeDecodeError:
         return ""
     return key if key.isprintable() and key.strip() == key else ""
+
+
+def read_reach(secret: bytes, raw: Any) -> tuple[str, dict[str, Any]]:
+    """(token, what is offered) from the ``reach`` part of a machine's status answer (Oracle 3.3):
+    ("", {}) when it offers nothing. Only what has the expected shape is kept: the names are
+    shown to the person and given to the model, so they are cleaned like any outside name."""
+    if not isinstance(raw, dict) or raw.get("on") is not True:
+        return "", {}
+    token = open_router_key(secret, raw.get("keyNonce"), raw.get("key"), REACH_KEY_INFO)
+    if not token:
+        return "", {}
+    folders = []
+    for f in (raw.get("folders") if isinstance(raw.get("folders"), list) else [])[:MAX_REACH_FOLDERS]:
+        if not isinstance(f, dict):
+            continue
+        fid, name = f.get("id"), clean_name(f.get("name"))
+        if isinstance(fid, str) and re.fullmatch(r"[a-f0-9]{12}", fid) and name:
+            folders.append({"id": fid, "name": name, "access": "edit" if f.get("access") == "edit" else "read"})
+    screen = raw.get("screen") if isinstance(raw.get("screen"), dict) else {}
+    why = screen.get("why") if isinstance(screen.get("why"), str) else ""
+    return token, {"folders": folders, "screen": {"on": screen.get("on") is True, "why": " ".join(why.split())[:200]}}
 
 
 def _end(writer: asyncio.StreamWriter) -> None:
@@ -1241,6 +1264,15 @@ class HelperLink:
         self.home_port = 0
         self.home_token = ""
         self.home_error = ""
+        # Oracle 3.3: the folders and the screen of that machine (when it lets its other machines
+        # use them). A fourth relay passes this Oracle's requests to the gate over there
+        # (oracle.reach.ReachGate), with the token from its last status. ``reach``: what it
+        # offers: {"folders": [{"id", "name", "access"}], "screen": {"on": bool, "why": str}}.
+        self.reach_port = 0
+        self.reach_token = ""
+        self.reach: dict[str, Any] = {}
+        self.reach_error = ""
+        self._reach_server: Optional[asyncio.base_events.Server] = None
         self._server: Optional[asyncio.base_events.Server] = None
         self._gpu_server: Optional[asyncio.base_events.Server] = None
         self.gpu_port = 0
@@ -1263,6 +1295,8 @@ class HelperLink:
         self.router_port = int(self._router_server.sockets[0].getsockname()[1])
         self._home_server = await asyncio.start_server(self._home_relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
         self.home_port = int(self._home_server.sockets[0].getsockname()[1])
+        self._reach_server = await asyncio.start_server(self._reach_relay, "127.0.0.1", 0, limit=TUNNEL_BUFFER)
+        self.reach_port = int(self._reach_server.sockets[0].getsockname()[1])
         self._poller = asyncio.ensure_future(self._poll_loop())
 
     async def stop(self) -> None:
@@ -1276,7 +1310,7 @@ class HelperLink:
             with contextlib.suppress(BaseException):
                 await self._ping_task
             self._ping_task = None
-        for attr in ("_server", "_gpu_server", "_router_server", "_home_server"):
+        for attr in ("_server", "_gpu_server", "_router_server", "_home_server", "_reach_server"):
             server = getattr(self, attr)
             if server is not None:
                 server.close()
@@ -1318,6 +1352,7 @@ class HelperLink:
         # when they change, e.g. after llama.cpp got a new key over there.)
         before = (self.online, self.ready(self.cluster.tag()), self.helper.address, self.serves_models(),
                   self.router_key, self.router_port, self.home_token, self._lends())
+        reach_before = (self.online, self.reach_token, json.dumps(self.reach, sort_keys=True))
         t0 = time.monotonic()
         try:
             # ("chats": whether this machine shows that one's chats, Oracle 3.1.1: only then is a
@@ -1335,6 +1370,7 @@ class HelperLink:
                              "again.")
             self.online = False
             self.error, self.error_code = e.message, e.code or str(e.status or "")
+            self.reach_token, self.reach = "", {}
         else:
             self.online = True
             self.error, self.error_code = "", ""
@@ -1347,6 +1383,7 @@ class HelperLink:
             home = info.get("home") if isinstance(info.get("home"), dict) else {}
             self.home_token = open_router_key(self.helper.secret, home.get("keyNonce"), home.get("key"),
                                               HOME_KEY_INFO) if home.get("on") is True else ""
+            self.reach_token, self.reach = read_reach(self.helper.secret, info.get("reach"))
             name = clean_name(info.get("name"))
             if name and name != self.helper.name:
                 self.helper.name = name
@@ -1355,6 +1392,8 @@ class HelperLink:
                  self.router_key, self.router_port, self.home_token, self._lends())
         if after != before:
             self.cluster.changed()
+        if reach_before != (self.online, self.reach_token, json.dumps(self.reach, sort_keys=True)):
+            self.cluster.reach_changed()
         self.cluster.notify()
         if self.online and self._ping_task is None and time.monotonic() - self._pinged >= self.cluster.ping_seconds:
             self._ping_task = asyncio.ensure_future(self._ping())
@@ -1467,6 +1506,29 @@ class HelperLink:
             return
         if self.home_error:
             self.home_error = ""
+            self.cluster.notify()
+        await relay((reader, writer), (r, w), send, recv)
+
+    def reaches(self) -> bool:
+        """Oracle 3.3: that machine lets this one use its folders or its screen (and answers now)."""
+        return self.online and self.helper.enabled and bool(self.reach_token) and bool(self.reach_port)
+
+    async def _reach_relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """A request of this Oracle's to the folders or the screen of that machine (Oracle 3.3)."""
+        _nodelay(writer)
+        try:
+            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(),
+                                                 timeout=15.0, service="reach")
+        except PeerError as e:
+            if e.message != self.reach_error:
+                self.reach_error = e.message
+                log.warning("folders and screen of %s: %s", self.helper.name, e.message)
+                self.cluster.notify()
+            writer.close()
+            self.poke()
+            return
+        if self.reach_error:
+            self.reach_error = ""
             self.cluster.notify()
         await relay((reader, writer), (r, w), send, recv)
 
@@ -1589,6 +1651,12 @@ class EngineHooks:
     home: Optional[Callable[[User], Awaitable[Optional[tuple[int, str]]]]] = None
     # Called when that machine is removed here: the device it used for the chats goes too.
     home_forget: Callable[[User], None] = lambda user: None
+    # Oracle 3.3: this machine's folders and screen, for a paired machine's Oracle
+    # (oracle.reach). Given that machine: {"port": the gate's port on 127.0.0.1, "token": that
+    # machine's token there, "folders": [{"id", "name", "access"}], "screen": {"on", "why"}}, or
+    # None while this machine lets its other machines use neither.
+    reach: Optional[Callable[[User], Optional[dict[str, Any]]]] = None
+    reach_forget: Callable[[User], None] = lambda user: None
 
 
 class Cluster:
@@ -1608,6 +1676,7 @@ class Cluster:
         self.settings = settings
         self.on_change = on_change
         self.on_status = on_status
+        self.on_reach: Callable[[], None] = lambda: None  # Oracle 3.3: what a paired machine shares changed
         self.port = port
         self.host = host
         self.discover_port = discover_port if discover_port is not None else port
@@ -1745,6 +1814,10 @@ class Cluster:
     def notify(self) -> None:
         with contextlib.suppress(Exception):
             self.on_status()
+
+    def reach_changed(self) -> None:
+        with contextlib.suppress(Exception):
+            self.on_reach()
 
     async def apply_settings(self) -> None:
         """Start or stop lending after the setting changed (also at start). One change at a time;
@@ -1963,7 +2036,24 @@ class Cluster:
         out["home"] = {"on": home is not None}
         if home is not None:
             out["home"]["keyNonce"], out["home"]["key"] = seal_router_key(user.secret, home[1], HOME_KEY_INFO)
+        reach = self._reach_for(user)
+        out["reach"] = {"on": reach is not None}
+        if reach is not None:
+            out["reach"].update(folders=reach.get("folders") or [], screen=reach.get("screen") or {})
+            out["reach"]["keyNonce"], out["reach"]["key"] = seal_router_key(user.secret, str(reach["token"]),
+                                                                           REACH_KEY_INFO)
         return self._signed(user, nonce, out)
+
+    def _reach_for(self, user: User) -> Optional[dict[str, Any]]:
+        """What this machine lets that one use of its folders and screen (EngineHooks.reach), or None."""
+        if self.engine.reach is None or not self.lending():
+            return None
+        try:
+            found = self.engine.reach(user)
+        except Exception:  # noqa: BLE001 - never let the status answer fail over it
+            log.exception("Sharing folders and the screen with %s", user.name)
+            return None
+        return found if isinstance(found, dict) and found.get("port") and found.get("token") else None
 
     async def _home_for(self, user: User) -> Optional[tuple[int, str]]:
         """(gate port, device token) for that machine's use of the chats here, or None."""
@@ -2016,6 +2106,10 @@ class Cluster:
             self.engine.home_forget(user)
         except Exception:  # pragma: no cover - defensive
             log.exception("Forgetting the chats device of %s", user.name)
+        try:
+            self.engine.reach_forget(user)
+        except Exception:  # pragma: no cover - defensive
+            log.exception("Forgetting the folders token of %s", user.name)
         self.notify()
 
     async def _h_tunnel(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -2043,7 +2137,7 @@ class Cluster:
             await writer.drain()
             data = f"{theirs}|{mine}|{self.store.id}|{uid}".encode("ascii")
             if service != "rpc":
-                data += f"|{service}".encode("ascii") if service in ("router", "home") else b"|?"
+                data += f"|{service}".encode("ascii") if service in ("router", "home", "reach") else b"|?"
             else:
                 data += f"|{tag}".encode("ascii")  # (a tag that isn't ASCII ends here: ValueError)
                 if only:
@@ -2059,6 +2153,9 @@ class Cluster:
                 return
             if service == "home":
                 await self._home_tunnel(user, data, reader, writer)
+                return
+            if service == "reach":
+                await self._reach_tunnel(user, data, reader, writer)
                 return
             if service != "rpc" or only not in ("", "gpu"):
                 writer.write(frame({"error": "Update Oracle on this machine.", "code": "unknown"}))
@@ -2161,6 +2258,41 @@ class Cluster:
             try:
                 target = await asyncio.wait_for(
                     asyncio.open_connection("127.0.0.1", home[0], limit=TUNNEL_BUFFER), 10.0)
+            except (OSError, asyncio.TimeoutError):
+                refusal = {"error": f"Oracle on {self.name()} didn't answer.", "code": "engine"}
+        if refusal is None and target is not None and user.id not in self.store.users:
+            target[1].close()
+            refusal, target = {"error": "This machine doesn't know you.", "code": "unknown"}, None
+        if refusal is not None or target is None:
+            writer.write(frame(refusal or {"error": "Oracle didn't answer.", "code": "engine"}))
+            await writer.drain()
+            writer.close()
+            return
+        _nodelay(target[1])
+        self._router_writers.setdefault(user.id, set()).add(writer)
+        try:
+            writer.write(frame({"ok": True, "proof": proof(user.secret, "tunnel-helper", data)}))
+            await writer.drain()
+            from_user, to_user = tunnel_sealers(user.secret, data)
+            await relay(target, (reader, writer), to_user, from_user)
+        finally:
+            self._router_writers.get(user.id, set()).discard(writer)
+
+    async def _reach_tunnel(self, user: User, data: bytes, reader: asyncio.StreamReader,
+                            writer: asyncio.StreamWriter) -> None:
+        """A paired machine's Oracle works in the folders, or uses the screen, of this one (Oracle
+        3.3): its requests go to this Oracle's gate for that (oracle.reach.ReachGate, on 127.0.0.1
+        only), with the token this machine made for it. What it may do there is decided by the
+        gate: only what this machine's own settings share."""
+        reach = self._reach_for(user)
+        target = None
+        refusal: Optional[dict[str, Any]] = None
+        if reach is None:
+            refusal = {"error": f"{self.name()} doesn't share its folders or screen with this machine.", "code": "off"}
+        else:
+            try:
+                target = await asyncio.wait_for(
+                    asyncio.open_connection("127.0.0.1", int(reach["port"]), limit=TUNNEL_BUFFER), 10.0)
             except (OSError, asyncio.TimeoutError):
                 refusal = {"error": f"Oracle on {self.name()} didn't answer.", "code": "engine"}
         if refusal is None and target is not None and user.id not in self.store.users:

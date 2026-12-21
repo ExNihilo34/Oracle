@@ -1,5 +1,5 @@
 // Unit tests for oracle/web/assets/ui/livestate.js: what Settings → Tools says about live
-// information and where the user is (Oracle 3.2), and the icons and words of the live steps.
+// information and where the user is (Oracle 3.4), and the icons and words of the live steps.
 //   node --test tests/web/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

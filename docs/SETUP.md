@@ -409,7 +409,7 @@ or more; each has a switch in **Settings → Tools → In every chat**.
   in: read what it does before you allow it. That is also why there is no "always allow", and
   why only the PC itself can switch this setting on.
 
-### 5a-7. Live information and your location (new in 3.2)
+### 5a-7. Live information and your location (new in 3.4)
 
 The model can look things up as they are right now, in any ordinary chat, with nothing to switch
 on in the chat. It needs a model that can use tools with a context size of 12K or more (16K for

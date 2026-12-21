@@ -1,6 +1,6 @@
 [project]
 name = "oracle-local-ai"
-version = "3.2.0"
+version = "3.4.0"
 description = "Oracle: a private, local AI app for llama.cpp on Windows and macOS that joins your computers, with an iPhone companion."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -41,7 +41,7 @@ filterwarnings = ["ignore::DeprecationWarning:pystray.*"]
 markers = [
   "artifact_guide: the reply's system message carries the real artifact guide (tests/conftest.py)",
   "oracle26: replies get Oracle's own tools and the date and time, as since Oracle 2.6 (tests/conftest.py)",
-  "oracle32: replies get the live tools and the note about where the user is, as since Oracle 3.2 (tests/conftest.py)",
+  "oracle34: replies get the live tools and the note about where the user is, as since Oracle 3.4 (tests/conftest.py)",
 ]
 
 [tool.ruff]

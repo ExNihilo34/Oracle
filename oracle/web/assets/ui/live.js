@@ -1,4 +1,4 @@
-// Settings → Tools → Live information (Oracle 3.2): the switch, where the user is and the units.
+// Settings → Tools → Live information (Oracle 3.4): the switch, where the user is and the units.
 // The words and the decisions are in ui/livestate.js (unit-tested); this module draws.
 //
 // Only the PC itself may change the switch and the location (access.js); another device reads

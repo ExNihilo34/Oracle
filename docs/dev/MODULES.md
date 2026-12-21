@@ -414,7 +414,7 @@ parse_duckduckgo(html), parse_mojeek(html), parse_startpage(html) -> list[Hit] |
 startpage_form(html) -> dict | None                               # the hidden fields of its search form
 parse_bing_news(body), parse_searxng(obj), parse_wikipedia(obj, lang) -> list[Hit]      # ValueError: not such an answer
 ```
-* **Order (3.2):** the owner's SearXNG (only when `searxng_url()` gives an address; a plain
+* **Order (3.4):** the owner's SearXNG (only when `searxng_url()` gives an address; a plain
   session, JSON only, no redirect, never rests, and its failures come with a sentence of their
   own), then the search pages: Startpage (its home page, then the form that page holds, with
   the token it hands out; no cookie is kept), DuckDuckGo's light page, DuckDuckGo's
@@ -434,7 +434,7 @@ parse_bing_news(body), parse_searxng(obj), parse_wikipedia(obj, lang) -> list[Hi
   (Startpage's form is really sent from its home page, so that request says so). Pages made
   for browsers may refuse a program: tried from a home connection in December 2026, Startpage
   answered every time and DuckDuckGo's two pages and Mojeek never did, which is why Startpage
-  goes first and the others simply rest. Until 3.1 the two pages of that time were asked with a
+  goes first and the others simply rest. Until 3.3 the two pages of that time were asked with a
   browser's string; they refused it all the same. `Search.probe` asks each service once and
   reports status, results and whether it refused; a refusal starts the usual rest.
 * Each service class takes its address as a second argument, so tests point them at a local
@@ -511,7 +511,7 @@ def in_test_mode(environ=None) -> bool;  def make_test_tools() -> list[Tool];  d
 ```
 * **Which tools:** `web_search` and `read_page` when the chat's switch (`Chat.tools.web`) and the
   setting `webSearch` are both on and the loaded model can call tools; otherwise none. (Oracle's
-  own tools of 2.6 and the live tools of 3.2 need no switch in the chat: see their sections.) A model that
+  own tools of 2.6 and the live tools of 3.4 need no switch in the chat: see their sections.) A model that
   can't (or a llama.cpp too old to say) gives `NOTICE_TOOLS_SKIPPED`. `force="web_search"` makes
   the first step a search when the web tools are offered.
 * **Budgets** (design 2.5): `prompt.budgets(n_ctx, fixed=F, user=U, ...)` with F the chat's system
@@ -755,6 +755,17 @@ One set of chats on every machine ([SYNC.md](SYNC.md)). `sync.HomeSync` follows 
 answers. `gateway.homegate.HomeGate` is the home's end: requests from the tunnel (service "home")
 reach the gateway as the paired device made for that machine, never as local trust.
 
+## oracle/reach.py  (3.3)
+
+Working on the person's other machines ([REACH.md](REACH.md)). `ReachGate` is the end on the
+machine that is worked on: `start()` / `stop()`, `offer(user)` (`cluster.EngineHooks.reach`: the
+port, that machine's token, the folders, the screen), `forget(user)`, `forget_runs()`,
+`used_by()`. `Reach` is the end on the machine that runs the reply: `machines()`, `folders(taken)`,
+`clean_ids`, `in_use(chat)`, `runner(folders)` (`FolderKit.remote`), `undo(change)`, `arm` /
+`disarm` / `armed` / `gate(chat)`, `session(...)` and `tool(...)` (`RemoteScreenSession`,
+`RemoteComputerTool`), `stop(chat_id)`. `result_in` and `step_in` keep only well-formed fields of
+what the other machine sends.
+
 ## oracle/voice.py  (2.2)
 
 Voice typing. `Voice(root, temp_dir, settings=, hardware=, changed=, log_sink=, ...)`:
@@ -902,10 +913,10 @@ both unless marked `@pytest.mark.oracle26` (tests/conftest.py). The web app's pa
 `assets/ui/ownstate.js` (pure), `assets/ui/reminders.js`, the code step in `steps.js` and the
 text search in `sidebar.js`.
 
-## oracle/live/, oracle/feeds.py, oracle/tools/live.py  (3.2)
+## oracle/live/, oracle/feeds.py, oracle/tools/live.py  (3.4)
 Live information: what a model can look up in an ordinary chat without a web search, and where
 the user is. `docs/LIVE.md` is the user's guide (every service and what it is sent);
-`docs/API.md` ("Live information (3.2)") has the settings, the two routes and the step record.
+`docs/API.md` ("Live information (3.4)") has the settings, the two routes and the step record.
 ```python
 # oracle/live/__init__.py
 class Live:                      # every service on one Fetcher; one for the whole PC (App.live)
