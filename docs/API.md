@@ -1160,10 +1160,13 @@ definitions take room). The user guide, with every service and what it is sent, 
 | `find_places` | `"places"` | Up to 8 places of a kind ("pharmacy"), of a kind narrowed down ("sushi restaurant") or by name ("Trader Joe's") around a point, nearest first. | OpenStreetMap's search (Nominatim), Photon |
 | `get_news` | `"news"` | Up to 8 headlines about a topic, or the top stories of the user's country or of a section. | Bing News, Google News |
 | `get_time` | `"clock"` | The date and time in a place or a time zone, and the difference to the user's. | Worked out on the PC; the place search for a place |
-| `get_directions` | `"route"` | Distance, time and the turns by car, by bike or on foot. A ferry or a car train is told as such; turns along ways without a name are folded into one line; of a long way the start, the end, every crossing and the longest stretches are told. | OSRM (the routers of OpenStreetMap Germany; OSRM's own for a car) |
+| `get_directions` | `"route"` | By public transit (3.6, `mode` `"transit"`, with `depart_at` or `arrive_by`): up to 3 connections with lines, stops and times. Otherwise distance, time and the turns by car, by bike or on foot. A ferry or a car train is told as such; turns along ways without a name are folded into one line; of a long way the start, the end, every crossing and the longest stretches are told. | OSRM (the routers of OpenStreetMap Germany; OSRM's own for a car); Transitous for public transit |
 | `convert_currency` | `"money"` | An amount in another currency, cryptocurrencies included. | Frankfurter, ExchangeRate-API, Coinbase, CoinGecko |
 | `get_quote` | `"money"` | The price of a share, fund, index, commodity or cryptocurrency, with the day's change and range. | Yahoo Finance, Coinbase |
 | `get_scores` | `"scores"` | Scores, schedules and standings of a league or a team. | ESPN |
+
+With a Google Maps key (3.6, below) `find_places` and `get_directions` by car or public transit ask Google
+first, and the services above when Google doesn't answer or the month's limit is reached.
 
 A tool that needs a place and is given none uses the user's place. A place in words goes
 through the place search (Open-Meteo, then Nominatim, then Photon). A postal code of digits gets
@@ -1231,6 +1234,41 @@ these steps as generic steps and the notice as any other.
 What is asked is never written to the log: no place, no coordinates, no question. With the
 environment variable `ORACLE_NO_LIVE_INFO` set (to anything) no service is asked at all and
 every lookup ends as if there were no connection; Oracle's own tests run that way.
+
+## Google (3.6)
+
+Listed in `Status.features` as `"google"`. The owner's own Google account (Gmail, Calendar, Drive)
+and Google Maps key; the user guide is [GOOGLE.md](GOOGLE.md). Setting it up is for the PC only.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/google/status` | `GoogleStatus`, below. Any device. Never holds a key, a secret or a token. |
+| POST | `/api/google/client` | PC only. `{"client": "<text of the JSON file>"}`: the OAuth client ("Desktop app") the owner made at Google. `400` with a plain sentence when it is something else. Signs out. |
+| POST | `/api/google/signin` | PC only. Opens Google's page in the PC's browser; the answer also has `url`, the page's address. Oracle waits a few minutes for Google's answer on `127.0.0.1`; `waiting` turns false when it came. |
+| POST | `/api/google/signout` | PC only. Forgets the sign-in and tells Google to end it. |
+| POST | `/api/google/maps` | PC only. `{"key": "..."}`; `""` removes it. |
+
+```json
+{"client": true, "signedIn": true, "email": "alex@example.com", "waiting": false, "problem": "",
+ "allowed": {"mail": true, "calendar": true, "drive": true}, "mapsKey": false,
+ "mapsUsage": {"places": {"used": 0, "limit": 900}, "routes": {"used": 0, "limit": 4500}}}
+```
+
+Settings (PC only, all `true`): `googleMail`, `googleCalendar`, `googleDrive`. A product's tools are
+offered in ordinary chats when its setting is on, the owner is signed in and allowed it on
+Google's page, the model can call tools and the context has 16,000 tokens or more.
+
+| Tools | Step `kind` |
+|---|---|
+| `search_email`, `read_email`, `write_email`, `organize_email` | `"mail"` |
+| `calendar_events`, `create_event`, `change_event` | `"calendar"` |
+| `search_drive`, `read_drive_file`, `save_to_drive` | `"drive"` |
+
+**Asking.** Everything that sends, saves, changes or deletes waits for the person. The step is then
+`status: "waiting"` with `kind: "folder"`, `askId`, `askOnce: true` and in `diff` the whole text of
+what will be sent (each line starts with a space), and is answered like a work folder's question. `askOnce`
+means there is no "allow for this chat": apps show **Allow** and **Don't allow** only. Without an answer
+in time nothing happens. After the answer the step has its own `kind` again.
 
 ## Lessons (2.7)
 

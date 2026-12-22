@@ -1,4 +1,59 @@
-# Oracle v3.5.0
+# Oracle v3.6.0
+
+**Ask for a bus or train route and get one. And if you want, Oracle can use your Gmail, Google
+Calendar and Google Drive, asking you before it sends or changes anything.**
+
+## Public transit
+
+* **"What's the best public transit route to…?"** now has an answer: up to three connections, with
+  when to leave, the walk to the stop, the line and its direction, where to change, and
+  when you arrive.
+* **For a time you name:** "leaving tomorrow at 9", "arriving by 5:30 pm".
+* **Nothing to set up.** No account and no key. The timetables come from the transit agencies
+  through [Transitous](https://transitous.org), a free service run by volunteers.
+
+## Gmail, Google Calendar and Google Drive (optional)
+
+Sign in once under **Settings → Tools → Google**, on the computer that keeps your chats. Then ask in
+any ordinary chat:
+
+* **Gmail:** find and read mail and attachments; write, reply, forward and save drafts; archive,
+  label, or move to the trash.
+* **Calendar:** see what is on; add, move and delete events; answer invitations.
+* **Drive:** find and read files (Google Docs, Sheets and Slides, PDF, Word and more); save a new
+  document, sheet or text file.
+* **It asks every time.** Before anything is sent, saved, changed or deleted, the chat shows
+  exactly what, with **Allow** and **Don't allow**. There is no "always allow". No answer means no.
+* **Between you and Google only.** You make the key file for this at Google yourself (free, about ten
+  minutes, [step by step](https://github.com/ExNihilo34/Oracle/blob/main/docs/GOOGLE.md)). There is no server of
+  Oracle's in between. The sign-in is kept on that computer, and **Sign out** ends it.
+
+## Google Maps key (optional)
+
+With a key of your own, places come with Google's ratings, prices and today's opening hours, and
+driving times know the traffic. Google wants a payment card on file for this. Oracle counts its
+requests and stops each month before the free amount is used up (900 place searches, 4,500
+routes); then the free map services take over again.
+
+## Honest limits
+
+* **It needs a model that can use tools, and a context size of 16K or more** for Google and for
+  directions.
+* **Transit is only as good as the published timetables.** Not every city is covered, there are no
+  fares, and flights are not included.
+* **Oracle can't** edit Google Docs, Sheets or Slides that you made yourself, or share, move or
+  delete files in Drive.
+* **Google shows a warning** when you sign in ("Google hasn't verified this app"). The app is your own;
+  the guide says what to press.
+* **Small models make mistakes.** Read a mail before you press **Allow**.
+* **iPhone app:** build it again from Xcode to see a long mail in full before you allow it. The
+  **Android app** has no Allow button; use Oracle in the phone's browser there.
+
+## How it was tried
+
+* TRIED
+
+# What came in 3.5.0
 
 **Your machines work as a team: a reply goes to whichever machine is free, and one shared folder
 is on all of them.**
@@ -341,20 +396,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.5.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.6.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.5.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.6.0-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.5.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.6.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.5.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.6.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →
