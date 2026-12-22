@@ -947,11 +947,13 @@ class Fetcher:
     async def get_json(self, service_id, url, **kwargs) -> Any
     def resting(self, service_id) -> bool; def last(self, service_id) -> str; def forget(self) -> None
 # oracle/live/geo.py
-Place(name, lat, lon, locality, region, country, country_code, timezone, kind, postcode, detail, source, instead_of)
+Place(name, lat, lon, locality, region, country, country_code, timezone, kind, postcode, detail, source, instead_of,
+      not_in, others)            # the last two belong to one answer and are not saved
 whole(place) -> str              # "region" | "country" | "": what a largest city or capital answers for
 with_article(name) -> str        # "The United States", "Japan"
 class Geo:
     async def geocode(self, text, *, near: Place | None = None, country: str = "") -> Place
+    async def namesakes(self, text, place, near) -> list[Place]    # other towns of the name, nearer to ``near``
     async def reverse(self, lat, lon, *, fallback=False) -> Place
     async def locate_ip(self) -> Place
     async def timezone_of(self, place) -> str
@@ -965,7 +967,8 @@ class Locator:
 # oracle/live/weather.py, maps.py, money.py, sports.py, news.py
 WeatherService.weather(place, *, days=5) -> Weather       # now, hours, days, air, alerts
 Maps.nearby(what, centre, *, limit=8) -> Nearby           # spots (nearest first), radius_km, picked, exact, sample, far
-Maps.route(origin, destination, mode="drive") -> Route    # metres, seconds, steps, summary; mode in MODES
+Maps.route(origin, destination, mode="drive") -> Route    # metres, seconds, steps, via; mode in MODES
+Maps.on_land(route, origin, destination) -> Route         # a way with a ferry against one without: Route.other
 plan_of(what) -> Plan | None                              # a kind, a kind narrowed by a word, or a name
 Money.rate(base, quote) -> Rate; Money.quote(text) -> Quote; currency_code(words) -> str
 Sports.scores(league, *, day=None) -> Board; Sports.team(words, *, league=None) -> TeamReport
@@ -1021,6 +1024,21 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   that knows the time zone. Before any of this, `_NICKNAMES` turns "LA", "DC", "Vegas" and a
   few more into names the services know, and `_largest_first` puts an island, a country or a
   part of a big city before a smaller town of exactly the same name.
+* **Several towns of one name** (`Geo._between`, 3.6.1): a big town is beyond doubt only as long
+  as no other one can be meant by the name (`_rivals`: one about as large; one in the user's own
+  country while the pick is abroad; one that simply has the name while the pick had it once, as
+  Harare was Salisbury). Then Wikipedia is asked which one the name stands for. When it stands
+  for none, the town in the user's own country goes first unless the one abroad has more than
+  seven times its people, and of several at home the one that is much nearer for its size
+  (`_nearer`: people per kilometre). The towns that can be meant as well are in `Place.others`,
+  at most three. So is a town of 20,000 people or more at home when the name stands for something
+  far away abroad (Troy). `tools.live._place_note` writes the line about them.
+* **Three letters** (`Geo._by_letters`, 3.6.1): Open-Meteo finds a city by any code among its
+  other names ("LAX" is Los Angeles, "Goa" Genoa). So three letters that are not simply the
+  pick's name are asked of Wikipedia in capitals and as a name, then of Nominatim (the
+  best-known thing with the letters as its name, short name or `iata` code), and last the airport
+  in Open-Meteo's own list next to the city counts. Nine codes that people say for the city itself
+  are in `_NICKNAMES`.
 * **Postal codes of the territories** (`_territory`): a code of Puerto Rico, the US Virgin
   Islands, Guam, American Samoa or the Northern Mariana Islands is a code of the United States
   to Nominatim, and filed under the territory by Open-Meteo and Zippopotam ("pr/00601"). A
@@ -1050,6 +1068,18 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   joins the one before; a ferry or car train is a step of its own with its own length; runs of
   turns along ways without a name (sidewalks on foot) fold into one line; a long way keeps its
   first and last 3 turns, every crossing and its longest stretches, at most 20 lines.
+* **A ferry on the way** (`Maps.on_land`, 3.6.1): the community's router for walkers weighs a boat
+  like a street, and its public profiles don't take `exclude=ferry`. On foot and by bike
+  Transitous is asked for the way without a timetable (`directModes`, an empty `transitModes`), which never
+  takes a boat; by car the same router is asked once more with `alternatives=3`. The way over
+  land is told when it takes at most 20 minutes longer, on foot and by bike also up to an hour
+  longer when it is not more than 2.5 times as long; the other way is in `Route.other`, and the
+  reply has a line about it. Transitous also steps in on foot and by bike when the router doesn't
+  answer. It sends the pieces the map is drawn in, without turns: `read_direct` puts the pieces of
+  a street together and reads the turns off their lines.
+* **No way there** (`tools.live.GetDirectionsTool._to_namesake`, 3.6.1): when no way leads to the
+  place a name stands for, other towns of the name are tried (`Geo.namesakes`, the nearest pair
+  of ends first, two at the most), and the reply says so.
 * **The tools** (`oracle/tools/live.py`) keep the rules of its module text: forgiving input,
   the user's place for a call without one (never a guessed one), everything a service sent
   inside one `wrap_untrusted` block with one closing line of Oracle's own, a source with an

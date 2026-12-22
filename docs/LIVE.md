@@ -13,7 +13,7 @@ Just ask, the way you would ask a person. There is no switch per chat.
 | --- | --- | --- |
 | **The weather** | "Do I need an umbrella tomorrow?", "weather in Tokyo this week" | Now, the next hours and up to ten days; official warnings in the United States; air quality |
 | **Places** | "a pharmacy near me", "sushi near Wrigley Field", "where is the nearest Costco?" | Up to eight places, the nearest first, with address, distance and direction, and opening hours, phone and website when the map has them. When you ask for a place by its name, the one called exactly that comes before places that only have the words in their name |
-| **Directions** | "how long is the drive to O'Hare?", "walk from Union Station to Navy Pier" | Distance, time and the turns, by car, on foot or by bike. A ferry on the way is named, with how long the crossing takes |
+| **Directions** | "how long is the drive to O'Hare?", "walk from Union Station to Navy Pier" | Distance, time and the turns, by car, on foot or by bike. A ferry on the way is named, with how long the crossing takes and how long the way without it would be. On foot and by bike the way over land is told unless it is much longer |
 | **Public transit** (3.6) | "best transit route to Wrigley Field", "train to the airport, arriving by 5 pm" | Up to four connections: when to leave, the walk to the stop, the bus, train or ferry with its line and direction, where to change, when you arrive |
 | **The time** | "what time is it in Sydney?" | The date and time there, and how far ahead or behind that is |
 | **Currency** | "what is 250 dollars in yen?", "1 bitcoin in euros" | The amount at today's reference rate; cryptocurrencies at the price right now |
@@ -62,7 +62,7 @@ information → Your location**, on the computer that runs Oracle, has three cho
 
 The line under the choice says which place Oracle uses right now, or why it has none.
 
-Five things to know:
+Some things to know:
 
 * **A place in your message always wins.** "Weather in Paris" is about Paris wherever you are.
 * **A whole state or province is not one place.** Florida has no single weather and Texas has
@@ -84,6 +84,14 @@ Five things to know:
   OpenStreetMap how well known each thing of that name is. A thing of that name in your own
   area still wins: for somebody in Chicago, "Hyde Park" is Chicago's. To pick another one, add
   the town, the state or the country: "Paris, Texas".
+* **Some names stay open, and then the reply says so.** Several large towns are called
+  Springfield, and Naples is in Italy and in Florida. Oracle answers for the one the name
+  stands for, or else for the one in your own country, and names the others: "The name can mean
+  more than one place. This is the weather in Santa Fe, New Mexico, United States; if Santa Fe,
+  Argentina was meant, its full name will find it."
+* **Three letters can be an airport.** "LAX" is the airport, not downtown Los Angeles. "NYC",
+  "ATL", "SLC" and a few more that people say for the city itself are the city; for the airport
+  there, use its name.
 * **One location for every device.** Oracle runs on your computer, so "here" means where that
   computer is, also when you write from your phone somewhere else. The model is told when a
   message came from another device, so when you are out, say where you are. Your phone's GPS
@@ -107,11 +115,11 @@ Oracle's log.
 | Lookup | What is sent | To |
 | --- | --- | --- |
 | Weather | A point on the map, rounded to about a kilometer | [Open-Meteo](https://open-meteo.com) (forecast and air quality); for places in the United States also the [National Weather Service](https://www.weather.gov) (warnings) |
-| Finding a place you named | The words of the place: "Chicago", an address. So that what is near you comes first, OpenStreetMap's search also gets a box about 300 km (190 miles) wide around you, whose middle is your place rounded to about 10 km, and Photon gets your place rounded to about a kilometer. Wikipedia gets the name and nothing else | Open-Meteo's place search; [OpenStreetMap's search](https://nominatim.openstreetmap.org) (Nominatim) for addresses and sights; then [Photon](https://photon.komoot.io). A name by itself that is no big town ("Central Park", "Yosemite", "Bali") is also asked of [Wikipedia](https://en.wikipedia.org), which says what the name stands for and where that is, and of OpenStreetMap's search, which shows how well known each thing of that name is |
+| Finding a place you named | The words of the place: "Chicago", an address. So that what is near you comes first, OpenStreetMap's search also gets a box about 300 km (190 miles) wide around you, whose middle is your place rounded to about 10 km, and Photon gets your place rounded to about a kilometer. Wikipedia gets the name and nothing else | Open-Meteo's place search; [OpenStreetMap's search](https://nominatim.openstreetmap.org) (Nominatim) for addresses and sights; then [Photon](https://photon.komoot.io). A name by itself that is no big town ("Central Park", "Yosemite", "Bali") is also asked of [Wikipedia](https://en.wikipedia.org), which says what the name stands for and where that is, and of OpenStreetMap's search, which shows how well known each thing of that name is. So are three letters ("LAX"). A name that several large towns share ("Santa Fe") is asked of Wikipedia only |
 | Finding a ZIP or postal code | The code and the two letters of your country ("60601", "us"), or of the US territory a code belongs to ("00601", "pr"). A code your country doesn't have is asked once more without a country | Open-Meteo's place search (the town and its time zone) and OpenStreetMap's search (the code's own point); [Zippopotam](https://www.zippopotam.us) when OpenStreetMap doesn't know the code or puts it in another town, and to confirm a US code that only OpenStreetMap lists |
 | The name of the town at a point (for coordinates you type) | The point, rounded to about a kilometer | OpenStreetMap's search, Photon, BigDataCloud |
 | Places nearby | What to look for (the kind of place, or the name you asked for) and a point rounded to about 100 meters | OpenStreetMap's search, Photon |
-| Directions | The start and the end as exact points | [OSRM](https://project-osrm.org), run by the OpenStreetMap community in Germany; OSRM's own demo server when that one doesn't answer |
+| Directions | The start and the end as exact points | [OSRM](https://project-osrm.org), run by the OpenStreetMap community in Germany. By car also OSRM's own demo server, when that one doesn't answer. On foot and by bike also [Transitous](https://transitous.org), when that one doesn't answer or its way takes a ferry |
 | Public transit | The start and the end as exact points, and the time you asked for | [Transitous](https://transitous.org), a free service run by volunteers. The timetables come from the transit agencies ([its sources](https://transitous.org/sources/)) |
 | Places and directions with **your own Google Maps key** (only when you have added one) | The words you look for and a point; or the start, the end and the time | Google Maps, before the services above ([GOOGLE.md](GOOGLE.md#google-maps-key)) |
 | The time somewhere | The words of the place (the time itself is worked out on your computer) | The place search above |
@@ -164,6 +172,12 @@ These can only be changed on the computer that runs Oracle, not from a phone.
   pick out the ones whose name or tags say sushi, vegan or open 24 hours. It can't rank them.
 * **Directions by car know nothing about traffic** or closed roads, unless you add a
   [Google Maps key](GOOGLE.md#google-maps-key).
+* **Oracle doesn't know when a ferry sails or what it costs.** By car, the way around the water
+  is only known when it is nearly as quick as the ferry; otherwise the reply names the ferry
+  alone.
+* **When no road leads there, a town of the same name may be meant.** "Drive to Paris", asked
+  in Dallas, is answered with the way to Paris, Texas, and the reply says that there is none to
+  the one in France.
 * **Public transit is only as good as the timetables.** Transitous covers many cities and
   countries, not all of them; where an agency publishes live times, delays are included. Oracle
   knows no fares there. Gaps can be odd: in December 2026 it knew the subway to JFK's Howard Beach
@@ -216,7 +230,8 @@ These can only be changed on the computer that runs Oracle, not from a phone.
 * **A name gives the wrong place.** Add the town, the state or the country ("Hyde Park,
   London", "Springfield, Missouri", "Georgia, USA"), or name a town in place of a state or a
   country. A famous name by itself means the famous place, unless something of that name is
-  in your own area.
+  in your own area. When the name fits several towns, the reply lists the full names of the
+  others: ask again with one of those.
 
 For developers: the HTTP side is in [API.md](API.md#live-information-34), the modules in
 [dev/MODULES.md](dev/MODULES.md).

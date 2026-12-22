@@ -1,4 +1,66 @@
-# Oracle v3.6.0
+# Oracle v3.6.1
+
+**Places and directions that are what you meant: "LAX" is the airport, "Santa Fe" the one in your
+own country, and a walk to the pier no longer goes by boat.**
+
+The live lookups were checked on a real PC once more, with 118 names and postal codes and 22 whole
+questions. All but a few were right. This release fixes the ones that weren't, and names like
+them. There is nothing to set up: ask as before.
+
+## Places
+
+* **Airport codes work.** A drive from "LAX" began in downtown Los Angeles. Now it begins at the
+  airport. The letters people say for a city itself (NYC, ATL, SLC, STL and a few more) are still
+  the city.
+* **Large towns that share a name are told apart.** Oracle used to take the first one on the list of
+  towns, usually the largest: the Santa Fe in Argentina, the Valencia in Venezuela. Now it takes
+  the one the name stands for, or else the one in your own country.
+* **When a name stays open, the reply says so.** Ask for the weather in Naples, and you get Italy's
+  with a line that says "if Naples, Florida, United States was meant, its full name will find it".
+* **"Petra" and "Alhambra"** are the sights in Jordan and in Spain. They were a village on Mallorca
+  and a part of Phoenix.
+* **More short names of countries** are understood: NZ, PNG, KSA, RSA, PRC and DRC.
+
+## Directions
+
+* **On foot and by bike, over land.** The free route service treats a boat like a street: from Union
+  Station in Chicago to Navy Pier it sent walkers on a river taxi, 59 minutes and a fare, where the
+  walk takes 54. Now the way over land is the answer, unless it is much longer.
+* **When a ferry is the better way,** the reply also says how long the way without it would be.
+* **"Drive to Paris", asked in Dallas,** is answered with the way to Paris, Texas, and the reply says
+  that no road leads to the one in France. Before, the answer was "no way was found".
+* **A second service for walks and bike rides.** When the first one doesn't answer, Oracle asks
+  [Transitous](https://transitous.org), the service that public transit comes from.
+
+## What leaves your computer: a little more
+
+* **To Wikipedia:** also a name that several large towns share, and three letters like "LAX". It gets
+  the name and never where you are.
+* **To Transitous:** the start and the end of a walk or a bike ride, when the first service doesn't
+  answer or its way takes a ferry.
+
+## Honest limits
+
+* **By car, the way around the water** is only known when it is nearly as quick as the ferry.
+* **Oracle doesn't know when a ferry sails or what it costs.**
+* **A name can still mean another place than you think.** The town, the state or the country behind it
+  settles it: "Naples, Florida".
+
+## How it was tried
+
+* **On a real Windows PC, on December 21, 2026,** Oracle 3.5.1 (which 3.6.0 contains) looked
+  everything up from the real services. Of the 118 names and postal codes, 116 led to the right
+  place. Two of the 22 whole questions went wrong: the drive from "LAX" and the walk to Navy Pier.
+* **The new place rules were tested with recorded answers, not live.** None of 287 names and codes
+  leads to a worse place than before. For the names that several towns share, the public list of
+  towns that the lookup is based on (GeoNames) stood in for it.
+* **Walks and bike rides were tried with the real Transitous** in Chicago, Amsterdam and New York, from
+  a cloud computer. The new rules for driving were only tested against stand-ins.
+* **Damaged answers were tried too:** 185,000 questions with answers broken at random. The one fault they
+  showed is fixed.
+* **Not tried on a Mac.**
+
+# What came in 3.6.0
 
 **Ask for a bus or train route and get one. And if you want, Oracle can use your Gmail, Google
 Calendar and Google Drive, asking you before it sends or changes anything.**
@@ -470,20 +532,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.6.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.6.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.6.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.6.1-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.6.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.6.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.6.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.6.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →
