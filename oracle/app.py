@@ -2055,13 +2055,17 @@ class App:
 
     async def _on_router_event(self, ev: llamasrv.RouterEvent) -> None:
         if ev.event in ("models_reload", "model_remove", "download_finished"):
-            if ev.event == "download_finished" and ev.model in self._downloads:
+            # The list first: "done" must never be seen before the model itself is there (a page that
+            # looks for the new model then would not find it). If the list can't be read now, the
+            # download stays as it is and the next poll settles it (_reconcile_downloads).
+            read = await self._refresh_router_models()
+            if ev.event == "download_finished" and read and ev.model in self._downloads:
                 d = self._downloads[ev.model]
                 d.update(state="done", done=d.get("total", 0))
                 d.pop("error", None)
                 self._download_sent.pop(ev.model, None)
                 self._spawn(self._forget_download_later(ev.model))
-            await self._refresh_router_models()
+                self._emit()
             return
         if ev.event == "download_failed":
             d = self._downloads.setdefault(ev.model, {"id": ev.model, "name": self._model_name(ev.model)})
