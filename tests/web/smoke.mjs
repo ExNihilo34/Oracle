@@ -948,6 +948,31 @@ const hintText = (page) => page.locator('.onboard-actions .onboard-hint').innerT
 const inDialog = (page) => page.evaluate(() => !!document.activeElement?.closest('.folder-dialog'));
 const focusedFolder = (page) => page.evaluate(() => document.activeElement?.classList.contains('folder-item') ? document.activeElement.querySelector('.menu-label').textContent : '');
 
+/** The download says it is done before its model is in the list: Continue still turns on. */
+async function setupLateModel(browser, preview) {
+  const P = 'desktop';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const base = await preview(['--first-run']);
+  await step(page, P, 'step 3 waits for a downloaded model that is listed late', async () => {
+    await previewHelper(base, 'late-models?seconds=2.5');
+    await toModelStep(page, base);
+    await page.locator('.choice[data-focus-key^="dl:"]').first().getByRole('button', { name: 'Download', exact: true }).click();
+    await page.locator('.onboard-hint', { hasText: 'Getting the model ready' }).waitFor({ timeout: 15000 });
+    const next = page.getByRole('button', { name: 'Continue' });
+    assert(await next.isDisabled(), 'Continue is on before the model is there');
+    await page.locator('.way [role="radio"][aria-checked="true"]').waitFor();
+    assert(await next.isEnabled(), 'Continue stays off although the model is there');
+    assert((await hintText(page)) === '', `a hint is left next to Continue: ${await hintText(page)}`);
+    await next.click();
+    await page.getByRole('button', { name: 'Start chatting' }).waitFor();
+  });
+  assert(con.errors.length === 0, `console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 async function setupOwnModels(browser, preview) {
   const P = 'desktop';
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
@@ -7178,6 +7203,7 @@ async function main() {
       log('Desktop (1440x900): pairing and first run');
       await desktopSetup(browser, await preview(['--unauth', '--first-run'])); // this PC with "Require pairing on this PC" on
       log('Desktop (1440x900): first run with models that are already on the PC');
+      await setupLateModel(browser, preview);
       await setupOwnModels(browser, preview);
       await settingsBrowse(browser, await preview([]));
     }
