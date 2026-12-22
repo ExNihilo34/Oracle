@@ -92,6 +92,7 @@ SERVICES: dict[str, Service] = {s.id: s for s in (
     Service("nominatim", "OpenStreetMap search", pace=1.1, hourly=150, rest=30 * 60.0),
     Service("photon", "Photon", pace=0.5, hourly=150),
     Service("zippopotam", "Zippopotam", pace=1.0, hourly=60),  # (a postal code's own point)
+    Service("wikipedia", "Wikipedia", pace=0.2, hourly=240),  # (what a name stands for, and where that is)
     Service("osrm", "OpenStreetMap routing", pace=1.1, hourly=120),
     Service("osrm-demo", "OSRM", pace=1.1, hourly=60),
     # Buses, trains and ferries. (Its rules ask a program that needs more than 720 a day to get in
@@ -214,7 +215,8 @@ class Fetcher:
             raise LiveError("offline", service_id, "switched off")
         if params:
             pairs = [(k, str(v)) for k, v in params.items() if v is not None and v != ""]
-            url = url + ("&" if "?" in url else "?") + urlencode(pairs)
+            # ("replace": half a character, which a model can write, is no reason to break)
+            url = url + ("&" if "?" in url else "?") + urlencode(pairs, errors="replace")
         key = (service_id, method, url, data if isinstance(data, bytes) else tuple(sorted((data or {}).items())))
         now = self._clock()
         if ttl > 0:

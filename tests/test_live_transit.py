@@ -4,13 +4,16 @@ and what ``get_directions`` and ``find_places`` make of them. The internet is
 
 from __future__ import annotations
 
+import copy
 import json
+import random
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from oracle.live import gmaps, transit
+from oracle.live.maps import Nearby
 from oracle.live.net import LiveError
 from oracle.tools.live import FindPlacesTool, GetDirectionsTool, trip_time
 from tests.fakes_live import (
@@ -242,3 +245,45 @@ async def test_bytes_are_sent_as_they_are() -> None:
     assert await maps.drive(PLACE_CHICAGO, PLACE_WRIGLEY) is None
     assert isinstance(web.requests[0]["data"], bytes)
     assert web.requests[0]["headers"]["Content-Type"] == "application/json"
+
+
+# ---------------------------------------------------------------------------
+# Damaged answers
+# ---------------------------------------------------------------------------
+
+_ODD: list[Any] = [None, "", 0, -1, True, [], {}, "x", "\ud83d", "9" * 400, 10**400, 1e308, float("nan"), [None], {"a": 1},
+                   "\x00", "0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "2026-12-20T22:30:00", "9" * 400 + "s", "-5s"]
+
+
+def _paths(value: Any, path: tuple = ()) -> Any:
+    yield path
+    for key, part in (value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()):
+        yield from _paths(part, (*path, key))
+
+
+def _damaged(value: Any, chance: random.Random) -> Any:
+    value = copy.deepcopy(value)
+    for _ in range(chance.choice([1, 1, 2, 4])):
+        path = chance.choice(list(_paths(value))[1:])
+        place = value
+        for key in path[:-1]:
+            place = place[key]
+        place[path[-1]] = copy.deepcopy(chance.choice(_ODD))
+    return value
+
+
+async def test_a_damaged_answer_trips_nothing_up() -> None:
+    chance = random.Random(36)
+    for _ in range(400):
+        world = _world(_trip())
+        world.spots = Nearby(spots=[], radius_km=30.0)
+        kit = live_kit(world, exact=True)
+        kit.live.transit = transit.Transit(fetcher(FakeNet().on(
+            transit.PLAN_URL, _damaged({"itineraries": [journey(), journey(20)]}, chance))))
+        results = [await run_live(GetDirectionsTool, kit, {"to": "Wrigley Field", "mode": "transit"})]
+        kit.google = google(FakeNet().on(gmaps.ROUTES_URL, _damaged({"routes": [_google_route()]}, chance))
+                            .on(gmaps.PLACES_URL, _damaged({"places": [CAFE, CAFE]}, chance)))[0]
+        results.append(await run_live(GetDirectionsTool, kit, {"to": "Wrigley Field", "mode": "transit"}))
+        results.append(await run_live(FindPlacesTool, kit, {"what": "coffee"}))
+        for result in results:
+            (result.text + result.summary + json.dumps(result.sources, ensure_ascii=False)).encode()

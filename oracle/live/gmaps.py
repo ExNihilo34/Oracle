@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 from oracle.live.geo import Place, _number, bearing, haversine_km
 from oracle.live.net import Fetcher, LiveError
-from oracle.live.transit import Ride, Trip, _one_line, best_first, parse_time
+from oracle.live.transit import Ride, Trip, _metres, _one_line, best_first, parse_time, rows
 
 __all__ = ["LIMITS", "GoogleMaps", "GoogleSpot", "Usage"]
 
@@ -113,7 +113,7 @@ class Drive:
 
 def _seconds(value: Any) -> float:
     """"1234s" -> 1234.0 (0 when it is not a duration)."""
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)s", value) if isinstance(value, str) else None
+    match = re.fullmatch(r"(\d{1,7}(?:\.\d{1,9})?)s", value) if isinstance(value, str) else None
     return float(match.group(1)) if match else 0.0
 
 
@@ -163,8 +163,8 @@ class GoogleMaps:
         got = await self._ask("places", PLACES_URL, body, _PLACES_MASK)
         weekday = (now or datetime.now()).weekday()
         spots = []
-        for row in got.get("places") or ():
-            spot = self._spot(row, centre, weekday) if isinstance(row, dict) else None
+        for row in rows(got.get("places")):
+            spot = self._spot(row, centre, weekday)
             if spot is not None:
                 spots.append(spot)
         return spots[:MAX_SPOTS]
@@ -197,10 +197,10 @@ class GoogleMaps:
         got = await self._ask("routes", ROUTES_URL, {
             "origin": _waypoint(origin), "destination": _waypoint(destination), "travelMode": "DRIVE",
             "routingPreference": "TRAFFIC_AWARE"}, _DRIVE_MASK)
-        route = next((r for r in got.get("routes") or () if isinstance(r, dict)), None)
+        route = next(iter(rows(got.get("routes"))), None)
         if route is None or not _seconds(route.get("duration")):
             return None
-        return Drive(metres=_number(route.get("distanceMeters")) or 0.0, seconds=_seconds(route.get("duration")),
+        return Drive(metres=_metres(route.get("distanceMeters")), seconds=_seconds(route.get("duration")),
                      usual=_seconds(route.get("staticDuration")), via=_said(route, "description"))
 
     async def transit(self, origin: Place, destination: Place, when: datetime | None = None, *,
@@ -213,20 +213,18 @@ class GoogleMaps:
                 when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         got = await self._ask("routes", ROUTES_URL, body, _TRANSIT_MASK)
         base = when if when is not None and not arrive else (now or datetime.now(timezone.utc))
-        trips = [self._trip(r, base) for r in got.get("routes") or () if isinstance(r, dict)]
+        trips = [self._trip(r, base) for r in rows(got.get("routes"))]
         return best_first([t for t in trips if t is not None], arrive)
 
     @staticmethod
     def _trip(route: dict, base: datetime) -> Trip | None:
         """Google gives times only for the vehicles: the walks are fitted around them."""
         parts: list[Ride | tuple[float, float]] = []  # a ride, or (seconds, metres) on foot
-        for leg in route.get("legs") or ():
-            for step in (leg.get("steps") or ()) if isinstance(leg, dict) else ():
-                if not isinstance(step, dict):
-                    continue
+        for leg in rows(route.get("legs")):
+            for step in rows(leg.get("steps")):
                 details = step.get("transitDetails")
                 if not isinstance(details, dict):
-                    walk = (_seconds(step.get("staticDuration")), _number(step.get("distanceMeters")) or 0.0)
+                    walk = (_seconds(step.get("staticDuration")), _metres(step.get("distanceMeters")))
                     if parts and isinstance(parts[-1], tuple):
                         parts[-1] = (parts[-1][0] + walk[0], parts[-1][1] + walk[1])
                     else:
@@ -237,7 +235,7 @@ class GoogleMaps:
                 if start is None or end is None:
                     return None
                 line = details.get("transitLine") if isinstance(details.get("transitLine"), dict) else {}
-                agency = next((a for a in line.get("agencies") or () if isinstance(a, dict)), {})
+                agency = next(iter(rows(line.get("agencies"))), {})
                 kind = str((line.get("vehicle") or {}).get("type") or "") if isinstance(line.get("vehicle"), dict) else ""
                 parts.append(Ride(
                     _VEHICLES.get(kind, "train" if "RAIL" in kind or "TRAIN" in kind else "ride"), start, end,
@@ -248,8 +246,8 @@ class GoogleMaps:
         if not rides:
             return None
         out: list[Ride] = []
-        zone = next((said for leg in route.get("legs") or () if isinstance(leg, dict)
-                     for step in leg.get("steps") or () if isinstance(step, dict)
+        zone = next((said for leg in rows(route.get("legs"))
+                     for step in rows(leg.get("steps"))
                      for said in [_said(step, "transitDetails", "localizedValues", "departureTime", "timeZone")]
                      if said), "")
         for i, part in enumerate(parts):

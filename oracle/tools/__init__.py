@@ -210,12 +210,14 @@ def est_tokens(text: str) -> int:
 
 
 # Characters that are removed: controls other than tab and line feed, zero-width and
-# direction characters (which hide text or change its order on screen), the byte-order mark and
-# the Unicode "tag" block (an invisible copy of ASCII).
+# direction characters (which hide text or change its order on screen), the byte-order mark,
+# the Unicode "tag" block (an invisible copy of ASCII), and halves of a character (a lone
+# surrogate, as JSON cut inside an emoji has them): a request that holds one is not valid text,
+# and llama-server refuses all of it.
 _INVISIBLE = dict.fromkeys([
     *range(0x00, 0x09), 0x0B, 0x0C, *range(0x0E, 0x20), *range(0x7F, 0xA0),
     0x061C, *range(0x200B, 0x2010), *range(0x202A, 0x202F), *range(0x2060, 0x2070), 0xFEFF,
-    *range(0xE0000, 0xE0080),
+    *range(0xE0000, 0xE0080), *range(0xD800, 0xE000),
 ])
 # Tag names that are control tokens in some model family. A tag that starts with one of them
 # is broken, in any letter case: <tool_call>, </think>, <start_of_turn>, <unused12>, <s>.
@@ -254,7 +256,7 @@ def defang(text: str, tags: Collection[str] = ()) -> str:
     the strings themselves are broken with a space:
 
     1. Invisible characters are removed (controls other than line break and tab, zero-width and
-       direction characters, the Unicode tag block).
+       direction characters, the Unicode tag block), and halves of characters.
     2. ``<|`` becomes ``< |`` and ``|>`` becomes ``| >`` (also with the full-width bar).
     3. A space goes after ``<`` or ``</`` in front of a known control name (``tool_call``,
        ``think``, ``start_of_turn``, ``im_end``, ``unused``, ``file`` and so on, in any case).

@@ -171,6 +171,10 @@ async def test_warnings_come_most_severe_first_without_tests_and_cancellations()
 def test_warnings_in_an_unexpected_shape_are_none() -> None:
     for odd in (None, [], {"features": "many"}, {"features": [None, 5]}, {"title": "no features"}):
         assert wx.read_nws_alerts(odd) == []
+    # A severity that is no word costs its rank, not the warning, nor the ones beside it.
+    for odd in (["Severe"], {"level": "Severe"}, 3, None):
+        ranks = wx.read_nws_alerts({"features": [nws_alert("Wind Advisory", odd), nws_alert("Flood Watch", "Minor")]})
+        assert [(a.event, a.severity) for a in ranks] == [("Flood Watch", "Minor"), ("Wind Advisory", "")], odd
     long = wx.read_nws_alerts({"features": [nws_alert("Heat Advisory " + "e" * 200, headline="h" * 999,
                                                       areaDesc="a" * 999, description="d" * 999)]})
     (alert,) = long

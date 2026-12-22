@@ -7,6 +7,7 @@ Part one (the rules every tool keeps, and the tools about places) is ``tests/tes
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -317,6 +318,15 @@ async def test_the_price_of_a_share() -> None:
     assert result.sources == [{"n": 1, "kind": "web", "title": "AAPL on Yahoo Finance", "site": "finance.yahoo.com",
                                "url": "https://finance.yahoo.com/quote/AAPL", "read": False}]
     assert (result.ok, result.summary) == (True, "254.49 USD") and world.asked == [("quote", "AAPL")]
+
+
+async def test_half_a_character_in_a_symbol_does_not_cost_the_price() -> None:
+    world = _quote_world()
+    world.quotes["odd"] = replace(AAPL, symbol="AA\ud83dPL")
+    result = await run_live(GetQuoteTool, live_kit(world), {"symbol": "odd"})
+    assert (result.ok, result.summary) == (True, "254.49 USD")
+    assert result.sources[0]["url"] == "https://finance.yahoo.com/quote/AA%3FPL"
+    result.text.encode("utf-8")  # (what the model gets is whole text)
 
 
 async def test_a_cryptocurrency_trades_at_all_hours_and_an_index_is_no_money() -> None:

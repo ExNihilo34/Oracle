@@ -236,6 +236,15 @@ def test_the_parts_of_a_game_are_read_with_care() -> None:
         assert sports.read_game(nameless, NFL) is None
 
 
+@pytest.mark.parametrize(("score", "said"), [
+    ("34", "34"), (34, "34"), (34.0, "34"), (6.5, "6.5"), (0, "0"), (0.0, "0"), ({"displayValue": "2 (4)"}, "2 (4)"),
+    (float("nan"), ""), (float("inf"), ""), (10 ** 400, ""), (-(10 ** 400), ""), (True, ""), (None, ""), ([34], ""),
+    ({"value": 34.0}, ""),
+])
+def test_a_score_is_a_number_people_can_read_or_nothing(score: object, said: str) -> None:
+    assert sports._score(score) == said
+
+
 # ---------------------------------------------------------------------------
 # Events without two sides
 # ---------------------------------------------------------------------------

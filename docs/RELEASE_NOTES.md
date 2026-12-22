@@ -63,6 +63,68 @@ routes); then the free map services take over again.
 * **The Settings page and the Allow buttons** were tried in a real browser at desktop and phone size.
   The iPhone app was built, but not run on a phone.
 
+# What came in 3.5.1
+
+**Ask about a place by the name you use for it, and Oracle finds the right one: Central Park,
+Yosemite, the White House, LA, Bali.**
+
+The live lookups that came with Oracle 3.4 were checked again on a real PC, this time with the
+names people really use. Many led to the wrong end of the world: "LA" was a village in Cambodia,
+"Vegas" one in Peru, and "Central Park" a hamlet in Washington State. This release fixes what
+that check found. There is nothing to set up: ask as before.
+
+## Places
+
+* **A famous name means the famous place.** "Weather in Central Park" is New York's, "Yosemite"
+  is the national park, "Hollywood" is in Los Angeles, "Wimbledon" in London, and "Bali" and
+  "Bermuda" are the islands. Before, a small town of the same name could win, even on another
+  continent.
+* **Nicknames and short names work:** LA, SF, DC, Vegas, NOLA, Rio, KL, the Bay Area, the Twin
+  Cities, and the former names Bombay and Saigon.
+* **What is near you still comes first.** For somebody in Chicago, "Hyde Park", "Grant Park" and
+  "Union Station" are Chicago's. To mean another one, add the town, the state or the country:
+  "Hyde Park, London".
+* **ZIP codes of the US territories are found:** Puerto Rico, the U.S. Virgin Islands, Guam, the
+  Northern Mariana Islands and American Samoa.
+* **A mistyped ZIP code is noticed.** When your country has no such code but another country
+  does, the lookup now says so ("There is no postal code 12346 in the user's own country. This
+  is 12346 in Ukraine"). Before, it passed that town off as the one you meant.
+* **Exact names first.** When you look for a place by its name, the ones called exactly that
+  come before those that only have the words in their name.
+* **Lands are called by their names:** "Oranjestad, Aruba" and "Hamilton, Bermuda", where the
+  reply used to say "AW" and "BM".
+
+## News
+
+* **"What's the news?" has a second source that works.** Google News turns programs away now and
+  then. Bing News was meant to step in, but answered this very question with a web page that
+  Oracle couldn't read. Now it can.
+
+## What leaves your computer: one thing more, one thing less
+
+* **More: Wikipedia is asked too.** For a name by itself that is no big town ("Central Park"),
+  Oracle also asks Wikipedia what it stands for. Wikipedia gets the name and never where you
+  are.
+* **Less: OpenStreetMap gets a rougher idea of where you are.** So that what is near you comes
+  first, its search is told an area about 300 km (190 miles) wide around you. Until now your
+  exact place was the middle of that area, and the notes and the guide of 3.4 didn't mention
+  it. Now the middle is rounded to about 10 km (6 miles), and the guide says so.
+* The table in the notes of 3.4 further down is brought up to date.
+
+## How it was tried
+
+* **On a real Windows PC, on December 21, 2026,** Oracle 3.4 looked things up from the real
+  services (30 lookups, 493 requests), and a second round of 215 requests recorded what each
+  service says about names like the ones above.
+* **The fixes were tested with those recorded answers, not live.** Played back to the new code,
+  about 50 of 181 names and postal codes lead to a better place than before. The finished 3.5.1
+  has not asked the live services itself yet, and a few of its questions (the nicknames, for
+  example) were not among the recorded ones.
+* **Damaged answers were tried too.** The recorded answers were broken at random, and all eight
+  lookups had to cope with tens of thousands of them. The few things that could trip one up,
+  such as half an emoji or a number hundreds of digits long, are fixed.
+* **Not tried on a Mac.**
+
 # What came in 3.5.0
 
 **Your machines work as a team: a reply goes to whichever machine is free, and one shared folder
@@ -201,8 +263,9 @@ Whatever you choose, a place you name in your message always wins.
   Tokyo's. Oracle knows the capitals of 235 countries and territories; where a capital is
   disputed it names none and answers for a point in the middle of the country, and says that.
 * **A famous sight wins over a small far-away town of the same name.** "Central Park" is the
-  park in New York, not a hamlet in Washington State; a town near you still wins over a far
-  one. Add the state or country ("Paris, Texas") to pick another.
+  park in New York, not a hamlet in Washington State (3.4 still got this one and many others
+  wrong; 3.5.1 finds them); a town near you still wins over a far one. Add the state or
+  country ("Paris, Texas") to pick another.
 
 One location serves every device. Oracle runs on your computer, so "here" is where that computer
 is, also when you write from your phone somewhere else. The phone's Settings page says so, and
@@ -244,8 +307,8 @@ internet address, as any website does when you browse. None of it is written to 
 | When the model… | …this is sent | …to |
 | --- | --- | --- |
 | checks the weather | a point on the map rounded to about a kilometer | Open-Meteo; in the United States also the National Weather Service (warnings) |
-| needs to find a place you named | the words of the place ("Chicago", an address) | Open-Meteo's place search, OpenStreetMap's search (Nominatim), Photon |
-| needs to find a ZIP or postal code | the code and the two letters of your country | Open-Meteo's place search and OpenStreetMap's search; Zippopotam when the map doesn't know the code or puts it in another town, and to confirm a US code only the map lists |
+| needs to find a place you named | the words of the place ("Chicago", an address); so that what is near you comes first, OpenStreetMap's search also gets a wide area around your place, rounded to about 10 km, and Photon your place rounded to about a kilometer | Open-Meteo's place search, OpenStreetMap's search (Nominatim), Photon; for a name by itself that is no big town also Wikipedia, which gets the name and nothing else |
+| needs to find a ZIP or postal code | the code and the two letters of your country, or of the US territory the code belongs to | Open-Meteo's place search and OpenStreetMap's search; Zippopotam when the map doesn't know the code or puts it in another town, and to confirm a US code only the map lists |
 | looks for places nearby | what to look for (a kind of place or a name) and a point rounded to about 100 meters | OpenStreetMap's search (Nominatim), Photon |
 | gets directions | the start and the end as exact points | OSRM (OpenStreetMap's routing service) |
 | converts money or looks up a price | currency codes, a ticker symbol or a name ("apple") | Frankfurter, ExchangeRate-API, Coinbase, CoinGecko, Yahoo Finance |
@@ -290,12 +353,13 @@ internet address, as any website does when you browse. None of it is written to 
   the 523 requests went out under Oracle's own name, and Startpage answered all 16 searches.
   What those answers showed is fixed in this release: the point of a ZIP code, the states, the
   famous sights, the news sections, the places far away.
-* **The last fixes have not met the live services yet.** Answering a country by its capital,
-  letting a famous sight win, reading Bing's own news page and turning down a made-up ZIP code
-  were built from the answers recorded in the second run and are covered by Oracle's tests.
-  The table of capitals was compared with the list GeoNames publishes: 227 of 235 names are
-  the same, the other eight were looked at one by one, and a capital that moved in 2026 was
-  corrected. None of this has run against the live services.
+* **A third run on December 21, with the published code,** made 30 lookups with 493 requests.
+  Countries were answered by their capitals, the news sections were read, and made-up ZIP
+  codes were turned down. Famous names, nicknames and "what's the news?" often went wrong:
+  Oracle 3.5.1 fixes those.
+* **The table of capitals** was compared with the list GeoNames publishes: 227 of 235 names
+  are the same, the other eight were looked at one by one, and a capital that moved in 2026
+  was corrected.
 * **Not tried on a Mac.** The iPhone app's part was compiled, not run on a phone.
 
 # What came in 3.3.0

@@ -92,14 +92,27 @@ def _one_line(value: Any, limit: int = 200) -> str:
 
 
 def parse_time(value: Any) -> datetime | None:
-    """An ISO 8601 time with its zone; None when it is not one."""
+    """An ISO 8601 time with its zone; None when it is not one, or in no year a timetable is made for."""
     if not isinstance(value, str):
         return None
     try:
         moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    if not 2000 <= moment.year < 2100:
+        return None
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)
+
+
+def rows(value: Any) -> list[dict]:
+    """The records in what should be a list of them ([] when it is no list)."""
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+def _metres(value: Any) -> float:
+    """A length on the ground (0.0 when it can't be one)."""
+    metres = _number(value) or 0.0
+    return metres if 0.0 < metres < 4.1e7 else 0.0
 
 
 def _stop(value: Any) -> str:
@@ -109,8 +122,8 @@ def _stop(value: Any) -> str:
 
 def _alerts(leg: dict) -> tuple[str, ...]:
     out: list[str] = []
-    for alert in leg.get("alerts") or ():
-        text = _one_line(alert.get("headerText")) if isinstance(alert, dict) else ""
+    for alert in rows(leg.get("alerts")):
+        text = _one_line(alert.get("headerText"))
         if text and text not in out:
             out.append(text)
     return tuple(out[:MAX_ALERTS])
@@ -125,7 +138,7 @@ def _ride(leg: Any) -> Ride | None:
     mode = str(leg.get("mode") or "")
     origin, destination = _stop(leg.get("from")), _stop(leg.get("to"))
     if mode == "WALK":
-        return Ride("walk", start, end, origin, destination, metres=max(0.0, _number(leg.get("distance")) or 0.0))
+        return Ride("walk", start, end, origin, destination, metres=_metres(leg.get("distance")))
     planned = parse_time(leg.get("scheduledStartTime"))
     late = round((start - planned).total_seconds() / 60) if leg.get("realTime") is True and planned else None
     between = leg.get("intermediateStops")

@@ -7,8 +7,9 @@
   ("business", "technology", "sports", "science", "health", "entertainment", "world"). When
   Google News doesn't answer (it turns a program away now and then: on a real PC the third
   question within a few seconds was refused), Bing News is asked for the section's words
-  instead. Bing News answers such words with its own page of that section, not with its feed;
-  ``oracle.feeds.read_bing_page`` reads the articles out of it.
+  instead. Bing News answers such words with its own page of that section, and "top stories"
+  with its home page, not with its feed; ``oracle.feeds.read_bing_page`` reads the articles
+  out of either.
 
 Both are feeds made for news readers: no key, no account. What comes back is outside text
 (headlines are written by whoever publishes them); the tool wraps it.
@@ -135,8 +136,9 @@ def _when(text: object) -> str:
 
 def read_feed(body: bytes, service: str, now: datetime | None = None) -> list[Headline]:
     """The articles of an RSS feed of Bing News ("bing-news") or Google News ("google-news"), or
-    of the page Bing News sends in place of its feed for a section's words. ``now`` turns that
-    page's "15h" into a moment. Raises ``LiveError("failed")`` when the body is none of them."""
+    of the page Bing News sends in place of its feed for a section's words or for the top
+    stories. ``now`` turns that page's "15h" into a moment. Raises ``LiveError("failed")`` when
+    the body is none of them."""
     try:
         items = feeds.read_rss(body)
     except ValueError as exc:
@@ -207,7 +209,8 @@ class News:
 
     async def _section(self, section: str, language: str, edition: str, now: datetime) -> NewsFeed:
         """The top stories, or a section's: Google News' own feed, and when it doesn't answer (or
-        sends nothing), what Bing News has for the section's words (its own page of that section)."""
+        sends nothing), what Bing News has for the section's words (its own page of that section,
+        or its home page for the top stories)."""
         first: LiveError | None = None
         try:
             feed = await self._google(GOOGLE_NEWS if section == "TOP" else GOOGLE_SECTION.format(section=section),
