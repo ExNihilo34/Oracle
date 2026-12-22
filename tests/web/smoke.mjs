@@ -6901,6 +6901,65 @@ async function livePart(browser, base, P) {
     await shot(page, S, '2-places');
   });
 
+  await step(page, P, 'google: an email is shown whole and waits for an OK; there is no "Allow all"', async () => {
+    await sendMessage(page, 'Please email Ann about lunch');
+    const ask = lastAssistant(page).locator('.step-actions');
+    await ask.waitFor({ timeout: 15000 });
+    const shown = await lastAssistant(page).locator('.step-diff.is-text').innerText();
+    assert(shown.startsWith('To: ann@example.org\nSubject: Lunch on Friday') && shown.trimEnd().endsWith('Alex'), `the email shown is ${JSON.stringify(shown)}`);
+    const labels = (await ask.locator('button').allInnerTexts()).map((t) => t.trim());
+    assert(labels.join('|') === 'Allow|Don’t allow', `the buttons are ${labels.join(', ')}`);
+    const wide = await lastAssistant(page).locator('.step-diff.is-text').evaluate((e) => e.scrollWidth - e.clientWidth);
+    assert(wide <= 0, `the email runs ${wide} px out of its box`);
+    await shot(page, S, 'google-ask');
+    await tap(ask.getByRole('button', { name: 'Allow', exact: true }));
+    await waitReplyDone(page);
+    const label = await lastAssistant(page).locator('.thinking-toggle').innerText();
+    assert(label.includes('Wrote an email'), `the work row says "${label}"`);
+    await openWorkRow(page);
+    await lastAssistant(page).locator('.step-diff-box', { hasText: 'What you allowed' }).waitFor();
+  });
+
+  await step(page, P, 'google: Settings → Tools → Google, from the file to signed in', async () => {
+    await postJSON(base, '/__preview/google?state=none');
+    await toLive();
+    const google = page.locator('.google-group');
+    await google.evaluate((e) => e.scrollIntoView({ block: 'start' }));
+    if (phone) {
+      await google.locator('.pc-only-note').waitFor();
+      assert(await google.locator('button, input').count() === 0, 'a paired phone has controls for Google');
+      await postJSON(base, '/__preview/google?state=in');
+    } else {
+      await google.getByText('Google asks you to make a free key file of your own first.').waitFor();
+      assert(await google.locator('[data-focus-key="google-signin"]').isHidden(), '“Sign in” before there is a file');
+      await shot(page, S, 'google-1-setup');
+      const file = JSON.stringify({ installed: { client_id: '1-a.apps.googleusercontent.com', client_secret: 'preview' } });
+      await google.locator('input[type="file"]').setInputFiles({ name: 'client.json', mimeType: 'application/json', buffer: Buffer.from(file) });
+      const signIn = google.locator('[data-focus-key="google-signin"]');
+      await signIn.waitFor();
+      await signIn.click();
+      await google.getByText('Finish signing in on Google’s page').waitFor();
+      assert((await google.locator('a', { hasText: 'Open it here' }).getAttribute('href')).startsWith('https://accounts.google.com/'), 'no link to Google’s page');
+      await postJSON(base, '/__preview/google?state=partly');
+      await google.getByText('Signed in as alex@example.com').waitFor();
+      await google.getByText('Not allowed on Google’s page.').waitFor();
+      assert(await google.getByRole('switch').count() === 3, 'not three switches');
+      await google.locator('input[type="password"]').fill('AIzaPreviewPreviewPreview');
+      await google.locator('[data-focus-key="google-maps-save"]').click();
+      await google.getByText('This month: 0 of 900 place searches, 0 of 4,500 routes.').waitFor();
+      assert(await google.locator('input[type="password"]').isHidden(), 'the box for the key stays');
+      await shot(page, S, 'google-2-in');
+      await google.locator('[data-focus-key="google-signout"]').click();
+      await page.locator('.dialog[role="alertdialog"]').getByRole('button', { name: 'Sign out' }).click();
+      await google.getByText('The file is added. Now sign in.').waitFor();
+    }
+    const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert(over <= 0, `the page is ${over} px wider than the screen`);
+    await page.goto(`${base}/?as=${phone ? 'device' : 'pc'}#/new`);
+    await composer(page).waitFor();
+    await page.waitForTimeout(400);
+  });
+
   await step(page, P, 'live: without a place the step says what to do, in words and not as an alarm', async () => {
     await newChat(page);
     await sendMessage(page, 'weather nowhere');

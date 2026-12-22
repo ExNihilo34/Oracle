@@ -93,8 +93,8 @@ def test_every_definition_is_a_sound_schema_that_costs_little_room() -> None:
             assert set(entry) <= {"type", "description", "enum"}
         sizes[spec.name] = len(json.dumps({"type": "function", "function": {
             "name": spec.name, "description": spec.description, "parameters": spec.parameters}}))
-    # (About four characters make a token: all eight are about 1,000 tokens, the four a small model gets 450.)
-    assert sum(sizes.values()) <= 4000 and sum(sizes[name] for name in lt.CORE_TOOLS) <= 1800
+    # (About four characters make a token: all eight are about 1,050 tokens, the four a small model gets 450.)
+    assert sum(sizes.values()) <= 4200 and sum(sizes[name] for name in lt.CORE_TOOLS) <= 1800
 
 
 def test_what_a_step_says_while_a_tool_runs_and_after() -> None:
@@ -1278,19 +1278,18 @@ async def test_the_way_of_travelling(args: dict, mode: str, first: str) -> None:
     world = _route_world()
     result = await run_live(GetDirectionsTool, live_kit(world), {"to": "Wrigley Field", **args})
     assert world.calls("route")[0][2] == mode and inside(result).startswith(first + " from ")
-    assert "public transport timetables" not in inside(result)
+    assert "flight schedules" not in inside(result)
     engine = {"drive": "car", "walk": "foot", "bike": "bike"}[mode]
     assert f"engine=fossgis_osrm_{engine}&" in result.sources[0]["url"]
 
 
-@pytest.mark.parametrize("mode", ["transit", "bus", "train", "Subway", "public transport", "fly"])
-async def test_public_transport_is_not_known_and_the_tool_says_so(mode: str) -> None:
+async def test_flights_are_not_known_and_the_tool_says_so() -> None:
     world = _route_world()
-    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Wrigley Field", "mode": mode})
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Wrigley Field", "mode": "fly"})
     assert inside(result).split("\n")[:2] == [
         "By car from Chicago, Illinois, United States to Wrigley Field, Chicago, Illinois, United States "
         "(OpenStreetMap routing)",
-        "(Oracle has no public transport timetables. This is the way by car.)"]
+        "(Oracle has no flight schedules. This is the way by car.)"]
     assert world.calls("route")[0][2] == "drive"
 
 

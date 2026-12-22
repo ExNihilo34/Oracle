@@ -1,0 +1,233 @@
+"""Public transport and Google Maps (Oracle 3.6): ``oracle.live.transit``, ``oracle.live.gmaps``
+and what ``get_directions`` and ``find_places`` make of them. The internet is
+``tests.fakes_live.FakeNet``; the answers have the shape of the real services, with made-up lines."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from typing import Any
+
+import pytest
+
+from oracle.live import gmaps, transit
+from oracle.live.net import LiveError
+from oracle.tools.live import FindPlacesTool, GetDirectionsTool, trip_time
+from tests.fakes_live import (
+    LIVE_NOW,
+    LIVE_ZONE,
+    PLACE_CHICAGO,
+    PLACE_WRIGLEY,
+    FakeNet,
+    LiveWorld,
+    after,
+    fetcher,
+    inside,
+    live_kit,
+    offline,
+    run_live,
+)
+
+NOW = LIVE_NOW.astimezone(LIVE_ZONE)  # 4:30 PM
+
+
+def at(minutes: int) -> str:
+    return (LIVE_NOW + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def leg(mode: str, start: int, end: int, a: str = "START", b: str = "END", **more: Any) -> dict:
+    return {"mode": mode, "startTime": at(start), "endTime": at(end), "from": {"name": a, "tz": "America/Chicago"},
+            "to": {"name": b}, **more}
+
+
+def journey(shift: int = 0, *, line: str = "22", **more: Any) -> dict:
+    """Five minutes on foot, a bus of 20 minutes, three on foot."""
+    return {"startTime": at(shift + 5), "endTime": at(shift + 33), "legs": [
+        leg("WALK", shift + 5, shift + 10, b="Clark & Lake", distance=400.0),
+        leg("BUS", shift + 10, shift + 30, "Clark & Lake", "Clark & Addison", routeShortName=line, headsign="Howard",
+            agencyName="Example Transit", intermediateStops=[{}] * 11, scheduledStartTime=at(shift + 7), realTime=True,
+            alerts=[{"headerText": "Snow route\nin effect"}]),
+        leg("WALK", shift + 30, shift + 33, "Clark & Addison", distance=200.0)], **more}
+
+
+async def test_a_plan_is_asked_and_read() -> None:
+    web = FakeNet().on(transit.PLAN_URL, {"itineraries": [journey(20), journey()]})
+    trips = await transit.Transit(fetcher(web)).plan(PLACE_CHICAGO, PLACE_WRIGLEY)
+    asked = web.requests[0]
+    assert asked["query"]["fromPlace"] == "41.87810,-87.62980" and asked["query"]["arriveBy"] == "false"
+    assert "time" not in asked["query"]
+    assert [t.start for t in trips] == [LIVE_NOW + timedelta(minutes=m) for m in (5, 25)]  # (earliest arrival first)
+    walk, bus, last = trips[0].rides
+    assert (walk.vehicle, walk.metres, walk.destination, last.destination) == ("walk", 400.0, "Clark & Lake", "")
+    assert (bus.vehicle, bus.line, bus.headsign, bus.stops, bus.late) == ("bus", "22", "Howard", 12, 3)
+    assert bus.alerts == ("Snow route in effect",) and trips[0].zone == "America/Chicago"
+
+
+async def test_a_plan_for_a_time_keeps_to_it_and_puts_the_latest_departure_first() -> None:
+    web = FakeNet().on(transit.PLAN_URL, {"itineraries": [journey(), journey(20), journey(60), journey(20)]})
+    by = LIVE_NOW + timedelta(minutes=60)
+    trips = await transit.Transit(fetcher(web)).plan(PLACE_CHICAGO, PLACE_WRIGLEY, by, arrive=True)
+    assert web.requests[0]["query"]["time"] == at(60) and web.requests[0]["query"]["arriveBy"] == "true"
+    assert [t.start for t in trips] == [LIVE_NOW + timedelta(minutes=m) for m in (25, 5)]
+
+
+@pytest.mark.parametrize("raw", [
+    {"legs": [leg("WALK", 0, 9, distance=900.0)]},  # nothing but a walk
+    {"legs": [leg("BUS", 0, 9, cancelled=True)]}, {"legs": [{"mode": "BUS"}]}, {"legs": "x"}, "x", {}])
+async def test_what_is_no_trip_is_left_out(raw: Any) -> None:
+    web = FakeNet().on(transit.PLAN_URL, {"itineraries": [raw]})
+    assert await transit.Transit(fetcher(web)).plan(PLACE_CHICAGO, PLACE_WRIGLEY) == []
+
+
+async def test_an_answer_that_is_none_is_a_failure() -> None:
+    for answer in ({"error": "x"}, []):
+        with pytest.raises(LiveError):
+            await transit.Transit(fetcher(FakeNet().on(transit.PLAN_URL, answer))).plan(PLACE_CHICAGO, PLACE_WRIGLEY)
+
+
+@pytest.mark.parametrize(("words", "expected"), [
+    ("17:30", (20, 17, 30)), ("5:30 pm", (20, 17, 30)), ("9 am", (21, 9, 0)), ("at 16:00", (20, 16, 0)),
+    ("tomorrow 9:00", (21, 9, 0)), ("tomorrow at 9am", (21, 9, 0)), ("today 9:00", (20, 9, 0)),
+    ("2026-12-24 09:00", (24, 9, 0)), ("2026-12-24T09:00", (24, 9, 0)), ("12:15 am", (21, 0, 15))])
+def test_trip_time(words: str, expected: tuple[int, int, int]) -> None:
+    assert trip_time(words, NOW) == datetime(2026, 12, *expected, tzinfo=LIVE_ZONE)
+
+
+def test_trip_time_says_when_it_is_now_and_when_it_is_nothing() -> None:
+    assert trip_time("now", NOW) is None and trip_time("", NOW) is None
+    for words in ("soonish", "25:00", "13 pm", "17", "tomorrow", "2026-12-24"):
+        with pytest.raises(ValueError):
+            trip_time(words, NOW)
+
+
+def _world(*trips: transit.Trip) -> LiveWorld:
+    world = LiveWorld()
+    world.places["wrigley field"] = PLACE_WRIGLEY
+    world.trips = list(trips)
+    return world
+
+
+def _trip() -> transit.Trip:
+    found = transit._trip(journey())
+    assert found is not None
+    return found
+
+
+@pytest.mark.parametrize("mode", ["transit", "bus", "train", "Subway", "public transport"])
+async def test_directions_by_public_transport(mode: str) -> None:
+    world = _world(_trip())
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Wrigley Field", "mode": mode})
+    lines = inside(result).split("\n")
+    assert lines[0].startswith("By public transport from Chicago") and lines[0].endswith("leaving now (Transitous)")
+    assert lines[1] == "Option 1: leave 4:35 PM, arrive 5:03 PM, 28 min, no changes"
+    assert "Walk" in lines[2] and "bus 22" in lines[3] and "Howard" in lines[3] and "12 stops" in lines[3]
+    assert world.calls("transit") == [(PLACE_CHICAGO, PLACE_WRIGLEY, None, False)] and not world.calls("route")
+    assert result.summary.startswith("22 · ")
+    assert [s["site"] for s in result.sources] == ["google.com", "transitous.org"]
+    assert "travelmode=transit" in result.sources[0]["url"]
+    assert after(result)
+
+
+async def test_directions_for_a_time_and_a_time_that_is_none() -> None:
+    world = _world(_trip())
+    await run_live(GetDirectionsTool, live_kit(world), {"to": "Wrigley Field", "mode": "transit", "arrive_by": "18:00"})
+    when, arrive = world.calls("transit")[0][2:]
+    assert (when, arrive) == (datetime(2026, 12, 20, 18, tzinfo=LIVE_ZONE), True)
+    bad = await run_live(GetDirectionsTool, live_kit(world), {"to": "Wrigley Field", "mode": "bus", "depart_at": "soonish"})
+    assert bad.invalid and "17:30" in bad.text
+    none = await run_live(GetDirectionsTool, live_kit(_world()), {"to": "Wrigley Field", "mode": "bus"})
+    assert none.ok and none.summary == "No connection found"
+
+
+# ---------------------------------------------------------------------------
+# Google Maps
+# ---------------------------------------------------------------------------
+
+KEY = "AIzaTestTestTestTestTest"
+
+
+def google(web: FakeNet, *, key: str = KEY, kept: dict | None = None) -> tuple[gmaps.GoogleMaps, dict]:
+    box = {"kept": kept or {}}
+    usage = gmaps.Usage(lambda: box["kept"], lambda new: box.update(kept=new), now=lambda: LIVE_NOW)
+    return gmaps.GoogleMaps(fetcher(web), lambda: key, usage), box
+
+
+CAFE = {"displayName": {"text": "Example Roasters"}, "formattedAddress": "1 Example St, Chicago",
+        "location": {"latitude": 41.88, "longitude": -87.63}, "rating": 4.6, "userRatingCount": 1234,
+        "priceLevel": "PRICE_LEVEL_MODERATE", "businessStatus": "OPERATIONAL",
+        "currentOpeningHours": {"openNow": True, "weekdayDescriptions": [
+            f"{d}: 7:00 AM – {n}:00 PM" for n, d in enumerate(("Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+                                                               "Saturday", "Sunday"), 1)]},
+        "googleMapsUri": "https://maps.google.com/?cid=1", "primaryTypeDisplayName": {"text": "Coffee shop"}}
+
+
+async def test_the_key_goes_in_a_header_and_every_request_is_counted() -> None:
+    web = FakeNet().on(gmaps.PLACES_URL, {"places": [CAFE, {"displayName": {}}, "x"]})
+    maps, box = google(web)
+    spots = await maps.places("coffee", PLACE_CHICAGO, country="US", now=NOW)
+    asked = web.requests[0]
+    assert asked["headers"]["X-Goog-Api-Key"] == KEY and KEY not in asked["url"]
+    assert json.loads(asked["data"])["textQuery"] == "coffee"
+    assert [(s.name, s.rating, s.ratings, s.price, s.open_now, s.today) for s in spots] == [
+        ("Example Roasters", 4.6, 1234, "$$", True, "7:00 AM – 7:00 PM")]  # (it is a Sunday)
+    assert box["kept"] == {"month": "2026-12", "places": 1, "routes": 0}
+
+
+async def test_a_month_that_is_used_up_asks_nothing_and_a_new_one_starts_again() -> None:
+    web = FakeNet().on(gmaps.PLACES_URL, {"places": []})
+    maps, _box = google(web, kept={"month": "2026-12", "places": gmaps.LIMITS["places"], "routes": 0})
+    assert not maps.ready("places") and maps.ready("routes")
+    with pytest.raises(LiveError):
+        await maps.places("coffee", PLACE_CHICAGO)
+    assert not web.requests
+    assert google(web, kept={"month": "2026-11", "places": 900})[0].ready("places")
+    assert not google(web, key="")[0].ready("places")
+
+
+async def test_a_request_that_fails_counts_too() -> None:
+    maps, box = google(FakeNet().on(gmaps.ROUTES_URL, offline))
+    with pytest.raises(LiveError):
+        await maps.drive(PLACE_CHICAGO, PLACE_WRIGLEY)
+    assert box["kept"]["routes"] == 1
+
+
+def _google_route() -> dict:
+    walk = {"travelMode": "WALK", "staticDuration": "150s", "distanceMeters": 200}
+    ride = {"travelMode": "TRANSIT", "transitDetails": {
+        "stopDetails": {"departureStop": {"name": "Lake"}, "arrivalStop": {"name": "Addison"}, "departureTime": at(10),
+                        "arrivalTime": at(28)},
+        "headsign": "Howard", "stopCount": 8, "transitLine": {
+            "nameShort": "Red", "agencies": [{"name": "Example Transit"}], "vehicle": {"type": "SUBWAY"}}}}
+    return {"localizedValues": {"transitFare": {"text": "$2.50"}}, "legs": [{"steps": [walk, walk, ride, walk]}]}
+
+
+async def test_googles_transit_has_walks_fitted_around_the_rides() -> None:
+    maps, _box = google(FakeNet().on(gmaps.ROUTES_URL, {"routes": [_google_route()]}))
+    (trip,) = await maps.transit(PLACE_CHICAGO, PLACE_WRIGLEY, now=LIVE_NOW)
+    first, ride, last = trip.rides
+    assert (first.metres, first.start, first.end) == (400.0, LIVE_NOW + timedelta(minutes=5), LIVE_NOW + timedelta(minutes=10))
+    assert (ride.vehicle, ride.line, ride.stops) == ("subway", "Red", 8) and trip.fare == "$2.50"
+    assert last.start == LIVE_NOW + timedelta(minutes=28)
+
+
+async def test_the_tools_ask_google_first_and_go_on_without_it() -> None:
+    world = _world(_trip())
+    kit = live_kit(world, exact=True)
+    kit.google = google(FakeNet().on(gmaps.ROUTES_URL, {"routes": [_google_route()]}))[0]
+    args = {"to": "Wrigley Field", "mode": "transit"}
+    result = await run_live(GetDirectionsTool, kit, args)
+    assert "(Google Maps)" in inside(result) and "$2.50" in inside(result) and not world.calls("transit")
+    kit.google = google(FakeNet().on(gmaps.ROUTES_URL, offline))[0]
+    assert "(Transitous)" in inside(await run_live(GetDirectionsTool, kit, args))
+
+    kit.google = google(FakeNet().on(gmaps.PLACES_URL, {"places": [CAFE]}))[0]
+    found = await run_live(FindPlacesTool, kit, {"what": "coffee"})
+    assert "4.6" in inside(found) and "Example Roasters" in inside(found) and not world.calls("nearby")
+
+
+async def test_bytes_are_sent_as_they_are() -> None:
+    web = FakeNet().on("https://routes.googleapis.com/", {})
+    maps, _box = google(web)
+    assert await maps.drive(PLACE_CHICAGO, PLACE_WRIGLEY) is None
+    assert isinstance(web.requests[0]["data"], bytes)
+    assert web.requests[0]["headers"]["Content-Type"] == "application/json"

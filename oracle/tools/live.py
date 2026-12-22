@@ -1164,14 +1164,14 @@ class GetDirectionsTool(_LiveTool):
 
     spec = ToolSpec(
         name="get_directions",
-        description=("Get the way between two places by public transit (bus, train, light rail, ferry: lines, stops "
-                     "and departure times), by car, on foot or by bike (distance, time and turns)."),
+        description=("Get the way between two places by car, on foot or by bike, or by public transit (bus, train, "
+                     "ferry) with lines, stops and departure times."),
         parameters={"type": "object", "properties": {
             "to": {"type": "string", "description": "Where to go: an address, a place's name or a city."},
             "from": {"type": "string", "description": "Where to start. Leave out for where the user is."},
             "mode": {"type": "string", "enum": ["drive", "transit", "walk", "bike"], "description": "Default drive."},
             "depart_at": {"type": "string",
-                          "description": "Transit only: when to leave, as HH:MM or YYYY-MM-DD HH:MM. Default now."},
+                          "description": "Transit only: when to leave, HH:MM or YYYY-MM-DD HH:MM."},
             "arrive_by": {"type": "string", "description": "Transit only: when to be there, instead of depart_at."}},
             "required": ["to"]},
         kind="route")
