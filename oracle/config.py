@@ -61,6 +61,7 @@ class Paths:
     folder_history_dir: Path  # folder-history/<changeId>/: old versions of files the model changed
     reminders_file: Path  # reminders.json: what Oracle was asked to remind the person of (Oracle 2.6)
     code_dir: Path  # code/: where the programs the model runs keep their files (Oracle 2.6)
+    google_file: Path  # google.json: the sign-in with Google and the Google Maps key (Oracle 3.6, oracle.google)
 
     @classmethod
     def at(cls, root: os.PathLike | str) -> Paths:
@@ -89,6 +90,7 @@ class Paths:
             folder_history_dir=r / "folder-history",
             reminders_file=r / "reminders.json",
             code_dir=r / "code",
+            google_file=r / "google.json",
         )
 
     @classmethod
@@ -236,6 +238,11 @@ def default_settings() -> dict[str, Any]:
         "location": "auto",
         "locationPlace": "",  # a city, an address or a postal code, as the owner typed it
         "units": "auto",  # "auto" (by the country), "us" (°F and miles) or "metric"
+        # Google (Oracle 3.6, oracle.google): what chats may use of the account the owner signed in
+        # with. (Nothing until somebody did.)
+        "googleMail": True,
+        "googleCalendar": True,
+        "googleDrive": True,
         # The Council (Oracle 2.3, oracle.council): several models answer together.
         "council": True,  # the Council button in the message box (each chat starts with its style "off")
         # Each style's lineup: its seats (a model, "" = the chat's own, and a role each), the chair

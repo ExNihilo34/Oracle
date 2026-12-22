@@ -1,6 +1,6 @@
 [project]
 name = "oracle-local-ai"
-version = "3.5.1"
+version = "3.6.0"
 description = "Oracle: a private, local AI app for llama.cpp on Windows and macOS that joins your computers, with an iPhone companion."
 readme = "README.md"
 requires-python = ">=3.10"

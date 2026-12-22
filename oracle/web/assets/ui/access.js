@@ -17,6 +17,7 @@ export const PC_ONLY_SETTINGS = Object.freeze([
   'folderAsk',
   'codeRun',
   'liveInfo', 'location', 'locationPlace',
+  'googleMail', 'googleCalendar', 'googleDrive',
   'lendMachine', 'machineName', 'lendMemory',
   'chatsHome', 'shareChats',
   'shareFolders', 'shareScreen',

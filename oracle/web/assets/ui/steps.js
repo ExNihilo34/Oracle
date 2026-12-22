@@ -17,6 +17,8 @@ const STEP_ICONS = {
   folder: 'folder', chats: 'chat', code: 'terminal', reminder: 'clock',
   // Live information (Oracle 3.4)
   weather: 'cloudSun', places: 'pin', route: 'route', clock: 'clock', money: 'banknote', scores: 'trophy', news: 'news',
+  // Google (Oracle 3.6)
+  mail: 'mail', calendar: 'calendar', drive: 'drive',
 };
 /** The summary phrase that says every web search of a reply failed (shown in the warning colour). */
 export const FAILED_PHRASE = "Web search didn't work";
@@ -37,9 +39,15 @@ export const CODE_ANSWERS = Object.freeze([
   { answer: 'allow', label: 'Run it', cls: 'btn-primary' },
   { answer: 'deny', label: 'Don’t run', cls: 'btn-secondary' },
 ]);
+/** A step that asks every time and is no program (Oracle 3.6: an email, an event, a file for Google Drive). */
+export const ONCE_ANSWERS = Object.freeze([
+  { answer: 'allow', label: 'Allow', cls: 'btn-primary' },
+  { answer: 'deny', label: 'Don’t allow', cls: 'btn-secondary' },
+]);
 /** What the person reads above those buttons. */
 // ("the PC", not "this PC": the question is also answered from a phone)
 export const CODE_CAUTION = 'A program can read, change and delete files on the PC and use the internet. Run it only if you trust what this reply is doing.';
+const GOOGLE_KINDS = ['mail', 'calendar', 'drive'];
 /** Does this step ask with buttons on the step itself (a folder change, a program to run)? */
 export const asksOnStep = (step) => step?.kind === 'folder' || step?.kind === 'code';
 
@@ -143,6 +151,17 @@ const WORK_PHRASES = [
   ['convert_currency', 'Converted currency'],
   ['get_quote', 'Looked up a price'],
   ['get_scores', 'Checked the scores'],
+  // The Google tools (Oracle 3.6)
+  ['search_email', 'Searched your email'],
+  ['read_email', 'Read an email'],
+  ['write_email', 'Wrote an email'],
+  ['organize_email', 'Organized your email'],
+  ['calendar_events', 'Looked at your calendar'],
+  ['create_event', 'Added to your calendar'],
+  ['change_event', 'Changed your calendar'],
+  ['search_drive', 'Searched your Drive'],
+  ['read_drive_file', 'Read a file from Drive'],
+  ['save_to_drive', 'Saved to your Drive'],
 ];
 
 /**
@@ -484,7 +503,11 @@ export function setStepActions(actions) {
   stepActions = actions && typeof actions === 'object' ? actions : null;
 }
 
-function diffView(diff) {
+function diffView(diff, asText = false) {
+  if (asText) { // (an email or an event: words to read, each line with the space in front the PC gives it)
+    const text = str(diff).split('\n').map((l) => l.replace(/^ /, '')).join('\n');
+    return el('pre', { class: 'step-diff is-text', role: 'group', 'aria-label': 'What you are asked about', tabindex: '0' }, text);
+  }
   const lines = diffLines(diff);
   if (!lines.length) return null;
   const pre = el('pre', { class: 'step-diff', 'aria-label': 'What changes in the file' });
@@ -579,11 +602,14 @@ export function stepLine(step) {
   }
   if (step.kind === 'folder') {
     if (str(step.diff).trim() && (status === 'waiting' || status === 'done')) {
-      const view = diffView(step.diff);
+      const view = diffView(step.diff, step.askOnce === true);
       if (view) kids.push(status === 'waiting' ? view : el('details', { class: 'step-diff-box' }, el('summary', {}, 'What changed'), view));
     }
-    if (status === 'waiting') kids.push(folderAsk(step));
+    if (status === 'waiting') kids.push(folderAsk(step, step.askOnce === true ? ONCE_ANSWERS : FOLDER_ANSWERS));
     if (status === 'done') kids.push(undoButton(step));
+  }
+  if (GOOGLE_KINDS.includes(step.kind) && status === 'done' && str(step.diff).trim()) {
+    kids.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'What you allowed'), diffView(step.diff, true)));
   }
   if (step.kind === 'code') kids.push(...codeParts(step, status));
   return el('div', { class: `step is-${status}`, 'data-step': step.id }, kids);

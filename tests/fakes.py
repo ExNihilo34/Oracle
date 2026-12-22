@@ -191,6 +191,9 @@ class FakeBackend:
         # The toolkit (see the module docstring for the hooks)
         self.features: list[str] = list(FEATURES)
         # Live information (Oracle 3.4): where "auto" finds the user, and the sentence about it
+        self.google: dict[str, Any] = {"client": False, "signedIn": False, "email": "", "waiting": False, "problem": "",
+                                       "allowed": {"mail": False, "calendar": False, "drive": False}, "mapsKey": False,
+                                       "mapsUsage": {}}
         self.live_place = "Chicago, Illinois, United States"
         self.live_message = "Found from this computer's internet connection. It is approximate."
         self.screen: dict[str, Any] = {
@@ -1293,6 +1296,28 @@ class FakeBackend:
     async def live_status(self, *, from_pc: bool = True) -> dict[str, Any]:
         self._call("live_status", from_pc=from_pc)
         return self._live(from_pc=from_pc)
+
+    async def google_status(self) -> dict[str, Any]:
+        self._call("google_status")
+        return copy.deepcopy(self.google)
+
+    async def google_client(self, text: str) -> dict[str, Any]:
+        self._call("google_client", text)
+        self.google["client"] = True
+        return copy.deepcopy(self.google)
+
+    async def google_signin(self) -> dict[str, Any]:
+        self._call("google_signin")
+        return {**copy.deepcopy(self.google), "waiting": True, "url": "https://accounts.google.com/o/oauth2/v2/auth"}
+
+    async def google_signout(self) -> dict[str, Any]:
+        self._call("google_signout")
+        return copy.deepcopy(self.google)
+
+    async def google_maps_key(self, key: str) -> dict[str, Any]:
+        self._call("google_maps_key", key)
+        self.google["mapsKey"] = bool(key)
+        return copy.deepcopy(self.google)
 
     async def live_locate(self) -> dict[str, Any]:
         self._call("live_locate")

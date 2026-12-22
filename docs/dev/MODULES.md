@@ -1073,6 +1073,33 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   `live_locate()` behind `GET /api/live/status` and `POST /api/live/locate` (PC only). A change
   of `liveInfo`, `location` or `locationPlace` starts a fresh look. `stop()` closes the session.
 
+## oracle/live/transit.py, oracle/live/gmaps.py, oracle/google.py, oracle/tools/google.py  (3.6)
+```python
+# oracle/live/transit.py
+class Transit: async def plan(origin, destination, when=None, *, arrive=False) -> list[Trip]   # Transitous (MOTIS v5)
+Trip(start, end, rides, zone, fare); Ride(vehicle, line, headsign, agency, origin, destination, start, end, ...)
+# oracle/live/gmaps.py
+LIMITS = {"places": 900, "routes": 4_500}        # a month; Google's free 1,000 and 5,000
+class Usage; class GoogleMaps: ready(kind) -> bool; places(...); drive(...); transit(...)
+# oracle/google.py
+class GoogleAccount(path, *, open_url, changed, fetch, clock):
+    set_client(text); async sign_in() -> str; async sign_out(); set_maps_key(key); maps_key() -> str
+    may(product) -> bool; status() -> dict; async call(method, url, ...) -> Any    # GoogleError in plain words
+# oracle/tools/google.py
+TOOL_NAMES; PER_TOOL; Refs; GoogleKit(account, products, asks, refs, now, temp_dir, read_file); make_google_tools(kit)
+```
+* **Transit** is `get_directions` with `mode="transit"`. `trip_time` reads "17:30", "tomorrow 9:00",
+  "2026-12-24 09:00"; anything else is refused with an example, never guessed.
+* **Google Maps first, the free services next.** `GoogleMaps.ready` is false without a key, when the
+  month's limit is reached, or while Google rests after a refusal. A request that fails counts too.
+* **Ids.** The model names a mail `m412`, an event `e7`, a file `f90` (`Refs`): short names it can
+  copy without a mistake, good until Oracle restarts.
+* **Asking** (`confirm`): every change goes through `workfolders.Asks.ask(..., once=True)`, each time. The
+  tests hold on to three things: a "no" or no answer sends nothing, the text shown is the text
+  sent, and no secret is in a status, a step or the log.
+* **Budget** (`toolkit.py`): the ten definitions are about 1,700 tokens, offered from
+  `LIVE_FULL_CTX` on; when room is tight the live tools give way first.
+
 ## tools/websearch_probe.py
 `python tools/websearch_probe.py [--save FOLDER] [--searxng ADDRESS]`: `Search.probe` from the
 command line, one line per service (status, number of results, blocked or not), then which

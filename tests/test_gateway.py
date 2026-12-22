@@ -2829,7 +2829,7 @@ async def test_status_lists_what_this_oracle_can_do(client, backend):
     st = await (await client.get("/api/status", headers=local(client))).json()
     assert st["features"] == ["tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads",
                               "appUpdate", "voice", "talk", "messages", "council", "context", "folders", "ownTools",
-                              "lessons", "live"]
+                              "lessons", "live", "google"]
     assert st["screen"]["enabled"] is False and st["screen"]["active"] is False
     backend.features = []
     assert (await (await client.get("/api/status", headers=local(client))).json())["features"] == []
@@ -3663,6 +3663,29 @@ async def test_only_the_pc_switches_live_information_and_sets_the_place_but_any_
     status = await (await client.get("/api/live/status", headers=bearer(token))).json()
     assert (status["enabled"], status["mode"], status["place"], status["unitsNow"]) == \
         (False, "manual", "Paris", "°C and kilometers")
+
+
+# -- Google (Oracle 3.6) ----------------------------------------------------------------------
+
+
+async def test_google_is_set_up_on_the_pc_only(client, backend):
+    token, _ = await paired(client)
+    setup = (("client", "google_client", {"client": "shh"}), ("signin", "google_signin", {}),
+             ("signout", "google_signout", {}), ("maps", "google_maps_key", {"key": "AIzaTest"}))
+    for path, name, body in setup:
+        r = await client.post(f"/api/google/{path}", json=body, headers=bearer(token, **JSON_TYPE))
+        assert r.status == 403 and (await r.json())["error"] == server_mod.MSG_PC_ONLY_GOOGLE, path
+        r = await client.post(f"/api/google/{path}", data=b"{}", headers=remote(**JSON_TYPE))
+        assert r.status == 401 and not backend.called(name), path
+        r = await client.post(f"/api/google/{path}", json=body, headers=pc(client))
+        text = await r.text()
+        assert r.status == 200 and len(backend.called(name)) == 1 and "AIza" not in text and "shh" not in text, path
+    for headers in (local(client), bearer(token)):
+        assert (await client.get("/api/google/status", headers=headers)).status == 200
+    assert (await client.get("/api/google/status", headers=remote())).status == 401
+    for key in ("googleMail", "googleCalendar", "googleDrive"):
+        r = await client.put("/api/settings", json={key: False}, headers=bearer(token))
+        assert r.status == 403, key
 
 
 # -- screen control and the test report -------------------------------------------------------

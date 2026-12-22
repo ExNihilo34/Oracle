@@ -36,9 +36,11 @@ from oracle import engines as engines_mod
 from oracle import diagnose as diagnose_mod
 from oracle import engine as engine_mod
 from oracle import hardware as hardware_mod
+from oracle import google as google_mod
 from oracle import llamasrv
 from oracle import lessons as lessons_mod
 from oracle import live as live_mod
+from oracle.live import gmaps as gmaps_mod
 from oracle import memkeeper as memkeeper_mod
 from oracle import memory as memory_mod
 from oracle import models as models_mod
@@ -92,6 +94,7 @@ from oracle.schema import (
     StreamEvent,
     UserError,
     WebStatus,
+    GoogleStatus,
     LiveStatus,
 )
 from oracle.gateway import proxy as gateway_proxy
@@ -99,6 +102,7 @@ from oracle.gateway.homegate import HomeGate
 from oracle.gateway.routergate import RouterGate
 from oracle.tools import clean_name
 from oracle.tools.folders import FolderKit, TextCache
+from oracle.tools.google import GoogleKit, Refs, make_google_tools
 from oracle.tools.live import LiveKit, make_live_tools, units_for
 from oracle.tools.own import OwnKit, make_own_tools
 from oracle.tools.web import PageReader
@@ -217,6 +221,7 @@ _SETTING_LABELS = {
     "reminders": "Reminders", "codeRun": "Run programs",
     "liveInfo": "Live information", "location": "Your location", "locationPlace": "Your place",
     "units": "Units",
+    "googleMail": "Gmail", "googleCalendar": "Google Calendar", "googleDrive": "Google Drive",
     "council": "Council", "councilLineups": "The council's seats",
     "councilDefault": "The council style of new chats", "councilLength": "How long a seat's answer may be",
     "councilSideBySide": "Run seats at the same time", "councilModelsAtOnce": "Models loaded at once",
@@ -545,10 +550,17 @@ class App:
         self.locator = live_mod.Locator(
             self.live.geo, settings=lambda: self.config.get()["settings"], load=self.toolstate.location,
             save=self.toolstate.set_location, on_change=self._emit, country=lambda: self._region())
+        # Oracle 3.6: the owner's Google account and Google Maps key (oracle.google). Nothing is asked
+        # of Google until the owner signed in or entered a key (Settings → Google).
+        self.google = google_mod.GoogleAccount(self.paths.google_file, open_url=google_mod.open_page, changed=self._emit)
+        self.google_maps = gmaps_mod.GoogleMaps(self.live.net, self.google.maps_key,
+                                                gmaps_mod.Usage(self.google.usage, self.google.save_usage))
+        self._google_refs = Refs()
         self._pc_region: Optional[str] = None  # the country this computer is set to; read when first needed
         if not self.testing:
             self.toolkit.live = self._live_tools
             self.toolkit.where = self._where
+            self.toolkit.google = self._google_tools
         self.keeper = memkeeper_mod.MemoryKeeper(
             self.memory_store, self.chat_store, self.paths.memory_dir / "keeper.json",
             complete=self._keeper_complete, model=self._keeper_model,
@@ -740,7 +752,7 @@ class App:
                 await asyncio.wait_for(self.toolkit.close(), 5)
             except Exception:  # noqa: BLE001
                 log.debug("closing the web search connections failed", exc_info=True)
-        for part in (self.locator, self.live):
+        for part in (self.locator, self.live, self.google):
             try:
                 await asyncio.wait_for(part.close(), 5)
             except Exception:  # noqa: BLE001
@@ -912,7 +924,7 @@ class App:
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
-            "context", "folders", "ownTools", "lessons", "monitor", "reach", "live"]
+            "context", "folders", "ownTools", "lessons", "monitor", "reach", "live", "google"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -4157,8 +4169,47 @@ class App:
         self.locator.kick()
         kit = LiveKit(live=self.live, here=self.locator.current, here_exact=settings.get("location") == "manual",
                       units=str(settings.get("units") or "auto"), region=self._region(), web=web,
-                      now=lambda: datetime.datetime.now().astimezone(), find_here=self.locator.settle)
+                      now=lambda: datetime.datetime.now().astimezone(), find_here=self.locator.settle, google=self.google_maps)
         return make_live_tools(kit)
+
+    # -- Google (Oracle 3.6): Gmail, Calendar, Drive and the Google Maps key --------------------
+
+    def _google_tools(self, chat: Chat) -> list:
+        """The Google tools for a reply in ``chat`` (toolkit.google): the products that are switched
+        on and that the owner allowed on Google's page."""
+        settings = self.config.get()["settings"]
+        products = frozenset(p for p, key in (("mail", "googleMail"), ("calendar", "googleCalendar"),
+                                              ("drive", "googleDrive"))
+                             if settings.get(key) is True and self.google.may(p))
+        return make_google_tools(GoogleKit(account=self.google, products=products, asks=self.folder_asks,
+                                           refs=self._google_refs, temp_dir=self.paths.temp_dir))
+
+    async def google_status(self) -> GoogleStatus:
+        """GET /api/google/status."""
+        used = self.google_maps.usage.counts()
+        return {**self.google.status(),  # type: ignore[typeddict-item]
+                "mapsUsage": {kind: {"used": used[kind], "limit": limit} for kind, limit in gmaps_mod.LIMITS.items()}}
+
+    async def google_client(self, text: str) -> GoogleStatus:
+        """POST /api/google/client. PC-only in the gateway, as the three below."""
+        self.google.set_client(text)
+        return await self.google_status()
+
+    async def google_signin(self) -> GoogleStatus:
+        """POST /api/google/signin."""
+        url = await self.google.sign_in()
+        return {**await self.google_status(), "url": url}
+
+    async def google_signout(self) -> GoogleStatus:
+        """POST /api/google/signout."""
+        await self.google.sign_out()
+        return await self.google_status()
+
+    async def google_maps_key(self, key: str) -> GoogleStatus:
+        """POST /api/google/maps."""
+        self.google.set_maps_key(key)
+        self.live.net.forget()  # (a refusal of the key before is no reason to wait with this one)
+        return await self.google_status()
 
     async def live_status(self, *, from_pc: bool = True) -> LiveStatus:
         """GET /api/live/status: whether live information is on, and where Oracle thinks the user

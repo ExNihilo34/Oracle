@@ -286,6 +286,13 @@ final class StepMergeTests: XCTestCase {
         XCTAssertEqual(StepMerge.answers(for: waiting).map(\.answer), ["allow", "deny"])
         XCTAssertEqual(StepMerge.answers(for: folderStep("s2", tool: "edit_file", status: "waiting")).map(\.answer),
                        ["allow", "allow-all", "deny"])
+        // An email (Oracle 3.6) waits as a folder step that asks every time: no "all", and no word of a program.
+        let mail = try JSONDecoder().decode(ToolStep.self, from: Data(#"""
+        {"id": "s3", "kind": "folder", "tool": "write_email", "status": "waiting", "askOnce": true, "ask": "Send this email?",
+         "askId": "0123456789abcdef", "diff": " To: ann@example.org\n \n Hi Ann"}
+        """#.utf8))
+        XCTAssertEqual(StepMerge.answers(for: mail).map(\.label), ["Allow", "Don’t allow"])
+        XCTAssertEqual(StepMerge.askText(mail.diff), "To: ann@example.org\n\nHi Ann")
 
         let done = try JSONDecoder().decode(ToolStep.self, from: Data(#"""
         {"id": "s1", "kind": "code", "status": "done", "code": "print(17 * 23)", "output": "391", "problem": ""}

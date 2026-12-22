@@ -49,6 +49,10 @@ sent to an AI company.
   numbers came from. Oracle can know roughly where you are (the town of your internet
   connection), exactly where (an address you type), or not at all. See
   [docs/LIVE.md](docs/LIVE.md).
+* **Public transit, and your Google account if you want (3.6).** Ask for the best bus or train
+  route and get lines, stops and times, with no account. Sign in to Google and the model can also
+  find and read your mail, look at your calendar and open your Drive files; it asks you before it
+  sends, changes or deletes anything. See [docs/GOOGLE.md](docs/GOOGLE.md).
 * **It knows the time, finds your earlier chats, reminds you and can calculate (2.6).** In any
   chat the model knows today's date and time, can search your earlier chats when you mention
   one, saves what you ask it to remember, and sets **reminders** that show up in the chat and as
@@ -173,6 +177,8 @@ are listed under **Paired devices**, where you can remove one at any time.
 | Stop a reply | The square button, or `Esc` |
 | Send another message while it answers | Type it and press `Enter`: it waits above the message box. **Send now** sends it at once, the pencil changes it, the **×** removes it |
 | Ask about the weather, places near you, the news, scores, prices or directions | Just ask, in any chat: the model looks it up ([what it can look up](docs/LIVE.md)) |
+| Get a public transit route | Ask: "best transit route to the airport, arriving by 5 pm" |
+| Use Gmail, Google Calendar and Drive in chats | **Settings → Tools → Google**, once, on the computer that runs Oracle ([step by step](docs/GOOGLE.md)) |
 | Tell Oracle where you are | **Settings → Tools → Live information → Your location**: found automatically, typed by you, or not used |
 | Let the model search the web | **+** in the message box → **Web search** (for this chat). **Settings → Tools** switches it on for new chats |
 | Make it think more, or less | The **Thinking** button next to the model name: Auto, Off, Low, Medium or High |
@@ -269,9 +275,14 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-5-the-council-new-in-23).
 * **Live information** (the weather, places, news, the time, directions, money, scores) comes
   from free public services such as Open-Meteo, OpenStreetMap, ESPN and Yahoo Finance, with no
   account and no key. A lookup sends only what it needs: a place, a team, a ticker symbol.
-  The map has no ratings or reviews, directions know nothing about traffic, and share prices
+  The map has no ratings or reviews, driving directions know nothing about traffic (your own
+  Google Maps key adds all three), and share prices
   can be 15 minutes behind. When a service doesn't answer, the reply says so instead of
   guessing. [docs/LIVE.md](docs/LIVE.md) lists every service and what it is sent.
+* **Google** is off until you sign in, with a key file you make at Google yourself. Reading needs no
+  question; anything that sends, saves, changes or deletes is shown to you first, every time.
+  What the model reads goes from Google to your computer and nowhere else. Small models make
+  mistakes with mail: read what Oracle shows you before you press **Allow**.
 * **Projects** keep files and instructions together. When everything fits in the model's memory
   it reads all of it; otherwise it looks up the parts it needs. The files stay on your PC.
 * **Screen control** is off until you switch it on in Settings, works only on the PC itself (a
@@ -372,6 +383,8 @@ version there in a pull request, so the tests run with it before a release is bu
 * [docs/API.md](docs/API.md): the HTTP API used by the web app and the iPhone app.
 * [docs/LIVE.md](docs/LIVE.md): live information and location: what the model can look up, the
   services behind it and what each is sent.
+* [docs/GOOGLE.md](docs/GOOGLE.md): Gmail, Calendar, Drive and a Google Maps key: setting them up,
+  what they can and can't do.
 * [docs/dev/](docs/dev/): module contracts, the design system and research notes.
 
 ### Making a release

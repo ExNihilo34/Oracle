@@ -70,7 +70,7 @@ class FakeNet:
         parts = urlsplit(url)
         request = {"url": url, "host": parts.hostname or "", "path": parts.path,
                    "query": dict(parse_qsl(parts.query, keep_blank_values=True)), "method": method,
-                   "data": dict(data or {}), "headers": dict(headers or {}), "timeout": timeout,
+                   "data": data if isinstance(data, bytes) else dict(data or {}), "headers": dict(headers or {}), "timeout": timeout,
                    "max_bytes": max_bytes}
         self.requests.append(request)
         for start, query, answer in self.routes:
@@ -708,6 +708,7 @@ class LiveWorld:
         self.geo = SimpleNamespace(geocode=self._geocode, timezone_of=self._timezone_of)
         self.weather = SimpleNamespace(weather=self._weather)
         self.maps = SimpleNamespace(nearby=self._nearby, route=self._route)
+        self.transit = SimpleNamespace(plan=self._plan)
         self.money = SimpleNamespace(rate=self._rate, quote=self._quote)
         self.sports = SimpleNamespace(scores=self._scores, standings=self._standings, team=self._team)
         self.news = SimpleNamespace(headlines=self._headlines)
@@ -716,6 +717,7 @@ class LiveWorld:
         self.forecast: Any = None
         self.spots: Any = None
         self.way: Any = None
+        self.trips: Any = []
         self.rates: Any = None
         self.quotes: dict[str, Any] = {}  # quote: the words, lower case -> a Quote (anything else: not found)
         self.board: Any = None
@@ -750,6 +752,10 @@ class LiveWorld:
     async def _route(self, origin: Any, destination: Any, mode: str) -> Any:
         self.asked.append(("route", origin, destination, mode))
         return _give(self.way, origin, destination, mode)
+
+    async def _plan(self, origin: Any, destination: Any, when: Any = None, *, arrive: bool = False) -> Any:
+        self.asked.append(("transit", origin, destination, when, arrive))
+        return _give(self.trips, origin, destination, when)
 
     async def _rate(self, base: str, quote: str) -> Any:
         self.asked.append(("rate", base, quote))

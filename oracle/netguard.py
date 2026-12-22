@@ -296,7 +296,7 @@ def _fetched(url: URL | str, resp: aiohttp.ClientResponse, body: bytes, cut: boo
 
 async def fetch(session: aiohttp.ClientSession, url: str, *, max_bytes: int = DEFAULT_MAX_BYTES,
                 max_redirects: int = 5, same_host_only: bool = False, method: str = "GET",
-                data: Mapping[str, str] | None = None, headers: Mapping[str, str] | None = None,
+                data: Mapping[str, str] | bytes | None = None, headers: Mapping[str, str] | None = None,
                 timeout: float = DEFAULT_TIMEOUT,
                 want_body: Callable[[int, str], bool] | None = None) -> Fetched:
     """Open ``url`` for a tool. ``session`` must come from ``make_session``.
@@ -305,7 +305,8 @@ async def fetch(session: aiohttp.ClientSession, url: str, *, max_bytes: int = DE
     most ``max_redirects``; with ``same_host_only`` a redirect to another host is refused with
     ``ForeignRedirect``). The body is read up to ``max_bytes`` after decompression.
     ``want_body(status, content_type)`` may answer False to leave the body unread (a picture, a
-    video). ``data`` is sent as a form with ``method="POST"``; after a 301, 302 or 303 the next
+    video). ``data`` is sent as a form with ``method="POST"`` (bytes: as they are, with the
+    ``Content-Type`` of ``headers``); after a 301, 302 or 303 the next
     hop is a plain GET, as in a browser. Any status is returned, not raised: 401, 403 and 429
     are final for the caller too (no retry, no disguise).
 
@@ -319,9 +320,11 @@ async def fetch(session: aiohttp.ClientSession, url: str, *, max_bytes: int = DE
 
 
 async def _fetch(session: aiohttp.ClientSession, url: str, *, max_bytes: int, max_redirects: int,
-                 same_host_only: bool, method: str, data: Mapping[str, str] | None,
+                 same_host_only: bool, method: str, data: Mapping[str, str] | bytes | None,
                  headers: Mapping[str, str] | None, want_body: Callable[[int, str], bool] | None) -> Fetched:
-    form = dict(data) if data is not None and method != "GET" else None
+    form: Any = None
+    if data is not None and method != "GET":
+        form = data if isinstance(data, bytes) else dict(data)
     send = {"Accept": _ACCEPT, **(headers or {})}
     first_host = ""
     for hop in range(max_redirects + 1):
