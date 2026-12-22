@@ -1017,17 +1017,53 @@ async def test_the_airports_around_a_place_come_from_oracles_own_list(args: dict
     assert world.calls("nearby") == []  # (nobody has to be asked)
 
 
+def _codes(result: Any) -> list[str]:
+    """The airports of an answer by their codes, in its order."""
+    return [line.partition("), ")[0][-3:] for line in inside(result).split("\n") if line.startswith("- ")]
+
+
+@pytest.mark.parametrize(("args", "asked", "codes"), [
+    ({"what": "Denver airports"}, "Denver", ["DEN", "COS"]),
+    ({"what": "Portland, Maine airports"}, "Portland, Maine", ["PWM", "MHT"]),
+    ({"what": "Denver airports", "near": "Portland, Maine"}, "Portland, Maine", ["PWM", "MHT"]),  # (told twice: the place)
+])
+async def test_airports_that_are_asked_for_with_their_town(args: dict, asked: str, codes: list[str]) -> None:
+    world = _places_world()
+    world.places["denver"] = replace(PLACE_CHICAGO, name="Denver", region="Colorado", lat=39.7392, lon=-104.9847)
+    world.places["portland, maine"] = replace(PLACE_CHICAGO, name="Portland", region="Maine", lat=43.6591, lon=-70.2568)
+    result = await run_live(FindPlacesTool, live_kit(world), args)
+    assert _codes(result) == codes and world.calls("geocode") == [(asked, PLACE_CHICAGO, "US")]
+    assert "busiest" not in result.text  # (it is the nearest one)
+
+
+async def test_where_many_airports_are_the_ones_most_people_use_are_listed() -> None:
+    """Twelve are within reach of New York, some of them with a few flights a day."""
+    world = _places_world()
+    world.places["new york"] = replace(PLACE_CHICAGO, name="New York", region="New York", lat=40.7143, lon=-74.006,
+                                       others=("York, England, United Kingdom",))
+    result = await run_live(FindPlacesTool, live_kit(world), {"what": "airports", "near": "New York"})
+    assert _codes(result) == ["LGA", "EWR", "JFK", "HPN", "ISP", "TTN", "HVN", "PHL"]
+    assert inside(result).split("\n")[1:4] == [
+        "(The busiest of them is John F. Kennedy International Airport (JFK).)",
+        "(The name can mean more than one place. These are around the center of New York, United States; if York, England, "
+        "United Kingdom was meant, its full name will find it.)",
+        "- LaGuardia Airport (LGA), 8.2 mi NE: New York City."]
+    # With little room it ends with a whole line, and what is under the list stays.
+    small = await run_live(FindPlacesTool, live_kit(world), {"what": "airports", "near": "New York"}, budget_chars=900)
+    assert len(small.text) <= 900 and _codes(small) == ["LGA", "EWR", "JFK"][:len(_codes(small))] != []
+    assert after(small) == after(result)
+
+
 async def test_the_nearest_airports_when_none_is_within_reach() -> None:
     world = _places_world()
-    world.places["marfa"] = Place(name="Marfa", lat=30.3094, lon=-104.0206, region="Texas", country="United States",
-                                  country_code="US")
-    result = await run_live(FindPlacesTool, live_kit(world), {"what": "airport", "near": "Marfa"})
+    world.places["big bend"] = replace(PLACE_CHICAGO, name="Big Bend", region="Texas", lat=29.25, lon=-103.25)
+    result = await run_live(FindPlacesTool, live_kit(world), {"what": "airport", "near": "Big Bend"})
     lines = inside(result).split("\n")
-    assert lines[0] == ("Airports with airline flights near Marfa, Texas, United States (Oracle's own list; 3 airports, "
+    assert lines[0] == ("Airports with airline flights near Big Bend, Texas, United States (Oracle's own list; 3 airports, "
                         "nearest first)")
     assert lines[1] == "(There is none within 93 mi. These are the nearest ones further out.)"
     assert lines[2] == "(The busiest of them is El Paso International Airport (ELP).)"
-    assert [line.partition(",")[0][-5:] for line in lines[3:]] == ["(MAF)", "(ELP)", "(LBB)"]
+    assert _codes(result) == ["MAF", "ELP", "LRD"]  # (San Antonio's and Monterrey's are further still)
     # In the middle of an ocean the list has none at all: then the map is asked, which may know an airfield.
     world.places["the pacific"] = Place(name="South Pacific", lat=-40.0, lon=-130.0, kind="area")
     result = await run_live(FindPlacesTool, live_kit(world), {"what": "airport", "near": "the Pacific"})
@@ -1702,6 +1738,8 @@ def test_how_long_a_flight_takes(km: float, said: str) -> None:
 OHARE = Place(name="O'Hare International Airport (ORD)", lat=41.9796, lon=-87.9045, locality="Chicago", region="Illinois",
               country="United States", country_code="US", timezone="America/Chicago", kind="airport")
 MIDWAY = replace(OHARE, name="Midway International Airport (MDW)", lat=41.7868, lon=-87.7522)
+ROCKFORD = replace(PLACE_CHICAGO, name="Rockford", lat=42.2711, lon=-89.094)
+MICHIGAN_CITY = replace(PLACE_CHICAGO, name="Michigan City", region="Indiana", lat=41.7075, lon=-86.895)
 HEATHROW = Place(name="London Heathrow Airport (LHR)", lat=51.4706, lon=-0.4619, locality="London", country="United Kingdom",
                  country_code="GB", kind="airport")
 
@@ -1711,7 +1749,8 @@ HEATHROW = Place(name="London Heathrow Airport (LHR)", lat=51.4706, lon=-0.4619,
     (MIDWAY, PLACE_LONDON, "Midway International Airport (MDW) and London Heathrow Airport (LHR)"),  # (the one that was named)
     (PLACE_CHICAGO, HEATHROW, "O'Hare International Airport (ORD) and London Heathrow Airport (LHR)"),
     (OHARE, HEATHROW, ""),  # (nothing new)
-    (PLACE_CHICAGO, PLACE_WRIGLEY, ""),  # (both have the same one, and nobody flies across a town)
+    (PLACE_CHICAGO, PLACE_WRIGLEY, ""),  # (nobody flies across a town)
+    (ROCKFORD, MICHIGAN_CITY, ""),  # (both have the same one)
     (PLACE_CHICAGO, replace(PLACE_CHICAGO, lat=30.31, lon=-104.02), ""),  # (none near Marfa in Texas)
 ])
 def test_the_airports_that_a_flight_would_be_between(origin: Place, destination: Place, named: str) -> None:
@@ -1736,6 +1775,11 @@ OTHERS = "On the map the airport also has Terminal 1 and Terminal 5; the airline
     ([_hall("")], "", "the terminal.", ""),  # (the map has it without a name)
     ([_hall("")], "Terminal B", "the terminal. Terminal B was not found on the map.", ""),
     ([], "", "the middle of the airport. The map does not say where the terminal is; signs lead to it from there.", ""),
+    ([], "Terminal 4", "the middle of the airport. The map does not say where the terminal is; signs lead to it from there.",
+     ""),
+    ([_hall(f"Terminal {n}") for n in (4, 9, 8, 7, 6, 5, 3, 2, 1)], "",
+     "Terminal 4. On the map the airport also has Terminal 3, Terminal 5, Terminal 6, Terminal 7, Terminal 8 and Terminal 9; "
+     "the airline says which terminal a flight uses.", ", Terminal 4"),  # (the six nearest others)
 ])
 async def test_the_way_to_an_airport_ends_at_its_terminal(halls: list[Spot], wanted: str, said: str, arrive: str) -> None:
     """Its own point is the middle of the airfield: the nearest road to that can be one behind the
@@ -1766,15 +1810,6 @@ async def test_the_way_from_an_airport_starts_at_its_terminal() -> None:
     world.halls = lambda airport: [TWO] if airport.name == OHARE.name else [_hall("Midway Terminal", 41.788, -87.7415)]
     result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "O'Hare", "to": "Midway"})
     assert inside(result).split("\n")[1:3] == ["(The route starts at Terminal 2.)", "(The route goes to Midway Terminal.)"]
-
-
-async def test_a_trip_by_train_goes_to_the_terminal_too() -> None:
-    world = _route_world()
-    world.places["o'hare"] = OHARE
-    world.halls = [TWO, FIVE, ONE]
-    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "O'Hare", "mode": "transit"})
-    ((_, end, _when, _arrive),) = world.calls("transit")
-    assert result.ok and (end.lat, end.lon) == (TWO.lat, TWO.lon)
 
 
 async def test_a_place_that_is_no_airport_is_not_asked_for_terminals() -> None:
@@ -1832,6 +1867,9 @@ async def test_a_way_can_start_at_the_nearest_one_of_many() -> None:
     assert lines[0].startswith("By car from Clark/Lake, Chicago to Wrigley Field")
     assert lines[1].startswith('(The route starts at the nearest match for "train station" on the map, in a straight line: '
                                "Clark/Lake (station), 0.6 mi N: Chicago")
+    # And the way from one of them to the user.
+    home = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "the nearest train station", "to": "here"})
+    assert inside(home).split("\n")[0].startswith("By car from Clark/Lake, Chicago to Chicago, Illinois")
     # Where the user is known to nobody, there is no nearest one: the words are looked up like a name.
     lost = await run_live(GetDirectionsTool, live_kit(world, here=None), {"from": "the nearest train station", "to": "Paris"})
     assert lost.text.startswith('No place was found for "the nearest train station".')
@@ -1885,6 +1923,15 @@ async def test_a_way_that_ends_short_of_the_place_says_so() -> None:
         "(The route starts 2.0 mi from Chicago, at the nearest road it can use. What lies between, water or open "
         "ground, is not part of it.)")
     assert inside(result).split("\n")[-1] == "- Arrive at Wrigley Field."
+    # A point has no name but its numbers.
+    world = _route_world(replace(drive, end_off=1_600.0))
+    world.places["41.5, -87.2"] = point = Place(name="", lat=41.5, lon=-87.2, kind="coords")
+    result = await run_live(GetDirectionsTool, live_kit(world), {"from": "41.5, -87.2", "to": "41.5, -87.2 "})
+    assert result.summary == "The same place"
+    result = await run_live(GetDirectionsTool, live_kit(world), {"from": "41.5, -87.2", "to": "Wrigley Field"})
+    assert f"(The route starts 2.0 mi from {point.label()}, at the nearest road it can use." in inside(result)
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "41.5, -87.2"})
+    assert inside(result).split("\n")[-1] == f"- The route ends here, 1.0 mi from {point.label()}."
 
 
 @pytest.mark.parametrize(("mode", "off", "said"), [

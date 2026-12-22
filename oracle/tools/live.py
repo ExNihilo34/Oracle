@@ -1108,8 +1108,8 @@ class FindPlacesTool(_LiveTool):
         rows = []
         for airport, km in fields:
             way = geo_mod.compass(geo_mod.bearing(centre.lat, centre.lon, airport.lat, airport.lon))
-            towns = ", ".join(town for town in airport.towns[:3] if town not in airport.name)
-            rows.append(f"- {airport.title}, {_distance(km, units)} {way}{': ' + towns if towns else ''}.")
+            town = airport.towns[0]
+            rows.append(f"- {airport.title}, {_distance(km, units)} {way}{'' if town in airport.name else ': ' + town}.")
         closing = _AIRPORTS_CLOSE.format(origin=_from_where(centre))
         body = _fit(head + rows, ctx.budget_chars - len(closing) - 120)
         return _finish(body, closing, _Sources(ctx), 0, count)
@@ -1415,8 +1415,8 @@ class GetDirectionsTool(_LiveTool):
             return None
         if not found.spots or found.loose or found.sample:
             return None
-        just = min(found.exact, len(found.spots))
-        spot, *more = sorted(found.spots[:just], key=_how_far) + sorted(found.spots[just:], key=_how_far)
+        spot, *more = (sorted(found.spots[:found.exact], key=_how_far)
+                       + sorted(found.spots[found.exact:], key=_how_far))
         units = kit.unit_set()
         text = (f'the nearest match for "{_name(what, 60)}" on the map, in a straight line'
                 f"{f' from {_label(centre, 60)}' if near else ''}: {_spot_line('', spot, units, far=True).strip()}")
@@ -1455,7 +1455,7 @@ class GetDirectionsTool(_LiveTool):
         doors: dict[Place, str] = {}  # what there is to say about an end, after "The route goes to"
         here = kit._here()
         first, own, problem = None, False, None
-        if start and not home and here is not None and not geo_mod.is_here(start):
+        if here is not None and not home:
             first = await self._nearest(start, here, doors)
         if first is None:
             first, own, problem = await self._place("" if home else start)

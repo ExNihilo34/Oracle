@@ -506,7 +506,6 @@ def one_of(words: str) -> tuple[str, str] | None:
         return text, ""
     what = _CLOSE_BY.sub("", text)
     close = what != text
-    bare = what
     article = _ARTICLE.match(what)
     what = what[article.end():] if article is not None else what
     nearest = _NEAREST.match(what)
@@ -514,9 +513,9 @@ def one_of(words: str) -> tuple[str, str] | None:
     cut = _NEAR.search(what) or (_TO.search(what) if nearest is not None else None)
     near = what[cut.end():].strip() if cut is not None else ""
     what = what[:cut.start()].strip() if cut is not None else what
-    if plan_of(what) is None or (cut is not None and not near):
+    if plan_of(what) is None:  # ("- near me")
         return None
-    if close or nearest is not None or _is_chain(what) or _is_kind(what, article=what != bare and article is not None):
+    if close or nearest is not None or _is_chain(what) or _is_kind(what, article=article is not None):
         return what, near
     return None
 
@@ -531,18 +530,18 @@ def _is_chain(name: str) -> bool:
     if _squeezed(name) in _CHAINS or _squeezed(_BRANCH.sub("", name)) in _CHAINS:
         return True
     plan = plan_of(name)
-    return plan is not None and bool(plan.kind) and _squeezed(plan.wish) in _CHAINS
+    return plan is not None and _squeezed(plan.wish) in _CHAINS
 
 
 def _is_kind(what: str, *, article: bool) -> bool:
     """Do these words mean any place of a kind ("gas station", "a bar"), and not one that is called
-    so (Bar in Montenegro, Temple in Texas, Park City)?"""
+    so (Bar in Montenegro, Temple in Texas, Park City, New Market)?"""
     plan = plan_of(what)
-    if plan is None or not plan.kind or plan.phrase:
+    if plan is None or plan.phrase:  # (a name, or a kind with a name in front)
         return False
     words = _norm(what).split()
-    while _kind(" ".join(words)) is None and len(words) > 1 and (words[0] in _QUALIFIERS or words[0].isdigit()):
-        words.pop(0)  # ("24 hour pharmacy")
+    while _kind(" ".join(words)) is None and len(words) > 1 and words[0] in _QUALIFIERS:
+        words.pop(0)
     if _kind(" ".join(words)) is not None:
         return article or len(words) > 1 or words[0].rstrip("s") not in _VAGUE
     # ("My gym" is one that nobody here knows.)
@@ -807,7 +806,7 @@ class Maps:
         for spot in _together([found for found in answers if not isinstance(found, LiveError)]):
             if spot.distance_km > TERMINAL_KM:
                 continue
-            if spot.name in (_nameless("terminal"), spot.brand):
+            if spot.name == _nameless("terminal"):
                 nameless.append(replace(spot, name=""))
             elif _for_passengers(spot.name):  # (a building can be drawn in pieces of one name)
                 named.setdefault(_norm(spot.name), spot)

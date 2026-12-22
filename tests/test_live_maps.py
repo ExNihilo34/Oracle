@@ -695,6 +695,7 @@ def test_an_address_without_a_street_names_the_part_of_town_and_never_a_bare_num
     ("the beach", "beach", ""), ("city hall", "city hall", ""), ("post office", "post office", ""),
     ("24 hour pharmacy", "24 hour pharmacy", ""), ("a sushi place", "sushi place", ""), ("coffee shop", "coffee shop", ""),
     ("vegan restaurant", "vegan restaurant", ""), ("urgent care", "urgent care", ""), ("the ER", "ER", ""),
+    ("a pizza", "pizza", ""), ("24/7 bar", "24/7 bar", ""),
     ("emergency room", "emergency room", ""), ("ev charging station", "ev charging station", ""),
     # A name that stands on many doors.
     ("Costco", "Costco", ""), ("costco", "costco", ""), ("Trader Joes", "Trader Joes", ""),
@@ -703,6 +704,7 @@ def test_an_address_without_a_street_names_the_part_of_town_and_never_a_bare_num
     ("Walmart Supercenter", "Walmart Supercenter", ""), ("Target store", "Target store", ""),
     ("Shell gas station", "Shell gas station", ""), ("nearest Costco gas station", "Costco gas station", ""),
     ("Courtyard by Marriott", "Courtyard by Marriott", ""), ("Tesco", "Tesco", ""),
+    ("the Apple Store", "Apple Store", ""),
     # Near a place that was named with it.
     ("gas station near O'Hare", "gas station", "O'Hare"), ("nearest pharmacy to Union Station", "pharmacy", "Union Station"),
     ("a coffee shop near Wrigley Field", "coffee shop", "Wrigley Field"), ("hotel in Paris", "hotel", "Paris"),
@@ -721,10 +723,12 @@ def test_words_that_ask_for_one_of_many(words: str, what: str, near: str) -> Non
     # Towns that are called after a kind of place, or like a business.
     "Bar", "Bath", "Temple", "Temple, Texas", "Park City", "Park Ridge", "Park City, Utah", "Food City", "College Station",
     "Bar Harbor", "Long Beach", "Golf, Illinois", "Coffeyville", "Marathon", "Burlington", "Enterprise", "La Quinta",
-    "Subway", "Gap", "Bank", "Station", "Beach",
+    "Subway", "Gap", "Bank", "Station", "Beach", "Parks", "New Market", "Big Bar",
+    # Something in a name that stands for something else elsewhere: "nearest pharmacy to Union Station".
+    "Coffee to Go",
     # Nobody here knows which one is theirs.
     "my gym", "my hotel", "work",
-    "Chicago", "the Loop", "downtown", "1060 W Addison St, Chicago", "60601", "", "   ", "near me",
+    "Chicago", "the Loop", "downtown", "1060 W Addison St, Chicago", "60601", "", "   ", "near me", "- near me",
 ])
 def test_a_name_is_no_one_of_many(words: str) -> None:
     assert maps.one_of(words) is None
@@ -784,6 +788,13 @@ async def test_what_is_no_way_in_for_passengers_is_left_out() -> None:
     assert await halls(web) == ["Terminal 1"]  # (and the other airport's, 7 km away, is not this one's)
 
 
+async def test_a_terminal_that_is_drawn_in_pieces_is_one() -> None:
+    web = world(osm=[hall("Terminal 1", 1.4, 1), hall("Terminal 1", 1.1, 2), hall("Terminal 2", 1.2, 3)],
+                around=[photon_hall("TERMINAL 1", 1.6, 4)])
+    first, second = await Maps(fetcher(web)).terminals(FIELD)
+    assert [(spot.name, spot.osm) for spot in (first, second)] == [("Terminal 1", "node/2"), ("Terminal 2", "node/3")]
+
+
 async def test_a_terminal_without_a_name_will_do_when_the_map_has_no_other() -> None:
     web = world(osm=[hall("", 0.9, 1), hall("", 0.4, 2), hall("Cargo Terminal", 0.1, 3)])
     (spot,) = await Maps(fetcher(web)).terminals(FIELD)
@@ -822,6 +833,7 @@ def test_names_of_buildings_that_they_do_not(name: str) -> None:
     ("Terminal 2 E", "Terminal 2E", True), ("Terminal 2E", "Terminal 2", True),  # (a part of it)
     ("Terminal 21", "Terminal 2", False), ("Terminal 2", "Terminal 2E", False), ("Terminal 1", "Terminal 2", False),
     ("Terminal Building", "Terminal B", False), ("South Terminal", "North Terminal", False), ("Main Terminal", "Terminal M", False),
+    ("Northeast Terminal", "East Terminal", False), ("Terminal East 2", "Terminal 2", False),
     ("Terminal 2", "", False), ("", "Terminal 2", False),
 ])
 def test_is_this_the_terminal_that_was_asked_for(name: str, wanted: str, same: bool) -> None:
@@ -973,7 +985,8 @@ async def test_two_places_next_to_each_other_can_both_be_off_the_road(moved_by: 
 
 @pytest.mark.parametrize("points", [
     None, "x", {}, [], [{"distance": 7_922_395.1}], [None, None], [{"distance": "far"}, {"distance": None}],
-    [{"distance": -9_000_000}, {"distance": float("nan")}], [{"distance": 1e12}, {"distance": float("inf")}], [{}, 7]])
+    [{"distance": -9_000_000}, {"distance": float("nan")}], [{"distance": 1e12}, {"distance": float("inf")}], [{}, 7],
+    {"first": {"distance": 9_000_000}, "last": {"distance": 9_000_000}}])
 async def test_a_router_that_does_not_say_where_the_way_starts_is_believed(points: Any) -> None:
     web = FakeNet().on("https://routing.openstreetmap.de/", {**osrm_route([]), "waypoints": points})
     route = await Maps(fetcher(web)).route(HERE, WRIGLEY)
