@@ -38,7 +38,8 @@ OpenStreetMap's search a box 300 km wide whose middle is the user's place rounde
 10 km, Photon the place rounded to about a kilometre. Nothing else, and none of it is written
 to the log.
 
-Dependency rule: this module imports the standard library and ``oracle.live.net``.
+Dependency rule: this module imports the standard library, ``oracle.live.net``,
+``oracle.live.airports`` and ``oracle.live.words``.
 """
 
 from __future__ import annotations
@@ -49,17 +50,19 @@ import logging
 import math
 import re
 import time
-import unicodedata
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from oracle.live import airports
 from oracle.live.net import Fetcher, LiveError
+from oracle.live.words import norm as _norm
+from oracle.live.words import plain as _plain
 
 __all__ = [
-    "Geo", "Locator", "Place", "clean_place", "compass", "haversine_km", "is_here", "parse_coords", "whole",
+    "Geo", "Locator", "Place", "SPOTS", "clean_place", "compass", "haversine_km", "is_here", "parse_coords", "whole",
     "with_article", "zone",
 ]
 
@@ -92,6 +95,10 @@ SMALL_TOWN = 10_000  # people: a smaller place far from the user can share its n
 VILLAGE = 1_000  # people: a place this small can still be where somebody wants to go
 SAME_SPOT_KM = 30.0  # two services that put a name this close together mean the same place
 NEXT_DOOR_KM = 5.0  # this close to a place, a thing is in its time zone
+FIELD_KM = 10.0  # what a service has under an airport's code this close to where it is listed is that airport
+OWN_FIELD_KM = 60.0  # an airfield of a town's name this close to the town is the town's
+LONG_WAY_KM = 500.0  # where no airport is within reach, the nearest one this far away has to do
+WORTH_NAMING = 0.1  # another airport that draws people this strongly beside the one that is meant is named with it
 # How well known OpenStreetMap's search says a thing is, from 0 to 1 (seen on a real PC: the White
 # House 0.70, the Eiffel Tower 0.62, Wrigley Field 0.56, Golden Gate Bridge 0.54; a village 0.31
 # to 0.46; a bookshop 0.16; a street 0.05; a restaurant 0.00).
@@ -106,7 +113,12 @@ NOTABLE = 0.3  # this well known: a real place or sight, not a shop that happens
 SECOND_OPINION_SECONDS = 6.0  # how long a second opinion may take (the first answer is in hand)
 HOME_KM = 50.0  # the user's own area: a place of the name this close is the one they mean
 WIDE_KM = 20.0  # a thing this many kilometres across is an area, not a spot in a town
+TOWN_AT_IT = 2.5  # a town of such a thing's own name is where people go to see it, up to this many times its width away
+TOWN_AT_IT_KM = 100.0  # and no further than this
 MAX_REACH_KM = 1000.0  # however large an article says a thing is, it reaches no further than this
+
+# The kinds of places that are a spot of their own, and not the middle of a town or a state.
+SPOTS = frozenset({"address", "poi", "airport"})
 
 OPEN_METEO_GEOCODE = "https://geocoding-api.open-meteo.com/v1/search"
 OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast"
@@ -303,14 +315,9 @@ _HERE = frozenset({
     "the users location", "where i am", "where i live", "home", "my home", "this location", "this area", "this city",
     "default", "auto", "none", "null", "unknown", "n a",
 })
-# Words in the names of towns that are written short or in full. Open-Meteo has each town under one
-# of the ways, or finds it by one (seen on a real PC: "St. Petersburg" is only the one in Florida and
-# "St Petersburg" only the one in Russia, "Mt Vernon" and "Ft. Worth" are nothing).
-_SHORT_WORDS = {"saint": "st", "sankt": "st", "mount": "mt", "fort": "ft"}
 _DOUBLED = re.compile(r"([^\W\d])\1")
 _MOUNT_OR_FORT = re.compile(r"(mt|ft)(?:\.\s*|\s+)(?=[^\W\d])", re.IGNORECASE)
 _SAINT = re.compile(r"(?:st(\.?)|saint)\s+(?=[^\W\d])", re.IGNORECASE)
-_MODIFIERS = re.compile("[\u02b9-\u02c1]")  # the ʻokina and other apostrophes that count as letters
 _INVISIBLE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f"
                         "\ud800-\udfff]")  # (the last: halves of characters)
 _COORDS = re.compile(r"\s*\(?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?\s*([NSns])?\s*[,;/ ]\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?"
@@ -345,9 +352,9 @@ class Place:
     country: str = ""
     country_code: str = ""  # two letters, upper case; "" when not known
     timezone: str = ""  # IANA name; "" when the geocoder did not say
-    kind: str = "city"  # "city" | "postcode" | "address" | "poi" | "area" | "country" | "coords" | "ip"
+    kind: str = "city"  # "city" | "postcode" | "address" | "poi" | "airport" | "area" | "country" | "coords" | "ip"
     postcode: str = ""
-    detail: str = ""  # the street address of a landmark or address
+    detail: str = ""  # the street address of a landmark or address; of an airport the terminal that was named
     source: str = ""  # the id of the service that found it
     instead_of: str = ""  # the state or country that was asked for, when this is its largest city or capital
     not_in: str = ""  # the user's country (two letters), when a postal code is no code there and was found abroad
@@ -410,21 +417,6 @@ def _one_line(value: object, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     return " ".join(_INVISIBLE.sub(" ", value).split())[:limit].rstrip()
-
-
-def _plain(text: object) -> str:
-    """For comparing words: lower case, no accents, no punctuation, single spaces."""
-    if not isinstance(text, str):
-        return ""
-    plain = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
-    plain = _MODIFIERS.sub("", plain)  # ("Oʻahu" is "Oahu", "Hawaiʻi" is "Hawaii")
-    return " ".join(re.sub(r"[^\w]+", " ", plain.casefold()).split())
-
-
-def _norm(text: object) -> str:
-    """For comparing names of places: ``_plain``, and the words that are written short or in full
-    are one ("St. Petersburg", "Saint Petersburg"; "Mt. Vernon", "Mount Vernon")."""
-    return " ".join(_SHORT_WORDS.get(word, word) for word in _plain(text).split())
 
 
 def _in_full(name: str) -> str:
@@ -563,6 +555,11 @@ class Geo:
         if coords is not None:
             return await self.reverse(*coords, fallback=True)
         query = _in_full(query)
+        said = airports.read(query)
+        if said is not None and (said.terminal or not looks_like_address(query)):  # ("JFK Terminal 4" is no house)
+            place = await self._airport(said, near, country)
+            if place is not None:
+                return replace(place, detail=said.terminal) if said.terminal else place
         if _DIGIT_CODE.fullmatch(query):
             steps = [self._by_code]  # (Photon carries no postal codes: a number would find a house)
         elif _street_alone(query):  # ("Wall Street": the famous one, or the one around the corner)
@@ -611,6 +608,104 @@ class Geo:
                  _row_km(row, place.lat, place.lon) > HOME_KM]
         towns.sort(key=lambda row: -_pull(row, near))
         return [town for town in map(_open_meteo_place, towns) if town is not None][:2]
+
+    # -- airports --------------------------------------------------------------
+
+    async def _airport(self, said: airports.Said, near: Place | None, country: str) -> Place | None:
+        """The airport that some words mean (``airports.read``): one by its name, the one of a town
+        or near a place, or the user's own. The list says which one, since no service can: to
+        Open-Meteo "Austin airport" is an airstrip in Nevada, and "Chicago airport" nothing at
+        all. None when the words fit nothing (they are then looked up like any others)."""
+        if said.code:
+            airport = airports.listed()[said.code]
+            if said.local and (near is None or airport.km(near.lat, near.lon) > airports.TOWN_KM):
+                return None
+            return await self._airport_place(airport, said.rest, like=near)
+        place = near
+        if said.town:
+            try:
+                place = await self.geocode(", ".join(filter(None, (said.town, said.rest))), near=near, country=country)
+            except LiveError:
+                place = None
+            if said.rest and (place is None or not _fits(place, said.rest)):
+                return None  # ("Chicago airport hotel")
+            if place is not None and "airport" in _norm(place.name).split():
+                return place  # ("Rickenbacker" is one itself)
+        elif near is None:
+            raise LiveError("notfound")  # ("the airport", and nobody knows where the user is)
+        fields = airports.around(place.lat, place.lon) if place is not None else []
+        names = {_norm(name) for name in (said.town, *((place.name, place.locality) if place is not None else ()))}
+        own = [(airport, km) for airport, km in fields if km <= airports.TOWN_KM and airport.serves(names)]
+        if said.town and not said.close:
+            if place is not None and whole(place) == "country":  # ("Germany airport": its largest, wherever it is)
+                those = [airport for airport in airports.listed().values() if airport.country == place.country_code]
+                own = [(airport, 0.0) for airport in sorted(those, key=lambda airport: -airport.size)] or own
+            called = _called_so(said.town, near)
+            home = _home(near, country)
+            if own and _better_known(called, own, place, home):
+                own = called
+            elif not own:
+                if (_close_to_home(place, near, home) if called else place is None or place.kind != "country"):
+                    found = await self._airport_on_map(said.town, place, near)
+                    if found is not None:
+                        return replace(found, others=tuple(airport.title for airport, _ in fields[:1]))
+                own = called
+        if not own and not fields and place is not None:
+            fields = airports.around(place.lat, place.lon, LONG_WAY_KM)
+            fields = sorted(fields, key=lambda pair: pair[1])[:1]
+        if not own and not fields:
+            return None
+        meant, others = _which_airport(fields, own, nearest=said.nearest, asked=bool(said.town))
+        found = await self._airport_place(meant, like=place)
+        return replace(found, others=tuple(airport.title for airport in others)) if found is not None else None
+
+    async def _airport_place(self, airport: airports.Airport, rest: str = "", *,
+                             like: Place | None = None) -> Place | None:
+        """An airport of the list as a place: its point, state and time zone from Open-Meteo, which
+        has most of them by their code, else from the map; the point in the list when neither
+        has it (``like``: a place whose country's name will do then). ``rest``: words behind its
+        name that have to fit it ("Dulles, Virginia"); None when they don't ("Heathrow, Florida"
+        is a town)."""
+        try:
+            rows = await self._open_meteo_rows(airport.code, "")
+        except LiveError:
+            rows = []
+        here = [row for row in rows if _is_airport(row) and _row_km(row, airport.lat, airport.lon) <= FIELD_KM]
+        place = _open_meteo_place(here[0]) if here else None
+        if place is None:
+            try:
+                found = await self._nominatim_rows(airport.code, None, timeout=SECOND_OPINION_SECONDS)
+            except LiveError:
+                found = []
+            here = [row for row in found if _airport_code(row) == airport.code.lower() and
+                    _distance_of(row, airport.lat, airport.lon) <= FIELD_KM]
+            place = nominatim_place(here[0]) if here else None
+        if place is None:
+            land = like.country if like is not None and like.country_code == airport.country else ""
+            place = Place(name="", lat=airport.lat, lon=airport.lon, country=land, country_code=airport.country)
+        if rest and not _fits(replace(place, locality=airport.towns[0]), rest):
+            return None
+        # (Vienna's stands in Lower Austria: a state is only told where it is part of a town's name.)
+        region = place.region if place.country_code in _STATE_COUNTRIES else ""
+        return Place(name=airport.title, lat=place.lat, lon=place.lon, locality=airport.towns[0], region=region,
+                     country=place.country, country_code=place.country_code, timezone=place.timezone, kind="airport",
+                     source=place.source)
+
+    async def _airport_on_map(self, town: str, place: Place | None, near: Place | None) -> Place | None:
+        """An airport that is not in the list, by its town or its own name ("Muskegon airport",
+        "Rickenbacker airport"): the best-known one on the map whose name has the words, close to
+        the town where there is one."""
+        try:
+            rows = await self._nominatim_rows(f"{town} airport", place or near, timeout=SECOND_OPINION_SECONDS)
+        except LiveError:
+            return None
+        words = set(_norm(town).split())
+        fields = [row for row in rows if row.get("type") == "aerodrome" and nominatim_place(row) is not None and
+                  any(words <= set(name.split()) for name in _all_names(row)) and
+                  (place is None or _distance_of(row, place.lat, place.lon) <= OWN_FIELD_KM)]
+        return nominatim_place(max(fields, key=_known)) if fields else None
+
+    # -- postal codes ----------------------------------------------------------
 
     async def _by_code(self, query: str, near: Place | None, country: str) -> Place | None:
         """A postal code of digits. Which country it is in can't be told from the code: the
@@ -1052,10 +1147,10 @@ class Geo:
             found = []
         best = _lettered(found, said)
         spot = nominatim_place(best) if best is not None else None
-        airports = [row for row in rows if str(row.get("feature_code") or "") == "AIRP"]
+        fields = [row for row in rows if _is_airport(row)]
         if best is not None and spot is not None:
             if _airport_code(best) == said:  # (Open-Meteo's own entry knows the time zone)
-                here = [row for row in airports if _row_km(row, spot.lat, spot.lon) <= 2 * NEXT_DOOR_KM]
+                here = [row for row in fields if _row_km(row, spot.lat, spot.lon) <= FIELD_KM]
                 return (_open_meteo_place(here[0]) if here else None) or _beside(spot, place)
             if haversine_km(place.lat, place.lon, spot.lat, spot.lon) <= SAME_SPOT_KM or (
                     _norm(place.name) == said and
@@ -1063,7 +1158,7 @@ class Geo:
                 return place
             return _beside(spot, place)
         if _norm(place.name) != said:
-            for row in airports:
+            for row in fields:
                 if _row_km(row, place.lat, place.lon) <= AIRPORT_KM:
                     return _open_meteo_place(row) or place
         return place
@@ -1114,6 +1209,13 @@ class Geo:
             row = _pick_row(more, article.title, [], None, strict=True)
             if row is not None and _row_place(row) is not None:
                 return _row_place(row)
+        if article.span >= WIDE_KM:
+            # The middle of the Grand Canyon is in the wilderness, and a town of that name on its rim.
+            reach = min(TOWN_AT_IT_KM, TOWN_AT_IT * article.span)
+            towns = [row for row in rows if _is_called(row, title) and _people(row) >= VILLAGE and
+                     str(row.get("feature_code") or "").startswith("PPL") and _row_km(row, lat, lon) <= reach]
+            if towns:
+                return _open_meteo_place(max(towns, key=_people))
         if known is not None:
             return _beside(known, place)
         around = await self.reverse(lat, lon, fallback=True)
@@ -1124,6 +1226,10 @@ class Geo:
             return Place(name=_one_line(article.title, 100), lat=lat, lon=lon, country=_one_line(article.title, 100),
                          country_code=code, kind="country", source="wikipedia")
         town = around.name
+        state = _US.get(article.region, "") if article.country == "US" == around.country_code else ""
+        if state and _norm(state) != _norm(around.region):
+            # The Statue of Liberty is New York's, though the water around it is New Jersey's.
+            around, town = replace(around, region=state), ""
         # A thing many kilometres across is in no one town, and one that is the region or the
         # country around its point ("Tuscany") is not in a village of it. Nor is a state, a
         # county or a district, or a town itself ("The Hamptons"), whatever size the article gives.
@@ -1136,7 +1242,8 @@ class Geo:
                       region="" if article.span >= 300.0 or whole_of else around.region,
                       country="" if article.span >= 1500.0 else around.country,
                       country_code="" if article.span >= 1500.0 else around.country_code or article.country,
-                      kind="area" if wide else "city" if a_town else "poi", source="wikipedia")
+                      kind="area" if wide else "city" if a_town else "airport" if article.sort == "airport" else "poi",
+                      source="wikipedia")
         return _beside(found, place)
 
     async def _largest_city(self, state: _State) -> Place | None:
@@ -2077,6 +2184,74 @@ def _larger_namesakes(rows: list[dict], picked: dict | None) -> tuple[tuple[floa
     return tuple(out)
 
 
+def _is_airport(row: dict) -> bool:
+    """Is this row of Open-Meteo's an airport?"""
+    return str(row.get("feature_code") or "") == "AIRP"
+
+
+def _fits(place: Place, rest: str) -> bool:
+    """Do the words behind a name say where this place is ("Virginia", "Chicago, IL 60666, USA")?
+    One of them is enough: the others can be a street or a part of the town."""
+    regions = [_norm(place.region)] if place.region else []
+    names = {*regions, _norm(place.name), _norm(place.locality), _norm(place.country), place.country_code.lower()} - {""}
+    for part in rest.split(","):
+        part = re.sub(r"\b\d[\d-]*", " ", part)  # (a postal code)
+        wanted = _norm(part)
+        if wanted and (wanted in names or _COUNTRY_ALIASES.get(wanted) == place.country_code or
+                       _region_matches(part, place.country_code, regions)):
+            return True
+    return False
+
+
+def _called_so(town: str, near: Place | None) -> list[tuple[airports.Airport, float]]:
+    """The airports in the list that are those of a town (or an area) of this name, wherever it is;
+    the one first that draws the user most, or the largest when nobody knows where they are."""
+    those = [airport for airport in airports.listed().values() if airport.serves({_norm(town)})] if town else []
+    pairs = [(airport, airport.km(near.lat, near.lon) if near is not None else 0.0) for airport in those]
+    return sorted(pairs, key=lambda pair: -airports.drawn(*pair))
+
+
+def _close_to_home(place: Place | None, near: Place | None, home: str) -> bool:
+    """Is this place in the user's own country or near them?"""
+    return place is not None and (_at_home({"country_code": place.country_code}, home) or (
+        near is not None and haversine_km(near.lat, near.lon, place.lat, place.lon) <= NEAR_KM))
+
+
+def _better_known(called: list[tuple[airports.Airport, float]], own: list[tuple[airports.Airport, float]],
+                  place: Place | None, home: str) -> bool:
+    """Is an airport that has the name in the list (``called``) meant, and not one of the city that
+    answered for a state or a country of that name (``own``)? It is when that is a foreign one and
+    the airport is of some size: from New York "Ontario airport" is the one in California, and
+    "Lebanon airport" the one of Beirut all the same."""
+    if not called or place is None or not place.instead_of or _at_home({"country_code": place.country_code}, home):
+        return False
+    size = max(airport.size for airport, _ in own)
+    return called[0][0].size >= WORTH_NAMING * size and not any(one is two for one, _ in own for two, _ in called)
+
+
+def _which_airport(fields: list[tuple[airports.Airport, float]], own: list[tuple[airports.Airport, float]], *,
+                   nearest: bool, asked: bool) -> tuple[airports.Airport, list[airports.Airport]]:
+    """(the airport that is meant, the others that are worth a word), given those around a place and
+    those of the town itself, each with its distance, the one that most people there use first.
+    ``asked``: somebody named the town, so that only its own ones can be meant."""
+    if nearest:
+        meant = min(fields, key=lambda pair: pair[1])
+        rest = [pair for pair in fields if airports.drawn(*pair) > airports.drawn(*meant)]
+    else:
+        meant = (own or fields)[0]
+        least = airports.drawn(*meant)
+        rest = [pair for pair in (own or fields) if airports.drawn(*pair) >= WORTH_NAMING * least]
+        if own and not asked:  # ("the airport" in Santa Barbara can be the one of Los Angeles)
+            rest += [pair for pair in fields if pair not in own and airports.drawn(*pair) >= least]
+    return meant[0], [airport for airport, _ in rest if airport is not meant[0]][:3]
+
+
+def _all_names(row: dict) -> set[str]:
+    """Every name that the map has for a thing, as ``_norm`` writes them."""
+    details = row.get("namedetails") if isinstance(row.get("namedetails"), dict) else {}
+    return {_norm(name) for name in (row.get("name"), *details.values())} - {""}
+
+
 def _airport_code(row: dict) -> str:
     """The three letters of an airport on the map ("lax"), "" for any other thing."""
     details = row.get("namedetails") if isinstance(row.get("namedetails"), dict) else {}
@@ -2104,6 +2279,7 @@ class _Article:
     km: float = SAME_SPOT_KM  # this close to the point, a thing of the name is the thing itself
     span: float = 0.0  # kilometres across, as the article says (a park 1, an island 50, a desert 3,000)
     country: str = ""  # two letters, when the article says
+    region: str = ""  # the state or province by the letters for it ("NY"), when the article says
     sort: str = ""  # what kind of thing, in the article's own word ("country", "city", "landmark", "isle")
     several: bool = False  # the name stands for several things (a "disambiguation" page)
 
@@ -2217,7 +2393,8 @@ def _article_of(page: dict) -> _Article | None:
             continue
         span = min(MAX_REACH_KM * 10, max(0.0, (_number(spot.get("dim")) or 0.0) / 1000.0))
         return _Article(title=title, lat=lat, lon=lon, km=min(MAX_REACH_KM, max(SAME_SPOT_KM, span)), span=span,
-                        country=_code(spot.get("country")), sort=_one_line(spot.get("type"), 20).lower())
+                        country=_code(spot.get("country")), region=_one_line(spot.get("region"), 6).upper(),
+                        sort=_one_line(spot.get("type"), 20).lower())
     return _Article(title=title)
 
 
@@ -2390,6 +2567,8 @@ def _open_meteo_place(row: dict, *, kind: str = "city", postcode: str = "") -> P
     if str(row.get("feature_code") or "").startswith("PPL"):
         # (Open-Meteo calls the city of Billings, Montana, "Billings Metropolitan Area".)
         name = _METRO.sub("", name) or name
+    if kind == "city" and _is_airport(row):
+        kind = "airport"
     letters = _code(row.get("country_code"))
     return Place(name=name, lat=lat, lon=lon, region=_one_line(row.get("admin1"), 80),
                  country=_one_line(row.get("country"), 80) or _UNNAMED.get(letters, ""), country_code=letters,
@@ -2422,7 +2601,7 @@ def nominatim_place(row: object) -> Place | None:
     elif category in ("highway", "building", "place"):
         kind = "address"
     else:
-        kind = "poi"
+        kind = "airport" if sort == "aerodrome" else "poi"
     street = " ".join(part for part in (_one_line(address.get("house_number"), 20),
                                         _one_line(address.get("road"), 80)) if part)
     if not name:
@@ -2465,6 +2644,8 @@ def photon_place(feature: object) -> Place | None:
         return None
     if sort == "country":
         kind = "country"
+    elif props.get("osm_value") == "aerodrome":
+        kind = "airport"
     else:
         kind = "city" if sort in _PHOTON_TOWNS else ("address" if sort in ("house", "street")
                                                      and not props.get("name") else "poi")
@@ -2473,7 +2654,7 @@ def photon_place(feature: object) -> Place | None:
                  region=_one_line(props.get("state"), 80), country=_one_line(props.get("country"), 80),
                  country_code=_code(props.get("countrycode")), kind=kind,
                  postcode=_one_line(props.get("postcode"), 16),
-                 detail=street if kind not in ("city", "country") and _norm(street) != _norm(name) else "",
+                 detail=street if kind not in ("city", "country", "airport") and _norm(street) != _norm(name) else "",
                  source="photon")
 
 

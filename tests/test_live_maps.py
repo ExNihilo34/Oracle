@@ -6,6 +6,7 @@ in the shape the two map services really send.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -674,6 +675,157 @@ def test_an_address_without_a_street_names_the_part_of_town_and_never_a_bare_num
     assert maps.nominatim_spot(row, 41.878, -87.630).address == "North Side"
     row["address"] = {"house_number": "1"}
     assert maps.nominatim_spot(row, 41.878, -87.630).address == ""
+
+
+# ---------------------------------------------------------------------------
+# One of many
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("words", "what", "near"), [
+    # The nearest one of a kind, in so many words.
+    ("the nearest gas station", "gas station", ""), ("closest gas station to me", "gas station", ""),
+    ("gas station near me", "gas station", ""), ("bank near me", "bank", ""), ("gas station nearby", "gas station", ""),
+    ("nearest vet", "vet", ""), ("nearest Portillo's", "Portillo's", ""), ("the nearest park", "park", ""),
+    ("gas station near my hotel, please", "gas station", "my hotel, please"),
+    # A kind by itself, or with "a" or "the" before a word that could be a name as well.
+    ("gas station", "gas station", ""), ("Gas Station.", "Gas Station", ""), ("a gas station", "gas station", ""),
+    ("hospital", "hospital", ""), ("the hospital", "hospital", ""), ("the bank", "bank", ""), ("a bar", "bar", ""),
+    ("an ATM", "ATM", ""), ("the station", "station", ""), ("train station", "train station", ""), ("the zoo", "zoo", ""),
+    ("the beach", "beach", ""), ("city hall", "city hall", ""), ("post office", "post office", ""),
+    ("24 hour pharmacy", "24 hour pharmacy", ""), ("a sushi place", "sushi place", ""), ("coffee shop", "coffee shop", ""),
+    ("vegan restaurant", "vegan restaurant", ""), ("urgent care", "urgent care", ""), ("the ER", "ER", ""),
+    ("emergency room", "emergency room", ""), ("ev charging station", "ev charging station", ""),
+    # A name that stands on many doors.
+    ("Costco", "Costco", ""), ("costco", "costco", ""), ("Trader Joes", "Trader Joes", ""),
+    ("the closest Starbucks", "Starbucks", ""), ("The Home Depot", "Home Depot", ""), ("7-Eleven", "7-Eleven", ""),
+    ("H-E-B", "H-E-B", ""), ("H&M", "H&M", ""), ("Lowe's", "Lowe's", ""), ("the UPS Store", "UPS Store", ""),
+    ("Walmart Supercenter", "Walmart Supercenter", ""), ("Target store", "Target store", ""),
+    ("Shell gas station", "Shell gas station", ""), ("nearest Costco gas station", "Costco gas station", ""),
+    ("Courtyard by Marriott", "Courtyard by Marriott", ""), ("Tesco", "Tesco", ""),
+    # Near a place that was named with it.
+    ("gas station near O'Hare", "gas station", "O'Hare"), ("nearest pharmacy to Union Station", "pharmacy", "Union Station"),
+    ("a coffee shop near Wrigley Field", "coffee shop", "Wrigley Field"), ("hotel in Paris", "hotel", "Paris"),
+    ("Costco, Naperville, IL", "Costco", "Naperville, IL"), ("an ATM close to the Eiffel Tower", "ATM", "the Eiffel Tower"),
+    ("Starbucks, 500 W Madison St, Chicago", "Starbucks", "500 W Madison St, Chicago"),
+])
+def test_words_that_ask_for_one_of_many(words: str, what: str, near: str) -> None:
+    assert maps.one_of(words) == (what, near)
+
+
+@pytest.mark.parametrize("words", [
+    # A place with a name of its own, whatever kind of place the name says it is.
+    "Union Station", "Penn Station", "Central Park", "the Field Museum", "Shedd Aquarium", "Lincoln Park Zoo",
+    "The Art Institute of Chicago", "Harvard University", "Boston College", "Library of Congress", "The British Museum",
+    "Hospital for Special Surgery", "Westminster Abbey", "Pier 39", "Mall of America", "Bank of America Tower",
+    # Towns that are called after a kind of place, or like a business.
+    "Bar", "Bath", "Temple", "Temple, Texas", "Park City", "Park Ridge", "Park City, Utah", "Food City", "College Station",
+    "Bar Harbor", "Long Beach", "Golf, Illinois", "Coffeyville", "Marathon", "Burlington", "Enterprise", "La Quinta",
+    "Subway", "Gap", "Bank", "Station", "Beach",
+    # Nobody here knows which one is theirs.
+    "my gym", "my hotel", "work",
+    "Chicago", "the Loop", "downtown", "1060 W Addison St, Chicago", "60601", "", "   ", "near me",
+])
+def test_a_name_is_no_one_of_many(words: str) -> None:
+    assert maps.one_of(words) is None
+
+
+def test_the_chains_are_written_the_way_they_are_compared() -> None:
+    assert len(maps._CHAINS) > 300 and "" not in maps._CHAINS
+    assert all(name == maps._squeezed(name) for name in maps._CHAINS)
+    assert maps._squeezed("Wendy's") == maps._squeezed("WENDYS") == "wendys"
+
+
+# ---------------------------------------------------------------------------
+# The terminals of an airport
+# ---------------------------------------------------------------------------
+
+FIELD = Place(name="O'Hare International Airport (ORD)", lat=41.98, lon=-87.9, locality="Chicago", kind="airport")
+
+
+def hall(name: str, km: float, ref: int, **more: Any) -> dict[str, Any]:
+    """A terminal this far north of the airfield's middle, as OpenStreetMap's own search has it."""
+    return osm_poi(name, FIELD.lat + km / 111.2, FIELD.lon, category="aeroway", sort="terminal", ref=ref, **more)
+
+
+def photon_hall(name: str, km: float, ref: int) -> dict[str, Any]:
+    return photon_poi(name, FIELD.lat + km / 111.2, FIELD.lon, key="aeroway", value="terminal", ref=ref)
+
+
+async def halls(web: FakeNet, wanted: str = "") -> list[str]:
+    return [spot.name for spot in await Maps(fetcher(web)).terminals(replace(FIELD, detail=wanted))]
+
+
+async def test_the_terminals_of_an_airport_come_nearest_first() -> None:
+    web = world(osm=[hall("Terminal 1", 1.3, 1), hall("Terminal 2", 0.9, 2)],
+                around=[photon_hall("Terminal 5", 1.6, 5), photon_hall("Terminal 2", 0.92, 22), photon_hall("Terminal 3", 1.1, 3)])
+    assert await halls(web) == ["Terminal 2", "Terminal 3", "Terminal 1", "Terminal 5"]
+    (osm,), (photon,) = web.to("nominatim.openstreetmap.org"), web.to("photon.komoot.io")
+    assert osm["query"]["q"] == "[aeroway=terminal] 41.980,-87.900"
+    assert {key: photon["query"][key] for key in ("lat", "lon", "radius", "osm_tag")} \
+        == {"lat": "41.98", "lon": "-87.9", "radius": "6", "osm_tag": "aeroway:terminal"}
+
+
+@pytest.mark.parametrize(("wanted", "order"), [
+    ("", ["Terminal 2", "Terminal 1", "International Terminal"]),
+    ("Terminal 1", ["Terminal 1", "Terminal 2", "International Terminal"]),
+    ("Terminal 9", ["Terminal 2", "Terminal 1", "International Terminal"]),  # (the map has none: the usual order)
+])
+async def test_the_terminal_that_was_named_comes_first_and_one_for_flights_abroad_last(wanted: str, order: list[str]) -> None:
+    web = world(osm=[hall("International Terminal", 0.2, 5), hall("Terminal 2", 0.9, 2), hall("Terminal 1", 1.3, 1)])
+    assert await halls(web, wanted) == order
+
+
+async def test_what_is_no_way_in_for_passengers_is_left_out() -> None:
+    web = world(osm=[hall("Cargo Terminal", 0.1, 11), hall("Executive Terminal", 0.2, 12), hall("Concourse B", 0.3, 13),
+                     hall("Satellite Terminal", 0.4, 14), hall("Example Flight Support", 0.5, 15),
+                     hall("Old Terminal", 0.6, 16), hall("Terminal 1", 0.9, 1), hall("Terminal 2", 7.0, 2)],
+                around=[photon_hall("", 0.05, 17)])
+    assert await halls(web) == ["Terminal 1"]  # (and the other airport's, 7 km away, is not this one's)
+
+
+async def test_a_terminal_without_a_name_will_do_when_the_map_has_no_other() -> None:
+    web = world(osm=[hall("", 0.9, 1), hall("", 0.4, 2), hall("Cargo Terminal", 0.1, 3)])
+    (spot,) = await Maps(fetcher(web)).terminals(FIELD)
+    assert (spot.name, spot.osm) == ("", "node/2")
+    assert await halls(world(osm=[hall("Cargo Terminal", 0.1, 3)])) == []
+
+
+async def test_the_terminals_when_a_service_does_not_answer() -> None:
+    assert await halls(world(osm=offline, around=[photon_hall("Terminal 3", 1.1, 3)])) == ["Terminal 3"]
+    assert await halls(world(osm=[hall("Terminal 2", 0.9, 2)], around=offline)) == ["Terminal 2"]
+    assert await halls(world(osm=offline, around=offline)) == []
+
+
+@pytest.mark.parametrize("name", [
+    "Terminal", "Main Terminal", "Terminal 2", "T5", "North Terminal", "McNamara Terminal", "Terminal B", "Passenger Terminal",
+    "Tom Bradley International Terminal", "Aérogare 2", "Terminál 1", "Терминал D", "第1旅客ターミナル", "Heathrow Terminal 5",
+])
+def test_names_of_terminals_that_passengers_go_in_by(name: str) -> None:
+    assert maps._for_passengers(name)
+
+
+@pytest.mark.parametrize("name", [
+    "Cargo Terminal", "Air Cargo Terminal 2", "Aircargo Terminal", "Terminal 2 Satellite", "Concourse B", "Jet Center",
+    "Private Jet Terminal", "FBO Terminal", "Bus Terminal", "Terminal 2 Parking", "Former Terminal", "Pier C",
+    "Royal Terminal", "Example Airport Hotel", "Hangar 5",
+])
+def test_names_of_buildings_that_they_do_not(name: str) -> None:
+    assert not maps._for_passengers(name)
+
+
+@pytest.mark.parametrize(("name", "wanted", "same"), [
+    ("Terminal 2", "Terminal 2", True), ("Heathrow Terminal 5", "Terminal 5", True), ("T5", "Terminal 5", True),
+    ("Terminal 5 (International)", "Terminal 5", True), ("Aérogare 2", "Terminal 2", True), ("Terminal B", "Terminal B", True),
+    ("Boston Logan Terminal B", "Terminal B", True), ("North Terminal", "North Terminal", True),
+    ("Gatwick North Terminal", "North Terminal", True), ("Terminal 2E", "Terminal 2E", True),
+    ("Terminal 2 E", "Terminal 2E", True), ("Terminal 2E", "Terminal 2", True),  # (a part of it)
+    ("Terminal 21", "Terminal 2", False), ("Terminal 2", "Terminal 2E", False), ("Terminal 1", "Terminal 2", False),
+    ("Terminal Building", "Terminal B", False), ("South Terminal", "North Terminal", False), ("Main Terminal", "Terminal M", False),
+    ("Terminal 2", "", False), ("", "Terminal 2", False),
+])
+def test_is_this_the_terminal_that_was_asked_for(name: str, wanted: str, same: bool) -> None:
+    assert maps.is_terminal(name, wanted) is same
 
 
 # ---------------------------------------------------------------------------

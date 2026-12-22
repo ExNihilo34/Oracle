@@ -176,12 +176,12 @@ def photon_feature(name: str, lat: float, lon: float, *, sort: str = "city", **p
 
 
 def wiki_page(title: str, lat: float | None = None, lon: float | None = None, *, about: str = "",
-              sort: str = "landmark", dim: int = 1000, country: str = "", globe: str = "earth",
+              sort: str = "landmark", dim: int = 1000, country: str = "", region: str = "", globe: str = "earth",
               several: bool = False) -> dict[str, Any]:
     """One article as Wikipedia's API tells of it (``action=query`` with ``formatversion=2``):
-    its point when it has one (``sort``: what kind of thing; ``dim``: how many metres across),
-    the line that says what it is about, and ``several`` for a page that lists the things a
-    name stands for."""
+    its point when it has one (``sort``: what kind of thing; ``dim``: how many metres across;
+    ``region``: the letters of its state), the line that says what it is about, and ``several``
+    for a page that lists the things a name stands for."""
     page: dict[str, Any] = {"pageid": sum(map(ord, title)), "ns": 0, "title": title}
     if lat is not None and lon is not None:
         spot: dict[str, Any] = {"lat": lat, "lon": lon, "primary": True, "dim": str(dim), "globe": globe}
@@ -189,6 +189,8 @@ def wiki_page(title: str, lat: float | None = None, lon: float | None = None, *,
             spot["type"] = sort
         if country:
             spot["country"] = country
+        if region:
+            spot["region"] = region
         page["coordinates"] = [spot]
     if several:
         page["pageprops"] = {"disambiguation": ""}
@@ -745,7 +747,8 @@ class LiveWorld:
     def __init__(self) -> None:
         self.geo = SimpleNamespace(geocode=self._geocode, timezone_of=self._timezone_of, namesakes=self._namesakes)
         self.weather = SimpleNamespace(weather=self._weather)
-        self.maps = SimpleNamespace(nearby=self._nearby, route=self._route, on_land=self._on_land)
+        self.maps = SimpleNamespace(nearby=self._nearby, route=self._route, on_land=self._on_land,
+                                    terminals=self._terminals)
         self.transit = SimpleNamespace(plan=self._plan)
         self.money = SimpleNamespace(rate=self._rate, quote=self._quote)
         self.sports = SimpleNamespace(scores=self._scores, standings=self._standings, team=self._team)
@@ -755,6 +758,7 @@ class LiveWorld:
         self.same_name: dict[str, list[Any]] = {}  # namesakes: the words, lower case -> the other towns of that name
         self.forecast: Any = None
         self.spots: Any = None
+        self.halls: Any = []  # terminals: those of every airport, the one a way leads to first
         self.way: Any = None
         self.land: Any = None  # on_land: the way to tell instead (None: the one with the ferry, as it is)
         self.trips: Any = []
@@ -792,6 +796,10 @@ class LiveWorld:
     async def _nearby(self, what: str, centre: Any, limit: int = 8) -> Any:
         self.asked.append(("nearby", what, centre, limit))
         return _give(self.spots, what, centre)
+
+    async def _terminals(self, airport: Any) -> Any:
+        self.asked.append(("terminals", airport))
+        return _give(self.halls, airport)
 
     async def _route(self, origin: Any, destination: Any, mode: str) -> Any:
         self.asked.append(("route", origin, destination, mode))

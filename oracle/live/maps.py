@@ -51,7 +51,7 @@ from oracle.live.geo import Place, _box, _norm, _number, _on_earth, _one_line, b
 from oracle.live.net import Fetcher, LiveError
 from oracle.live.transit import PLAN_URL, rows
 
-__all__ = ["MODES", "Maps", "Nearby", "Plan", "Route", "Spot", "Step", "plan_of"]
+__all__ = ["MODES", "Maps", "Nearby", "Plan", "Route", "Spot", "Step", "is_terminal", "one_of", "plan_of"]
 
 NOMINATIM_SEARCH = "https://nominatim.openstreetmap.org/search"
 PHOTON_SEARCH = "https://photon.komoot.io/api/"
@@ -63,6 +63,8 @@ ROUTERS = {  # mode -> (service id, address) in the order they are tried
     "walk": (("osrm", "https://routing.openstreetmap.de/routed-foot/route/v1/driving/"),),
 }
 MODES = tuple(ROUTERS)
+TERMINAL = "aeroway:terminal"  # OpenStreetMap's tag for the building of an airport where passengers go in
+TERMINAL_KM = 6.0  # a terminal this close to the middle of an airfield is that airport's
 # Transitous knows the way without a timetable too, and it takes no boat for one that has none.
 # (By car it is not asked: it takes too little time for city streets, and half a minute to find
 # out that there is no way.)
@@ -449,6 +451,104 @@ def plan_of(what: str) -> Plan | None:
                 fallback=maybe.name if maybe is not None else "")
 
 
+# Names that stand on many doors: somebody on the way to "Costco" means the nearest one. (Where the
+# map has none around, the name is looked up like any other: Target is a hamlet in Kentucky too. The
+# ones that are better known as something else are left out: "Subway", "Gap", "Burlington".)
+_CHAINS = frozenset("".join(_name.split()) for _name in """
+costco|walmart|target|sams club|home depot|lowes|best buy|ikea|kroger|safeway|albertsons|publix|whole foods|
+whole foods market|trader joes|aldi|lidl|wegmans|h e b|meijer|food lion|giant eagle|stop and shop|shoprite|winn dixie|
+harris teeter|sprouts|sprouts farmers market|jewel osco|marianos|ralphs|vons|fred meyer|qfc|winco|winco foods|
+grocery outlet|hy vee|piggly wiggly|smart and final|bjs|bjs wholesale|cvs|walgreens|rite aid|duane reade|dollar general|
+dollar tree|family dollar|five below|big lots|marshalls|tj maxx|t j maxx|ross dress for less|kohls|macys|nordstrom|
+nordstrom rack|jcpenney|dillards|bloomingdales|old navy|banana republic|uniqlo|h and m|h m|zara|foot locker|apple store|
+barnes and noble|barnes noble|gamestop|petco|petsmart|michaels|hobby lobby|staples|office depot|fedex|fedex office|ups|
+ups store|usps|autozone|o reilly auto parts|advance auto parts|napa auto parts|jiffy lube|pep boys|discount tire|
+tractor supply|ace hardware|harbor freight|menards|rei|dicks sporting goods|bass pro shops|cabelas|sephora|ulta|
+ulta beauty|bath and body works|lululemon|shell|chevron|exxon|mobil|bp|arco|texaco|sunoco|speedway|7 eleven|seven eleven|
+circle k|wawa|sheetz|quiktrip|racetrac|caseys|loves|buc ees|conoco|phillips 66|valero|citgo|petro canada|
+tesla supercharger|supercharger|electrify america|evgo|chargepoint|starbucks|dunkin|dunkin donuts|mcdonalds|burger king|
+wendys|taco bell|kfc|popeyes|chick fil a|chipotle|panera|panera bread|five guys|in n out|in n out burger|shake shack|
+arbys|jack in the box|carls jr|hardees|dairy queen|culvers|white castle|whataburger|raising canes|wingstop|panda express|
+dominos|dominos pizza|pizza hut|papa johns|little caesars|jimmy johns|jersey mikes|qdoba|el pollo loco|del taco|
+olive garden|red lobster|outback steakhouse|texas roadhouse|longhorn steakhouse|applebees|chilis|tgi fridays|
+buffalo wild wings|cracker barrel|ihop|dennys|waffle house|cheesecake factory|pf changs|benihana|peets|peets coffee|
+tim hortons|dutch bros|caribou coffee|krispy kreme|baskin robbins|cold stone|cold stone creamery|jamba juice|sweetgreen|
+nandos|pret|pret a manger|costa coffee|greggs|wagamama|wetherspoons|chase|chase bank|bank of america|wells fargo|
+citibank|us bank|pnc|pnc bank|td bank|capital one|truist|fifth third bank|hsbc|barclays|lloyds bank|natwest|santander|
+hilton garden inn|hampton inn|holiday inn|holiday inn express|marriott|courtyard by marriott|fairfield inn|
+residence inn|best western|comfort inn|days inn|motel 6|super 8|hyatt|hyatt place|sheraton|doubletree|embassy suites|
+ibis|novotel|premier inn|travelodge|planet fitness|la fitness|anytime fitness|golds gym|24 hour fitness|orangetheory|
+ymca|hertz|avis|sixt|u haul|public storage|amc|amc theatres|cinemark|great clips|supercuts|dmv|
+tesco|sainsburys|asda|morrisons|waitrose|marks and spencer|m and s|m s|superdrug|primark|b and q|b q|halfords|currys|
+john lewis|wh smith|waterstones|canadian tire|loblaws|sobeys|shoppers drug mart|real canadian superstore|lcbo|
+carrefour|auchan|leclerc|e leclerc|intermarche|monoprix|franprix|fnac|decathlon|leroy merlin|castorama|rewe|edeka|
+kaufland|netto|rossmann|media markt|mediamarkt|hornbach|albert heijn|hema|kruidvat|mercadona|el corte ingles|esselunga|
+migros|biedronka|zabka|rema 1000|familymart|family mart|don quijote|muji|daiso|woolworths|coles|bunnings|kmart|
+officeworks|dan murphys|jb hi fi|hungry jacks|pak n save
+""".replace("\n", "").split("|"))
+_BRANCH = re.compile(r"\s+(?:stores?|shops?|supercenter|superstore|supermarket|warehouse|wholesale|branch|location|"
+                     r"restaurant|hotel)$", re.IGNORECASE)
+_ARTICLE = re.compile(r"(?:the|an?|any|some)\s+", re.IGNORECASE)
+_NEAREST = re.compile(r"(?:nearest|closest|nearby)\s+", re.IGNORECASE)
+_CLOSE_BY = re.compile(r"[\s,]+(?:near\s?by|close\s?by|(?:(?:near(?:est)?|clos(?:e|est)|around)\s+(?:to\s+)?|to\s+)"
+                       r"(?:me|us|here|where\s+i\s+am|my\s+(?:location|place|position|area|house|home)))$", re.IGNORECASE)
+_NEAR = re.compile(r"\s*,\s*|\s+(?:near|around|by|in|at|(?:clos(?:e|est)|nearest|next)\s+to)\s+", re.IGNORECASE)
+_TO = re.compile(r"\s+to\s+", re.IGNORECASE)
+
+
+def one_of(words: str) -> tuple[str, str] | None:
+    """(what is looked for, near what) when these words ask for one of many, and not for a place by
+    a name of its own: "the nearest gas station" is ("gas station", ""), "an ATM near Union
+    Station" ("ATM", "Union Station"), "Costco, Naperville" ("Costco", "Naperville"). None for
+    a name: "Union Station", "Temple", "the Field Museum"."""
+    text = " ".join(words.split()).strip(" .,;:!?")
+    if _squeezed(text) in _CHAINS:  # ("Courtyard by Marriott")
+        return text, ""
+    what = _CLOSE_BY.sub("", text)
+    close = what != text
+    bare = what
+    article = _ARTICLE.match(what)
+    what = what[article.end():] if article is not None else what
+    nearest = _NEAREST.match(what)
+    what = what[nearest.end():] if nearest is not None else what
+    cut = _NEAR.search(what) or (_TO.search(what) if nearest is not None else None)
+    near = what[cut.end():].strip() if cut is not None else ""
+    what = what[:cut.start()].strip() if cut is not None else what
+    if plan_of(what) is None or (cut is not None and not near):
+        return None
+    if close or nearest is not None or _is_chain(what) or _is_kind(what, article=what != bare and article is not None):
+        return what, near
+    return None
+
+
+def _squeezed(name: str) -> str:
+    """A name without anything between its letters: "wendys" for "Wendy's" and "Wendys"."""
+    return "".join(_norm(name).split())
+
+
+def _is_chain(name: str) -> bool:
+    """Is this a name that stands on many doors ("Costco", "Walmart Supercenter", "Shell gas station")?"""
+    if _squeezed(name) in _CHAINS or _squeezed(_BRANCH.sub("", name)) in _CHAINS:
+        return True
+    plan = plan_of(name)
+    return plan is not None and bool(plan.kind) and _squeezed(plan.wish) in _CHAINS
+
+
+def _is_kind(what: str, *, article: bool) -> bool:
+    """Do these words mean any place of a kind ("gas station", "a bar"), and not one that is called
+    so (Bar in Montenegro, Temple in Texas, Park City)?"""
+    plan = plan_of(what)
+    if plan is None or not plan.kind or plan.phrase:
+        return False
+    words = _norm(what).split()
+    while _kind(" ".join(words)) is None and len(words) > 1 and (words[0] in _QUALIFIERS or words[0].isdigit()):
+        words.pop(0)  # ("24 hour pharmacy")
+    if _kind(" ".join(words)) is not None:
+        return article or len(words) > 1 or words[0].rstrip("s") not in _VAGUE
+    # ("My gym" is one that nobody here knows.)
+    return (article or len(words) > 1) and not {"city", "town", "area", "my", "our"} & set(words)
+
+
 # ---------------------------------------------------------------------------
 # What comes back
 # ---------------------------------------------------------------------------
@@ -694,6 +794,26 @@ class Maps:
             spots = exact + [spot for spot in spots if _norm(spot.name) != wanted]
         return Nearby(spots, radius, words=plan.words, exact=len(exact))
 
+    async def terminals(self, airport: Place) -> list[Spot]:
+        """The passenger terminals of an airport, the one that is meant first: the one that was
+        named with it (``Place.detail``), else the nearest to its point that is not only for
+        flights abroad. One that the map has no name for is called ""; [] when the map has none
+        or could not be asked. (The point of an airport is the middle of its airfield, and the
+        nearest road to that can be one behind the runways.)"""
+        answers = await self._all(self._near(TERMINAL, airport.lat, airport.lon, "terminal"),
+                                  self._photon_around(TERMINAL, airport.lat, airport.lon, "terminal", TERMINAL_KM))
+        named: dict[str, Spot] = {}
+        nameless = []
+        for spot in _together([found for found in answers if not isinstance(found, LiveError)]):
+            if spot.distance_km > TERMINAL_KM:
+                continue
+            if spot.name in (_nameless("terminal"), spot.brand):
+                nameless.append(replace(spot, name=""))
+            elif _for_passengers(spot.name):  # (a building can be drawn in pieces of one name)
+                named.setdefault(_norm(spot.name), spot)
+        return sorted(named.values(), key=lambda spot: (not is_terminal(spot.name, airport.detail),
+                                                        "international" in _norm(spot.name))) or nameless[:1]
+
     async def _nominatim(self, query: str, lat: float, lon: float, *, kind: str = "", box_km: float = 0.0,
                          pois: bool = False) -> list[Spot]:
         """OpenStreetMap's own search. A query that ends in a point is answered with what is
@@ -830,6 +950,34 @@ def _together(lists: list[list[Spot]]) -> list[Spot]:
         seen.add(spot.osm)
         out.append(spot)
     return sorted(out, key=lambda s: s.distance_km)
+
+
+# A name that says "terminal", in the languages the map may have it in, and what else can be written
+# on one: the ones for goods and private planes, and the parts that have gates but no way in from the street.
+_TERMINAL_NAME = re.compile(r"terminal|\bt\s?\d[a-z]?\b|terminál|a[ée]rogare|aerostazione|терм[иі]нал|τερματικ|ターミナル|"
+                            r"航站|터미널", re.IGNORECASE)
+_NO_WAY_IN = re.compile(r"\b(?:air)?(?:cargo|freight|fracht|carga|fret|mail|express|aviation|private|executive|jet|vip|royal|"
+                        r"military|heliport|helicopters?|flight support|fbo|concourses?|satellite|piers?|gates?|airside|"
+                        r"docks?|hangars?|maintenance|old|former|closed|bus|ferry|cruise|rail|train|parking|rental)\b",
+                        re.IGNORECASE)
+
+
+def _for_passengers(name: str) -> bool:
+    """Is this what a terminal is called that passengers go in by?"""
+    return _TERMINAL_NAME.search(name) is not None and _NO_WAY_IN.search(name) is None
+
+
+def is_terminal(name: str, wanted: str) -> bool:
+    """Is this the name of the terminal that was asked for ("Terminal 2", "North Terminal")? The
+    ones that are parts of it are as well ("Terminal 2E")."""
+    words = _norm(wanted).split()
+    if len(words) != 2:
+        return False
+    if words[1] == "terminal":
+        return f" {' '.join(words)} " in f" {_norm(name)} "
+    mark = r" ?".join(re.findall(r"\d+|[^\W\d]", words[1]))
+    end = r"(?!\d)" if words[1].isdigit() else r"(?!\w)"
+    return re.search(rf"\b(?:terminal|aerogare|t) ?{mark}{end}", _norm(name)) is not None
 
 
 def _says(plan: Plan, spot: Spot) -> bool:

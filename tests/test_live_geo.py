@@ -384,22 +384,21 @@ async def test_a_big_town_is_found_by_its_name_in_another_language() -> None:
 
 
 async def test_the_row_that_has_every_word_of_the_name_comes_first() -> None:
-    """The map answers "O'Hare Airport" with a radio beacon called O'Hare first and the airport
-    second. The row whose own name has all the words is the one that was asked for."""
-    beacon = nominatim_row("O'Hare", 41.9875, -87.9048, category="aeroway", sort="navigationaid", importance=0.31,
-                           address={"city": "Chicago", "state": "Illinois", "country_code": "us"})
-    airport = nominatim_row("Chicago O'Hare International Airport", 41.9786, -87.9048, category="aeroway",
-                            sort="aerodrome", importance=0.55,
-                            address={"city": "Chicago", "state": "Illinois", "country_code": "us"})
-    lesser = nominatim_row("O'Hare Airport Transit System", 41.98, -87.89, category="railway", sort="station",
+    """The map answers "Garfield Conservatory" with a bus stop called Garfield first and the
+    conservatory second. The row whose own name has all the words is the one that was asked for."""
+    stop = nominatim_row("Garfield", 41.8866, -87.7172, category="highway", sort="bus_stop", importance=0.31,
+                         address={"city": "Chicago", "state": "Illinois", "country_code": "us"})
+    glass = nominatim_row("Garfield Park Conservatory", 41.8864, -87.7171, category="leisure", sort="garden",
+                          importance=0.45, address={"city": "Chicago", "state": "Illinois", "country_code": "us"})
+    lesser = nominatim_row("Garfield Conservatory Office", 41.8850, -87.7165, category="office", sort="association",
                            importance=0.2, address={"city": "Chicago", "state": "Illinois", "country_code": "us"})
-    web = cities().on(geo.NOMINATIM_SEARCH, [beacon, lesser, airport])
-    place = await Geo(fetcher(web)).geocode("O'Hare Airport")
-    assert (place.name, place.lat) == ("Chicago O'Hare International Airport", 41.9786)
+    web = cities().on(geo.NOMINATIM_SEARCH, [stop, lesser, glass])
+    place = await Geo(fetcher(web)).geocode("Garfield Conservatory")
+    assert (place.name, place.lat) == ("Garfield Park Conservatory", 41.8864)
     # The first row stays first when it has the words itself, and when no row has them all.
-    assert geo._named_first([airport, beacon], "O'Hare Airport, Chicago") == [airport, beacon]
-    assert geo._named_first([beacon, lesser], "O'Hare Cargo") == [beacon, lesser]
-    assert geo._named_first([], "O'Hare") == [] and geo._named_first([beacon], " , ") == [beacon]
+    assert geo._named_first([glass, stop], "Garfield Conservatory, Chicago") == [glass, stop]
+    assert geo._named_first([stop, lesser], "Garfield Library") == [stop, lesser]
+    assert geo._named_first([], "Garfield") == [] and geo._named_first([stop], " , ") == [stop]
 
 
 # -- what a name by itself means -------------------------------------------------
@@ -702,6 +701,59 @@ async def test_what_the_article_says_a_thing_is_decides_whether_it_is_put_in_a_t
     assert (place.kind, place.label(), place.source) == (kind, label, "wikipedia")
 
 
+CANYON = wiki_page("Grand Canyon", 36.3, -112.75, about="Steep-sided canyon in Arizona, US", dim=30_000, country="US",
+                   region="AZ")
+ON_THE_RIM = om_row("Grand Canyon", 36.0544, -112.1393, admin1="Arizona", timezone="America/Phoenix", population=1_460)
+
+
+async def test_a_town_of_its_name_at_a_wide_sight_is_where_people_go() -> None:
+    """The point of the Grand Canyon is in the wilderness, 60 km from the village of that name on
+    its rim. Whoever asks for the way or the weather there means the village (seen on a real PC:
+    the way ended on a dirt road)."""
+    caverns = {**ON_THE_RIM, "latitude": 36.1, "population": 1_000}
+    web = cities({"Grand Canyon": [caverns, ON_THE_RIM]}).on(geo.WIKIPEDIA_API, wikipedia(CANYON))
+    place = await Geo(fetcher(web)).geocode("Grand Canyon", near=CHICAGO_PLACE)
+    assert (place.label(), place.kind, place.timezone) == ("Grand Canyon, Arizona, United States", "city", "America/Phoenix")
+    assert place.lat == 36.0544  # (the larger one of the two)
+
+
+@pytest.mark.parametrize(("row", "dim", "kind"), [
+    ({**ON_THE_RIM, "population": geo.VILLAGE - 1}, 30_000, "area"),  # a few houses
+    ({**ON_THE_RIM, "name": "Grand Canyon Village"}, 30_000, "area"),  # another name
+    ({**ON_THE_RIM, "feature_code": "PRK"}, 30_000, "area"),  # no town
+    (ON_THE_RIM, 24_000, "area"),  # 61 km away: more than two and a half times as far as it is wide
+    ({**ON_THE_RIM, "latitude": 35.4}, 60_000, "area"),  # more than a hundred kilometres away
+    (ON_THE_RIM, 19_000, "poi"),  # a thing small enough to have one middle
+])
+async def test_other_towns_are_not_the_sight(row: dict, dim: int, kind: str) -> None:
+    spot = {**CANYON, "coordinates": [{**CANYON["coordinates"][0], "dim": str(dim)}]}
+    web = cities({"Grand Canyon": [row]}).on(geo.WIKIPEDIA_API, wikipedia(spot))
+    web.on(geo.NOMINATIM_REVERSE, nominatim_row("Coconino County", 36.3, -112.75, sort="county", address={
+        "county": "Coconino County", "state": "Arizona", "country": "United States", "country_code": "us"}))
+    place = await Geo(fetcher(web)).geocode("Grand Canyon", near=CHICAGO_PLACE)
+    assert (place.lat, place.lon, place.kind, place.source) == (36.3, -112.75, kind, "wikipedia")
+
+
+@pytest.mark.parametrize(("region", "country", "label"), [
+    ("NY", "US", "Statue of Liberty, New York, United States"),
+    ("NJ", "US", "Statue of Liberty, Jersey City, New Jersey, United States"),  # (the two agree: the town stays)
+    ("", "US", "Statue of Liberty, Jersey City, New Jersey, United States"),
+    ("XX", "US", "Statue of Liberty, Jersey City, New Jersey, United States"),  # (letters of no state)
+    ("NY", "FR", "Statue of Liberty, Jersey City, New Jersey, United States"),  # (nor of the United States)
+])
+async def test_a_sight_is_in_the_state_that_its_article_says(region: str, country: str, label: str) -> None:
+    """The Statue of Liberty is New York's. The water around its island is New Jersey's, and so the
+    map puts its point in Jersey City (seen on a real PC)."""
+    statue = wiki_page("Statue of Liberty", 40.6892, -74.0444, about="Colossal sculpture in New York Harbor", dim=500,
+                       country=country, region=region)
+    replica = om_row("Statue of Liberty Replica", 41.42, -97.367, admin1="Nebraska", feature_code="PRK")
+    harbor = nominatim_row("Jersey City", 40.7178, -74.0431, address={
+        "city": "Jersey City", "state": "New Jersey", "country": "United States", "country_code": "us"})
+    web = cities({"Statue of Liberty": [replica]}).on(geo.WIKIPEDIA_API, wikipedia(statue))
+    web.on(geo.NOMINATIM_REVERSE, harbor)
+    assert (await Geo(fetcher(web)).geocode("Statue of Liberty", near=CHICAGO_PLACE)).label() == label
+
+
 async def test_a_region_of_the_same_name_as_the_state_around_its_point_is_not_put_in_a_village() -> None:
     article = wiki_page("Provence", 43.5, 5.5, about="Historical province in southeastern France", sort="",
                         country="FR")
@@ -752,8 +804,8 @@ def test_an_article_about_a_business_or_an_idea_has_no_point_on_the_map(about: s
     "District on the left bank of the Seine", "Barrier islands off the coast of North Carolina", "",
 ])
 def test_an_article_about_a_place_keeps_its_point(about: str) -> None:
-    article = geo._article_of(wiki_page("Example", 41.0, -90.0, about=about, dim=40_000, country="us"))
-    assert article == geo._Article(title="Example", lat=41.0, lon=-90.0, km=40.0, span=40.0, country="US",
+    article = geo._article_of(wiki_page("Example", 41.0, -90.0, about=about, dim=40_000, country="us", region="il"))
+    assert article == geo._Article(title="Example", lat=41.0, lon=-90.0, km=40.0, span=40.0, country="US", region="IL",
                                    sort="landmark")
 
 
@@ -1267,7 +1319,7 @@ async def test_an_airport_open_meteo_does_not_list_is_the_maps_own() -> None:
     web = cities({"LAX": LAX_ROWS[:2]}).on(geo.NOMINATIM_SEARCH, [LAX_ON_THE_MAP])
     place = await Geo(fetcher(web)).geocode("LAX")
     assert (place.name, place.locality, place.kind, place.source) == (
-        "Los Angeles International Airport", "Los Angeles", "poi", "nominatim")
+        "Los Angeles International Airport", "Los Angeles", "airport", "nominatim")
     # Its own list has airports of other cities too ("SLC" begins the long codes of ten in Bolivia):
     # one far from the city it put first is no better answer than the city.
     elsewhere = om_row("Example Airport", -17.421, -66.177, country_code="BO", feature_code="AIRP")
