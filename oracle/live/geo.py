@@ -556,7 +556,7 @@ class Geo:
             return await self.reverse(*coords, fallback=True)
         query = _in_full(query)
         said = airports.read(query)
-        if said is not None and (said.terminal or not looks_like_address(query)):  # ("JFK Terminal 4" is no house)
+        if said is not None:
             place = await self._airport(said, near, country)
             if place is not None:
                 return replace(place, detail=said.terminal) if said.terminal else place
@@ -629,26 +629,26 @@ class Geo:
                 place = None
             if said.rest and (place is None or not _fits(place, said.rest)):
                 return None  # ("Chicago airport hotel")
-            if place is not None and "airport" in _norm(place.name).split():
+            if place is not None and place.kind == "airport":
                 return place  # ("Rickenbacker" is one itself)
         elif near is None:
             raise LiveError("notfound")  # ("the airport", and nobody knows where the user is)
         fields = airports.around(place.lat, place.lon) if place is not None else []
         names = {_norm(name) for name in (said.town, *((place.name, place.locality) if place is not None else ()))}
-        own = [(airport, km) for airport, km in fields if km <= airports.TOWN_KM and airport.serves(names)]
+        own = [pair for pair in fields if pair[0].serves(names)]
         if said.town and not said.close:
             if place is not None and whole(place) == "country":  # ("Germany airport": its largest, wherever it is)
                 those = [airport for airport in airports.listed().values() if airport.country == place.country_code]
                 own = [(airport, 0.0) for airport in sorted(those, key=lambda airport: -airport.size)] or own
             called = _called_so(said.town, near)
-            home = _home(near, country)
-            if own and _better_known(called, own, place, home):
+            if not own:
+                found = await self._airport_on_map(said.town, place, near)
+                if found is not None:
+                    return replace(found, others=tuple(airport.title for airport, _ in fields[:1]))
                 own = called
-            elif not own:
-                if (_close_to_home(place, near, home) if called else place is None or place.kind != "country"):
-                    found = await self._airport_on_map(said.town, place, near)
-                    if found is not None:
-                        return replace(found, others=tuple(airport.title for airport, _ in fields[:1]))
+            elif called and place is not None and place.instead_of and \
+                    not _at_home({"country_code": place.country_code}, _home(near, country)):
+                # From New York "Ontario" is the province, and "Ontario airport" the one in California.
                 own = called
         if not own and not fields and place is not None:
             fields = airports.around(place.lat, place.lon, LONG_WAY_KM)
@@ -683,7 +683,7 @@ class Geo:
         if place is None:
             land = like.country if like is not None and like.country_code == airport.country else ""
             place = Place(name="", lat=airport.lat, lon=airport.lon, country=land, country_code=airport.country)
-        if rest and not _fits(replace(place, locality=airport.towns[0]), rest):
+        if rest and not _fits(place, rest):
             return None
         # (Vienna's stands in Lower Austria: a state is only told where it is part of a town's name.)
         region = place.region if place.country_code in _STATE_COUNTRIES else ""
@@ -1012,11 +1012,9 @@ class Geo:
                 around = await self._nominatim_rows(query, near, timeout=SECOND_OPINION_SECONDS)
             except LiveError:
                 around = []
-            if standing == "town" and picked is not None:
-                # (Is what would be meant otherwise at home, and how well known is it?)
-                known = _known(famous) if famous is not None and spot is not None else _fame(picked, found, said)
-                if _at_home({"country_code": spot.country_code if spot is not None else picked.get("country_code")}, home):
-                    around = _not_outshone(around, known, rows, said)
+            if standing == "town" and picked is not None and \
+                    _at_home({"country_code": spot.country_code} if spot is not None else picked, home):
+                around = _not_outshone(around, _fame(picked, found, said), rows, said)
             local = nominatim_place(_local(around, said, near, strict=standing == "town"))
             if local is not None:
                 if place is not None and exact and \
@@ -1098,10 +1096,8 @@ class Geo:
         found = _open_meteo_place(meant)
         if found is None:
             return place
-        # (When one was meant for being nearer, the one that is meant by people elsewhere comes first.)
-        first = _at_home_first(picked, rivals, rows, said, home, None, heard=article is not None)
         own = [row for row in rivals if _at_home(row, home) or _close_by(row, meant, near)]
-        return _with_others(found, _worth_naming([picked, first, *own, *level, *rivals], meant, home, near))
+        return _with_others(found, _worth_naming([picked, *own, *level, *rivals], meant, home, near))
 
     async def _best_known(self, query: str, rows: list[dict], picked: dict, rivals: list[dict],
                           home: str) -> tuple[dict, list[dict]]:
@@ -1921,7 +1917,7 @@ def _rivals(picked: dict, rows: list[dict], said: str, home: str, near: Place | 
     def order(row: dict) -> tuple[bool, float]:
         elsewhere = not _at_home(row, home) and not _close_by(row, picked, near)
         if near is not None:
-            return elsewhere, -_pull(row, near) * (_weight(row) / _people(row) if elsewhere and _people(row) else 1.0)
+            return elsewhere, -_pull(row, near) * (_weight(row) / _people(row) if _people(row) else 1.0)
         return elsewhere, -_weight(row) if elsewhere else 0.0
 
     return sorted(out, key=order)
@@ -2209,24 +2205,6 @@ def _called_so(town: str, near: Place | None) -> list[tuple[airports.Airport, fl
     those = [airport for airport in airports.listed().values() if airport.serves({_norm(town)})] if town else []
     pairs = [(airport, airport.km(near.lat, near.lon) if near is not None else 0.0) for airport in those]
     return sorted(pairs, key=lambda pair: -airports.drawn(*pair))
-
-
-def _close_to_home(place: Place | None, near: Place | None, home: str) -> bool:
-    """Is this place in the user's own country or near them?"""
-    return place is not None and (_at_home({"country_code": place.country_code}, home) or (
-        near is not None and haversine_km(near.lat, near.lon, place.lat, place.lon) <= NEAR_KM))
-
-
-def _better_known(called: list[tuple[airports.Airport, float]], own: list[tuple[airports.Airport, float]],
-                  place: Place | None, home: str) -> bool:
-    """Is an airport that has the name in the list (``called``) meant, and not one of the city that
-    answered for a state or a country of that name (``own``)? It is when that is a foreign one and
-    the airport is of some size: from New York "Ontario airport" is the one in California, and
-    "Lebanon airport" the one of Beirut all the same."""
-    if not called or place is None or not place.instead_of or _at_home({"country_code": place.country_code}, home):
-        return False
-    size = max(airport.size for airport, _ in own)
-    return called[0][0].size >= WORTH_NAMING * size and not any(one is two for one, _ in own for two, _ in called)
 
 
 def _which_airport(fields: list[tuple[airports.Airport, float]], own: list[tuple[airports.Airport, float]], *,

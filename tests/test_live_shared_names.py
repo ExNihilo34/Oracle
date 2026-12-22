@@ -832,6 +832,25 @@ async def test_the_town_of_the_name_that_is_better_known_at_home_is_not_left_for
     assert await asked(0.5, 0.45) == "Ohio"
 
 
+async def test_a_small_town_nearby_is_meant_only_before_one_abroad() -> None:
+    """The map has a Bangor 140 km from Chicago, in Michigan, and all the same the name means the
+    one in Maine there."""
+    ulster = om_row("Bangor", 54.65, -5.67, country_code="GB", country="United Kingdom", admin1="Northern Ireland",
+                    population=61_011)
+    maine = om_row("Bangor", 44.80, -68.78, admin1="Maine", population=32_391, feature_code="PPLA2")
+    michigan = om_row("Bangor", 42.31, -86.11, admin1="Michigan", population=1_885)
+    known, chicago = on_map((ulster, 0.56), (maine, 0.53), (michigan, 0.44)), somebody("Chicago")
+    assert await meant([ulster, maine, michigan], "Bangor", known=known, near=chicago) \
+        == ["Maine", "Northern Ireland", "Michigan"]
+    # Cové is a city in Benin, and to somebody in Manchester a small town 260 km away.
+    benin = om_row("Cové", 7.22, 2.34, country_code="BJ", country="Benin", population=43_554)
+    britain = {"country_code": "GB", "country": "United Kingdom"}
+    scotland = om_row("Cove", 57.10, -2.08, admin1="Scotland", population=7_060, **britain)
+    england = om_row("Cove", 51.30, -0.79, admin1="England", population=6_548, **britain)
+    known = on_map((benin, 0.506), (scotland, 0.431), (england, 0.428))
+    assert (await meant([benin, scotland, england], "Cove", known=known, near=somebody("Manchester")))[0] == "England"
+
+
 async def test_what_italians_call_a_city_is_not_what_a_name_means() -> None:
     """What a real PC showed: "Augusta" was Augsburg in Bavaria, which is "Augusta" in Italian and
     better known than both cities of the name in the United States."""
@@ -845,6 +864,10 @@ async def test_what_italians_call_a_city_is_not_what_a_name_means() -> None:
     for who in ("Chicago", "Los Angeles", "Atlanta"):
         assert (await meant([maine, georgia, sicily], "Augusta", known=known, near=somebody(who)))[0] == "Georgia"
     assert await meant([maine, georgia, sicily], "Augusta", known=known, near=somebody("Chicago")) == ["Georgia", "Maine"]
+    # Whatever else Wikipedia's article of the name is about: a wreck in the North Sea, say.
+    wreck = wikipedia(wiki_page("Augusta", 55.0, 4.0, about="German light cruiser"))
+    assert (await meant([maine, georgia, sicily], "Augusta", wiki=wreck, known=known, near=somebody("Chicago")))[0] \
+        == "Georgia"
     # Where nobody has a town of the name at home, it is what it was: the best known by that name.
     assert await meant([], "Augusta", known=known, near=somebody("Berlin")) == ["Bavaria"]
 
@@ -875,6 +898,16 @@ async def test_a_town_abroad_that_is_written_another_way_gives_way_to_the_big_on
     assert (await meant(rows, "Odessa", wiki=odesa, near=somebody("Berlin"))) == ["Ukraine"]
     lead = article_of("Odessa, Texas", "Odessa", texas)
     assert (await meant(rows, "Odessa", wiki=lead, near=somebody("Chicago")))[0] == "Texas"
+    # A city that has the name in a longer one is not called that: Kingston upon Hull, in London.
+    jamaica = om_row("Kingston", 18.0, -76.79, country_code="JM", country="Jamaica", population=937_700,
+                     feature_code="PPLC")
+    hull = om_row("Kingston upon Hull", 53.74, -0.34, country_code="GB", country="United Kingdom", admin1="England",
+                  population=314_018)
+    lead = article_of("Kingston, Jamaica", "Kingston", jamaica)
+    assert (await meant([jamaica, hull], "Kingston", wiki=lead, near=somebody("London")))[0] == "Jamaica"
+    # Where the article is about one at home already, the others are named as ever.
+    lead = article_of("Dayton, Ohio", "Dayton", towns("Dayton")[0])
+    assert await meant(towns("Dayton"), "Dayton", wiki=lead, near=somebody("San Francisco")) == ["Ohio", "Nevada"]
     # Two at home: the larger one of them.
     iowa = {**texas, "latitude": 42.0, "longitude": -93.0, "admin1": "Iowa", "population": 150_000}
     assert await meant([ukraine, texas, iowa], "Odessa", wiki=odesa, near=somebody("Los Angeles")) == ["Iowa", "Ukraine"]

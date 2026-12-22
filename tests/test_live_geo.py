@@ -163,6 +163,16 @@ async def test_a_saint_is_asked_for_both_ways(typed: str, asked: list[str], firs
             await Geo(fetcher(web))._rows_named(typed)
 
 
+async def test_a_saint_is_looked_for_both_ways_wherever_a_name_is() -> None:
+    web = cities({"St. Petersburg": [ST_FLORIDA], "St Petersburg": [ST_RUSSIA], "Saint Petersburg": [ST_RUSSIA]})
+    finder = Geo(fetcher(web))
+    # A state behind the name, without a comma.
+    assert (await finder.geocode("St Petersburg Florida", near=CHICAGO_PLACE)).region == "Florida"
+    # The other towns of the name, when no way leads to the first.
+    russia = await finder.geocode("Saint Petersburg, Russia")
+    assert [place.region for place in await finder.namesakes("Saint Petersburg", russia, CHICAGO_PLACE)] == ["Florida"]
+
+
 async def test_other_names_are_asked_for_once() -> None:
     for name in ("Stanford", "Saintes", "St", "Port St. Lucie", "St. 5"):
         web = cities({name: [om_row(name, 40.0, -90.0)]})
@@ -723,7 +733,7 @@ async def test_a_town_of_its_name_at_a_wide_sight_is_where_people_go() -> None:
     ({**ON_THE_RIM, "feature_code": "PRK"}, 30_000, "area"),  # no town
     (ON_THE_RIM, 24_000, "area"),  # 61 km away: more than two and a half times as far as it is wide
     ({**ON_THE_RIM, "latitude": 35.4}, 60_000, "area"),  # more than a hundred kilometres away
-    (ON_THE_RIM, 19_000, "poi"),  # a thing small enough to have one middle
+    ({**ON_THE_RIM, "latitude": 36.3, "longitude": -112.4}, 19_000, "poi"),  # a thing small enough to have one middle
 ])
 async def test_other_towns_are_not_the_sight(row: dict, dim: int, kind: str) -> None:
     spot = {**CANYON, "coordinates": [{**CANYON["coordinates"][0], "dim": str(dim)}]}
@@ -1321,8 +1331,10 @@ async def test_an_airport_open_meteo_does_not_list_is_the_maps_own() -> None:
     assert (place.name, place.locality, place.kind, place.source) == (
         "Los Angeles International Airport", "Los Angeles", "airport", "nominatim")
     # Its own list has airports of other cities too ("SLC" begins the long codes of ten in Bolivia):
-    # one far from the city it put first is no better answer than the city.
+    # one far from the city it put first is no better answer than the city, nor than the map's.
     elsewhere = om_row("Example Airport", -17.421, -66.177, country_code="BO", feature_code="AIRP")
+    web = cities({"LAX": [*LAX_ROWS[:2], elsewhere]}).on(geo.NOMINATIM_SEARCH, [LAX_ON_THE_MAP])
+    assert (await Geo(fetcher(web)).geocode("LAX")).source == "nominatim"
     web = cities({"LAX": [*LAX_ROWS[:2], elsewhere]}).on(geo.NOMINATIM_SEARCH, [])
     assert (await Geo(fetcher(web)).geocode("LAX")).name == "Los Angeles"
 

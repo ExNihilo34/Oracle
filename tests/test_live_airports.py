@@ -147,7 +147,9 @@ def closest(town: str, rest: str = "") -> Said:
     ("Ontario International Airport", Said("ONT")), ("Southwest Florida International", Said("RSW")),
     ("East Midlands airport", Said("EMA")), ("Leonardo da Vinci, Rome", Said("FCO")), ("Harry Reid", Said("LAS")),
     ("Shanghai Pudong International Airport", Said("PVG")), ("Rotterdam The Hague Airport", Said("RTM")),
-    ("Eagle County Regional airport", Said("EGE")),
+    ("Eagle County Regional airport", Said("EGE")), ("JFK International", Said("JFK")),
+    ("Chicago, O'Hare airport", Said("ORD")), ("Kennedy Airport (NYC)", Said("JFK")), ("Logan Boston", Said("BOS")),
+    ("Kennedy airport New York", Said("JFK")), ("New York Kennedy airport", Said("JFK")),
     # With words behind it that have to fit the place.
     ("Heathrow, Florida", Said("LHR", rest="Florida")), ("Dulles, Virginia", Said("IAD", rest="Virginia")),
     ("London Heathrow Airport, UK", Said("LHR", rest="UK")), ("Logan, Utah", Said("BOS", rest="Utah")),
@@ -171,6 +173,8 @@ def closest(town: str, rest: str = "") -> Said:
     ("airports in London", of("London")), ("busiest airport in Texas", of("Texas")),
     ("largest airport in Germany", of("Germany")), ("the biggest airport in Chicago", of("Chicago")),
     ("Big Bear airport", of("Big Bear")), ("Chicago airport hotel", of("Chicago", "hotel")),
+    ("airport, Marfa", of("Marfa")), ("London airport (ONT)", of("London")),
+    ("The Hague airport", of("The Hague")), ("airport in the Hague", of("the Hague")), ("The Dalles airport", of("The Dalles")),
     # One near a place.
     ("nearest airport to Boulder, Colorado", closest("Boulder", "Colorado")),
     ("closest international airport to Aspen", closest("Aspen")), ("airport nearest to Boulder", closest("Boulder")),
@@ -179,6 +183,7 @@ def closest(town: str, rest: str = "") -> Said:
     # The user's own.
     ("the airport", OWN), ("Airport", OWN), ("my airport", OWN), ("airport near me", OWN), ("airports near me", OWN),
     ("local airport", OWN), ("a small local airport", OWN), ("the main airport", OWN), ("international airport", OWN),
+    ("the municipal airport", OWN),
     ("nearest airport", NEAREST), ("closest airport to me", NEAREST), ("airport nearest to me", NEAREST),
     ("the closest airport to my house", NEAREST), ("the nearest international airport", NEAREST),
 ])
@@ -190,7 +195,7 @@ def test_which_airport_some_words_name(words: str, said: Said) -> None:
     "Airport Road", "Airport Rd, Chicago", "airport parking", "airport hotel", "Airport City", "O'Hare Hilton",
     "Heathrow Express", "Chicago", "Paris", "Central Park", "Portland", "Ontario", "Las Vegas", "Newark", "London City",
     "East Midlands", "Shanghai Pudong", "Southwest Florida", "Marriott International", "Union Station", "", "   ", ",",
-    "()", "Boeing Field", "Wright field",
+    "()", "Boeing Field", "Wright field", "99 airport", "airport in 99", "hotel, LaGuardia", "Paris, LaGuardia airport",
     # Three letters by themselves can stand for much else, and the ones in brackets for a province.
     "LAX", "JFK", "SAN Diego", "SFO, California", "London (ONT)", "Vancouver (CAN)",
 ])
@@ -213,6 +218,7 @@ def test_words_about_something_else_name_no_airport(words: str) -> None:
     # A concourse is behind the door of the terminal, and these say no more than that somebody travels.
     ("ATL Concourse B", Said("ATL")), ("JFK departures", Said("JFK")), ("Heathrow arrivals", Said("LHR")),
     ("Dulles main terminal", Said("IAD")), ("Midway terminal", Said("MDW")), ("O'Hare international terminal", Said("ORD")),
+    ("Kennedy airport Terminal 4 departures (JFK)", Said("JFK", terminal="Terminal 4")),
     ("Denver airport terminal", of("Denver")), ("the airport terminal", OWN), ("airport departures", OWN),
 ])
 def test_the_terminal_that_was_named_with_an_airport(words: str, said: Said) -> None:
@@ -227,6 +233,17 @@ def test_the_terminal_that_was_named_with_an_airport(words: str, said: Said) -> 
 ])
 def test_a_terminal_for_ships_buses_or_trains_is_no_airport(words: str) -> None:
     assert airports.read(words) is None
+
+
+def test_words_that_no_airport_has_are_not_taken_apart_for_long(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model can repeat itself without end, and every terminal and code that is taken off the
+    words is one more way to read the rest."""
+    assert airports.read("the nearest " * 16 + "airport") == NEAREST  # (199 characters)
+    assert airports.read("the nearest " * 17 + "airport") is None
+    times, read = [], airports.read
+    monkeypatch.setattr(airports, "read", lambda words, **more: times.append(words) or read(words, **more))
+    airports.read("CDG Heathrow big (JFK) Heathrow T4 [LHR] (JFK) Heathrow terminal 1 arrivals terminal 1 T4 arrivals")
+    assert 1 < len(times) <= 100  # (1,500 without a limit)
 
 
 # ---------------------------------------------------------------------------
@@ -271,14 +288,16 @@ def test_how_strongly_an_airport_draws_people() -> None:
 STATES = {"ORD": "Illinois", "MDW": "Illinois", "JFK": "New York", "EWR": "New Jersey", "LGA": "New York",
           "AUS": "Texas", "DFW": "Texas", "DAL": "Texas", "PWM": "Maine", "PDX": "Oregon", "IAD": "Virginia",
           "ONT": "California", "BTV": "Vermont", "MAF": "Texas", "DEN": "Colorado", "LAX": "California",
-          "SBA": "California", "LHR": "England", "FRA": "Hesse", "VIE": "Lower Austria", "BOS": "Massachusetts"}
+          "SBA": "California", "LHR": "England", "FRA": "Hesse", "VIE": "Lower Austria", "BOS": "Massachusetts",
+          "MHT": "New Hampshire", "MSP": "Minnesota", "YYZ": "Ontario"}
 OFF = 0.004  # how far the points in the answers are off the ones in the list (about 450 m)
 
 
 def listed_there(code: str, **more: Any) -> dict[str, Any]:
     """Open-Meteo's row for an airport, which it has under the code."""
     airport = airports.listed()[code]
-    land = {"US": "United States", "GB": "United Kingdom", "DE": "Germany", "AT": "Austria", "FR": "France"}
+    land = {"US": "United States", "GB": "United Kingdom", "DE": "Germany", "AT": "Austria", "FR": "France",
+            "JP": "Japan", "CA": "Canada", "CL": "Chile", "MX": "Mexico", "GR": "Greece"}
     return {**om_row(f"{airport.name} Airport", airport.lat + OFF, airport.lon, admin1=STATES.get(code, ""),
                      country_code=airport.country, country=land[airport.country], feature_code="AIRP"), **more}
 
@@ -335,6 +354,15 @@ async def test_an_airport_open_meteo_has_not_by_its_code_is_found_on_the_map() -
     assert asked(web) == ["BOS", "map: BOS"]
 
 
+async def test_a_town_under_an_airports_code_is_not_the_airport() -> None:
+    """"MEX" is a name of Mexico City as well, whose centre is 6 km from the airport."""
+    town = om_row("Mexico City", 19.4285, -99.1277, country_code="MX", country="Mexico", admin1="Mexico City",
+                  timezone="America/Mexico_City", population=12_294_193, feature_code="PPLC")
+    web = world().on(geo.OPEN_METEO_GEOCODE, {"results": [town, listed_there("MEX")]}, name="MEX")
+    place = await Geo(fetcher(web)).geocode("Mexico City airport (MEX)", near=LOOP, country="US")
+    assert (code_of(place), place.lat) == ("MEX", airports.listed()["MEX"].lat + OFF)
+
+
 @pytest.mark.parametrize("answer", [(), offline])
 async def test_where_nobody_has_it_the_point_in_the_list_is_used(answer: Any) -> None:
     web = world(osm=answer)
@@ -349,12 +377,21 @@ async def test_where_nobody_has_it_the_point_in_the_list_is_used(answer: Any) ->
     assert (place.country_code, place.region, place.timezone) == ("US", "", "")
     abroad = await Geo(fetcher(web)).geocode("Las Vegas airport (LAS)", near=LONDON, country="GB")
     assert abroad.label() == "Harry Reid International Airport (LAS), Las Vegas, US"
+    town = om_row("Las Vegas", 36.175, -115.1372, admin1="Nevada", timezone="America/Los_Angeles", population=641_903)
+    web.on(geo.OPEN_METEO_GEOCODE, {"results": [town]}, name="Las Vegas")
+    known = await Geo(fetcher(web)).geocode("Las Vegas airport", near=LONDON, country="GB")
+    assert known.label() == "Harry Reid International Airport (LAS), Las Vegas, United States"  # (as its town says)
 
 
 async def test_with_nobody_to_ask_an_airport_is_still_found() -> None:
     web = FakeNet().on("https://", offline)
-    place = await Geo(fetcher(web)).geocode("the airport", near=LOOP)
+    finder = Geo(fetcher(web))
+    place = await finder.geocode("the airport", near=LOOP)
     assert (code_of(place), place.lat) == ("ORD", airports.listed()["ORD"].lat)
+    # Of two that have the name it is the one that draws the user more: 160 km away, or the larger one.
+    boston = replace(LOOP, name="Boston", lat=42.3584, lon=-71.0598, region="Massachusetts")
+    for near, code in ((boston, "PWM"), (LOOP, "PDX"), (None, "PDX")):
+        assert code_of(await finder.geocode("Portland airport", near=near)) == code
 
 
 async def test_a_state_is_told_only_where_it_is_part_of_a_towns_name() -> None:
@@ -387,13 +424,28 @@ async def test_nobody_knows_the_airport_of_somebody_who_is_nowhere() -> None:
         with pytest.raises(LiveError) as failed:
             await Geo(fetcher(web)).geocode("the airport", near=near)
         assert failed.value.kind == "notfound"
+        if near is None:
+            assert not web.requests  # (there is nothing to ask anybody about)
 
 
 OM_AUSTIN = om_row("Austin", 30.2672, -97.7431, admin1="Texas", population=931_830)
 OM_PORTLANDS = [om_row("Portland", 45.5234, -122.6762, admin1="Oregon", population=652_503, id=1),
                 om_row("Portland", 43.6615, -70.2553, admin1="Maine", population=66_881, id=2)]
 OM_DENVER = om_row("Denver", 39.7392, -104.9847, admin1="Colorado", population=715_522, feature_code="PPLA")
+OM_TOKYO = om_row("Tokyo", 35.6895, 139.6917, country_code="JP", country="Japan", timezone="Asia/Tokyo",
+                  population=9_733_276, feature_code="PPLC")
 OM_BOULDER = om_row("Boulder", 40.015, -105.2705, admin1="Colorado", population=103_166)
+OM_LONDON = om_row("London", 51.5085, -0.1257, country_code="GB", country="United Kingdom", admin1="England",
+                   timezone="Europe/London", population=8_961_989, feature_code="PPLC")
+OM_MANCHESTERS = [om_row("Manchester", 53.4809, -2.2374, country_code="GB", country="United Kingdom",
+                         admin1="England", timezone="Europe/London", population=395_515, feature_code="PPLA2", id=1),
+                  om_row("Manchester", 42.9956, -71.4548, admin1="New Hampshire", population=110_229, id=2)]
+OM_TORONTO = om_row("Toronto", 43.7064, -79.3986, country_code="CA", country="Canada", admin1="Ontario",
+                    timezone="America/Toronto", population=2_600_000, feature_code="PPLA")
+OM_ONTARIO = om_row("Ontario", 34.0633, -117.6509, admin1="California", population=175_265)
+OM_SANTIAGO = om_row("Santiago", -33.4569, -70.6483, country_code="CL", country="Chile",
+                     admin1="Santiago Metropolitan", timezone="America/Santiago", population=4_837_295,
+                     feature_code="PPLC")
 
 
 @pytest.mark.parametrize(("words", "near", "code", "others"), [
@@ -402,11 +454,20 @@ OM_BOULDER = om_row("Boulder", 40.015, -105.2705, admin1="Colorado", population=
     ("Portland, Maine airport", LOOP, "PWM", []), ("Portland airport, Maine", LOOP, "PWM", []),
     ("Portland airport", LOOP, "PDX", []), ("Portland airport", replace(LOOP, lat=42.36, lon=-71.06), "PWM", []),
     ("nearest airport to Boulder", LOOP, "DEN", []), ("airport near Boulder", LOOP, "DEN", []),
+    ("Tokyo airport", LOOP, "HND", ["NRT"]),  # (60 km out, and Tokyo's all the same)
+    ("London airport", LOOP, "LHR", ["LGW", "STN"]),  # (Luton, City and Southend draw far fewer people)
+    ("Santiago airport", LOOP, "SCL", []),
+    # Boston's is larger and 70 km away, but nobody asked for that one.
+    ("Manchester airport", replace(LOOP, name="Boston", lat=42.3584, lon=-71.0598), "MHT", []),
 ])
 async def test_the_airport_of_a_town(words: str, near: Place, code: str, others: list[str]) -> None:
-    web = world("ORD", "AUS", "PDX", "PWM", "DEN", wiki=wikipedia(), towns={
-        "Chicago": [OM_CHICAGO], "Austin": [OM_AUSTIN], "Portland": OM_PORTLANDS, "Portland, Maine": OM_PORTLANDS,
-        "Boulder": [OM_BOULDER], "Denver": [OM_DENVER]})
+    web = world("ORD", "AUS", "PDX", "PWM", "DEN", "HND", "LHR", "SCL", "MHT", wiki=wikipedia(), towns={
+        "Tokyo": [OM_TOKYO], "Chicago": [OM_CHICAGO], "Austin": [OM_AUSTIN], "Portland": OM_PORTLANDS,
+        "Portland, Maine": OM_PORTLANDS, "Boulder": [OM_BOULDER], "Denver": [OM_DENVER], "London": [OM_LONDON],
+        "Santiago": [OM_SANTIAGO], "Manchester": OM_MANCHESTERS})
+    # (An airfield in Boulder: one near Boulder was asked for, and that has to be one to fly from.)
+    web.on(geo.NOMINATIM_SEARCH, [on_the_map("BDU", "Boulder Municipal Airport", 40.0394, -105.2258,
+                                             state="Colorado", importance=0.3)], q="Boulder airport")
     place = await Geo(fetcher(web)).geocode(words, near=near, country="US")
     assert (code_of(place), [airports.read(other).code for other in place.others]) == (code, others)
 
@@ -427,7 +488,9 @@ async def test_a_name_that_only_people_around_there_use() -> None:
     midway = om_row("Midway", 31.9168, -102.2288, admin1="Texas", population=3_000)
     web = world("MDW", towns={"Midway": [midway]}, wiki=wikipedia())
     assert code_of(await Geo(fetcher(web)).geocode("Midway", near=LOOP, country="US")) == "MDW"
-    assert (await Geo(fetcher(web)).geocode("Midway", near=DALLAS, country="US")).kind == "city"
+    st_louis = replace(LOOP, name="St. Louis", lat=38.6273, lon=-90.1979, region="Missouri")
+    for near in (DALLAS, st_louis):
+        assert (await Geo(fetcher(web)).geocode("Midway", near=near, country="US")).kind == "city"
     assert (await Geo(fetcher(web)).geocode("Midway")).kind == "city"
     assert code_of(await Geo(fetcher(web)).geocode("Midway airport", near=DALLAS, country="US")) == "MDW"
 
@@ -445,6 +508,32 @@ async def test_an_airport_that_is_not_in_the_list_is_looked_for_on_the_map() -> 
     assert (place.name, place.kind, place.source) == ("Muskegon County Airport", "airport", "nominatim")
     assert [airports.read(other).code for other in place.others] == ["GRR"]  # (the one airliners fly to)
     assert asked(web)[-1] == "map: Muskegon airport"
+    # A strip that the map finds because it is in Muskegon County is not the airport of Muskegon.
+    web = world("GRR", towns={"Muskegon": [OM_MUSKEGON]}, osm=[on_the_map("", "Jablonski Airport", 43.3, -86.1)],
+                wiki=wikipedia())
+    assert code_of(await Geo(fetcher(web)).geocode("Muskegon airport", near=LOOP, country="US")) == "GRR"
+
+
+async def test_an_airport_goes_by_every_name_the_map_has_for_it() -> None:
+    town = om_row("Grand Island", 40.925, -98.342, admin1="Nebraska", population=51_267)
+    field = on_the_map("GRI", "Central Nebraska Regional Airport", 40.9675, -98.3096, state="Nebraska",
+                       alt_name="Grand Island Airport")
+    web = world(towns={"Grand Island": [town]}, osm=[field], wiki=wikipedia())
+    place = await Geo(fetcher(web)).geocode("Grand Island airport", near=LOOP, country="US")
+    assert (place.name, place.lat) == ("Central Nebraska Regional Airport", 40.9675)
+
+
+async def test_a_towns_own_airfield_goes_before_a_large_airport_of_the_name_elsewhere() -> None:
+    """From Atlanta "Athens" is the town in Georgia, and "Athens airport" is not the one of Greece."""
+    towns = [om_row("Athens", 37.9838, 23.7278, country_code="GR", country="Greece", admin1="Attica",
+                    timezone="Europe/Athens", population=664_046, feature_code="PPLC", id=1),
+             om_row("Athens", 33.9609, -83.3779, admin1="Georgia", population=122_604, id=2)]
+    field = on_the_map("AHN", "Athens Ben Epps Airport", 33.9486, -83.3264, state="Georgia")
+    web = world("ATH", towns={"Athens": towns}, osm=[field], wiki=wikipedia())
+    atlanta = replace(LOOP, name="Atlanta", lat=33.749, lon=-84.388, region="Georgia")
+    place = await Geo(fetcher(web)).geocode("Athens airport", near=atlanta, country="US")
+    assert (place.name, place.others) == ("Athens Ben Epps Airport", ("Hartsfield-Jackson Atlanta International Airport (ATL)",))
+    assert code_of(await Geo(fetcher(web)).geocode("Athens airport", near=LONDON, country="GB")) == "ATH"
 
 
 @pytest.mark.parametrize("answer", [(), offline])
@@ -460,6 +549,15 @@ async def test_an_airport_with_a_name_of_its_own_that_the_map_has() -> None:
     web = world(osm=[field], wiki=wikipedia())
     place = await Geo(fetcher(web)).geocode("Rickenbacker airport", near=LOOP, country="US")
     assert (place.name, place.kind, place.lat) == ("Rickenbacker International Airport", "airport", 39.8138)
+    assert "map: Rickenbacker airport" not in asked(web)  # (it was found by its name already)
+
+
+async def test_an_area_that_people_have_a_name_for_has_an_airport_too() -> None:
+    twins = wiki_page("Minneapolis–Saint Paul", 44.95, -93.2, sort="city", about="Metropolitan area in Minnesota",
+                      country="US")
+    web = world("MSP", wiki=wikipedia(twins, leads={"Twin Cities": "Minneapolis–Saint Paul"}))
+    assert code_of(await Geo(fetcher(web)).geocode("Twin Cities airport", near=LOOP, country="US")) == "MSP"
+    assert "map: Twin Cities airport" not in asked(web)  # (the list has it by that name)
 
 
 async def test_the_airport_of_a_name_goes_before_the_town_when_the_town_has_none() -> None:
@@ -473,13 +571,13 @@ async def test_the_airport_of_a_name_goes_before_the_town_when_the_town_has_none
 
 async def test_a_province_is_not_meant_by_the_airport_of_a_town_of_its_name() -> None:
     """From New York "Ontario" is the province, and "Ontario airport" the one in California."""
-    toronto = om_row("Toronto", 43.7064, -79.3986, country_code="CA", country="Canada", admin1="Ontario",
-                     timezone="America/Toronto", population=2_600_000, feature_code="PPLA")
-    ontario = om_row("Ontario", 34.0633, -117.6509, admin1="California", population=175_265)
-    web = world("ONT", towns={"Ontario": [ontario], "Toronto": [toronto]}, wiki=wikipedia())
+    web = world("ONT", "YYZ", towns={"Ontario": [OM_ONTARIO], "Toronto": [OM_TORONTO]}, wiki=wikipedia())
     finder = Geo(fetcher(web))
     assert (await finder.geocode("Ontario", near=NEW_YORK, country="US")).name == "Toronto"
     assert code_of(await finder.geocode("Ontario airport", near=NEW_YORK, country="US")) == "ONT"
+    # To somebody in the province it is Toronto's.
+    ottawa = Place(name="Ottawa", lat=45.4112, lon=-75.6981, region="Ontario", country="Canada", country_code="CA")
+    assert code_of(await finder.geocode("Ontario airport", near=ottawa, country="CA")) == "YYZ"
 
 
 @pytest.mark.parametrize("words", ["Germany airport", "largest airport in Germany", "airport in Germany"])
@@ -490,7 +588,9 @@ async def test_the_airport_of_a_country_is_its_largest(words: str) -> None:
     berlin = om_row("Berlin", 52.5244, 13.4105, country_code="DE", country="Germany", admin1="State of Berlin",
                     timezone="Europe/Berlin", population=3_426_354, feature_code="PPLC")
     web = world("FRA", towns={"Germany": [germany], "Berlin": [berlin]}, wiki=wikipedia())
-    assert code_of(await Geo(fetcher(web)).geocode(words, near=LOOP, country="US")) == "FRA"
+    place = await Geo(fetcher(web)).geocode(words, near=LOOP, country="US")
+    # (Three others are enough, though the list has more of some size there.)
+    assert (code_of(place), [airports.read(other).code for other in place.others]) == ("FRA", ["MUC", "BER", "DUS"])
 
 
 async def test_the_terminal_that_was_named_stays_with_the_airport() -> None:
@@ -516,7 +616,7 @@ async def test_what_only_begins_like_an_airport_is_looked_up_like_any_other_name
 
 
 @pytest.mark.parametrize(("rest", "fits"), [
-    ("Virginia", True), ("VA", True), ("Dulles, VA 20166, USA", True), ("United States", True), ("US", True), ("USA", True),
+    ("Virginia", True), ("VA", True), ("Dulles, VA 20166", True), ("Dulles, 20166 USA", True), ("United States", True), ("US", True), ("USA", True),
     ("45045 Aviation Drive, Washington", True), ("Florida", False), ("FL", False), ("England", False), ("20166", False),
     ("", False),
 ])
@@ -544,6 +644,8 @@ async def test_an_airport_is_told_from_other_places_by_whoever_answers() -> None
     assert (place.kind, place.detail) == ("airport", "")
     assert geo._open_meteo_place(listed_there("ORD")).kind == "airport"
     assert geo._open_meteo_place(OM_PARIS).kind == "city"
+    for sort in ("AIRB", "AIRF", "AIRH", "AIRQ"):  # (air bases, airfields, a hospital's landing place, a field given up)
+        assert geo._open_meteo_place(listed_there("ORD", feature_code=sort)).kind != "airport"
     # Three letters by themselves lead to Wikipedia's article about the airport.
     article = wiki_page("O'Hare International Airport", 41.9786, -87.9048, sort="airport", about="Airport in Chicago",
                         country="US", dim=5000)
