@@ -998,9 +998,23 @@ def test_steps_are_put_into_plain_words() -> None:
     None, [], "Ok", {"code": "Ok"}, {"code": "Ok", "routes": []}, {"code": "Ok", "routes": ["fast"]},
     {"code": "Ok", "routes": [{"distance": "far", "duration": 10}]},
     {"code": "Ok", "routes": [{"distance": -5, "duration": 10}]}, {"code": "NoRoute", "routes": [{}]},
+    {"code": "Ok", "routes": [{"distance": 5, "duration": -10}]}, {"code": "Ok", "routes": [{"distance": 5}]},
+    {"code": "Ok", "routes": [{"distance": 4.2e7, "duration": 10}]},  # (more than once around the earth)
+    {"code": "Ok", "routes": [{"distance": 5, "duration": 1.1e7}]},
 ])
 def test_an_answer_without_a_route_is_none(answer: object) -> None:
     assert maps.read_route(answer, "drive") is None
+
+
+def test_a_step_without_a_length_adds_none() -> None:
+    """(Two lengths of a hundred digits and more add up to infinity, which no reply can write.)"""
+    steps = [osrm_step("depart", name="First Street", metres=100.0)]
+    for far in (-50.0, None, 1e308, 1e308, "far", float("nan")):
+        steps += [{**osrm_step("continue", "straight", "First Street"), "distance": far},
+                  {**osrm_step("notification", "straight", "Bay Ferry", mode="ferry"), "distance": far, "duration": far}]
+    route = maps.read_route(osrm_route(steps, metres=100.0, seconds=60.0), "walk")
+    assert route is not None and route.crossings and (route.crossing_metres, route.crossing_seconds) == (0.0, 0.0)
+    assert sum(step.metres for step in route.steps) == 100.0
 
 
 def test_a_route_without_steps_still_has_its_length() -> None:
@@ -1141,7 +1155,7 @@ def test_a_way_whose_lines_cannot_be_read_still_has_its_streets(line: object) ->
 def test_a_piece_without_a_length_adds_none() -> None:
     answer = direct_way([("First Street", 300.0, 0.0), *[("First Street", 50.0, 0.0)] * 4, ("Second Street", 200.0, 90.0)])
     pieces = answer["direct"][0]["legs"][0]["steps"]
-    for piece, far in zip(pieces[1:5], (-50.0, None, "far", float("nan")), strict=True):
+    for piece, far in zip(pieces[1:5], (-50.0, None, 1e308, float("nan")), strict=True):
         piece["distance"] = far
     route = maps.read_direct(answer, "walk")
     assert route is not None and route.steps == [

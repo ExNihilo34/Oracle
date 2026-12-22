@@ -87,6 +87,7 @@ MAX_LINES = 20  # lines of a long route: the turns that are told and the lines t
 EDGE_STEPS = 3  # of a long route: this many turns at its start and at its end are always told
 SHORT_PATHS_M = 40.0  # turns without a street name that together are shorter than this are a crossing
 CROSSINGS = ("ferry", "train")  # OSRM's ``mode`` of a step that is not driven
+WORLD_M, LONGEST_S = 4.1e7, 1e7  # no way is longer than the one around the earth, or takes four months
 # A way that takes no ferry is told instead of the one that does when it takes this much longer at
 # the most (a boat has to be waited for and paid, and the router knows neither) ...
 LONGER_SECONDS = 20 * 60.0
@@ -1069,6 +1070,12 @@ def _chosen(steps: list[Step]) -> list[Step]:
     return out
 
 
+def _part(value: object, most: float) -> float:
+    """How long a part of a way is, in metres or in seconds: 0 for nonsense."""
+    number = _number(value)
+    return number if number is not None and 0 < number <= most else 0.0
+
+
 def read_route(obj: object, mode: str) -> Route | None:
     """The way in an OSRM route answer (``steps=true``). None when it holds no route."""
     routes = obj.get("routes") if isinstance(obj, dict) and obj.get("code") == "Ok" else None
@@ -1086,7 +1093,7 @@ def _osrm_route(first: object, mode: str) -> Route | None:
     if not isinstance(first, dict):
         return None
     metres, seconds = _number(first.get("distance")), _number(first.get("duration"))
-    if metres is None or seconds is None or metres < 0 or seconds < 0:
+    if metres is None or seconds is None or not 0 <= metres <= WORLD_M or not 0 <= seconds <= LONGEST_S:
         return None
     route = Route(mode=mode, metres=metres, seconds=seconds)
     told: list[Step] = []
@@ -1102,12 +1109,12 @@ def _osrm_route(first: object, mode: str) -> Route | None:
         for step in leg.get("steps") if isinstance(leg.get("steps"), list) else ():
             if not isinstance(step, dict):
                 continue
-            length = max(0.0, _number(step.get("distance")) or 0.0)
+            length = _part(step.get("distance"), WORLD_M)
             how = step.get("mode")
             if how in CROSSINGS:
                 # Part of the way is not driven at all: the car goes on a ferry (or on a train
                 # through a tunnel), which has a timetable and a fare the router knows nothing of.
-                line, took = _road(step), max(0.0, _number(step.get("duration")) or 0.0)
+                line, took = _road(step), _part(step.get("duration"), LONGEST_S)
                 if told and told[-1].kind == how and told[-1].text == line:
                     told[-1] = replace(told[-1], metres=told[-1].metres + length, seconds=told[-1].seconds + took)
                 else:
@@ -1223,7 +1230,7 @@ def _stretches(steps: list[dict]) -> list[_Stretch]:
         name = re.sub(r"\s*;\s*", " / ", _one_line(step.get("streetName"), 80))
         if not any(letter.isalpha() for letter in name):
             name = ""  # ("5;7": the numbers of two platforms)
-        metres, line = max(0.0, _number(step.get("distance")) or 0.0), _line_of(step.get("polyline"))
+        metres, line = _part(step.get("distance"), WORLD_M), _line_of(step.get("polyline"))
         last = parts[-1] if parts else None
         if last is None or last.name != name:
             parts.append(_Stretch(name, metres, line))
@@ -1260,9 +1267,8 @@ def read_direct(obj: object, mode: str) -> Route | None:
     """The way without a timetable in an answer of Transitous (``directModes``); None when it has none."""
     way = next(iter(rows(obj.get("direct")) if isinstance(obj, dict) else ()), {})
     legs = rows(way.get("legs"))
-    seconds = _number(way.get("duration")) or 0.0
-    metres = sum(max(0.0, _number(leg.get("distance")) or 0.0) for leg in legs)
-    if not 0 < seconds < 1e7 or not 0 < metres < 4.1e7 or all(leg.get("mode") != DIRECT.get(mode) for leg in legs):
+    seconds, metres = _part(way.get("duration"), LONGEST_S), sum(_part(leg.get("distance"), WORLD_M) for leg in legs)
+    if not seconds or not metres or all(leg.get("mode") != DIRECT.get(mode) for leg in legs):
         return None
     streets = _stretches([step for leg in legs for step in rows(leg.get("steps"))])
     told: list[Step] = []
