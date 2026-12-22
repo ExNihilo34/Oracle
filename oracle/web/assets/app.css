@@ -2172,6 +2172,8 @@ ul, ol { margin: 0; padding: 0; }
   background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-md);
   font-family: var(--font-mono); font-size: var(--fs-12); line-height: 1.5; white-space: pre; tab-size: 4;
 }
+.step-diff.is-text { font-family: inherit; font-size: var(--fs-13); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.step-diff.is-text:focus-visible { box-shadow: var(--focus-ring); outline: none; }
 .step-diff > span { display: block; min-height: 1.5em; }
 .step-diff .d-add { color: var(--accent); background: var(--accent-subtle); }
 .step-diff .d-del { color: var(--danger); background: rgba(240, 122, 114, 0.1); }
@@ -2271,6 +2273,10 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 .provider-row .row-desc { margin-top: 0; color: var(--text); font-size: var(--fs-14); }
 .searx-row .row-control .input { width: 260px; }
 /* Settings → Tools → Live information (Oracle 3.4, ui/live.js): where Oracle thinks you are. */
+.google-steps { margin: var(--s2) 0 0; padding-left: 20px; }
+.google-steps li { margin: var(--s1) 0; }
+.google-buttons { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); }
+.google-key .row-control .input { width: 260px; }
 .live-place { margin-top: var(--s2); align-items: flex-start; color: var(--text); }
 .live-place .dot { margin-top: 7px; }
 .live-check { margin-top: var(--s2); }
@@ -2303,7 +2309,7 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
   .composer-bar .grow { min-width: var(--s1); }
   .msg-search { height: 36px; }
   .searx-row .row-control .input { width: 100%; }
-  .live-place-row .row-control .input { width: 100%; }
+  .live-place-row .row-control .input, .google-key .row-control .input { width: 100%; }
 }
 @media (pointer: coarse) {
   .step-head { min-height: 44px; }

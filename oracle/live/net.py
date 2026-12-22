@@ -15,7 +15,8 @@ now), "limit" (Oracle's own hourly limit), "notfound" (it answered: there is no 
 "failed" (anything else: too slow, a status or a body nobody expected).
 
 Every request carries Oracle's honest User-Agent (``websearch.HONEST_UA``) and nothing else
-that identifies the PC: no cookie, no account, no key. Requests go through
+that identifies the PC: no cookie, no account, no key (but for Google Maps, which is asked only
+once the owner entered a key of their own). Requests go through
 ``netguard.make_session`` and ``netguard.fetch``, so none can reach this PC, the home network
 or Tailscale, whatever a service answers.
 
@@ -93,6 +94,11 @@ SERVICES: dict[str, Service] = {s.id: s for s in (
     Service("zippopotam", "Zippopotam", pace=1.0, hourly=60),  # (a postal code's own point)
     Service("osrm", "OpenStreetMap routing", pace=1.1, hourly=120),
     Service("osrm-demo", "OSRM", pace=1.1, hourly=60),
+    # Buses, trains and ferries. (Its rules ask a program that needs more than 720 a day to get in
+    # touch first: 25 an hour can't come to that.)
+    Service("transitous", "Transitous", pace=1.0, hourly=25),
+    # Google Maps, only with the owner's own key (oracle.live.gmaps; it also counts by the month)
+    Service("google-maps", "Google Maps", pace=0.1, hourly=120, rest=5 * 60.0),
     # Where this PC is, from its internet address
     Service("ipwho", "ipwho.is", pace=1.0, hourly=30),
     Service("geojs", "GeoJS", pace=1.0, hourly=30),
@@ -198,7 +204,7 @@ class Fetcher:
                   accept: str = "application/json", headers: Mapping[str, str] | None = None,
                   timeout: float = DEFAULT_TIMEOUT, max_bytes: int = DEFAULT_MAX_BYTES,
                   ok: tuple[int, ...] = (200,), method: str = "GET",
-                  data: Mapping[str, str] | None = None) -> Answer:
+                  data: Mapping[str, str] | bytes | None = None) -> Answer:
         """One request to a service. ``ttl``: for how many seconds the answer may be given again
         without asking. ``ok``: the statuses that count as an answer (their body is returned).
         Raises ``LiveError``."""
@@ -209,7 +215,7 @@ class Fetcher:
         if params:
             pairs = [(k, str(v)) for k, v in params.items() if v is not None and v != ""]
             url = url + ("&" if "?" in url else "?") + urlencode(pairs)
-        key = (service_id, method, url, tuple(sorted((data or {}).items())))
+        key = (service_id, method, url, data if isinstance(data, bytes) else tuple(sorted((data or {}).items())))
         now = self._clock()
         if ttl > 0:
             cached = self._cache.get(key)
@@ -255,7 +261,7 @@ class Fetcher:
             self._last[service_id] = "failed"
             raise LiveError("failed", service_id, "not JSON") from None
 
-    async def _ask(self, service: Service, url: str, *, method: str, data: Mapping[str, str] | None, accept: str,
+    async def _ask(self, service: Service, url: str, *, method: str, data: Mapping[str, str] | bytes | None, accept: str,
                    headers: Mapping[str, str] | None, timeout: float, max_bytes: int,
                    ok: tuple[int, ...]) -> Answer:
         send = {"User-Agent": HONEST_UA, "Accept": accept, **(headers or {})}

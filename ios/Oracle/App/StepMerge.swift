@@ -25,13 +25,25 @@ enum StepMerge {
     static let codeAnswers: [(answer: String, label: String)] = [
         ("allow", "Run it"), ("deny", "Don’t run"),
     ]
+    /// The answers to a step that asks every time and is no program (Oracle 3.6: an email, an
+    /// event, a file for Google Drive).
+    static let onceAnswers: [(answer: String, label: String)] = [
+        ("allow", "Allow"), ("deny", "Don’t allow"),
+    ]
     /// What the person reads above those two buttons (the web app's words).
     static let codeCaution = "A program can read, change and delete files on the PC and use the internet. "
         + "Run it only if you trust what this reply is doing."
 
+    /// What an email, an event or a file is about, without the space the PC puts before each line.
+    static func askText(_ diff: String) -> String {
+        diff.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.hasPrefix(" ") ? String($0.dropFirst()) : String($0) }
+            .joined(separator: "\n")
+    }
+
     /// The buttons of a step that asks on the step itself.
     static func answers(for step: ToolStep) -> [(answer: String, label: String)] {
-        step.kind == "code" || step.askOnce ? codeAnswers : folderAnswers
+        step.kind == "code" ? codeAnswers : step.askOnce ? onceAnswers : folderAnswers
     }
 
     // MARK: Merging stream events

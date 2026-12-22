@@ -41,8 +41,8 @@ class ToolSpec:
 
     name: str
     description: str
-    parameters: dict  # JSON Schema: a flat object, at most six parameters (string / integer / enum only)
-    kind: str  # Step.kind: "search" | "page" | "files" | "folder" | "screen" | "chats" | "memory" | "code" | "reminder"
+    parameters: dict  # JSON Schema: a flat object, at most seven parameters (string / integer / enum only)
+    kind: str  # Step.kind: "search" | "page" | "files" | "folder" | "screen" | "chats" | "memory" | "code" | "reminder" ...
 
     def openai(self) -> dict:
         """The entry for the ``tools`` array of an OpenAI-style chat request."""

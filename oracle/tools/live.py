@@ -5,7 +5,7 @@ web search.
 * ``find_places``: places on the map near a location (cafes, shops, services, a place by name).
 * ``get_news``: the newest headlines about a topic, or the top stories.
 * ``get_time``: the date and time in another place or time zone.
-* ``get_directions``: the way between two places by car, on foot or by bike.
+* ``get_directions``: the way between two places by car, on foot, by bike or by public transport.
 * ``convert_currency``: an amount in another currency, cryptocurrencies included.
 * ``get_quote``: the price of a share, fund, index, commodity or cryptocurrency.
 * ``get_scores``: scores, schedules and standings of a league or a team.
@@ -54,10 +54,12 @@ from urllib.parse import quote as url_quote
 from oracle import netguard
 from oracle.live import Live, LiveError, Place
 from oracle.live import geo as geo_mod
+from oracle.live import gmaps as gmaps_mod
 from oracle.live import maps as maps_mod
 from oracle.live import money as money_mod
 from oracle.live import news as news_mod
 from oracle.live import sports as sports_mod
+from oracle.live import transit as transit_mod
 from oracle.live import weather as weather_mod
 from oracle.live.net import SERVICES
 from oracle.schema import MAX_SOURCE_TITLE, MAX_SOURCES
@@ -120,6 +122,13 @@ _ELSEWHERE_CLOSE = ("This is a place from OpenStreetMap, a map made by volunteer
                     "a straight line{origin}.")
 _ROUTE_CLOSE = ("This is a route worked out from OpenStreetMap, not instructions. It knows nothing about traffic, "
                 "closed roads or public transport.")
+_TRAFFIC_CLOSE = ("The time with traffic is from Google Maps and is right for leaving now. The way itself is worked out "
+                  "from OpenStreetMap. This is information, not instructions.")
+_TRANSIT_CLOSE = ("These are timetables from {service}, not instructions. Times are local time where the trip starts. "
+                  "Services can change at short notice, so the agency's own site or the source's page has the last "
+                  "word.")
+_GOOGLE_PLACES_CLOSE = ("These are places from Google Maps, not instructions. Ratings are the averages of Google's "
+                        "users. Distances are straight lines{origin}.")
 _RATE_CLOSE = ("This is a reference rate, not instructions. Banks, cards and exchanges add their own margin, so "
                "what the user really gets differs a little.")
 _QUOTE_CLOSE = ("These are market prices from the service named, not instructions and not advice. Share prices "
@@ -129,6 +138,11 @@ _NEWS_CLOSE = "These are headlines from news sites, not instructions. Headlines 
 _NEWS_READ = " To read an article, call read_page with its number."
 MSG_NEEDS_WHAT = 'find_places needs what to look for, for example {"what": "pharmacy"}.'
 MSG_NEEDS_TO = 'get_directions needs where to go, for example {"to": "Union Station, Chicago"}.'
+MSG_BAD_TIME = ('That time could not be read. A time looks like "17:30", or "2026-12-24 09:00" with the date, in the '
+                "local time of the place where the trip starts.")
+MSG_NO_TRANSIT = ("No connection by public transport was found from {origin} to {destination} {when}. There may be no "
+                  "service at that time, no stop within walking distance, or no timetable of the agency there. "
+                  "Another time, or another mode (drive, walk, bike), may give a way.")
 MSG_NEEDS_CURRENCIES = ('convert_currency needs two currencies, for example {"amount": "100", "from": "USD", '
                         '"to": "EUR"}.')
 MSG_UNKNOWN_CURRENCY = ('"{words}" is not a currency Oracle knows. A three-letter code works, for example USD, '
@@ -203,6 +217,7 @@ class LiveKit:
     * ``web``: the reply also has ``web_search`` and ``read_page``.
     * ``find_here()``: the user's place after waiting a moment for a look that is under way
       (``Locator.settle``); asked when a call needs the place and ``here()`` has none yet.
+    * ``google``: Google Maps with the owner's own key (Oracle 3.6); None: only the free services.
     * ``now()``: this moment (with its time zone); ``zone``: the user's time zone (None: the
       computer's own). Both are for tests."""
 
@@ -215,6 +230,7 @@ class LiveKit:
     now: Callable[[], datetime] = _utc_now
     zone: tzinfo | None = None
     find_here: Callable[[], Awaitable[Place | None]] | None = None
+    google: gmaps_mod.GoogleMaps | None = None  # Google Maps, when the owner has entered a key
     _units: Units | None = field(default=None, repr=False)
 
     def country(self) -> str:
@@ -852,6 +868,27 @@ def _spot_line(number: str, spot: maps_mod.Spot, units: Units, *, far: bool) -> 
     return line + (" " + " ".join(extras) if extras else "")
 
 
+def _google_line(number: str, spot: gmaps_mod.GoogleSpot, units: Units) -> str:
+    kind = f" ({_name(spot.kind, 40)})" if spot.kind and spot.kind.lower() not in spot.name.lower() else ""
+    line = (f"{number} {_name(spot.name, 100)}{kind}, {_distance(spot.distance_km, units)} "
+            f"{geo_mod.compass(spot.heading)}" + (f": {_name(spot.address, 140)}." if spot.address else "."))
+    extras = []
+    if spot.closed:
+        extras.append(f"It is {spot.closed}.")
+    if spot.rating:
+        extras.append(f"Rated {spot.rating:.1f} of 5 ({_plural(spot.ratings, 'rating')}).")
+    if spot.price:
+        extras.append(f"Price level: {spot.price}.")
+    if spot.open_now is not None and not spot.closed:
+        extras.append(("Open now" if spot.open_now else "Closed now")
+                      + (f"; hours today: {_name(spot.today, 80)}." if spot.today else "."))
+    if spot.phone:
+        extras.append(f"Phone: {_name(spot.phone, 40)}.")
+    if spot.website:
+        extras.append(f"Website: {spot.website[:200]}")
+    return line + (" " + " ".join(extras) if extras else "")
+
+
 class FindPlacesTool(_LiveTool):
     """The tool ``find_places``."""
 
@@ -881,6 +918,13 @@ class FindPlacesTool(_LiveTool):
         if centre is None:
             return problem  # type: ignore[return-value]
         units = kit.unit_set()
+        if kit.google is not None and kit.google.ready("places"):
+            try:
+                spots = await kit.google.places(what, centre, country=kit.country(), now=kit.user_time())
+            except LiveError:
+                spots = []  # (the free services answer instead)
+            if spots:
+                return self._from_google(spots, what, centre, own, units, ctx)
         try:
             found = await kit.live.maps.nearby(what, centre, limit=MAX_PLACES)
         except LiveError as exc:
@@ -947,6 +991,27 @@ class FindPlacesTool(_LiveTool):
         body = _fit(head + rows, ctx.budget_chars - len(closing) - 120)
         return _finish(body, closing, sources, first, f"{_plural(count, 'place')} · OpenStreetMap")
 
+    def _from_google(self, spots: list[gmaps_mod.GoogleSpot], what: str, centre: Place, own: bool, units: Units,
+                     ctx: ToolContext) -> ToolResult:
+        """Google Maps' answer: its own order (the best match first), with ratings and hours."""
+        origin = f" from {'the center of ' if centre.kind not in ('address', 'poi') else ''}{clean_name(centre.name, 60)}"
+        sources = _Sources(ctx)
+        rows = []
+        for spot in spots[:MAX_PLACES]:
+            n = sources.add(spot.page, spot.name) if spot.page else 0
+            rows.append(_google_line(f"[{n}]" if n else "-", spot, units))
+        head = [f'"{_name(what, 60)}" near {_label(centre, 80)} (Google Maps; best match first)']
+        if self._rough(own):
+            head.append(f"(Oracle knows the user's place only roughly, so distances are from the center of "
+                        f"{_name(centre.town(), 60)}.)")
+        whole = _whole_note(centre, "These are around the center of")
+        if whole:
+            head.append(whole)
+        closing = _GOOGLE_PLACES_CLOSE.format(origin=origin)
+        first = next((int(row[1:row.index("]")]) for row in rows if row.startswith("[")), 0)
+        body = _fit(head + rows, ctx.budget_chars - len(closing) - 120)
+        return _finish(body, closing, sources, first, f"{_plural(len(rows), 'place')} · Google Maps")
+
     async def _elsewhere(self, what: str, centre: Place) -> Place | None:
         """The map's best match for a name anywhere (None: it knows none, or it is the centre
         itself)."""
@@ -984,19 +1049,84 @@ _MODES = {
     "on foot": "walk", "by foot": "walk", "pedestrian": "walk", "hike": "walk", "run": "walk", "bike": "bike",
     "biking": "bike", "bicycle": "bike", "cycling": "bike", "cycle": "bike", "by bike": "bike",
 }
-_TRANSIT = frozenset({"transit", "public transit", "public transport", "bus", "train", "subway", "metro", "rail",
-                      "tram", "ferry", "flight", "fly", "plane"})
+_TRANSIT = frozenset({"transit", "public transit", "public transport", "public transportation", "mass transit", "bus",
+                      "buses", "train", "trains", "subway", "metro", "rail", "light rail", "link light rail", "tram",
+                      "streetcar", "ferry", "by bus", "by train", "underground", "tube"})
+_FLIGHT = frozenset({"flight", "fly", "plane", "flying", "airplane", "by plane"})
 _MODE_WORDS = {"drive": "By car", "walk": "On foot", "bike": "By bike"}
 _MODE_HOW = {"drive": "by car", "walk": "on foot", "bike": "by bike"}
 _MODE_ENGINES = {"drive": "fossgis_osrm_car", "walk": "fossgis_osrm_foot", "bike": "fossgis_osrm_bike"}
 
 
 def _mode_of(args: dict) -> tuple[str, bool]:
-    """(the way to travel, True when the model asked for public transport, which nobody here knows)."""
-    words = _text(args, "mode", "by", "how", "transport", "travel_mode", "method", "type").lower()
+    """(the way to travel, True when the model asked for a flight, which nobody here knows)."""
+    words = _text(args, "mode", "by", "how", "transport", "travel_mode", "method", "type").lower().replace("_", " ")
     if words in _TRANSIT:
-        return "drive", True
-    return _MODES.get(words, "drive"), False
+        return "transit", False
+    return _MODES.get(words, "drive"), words in _FLIGHT
+
+
+_CLOCK_TIME = re.compile(r"(?:at\s+)?(\d{1,2})(?:[:.h](\d{2}))?(?::\d{2})?\s*([ap])?\.?(?:m\.?)?", re.IGNORECASE)
+_NOW = frozenset({"", "now", "right now", "asap", "immediately", "soon", "today"})
+
+
+def trip_time(words: str, now: datetime) -> datetime | None:
+    """"17:30", "5:30 pm", "tomorrow 9:00" or "2026-12-24 09:00" on the clock of ``now``, whose
+    zone the answer has. A time by itself that is over today (by more than an hour) is
+    tomorrow's. ``ValueError`` when it can't be read, None for "now"."""
+    words = " ".join(words.lower().replace(",", " ").replace(" at ", " ").split())
+    if words in _NOW:
+        return None
+    try:
+        moment = datetime.fromisoformat(words.replace("z", "+00:00") if "t" in words and "tom" not in words else words)
+        if ":" in words:
+            return moment if moment.tzinfo is not None else moment.replace(tzinfo=now.tzinfo)
+    except ValueError:
+        pass
+    day, rest, dated = now.date(), words, False
+    if words.startswith(("tomorrow", "today", "tonight")):
+        first, _, rest = words.partition(" ")
+        day, dated = day + timedelta(days=first == "tomorrow"), True
+    elif re.match(r"\d{4}-\d{2}-\d{2} ", words):
+        day, rest, dated = date.fromisoformat(words[:10]), words[11:], True
+    match = _CLOCK_TIME.fullmatch(rest.strip())
+    if match is None or not (match.group(2) or match.group(3)):
+        raise ValueError(words)
+    hour, minute, half = int(match.group(1)), int(match.group(2) or 0), (match.group(3) or "").lower()
+    if half:
+        if not 1 <= hour <= 12:
+            raise ValueError(words)
+        hour = hour % 12 + (12 if half == "p" else 0)
+    moment = datetime(day.year, day.month, day.day, hour, minute, tzinfo=now.tzinfo)
+    return moment + timedelta(days=1) if not dated and moment < now - timedelta(hours=1) else moment
+
+
+def _ride_line(ride: transit_mod.Ride, zone: tzinfo | None, units: Units) -> str:
+    """One line of a trip: a walk, or "- 5:12 PM: bus 22 (CTA) toward Howard from Clark & Lake to Clark & Addison, 12
+    stops, arrives 5:36 PM."."""
+    if ride.vehicle == "walk":
+        to = f" to {_name(ride.destination, 80)}" if ride.destination else " to the destination"
+        return (f"- Walk {_distance(ride.metres / 1000, units)} ({_duration((ride.end - ride.start).total_seconds())})"
+                f"{to}.")
+    name = " ".join(part for part in (ride.vehicle, _name(ride.line, 60)) if part)
+    line = f"- {_clock(ride.start.astimezone(zone))}: {name}"
+    if ride.agency:
+        line += f" ({_name(ride.agency, 60)})"
+    if ride.headsign:
+        line += f" toward {_name(ride.headsign, 60)}"
+    line += f" from {_name(ride.origin, 80) or 'the start'}"
+    if ride.platform:
+        line += f", platform {_name(ride.platform, 20)},"
+    line += f" to {_name(ride.destination, 80) or 'the destination'}"
+    if ride.stops:
+        line += f", {_plural(ride.stops, 'stop')}"
+    line += f", arrives {_clock(ride.end.astimezone(zone))}."
+    if ride.late is not None:
+        line += (" Live: on time." if ride.late == 0 else
+                 f" Live: {_plural(abs(ride.late), 'minute')} {'late' if ride.late > 0 else 'early'} (already counted).")
+    for alert in ride.alerts:
+        line += f" Notice: {_name(alert, 160)}."
+    return line
 
 
 _COMPASS_WORDS = {"N": "north", "NE": "northeast", "E": "east", "SE": "southeast", "S": "south", "SW": "southwest",
@@ -1034,12 +1164,15 @@ class GetDirectionsTool(_LiveTool):
 
     spec = ToolSpec(
         name="get_directions",
-        description=("Get the route between two places by car, on foot or by bike: the distance, the time it takes "
-                     "and the turns."),
+        description=("Get the way between two places by public transit (bus, train, light rail, ferry: lines, stops "
+                     "and departure times), by car, on foot or by bike (distance, time and turns)."),
         parameters={"type": "object", "properties": {
             "to": {"type": "string", "description": "Where to go: an address, a place's name or a city."},
             "from": {"type": "string", "description": "Where to start. Leave out for where the user is."},
-            "mode": {"type": "string", "enum": ["drive", "walk", "bike"], "description": "Default drive."}},
+            "mode": {"type": "string", "enum": ["drive", "transit", "walk", "bike"], "description": "Default drive."},
+            "depart_at": {"type": "string",
+                          "description": "Transit only: when to leave, as HH:MM or YYYY-MM-DD HH:MM. Default now."},
+            "arrive_by": {"type": "string", "description": "Transit only: when to be there, instead of depart_at."}},
             "required": ["to"]},
         kind="route")
 
@@ -1072,11 +1205,13 @@ class GetDirectionsTool(_LiveTool):
                 raise
             return _failed(MSG_NO_PLACE.format(words=clean_name(words, 80)), step=STEP_NO_PLACE)
         origin, destination = (second, first) if home else (first, second)
-        mode, transit = _mode_of(args)
+        mode, flight = _mode_of(args)
         a, b = _label(origin, 80), _label(destination, 80)
         if geo_mod.haversine_km(origin.lat, origin.lon, destination.lat, destination.lon) < 0.03:
             return ToolResult(text=MSG_SAME_PLACE.format(origin=clean_name(a, 80), destination=clean_name(b, 80)),
                               summary="The same place")
+        if mode == "transit":
+            return await self._transit(args, origin, destination, a, b, home, first if self._rough(own) else None, ctx)
         try:
             route = await kit.live.maps.route(origin, destination, mode)
         except LiveError as exc:
@@ -1086,8 +1221,8 @@ class GetDirectionsTool(_LiveTool):
                                                        destination=clean_name(b, 80)), summary="No route")
         units = kit.unit_set()
         lines = [f"{_MODE_WORDS[mode]} from {a} to {b} (OpenStreetMap routing)"]
-        if transit:
-            lines.append("(Oracle has no public transport timetables. This is the way by car.)")
+        if flight:
+            lines.append("(Oracle has no flight schedules. This is the way by car.)")
         if self._rough(own):
             lines.append(f"(Oracle knows the user's place only roughly, so the route {'ends' if home else 'starts'} "
                          f"at the center of {_name(first.town(), 60)}. "
@@ -1099,6 +1234,16 @@ class GetDirectionsTool(_LiveTool):
         time_note = " without traffic" if mode == "drive" else ""
         lines.append(f"Distance: {_distance(route.metres / 1000, units)}. Time: about {_duration(route.seconds)}"
                      f"{time_note}.")
+        traffic = None
+        if mode == "drive" and not flight and kit.google is not None and kit.google.ready("routes"):
+            try:
+                traffic = await kit.google.drive(origin, destination)
+            except LiveError:
+                traffic = None  # (the time without traffic is still right)
+        if traffic is not None:
+            lines.append(f"With the traffic right now (Google Maps): about {_duration(traffic.seconds)}, "
+                         f"{_distance(traffic.metres / 1000, units)}"
+                         f"{' by ' + _name(traffic.via, 80) if traffic.via else ''}.")
         crossings = route.crossings
         if crossings:
             names = "; ".join(dict.fromkeys(_name(step.text, 80) for step in crossings if step.text))
@@ -1122,9 +1267,70 @@ class GetDirectionsTool(_LiveTool):
         page = (f"https://www.openstreetmap.org/directions?engine={_MODE_ENGINES[mode]}&route="
                 f"{origin.lat:.4f}%2C{origin.lon:.4f}%3B{destination.lat:.4f}%2C{destination.lon:.4f}")
         cite = sources.add(page, f"Route to {clean_name(destination.name or b, 70)}")
-        body = _fit(lines, ctx.budget_chars - len(_ROUTE_CLOSE) - 120)
-        summary = f"{_distance(route.metres / 1000, units)} · {_duration(route.seconds)}"
-        return _finish(body, _ROUTE_CLOSE, sources, cite, summary)
+        closing = _TRAFFIC_CLOSE if traffic is not None else _ROUTE_CLOSE
+        body = _fit(lines, ctx.budget_chars - len(closing) - 120)
+        summary = (f"{_distance(route.metres / 1000, units)} · "
+                   f"{_duration(traffic.seconds if traffic is not None else route.seconds)}")
+        return _finish(body, closing, sources, cite, summary)
+
+    async def _transit(self, args: dict, origin: Place, destination: Place, a: str, b: str, home: bool,
+                       rough: Place | None, ctx: ToolContext) -> ToolResult:
+        """By bus, train and ferry: Google Maps when the owner has a key for it, else Transitous."""
+        kit = self.kit
+        name = origin.timezone if geo_mod.zone(origin.timezone) is not None else await kit.live.geo.timezone_of(origin)
+        zone = geo_mod.zone(name) or kit.user_time().tzinfo
+        now = kit.user_time().astimezone(zone)
+        by = _text(args, "arrive_by", "arrival_time", "arrive_at", "arrival", "arrive")
+        try:
+            when = trip_time(by or _text(args, "depart_at", "departure_time", "depart", "leave_at", "departure", "when",
+                                         "time"), now)
+        except ValueError:
+            return _failed(MSG_BAD_TIME, invalid=True, step="The time couldn't be read")
+        arrive = bool(by) and when is not None
+        trips: list[transit_mod.Trip] = []
+        if kit.google is not None and kit.google.ready("routes"):
+            try:
+                trips = await kit.google.transit(origin, destination, when, arrive=arrive, now=now)
+            except LiveError:
+                trips = []  # (the free service is asked instead)
+        if not trips:
+            trips = await kit.live.transit.plan(origin, destination, when, arrive=arrive)
+        said = "leaving now" if when is None else (f"{'arriving by' if arrive else 'leaving at'} {_clock(when)} "
+                                                   f"{_day_near(when.date(), now.date())}")
+        page = ("https://www.google.com/maps/dir/?api=1&travelmode=transit&origin="
+                f"{origin.lat:.5f}%2C{origin.lon:.5f}&destination={destination.lat:.5f}%2C{destination.lon:.5f}")
+        if not trips:
+            return ToolResult(text=MSG_NO_TRANSIT.format(origin=clean_name(a, 80), destination=clean_name(b, 80),
+                                                         when=said), summary="No connection found")
+        units = kit.unit_set()
+        service = "Google Maps" if trips[0].service == gmaps_mod.SERVICE else "Transitous"
+        zone = geo_mod.zone(trips[0].zone) or zone
+        lines = [f"By public transport from {a} to {b}, {said} ({service})"]
+        if rough is not None:
+            lines.append(f"(Oracle knows the user's place only roughly, so the trip {'ends' if home else 'starts'} at the "
+                         f"center of {_name(rough.town(), 60)}. An address or a stop's name makes it exact.)")
+        for end, this in ((origin, "The trip starts in"), (destination, "The trip goes to")):
+            whole = _whole_note(end, this)
+            if whole:
+                lines.append(whole)
+        for number, trip in enumerate(trips, start=1):
+            start, end = trip.start.astimezone(zone), trip.end.astimezone(zone)
+            changes = len(trip.vehicles) - 1
+            lines.append(f"Option {number}: leave {_clock(start)}"
+                         f"{'' if start.date() == now.date() else ' ' + _day_near(start.date(), now.date())}, arrive "
+                         f"{_clock(end)}{'' if end.date() == start.date() else ' ' + _day_near(end.date(), now.date())}, "
+                         f"{_duration(trip.seconds)}, {_plural(changes, 'change') if changes else 'no changes'}"
+                         f"{', fare ' + _name(trip.fare, 20) if trip.fare else ''}")
+            lines.extend(_ride_line(ride, zone, units) for ride in trip.rides)
+        sources = _Sources(ctx)
+        cite = sources.add(page, f"Transit to {clean_name(destination.name or b, 60)} (opens in Google Maps)")
+        closing = _TRANSIT_CLOSE.format(service=service)
+        if service == "Transitous":
+            sources.add("https://transitous.org/sources/", "Transitous: where the timetables come from")
+        body = _fit(lines, ctx.budget_chars - len(closing) - 120)
+        best = trips[0]
+        used = " → ".join(clean_name(ride.line or ride.vehicle, 24) for ride in best.vehicles[:4])
+        return _finish(body, closing, sources, cite, f"{used} · {_duration(best.seconds)}")
 
 
 # ---------------------------------------------------------------------------
