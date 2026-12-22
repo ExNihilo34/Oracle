@@ -1157,7 +1157,7 @@ definitions take room). The user guide, with every service and what it is sent, 
 | Tool | Step `kind` | What it looks up | Asked of |
 |---|---|---|---|
 | `get_weather` | `"weather"` | The weather now, the next hours and up to 10 days, air quality, and official warnings in the United States. | Open-Meteo, the US National Weather Service |
-| `find_places` | `"places"` | Up to 8 places of a kind ("pharmacy"), of a kind narrowed down ("sushi restaurant") or by name ("Trader Joe's") around a point, nearest first. | OpenStreetMap's search (Nominatim), Photon |
+| `find_places` | `"places"` | Up to 8 places of a kind ("pharmacy"), of a kind narrowed down ("sushi restaurant") or by name ("Trader Joe's") around a point, nearest first. Of the places found by a name, the ones called exactly that come before the ones that only have the words in their name. | OpenStreetMap's search (Nominatim), Photon |
 | `get_news` | `"news"` | Up to 8 headlines about a topic, or the top stories of the user's country or of a section. | Bing News, Google News |
 | `get_time` | `"clock"` | The date and time in a place or a time zone, and the difference to the user's. | Worked out on the PC; the place search for a place |
 | `get_directions` | `"route"` | Distance, time and the turns by car, by bike or on foot. A ferry or a car train is told as such; turns along ways without a name are folded into one line; of a long way the start, the end, every crossing and the longest stretches are told. | OSRM (the routers of OpenStreetMap Germany; OSRM's own for a car) |
@@ -1166,11 +1166,15 @@ definitions take room). The user guide, with every service and what it is sent, 
 | `get_scores` | `"scores"` | Scores, schedules and standings of a league or a team. | ESPN |
 
 A tool that needs a place and is given none uses the user's place. A place in words goes
-through the place search (Open-Meteo, then Nominatim, then Photon). A postal code of digits gets
-its town from Open-Meteo and its own point from Nominatim, or from Zippopotam where Nominatim's
-point is missing or lies in another town. A state of the United States, a province of Canada, a
-state of Australia or a nation of the United Kingdom named by itself is answered by its largest
-city, and the result says so.
+through the place search (Open-Meteo, then Nominatim, then Photon). A name by itself that is no
+big town and nothing in the user's own area ("Central Park", "Yosemite", "Bali") is also looked
+up in Wikipedia, which gets the name and nothing else, and the best-known thing of that name is
+taken. A postal code of digits gets its town from Open-Meteo and its own point from Nominatim,
+or from Zippopotam where Nominatim's point is missing or lies in another town. The user's
+country is tried first (Puerto Rico and the other US territories count as the United States); a
+code found only in another country is answered, and the result says where it was found. A state
+of the United States, a province of Canada, a state of Australia or a nation of the United
+Kingdom named by itself is answered by its largest city, and the result says so.
 
 **Settings** (`GET` / `PUT /api/settings`):
 

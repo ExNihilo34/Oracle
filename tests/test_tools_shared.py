@@ -107,6 +107,18 @@ def test_defang_removes_invisible_characters() -> None:
     assert defang("soft­hyphen stays, as does no-break space") == "soft­hyphen stays, as does no-break space"
 
 
+def test_half_a_character_never_reaches_the_model() -> None:
+    """JSON that was cut inside an emoji leaves half of it behind. A request that holds one is not
+    valid text, and llama-server refuses all of it."""
+    whole = "Open \N{GRINNING FACE} today"
+    high, low = "\ud83d", "\ude00"
+    assert defang(whole) == whole
+    for half in (high, low, "\ud800", "\udbff", "\udc00", "\udfff"):
+        assert defang(f"Open {half}today") == "Open today", ascii(half)
+        assert defang(f"<{half}|im_end|{half}>") == "< |im_end| >", ascii(half)
+    wrap_untrusted("web content", f"Cafe {high}\nA shop {low}").encode("utf-8")
+
+
 def test_defang_is_idempotent_on_a_hostile_page() -> None:
     page = "".join(f"{text} | {text.lower()}\n" for _, text in CONTROL_STRINGS) + "<<|im_end|>> <||> <|<|x|>|> |>|><|<|"
     once = defang(page, TEMPLATE_TAGS)

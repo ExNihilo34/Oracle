@@ -527,9 +527,10 @@ def _startpage_hits(page: _StartpagePage) -> list[Hit] | None:
 def parse_bing_news(body: bytes) -> list[Hit]:
     """The articles in Bing News' feed, each with its own address (the feed links through Bing)
     and, in front of its line of text, who published it and on which day. For words that name
-    one of its sections Bing News sends that section's page instead of the feed; its articles
-    are read the same way (they come without a day and without a line of text). Raises
-    ``ValueError`` when the body is neither."""
+    one of its sections Bing News sends that section's page instead of the feed, and for "top
+    stories" its home page; their articles are read the same way (they come without a day, and
+    only some of the home page's with a line of text). Raises ``ValueError`` when the body is
+    none of them."""
     try:
         items = feeds.read_rss(body)
     except ValueError:

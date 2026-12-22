@@ -12,7 +12,7 @@ Just ask, the way you would ask a person. There is no switch per chat.
 | Ask about… | For example | You get |
 | --- | --- | --- |
 | **The weather** | "Do I need an umbrella tomorrow?", "weather in Tokyo this week" | Now, the next hours and up to ten days; official warnings in the United States; air quality |
-| **Places** | "a pharmacy near me", "sushi near Wrigley Field", "where is the nearest Costco?" | Up to eight places, the nearest first, with address, distance and direction, and opening hours, phone and website when the map has them |
+| **Places** | "a pharmacy near me", "sushi near Wrigley Field", "where is the nearest Costco?" | Up to eight places, the nearest first, with address, distance and direction, and opening hours, phone and website when the map has them. When you ask for a place by its name, the one called exactly that comes before places that only have the words in their name |
 | **Directions** | "how long is the drive to O'Hare?", "walk from Union Station to Navy Pier" | Distance, time and the turns, by car, on foot or by bike. A ferry on the way is named, with how long the crossing takes |
 | **The time** | "what time is it in Sydney?" | The date and time there, and how far ahead or behind that is |
 | **Currency** | "what is 250 dollars in yen?", "1 bitcoin in euros" | The amount at today's reference rate; cryptocurrencies at the price right now |
@@ -76,9 +76,13 @@ Five things to know:
   time, because Japan has one clock; for a country with several (the United States, Russia,
   Australia) the reply adds that other parts can differ.
 * **A name can belong to more than one place.** A town near you wins over a far one of the
-  same name, and a famous sight wins over a small far-away town ("Central Park" is the park in
-  New York, not the hamlet of that name in Washington State). To pick another one, add the
-  state or the country: "Paris, Texas".
+  same name. A name by itself that is no big town means what most people mean by it: "Central
+  Park" is the park in New York (not the hamlet of that name in Washington State), "Yosemite"
+  the national park, "Bali" the island, and "LA", "DC" and "Vegas" are Los Angeles, Washington
+  and Las Vegas. To find that out, Oracle asks Wikipedia what the name stands for and
+  OpenStreetMap how well known each thing of that name is. A thing of that name in your own
+  area still wins: for somebody in Chicago, "Hyde Park" is Chicago's. To pick another one, add
+  the town, the state or the country: "Paris, Texas".
 * **One location for every device.** Oracle runs on your computer, so "here" means where that
   computer is, also when you write from your phone somewhere else. The model is told when a
   message came from another device, so when you are out, say where you are. Your phone's GPS
@@ -102,8 +106,8 @@ Oracle's log.
 | Lookup | What is sent | To |
 | --- | --- | --- |
 | Weather | A point on the map, rounded to about a kilometer | [Open-Meteo](https://open-meteo.com) (forecast and air quality); for places in the United States also the [National Weather Service](https://www.weather.gov) (warnings) |
-| Finding a place you named | The words of the place: "Chicago", an address | Open-Meteo's place search; [OpenStreetMap's search](https://nominatim.openstreetmap.org) (Nominatim) for addresses, for sights, and as a second opinion on a name that could be a small town or a famous sight; then [Photon](https://photon.komoot.io) |
-| Finding a ZIP or postal code | The code and the two letters of your country ("60601", "us") | Open-Meteo's place search (the town and its time zone) and OpenStreetMap's search (the code's own point); [Zippopotam](https://www.zippopotam.us) when OpenStreetMap doesn't know the code or puts it in another town, and to confirm a US code that only OpenStreetMap lists |
+| Finding a place you named | The words of the place: "Chicago", an address. So that what is near you comes first, OpenStreetMap's search also gets a box about 300 km (190 miles) wide around you, whose middle is your place rounded to about 10 km, and Photon gets your place rounded to about a kilometer. Wikipedia gets the name and nothing else | Open-Meteo's place search; [OpenStreetMap's search](https://nominatim.openstreetmap.org) (Nominatim) for addresses and sights; then [Photon](https://photon.komoot.io). A name by itself that is no big town ("Central Park", "Yosemite", "Bali") is also asked of [Wikipedia](https://en.wikipedia.org), which says what the name stands for and where that is, and of OpenStreetMap's search, which shows how well known each thing of that name is |
+| Finding a ZIP or postal code | The code and the two letters of your country ("60601", "us"), or of the US territory a code belongs to ("00601", "pr"). A code your country doesn't have is asked once more without a country | Open-Meteo's place search (the town and its time zone) and OpenStreetMap's search (the code's own point); [Zippopotam](https://www.zippopotam.us) when OpenStreetMap doesn't know the code or puts it in another town, and to confirm a US code that only OpenStreetMap lists |
 | The name of the town at a point (for coordinates you type) | The point, rounded to about a kilometer | OpenStreetMap's search, Photon, BigDataCloud |
 | Places nearby | What to look for (the kind of place, or the name you asked for) and a point rounded to about 100 meters | OpenStreetMap's search, Photon |
 | Directions | The start and the end as exact points | [OSRM](https://project-osrm.org), run by the OpenStreetMap community in Germany; OSRM's own demo server when that one doesn't answer |
@@ -129,7 +133,9 @@ How Oracle behaves towards these services:
   for a while instead of asking twice, and leaves a service alone for 15 to 30 minutes after
   that service turned it away. It never tries again in disguise.
 * The map data is © OpenStreetMap contributors; postal code points from Zippopotam come from
-  GeoNames. Each result names its source, and the numbered sources under a reply open it.
+  GeoNames. From Wikipedia Oracle reads only which article a name leads to, the line that
+  says what it is about, and its point on the map. Each result names its source, and the
+  numbered sources under a reply open it.
 * The two news services offer their feeds for personal, non-commercial use. Oracle asks them
   only when you ask for news.
 
@@ -191,10 +197,16 @@ These can only be changed on the computer that runs Oracle, not from a phone.
   the way out is a SearXNG of your own: a free search program you run yourself, whose address
   goes into **Settings → Tools**. Oracle then asks it before anything else.
 * **A ZIP code gives the wrong town.** Add the country or the state ("60601, USA"), or type
-  the town's name. A code of digits alone is looked for in your own country first. A US ZIP
-  code that doesn't exist is reported as not found.
-* **A name gives the wrong place.** Add the state or the country ("Springfield, Missouri",
-  "Georgia, USA"), or name a town in place of a state or a country.
+  the town's name. A code of digits alone is looked for in your own country first. The ZIP
+  codes of Puerto Rico, the US Virgin Islands, Guam, American Samoa and the Northern Mariana
+  Islands count as codes of the United States. A code your country doesn't have is looked for
+  in other countries, and the answer then says where it was found ("There is no postal code
+  12346 in the user's own country. This is 12346 in Ukraine"), because a mistyped code is the
+  likelier reason. A US ZIP code that doesn't exist anywhere is reported as not found.
+* **A name gives the wrong place.** Add the town, the state or the country ("Hyde Park,
+  London", "Springfield, Missouri", "Georgia, USA"), or name a town in place of a state or a
+  country. A famous name by itself means the famous place, unless something of that name is
+  in your own area.
 
 For developers: the HTTP side is in [API.md](API.md#live-information-34), the modules in
 [dev/MODULES.md](dev/MODULES.md).

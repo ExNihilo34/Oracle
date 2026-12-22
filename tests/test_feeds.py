@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from oracle.feeds import MAX_FEED_BYTES, MAX_ITEMS, FeedItem, bing_target, read_bing_page, read_rss, web_address
-from tests.fakes_live import bing_card, bing_page
+from tests.fakes_live import bing_card, bing_home_card, bing_home_page, bing_page
 
 
 def feed(items: str, *, head: str = '<?xml version="1.0" encoding="utf-8"?>') -> bytes:
@@ -234,3 +234,120 @@ def test_a_broken_page_gives_what_could_be_read() -> None:
     whole = bing_page(bing_card("First", "https://news.example.com/1"), bing_card("Second", "https://news.example.com/2"))
     cut = whole[: whole.index(b"Second") + 3]
     assert [item.title for item in read_bing_page(cut)] == ["First"]
+
+
+# ---------------------------------------------------------------------------
+# read_bing_page: the home page (what "top stories" gets)
+# ---------------------------------------------------------------------------
+
+
+def test_bings_home_page_gives_each_article_with_its_publisher_its_age_and_its_sentence() -> None:
+    """What a real PC showed (December 2026): asked for "top stories", Bing News sends its home
+    page, whose cards are links to the articles with everything else written inside them."""
+    page = bing_home_page(
+        bing_home_card("Markets close higher & calmer", "https://news.example.com/2026/markets?a=1&b=2",
+                       source="Example News & Views", age="38m"),
+        bing_home_card("A “quoted” headline", "https://magazine.example.org/quoted", source="Example Magazine",
+                       age="2d"),
+        bing_home_card("No age on this one", "https://blog.example.io/undated", source="", age=""),
+        listed=(bing_home_card("The port reopens", "https://herald.example.org/port", source="Coast Herald", age="5h",
+                               text="Ships were let in again on Sunday after two days of <storm> & swell."),))
+    assert read_bing_page(page) == [
+        FeedItem(title="Markets close higher & calmer", link="https://news.example.com/2026/markets?a=1&b=2",
+                 source="Example News & Views", age_minutes=38),
+        FeedItem(title="A “quoted” headline", link="https://magazine.example.org/quoted", source="Example Magazine",
+                 age_minutes=2 * 24 * 60),
+        FeedItem(title="No age on this one", link="https://blog.example.io/undated"),
+        FeedItem(title="The port reopens", link="https://herald.example.org/port", source="Coast Herald",
+                 description="Ships were let in again on Sunday after two days of <storm> & swell.", age_minutes=300),
+    ]
+    with pytest.raises(ValueError, match="not a feed"):
+        read_rss(page)
+
+
+@pytest.mark.parametrize(("line", "minutes"), [
+    ("1h", 60), ("31m", 31), ("1d", 1440), ("11 h", 660), ("999d", 999 * 1440),
+    ("", -1), ("yesterday", -1), ("2 hours ago", -1), ("3 min read", -1), ("1234h", -1), ("2.5h", -1), ("h", -1),
+])
+def test_the_age_on_a_home_page_card_is_the_short_one_after_the_dot(line: str, minutes: int) -> None:
+    (item,) = read_bing_page(bing_home_page(bing_home_card("A story", "https://news.example.com/a", age=line)))
+    assert item.age_minutes == minutes
+
+
+def test_a_publishers_name_is_never_taken_for_an_age() -> None:
+    card = bing_home_card("A story", "https://news.example.com/a", source="News 24h", age="")
+    (item,) = read_bing_page(bing_home_page(card))
+    assert (item.source, item.age_minutes) == ("News 24h", -1)
+
+
+def test_what_a_home_page_card_does_not_say_in_a_title_is_read_from_its_text() -> None:
+    """The headline and the publisher stand twice in a card, as a title and as text: when the
+    title is missing the text counts, with its line breaks and runs of spaces closed up."""
+    card = ('<a class="news_fbwcard wimg nosnp" target="_blank" href="https://news.example.com/a"><div class="citm_cap">'
+            '<cite><span class="na_footer_name">Example News</span><span class="b_secondaryText">&nbsp;&#0183;&#32;3h'
+            '</span></cite><div class="na_t news_title" tabindex="-1">A  story\n told   in text</div>'
+            '<div class="news_snpt">One sentence of it.</div></div></a>')
+    assert read_bing_page(bing_home_page(card)) == [FeedItem(
+        title="A story told in text", link="https://news.example.com/a", source="Example News",
+        description="One sentence of it.", age_minutes=180)]
+
+
+def test_only_a_link_with_an_address_and_a_headline_is_an_article_of_the_home_page() -> None:
+    real = bing_home_card("A story", "https://news.example.com/a")
+    page = bing_home_page(
+        real,
+        bing_home_card("", "https://news.example.com/no-headline"),
+        bing_home_card("No address", ""),
+        '<a class="other_card" href="https://ads.example.com/c"><div class="news_title" title="Not a news card">x</div></a>',
+        '<div class="news_fbwcard" href="https://news.example.com/d"><div class="news_title" title="Not a link">x</div>'
+        "</div>",
+        '<div class="news_title" title="A headline outside every card">x</div>')
+    assert [item.title for item in read_bing_page(page)] == ["A story"]
+
+
+def test_a_home_page_card_ends_where_the_next_link_begins() -> None:
+    """A link cannot hold a link: when a card's end is missing, the next link ends it, so one
+    card never takes the headline of another."""
+    first = bing_home_card("First", "https://news.example.com/1")
+    second = bing_home_card("Second", "https://news.example.com/2")
+    page = bing_home_page(first[: first.index('<div class="na_t news_title"')], second)
+    assert [(item.title, item.link) for item in read_bing_page(page)] == [("Second", "https://news.example.com/2")]
+
+
+def test_the_home_page_is_read_up_to_the_limit_of_articles() -> None:
+    page = bing_home_page(*(bing_home_card(f"Story {n}", f"https://news.example.com/{n}")
+                            for n in range(MAX_ITEMS + 5)))
+    got = read_bing_page(page)
+    assert len(got) == MAX_ITEMS and got[-1].title == f"Story {MAX_ITEMS - 1}"
+
+
+def test_a_home_page_that_only_names_the_cards_in_its_styles_is_not_read() -> None:
+    with pytest.raises(ValueError, match="not a news page"):
+        read_bing_page(bing_home_page())
+    with pytest.raises(ValueError, match="not a news page"):
+        read_bing_page(b'<a class="news_fbwcard" href="https://news.example.com/a">a card that says nothing</a>')
+
+
+def test_a_home_page_cut_in_the_middle_gives_what_could_be_read() -> None:
+    whole = bing_home_page(bing_home_card("First", "https://news.example.com/1"),
+                           bing_home_card("Second", "https://news.example.com/2", text="A sentence that is cut."))
+    assert [item.title for item in read_bing_page(whole[: whole.index(b"Second") + 3])] == ["First"]
+    # (Cut after the headline: the card counts with what it had.)
+    (first, second) = read_bing_page(whole[: whole.index(b"A sentence") + 30])
+    assert (second.title, second.link, second.description) == ("Second", "https://news.example.com/2",
+                                                                "A sentence that is cut.")
+
+
+def test_a_page_with_cards_of_both_kinds_gives_them_all_in_its_order() -> None:
+    page = bing_home_page(bing_home_card("From the front", "https://news.example.com/f", age="3h")) \
+        + bing_page(bing_card("From the section", "https://news.example.com/s", age="2h"),
+                    bing_home_card("Another from the front", "https://news.example.com/g", age="4h"))
+    assert [(item.title, item.age_minutes) for item in read_bing_page(page)] == [
+        ("From the front", 180), ("From the section", 120), ("Another from the front", 240)]
+
+
+def test_a_link_inside_a_sections_card_is_part_of_that_card() -> None:
+    inner = bing_home_card("The same story, as a link", "https://news.example.com/s", age="9h")
+    card = bing_card("From the section", "https://news.example.com/s", age="2h")
+    page = bing_page(card[: -len("</div>")] + inner + "</div>")
+    assert [(item.title, item.age_minutes) for item in read_bing_page(page)] == [("From the section", 120)]

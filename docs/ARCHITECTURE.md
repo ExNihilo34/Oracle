@@ -403,10 +403,11 @@ sent; docs/API.md ("Live information (3.4)") has the settings, the routes and th
   12,000 tokens of context (under 16,000 only the first four), and the setting `liveInfo`. No
   switch in the chat. A reply with only these tools stays an ordinary reply.
 * **The services** (`oracle/live/`): Open-Meteo and the US National Weather Service (weather),
-  OpenStreetMap's Nominatim and Photon (places and place names), Zippopotam (a postal code's
-  own point), OSRM (routes), Frankfurter, ExchangeRate-API, Coinbase, CoinGecko and Yahoo
-  Finance (money), ESPN (scores), Bing News and Google News (headlines). None needs a key or an
-  account. Each kind of lookup has a second service behind the first where one exists.
+  OpenStreetMap's Nominatim and Photon (places and place names), Wikipedia (what a name by
+  itself stands for: "Central Park", "Yosemite"), Zippopotam (a postal code's own point), OSRM
+  (routes), Frankfurter, ExchangeRate-API, Coinbase, CoinGecko and Yahoo Finance (money), ESPN
+  (scores), Bing News and Google News (headlines). None needs a key or an account. Each kind of
+  lookup has a second service behind the first where one exists.
 * **One door** (`oracle/live/net.py`): every request goes through one `Fetcher` with a pause
   between requests, an hourly limit per service, a rest after a refusal and a short memory of
   answers. It connects through `netguard`, so a service's answer can never send Oracle to this

@@ -51,6 +51,13 @@ async def test_a_request_carries_the_honest_name_and_nothing_else() -> None:
     assert live.last("open-meteo") == "ok" and live.last("nws") == ""
 
 
+async def test_half_a_character_in_the_words_asked_is_no_reason_to_break() -> None:
+    web = FakeNet().on(URL, {"ok": True})
+    answer = await fetcher(web).get("open-meteo", URL, params={"q": "caf\u00e9 \ud83d"})
+    assert answer.json() == {"ok": True}
+    assert web.requests[0]["query"] == {"q": "caf\u00e9 ?"}
+
+
 async def test_parameters_join_an_address_that_already_has_some() -> None:
     web = FakeNet().on(URL, {})
     await fetcher(web).get("open-meteo", URL + "?a=1", params={"b": "two words"}, accept="text/plain",

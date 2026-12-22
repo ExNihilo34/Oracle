@@ -161,7 +161,8 @@ test('the words name the computer Oracle runs on, and every service a lookup can
   const ids = [...net.matchAll(/Service\("([a-z-]+)", "([^"]+)"/g)].map((m) => m[1]);
   assert.ok(ids.length >= 20, 'the list of services was read');
   const named = { 'open-meteo': 'Open-Meteo', nws: 'US National Weather Service', nominatim: 'OpenStreetMap',
-    photon: 'Photon', zippopotam: 'Zippopotam', osrm: 'OSRM', 'osrm-demo': 'OSRM', ipwho: 'ipwho.is', geojs: 'GeoJS',
+    photon: 'Photon', wikipedia: 'Wikipedia', zippopotam: 'Zippopotam', osrm: 'OSRM', 'osrm-demo': 'OSRM',
+    ipwho: 'ipwho.is', geojs: 'GeoJS',
     'ipapi-is': 'ipapi.is',
     ifconfig: 'ifconfig.co', ipinfo: 'ipinfo.io', bigdatacloud: 'BigDataCloud', frankfurter: 'Frankfurter',
     'er-api': 'ExchangeRate-API', coinbase: 'Coinbase', coingecko: 'CoinGecko', yahoo: 'Yahoo Finance',

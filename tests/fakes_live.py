@@ -174,6 +174,56 @@ def photon_feature(name: str, lat: float, lon: float, *, sort: str = "city", **p
     return {"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]}, "properties": properties}
 
 
+def wiki_page(title: str, lat: float | None = None, lon: float | None = None, *, about: str = "",
+              sort: str = "landmark", dim: int = 1000, country: str = "", globe: str = "earth",
+              several: bool = False) -> dict[str, Any]:
+    """One article as Wikipedia's API tells of it (``action=query`` with ``formatversion=2``):
+    its point when it has one (``sort``: what kind of thing; ``dim``: how many metres across),
+    the line that says what it is about, and ``several`` for a page that lists the things a
+    name stands for."""
+    page: dict[str, Any] = {"pageid": sum(map(ord, title)), "ns": 0, "title": title}
+    if lat is not None and lon is not None:
+        spot: dict[str, Any] = {"lat": lat, "lon": lon, "primary": True, "dim": str(dim), "globe": globe}
+        if sort:
+            spot["type"] = sort
+        if country:
+            spot["country"] = country
+        page["coordinates"] = [spot]
+    if several:
+        page["pageprops"] = {"disambiguation": ""}
+        about = about or "Topics referred to by the same term"
+    if about:
+        page.update(description=about, descriptionsource="local")
+    return page
+
+
+def wikipedia(*pages: dict[str, Any], leads: dict[str, str] | None = None) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """An answer for ``FakeNet.on``: what Wikipedia says about the titles a request asks for.
+    These articles, and a missing page for any other title. As the real one does, it writes a
+    title's first letter large ("central park" is "Central park" to it) and follows ``leads``:
+    titles that lead on to another article ("LA" to "Los Angeles")."""
+    known = {page["title"]: page for page in pages}
+
+    def answer(request: dict[str, Any]) -> dict[str, Any]:
+        normalized, redirects, found = [], [], {}
+        for asked in request["query"].get("titles", "").split("|"):
+            name = asked[:1].upper() + asked[1:]
+            if name != asked:
+                normalized.append({"fromencoded": False, "from": asked, "to": name})
+            title = (leads or {}).get(name, name)
+            if title != name:
+                redirects.append({"from": name, "to": title})
+            found[title] = known.get(title, {"ns": 0, "title": title, "missing": True})
+        query: dict[str, Any] = {"pages": list(found.values())}
+        if normalized:
+            query["normalized"] = normalized
+        if redirects:
+            query["redirects"] = redirects
+        return {"batchcomplete": True, "query": query}
+
+    return answer
+
+
 # What the five services that tell where an internet address is send (203.0.113.7 is an address
 # reserved for examples).
 IP_ANSWERS: dict[str, dict[str, Any]] = {
@@ -582,6 +632,50 @@ def bing_page(*cards: str, words: str = "business news") -> bytes:
             + '<div class="rns_card vnext-card" data-title="A card of another kind" data-url="">'
             '<span tabindex="0" aria-label="3d">3d</span></div>'
             '<div class="rms_iac" data-title="Not an article" data-class="rms_img"></div></div>').encode()
+
+
+def bing_home_card(title: str, url: str, *, source: str = "Example News", age: str = "1h", text: str = "") -> str:
+    """One article as Bing News' home page writes it (what it sends in place of its feed for
+    "top stories" and "headlines"): a link to the article itself, and inside it a picture, the
+    publisher with the article's age after a dot, the headline and, on some cards, a sentence of
+    the article."""
+    name, link, by = html_escape(title, quote=True), html_escape(url, quote=True), html_escape(source, quote=True)
+    dated = f'<span class="b_secondaryText">&nbsp;&#0183;&#32;{escape(age)}</span>' if age else ""
+    logo = ('<div class="rms_iac" style="height:16px;line-height:16px;width:16px;" '
+            f'data-title="{by}" data-width="16" data-height="16" data-data-priority="2" data-class="pubimg rms_img" '
+            'data-src="https://www.bing.com/th?id=ODF.x&amp;pid=news&amp;w=16&amp;h=16"></div>')
+    cite = f'<cite title="{by}"><span class="na_footer_name">{escape(source)}</span>{dated}</cite>'
+    sentence = f'<div class="news_snpt" title="{html_escape(text, quote=True)}">{escape(text)}</div>' if text else ""
+    return (f'<a class="news_fbwcard wimg{"" if text else " nosnp"}" target="_blank" href="{link}" '
+            'h="ID=news,5001.1"><div class="citm_img" tabindex="-1"><div class="citm_img_inner">'
+            f'<img title="{name}" width="300" height="200" src="/th?id=OVFT.x&amp;pid=News"/></div></div>'
+            '<div class="citm_cap"><div class="citm_t"><div class="news_footer ns_pub_area morespace">'
+            f'<div class="publogo nowrap" data-priority="2">{logo}{cite if source or age else ""}</div></div>'
+            f'<div class="na_t news_title" tabindex="-1" title="{name}">{escape(title)}</div></div>{sentence}'
+            '<div class="news_eae_container b_hide VNextCard" data-src="/news/eae?x=1" data-iid="" '
+            'data-type="VNextCard"\n        data-source="VERPBrowse"></div></div></a>')
+
+
+def bing_home_page(*cards: str, listed: tuple[str, ...] = ()) -> bytes:
+    """Bing News' home page, as a program gets it: the first articles two to a slide in a row of
+    slides, the ``listed`` ones below, each in a wrapper that carries the headline again. The
+    styles and a script around them name the section pages' cards without holding one."""
+    slides = "".join('<div class="slide" data-dataurl data-rinterval data-appns="news" data-k="5258.1"  data-tag '
+                     f'style tabindex data-mini role="listitem"><div class="news-hl-col">{"".join(cards[at:at + 2])}'
+                     "</div></div>" for at in range(0, len(cards), 2))
+    below = "".join('<div class="rns_card vnext-card"\n            url="https://news.example.com/again" '
+                    'data-priority="2" data-title="The headline once more"><div class="na_card_wrp rns_card_wrp" '
+                    f'data-priority="">{card}</div></div>' for card in listed)
+    return ('<script type="text/javascript" nonce="bm9uY2U=" >"use strict";//<![CDATA[\r\n_G.BCT=new Date;\r\n'
+            '//]]></script><style type="text/css">.news-card{margin:0}.news-card .title{color:#111}'
+            ".news_fbwcard{display:block}</style>"
+            '<div class="b_slidesContainer"><div class="b_viewport"><div class="b_slidebar" role="list" '
+            f'aria-label="Top stories">{slides}</div></div></div>{below}'
+            '<h2 class=" feed-main-title more-newsTitle b_hide">More news</h2><div class="mainfeed"></div>'
+            '<div class="news_nomore b_hide"></div>'
+            '<script type="text/javascript">var cards=document.querySelectorAll(".news-card");</script>'
+            '<footer class="b_footer"><div><ul><li><a href="/privacy">Privacy</a></li></ul></div></footer>'
+            "</body></html>").encode()
 
 
 def google_feed(*items: str, title: str = "Top stories - Google News") -> bytes:
