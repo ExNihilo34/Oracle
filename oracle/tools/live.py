@@ -268,8 +268,12 @@ def _text(args: Any, *names: str) -> str:
         value = args.get(name)
         if isinstance(value, (list, tuple)):
             value = next((v for v in value if isinstance(v, (str, int, float)) and not isinstance(v, bool)), None)
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                continue  # (Python's JSON reads NaN and Infinity, and neither is a word)
+            value = int(value) if value.is_integer() else value
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            value = str(int(value)) if float(value).is_integer() else str(value)
+            value = str(value)
         if isinstance(value, str) and value.strip():
             return " ".join(value.split())[:300]
     return ""
@@ -654,7 +658,7 @@ _SOON = re.compile(r"\b(?:week|weekend|7|seven|next|long|extended|10|ten|monday|
 def _days_of(args: dict) -> int:
     for name in ("days", "forecast_days", "day", "num_days", "when", "date", "period"):
         value = args.get(name)
-        if isinstance(value, bool):
+        if isinstance(value, bool) or (isinstance(value, float) and not math.isfinite(value)):
             continue
         if isinstance(value, (int, float)):
             return max(1, min(int(value), weather_mod.MAX_DAYS))
@@ -1541,7 +1545,7 @@ class GetQuoteTool(_LiveTool):
                 page = f"https://www.coinbase.com/converter/{coin.lower()}/{(money or 'usd').lower()}"
                 title = f"{quote.symbol} on Coinbase"
             else:
-                page = f"https://finance.yahoo.com/quote/{url_quote(quote.symbol, safe='')}"
+                page = f"https://finance.yahoo.com/quote/{url_quote(quote.symbol, safe='', errors='replace')}"
                 title = f"{quote.symbol} on Yahoo Finance"
             n = sources.add(page, title)
             cite = cite or n

@@ -126,7 +126,7 @@ def test_a_saved_place_is_read_with_care() -> None:
 @pytest.mark.parametrize(("given", "sent"), [
     ("  Chicago,\n Illinois. ", "Chicago, Illinois"), (["Chicago", "Paris"], "Chicago"), ([], ""), (60601, "60601"),
     (None, ""), (True, ""), ({"city": "Chicago"}, ""), ("Chicago\x00Illinois", "Chicago Illinois"),
-    (";Paris;", "Paris"),
+    (";Paris;", "Paris"), ("Paris \ud83d", "Paris"),  # (half an emoji)
     # Quotation marks around the words are not part of the name; an apostrophe that belongs to it is.
     ('"Central Park, New York"', "Central Park, New York"), ("“Big Ben, London”.", "Big Ben, London"),
     ("'Yosemite'", "Yosemite"), ("‘60601’", "60601"), ("`Paris`", "Paris"), ("«Paris»", "Paris"),
@@ -1342,6 +1342,13 @@ def test_how_well_known_a_thing_must_be() -> None:
     assert geo._famous([], {"yosemite"}, None, exact=False, confirm=False) == (None, False)
 
 
+async def test_a_row_with_an_impossible_number_is_left_out() -> None:
+    absurd = om_row("Chicago", 10 ** 400, -87.65, admin1="Illinois", population=10 ** 400)
+    web = cities({"Chicago": [absurd, {**OM_CHICAGO, "elevation": -(10 ** 400)}]})
+    place = await Geo(fetcher(web)).geocode("Chicago", country="US")
+    assert (place.name, place.lat, place.lon) == ("Chicago", *CHICAGO)
+
+
 # -- postal codes ---------------------------------------------------------------
 
 UPTOWN = (41.9742, -87.6625)  # the code 60640, 11 km north of the centre of Chicago
@@ -1353,6 +1360,17 @@ def chicago_codes(*codes: str) -> FakeNet:
     """An internet where Open-Meteo knows these codes as Chicago's, and nobody else is there."""
     town = om_row("Chicago", *CHICAGO, admin1="Illinois", population=2_720_546, postcodes=codes)
     return cities({code: [town] for code in codes})
+
+
+@pytest.mark.parametrize("codes", [60640, 6.5, "60640", {"60640": True}, None, True, [None, 60640], [["60640"]]])
+async def test_postal_codes_in_an_unexpected_shape_are_no_postal_codes(codes: object) -> None:
+    town = {**om_row("Chicago", *CHICAGO, admin1="Illinois", population=2_720_546), "postcodes": codes}
+    places = Geo(fetcher(cities({"60640": [town], "Chicago": [town]})))
+    for words in ("60640", "Chicago, 60640"):
+        with pytest.raises(LiveError) as nobody:
+            await places.geocode(words, country="US")
+        assert nobody.value.kind == "notfound"
+    assert (await places.geocode("Chicago, Illinois")).label() == "Chicago, Illinois, United States"
 
 
 async def test_a_postal_code_gets_its_town_from_open_meteo_and_its_own_point_from_the_map() -> None:
@@ -2299,9 +2317,13 @@ async def test_rows_of_the_map_are_read_by_what_they_are() -> None:
     assert (geo.nominatim_place(street).kind, geo.nominatim_place(street).name) == ("address", "North Example Street")
     read = geo.nominatim_place(house)
     assert (read.name, read.locality, read.kind, read.detail) == ("12 North Example Street", "Oak Park", "address", "")
-    for odd in (None, "row", {}, {"lat": "1", "lon": "x"}, {"lat": "0", "lon": "0", "name": "Null Island"},
-                {"lat": "41.9", "lon": "-87.6"}):
-        assert geo.nominatim_place(odd) is None
+    # A row without a name, a street or a town goes by the start of its full name.
+    point = {"lat": "41.9", "lon": "-87.6"}
+    assert geo.nominatim_place({**point, "display_name": "Example  Pier , Lake Shore, Illinois"}).name == "Example Pier"
+    for odd in (None, "row", {}, {"lat": "1", "lon": "x"}, {"lat": "0", "lon": "0", "name": "Null Island"}, point,
+                {**point, "display_name": float("inf")}, {**point, "display_name": 91},
+                {**point, "display_name": ["Example Pier"]}):
+        assert geo.nominatim_place(odd) is None, odd
     city = geo.photon_place(photon_feature("Chicago", *CHICAGO))
     assert city == Place(name="Chicago", lat=41.8781, lon=-87.6298, region="Illinois", country="United States",
                          country_code="US", source="photon")

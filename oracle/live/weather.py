@@ -474,7 +474,8 @@ def read_nws_alerts(obj: object) -> list[Alert]:
         ends = ends if isinstance(ends, str) and _moment(ends) is not None else ""
         description = props.get("description") if isinstance(props.get("description"), str) else ""
         what = re.search(r"\*\s*WHAT\.\.\.(.+?)(?:\n\s*\n|\*\s*[A-Z ]+\.\.\.|$)", description, re.DOTALL)
-        severity = props.get("severity") if props.get("severity") in _SEVERITY else ""
+        severity = _text(props.get("severity"))
+        severity = severity if severity in _SEVERITY else ""
         found.append((_SEVERITY.get(severity, 4), Alert(
             event=event, severity=severity, headline=_text(props.get("headline"), 240), ends=ends,
             area=_text(props.get("areaDesc"), 160),

@@ -192,7 +192,8 @@ def clean_name(text: str, limit: int) -> str
 ```
 `defang` makes outside text harmless against control tokens by adding spaces, never by taking
 visible text away: invisible characters are removed (controls other than tab and line feed,
-zero-width and direction characters, the byte-order mark, the Unicode tag block) and `\r\n` / `\r`
+zero-width and direction characters, the byte-order mark, the Unicode tag block), so are halves of
+characters (a lone surrogate, which makes llama-server refuse the whole request), and `\r\n` / `\r`
 become `\n`; `<|` → `< |` and `|>` → `| >` (also with the full-width bar `｜`); a space goes after
 `<` or `</` in front of a known control name, in any letter case (`tool_call`, `tool_response`,
 `tool_code`, `tools`, `think`, `thinking`, `function`, `parameter`, `start_of_…`, `end_of_…`,

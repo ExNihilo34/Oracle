@@ -209,7 +209,8 @@ class Fetcher:
             raise LiveError("offline", service_id, "switched off")
         if params:
             pairs = [(k, str(v)) for k, v in params.items() if v is not None and v != ""]
-            url = url + ("&" if "?" in url else "?") + urlencode(pairs)
+            # ("replace": half a character, which a model can write, is no reason to break)
+            url = url + ("&" if "?" in url else "?") + urlencode(pairs, errors="replace")
         key = (service_id, method, url, tuple(sorted((data or {}).items())))
         now = self._clock()
         if ttl > 0:

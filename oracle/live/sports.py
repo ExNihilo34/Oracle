@@ -331,8 +331,10 @@ def _l(value: object) -> list:
 def _score(value: object) -> str:
     if isinstance(value, dict):
         value = value.get("displayValue")
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        value = str(int(value)) if float(value).is_integer() else str(value)
+        value = str(value) if abs(value) < 1e9 else None  # (not NaN, not absurd)
     return _s(value, 12)
 
 

@@ -278,7 +278,8 @@ _HERE = frozenset({
     "default", "auto", "none", "null", "unknown", "n a",
 })
 _MODIFIERS = re.compile("[\u02b9-\u02c1]")  # the ʻokina and other apostrophes that count as letters
-_INVISIBLE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]")
+_INVISIBLE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f"
+                        "\ud800-\udfff]")  # (the last: halves of characters)
 _COORDS = re.compile(r"\s*\(?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?\s*([NSns])?\s*[,;/ ]\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?"
                      r"\s*([EWew])?\s*\)?\s*")
 # A postal code of digits only ("60601", "60601-1234", "2000", "110001"): which country it is in
@@ -359,8 +360,11 @@ def _number(value: object) -> float | None:
             value = float(value.strip())
         except ValueError:
             return None
-    if isinstance(value, (int, float)) and math.isfinite(value):
-        return float(value)
+    try:
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            return float(value)
+    except OverflowError:  # (a whole number of hundreds of digits)
+        pass
     return None
 
 
@@ -564,7 +568,7 @@ class Geo:
         try:
             for row in await self._open_meteo_rows(code, territory or country):
                 listed_here = _open_meteo_place(row, kind="postcode", postcode=code) \
-                    if code in (row.get("postcodes") or ()) else None
+                    if _has_code(row, code) else None
                 if listed_here is not None:
                     towns.append((listed_here, _town_reach(row)))
             listed = True
@@ -1258,6 +1262,12 @@ def _peelings(query: str) -> list[tuple[str, list[str]]]:
     return out[:4]
 
 
+def _has_code(row: dict, code: str) -> bool:
+    """Is this one of the postal codes Open-Meteo lists for the row?"""
+    codes = row.get("postcodes")
+    return isinstance(codes, list) and code in codes
+
+
 def _row_fits(row: dict, qualifier: str) -> bool:
     """Does this word ("Texas", "TX", "France", "UK") narrow the search down to this row?"""
     wanted = _norm(qualifier)
@@ -1268,7 +1278,7 @@ def _row_fits(row: dict, qualifier: str) -> bool:
     names = {*regions, _norm(row.get("country") or _UNNAMED.get(country, "")), country.lower()}
     if wanted in names or wanted.removeprefix("the ") in names or _COUNTRY_ALIASES.get(wanted) == country:
         return True
-    return _region_matches(qualifier, country, regions) or wanted in (row.get("postcodes") or ())
+    return _region_matches(qualifier, country, regions) or _has_code(row, wanted)
 
 
 def _pick_row(rows: list[dict], head: str, qualifiers: list[str], near: Place | None, *,
@@ -1683,7 +1693,7 @@ def nominatim_place(row: object) -> Place | None:
     street = " ".join(part for part in (_one_line(address.get("house_number"), 20),
                                         _one_line(address.get("road"), 80)) if part)
     if not name:
-        name = street or town or _one_line(str(row.get("display_name") or "").split(",")[0], 100)
+        name = street or town or _one_line(_one_line(row.get("display_name"), 400).split(",")[0], 100)
     if kind == "postcode" and town:
         name = town
     if not name:

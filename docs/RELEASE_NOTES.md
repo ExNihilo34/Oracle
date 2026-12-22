@@ -55,6 +55,9 @@ that check found. There is nothing to set up: ask as before.
   about 50 of 181 names and postal codes lead to a better place than before. The finished 3.5.1
   has not asked the live services itself yet, and a few of its questions (the nicknames, for
   example) were not among the recorded ones.
+* **Damaged answers were tried too.** The recorded answers were broken at random, and all eight
+  lookups had to cope with tens of thousands of them. The few things that could trip one up,
+  such as half an emoji or a number hundreds of digits long, are fixed.
 * **Not tried on a Mac.**
 
 # What came in 3.5.0

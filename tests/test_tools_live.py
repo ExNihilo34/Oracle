@@ -217,6 +217,8 @@ def test_a_moment_on_the_users_clock() -> None:
     ({"place": []}, ("place",), ""), ({"place": True}, ("place",), ""), ({"place": {"name": "Paris"}}, ("place",), ""),
     ({"other": "Paris"}, ("place",), ""), ({}, ("place",), ""), (None, ("place",), ""), ("Paris", ("place",), ""),
     ({"place": "x" * 500}, ("place",), "x" * 300),
+    ({"amount": float("nan")}, ("amount",), ""), ({"amount": float("-inf"), "sum": 5}, ("amount", "sum"), "5"),
+    ({"amount": 10 ** 400}, ("amount",), "1" + "0" * 299),
 ])
 def test_the_first_argument_that_is_text_is_taken_on_one_line(args: Any, names: tuple[str, ...], text: str) -> None:
     assert lt._text(args, *names) == text
@@ -682,7 +684,8 @@ async def test_words_that_mean_here_are_the_users_own_place(words: str) -> None:
     ({"days": 5.0}, 5), ({"days": "5"}, 5), ({"days": "10 days"}, 10), ({"days": " 2 "}, 2), ({"days": True}, 3),
     ({"forecast_days": 4}, 4), ({"when": "tomorrow"}, 2), ({"when": "this weekend"}, 7), ({"when": "next week"}, 7),
     ({"when": "Saturday"}, 7), ({"period": "ten days"}, 10), ({"when": "two weeks"}, 10), ({"when": "now"}, 3),
-    ({"days": "many"}, 3), ({"days": None, "when": "tomorrow"}, 2),
+    ({"days": "many"}, 3), ({"days": None, "when": "tomorrow"}, 2), ({"days": 10 ** 400}, 10),
+    ({"days": float("nan")}, 3), ({"days": float("inf")}, 3), ({"days": float("-inf"), "when": "tomorrow"}, 2),
 ])
 async def test_how_many_days_of_forecast(args: dict, days: int) -> None:
     world = _weather_world()
