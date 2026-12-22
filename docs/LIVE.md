@@ -14,7 +14,7 @@ Just ask, the way you would ask a person. There is no switch per chat.
 | **The weather** | "Do I need an umbrella tomorrow?", "weather in Tokyo this week" | Now, the next hours and up to ten days; official warnings in the United States; air quality |
 | **Places** | "a pharmacy near me", "sushi near Wrigley Field", "where is the nearest Costco?" | Up to eight places, the nearest first, with address, distance and direction, and opening hours, phone and website when the map has them |
 | **Directions** | "how long is the drive to O'Hare?", "walk from Union Station to Navy Pier" | Distance, time and the turns, by car, on foot or by bike. A ferry on the way is named, with how long the crossing takes |
-| **Public transit** (3.6) | "best transit route to Wrigley Field", "train to the airport, arriving by 5 pm" | Up to three connections: when to leave, the walk to the stop, the bus, train or ferry with its line and direction, where to change, when you arrive |
+| **Public transit** (3.6) | "best transit route to Wrigley Field", "train to the airport, arriving by 5 pm" | Up to four connections: when to leave, the walk to the stop, the bus, train or ferry with its line and direction, where to change, when you arrive |
 | **The time** | "what time is it in Sydney?" | The date and time there, and how far ahead or behind that is |
 | **Currency** | "what is 250 dollars in yen?", "1 bitcoin in euros" | The amount at today's reference rate; cryptocurrencies at the price right now |
 | **Prices** | "Apple's share price", "how is the S&P 500 doing?", "price of gold" | The price, the change today, the day's range (shares can be up to 15 minutes behind) |
@@ -160,7 +160,8 @@ These can only be changed on the computer that runs Oracle, not from a phone.
   [Google Maps key](GOOGLE.md#google-maps-key).
 * **Public transit is only as good as the timetables.** Transitous covers many cities and
   countries, not all of them; where an agency publishes live times, delays are included. Oracle
-  knows no fares there. Check the agency's own app before a trip that matters, and note that
+  knows no fares there. Gaps can be odd: in December 2026 it knew the subway to JFK's Howard Beach
+  station but not the AirTrain, so "to JFK airport" found nothing. Naming a station nearby helps. Check the agency's own app before a trip that matters, and note that
   flights are not covered at all.
 * **Walking and cycling directions in big cities can have few street names.** Where the map
   draws sidewalks and paths as lines of their own, without names, Oracle tells the distance,

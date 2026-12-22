@@ -142,7 +142,7 @@ MSG_BAD_TIME = ('That time could not be read. A time looks like "17:30", or "202
                 "local time of the place where the trip starts.")
 MSG_NO_TRANSIT = ("No connection by public transport was found from {origin} to {destination} {when}. There may be no "
                   "service at that time, no stop within walking distance, or no timetable of the agency there. "
-                  "Another time, or another mode (drive, walk, bike), may give a way.")
+                  "The name of a station near there, another time, or another mode (drive, walk, bike), may give a way.")
 MSG_NEEDS_CURRENCIES = ('convert_currency needs two currencies, for example {"amount": "100", "from": "USD", '
                         '"to": "EUR"}.')
 MSG_UNKNOWN_CURRENCY = ('"{words}" is not a currency Oracle knows. A three-letter code works, for example USD, '
@@ -1110,7 +1110,7 @@ def _ride_line(ride: transit_mod.Ride, zone: tzinfo | None, units: Units) -> str
                 f"{to}.")
     name = " ".join(part for part in (ride.vehicle, _name(ride.line, 60)) if part)
     line = f"- {_clock(ride.start.astimezone(zone))}: {name}"
-    if ride.agency:
+    if ride.agency and ride.agency.casefold() != ride.line.casefold():
         line += f" ({_name(ride.agency, 60)})"
     if ride.headsign:
         line += f" toward {_name(ride.headsign, 60)}"

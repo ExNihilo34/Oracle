@@ -2829,7 +2829,7 @@ async def test_status_lists_what_this_oracle_can_do(client, backend):
     st = await (await client.get("/api/status", headers=local(client))).json()
     assert st["features"] == ["tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads",
                               "appUpdate", "voice", "talk", "messages", "council", "context", "folders", "ownTools",
-                              "lessons", "live"]
+                              "lessons", "live", "google"]
     assert st["screen"]["enabled"] is False and st["screen"]["active"] is False
     backend.features = []
     assert (await (await client.get("/api/status", headers=local(client))).json())["features"] == []

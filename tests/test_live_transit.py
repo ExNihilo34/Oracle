@@ -85,6 +85,17 @@ async def test_an_answer_that_is_none_is_a_failure() -> None:
             await transit.Transit(fetcher(FakeNet().on(transit.PLAN_URL, answer))).plan(PLACE_CHICAGO, PLACE_WRIGLEY)
 
 
+async def test_a_run_number_is_no_line() -> None:
+    names = {"displayName": "HX010000", "routeShortName": "", "routeLongName": "Heathrow Express", "tripShortName": "HX010000"}
+    raw = {"legs": [leg("REGIONAL_RAIL", 0, 15, "Paddington", "Terminal 2", agencyName="Heathrow Express", **names),
+                    leg("HIGHSPEED_RAIL", 20, 90, "Paris", "Lyon", displayName="TGV INOUI 6603"),
+                    leg("RAIL", 95, 99, "A", "B", displayName="XR113600")]}
+    trip = transit._trip(raw)
+    assert trip is not None and [ride.line for ride in trip.rides] == ["Heathrow Express", "TGV INOUI 6603", ""]
+    text = inside(await run_live(GetDirectionsTool, live_kit(_world(trip)), {"to": "Wrigley Field", "mode": "train"}))
+    assert "train Heathrow Express from Paddington" in text  # (the line's name once, not the agency's too)
+
+
 @pytest.mark.parametrize(("words", "expected"), [
     ("17:30", (20, 17, 30)), ("5:30 pm", (20, 17, 30)), ("9 am", (21, 9, 0)), ("at 16:00", (20, 16, 0)),
     ("tomorrow 9:00", (21, 9, 0)), ("tomorrow at 9am", (21, 9, 0)), ("today 9:00", (20, 9, 0)),

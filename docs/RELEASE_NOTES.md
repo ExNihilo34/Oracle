@@ -5,7 +5,7 @@ Calendar and Google Drive, asking you before it sends or changes anything.**
 
 ## Public transit
 
-* **"What's the best public transit route to…?"** now has an answer: up to three connections, with
+* **"What's the best public transit route to…?"** now has an answer: up to four connections, with
   when to leave, the walk to the stop, the line and its direction, where to change, and
   when you arrive.
 * **For a time you name:** "leaving tomorrow at 9", "arriving by 5:30 pm".
@@ -51,7 +51,17 @@ routes); then the free map services take over again.
 
 ## How it was tried
 
-* TRIED
+* **Public transit against the real service:** twelve trips in Chicago, New York, San Francisco,
+  Boston, Atlanta, London, Berlin and Paris, on December 21, 2026 (Pacific Time). Ten gave usable
+  connections, some with live delays. New York to JFK airport gave none (the airport train is missing from the
+  timetables; the subway to its station is there), and a trip through the Nevada desert rightly gave none.
+  This ran on a cloud computer, not on a home machine.
+* **Google was not tried with a real account or key.** Signing in, all ten Gmail, Calendar and Drive
+  tools and Google Maps were tested against stand-ins that answer the way Google's documentation
+  says. Your first sign-in is the first real one, so start with something harmless, such as
+  "what's on my calendar tomorrow?".
+* **The Settings page and the Allow buttons** were tried in a real browser at desktop and phone size.
+  The iPhone app was built, but not run on a phone.
 
 # What came in 3.5.0
 

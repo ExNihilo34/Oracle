@@ -18,6 +18,7 @@ Dependency rule: this module imports the standard library, ``oracle.live.net`` a
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -35,6 +36,9 @@ MAX_TRIPS = 4
 WALK_SECONDS = 25 * 60  # the longest walk to the first stop and from the last one
 WINDOW_SECONDS = 60 * 60
 MAX_ALERTS = 2  # warnings kept per ride
+
+# What some railways give in place of a line: the number of one run ("HX010000"), which is on no sign.
+_RUN_NUMBER = re.compile(r"[A-Z]{0,3}\d{5,}")
 
 # The service's word for a vehicle -> ours.
 _VEHICLES = {
@@ -127,7 +131,8 @@ def _ride(leg: Any) -> Ride | None:
     between = leg.get("intermediateStops")
     came_from = leg.get("from") if isinstance(leg.get("from"), dict) else {}
     line = next((name for name in (_one_line(leg.get(key)) for key in (
-        "displayName", "routeShortName", "routeLongName", "tripShortName")) if name), "")
+        "displayName", "routeShortName", "routeLongName", "tripShortName"))
+        if name and not _RUN_NUMBER.fullmatch(name)), "")
     return Ride(_VEHICLES.get(mode, "ride"), start, end, origin, destination, line=line,
                 headsign=_one_line(leg.get("headsign")), agency=_one_line(leg.get("agencyName")),
                 stops=(len(between) + 1) if isinstance(between, list) else 0,
