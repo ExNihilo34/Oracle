@@ -22,7 +22,7 @@ from tests.fakes_live import FakeNet, fetcher, nominatim_row, offline, om_row, w
 
 LANDS = {
     "AR": "Argentina", "AT": "Austria", "AU": "Australia", "BE": "Belgium", "BO": "Bolivia", "BR": "Brazil",
-    "CA": "Canada", "CH": "Switzerland", "CO": "Colombia", "DE": "Germany", "EG": "Egypt", "ES": "Spain",
+    "CA": "Canada", "CH": "Switzerland", "CO": "Colombia", "CU": "Cuba", "DE": "Germany", "EG": "Egypt", "ES": "Spain",
     "ET": "Ethiopia", "FR": "France", "GB": "United Kingdom", "IE": "Ireland", "IL": "Israel", "IN": "India",
     "IQ": "Iraq", "IT": "Italy", "JM": "Jamaica", "MA": "Morocco", "MX": "Mexico", "NI": "Nicaragua",
     "NZ": "New Zealand", "PH": "Philippines", "PK": "Pakistan", "SA": "Saudi Arabia", "SY": "Syria",
@@ -281,10 +281,10 @@ QUESTIONS = [
 ]
 
 
-def towns(name: str) -> list[dict[str, Any]]:
+def towns(name: str, listed: list[tuple] | None = None) -> list[dict[str, Any]]:
     """The towns of a name as Open-Meteo lists them."""
     found = []
-    for people, lat, lon, land, state, *more in TOWNS[name]:
+    for people, lat, lon, land, state, *more in listed or TOWNS[name]:
         sort, called = more[0] if more else "PPL", more[1] if len(more) > 1 else name
         found.append(om_row(called, lat, lon, country_code=land, country=LANDS[land], admin1=state, population=people,
                             feature_code=sort))
@@ -328,6 +328,71 @@ async def test_the_town_somebody_means_and_the_others_it_is_named_with(who: str,
     place, _web = await ask(name, towns(name), wiki=article(name, about), near=somebody(who))
     assert said_where(place.label()) == meant
     assert ", ".join(map(said_where, place.others)) == others
+
+
+# Two letters behind a name can stand for an American state and for a country. (Of every town the
+# first one is what Open-Meteo puts first.)
+LETTERS: dict[str, list[tuple]] = {
+    "Richmond": TOWNS["Richmond"], "Salem": [*TOWNS["Salem"], (6_217, 38.61, -86.10, "US", "Indiana")],
+    "London": [*TOWNS["London"], (1_869, 36.48, -119.44, "US", "California")],
+    "Trinidad": [(60_206, 21.80, -79.98, "CU", "Sancti Spíritus"), (11_734, 5.41, -71.66, "CO", "Casanare"),
+                 (8_153, 37.17, -104.50, "US", "Colorado")],
+    "Ontario": [(171_214, 34.06, -117.65, "US", "California"), (10_999, 44.03, -116.96, "US", "Oregon")],
+    "Toronto": [(2_731_571, 43.71, -79.40, "CA", "Ontario", "PPLA")],
+    "Quebec": [(531_902, 46.81, -71.21, "CA", "Quebec", "PPLA", "Québec")],
+    "Alberta": [(0, 55.0, -115.0, "CA", "Alberta", "ADM1")], "Calgary": [(1_306_784, 51.05, -114.09, "CA", "Alberta")],
+    "Florida": [(2_888, 41.33, -74.36, "US", "New York")], "Jacksonville": [(949_611, 30.33, -81.66, "US", "Florida")],
+}
+
+
+@pytest.mark.parametrize(("who", "words", "meant"), [
+    ("New York", "Richmond, CA", "Richmond, California"), ("London", "Richmond, CA", "Richmond, California"),
+    ("", "Richmond, CA", "Richmond, California"), ("New York", "Richmond CA", "Richmond, California"),
+    ("New York", "Richmond, CA, USA", "Richmond, California"), ("New York", "richmond, ca", "Richmond, California"),
+    ("New York", "Trinidad, CO", "Trinidad, Colorado"),
+    # In the country itself its letters are its own, and so is its name everywhere.
+    ("Toronto", "Richmond, CA", "Richmond, British Columbia"), ("New York", "Richmond, Canada", "Richmond, British Columbia"),
+    ("New York", "Richmond, BC", "Richmond, British Columbia"), ("Delhi", "Salem, IN", "Salem, Tamil Nadu"),
+    # Only Americans mean the small one beside a town a hundred times as large.
+    ("New York", "Salem, IN", "Salem, Indiana"), ("London", "Salem, IN", "Salem, Tamil Nadu"),
+    ("", "Salem, IN", "Salem, Tamil Nadu"), ("New York", "London, CA", "London, California"),
+    ("Manchester", "London, CA", "London, Ontario"), ("New York", "London, Ontario, CA", "London, Ontario"),
+    # A province that is a town as well.
+    ("New York", "Ontario, CA", "Ontario, California"), ("London", "Ontario, CA", "Ontario, California"),
+    ("", "Ontario, CA", "Ontario, California"), ("New York", "Ontario CA", "Ontario, California"),
+    ("Toronto", "Ontario, CA", "Toronto, Ontario"), ("New York", "Ontario, Canada", "Toronto, Ontario"),
+    ("New York", "Ontario, OR", "Ontario, Oregon"), ("New York", "Alberta, CA", "Calgary, Alberta"),
+    ("New York", "Quebec, CA", "Québec, Quebec"), ("New York", "Florida, USA", "Jacksonville, Florida"),
+])
+async def test_two_letters_behind_a_name_are_an_american_state_before_a_country(who: str, words: str, meant: str) -> None:
+    near = somebody(who) if who else None
+    assert await letters_mean(words, near=near, country=near.country_code if near is not None else "") == meant
+
+
+@pytest.mark.parametrize(("country", "words", "meant"), [
+    ("US", "Salem, IN", "Salem, Indiana"), ("US", "Salem IN", "Salem, Indiana"), ("IN", "Salem, IN", "Salem, Tamil Nadu"),
+    ("US", "London, CA", "London, California"), ("CA", "Richmond, CA", "Richmond, British Columbia"),
+    ("CA", "Ontario, CA", "Toronto, Ontario"),
+])
+async def test_the_country_is_enough_to_say_what_two_letters_stand_for(country: str, words: str, meant: str) -> None:
+    """When nobody knows where the user is: the town that somebody types as their own is looked up so."""
+    assert await letters_mean(words, near=None, country=country) == meant
+
+
+@pytest.mark.parametrize(("country", "meant"), [("US", "Indiana"), ("IN", "Tamil Nadu")])
+async def test_the_country_counts_as_well_when_the_whole_words_are_found(country: str, meant: str) -> None:
+    assert await letters_mean("Salem, IN", near=None, country=country, whole=True) == f"Salem, {meant}"
+
+
+async def letters_mean(words: str, *, near: Place | None, country: str, whole: bool = False) -> str:
+    """The town and the state of ``LETTERS`` that some words lead to, when only Open-Meteo answers:
+    when it is asked for the name alone, or (``whole``) for all the words at once."""
+    web = FakeNet().on(geo.WIKIPEDIA_API, offline).on(geo.NOMINATIM_SEARCH, offline).on(geo.OPEN_METEO_GEOCODE, {})
+    for name, listed in LETTERS.items():
+        for written in [words] if whole and words.startswith(name) else [name, name.lower()]:
+            web.on(geo.OPEN_METEO_GEOCODE, {"results": towns(name, listed)}, name=written)
+    place = await Geo(fetcher(web)).geocode(words, near=near, country=country)
+    return f"{place.name}, {place.region}"
 
 
 # ---------------------------------------------------------------------------
@@ -404,6 +469,32 @@ def test_a_town_in_the_users_own_country_draws_them_twice_as_strongly_beside_one
 ])
 def test_a_near_town_is_meant_when_it_draws_people_more_strongly(row: dict, other: dict, outdraws: bool) -> None:
     assert geo._outdraws(row, other, HERE) is outdraws
+
+
+def test_two_letters_can_mean_the_country_when_its_town_is_over_a_hundred_times_as_large() -> None:
+    there, abroad = town(10_000, state="Indiana"), town(1_000_000, land="IN", state="Tamil Nadu")
+    giant = {**abroad, "population": 1_000_001}
+    for home in ("", "GB"):
+        assert geo._in_the_state([abroad, there], ["IN"], home) == [there]
+        assert geo._in_the_state([giant, there], ["IN"], home) == [giant, there]
+        # (The largest one of the state is what counts.)
+        larger = [town(5, state="Indiana"), town(10_001, state="Indiana")]
+        assert geo._in_the_state([giant, *larger], ["IN"], home) == larger
+    assert geo._in_the_state([giant, there], ["in"], "US") == [there]
+    assert geo._in_the_state([abroad, there], ["in"], "") == [there]
+    # Other words, a name that only the country has, and the country itself leave them as they are.
+    for words, home in ((["India"], "US"), ([], "US"), (["IN"], "IN")):
+        assert geo._in_the_state([abroad, there], words, home) == [abroad, there]
+    for home in ("US", "GB"):
+        assert geo._in_the_state([abroad], ["IN"], home) == [abroad]
+
+
+def test_two_letters_that_are_a_state_in_two_countries() -> None:
+    """WA is Washington to Americans. To others it is that or Western Australia, whichever is nearer or larger."""
+    american, australian = town(2_500, state="Washington"), town(14_000, land="AU", state="Western Australia")
+    assert geo._in_the_state([australian, american], ["WA"], "US") == [american]
+    for home in ("AU", "GB", ""):
+        assert geo._in_the_state([australian, american], ["WA"], home) == [australian, american]
 
 
 def test_a_town_abroad_has_no_lead_when_the_name_is_known_to_stand_for_none() -> None:

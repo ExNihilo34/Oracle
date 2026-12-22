@@ -967,13 +967,19 @@ class Locator:
     async def refresh(self, *, force=False) -> dict
 # oracle/live/airports.py (3.6.1; no network) and oracle/live/words.py
 read(words) -> Said | None       # .code of an airport, or the .town whose airport is meant; .rest, .nearest, .terminal...
+coded(words) -> (code, words)    # "Economy Parking, O'Hare Airport (ORD)": "ORD", and the words without it
+at_one(words, lat, lon) -> bool  # a place whose name has an airport's in it, and that stands there: "Hyatt Regency O'Hare"
 around(lat, lon, reach=150.0) -> list[tuple[Airport, float]]   # with the distance; the one most people use first
 listed() -> dict[str, Airport]; drawn(airport, km) -> float
 norm(text) -> str                # words as every table compares them: small letters, no accents, no signs
+# oracle/live/terminals.py (3.6.1; no network)
+told(words) -> Iterator[(before, name, after, clear)]    # the ways to read a terminal out of what was typed, surest first
+pick(spots, airport, town="", wanted="") -> list[Spot]    # the ones passengers go in by; the one that is meant first
+is_terminal(name, wanted) -> bool                 # "Terminal 2E" is part of "Terminal 2", and not of "Terminal 1"
 # oracle/live/weather.py, maps.py, money.py, sports.py, news.py
 WeatherService.weather(place, *, days=5) -> Weather       # now, hours, days, air, alerts
 Maps.nearby(what, centre, *, limit=8) -> Nearby           # spots (nearest first), radius_km, picked, exact, sample, far
-Maps.terminals(airport) -> list[Spot]                     # where passengers go in; the one that is meant first
+Maps.terminals(airport) -> list[Spot]                     # terminals.pick on what the map has within 6 km
 Maps.route(origin, destination, mode="drive") -> Route    # metres, seconds, steps, via, start_off, end_off; mode in MODES
 Maps.on_land(route, origin, destination) -> Route         # a way with a ferry against one without: Route.other
 plan_of(what) -> Plan | None                              # a kind, a kind narrowed by a word, or a name
@@ -1072,10 +1078,34 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   those around it (`_which_airport`): the town's own that draws most people (`drawn`: passengers over
   the square of the distance), with the others in `Place.others` that draw at least a tenth as many
   (`WORTH_NAMING`). "The airport" is chosen the same way around the user; a country stands for its
-  largest. An airport that isn't in the list is looked for on the map, near the town
-  (`_airport_on_map`). The point, state and time zone come from Open-Meteo by the code, else from
-  Nominatim, else the list's own point stands (`_airport_place`). To change the list: one line per
-  airport, and `tests/test_live_airports.py` checks every one of them.
+  largest. An airport that isn't in the list is looked for on the map, near the town (`_on_map`).
+  The point, state and time zone come from Open-Meteo by the code, else from Nominatim, else the
+  list's own point stands (`_airport_place`). To change the list: one line per airport, and
+  `tests/test_live_airports.py` checks every one of them.
+* **What stands at an airport is not the airport** (3.6.1). "Parking at O'Hare airport" and
+  "TWA Hotel, JFK Airport" are looked up as they stand (`_AT_ONE`). "Hilton Austin Airport" can be a
+  hotel's name, and "Disneyland airport" can't (`Said.thing`): so the words without "airport" are
+  looked up first, and when that is a place with "airport" in its name, or the map has one of the
+  whole name, it is meant and not the airport.
+* **An address behind an airport's name** (`airports._in_address`, 3.6.1). It can say the town once
+  more ("Austin airport, Austin, TX") or the one next to it where the airport stands ("Dallas
+  airport, Irving, TX"). Streets, numbers and postal codes are passed over (`words.without_codes`).
+  Words right behind "airport" have to fit by themselves (`_right_behind`): in "O'Hare airport
+  parking, Chicago" the town doesn't make the car park an airport.
+* **A famous airport's name with another state behind it** (3.6.1) is another airport: "Logan airport,
+  Logan, UT". `airports._by_name` leaves the town in `Said` next to the code when the address
+  doesn't settle it. `geo._fits` compares the rest with the airport's towns, state and country (its
+  country alone is not enough when another state is named). If it doesn't fit, `Geo._airport` looks
+  for the airport of that town. Words that are no state and no country (`_says_a_state`) don't take the
+  name away from the famous one: "Athens International Airport, Athens, Attiki". The town is looked
+  up without its postal code, because an airport's own need not be one of its town's.
+* **Two letters are an American state before a country** (`_in_the_state`, 3.6.1): CA is California and
+  Canada, IN Indiana and India. Of the rows that fit, those in the country are dropped. Not for
+  somebody who is there, and for people outside the United States not when the town is more than a
+  hundred times smaller than the one abroad (`TINY_BESIDE`: "London, CA" asked in London). WA is
+  Washington only to Americans, because Western Australia is written so too. "Ontario, CA" is looked
+  for as a town in California before it is taken for the province (`_by_open_meteo`). Several words
+  between two commas may each fit by themselves (`_each`): "Paris, TX 75460 USA".
 * **Three letters** (`Geo._by_letters`, 3.6.1): Open-Meteo finds a city by any code among its
   other names ("LAX" is Los Angeles, "Goa" Genoa). So three letters that are not simply the
   pick's name are asked of Wikipedia in capitals and as a name, then of Nominatim (the
@@ -1118,9 +1148,25 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   or by bike, gets a line in the reply (`SHORT_OF_M`, `_ends_notes`).
 * **To an airport's terminal** (`Maps.terminals`, 3.6.1): the airport's own point is the middle of its
   airfield, and the nearest road to that can be one behind the runways. The way leads to the
-  terminal that was named (`is_terminal`), else to the nearest `aeroway=terminal` within 6 km that
-  isn't for cargo, private planes or flights abroad only. The reply says which, and names the
-  others. Without one on the map the way leads to the airport's point, and the reply says that too.
+  terminal that was named, else to the largest one (`Spot.size`, from the box that Nominatim and
+  Photon give around a building), and to one for flights abroad only when there is no other. The
+  reply says which it is, and names the others. Without one on the map the way leads to the
+  airport's point, and the reply says that too.
+* **Which buildings are terminals** (`terminals.pick`, 3.6.1): `aeroway=terminal` within 6 km is also
+  on concourses behind the security check, on buildings for cargo and private planes, and on a
+  terminal and its parts at once. `_said` gives a building the short name people say ("Terminal 5"
+  for "Heathrow Terminal 5", "Terminals 1 and 2" for "Orly 1 et 2", "" for one that is only called
+  like its airport) or drops it. Buildings with the same marks are one terminal, and the one
+  with the plainest name is its main building. 5B and 5C are left out when there is a 5, unless
+  they were asked for. `tests/test_live_terminals.py` holds the real names and points of 15
+  airports; a name that comes out wrong belongs there first.
+* **Which terminal was typed** (`terminals.told`, 3.6.1): "T4", "Terminal 2 West", "international
+  terminal", "the McNamara Terminal at DTW" and "Heathrow departures" can each be taken apart in more
+  than one way. `told` gives the ways one after the other, and `airports.read` takes the one whose
+  rest is an airport and that leaves the fewest words over. So "Delta terminal at LaGuardia" is one,
+  and "Santa Fe bus terminal" isn't. Where it isn't clear at which word the terminal's name begins
+  (`clear`), a single word is no airport: Green is the one of Providence, and "Green Bay terminal" not
+  its Bay Terminal.
 * **To the nearest of many** (`maps.one_of`, `GetDirectionsTool._nearest`, 3.6.1): "the nearest gas
   station", "a pharmacy near Union Station" and some 300 names of chains (`_CHAINS`) don't go to a
   geocoder. `Maps.nearby` finds them around the start, or around the place that was named with them,

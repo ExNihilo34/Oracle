@@ -82,7 +82,9 @@ Some things to know:
   Angeles, Washington and Las Vegas. To find that out, Oracle asks Wikipedia what the name
   stands for and OpenStreetMap how well known each thing of that name is. A thing of that name
   in your own area still wins: for somebody in Chicago, "Hyde Park" is Chicago's. To pick
-  another one, add the town, the state or the country: "Paris, Texas".
+  another one, add the town, the state or the country: "Paris, Texas". Two letters are an
+  American state before they are a country: "Richmond, CA" is in California, unless you are in
+  Canada yourself.
 * **Many towns share a name.** Oracle weighs how large each one is against how far away it is.
   "Springfield" is the one in Illinois for somebody in Chicago. "Columbus" is the one in Ohio for
   somebody in Cincinnati, although a much smaller one in Indiana is nearer. A town in your own
@@ -97,9 +99,15 @@ Some things to know:
   to. "O'Hare", "Heathrow" and "LAX" are airports, and so are "Chicago airport" and "JFK
   Terminal 4". "The airport" is the one that most people near you use. When many use another
   one too, the reply names it: "if Midway International Airport (MDW) was meant, its full name
-  will find it". An airport that isn't in the list is looked for on the map.
+  will find it". An airport that isn't in the list is looked for on the map. A state or a
+  country behind the name counts: "Logan airport, Logan, Utah" is not Boston's. A hotel or a car
+  park at an airport is a place of its own: "Grand Hyatt DFW Airport" is the hotel.
   "NYC", "ATL", "SLC" and a few more that people say for the city itself are the city; for the
   airport there, say "Atlanta airport".
+* **Directions to an airport end at a terminal.** Name one the way people do: "Heathrow Terminal
+  5", "the McNamara Terminal at DTW", "O'Hare international terminal". If you don't, or if the map
+  doesn't know that one, the way leads to the largest one, and the reply says which that is and
+  names the others.
 * **One location for every device.** Oracle runs on your computer, so "here" means where that
   computer is, also when you write from your phone somewhere else. The model is told when a
   message came from another device, so when you are out, say where you are. Your phone's GPS
@@ -187,9 +195,10 @@ These can only be changed on the computer that runs Oracle, not from a phone.
 * **A route ends where the road or the path does.** When that is well short of the place, the
   reply says how far: the Statue of Liberty stands on an island.
 * **Airports:** the list was written by hand, and how busy each airport is, is only roughly
-  right. The terminals come from the map, which has them for some airports and not for others.
-  Oracle doesn't know which one your flight uses, or any flight schedule. Asked for a flight, it
-  tells the rough time in the air and which airports people would use.
+  right. The terminals come from the map, under the names they have there. It doesn't know which
+  airline is in which one, or it is out of date, or it has none at all. The reply says when a
+  terminal was not found. Oracle doesn't know which one your flight uses, or any flight schedule.
+  Asked for a flight, it tells the rough time in the air and which airports people would use.
 * **Oracle doesn't know when a ferry sails or what it costs.** By car, the way around the water
   is only known when it is nearly as quick as the ferry; otherwise the reply names the ferry
   alone.

@@ -63,6 +63,7 @@ from oracle.live import sports as sports_mod
 from oracle.live import transit as transit_mod
 from oracle.live import weather as weather_mod
 from oracle.live.net import SERVICES
+from oracle.live.terminals import is_terminal
 from oracle.schema import MAX_SOURCE_TITLE, MAX_SOURCES
 from oracle.tools import Source, Tool, ToolContext, ToolResult, ToolSpec, clean_name, wrap_untrusted
 from oracle.tools import prompt as texts
@@ -570,7 +571,7 @@ def _label(place: Place, limit: int = 100) -> str:
 
 
 def _name(text: object, limit: int = 100) -> str:
-    return " ".join(str(text or "").split())[:limit]
+    return " ".join(str(text or "").split())[:limit].rstrip()
 
 
 def _place_note(place: Place, this: str, other: str = "name a town for another part of it") -> str:
@@ -1307,25 +1308,44 @@ def _flight_note(origin: Place, destination: Place, units: Units) -> str:
     return " ".join(said)
 
 
+_BY_MARK = re.compile(r"Terminal \w+(?:\.\d)?(?: \(\w+\))?")  # "Terminal 2E", "Terminal 5 (international)"
+_DIGITS = re.compile(r"\d*")
+MOST_MARKS, MOST_NAMED = 15, 4  # terminals of an airport that are listed
+
+
 def _listing(names: list[str]) -> str:
     """"A, B and C"."""
     return " and ".join(filter(None, (", ".join(names[:-1]), *names[-1:])))
 
 
-def _about_terminal(spots: list[maps_mod.Spot], wanted: str) -> str:
+def _about_terminal(spots: list[maps_mod.Spot], airport: Place) -> str:
     """Where at an airport a way begins or ends, to be read after "The route goes to". ``spots``:
-    its terminals, the one the way leads to first (``Maps.terminals``); ``wanted``: the one that
-    was asked for."""
+    its terminals, the one the way leads to first (``Maps.terminals``); ``airport``: with the one
+    that was asked for (``Place.detail``)."""
     if not spots:
         return ("the middle of the airport. The map does not say where the terminal is; signs lead to it from "
                 "there.")
-    name, others = _name(spots[0].name, 60), [_name(spot.name, 60) for spot in spots[1:7]]
-    if wanted and not maps_mod.is_terminal(name, wanted):
-        return f"{name or 'the terminal'}. {_name(wanted, 30)} was not found on the map."
-    if wanted or not others:
-        return f"{name or 'the terminal'}."
-    return (f"{name}. On the map the airport also has {_listing(sorted(others))}; the airline says which terminal a "
-            "flight uses.")
+    name, *others = [_name(spot.name, 60) for spot in spots]
+    there = f"{_terminals([name]) or 'the terminal'}."
+    if is_terminal(name, airport.detail):
+        return there
+    # ("Denver International terminal" is the terminal of Denver International.)
+    lost = airport.detail and not (airport.detail == "International Terminal" and " International" in airport.name)
+    also = f"{_terminals(others)}; the airline says which terminal a flight uses" if others else ""
+    if lost:
+        return (f"{there} {_cap(_terminals([_name(airport.detail, 40)]))} was not found on the map"
+                f"{', which also has ' + also if also else ''}.")
+    return f"{there} On the map the airport also has {also}." if also else there
+
+
+def _terminals(names: list[str]) -> str:
+    """"Terminals 1, 2 and 5B as well as the North Terminal"."""
+    marks = [name.removeprefix("Terminal ") for name in names if _BY_MARK.fullmatch(name)]
+    marks.sort(key=lambda mark: (int(_DIGITS.match(mark).group() or 99), mark))  # type: ignore[union-attr]
+    rest = [f"the {name}" if name.lower().endswith(" terminal") else name
+            for name in sorted(names) if not _BY_MARK.fullmatch(name)]
+    marked = f"Terminal{'s' if len(marks) > 1 else ''} {_listing(marks[:MOST_MARKS])}" if marks else ""
+    return " as well as ".join(filter(None, (marked, _listing(rest[:MOST_NAMED]))))
 
 
 def _step_line(step: maps_mod.Step, units: Units) -> str:
@@ -1439,7 +1459,7 @@ class GetDirectionsTool(_LiveTool):
         there = replace(place, detail="")
         if spots:
             there = replace(place, lat=spots[0].lat, lon=spots[0].lon, detail=spots[0].name)
-        doors[there] = _about_terminal(spots, place.detail)
+        doors[there] = _about_terminal(spots, place)
         return there
 
     async def _run(self, args: dict, ctx: ToolContext) -> ToolResult:

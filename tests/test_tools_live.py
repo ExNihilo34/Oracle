@@ -1764,22 +1764,44 @@ def _hall(name: str, lat: float = 41.9773, lon: float = -87.9045) -> Spot:
 
 
 TWO, ONE, FIVE = _hall("Terminal 2"), _hall("Terminal 1", 41.979, -87.907), _hall("Terminal 5", 41.971, -87.89)
-OTHERS = "On the map the airport also has Terminal 1 and Terminal 5; the airline says which terminal a flight uses."
+OTHERS = "On the map the airport also has Terminals 1 and 5; the airline says which terminal a flight uses."
 
 
 @pytest.mark.parametrize(("halls", "wanted", "said", "arrive"), [
     ([TWO, FIVE, ONE], "", f"Terminal 2. {OTHERS}", ", Terminal 2"),
     ([FIVE, TWO, ONE], "Terminal 5", "Terminal 5.", ", Terminal 5"),
-    ([TWO, ONE], "Terminal 9", "Terminal 2. Terminal 9 was not found on the map.", ", Terminal 2"),
-    ([_hall("Main Terminal")], "", "Main Terminal.", ", Main Terminal"),
+    ([TWO, ONE], "Terminal 9", "Terminal 2. Terminal 9 was not found on the map, which also has Terminal 1; the airline says "
+     "which terminal a flight uses.", ", Terminal 2"),
+    ([TWO, ONE, FIVE], "Delta terminal", "Terminal 2. The Delta terminal was not found on the map, which also has Terminals 1 and "
+     "5; the airline says which terminal a flight uses.", ", Terminal 2"),
+    ([_hall("Main Terminal")], "", "the Main Terminal.", ", Main Terminal"),
+    ([_hall("McNamara Terminal"), ONE], "mcnamara terminal", "the McNamara Terminal.", ", McNamara Terminal"),
     ([_hall("")], "", "the terminal.", ""),  # (the map has it without a name)
     ([_hall("")], "Terminal B", "the terminal. Terminal B was not found on the map.", ""),
+    # "O'Hare International terminal" can be the one for flights abroad, or the one of O'Hare International.
+    ([FIVE, ONE], "International Terminal", "Terminal 5. On the map the airport also has Terminal 1; the airline says which "
+     "terminal a flight uses.", ", Terminal 5"),
+    ([_hall("Terminal 5 (international)"), ONE], "International Terminal", "Terminal 5 (international).",
+     ", Terminal 5 (international)"),
+    ([_hall("")], "International Terminal", "the terminal.", ""),
+    ([ONE, _hall("Terminal 5 (international)"), TWO], "", "Terminal 1. On the map the airport also has Terminals 2 and 5 "
+     "(international); the airline says which terminal a flight uses.", ", Terminal 1"),
+    ([ONE], "Domestic Terminal", "Terminal 1. The Domestic Terminal was not found on the map.", ", Terminal 1"),
     ([], "", "the middle of the airport. The map does not say where the terminal is; signs lead to it from there.", ""),
     ([], "Terminal 4", "the middle of the airport. The map does not say where the terminal is; signs lead to it from there.",
      ""),
-    ([_hall(f"Terminal {n}") for n in (4, 9, 8, 7, 6, 5, 3, 2, 1)], "",
-     "Terminal 4. On the map the airport also has Terminal 3, Terminal 5, Terminal 6, Terminal 7, Terminal 8 and Terminal 9; "
-     "the airline says which terminal a flight uses.", ", Terminal 4"),  # (the six nearest others)
+    ([_hall(f"Terminal {n}") for n in ("4", "9", "8", "7", "10", "5B", "5", "1", "B", "A")], "",
+     "Terminal 4. On the map the airport also has Terminals 1, 5, 5B, 7, 8, 9, 10, A and B; the airline says which terminal "
+     "a flight uses.", ", Terminal 4"),
+    ([TWO, _hall("Terminal 1.5"), _hall("South Terminal"), _hall("Terminals 3 and 4"), _hall("North Terminal"), ONE], "",
+     "Terminal 2. On the map the airport also has Terminals 1 and 1.5 as well as the North Terminal, the South Terminal and "
+     "Terminals 3 and 4; the airline says which terminal a flight uses.", ", Terminal 2"),
+    ([TWO, _hall("South Terminal")], "", "Terminal 2. On the map the airport also has the South Terminal; the airline says "
+     "which terminal a flight uses.", ", Terminal 2"),
+    ([TWO, *[_hall(f"Terminal {n}") for n in range(10, 30)], *[_hall(f"{name} Terminal") for name in "FEDCBA"]], "",
+     "Terminal 2. On the map the airport also has Terminals 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 and 24 as well "
+     "as the A Terminal, the B Terminal, the C Terminal and the D Terminal; the airline says which terminal a flight uses.",
+     ", Terminal 2"),  # (nobody needs more of them)
 ])
 async def test_the_way_to_an_airport_ends_at_its_terminal(halls: list[Spot], wanted: str, said: str, arrive: str) -> None:
     """Its own point is the middle of the airfield: the nearest road to that can be one behind the
@@ -1798,6 +1820,25 @@ async def test_the_way_to_an_airport_ends_at_its_terminal(halls: list[Spot], wan
     assert world.calls("terminals") == [(replace(OHARE, detail=wanted),)]
 
 
+async def test_a_terminal_for_flights_abroad_that_the_map_does_not_have() -> None:
+    """"O'Hare International terminal" can be O'Hare International's, and at Heathrow it can't."""
+    world = _route_world()
+    world.places["heathrow"] = replace(HEATHROW, name="London Heathrow Airport (LHR)", kind="airport", detail="International Terminal")
+    world.halls = [_hall("Terminal 3")]
+    result = await run_live(GetDirectionsTool, live_kit(world), {"to": "Heathrow"})
+    assert "(The route goes to Terminal 3. The International Terminal was not found on the map.)" in inside(result)
+
+
+async def test_long_names_of_terminals_are_cut() -> None:
+    """Outside text, and what a model wrote: a sentence has room for a name and not for a story."""
+    world = _route_world()
+    world.places["o'hare"] = replace(OHARE, detail="Asked " * 20 + "Terminal")
+    world.halls = [_hall("Mapped " * 14 + "Terminal"), _hall("Other " * 16 + "Terminal")]
+    result = await run_live(GetDirectionsTool, live_kit(world), {"to": "O'Hare"})
+    asked, mapped, other = "Asked " * 6 + "Aske", "Mapped " * 8 + "Mapp", ("Other " * 10).rstrip()
+    assert f"(The route goes to {mapped}. {asked} was not found on the map, which also has {other}; the airline" in inside(result)
+
+
 async def test_the_way_from_an_airport_starts_at_its_terminal() -> None:
     world = _route_world()
     world.places["o'hare"] = OHARE
@@ -1809,7 +1850,7 @@ async def test_the_way_from_an_airport_starts_at_its_terminal() -> None:
     world.places["midway"] = MIDWAY
     world.halls = lambda airport: [TWO] if airport.name == OHARE.name else [_hall("Midway Terminal", 41.788, -87.7415)]
     result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "O'Hare", "to": "Midway"})
-    assert inside(result).split("\n")[1:3] == ["(The route starts at Terminal 2.)", "(The route goes to Midway Terminal.)"]
+    assert inside(result).split("\n")[1:3] == ["(The route starts at Terminal 2.)", "(The route goes to the Midway Terminal.)"]
 
 
 async def test_a_place_that_is_no_airport_is_not_asked_for_terminals() -> None:

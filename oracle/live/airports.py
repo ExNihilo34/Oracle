@@ -17,7 +17,8 @@ The list was written by hand in December 2026. The points are the middle of the 
 to about a kilometre; the sizes are millions of passengers a year, roughly, and only their order
 of magnitude matters.
 
-Dependency rule: this module imports the standard library and ``oracle.live.words``.
+Dependency rule: this module imports the standard library, ``oracle.live.terminals`` and
+``oracle.live.words``.
 """
 
 from __future__ import annotations
@@ -28,9 +29,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import cache
 
-from oracle.live.words import norm
+from oracle.live.terminals import told
+from oracle.live.words import norm, without_codes
 
-__all__ = ["Airport", "Said", "around", "drawn", "listed", "read"]
+__all__ = ["Airport", "Said", "around", "at_one", "coded", "drawn", "listed", "read"]
 
 REACH_KM = 150.0  # an airport this close can be the one people use
 TOWN_KM = 100.0  # people this close to one call it by the name it has around there ("Midway")
@@ -1549,13 +1551,15 @@ def _several(town: str) -> bool:
 @dataclass(frozen=True)
 class Said:
     """What some words say about an airport: one by its name (``code``), the one of a town or near
-    a place (``town``), or the user's own (neither)."""
+    a place (``town``), or the user's own (neither). Both: one by its name, but if the ``rest``
+    doesn't fit that, the one of a town of this name ("Logan airport, Logan, UT")."""
 
     code: str = ""  # "ORD"
     town: str = ""  # the town or place whose airport is asked for, as it was typed
     rest: str = ""  # what was said behind the name or the town, still to be checked ("Florida")
     nearest: bool = False  # "nearest", "closest": by distance, and not by how many people use it
     close: bool = False  # one near the town, and not the town's own ("airport near Yellowstone")
+    thing: bool = False  # something else can be called so as well ("Hilton Chicago O'Hare Airport")
     local: bool = False  # only people around there call the airport by this name alone ("Midway")
     terminal: str = ""  # the terminal that was named as well: "Terminal 5"
 
@@ -1572,17 +1576,15 @@ _SORT_OF = re.compile(r"(?:(?:big|small|local|major|international|regional|munic
                       re.IGNORECASE)
 _NEAREST = re.compile(r"\b(?:nearest|closest)\b", re.IGNORECASE)
 _CLOSE = re.compile(r"\s*(?:near|around|by|close|next)\b", re.IGNORECASE)
-_LINK = re.compile(r"\s*(?:(?:nearest|closest|close|next)\s+to|in|near|at|of|for|to|by|from|around|serving|"
-                   rf"d[eio]|da|del|di|van)\s+(?:{_THE}\s+(?=\S))?|\s*d['’]", re.IGNORECASE)
-_AROUND_HERE = re.compile(r"\s*(?:(?:(?:(?:nearest|closest|close|next)\s+)?to|near|by|around|for|from)\s+)?"
-                          r"(?:me|us|here|nearby|my\s+(?:location|place|house|home|area|position|address)|home|where\s+i\s+am)",
-                          re.IGNORECASE)
-# "Terminal 5", "terminal B", "T4", "North Terminal"; the gates of a concourse are behind the one
-# door of a terminal; and "departures" says no more than that somebody travels.
-_TERMINAL = re.compile(r"[\s,(-]*\b(?:(?:terminal\s*|T\s?(?=\d))(\d{1,2}(?:\s?[a-z])?|[a-z])|(north|south|east|west)\s+"
-                       r"terminal|concourse\s+(?:\d{1,2}|[a-z]))\b[\s,)-]*", re.IGNORECASE)
-_DOORS = re.compile(r"[\s,-]+(?:(?:the|main|passenger|domestic|international)\s+)*(?:terminals?|departures?|arrivals?)$",
-                    re.IGNORECASE)
+# ("Indianapolis airport IN 46241" has the letters of a state there, and not the word.)
+_LINK = re.compile(r"\s*(?:(?:closest|close|next)\s+to|nearest(?:\s+to)?|in(?!\s+\d)|near|at|of|for|to|by|from|around|serving|"
+                   rf"d[eio]|da(?!\s+(?:nang|lat))|del|van)\s+(?:{_THE}\s+(?=\S))?|\s*d['’]", re.IGNORECASE)
+_TO = r"(?:(?:(?:nearest|closest|close|next)\s+)?to|nearest|near|by|around|for|from)\s+"
+_AROUND_HERE = re.compile(rf"\s*(?:{_TO}(?:me|us)|(?:{_TO})?(?:here|nearby|home|where\s+i\s+am|"  # ("Portland airport ME" is Maine's)
+                          r"my\s+(?:location|place|house|home|area|position|address)))", re.IGNORECASE)
+_FLIGHTS = ("International Terminal", "Domestic Terminal")  # only airports have those
+# What stands at an airport or is called after it, and is not the airport. (Braunau is on the Inn.)
+_AT_ONE = re.compile(r"(?<!-)\b(?:at|near|by|h[oô]tel|motel|(?<!\bam )inn|suites|parking|garage|lounge|rentals?)\b", re.IGNORECASE)
 _POSSESSIVE = re.compile(r"['’`´]s?(?:\s+(?:main|own|big|biggest|largest|busiest|major|nearest|closest|local))*$", re.IGNORECASE)
 
 
@@ -1594,12 +1596,11 @@ def read(words: str, *, taken: int = 0) -> Said | None:
     if len(words) > MAX_CHARS or taken > MOST_TAKEN:
         return None
     text = _INTL.sub(_INTERNATIONAL, " ".join(words.split()))
-    for door in filter(None, (_TERMINAL.search(text), _DOORS.search(text))):
-        said = _at_a_terminal(text[:door.start()], text[door.end():], taken + 1)
-        if said is not None:  # ("JFK Terminal 4", "Heathrow departures", and no terminal for ships)
-            mark, side = door.groups() if door.re is _TERMINAL else ("", "")
-            return replace(said, terminal=f"Terminal {mark.replace(' ', '').upper()}" if mark else
-                           f"{side.capitalize()} Terminal" if side else "")
+    # "JFK Terminal 4", "Heathrow departures" (and no terminal for ships): the reading that leaves
+    # the fewest words over.
+    at_doors = [_at_a_terminal(*parts, taken + 1) for parts in (told(text) if not taken else told(text, 0))]
+    if any(at_doors):
+        return min(filter(None, at_doors), key=lambda said: len(said.rest))
     coded = _CODED.search(text)
     if coded is not None:
         code = coded.group(1).upper()
@@ -1624,15 +1625,31 @@ def read(words: str, *, taken: int = 0) -> Said | None:
     return said
 
 
-def _at_a_terminal(before: str, after: str, taken: int) -> Said | None:
+def coded(words: str) -> tuple[str, str]:
+    """The code that stands in brackets behind the name of an airport, and the words without it:
+    ("ORD", "Economy Parking, O'Hare Airport") for "Economy Parking, O'Hare Airport (ORD)"."""
+    found = _CODED.search(words)
+    if found is None or found.group(1).upper() not in listed() or _AIRPORT.search(words) is None:
+        return "", words
+    return found.group(1).upper(), _CODED.sub(" ", words, count=1).replace(" ,", ",").strip()
+
+
+def _at_a_terminal(before: str, terminal: str, after: str, clear: bool, taken: int) -> Said | None:
     """The airport that is named in front of a terminal or behind it, where a name says "airport"
-    without the word: "JFK Terminal 4", "Terminal B at Logan"."""
+    without the word: "JFK Terminal 4", "Terminal B at Logan". (See ``terminals.told``.)"""
     link = _LINK.match(f" {after}")
-    text = f"{before}, {f' {after}'[link.end():] if link is not None else after}".strip(" ,")
+    text = f"{_without_lead(before)}, {f' {after}'[link.end():] if link is not None else after}".strip(" ,")
     said = read(text, taken=taken)
-    if text and (said is None or said.local):
-        said = _named(*_comma(text), word=True) or said
-    return said
+    # (Green is the airport of Providence, but "Green Bay terminal" says nothing about it. A code
+    # or a longer name does: "DTW McNamara Terminal", "John Wayne Delta terminal".)
+    if (said is None or said.local) and (clear or " " in text or text.isupper()):
+        said = _named(*_comma(text), word=True)
+    town, rest = _comma(text)
+    if said is None and terminal in _FLIGHTS and norm(town) in _names().towns:
+        said = Said(town=town, rest=rest)  # ("Atlanta domestic terminal")
+    if said is not None and said.code and _in_town(said.code, norm(terminal).removesuffix(" terminal")):
+        terminal = ""  # ("O'Hare Chicago terminal")
+    return replace(said, terminal=terminal) if said is not None else None
 
 
 def _comma(text: str) -> tuple[str, str]:
@@ -1649,10 +1666,19 @@ def _confirmed(code: str, text: str, taken: int) -> Said | None:
     found = _AIRPORT.search(text)
     head, _ = _comma(text[:found.start()] if found is not None else text)
     if listed()[code].serves({norm(_without_sorts(head))}):  # ("Paris (CDG)")
-        return Said(code)
-    if found is None or (said is not None and (said.code or norm(said.town) in _names().towns)):
-        return said
+        return _followed(Said(code), text[found.end():]) if found is not None else Said(code)
+    if said is not None and said.code == code and said.town and not said.thing:
+        return Said(code)  # ("Kuwait International Airport (KWI), Kuwait City, Kuwait")
+    if said is None or said.code or norm(said.town) in _names().towns:
+        return said  # (nothing for "Economy Parking, O'Hare Airport (ORD)")
     return Said(code)
+
+
+def _without_lead(words: str) -> str:
+    """The words without "the", "nearest" and the like in front."""
+    while (lead := _LEAD.match(words)) is not None:
+        words = words[lead.end():]
+    return words
 
 
 def _without_sorts(name: str) -> str:
@@ -1664,9 +1690,7 @@ def _without_sorts(name: str) -> str:
 def _with_the_word(before: str, after: str) -> Said | None:
     """What is meant by an airport, given the words before and after "airport"."""
     nearest = _NEAREST.search(before) is not None or _NEAREST.match(after.strip()) is not None
-    name = before
-    while (lead := _LEAD.match(name)) is not None:
-        name = name[lead.end():]
+    name = _without_lead(before)
     if not name or _SORT_OF.fullmatch(name) is not None:  # (and "Big Bear" is a town)
         return _of_what(after, nearest)
     head, tail = _comma(name)
@@ -1681,16 +1705,63 @@ def _with_the_word(before: str, after: str) -> Said | None:
         said = _named(tail, head, word=True)
         if said is not None and said.rest:
             return None
-    if said is None and behind:  # ("Amsterdam Airport Schiphol")
-        said = _named(*_comma(f"{head} {after.strip()}"), word=True)
     if said is not None:
-        return said
+        return _followed(said, after)
+    if behind:  # ("Amsterdam Airport Schiphol", "London airport, Heathrow")
+        said = _named(*_comma(f"{head} {behind}"), word=True)
+        if said is not None:
+            return said
     town = _without_sorts(head)
     if norm(town) not in _names().towns:
+        if _AT_ONE.search(town) is not None:
+            return None  # ("parking near Midway airport", "Hilton Garden Inn Austin Airport")
         town = _POSSESSIVE.sub("", town) or town
     if not any(map(str.isalpha, town)):
         return None
-    return Said(town=town, rest=rest, nearest=nearest, close=nearest)
+    said = _in_address(town, rest, _right_behind(after))
+    if said.code:
+        return said
+    return replace(said, nearest=nearest, close=nearest, thing=norm(said.town) not in _names().towns and not nearest)
+
+
+def _right_behind(after: str) -> str:
+    """The words that follow "airport" with no comma or "in" before them: "parking" in "O'Hare
+    airport parking, Chicago". They have to fit by themselves: no "Chicago" makes a car park the
+    airport."""
+    words = after.strip()
+    return _comma(words)[0] if words[:1].isalpha() and _LINK.match(after) is None else ""
+
+
+def _followed(said: Said, after: str) -> Said:
+    """An airport of the list, with the words right behind "airport" still to be checked."""
+    beside = _right_behind(after)
+    if _in_town(said.code, beside):
+        return said
+    return _by_name(said.code, said.town, beside) if said.town else replace(said, rest=beside)
+
+
+def _in_address(town: str, rest: str, beside: str) -> Said:
+    """The airport of a town, when what was said behind it can be an address. That has the town in
+    it once more ("Austin airport, Austin, TX"), or the one next to it where the airport stands
+    ("Dallas airport, Irving, TX"). ``beside``: the words right behind "airport" (``_right_behind``)."""
+    def named(words: str) -> str:  # ("bronx" for "the Bronx", but "the hague")
+        name = norm(words)
+        return name if name in _names().towns else name.removeprefix("the ")
+
+    one = named(town)
+    parts = [part.strip() for part in rest.split(",")]
+    # (Without the street, or at least without the number in front: "8058 Zurich".)
+    parts = [part for part in parts if not part[:1].isdigit()] or [part.lstrip("0123456789 ") or part for part in parts]
+    for i, part in enumerate(parts[:1] if beside else parts):
+        other, more = named(part), ", ".join(parts[i + 1:])
+        both = [code for code, towns in _served().items() if {one, other} <= towns] if other != one else []
+        if len(both) == 1:  # ("Newark airport, New York, NY": both towns have no other one)
+            return Said(both[0])
+        if other == one or both or (other in _names().towns and other.startswith(f"{one} ")):
+            return Said(town=part, rest=more)
+        if other.startswith(f"{one} "):  # ("austin airport austin tx")
+            return Said(town=town, rest=", ".join(filter(None, (other.removeprefix(f"{one} "), more))))
+    return Said(town=town, rest=beside or ", ".join(parts), thing=True)
 
 
 def _of_what(after: str, nearest: bool) -> Said | None:
@@ -1700,14 +1771,17 @@ def _of_what(after: str, nearest: bool) -> Said | None:
     link = _LINK.match(after)
     head, rest = _comma(after[link.end():] if link is not None else after.lstrip(" ,-–"))
     head = head.removeprefix(f"{_INTERNATIONAL} ")  # ("Aeropuerto Internacional Benito Juárez")
+    if link is None and _AT_ONE.search(head) is not None:
+        return None  # ("Airport Inn" is a motel, and not in Innsbruck, INN)
+    close = nearest or _CLOSE.match(after) is not None
     said = _named(head, rest, word=True)
-    if said is not None:
-        return said
+    if said is not None:  # ("nearest airport to Hopkins, MN" is not Cleveland's)
+        return replace(said, nearest=nearest, close=close) if said.town else said
     if link is None and not after.startswith(",") and norm(head) not in _names().towns:
         return None  # ("Airport Road", "airport parking")
     if not any(map(str.isalpha, head)):
         return None
-    return Said(town=head, rest=rest, nearest=nearest, close=nearest or _CLOSE.match(after) is not None)
+    return Said(town=head, rest=rest, nearest=nearest, close=close)
 
 
 def _named(words: str, rest: str, *, word: bool, split: int = 2) -> Said | None:
@@ -1723,6 +1797,8 @@ def _named(words: str, rest: str, *, word: bool, split: int = 2) -> Said | None:
     short = norm(_without_sorts(name))
     if not code and word and short not in names.towns:
         code = names.said.get(short, "") or _letters(short)
+    if code and word:
+        return _by_name(code, words, rest)
     if code:
         return Said(code, rest="" if _in_town(code, rest) else rest)
     if name in names.local:
@@ -1734,10 +1810,23 @@ def _named(words: str, rest: str, *, word: bool, split: int = 2) -> Said | None:
     for cut in range(1, len(parts)):  # ("London Heathrow", "Heathrow London", "Paris CDG")
         ends = (" ".join(parts[:cut]), " ".join(parts[cut:]))
         for one, other in (ends, ends[::-1]):
+            if one == other:
+                break  # ("Birmingham airport Birmingham" can be the one in Alabama)
             code = (names.said if word else names.alone).get(one) or names.local.get(one) or _letters(one)
             if code and (listed()[code].serves({other}) or _named(other, "", word=True, split=split - 1) == Said(code)):
                 return Said(code, rest="" if _in_town(code, rest) else rest)
     return None
+
+
+def _by_name(code: str, words: str, rest: str) -> Said:
+    """An airport by its name (``words``), with what was said behind it. A town of its own settles
+    it ("Logan airport, Boston, MA"), but not where the name says that town and no more: "Athens
+    International Airport, Athens, GA" is not the one in Greece."""
+    town = _without_sorts(words)
+    said = _in_address(town, rest, "")
+    if not without_codes(said.rest) or (said.thing and _in_town(code, rest)):
+        return Said(code)
+    return Said(code, town=town, rest=said.rest, thing=said.thing)
 
 
 def _letters(name: str) -> str:
@@ -1754,6 +1843,13 @@ def _in_town(code: str, rest: str) -> bool:
 # ---------------------------------------------------------------------------
 # The airports around a point
 # ---------------------------------------------------------------------------
+
+
+def at_one(words: str, lat: float, lon: float) -> bool:
+    """Does something stand at the airport that is in its name ("Hyatt Regency O'Hare")?"""
+    names, said = _names(), f" {norm(words)} "
+    return any(f" {name} " in said and listed()[code].km(lat, lon) <= FLOOR_KM
+               for table in (names.alone, names.local) for name, code in table.items())
 
 
 def drawn(airport: Airport, km: float) -> float:

@@ -34,7 +34,7 @@ either the kind's tag ("amenity=cafe") or the words that were asked for. For a r
 ends.
 
 Dependency rule: this module imports the standard library, ``oracle.live.net``,
-``oracle.live.geo`` and (for Transitous) ``oracle.live.transit``.
+``oracle.live.geo``, ``oracle.live.terminals`` and (for Transitous) ``oracle.live.transit``.
 """
 
 from __future__ import annotations
@@ -49,9 +49,10 @@ from typing import Any
 
 from oracle.live.geo import Place, _box, _norm, _number, _on_earth, _one_line, bearing, compass, haversine_km
 from oracle.live.net import Fetcher, LiveError
+from oracle.live.terminals import pick
 from oracle.live.transit import PLAN_URL, rows
 
-__all__ = ["MODES", "Maps", "Nearby", "Plan", "Route", "Spot", "Step", "is_terminal", "one_of", "plan_of"]
+__all__ = ["MODES", "Maps", "Nearby", "Plan", "Route", "Spot", "Step", "one_of", "plan_of"]
 
 NOMINATIM_SEARCH = "https://nominatim.openstreetmap.org/search"
 PHOTON_SEARCH = "https://photon.komoot.io/api/"
@@ -63,7 +64,7 @@ ROUTERS = {  # mode -> (service id, address) in the order they are tried
     "walk": (("osrm", "https://routing.openstreetmap.de/routed-foot/route/v1/driving/"),),
 }
 MODES = tuple(ROUTERS)
-TERMINAL = "aeroway:terminal"  # OpenStreetMap's tag for the building of an airport where passengers go in
+TERMINAL = "aeroway:terminal"  # OpenStreetMap's tag for the buildings of an airport with gates or counters
 TERMINAL_KM = 6.0  # a terminal this close to the middle of an airfield is that airport's
 # Transitous knows the way without a timetable too, and it takes no boat for one that has none.
 # (By car it is not asked: it takes too little time for city streets, and half a minute to find
@@ -574,6 +575,7 @@ class Spot:
     tag: str = ""  # OpenStreetMap's own tag for what it is: "amenity:fast_food"
     brand: str = ""  # its brand or who runs it, when the map says
     serves: frozenset[str] = frozenset()  # what its tags say: cuisines, "diet vegan", "religion christian"
+    size: float = 0.0  # how much room it takes on the map, in hectares (0: a point, or not known)
 
 
 @dataclass
@@ -794,24 +796,15 @@ class Maps:
         return Nearby(spots, radius, words=plan.words, exact=len(exact))
 
     async def terminals(self, airport: Place) -> list[Spot]:
-        """The passenger terminals of an airport, the one that is meant first: the one that was
-        named with it (``Place.detail``), else the nearest to its point that is not only for
-        flights abroad. One that the map has no name for is called ""; [] when the map has none
-        or could not be asked. (The point of an airport is the middle of its airfield, and the
-        nearest road to that can be one behind the runways.)"""
+        """The terminals of an airport that passengers go in by, the one that is meant first: the
+        one that was named with it (``Place.detail``), else the largest (see ``terminals.pick``).
+        [] when the map has none or could not be asked. (The point of an airport is the middle
+        of its airfield, and the nearest road to that can be one behind the runways.)"""
         answers = await self._all(self._near(TERMINAL, airport.lat, airport.lon, "terminal"),
                                   self._photon_around(TERMINAL, airport.lat, airport.lon, "terminal", TERMINAL_KM))
-        named: dict[str, Spot] = {}
-        nameless = []
-        for spot in _together([found for found in answers if not isinstance(found, LiveError)]):
-            if spot.distance_km > TERMINAL_KM:
-                continue
-            if spot.name == _nameless("terminal"):
-                nameless.append(replace(spot, name=""))
-            elif _for_passengers(spot.name):  # (a building can be drawn in pieces of one name)
-                named.setdefault(_norm(spot.name), spot)
-        return sorted(named.values(), key=lambda spot: (not is_terminal(spot.name, airport.detail),
-                                                        "international" in _norm(spot.name))) or nameless[:1]
+        spots = _together([found for found in answers if not isinstance(found, LiveError)])
+        return pick([spot for spot in spots if spot.distance_km <= TERMINAL_KM], airport.name, airport.locality,
+                    airport.detail)
 
     async def _nominatim(self, query: str, lat: float, lon: float, *, kind: str = "", box_km: float = 0.0,
                          pois: bool = False) -> list[Spot]:
@@ -951,34 +944,6 @@ def _together(lists: list[list[Spot]]) -> list[Spot]:
     return sorted(out, key=lambda s: s.distance_km)
 
 
-# A name that says "terminal", in the languages the map may have it in, and what else can be written
-# on one: the ones for goods and private planes, and the parts that have gates but no way in from the street.
-_TERMINAL_NAME = re.compile(r"terminal|\bt\s?\d[a-z]?\b|terminál|a[ée]rogare|aerostazione|терм[иі]нал|τερματικ|ターミナル|"
-                            r"航站|터미널", re.IGNORECASE)
-_NO_WAY_IN = re.compile(r"\b(?:air)?(?:cargo|freight|fracht|carga|fret|mail|express|aviation|private|executive|jet|vip|royal|"
-                        r"military|heliport|helicopters?|flight support|fbo|concourses?|satellite|piers?|gates?|airside|"
-                        r"docks?|hangars?|maintenance|old|former|closed|bus|ferry|cruise|rail|train|parking|rental)\b",
-                        re.IGNORECASE)
-
-
-def _for_passengers(name: str) -> bool:
-    """Is this what a terminal is called that passengers go in by?"""
-    return _TERMINAL_NAME.search(name) is not None and _NO_WAY_IN.search(name) is None
-
-
-def is_terminal(name: str, wanted: str) -> bool:
-    """Is this the name of the terminal that was asked for ("Terminal 2", "North Terminal")? The
-    ones that are parts of it are as well ("Terminal 2E")."""
-    words = _norm(wanted).split()
-    if len(words) != 2:
-        return False
-    if words[1] == "terminal":
-        return f" {' '.join(words)} " in f" {_norm(name)} "
-    mark = r" ?".join(re.findall(r"\d+|[^\W\d]", words[1]))
-    end = r"(?!\d)" if words[1].isdigit() else r"(?!\w)"
-    return re.search(rf"\b(?:terminal|aerogare|t) ?{mark}{end}", _norm(name)) is not None
-
-
 def _says(plan: Plan, spot: Spot) -> bool:
     """The place's name or brand holds the words that were wished for (also in the plural)."""
     words = f" {_norm(spot.name)} {_norm(spot.brand)} "
@@ -1016,6 +981,17 @@ def _osm_ref(sort: object, number: object) -> str:
     if name is None or isinstance(number, bool) or not isinstance(number, int) or number <= 0:
         return ""
     return f"{name}/{number}"
+
+
+def _hectares(box: object) -> float:
+    """The size of a place on the map, given two latitudes and two longitudes around it."""
+    sides = [_number(value) for value in box] if isinstance(box, list) else []
+    if len(sides) != 4 or None in sides:
+        return 0.0
+    a, b, west, east = sides
+    if not (_on_earth(a, west) and _on_earth(b, east)):
+        return 0.0
+    return 100 * haversine_km(a, west, b, west) * haversine_km(a, west, a, east)
 
 
 def _words(value: object) -> str:
@@ -1077,7 +1053,8 @@ def nominatim_spot(row: object, lat: float, lon: float, *, kind: str = "") -> Sp
         phone=_one_line(extra.get("phone") or extra.get("contact:phone"), 40),
         website=_one_line(extra.get("website") or extra.get("contact:website"), 200),
         cuisine=_words(extra.get("cuisine")), osm=_osm_ref(row.get("osm_type"), row.get("osm_id")), diet=diet,
-        tag=f"{category}:{_one_line(row.get('type'), 40)}", brand=brand, serves=serves)
+        tag=f"{category}:{_one_line(row.get('type'), 40)}", brand=brand, serves=serves,
+        size=_hectares(row.get("boundingbox")))
 
 
 def photon_spot(feature: object, lat: float, lon: float, *, kind: str = "") -> Spot | None:
@@ -1094,7 +1071,7 @@ def photon_spot(feature: object, lat: float, lon: float, *, kind: str = "") -> S
     name = _one_line(props.get("name"), 100) or (_nameless(kind) if kind else "")
     if y is None or x is None or not _on_earth(y, x) or not name:
         return None
-    key = _one_line(props.get("osm_key"), 40)
+    key, extent = _one_line(props.get("osm_key"), 40), props.get("extent")  # (west, north, east, south)
     if not kind and (key in _NOT_SPOTS or props.get("type") not in ("house", "other", None)):
         return None
     street = " ".join(part for part in (_one_line(props.get("housenumber"), 20),
@@ -1102,7 +1079,8 @@ def photon_spot(feature: object, lat: float, lon: float, *, kind: str = "") -> S
     return Spot(name=name, kind=_words(props.get("osm_value")), lat=y, lon=x,
                 distance_km=haversine_km(lat, lon, y, x), heading=bearing(lat, lon, y, x), address=street,
                 town=_one_line(props.get("city"), 60), osm=_osm_ref(props.get("osm_type"), props.get("osm_id")),
-                tag=f"{key}:{_one_line(props.get('osm_value'), 40)}")
+                tag=f"{key}:{_one_line(props.get('osm_value'), 40)}",
+                size=_hectares([*extent[1::2], *extent[::2]] if isinstance(extent, list) else None))
 
 
 # ---------------------------------------------------------------------------

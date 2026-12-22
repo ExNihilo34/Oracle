@@ -341,17 +341,27 @@ async def test_short_forms_of_countries_and_provinces_are_understood() -> None:
     ontario = om_row("London", 42.9834, -81.2330, country_code="CA", country="Canada", admin1="Ontario",
                      timezone="America/Toronto", population=346_765)
     for words, code in (("London, UK", "GB"), ("London, ON", "CA"), ("London Ontario", "CA"),
-                        ("London, Great Britain", "GB"), ("London, Canada", "CA")):
+                        ("London, Great Britain", "GB"), ("London, Canada", "CA"), ("London, ON Canada", "CA"),
+                        ("London Ontario Canada", "CA"), ("London, England, UK", "GB"), ("London England UK", "GB")):
         place = await Geo(fetcher(cities({"London": [london, ontario]}))).geocode(words)
         assert place.country_code == code, words
 
 
-async def test_words_that_fit_no_row_are_not_bent_to_fit() -> None:
+async def test_a_postal_code_between_the_state_and_the_country() -> None:
+    texas = om_row("Austin", 30.2672, -97.7431, admin1="Texas", population=961_855, postcodes=("78701", "78719"))
+    for words in ("Austin, TX 78719", "Austin, TX 78719 USA", "Austin, TX 78719, USA"):
+        web = cities({"Austin": [texas]})
+        assert (await Geo(fetcher(web)).geocode(words)).region == "Texas"
+        assert names(web) == [words, "Austin"] and set(web.hosts()) == {"geocoding-api.open-meteo.com"}
+
+
+@pytest.mark.parametrize("words", ["Paris, Japan", "Paris, TX Japan", "Paris, Japan USA", "Paris, North Texas"])
+async def test_words_that_fit_no_row_are_not_bent_to_fit(words: str) -> None:
     """"Paris, Japan" is not Paris, France: the words go on to the next geocoder instead."""
     web = cities({"Paris": [OM_PARIS, OM_PARIS_TEXAS]})
     web.on(geo.NOMINATIM_SEARCH, []).on(geo.PHOTON_SEARCH, {"features": []})
     with pytest.raises(LiveError) as caught:
-        await Geo(fetcher(web)).geocode("Paris, Japan")
+        await Geo(fetcher(web)).geocode(words)
     assert caught.value.kind == "notfound"
     assert web.hosts() == ["geocoding-api.open-meteo.com"] * 2 + ["nominatim.openstreetmap.org", "photon.komoot.io"]
 

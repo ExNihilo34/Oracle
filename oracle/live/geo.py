@@ -52,7 +52,7 @@ import logging
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -62,6 +62,7 @@ from oracle.live import airports
 from oracle.live.net import Fetcher, LiveError
 from oracle.live.words import norm as _norm
 from oracle.live.words import plain as _plain
+from oracle.live.words import without_codes
 
 __all__ = [
     "Geo", "Locator", "Place", "SPOTS", "clean_place", "compass", "haversine_km", "is_here", "parse_coords", "whole",
@@ -85,6 +86,7 @@ ABOUT_AS_LARGE = 0.85  # a town at home with this share of a famous one's people
 NAMESAKES = 30  # how many places of a name Open-Meteo is asked for
 BIG_TOWN = 100_000  # people: a town this big can be meant by its name in another language
 NAMESAKE_TOWN = 20_000  # people: a town of a state's name this big can be meant instead of the state
+TINY_BESIDE = 100  # that many times smaller than the one abroad, a town in a state is hardly meant by two letters
 SIZEABLE_TOWN = 50_000  # people: a town this big can be meant beside a larger one of the same name and country
 METROPOLIS = 1_000_000  # people: a capital this big is what its name means, in every country
 RIVAL_SHARE = 0.4  # a big town with this share of another one's people can be meant by their name just as well
@@ -562,6 +564,7 @@ class Geo:
             place = await self._airport(said, near, country)
             if place is not None:
                 return replace(place, detail=said.terminal) if said.terminal else place
+        code, query = airports.coded(query)
         if _DIGIT_CODE.fullmatch(query):
             steps = [self._by_code]  # (Photon carries no postal codes: a number would find a house)
         elif _street_alone(query):  # ("Wall Street": the famous one, or the one around the corner)
@@ -586,6 +589,10 @@ class Geo:
                     return await self._capital(place.country_code, place.name) or place
                 return place
             answered = True
+        # ("United Airlines, O'Hare International Airport (ORD)" is nothing on the map.)
+        place = await self._airport_place(airports.listed()[code]) if code else None
+        if place is not None:
+            return place
         if answered or not errors:
             raise LiveError("notfound")
         raise _worst(errors)
@@ -622,17 +629,36 @@ class Geo:
             airport = airports.listed()[said.code]
             if said.local and (near is None or airport.km(near.lat, near.lon) > airports.TOWN_KM):
                 return None
-            return await self._airport_place(airport, said.rest, like=near)
+            place = await self._airport_place(airport, said.rest, like=near)
+            state = _says_a_state(said.rest)
+            if place is None and said.town and (state or not said.thing):
+                # "Logan airport, Logan, UT" is not Boston's.
+                place = await self._airport(replace(said, code=""), near, country)
+                if place is None and not state:  # ("Athens International Airport, Athens, Attiki")
+                    place = await self._airport_place(airport, like=near)
+            return place
         place = near
         if said.town:
+            # (An airport's postal code need not be one of its town's: it only counts when nothing else is said.)
+            rest = ", ".join(map(" ".join, without_codes(said.rest)))
             try:
-                place = await self.geocode(", ".join(filter(None, (said.town, said.rest))), near=near, country=country)
+                place = await self.geocode(", ".join(filter(None, (said.town, rest or said.rest))), near=near, country=country)
             except LiveError:
                 place = None
-            if said.rest and (place is None or not _fits(place, said.rest)):
+            if said.rest and (place is None or (rest and not _fits(place, rest))):
                 return None  # ("Chicago airport hotel")
             if place is not None and place.kind == "airport":
                 return place  # ("Rickenbacker" is one itself)
+            if place is not None and place.kind == "poi" and said.thing:
+                # "Hilton Chicago O'Hare Airport" is a hotel, and "Disneyland airport" the one that
+                # people use for it.
+                thing: Place | None = place
+                if "airport" not in _norm(place.name).split():
+                    thing = await self._on_map(f"{said.town} airport", place, near, "poi")
+                if thing is None and airports.at_one(said.town, place.lat, place.lon):
+                    thing = place  # ("Hyatt Regency O'Hare airport")
+                if thing is not None:
+                    return thing if not said.terminal else None  # (the one at Terminal 5 is another hotel)
         elif near is None:
             raise LiveError("notfound")  # ("the airport", and nobody knows where the user is)
         fields = airports.around(place.lat, place.lon) if place is not None else []
@@ -642,9 +668,11 @@ class Geo:
             if place is not None and whole(place) == "country":  # ("Germany airport": its largest, wherever it is)
                 those = [airport for airport in airports.listed().values() if airport.country == place.country_code]
                 own = [(airport, 0.0) for airport in sorted(those, key=lambda airport: -airport.size)] or own
-            called = _called_so(said.town, near)
+            # (Not where the state was said: "Columbus airport, IN" is not the one in Ohio.)
+            called = _called_so(said.town, near) if not said.rest else []
             if not own:
-                found = await self._airport_on_map(said.town, place, near)
+                # One that is not in the list ("Muskegon airport", "Rickenbacker airport").
+                found = await self._on_map(f"{said.town} airport", place, near, "airport")
                 if found is not None:
                     return replace(found, others=tuple(airport.title for airport, _ in fields[:1]))
                 own = called
@@ -685,7 +713,7 @@ class Geo:
         if place is None:
             land = like.country if like is not None and like.country_code == airport.country else ""
             place = Place(name="", lat=airport.lat, lon=airport.lon, country=land, country_code=airport.country)
-        if rest and not _fits(place, rest):
+        if rest and not _fits(place, rest, airport.towns):
             return None
         # (Vienna's stands in Lower Austria: a state is only told where it is part of a town's name.)
         region = place.region if place.country_code in _STATE_COUNTRIES else ""
@@ -693,19 +721,19 @@ class Geo:
                      country=place.country, country_code=place.country_code, timezone=place.timezone, kind="airport",
                      source=place.source)
 
-    async def _airport_on_map(self, town: str, place: Place | None, near: Place | None) -> Place | None:
-        """An airport that is not in the list, by its town or its own name ("Muskegon airport",
-        "Rickenbacker airport"): the best-known one on the map whose name has the words, close to
-        the town where there is one."""
+    async def _on_map(self, words: str, place: Place | None, near: Place | None, kind: str) -> Place | None:
+        """The best-known thing of a kind on the map whose name has all these words, close to a
+        place where there is one."""
         try:
-            rows = await self._nominatim_rows(f"{town} airport", place or near, timeout=SECOND_OPINION_SECONDS)
+            rows = await self._nominatim_rows(words, place or near, timeout=SECOND_OPINION_SECONDS)
         except LiveError:
             return None
-        words = set(_norm(town).split())
-        fields = [row for row in rows if row.get("type") == "aerodrome" and nominatim_place(row) is not None and
-                  any(words <= set(name.split()) for name in _all_names(row)) and
-                  (place is None or _distance_of(row, place.lat, place.lon) <= OWN_FIELD_KM)]
-        return nominatim_place(max(fields, key=_known)) if fields else None
+        # (An airport's name need not say so: "Muskegon County Field".)
+        wanted = set(_norm(words.removesuffix(" airport") if kind == "airport" else words).split())
+        found = [(_known(row), one) for row in rows if (one := nominatim_place(row)) is not None and one.kind == kind and
+                 any(wanted <= set(name.split()) for name in _all_names(row)) and
+                 (place is None or _distance_of(row, place.lat, place.lon) <= OWN_FIELD_KM)]
+        return max(found, key=lambda pair: pair[0])[1] if found else None
 
     # -- postal codes ----------------------------------------------------------
 
@@ -837,8 +865,15 @@ class Geo:
 
     async def _by_open_meteo(self, query: str, near: Place | None, country: str) -> Place | None:
         head, qualifiers = _split_qualifiers(query)
-        rows = await self._rows_named(query)
+        rows, home = await self._rows_named(query), _home(near, country)
         named = _state_named(query, near)
+        if named is not None and named[0].country == "CA" != home:
+            # (To everybody but the Canadians "Ontario, CA" is the town in California.)
+            for name, rest in _peelings(query):
+                there = [row for row in await self._rows_named(name) if _code(row.get("country_code")) == "US"]
+                town = _pick_row(there, name, rest, near, strict=True)
+                if town is not None:
+                    return _open_meteo_place(town)
         if named is not None:
             state, sure = named
             if sure or not _namesake_meant(rows, state, near, country):
@@ -854,7 +889,7 @@ class Geo:
                 town = None  # (then the name is looked up like any other)
             if town is not None and _open_meteo_place(town) is not None:
                 return _open_meteo_place(town)
-        picked = _pick_row(rows, head, qualifiers, near, strict=False)
+        picked = _pick_row(rows, head, qualifiers, near, strict=False, home=home)
         # A country named by itself, in the geocoder's words ("Japan") or in other ones ("USA",
         # "Holland"): its capital answers, unless a town of that name is near the user (Holland
         # in Michigan). For the country's own name it has to be in their own area (Lebanon in
@@ -877,12 +912,12 @@ class Geo:
             # "Austin TX", "Paris France", or a comma form the geocoder did not take: ask for
             # the name alone and keep the rows the rest of the words fit.
             for name, rest in _peelings(query):
-                peeled = _pick_row(await self._rows_named(name), name, rest, near, strict=True)
+                peeled = _pick_row(await self._rows_named(name), name, rest, near, strict=True, home=home)
                 if peeled is not None:
                     return _open_meteo_place(peeled)
         if qualifiers:  # (the words say which one: nobody else is asked)
             return _open_meteo_place(picked) if picked is not None else None
-        return await self._meant(query, rows, _own_side(picked, rows, _home(near, country)), near, country)
+        return await self._meant(query, rows, _own_side(picked, rows, home), near, country)
 
     async def _by_fame(self, query: str, near: Place | None, country: str) -> Place | None:
         """A street named by itself, without a house or a town: Open-Meteo knows no streets, so
@@ -1653,22 +1688,33 @@ def _has_code(row: dict, code: str) -> bool:
 
 
 def _row_fits(row: dict, qualifier: str) -> bool:
-    """Does this word ("Texas", "TX", "France", "UK") narrow the search down to this row?"""
-    wanted = _norm(qualifier)
-    if not wanted:
-        return True
+    """Do these words ("Texas", "TX", "France", "the UK", "TX 75460 USA") narrow the search down to
+    this row?"""
     country = _code(row.get("country_code"))
     regions = [_norm(row.get(key)) for key in ("admin1", "admin2", "admin3", "admin4") if row.get(key)]
-    names = {*regions, _norm(row.get("country") or _UNNAMED.get(country, "")), country.lower()}
-    if wanted in names or wanted.removeprefix("the ") in names or _COUNTRY_ALIASES.get(wanted) == country:
-        return True
-    return _region_matches(qualifier, country, regions) or _has_code(row, wanted)
+    names = {"", *regions, _norm(row.get("country") or _UNNAMED.get(country, "")), country.lower()}
+
+    def fits(words: str) -> bool:
+        wanted = _norm(words)
+        return wanted in names or wanted.removeprefix("the ") in names or _COUNTRY_ALIASES.get(wanted) == country or \
+            _region_matches(words, country, regions) or _has_code(row, wanted)
+
+    return _each(qualifier.split(), fits)
+
+
+def _each(words: list[str], fits: Callable[[str], bool]) -> bool:
+    """Does each of these words fit, or the names that they are put together from ("New York USA")?"""
+    ends = [0]  # (that many of the words do)
+    for count in range(1, len(words) + 1):
+        if any(fits(" ".join(words[end:count])) for end in ends):
+            ends.append(count)
+    return ends[-1] == len(words)
 
 
 def _pick_row(rows: list[dict], head: str, qualifiers: list[str], near: Place | None, *,
-              strict: bool) -> dict | None:
+              strict: bool, home: str = "") -> dict | None:
     """The row of Open-Meteo's answer that the words most likely mean. ``strict``: the rows were
-    found by the name alone, so every qualifier must fit one."""
+    found by the name alone, so every qualifier must fit one. ``home``: the user's own country."""
     rows = [r for r in rows if _number(r.get("latitude")) is not None and _number(r.get("longitude")) is not None
             and isinstance(r.get("name"), str) and r["name"].strip()]
     if not rows:
@@ -1695,10 +1741,24 @@ def _pick_row(rows: list[dict], head: str, qualifiers: list[str], near: Place | 
     if qualifiers:
         fitting = [r for r in rows if all(_row_fits(r, q) for q in qualifiers)]
         if fitting:
-            rows = fitting
+            rows = _in_the_state(fitting, qualifiers, home)
         elif strict:
             return None
     return rows[0] if near is None else _drawn(rows, near)
+
+
+def _in_the_state(rows: list[dict], qualifiers: list[str], home: str) -> list[dict]:
+    """Of some places that fit two letters, those in the American state and not in the country with
+    these letters: "Richmond, CA" is in California, though Canada has a larger one, and "Salem, IN"
+    not in India. To people in that country it is their own (``home``). And to people outside the
+    United States a town that is tiny beside the one abroad is not the one ("London, CA")."""
+    letters = {word.upper() for word in qualifiers if word.upper() in _US} - {home}
+    if letters and home == "US":  # (WA is Washington, and to nobody else than Americans before Western Australia)
+        return [row for row in rows if _code(row.get("country_code")) == "US"] or rows
+    there = [row for row in rows if _code(row.get("country_code")) not in letters]
+    if there and max(map(_people, rows)) <= TINY_BESIDE * max(map(_people, there)):
+        return there
+    return rows
 
 
 def _drawn(rows: list[dict], near: Place) -> dict:
@@ -2187,18 +2247,40 @@ def _is_airport(row: dict) -> bool:
     return str(row.get("feature_code") or "") == "AIRP"
 
 
-def _fits(place: Place, rest: str) -> bool:
+def _fits(place: Place, rest: str, towns: Iterable[str] = ()) -> bool:
     """Do the words behind a name say where this place is ("Virginia", "Chicago, IL 60666, USA")?
-    One of them is enough: the others can be a street or a part of the town."""
+    What stands between two commas is enough: the others can be a street or a part of the town.
+    ``towns``: the ones it belongs to, beside its own."""
     regions = [_norm(place.region)] if place.region else []
-    names = {*regions, _norm(place.name), _norm(place.locality), _norm(place.country), place.country_code.lower()} - {""}
-    for part in rest.split(","):
-        part = re.sub(r"\b\d[\d-]*", " ", part)  # (a postal code)
-        wanted = _norm(part)
-        if wanted and (wanted in names or _COUNTRY_ALIASES.get(wanted) == place.country_code or
-                       _region_matches(part, place.country_code, regions)):
-            return True
-    return False
+    here = {*regions, *map(_norm, towns), _norm(place.locality)}
+    land = {_norm(place.country), place.country_code.lower()}
+
+    def close(words: str) -> bool:
+        return _norm(words) in here or _region_matches(words, place.country_code, regions)
+
+    def fits(words: str) -> bool:
+        return close(words) or _norm(words) in land or _COUNTRY_ALIASES.get(_norm(words)) == place.country_code
+
+    parts = without_codes(rest)
+    if any(_each(words, close) for words in parts):
+        return True
+    # (Massachusetts is in the USA as well, but "Logan airport, Logan, UT, USA" is not there.)
+    if any(_norm(" ".join(words)) in _states_of(place.country_code) for words in parts):
+        return not regions  # (nobody could say which state it is in)
+    return any(_each(words, fits) for words in parts)
+
+
+def _states_of(*countries: str) -> set[str]:
+    """The states of some countries, by their names and by their letters."""
+    letters = {"US": _US, "CA": _CANADA, "AU": _AUSTRALIA}
+    return {*(name for name, state in _STATES.items() if state.country in countries),
+            *(code.lower() for country in countries for code in letters.get(country, ()))}
+
+
+def _says_a_state(rest: str) -> bool:
+    """Do these words name a state or a country, wherever that is ("UT 84321", "utah usa")?"""
+    known = {*_states_of(*_STATE_COUNTRIES), *_STATE_COUNTRIES.values(), *_COUNTRY_ALIASES}
+    return any(_each(words, lambda some: _norm(some) in known) for words in without_codes(rest))
 
 
 def _called_so(town: str, near: Place | None) -> list[tuple[airports.Airport, float]]:

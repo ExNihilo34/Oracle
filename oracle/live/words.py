@@ -3,6 +3,7 @@
 * ``plain(text)``: lower case, without accents and punctuation.
 * ``norm(text)``: the same, and the words that are written short or in full are one
   ("St. Petersburg", "Saint Petersburg").
+* ``without_codes(text)``: the words of an address, without house numbers and postal codes.
 
 Dependency rule: this module imports the standard library only.
 """
@@ -12,7 +13,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-__all__ = ["SHORT_WORDS", "norm", "plain"]
+__all__ = ["SHORT_WORDS", "norm", "plain", "without_codes"]
 
 # Words in the names of towns that are written short or in full. Open-Meteo has each town under one
 # of the ways, or finds it by one (seen on a real PC: "St. Petersburg" is only the one in Florida and
@@ -34,3 +35,10 @@ def norm(text: object) -> str:
     """For comparing names of places: ``plain``, and the words that are written short or in full
     are one ("St. Petersburg", "Saint Petersburg"; "Mt. Vernon", "Mount Vernon")."""
     return " ".join(SHORT_WORDS.get(word, word) for word in plain(text).split())
+
+
+def without_codes(text: str) -> list[list[str]]:
+    """The words between each two commas, but for those with a digit in them: ``[["London"], ["UK"]]``
+    for "London TW6 2GW, UK". Where nothing else stands between two commas, nothing is kept."""
+    parts = ([word for word in part.split() if not any(map(str.isdigit, word))] for part in text.split(","))
+    return [words for words in parts if words]

@@ -15,7 +15,8 @@ first-run setup that could get stuck.
 * **"The airport"** is the one that most people near you use. If there is another one, the reply names
   it.
 * **Directions end at the terminal,** not in the middle of the airfield, where the nearest road can be
-  one behind the runways. Say which terminal ("JFK Terminal 4"), or the reply lists the ones it knows.
+  one behind the runways. Say which one ("JFK Terminal 4", "the McNamara Terminal at DTW"), or you
+  are taken to the largest, and the reply names the others.
 * **"Airports near me"** lists the ones with airline flights, not every small airstrip.
 * **Ask how long a flight takes,** and you get a rough time and the two airports people would use.
   Oracle still has no flight schedules.
@@ -32,6 +33,10 @@ first-run setup that could get stuck.
 * **"Petra" and "Alhambra"** are the sights in Jordan and in Spain. They were a village on Mallorca
   and a part of Phoenix. The "Grand Canyon" is where its visitors go, and not a spot in the wilderness
   60 km from there.
+* **"Richmond, CA" is in California.** CA is short for Canada too, and Oracle went there: to
+  Richmond near Vancouver, and for "Ontario, CA" to Toronto. In the same way "Salem, IN" was in India
+  and "Trinidad, CO" in Colombia. Now the two letters are the American state, unless you are in the
+  other country yourself.
 * **Short forms** are understood: "Ft. Worth", "Mt. Vernon", and countries like NZ, PNG and KSA.
 
 ## Directions
@@ -95,9 +100,18 @@ three-letter code is then looked up like any name, for the exact point.
   stopped short of the Statue of Liberty without a word, "Augusta" in Germany, "O'Hare" as a
   neighborhood. They are fixed here.
 * **Those last fixes were tested with the recorded answers, not live.** The airports, their terminals
-  and the way to the nearest shop are new since that check and were only tested against stand-ins. One
-  part was tried for real, from a cloud computer: given the point of the terminal, the route
-  service leads to its door at O'Hare, Midway and Denver.
+  and the way to the nearest shop are new since that check and were only tested against stand-ins. Two
+  parts were checked for real, from a cloud computer: how the open map names the terminals of 40
+  airports, and that the route service, given the point of a terminal, leads to its door (at O'Hare,
+  Midway and Denver).
+* **All 750 airports were asked for in every way we could think of:** their terminals in some 30 ways
+  each ("the Delta terminal at LaGuardia"), and their names with an address behind them. None of
+  these 172,000 phrases led to another airport, but for the codes MAO and GOA, which Oracle takes for
+  the towns Maó and Goa. Another 33,000 questions went through the whole lookup, up to the point on
+  the map, with the same result.
+* **"Richmond, CA" and its like:** 91 American towns share their name and their two letters with a town
+  abroad. Oracle 3.6.0 went abroad for 39 of them, this version for none when asked in the United
+  States.
 * **No recorded name got worse:** 287 names and codes, asked from 32 cities around the world.
 * **For towns that share a name,** the public list that the lookup is based on (GeoNames) stood in for
   it, with 400 questions like "Columbus, asked in Cincinnati". Oracle 3.6.0 takes the wrong town in 67
