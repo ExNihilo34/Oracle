@@ -93,6 +93,13 @@ WORLD_M, LONGEST_S = 4.1e7, 1e7  # no way is longer than the one around the eart
 LONGER_SECONDS = 20 * 60.0
 # ... and on foot or by bike, which is what was asked for, up to this much and this many times as long.
 FAR_LONGER_SECONDS, TIMES_LONGER = 60 * 60.0, 2.5
+# The router moves each end to the nearest road it can use, however far away that is: asked for the
+# way from Dallas to Paris it begins on the coast of Portugal, and says nothing about it but the
+# distance. An end that was moved further than this is not one the way leads to ...
+OFF_ROAD_M = 50_000.0
+# ... nor is one of a short way when most of the way there is missing (the two ends together were
+# moved further than this, and further than half the distance between the places).
+MOVED_M = 2_000.0
 # Reading the turns off the lines of a direct way (metres and degrees)
 STREET_M = 25.0  # a street that is followed for less than this is only crossed
 REACH_M = 30.0  # the direction in which a street is taken or left is that of this much of it
@@ -514,6 +521,8 @@ class Route:
     crossing_metres: float = 0.0  # of the way: on ferries and car trains
     crossing_seconds: float = 0.0
     unnamed_metres: float = 0.0  # of the way: along ways without a name (the "paths" lines together)
+    start_off: float = 0.0  # how far (metres) from the start the way begins: at the nearest road there
+    end_off: float = 0.0  # and how far from the destination it ends
     # From ``Maps.on_land``: the way without a ferry when this one takes one, or the way with a
     # ferry when this one takes none. None: there is no other, or it was not looked for.
     other: Route | None = None
@@ -718,7 +727,8 @@ class Maps:
 
     async def route(self, origin: Place, destination: Place, mode: str = "drive") -> Route:
         """The way from one place to the other. Raises ``LiveError``: "notfound" when there is no
-        way (an ocean in between, a point far from any road)."""
+        way (an ocean in between, a point far from any road). A way that ends short of the
+        destination, at the nearest road, says so in ``Route.end_off``."""
         mode = mode if mode in ROUTERS else "drive"
         points = f"{origin.lon:.5f},{origin.lat:.5f};{destination.lon:.5f},{destination.lat:.5f}"
         last: LiveError | None = None
@@ -730,6 +740,9 @@ class Maps:
                 last = exc
                 continue
             route = read_route(obj, mode)
+            if route is not None and not _joins(route, origin, destination):
+                last = LiveError("notfound", service_id)
+                break
             if route is not None:
                 route.service = service_id
                 return route
@@ -1079,14 +1092,32 @@ def _part(value: object, most: float) -> float:
 def read_route(obj: object, mode: str) -> Route | None:
     """The way in an OSRM route answer (``steps=true``). None when it holds no route."""
     routes = obj.get("routes") if isinstance(obj, dict) and obj.get("code") == "Ok" else None
-    return _osrm_route(routes[0], mode) if isinstance(routes, list) and routes else None
+    route = _osrm_route(routes[0], mode) if isinstance(routes, list) and routes else None
+    return _with_ends(route, obj) if route is not None else None
 
 
 def read_routes(obj: object, mode: str) -> list[Route]:
     """Every way in an OSRM route answer that was asked for other ways as well."""
     routes = obj.get("routes") if isinstance(obj, dict) and obj.get("code") == "Ok" else None
     found = (_osrm_route(row, mode) for row in (routes[:8] if isinstance(routes, list) else ()))
-    return [route for route in found if route is not None]
+    return [_with_ends(route, obj) for route in found if route is not None]
+
+
+def _with_ends(route: Route, obj: object) -> Route:
+    """The way with how far each of its ends is from the place it stands for: the answer tells it
+    beside the way, with the points it moved the two places to ("waypoints")."""
+    points = obj.get("waypoints") if isinstance(obj, dict) else None
+    if isinstance(points, list) and len(points) >= 2:
+        first, last = (point.get("distance") if isinstance(point, dict) else None for point in (points[0], points[-1]))
+        route.start_off, route.end_off = _part(first, WORLD_M), _part(last, WORLD_M)
+    return route
+
+
+def _joins(route: Route, origin: Place, destination: Place) -> bool:
+    """Does the way lead from the one place to the other, or nearly so? (See ``OFF_ROAD_M``.)"""
+    moved = route.start_off + route.end_off
+    apart = haversine_km(origin.lat, origin.lon, destination.lat, destination.lon) * 1000
+    return max(route.start_off, route.end_off) <= OFF_ROAD_M and (moved <= MOVED_M or moved <= apart / 2)
 
 
 def _osrm_route(first: object, mode: str) -> Route | None:

@@ -1418,9 +1418,10 @@ async def test_no_way_at_all_says_so_and_names_the_other_places() -> None:
     assert result.ok and result.summary == "No route" and len(world.calls("route")) == 3
     assert result.text == (
         "No way by car was found between Chicago, Illinois, United States and Naples, Campania, Italy. They may be on "
-        "different landmasses, or one of them is far from any road. " + SEVERAL.format(this="The search was for a way to"))
+        "different landmasses, or one of them is far from any road. In a straight line they are 4,927 mi apart. "
+        + SEVERAL.format(this="The search was for a way to"))
     back = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "Naples", "to": "Chicago"})
-    assert back.text.endswith("far from any road. " + SEVERAL.format(this="The search was for a way from"))
+    assert back.text.endswith("they are 4,927 mi apart. " + SEVERAL.format(this="The search was for a way from"))
     # A router that fails on the second question is no reason to give up what is known.
     answers = iter([NO_WAY, LiveError("failed", "osrm")])
     world.way = lambda *_call: next(answers)
@@ -1589,6 +1590,62 @@ async def test_flights_are_not_known_and_the_tool_says_so() -> None:
         "(OpenStreetMap routing)",
         "(Oracle has no flight schedules. This is the way by car.)"]
     assert world.calls("route")[0][2] == "drive"
+    # Between two cities it says how long one takes.
+    metric = await run_live(GetDirectionsTool, live_kit(world, exact=True, units="metric"), {"to": "London", "mode": "fly"})
+    assert inside(metric).split("\n")[1] == ("(Oracle has no flight schedules. A nonstop flight of 6,353 km takes about "
+                                             "8 h 15 min. This is the way by car.)")
+
+
+async def test_a_flight_across_an_ocean_is_not_a_drive_to_the_town_next_door() -> None:
+    """There is a Paris in Texas, but nobody flies there by mistake."""
+    world = _route_world(_only(PARIS_TEXAS))
+    world.same_name["paris"] = [PARIS_TEXAS]
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Paris", "mode": "flight"})
+    assert result.ok and result.summary == "No route" and len(world.calls("route")) == 1
+    assert world.calls("namesakes") == []
+    assert result.text == (
+        "No way by car was found between Chicago, Illinois, United States and Paris, France. They may be on different "
+        "landmasses, or one of them is far from any road. In a straight line they are 4,133 mi apart. Oracle has no "
+        "flight schedules. A nonstop flight of 4,133 mi takes about 8 h 30 min.")
+
+
+@pytest.mark.parametrize(("km", "said"), [
+    (149.0, ""), (150.0, "93 mi takes about 1 h."), (1_145.0, "711 mi takes about 2 h."),
+    (3_970.0, "2,467 mi takes about 5 h 30 min."), (5_570.0, "3,461 mi takes about 7 h 15 min."),
+    (15_340.0, "9,532 mi takes about 18 h 45 min.")])
+def test_how_long_a_flight_takes(km: float, said: str) -> None:
+    more = f" A nonstop flight of {said}" if said else ""
+    assert lt._flight_note(km, US) == f"Oracle has no flight schedules.{more}"
+
+
+async def test_a_way_that_ends_short_of_the_place_says_so() -> None:
+    """The Statue of Liberty stands on an island: the router's way ends on the shore of New Jersey."""
+    walk = Route(mode="walk", metres=14_100.0, seconds=10_500.0, end_off=879.0, service="osrm",
+                 steps=[Step("Head NW on Example Path", 14_000.0)])
+    result = await run_live(GetDirectionsTool, live_kit(_route_world(walk), exact=True), {"to": "Wrigley Field", "mode": "walk"})
+    assert inside(result).split("\n")[1:] == [
+        "Distance: 8.8 mi. Time: about 2 h 55 min.",
+        "(The route ends 0.5 mi from Wrigley Field, at the nearest path it can use. What lies between, water or open "
+        "ground, is not part of it.)",
+        "- Head NW on Example Path (8.7 mi)",
+        "- The route ends here, 0.5 mi from Wrigley Field."]
+    drive = replace(DRIVE, start_off=3_200.0)
+    result = await run_live(GetDirectionsTool, live_kit(_route_world(drive), exact=True), {"to": "Wrigley Field"})
+    assert inside(result).split("\n")[2] == (
+        "(The route starts 2.0 mi from Chicago, at the nearest road it can use. What lies between, water or open "
+        "ground, is not part of it.)")
+    assert inside(result).split("\n")[-1] == "- Arrive at Wrigley Field."
+
+
+@pytest.mark.parametrize(("mode", "off", "said"), [
+    ("walk", 400.0, False), ("walk", 401.0, True), ("bike", 400.0, False), ("bike", 401.0, True),
+    ("drive", 1_000.0, False), ("drive", 1_001.0, True)])
+async def test_how_far_short_is_worth_a_word(mode: str, off: float, said: bool) -> None:
+    for ends in ({"start_off": off}, {"end_off": off}):
+        way = replace(DRIVE, mode=mode, **ends)
+        result = await run_live(GetDirectionsTool, live_kit(_route_world(way), exact=True), {"to": "Wrigley Field", "mode": mode})
+        assert ("it can use. What lies between" in inside(result)) == said
+        assert ("- Arrive at Wrigley Field." in inside(result)) == (not said or "start_off" in ends)
 
 
 async def test_the_way_to_where_the_user_is() -> None:
@@ -1646,7 +1703,8 @@ async def test_ends_that_cannot_be_joined() -> None:
     world.way = LiveError("notfound", "osrm")
     island = await run_live(GetDirectionsTool, live_kit(world), {"to": "Paris", "mode": "bike"})
     assert island.text == ("No way by bike was found between Chicago, Illinois, United States and Paris, France. "
-                           "They may be on different landmasses, or one of them is far from any road.")
+                           "They may be on different landmasses, or one of them is far from any road. In a straight line "
+                           "they are 4,133 mi apart.")
     assert (island.ok, island.summary, island.sources) == (True, "No route", [])
 
 

@@ -749,6 +749,96 @@ async def test_a_second_router_is_asked_for_a_car_when_the_first_is_down() -> No
     assert caught.value.kind == "offline"
 
 
+def moved(start: Any, end: Any, answer: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The router's answer when it moved the two places this many metres, to the nearest road."""
+    answer = answer or osrm_route([osrm_step("depart", name="Example Road", bearing_after=90)], metres=1_776_600.0)
+    first, last = answer["waypoints"]
+    return {**answer, "waypoints": [{**first, "distance": start}, {**last, "distance": end}]}
+
+
+async def test_a_way_that_begins_on_another_continent_is_none() -> None:
+    """Asked for the way from Dallas to Paris, the router answers "Ok" and a drive from the coast
+    of Portugal, 7,900 km from Dallas. Only the points it moved the two places to tell it."""
+    dallas = Place(name="Dallas", lat=32.7831, lon=-96.8067, country_code="US")
+    paris = Place(name="Paris", lat=48.8534, lon=2.3488, country_code="FR")
+    for start, end, there, back in ((dallas, paris, 7_922_395.1, 38.8), (paris, dallas, 38.8, 7_922_395.1)):
+        web = FakeNet().on("https://routing.openstreetmap.de/routed-car/", moved(there, back))
+        web.on("https://router.project-osrm.org/", osrm_route([]))
+        with pytest.raises(LiveError) as caught:
+            await Maps(fetcher(web)).route(start, end)
+        assert (caught.value.kind, caught.value.service) == ("notfound", "osrm")
+        assert web.hosts() == ["routing.openstreetmap.de"]  # (the second one has the same way of answering)
+    # On foot and by bike nobody else is asked either.
+    web = FakeNet().on("https://routing.openstreetmap.de/", moved(7_922_395.1, 38.8)).on(PLAN_URL, direct_way(TO_THE_PARK))
+    with pytest.raises(LiveError) as caught:
+        await Maps(fetcher(web)).route(dallas, paris, "walk")
+    assert caught.value.kind == "notfound" and web.hosts() == ["routing.openstreetmap.de"]
+
+
+@pytest.mark.parametrize(("start", "end", "leads_there"), [
+    (2.0, 4.0, True), (0.0, 50_000.0, True), (50_000.0, 0.0, True), (0.0, 50_001.0, False), (50_001.0, 0.0, False),
+    (30_000.0, 30_000.0, True),  # (two places in the wild, each a way off the road)
+])
+async def test_how_far_from_a_road_a_place_can_be(start: float, end: float, leads_there: bool) -> None:
+    far = Place(name="Example Peak", lat=45.0, lon=-100.0, country_code="US")
+    web = FakeNet().on("https://routing.openstreetmap.de/", moved(start, end))
+    maps_ = Maps(fetcher(web))
+    if not leads_there:
+        with pytest.raises(LiveError, match="notfound"):
+            await maps_.route(HERE, far)
+        return
+    route = await maps_.route(HERE, far)
+    assert (route.start_off, route.end_off) == (start, end)
+
+
+@pytest.mark.parametrize(("start", "end", "leads_there"), [
+    # (The two places are 8.1 km apart.)
+    (0.0, 2_000.0, True), (1_000.0, 1_000.0, True), (0.0, 4_000.0, True), (2_000.0, 2_000.0, True),
+    (0.0, 4_100.0, False), (2_100.0, 2_000.0, False), (4_100.0, 0.0, False),
+])
+async def test_a_short_way_that_is_mostly_missing_is_none(start: float, end: float, leads_there: bool) -> None:
+    """From an island in the bay to the pier: a hundred metres along the shore are not the way."""
+    web = FakeNet().on("https://routing.openstreetmap.de/", moved(start, end))
+    maps_ = Maps(fetcher(web))
+    if leads_there:
+        assert (await maps_.route(HERE, WRIGLEY)).end_off == end
+    else:
+        with pytest.raises(LiveError, match="notfound"):
+            await maps_.route(HERE, WRIGLEY)
+
+
+@pytest.mark.parametrize(("moved_by", "leads_there"), [(1_000.0, True), (1_001.0, False)])
+async def test_two_places_next_to_each_other_can_both_be_off_the_road(moved_by: float, leads_there: bool) -> None:
+    """From one side of a big park to the other: two kilometres are never too much."""
+    close = Place(name="Next door", lat=HERE.lat + 0.004, lon=HERE.lon)
+    web = FakeNet().on("https://routing.openstreetmap.de/", moved(moved_by, 1_000.0))
+    if leads_there:
+        assert (await Maps(fetcher(web)).route(HERE, close)).start_off == moved_by
+    else:
+        with pytest.raises(LiveError, match="notfound"):
+            await Maps(fetcher(web)).route(HERE, close)
+
+
+@pytest.mark.parametrize("points", [
+    None, "x", {}, [], [{"distance": 7_922_395.1}], [None, None], [{"distance": "far"}, {"distance": None}],
+    [{"distance": -9_000_000}, {"distance": float("nan")}], [{"distance": 1e12}, {"distance": float("inf")}], [{}, 7]])
+async def test_a_router_that_does_not_say_where_the_way_starts_is_believed(points: Any) -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", {**osrm_route([]), "waypoints": points})
+    route = await Maps(fetcher(web)).route(HERE, WRIGLEY)
+    assert (route.start_off, route.end_off, route.metres) == (0.0, 0.0, 9_100.0)
+
+
+def test_the_other_ways_of_an_answer_have_the_same_ends() -> None:
+    answer = moved(120.0, 900.0, osrm_route([], metres=5_000.0))
+    answer["routes"].append({**answer["routes"][0], "distance": 7_000.0})
+    assert [(way.metres, way.start_off, way.end_off) for way in maps.read_routes(answer, "drive")] == [
+        (5_000.0, 120.0, 900.0), (7_000.0, 120.0, 900.0)]
+    # (Points on the way are not its ends.)
+    answer["waypoints"].insert(1, {"distance": 80_000.0})
+    route = maps.read_route(answer, "drive")
+    assert route is not None and (route.start_off, route.end_off) == (120.0, 900.0)
+
+
 TO_THE_PARK = [("South Canal Street", 400.0, 0.0), ("West Example Street", 900.0, 90.0), ("", 300.0, 0.0)]
 
 

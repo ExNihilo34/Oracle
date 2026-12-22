@@ -161,7 +161,9 @@ MSG_NO_TABLE = "ESPN has no standings for {league}."
 MSG_NO_NEWS = 'No headlines were found for "{words}". Fewer or different words may find some.'
 MSG_NO_TOP_NEWS = "The news service sent no headlines this time."
 MSG_NO_ROUTE = ("No way {mode} was found between {origin} and {destination}. They may be on different "
-                "landmasses, or one of them is far from any road.")
+                "landmasses, or one of them is far from any road. In a straight line they are {apart} apart.")
+MSG_NO_FLIGHTS = "Oracle has no flight schedules."
+MSG_AIR_TIME = "A nonstop flight of {apart} takes about {time}."
 MSG_SAME_PLACE = "{origin} and {destination} are the same place on the map, so there is no route to describe."
 MSG_NOTHING_NEAR = ('OpenStreetMap has nothing called or like "{what}" within {radius} of {place}. It may go by '
                     "another name there, or it is not on the map.")
@@ -1101,6 +1103,11 @@ _MODE_ENGINES = {"drive": "fossgis_osrm_car", "walk": "fossgis_osrm_foot", "bike
 _LAND_ENGINES = {"drive": "fossgis_valhalla_car", "walk": "fossgis_valhalla_foot", "bike": "fossgis_valhalla_bicycle"}
 LAND_SECONDS = 24.0  # a call that has taken this long already asks nobody for a way without a ferry
 FERRY_SAVES = 10 * 60.0  # a ferry that saves less than this is not worth a word when the way without it is told
+# A way that starts or ends further than this from the place itself says so. (A big park or an airport
+# is a point in the middle of it, and the nearest road is often some hundred meters off.)
+SHORT_OF_M = {"drive": 1_000.0, "walk": 400.0, "bike": 400.0}
+# How long an airliner takes from gate to gate: this speed, and this much more. Nobody flies less far than this.
+AIR_KMH, AIR_MORE, AIR_KM = 850.0, 45 * 60.0, 150.0
 
 
 def _mode_of(args: dict) -> tuple[str, bool]:
@@ -1211,6 +1218,26 @@ def _ferry_note(route: maps_mod.Route, units: Units) -> str:
             f"are not known.{without})")
 
 
+def _ends_notes(route: maps_mod.Route, origin: Place, destination: Place, units: Units) -> list[str]:
+    """What to say when the way does not start or end at the place itself but at the nearest road
+    or path it can use: the Statue of Liberty stands on an island, and no path leads there."""
+    enough = SHORT_OF_M[route.mode]
+    ways = "road" if route.mode == "drive" else "path"
+    return [f"(The route {verb} {_distance(off / 1000, units)} from {_name(end.name or _label(end, 80), 80)}, at the "
+            f"nearest {ways} it can use. What lies between, water or open ground, is not part of it.)"
+            for verb, off, end in (("starts", route.start_off, origin), ("ends", route.end_off, destination))
+            if off > enough]
+
+
+def _flight_note(km: float, units: Units) -> str:
+    """What to say to somebody who asked for a flight between two places this far apart: how long
+    it takes, to the nearest quarter of an hour."""
+    if km < AIR_KM:
+        return MSG_NO_FLIGHTS
+    took = _duration(round((km / AIR_KMH * 3600 + AIR_MORE) / 900) * 900)
+    return f"{MSG_NO_FLIGHTS} {MSG_AIR_TIME.format(apart=_distance(km, units), time=took)}"
+
+
 def _step_line(step: maps_mod.Step, units: Units) -> str:
     """One line of a route (see ``maps.Step`` for the kinds)."""
     far = _distance(step.metres / 1000, units)
@@ -1309,25 +1336,29 @@ class GetDirectionsTool(_LiveTool):
                               summary="The same place")
         if mode == "transit":
             return await self._transit(args, origin, destination, a, b, home, first if self._rough(own) else None, ctx)
+        units = kit.unit_set()
+        crow = geo_mod.haversine_km(origin.lat, origin.lon, destination.lat, destination.lon)
+        by_air = _flight_note(crow, units) if flight else ""
         elsewhere = ""
         try:
             route = await kit.live.maps.route(origin, destination, mode)
         except LiveError as exc:
             if exc.kind != "notfound":
                 raise
-            found = await self._to_namesake(start, to, origin, destination, mode)
+            # (Somebody who asks for a flight means the place across the ocean.)
+            found = None if flight else await self._to_namesake(start, to, origin, destination, mode)
             if found is None:
-                none = MSG_NO_ROUTE.format(mode=_MODE_HOW[mode], origin=clean_name(a, 80), destination=clean_name(b, 80))
-                return ToolResult(text=self._no_way(none, origin, destination), summary="No route")
+                none = MSG_NO_ROUTE.format(mode=_MODE_HOW[mode], origin=clean_name(a, 80), destination=clean_name(b, 80),
+                                           apart=_distance(crow, units))
+                return ToolResult(text=self._no_way(f"{none} {by_air}".strip(), origin, destination), summary="No route")
             elsewhere, origin, destination, route = found
             a, b = _label(origin, 80), _label(destination, 80)
         if route.crossings and clock() - began < LAND_SECONDS:
             route = await kit.live.maps.on_land(route, origin, destination)
-        units = kit.unit_set()
         whose = "Transitous, from OpenStreetMap" if route.service == "transitous" else "OpenStreetMap routing"
         lines = [f"{_MODE_WORDS[mode]} from {a} to {b} ({whose})"]
         if flight:
-            lines.append("(Oracle has no flight schedules. This is the way by car.)")
+            lines.append(f"({by_air} This is the way by car.)")
         if elsewhere:
             lines.append(elsewhere)
         if self._rough(own):
@@ -1351,6 +1382,7 @@ class GetDirectionsTool(_LiveTool):
             lines.append(f"With the traffic right now (Google Maps): about {_duration(traffic.seconds)}, "
                          f"{_distance(traffic.metres / 1000, units)}"
                          f"{' by ' + _name(traffic.via, 80) if traffic.via else ''}.")
+        lines.extend(_ends_notes(route, origin, destination, units))
         ferries = _ferry_note(route, units)
         if ferries:
             lines.append(ferries)
@@ -1365,7 +1397,10 @@ class GetDirectionsTool(_LiveTool):
             lines.append(f"{'Main roads' if mode == 'drive' else 'Along'}: {route.via}.")
         lines.extend(_step_line(step, units) for step in route.steps)
         if route.steps:
-            lines.append(f"- Arrive at {_name(destination.name or b, 80)}.")
+            short = route.end_off > SHORT_OF_M[route.mode]
+            lines.append(f"- The route ends here, {_distance(route.end_off / 1000, units)} from "
+                         f"{_name(destination.name or b, 80)}." if short else
+                         f"- Arrive at {_name(destination.name or b, 80)}.")
         sources = _Sources(ctx)
         usual = route.service != "transitous" and (route.other is None or bool(route.crossings))
         page = (f"https://www.openstreetmap.org/directions?engine={(_MODE_ENGINES if usual else _LAND_ENGINES)[mode]}"
