@@ -2215,6 +2215,14 @@ async def test_where_the_user_is_only_leans_the_map_search() -> None:
     left, top, right, bottom = (float(n) for n in first["query"]["viewbox"].split(","))
     assert left < CHICAGO[1] < right and bottom < CHICAGO[0] < top
     assert 2.0 < top - bottom < 3.5 and "bounded" not in first["query"]  # a hint of 150 km, not a fence
+    # The middle of the box is not the user's place: it is the place to a tenth of a degree
+    # (some 10 km). A map service that is told what is "nearby" needs no more than that.
+    assert ((top + bottom) / 2, (left + right) / 2) == pytest.approx((41.9, -87.6), abs=1e-3)
+    home = Place(name="1 Example Street", lat=41.94837, lon=-87.65531, kind="address")
+    await Geo(fetcher(web)).geocode("2 Example Street", near=home)
+    left, top, right, bottom = (float(n) for n in web.requests[2]["query"]["viewbox"].split(","))
+    assert ((top + bottom) / 2, (left + right) / 2) == pytest.approx((41.9, -87.7), abs=1e-3)
+    assert (web.requests[3]["query"]["lat"], web.requests[3]["query"]["lon"]) == ("41.95", "-87.66")  # (Photon: 1 km)
     assert second["query"] == {"q": "1060 W Addison St", "limit": "5", "lang": "en", "lat": "41.88", "lon": "-87.63"}
     # The map service that refused is skipped; the other one's house is read as an address.
     assert place == Place(name="1060 West Addison Street", lat=41.9484, lon=-87.6553, locality="Chicago",

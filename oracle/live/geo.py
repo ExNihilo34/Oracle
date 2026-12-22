@@ -12,6 +12,9 @@ this PC is.
   short names nobody settles ("LA", "DC", "Vegas") are in a table of their own.
   A postal code of digits ("60601") gets its town from Open-Meteo and its own point from
   OpenStreetMap, or from Zippopotam where OpenStreetMap's is missing or lies in another town.
+  The user's own country is asked first (Puerto Rico and the other territories of the United
+  States count as the United States); a code it does not have is looked for everywhere, and
+  the place then says that it was found abroad (``Place.not_in``).
   A state, a province or a nation of the United Kingdom named by itself ("Florida") is no
   place with a weather or a clock: its largest city answers for it, and the place says so
   (``Place.instead_of``). A country named by itself ("Japan") is answered by its capital in
@@ -24,8 +27,12 @@ this PC is.
   not at all), kept between starts, never looked up while a reply waits.
 
 What leaves the PC: the words of the place (to a geocoder; a postal code to up to three of
-them; a name by itself also to Wikipedia), or a point rounded to about a kilometre (to the
-reverse geocoder and the weather services). Nothing else, and none of it is written to the log.
+them; a name by itself also to Wikipedia, which gets nothing else), or a point rounded to
+about a kilometre (to the reverse geocoder and the weather services). With the words, the two
+map services get a rough idea of where the user is, so that what is near comes first:
+OpenStreetMap's search a box 300 km wide whose middle is the user's place rounded to some
+10 km, Photon the place rounded to about a kilometre. Nothing else, and none of it is written
+to the log.
 
 Dependency rule: this module imports the standard library and ``oracle.live.net``.
 """
@@ -893,7 +900,9 @@ class Geo:
         if not address:
             params["namedetails"] = 1
         if near is not None:  # (a hint, not a fence: results outside the box still come)
-            params["viewbox"] = _box(near.lat, near.lon, 150.0)
+            # The box is 300 km wide, and its middle is the user's place only to a tenth of a
+            # degree (some 10 km): the map service needs no more to know what "nearby" is.
+            params["viewbox"] = _box(round(near.lat, 1), round(near.lon, 1), 150.0)
         more = {"timeout": timeout} if timeout > 0 else {}
         obj = await self._net.get_json("nominatim", NOMINATIM_SEARCH, params=params, ttl=GEOCODE_TTL, **more)
         return [row for row in obj if isinstance(row, dict)] if isinstance(obj, list) else []
