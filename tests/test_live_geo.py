@@ -2058,6 +2058,52 @@ async def test_a_city_that_is_its_country_needs_no_note() -> None:
     assert not geo._CITY_STATES - set(geo._CAPITALS)
 
 
+@pytest.mark.parametrize("name, letters, label", [
+    ("Oranjestad", "AW", "Oranjestad, Aruba"), ("Papeete", "PF", "Papeete, French Polynesia"),
+    ("Hong Kong", "HK", "Hong Kong"), ("George Town", "KY", "George Town, Cayman Islands"),
+    ("Palikir", "FM", "Palikir, Micronesia"), ("Nuuk", "GL", "Nuuk, Greenland"),
+    ("Atlantis", "", "Atlantis"), ("Atlantis", "ZZ", "Atlantis, ZZ"),  # (no such land: nothing is made up)
+])
+async def test_a_land_open_meteo_gives_only_two_letters_for_is_called_by_its_name(name: str, letters: str,
+                                                                                  label: str) -> None:
+    """What a real PC showed: the rows of Aruba, Bermuda, Hong Kong and some forty lands more
+    have a "country_code" and no "country"."""
+    town = unnamed(om_row(name, 12.5, -70.0, country_code=letters, population=400_000, feature_code="PPLC"))
+    place = await Geo(fetcher(cities({name: [town]}))).geocode(name)
+    assert (place.label(), place.country_code) == (label, letters)
+
+
+@pytest.mark.parametrize("words, name, letters", [
+    ("Hamilton, Bermuda", "Hamilton", "BM"), ("Hamilton Bermuda", "Hamilton", "BM"),
+    ("Hamilton, BM", "Hamilton", "BM"), ("George Town, the Cayman Islands", "George Town", "KY"),
+    ("Charlotte Amalie, US Virgin Islands", "Charlotte Amalie", "VI"),
+    ("Charlotte Amalie, U.S. Virgin Islands", "Charlotte Amalie", "VI"),
+    ("Road Town, BVI", "Road Town", "VG"), ("Willemstad, Curacao", "Willemstad", "CW"),
+])
+async def test_a_town_is_found_by_the_name_of_a_land_that_has_none_in_the_rows(words: str, name: str,
+                                                                              letters: str) -> None:
+    """Open-Meteo has no row for the whole of the words, and lists the town of that name in
+    Canada before the one that is meant."""
+    canada = om_row(name, 43.25, -79.85, country_code="CA", country="Canada", admin1="Ontario", population=558_397)
+    meant = unnamed(om_row(name, 32.29, -64.78, country_code=letters, population=902, feature_code="PPLC"))
+    web = cities({name: [canada, meant]})
+    place = await Geo(fetcher(web)).geocode(words)
+    assert (place.name, place.country_code, place.lat) == (name, letters, 32.29)
+    assert place.country == geo._UNNAMED[letters]
+    assert not web.to("nominatim.openstreetmap.org")  # (nobody else had to be asked)
+
+
+async def test_a_group_of_islands_is_answered_by_its_capital_under_the_names_people_use() -> None:
+    capital = unnamed(om_row("Charlotte Amalie", 18.3419, -64.9307, country_code="VI", admin1="Saint Thomas Island",
+                             timezone="America/St_Thomas", population=18_481, feature_code="PPLC"))
+    for words in ("US Virgin Islands", "USVI", "Virgin Islands"):
+        place = await Geo(fetcher(cities({"Charlotte Amalie": [capital]}))).geocode(words, country="US")
+        assert (place.name, place.instead_of) == ("Charlotte Amalie", "U.S. Virgin Islands"), words
+        assert geo.with_article(place.instead_of) == "The U.S. Virgin Islands"
+    assert set(geo._UNNAMED) >= geo._US_TERRITORIES
+    assert len(set(geo._UNNAMED.values())) == len(geo._UNNAMED)
+
+
 async def test_a_territory_is_answered_by_its_capital_under_its_own_name() -> None:
     """What a real PC showed: Open-Meteo's row for Puerto Rico names no country."""
     island = om_row("Puerto Rico", 18.2483, -66.4999, country_code="PR", timezone="America/Puerto_Rico",

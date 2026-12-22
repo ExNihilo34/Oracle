@@ -973,7 +973,7 @@ News.headlines(topic="", *, country="", limit=8, ...) -> NewsFeed
 # oracle/live/region.py and oracle/feeds.py
 pc_region() -> str                                        # the country the computer is set to ("" unknown); no network
 read_rss(body) -> list[FeedItem]; web_address(url) -> str; bing_target(link) -> str
-read_bing_page(body) -> list[FeedItem]                    # Bing News' own page, which it sends for a section in place of the feed
+read_bing_page(body) -> list[FeedItem]                    # Bing News' own pages (a section, its home page), sent in place of the feed
 # oracle/tools/live.py
 TOOL_NAMES; CORE_TOOLS = ("get_weather", "find_places", "get_news", "get_time"); PER_TOOL
 LiveKit(live, here, here_exact, units, region, web, now, zone, find_here)
@@ -1002,13 +1002,32 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   the row marked `PPLC` in that country), again with `instead_of`; a town of 20,000 people or
   more with the country's name near the user wins (Holland, Michigan). A country without an
   entry, or whose capital is not found, is the country's own row with `kind="country"`.
-  `whole(place)` tells a caller which of these it holds.
-* **A second opinion** (`Geo._second_opinion`): Open-Meteo knows towns, so a bare name that it
-  answers with a small far-away town ("Central Park": a hamlet) or with a longer name ("Louvre":
-  the town of Louvres) is also asked of Nominatim, whose `importance` says how well known a
-  thing is. A namesake of 0.5 or more, somewhere else, replaces a small town; a thing of 0.3 or
-  more whose name has all the words replaces a pick with another name. It has 6 seconds, and
-  Open-Meteo's answer stands when it fails.
+  `whole(place)` tells a caller which of these it holds. Open-Meteo sends some fifty lands
+  (Aruba, Bermuda, Hong Kong) with two letters and no name; `_UNNAMED` has the names, for the
+  place's label and for reading "Hamilton, Bermuda".
+* **What a name by itself means** (`Geo._meant`): Open-Meteo knows towns and lists them by its
+  own lights ("Central Park" is a hamlet there, "Bali" a town in India before the island). Its
+  pick stands when it is beyond doubt (`_standing`: a big town, a capital, or a place in the
+  user's own area). Otherwise two witnesses are heard, with 6 seconds each; one that cannot be
+  asked is no objection. **Wikipedia** says what the name stands for: the article it leads to,
+  its one-line description and its point. A page of several meanings, a business with branches,
+  a realm of the past and a synonym don't count (`_read_articles`). **Nominatim**, asked without
+  a hint of where the user is, says how well known each thing of the name is (`importance`):
+  0.5 or more is famous (`_famous`). It decides where Wikipedia has no single place, and
+  between a town of 10,000 people or more and an article about something else. Asked again with
+  the hint, it finds what has the name within 300 km of the user (`_local`: Hyde Park for
+  somebody in Chicago). The place is Open-Meteo's own row for the thing where it has one, since
+  that knows the time zone. Before any of this, `_NICKNAMES` turns "LA", "DC", "Vegas" and a
+  few more into names the services know, and `_largest_first` puts an island, a country or a
+  part of a big city before a smaller town of exactly the same name.
+* **Postal codes of the territories** (`_territory`): a code of Puerto Rico, the US Virgin
+  Islands, Guam, American Samoa or the Northern Mariana Islands is a code of the United States
+  to Nominatim, and filed under the territory by Open-Meteo and Zippopotam ("pr/00601"). A
+  user whose own country is one of them has the codes of the United States. Two services that
+  put a code more than 100 km apart don't confirm each other; a point of Nominatim's in no
+  town, county or state is skipped; of several towns Open-Meteo lists for a code, the one the
+  others name counts. `Place.not_in` holds the user's country when a code is none there and was
+  found abroad; the tools say so (`tools.live._place_note`), and it is never saved.
 * **Where the user is** (`Locator`): `"auto"` asks up to five services which town the PC's
   internet address is in (each gets nothing but the request), drops an answer whose time zone
   differs from the PC's clock, and keeps what it found between starts (`config.ToolState`
@@ -1022,9 +1041,10 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   the places called exactly that come first (`Nearby.exact`). Overpass is not used.
 * **Headlines** (`News.headlines`): a section (business, sports…) is Google News' feed for the
   edition of the user's country, and Bing News when Google News refuses or rests; a topic is
-  asked of Bing News first. Bing answers some section words (`business news`) with its own
-  page in place of the feed, so `news.read_feed` falls back to `feeds.read_bing_page`, which
-  reads the page's `news-card` elements (headline, address, publisher, age as "15h").
+  asked of Bing News first. Bing answers some words with a page of its own in place of the
+  feed: a section's page (`business news`) or its home page (`top stories`). So
+  `news.read_feed` falls back to `feeds.read_bing_page`, which reads the cards of either page
+  (`news-card`, `news_fbwcard`): headline, address, publisher, age as "15h".
 * **Routes** (`Maps.route`, `read_route`): OSRM's steps become told turns. A wordless step
   joins the one before; a ferry or car train is a step of its own with its own length; runs of
   turns along ways without a name (sidewalks on foot) fold into one line; a long way keeps its

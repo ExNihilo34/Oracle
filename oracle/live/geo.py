@@ -171,6 +171,7 @@ _COUNTRY_ALIASES = {
     "turkey": "TR", "vietnam": "VN", "taiwan": "TW", "macau": "MO", "the philippines": "PH", "the bahamas": "BS",
     "burma": "MM", "laos": "LA", "syria": "SY", "iran": "IR", "tanzania": "TZ", "bolivia": "BO", "venezuela": "VE",
     "moldova": "MD", "brunei": "BN", "cape verde": "CV", "swaziland": "SZ", "east timor": "TL", "palestine": "PS",
+    "us virgin islands": "VI", "usvi": "VI", "virgin islands": "VI", "bvi": "VG",
 }
 # Short names and nicknames of towns that no service settles (seen on a real PC: "LA" was a
 # village in Cambodia, "Vegas" one in Peru, "Rio" Riobamba in Ecuador, "Indy" a village in
@@ -238,6 +239,24 @@ _CAPITALS = {
     "VC": "Kingstown", "VE": "Caracas", "VG": "Road Town", "VI": "Charlotte Amalie", "VN": "Hanoi",
     "VU": "Port Vila", "WF": "Mata-Utu", "WS": "Apia", "XK": "Pristina", "YE": "Sanaa", "YT": "Mamoudzou",
     "ZA": "Pretoria", "ZM": "Lusaka", "ZW": "Harare",
+}
+# The lands Open-Meteo gives two letters for and no name: those of its answers on a real PC, and
+# the few of their kind that were not among them. With the names the place reads "Oranjestad,
+# Aruba", not "Oranjestad, AW", and "Hamilton, Bermuda" is found among the towns called Hamilton.
+_UNNAMED = {
+    "AI": "Anguilla", "AQ": "Antarctica", "AS": "American Samoa", "AW": "Aruba", "AX": "Åland Islands",
+    "BL": "Saint Barthélemy", "BM": "Bermuda", "BQ": "Caribbean Netherlands", "CC": "Cocos Islands",
+    "CK": "Cook Islands", "CW": "Curaçao", "CX": "Christmas Island", "EH": "Western Sahara",
+    "FK": "Falkland Islands", "FM": "Micronesia", "FO": "Faroe Islands", "GF": "French Guiana", "GG": "Guernsey",
+    "GI": "Gibraltar", "GL": "Greenland", "GP": "Guadeloupe", "GS": "South Georgia", "GU": "Guam",
+    "HK": "Hong Kong", "HM": "Heard Island", "IM": "Isle of Man", "IO": "British Indian Ocean Territory",
+    "JE": "Jersey", "KY": "Cayman Islands", "MF": "Saint Martin", "MH": "Marshall Islands", "MO": "Macao",
+    "MP": "Northern Mariana Islands", "MQ": "Martinique", "MS": "Montserrat", "NC": "New Caledonia",
+    "NF": "Norfolk Island", "NU": "Niue", "PF": "French Polynesia", "PM": "Saint Pierre and Miquelon",
+    "PN": "Pitcairn Islands", "PR": "Puerto Rico", "PS": "Palestine", "PW": "Palau", "RE": "Réunion",
+    "SH": "Saint Helena", "SJ": "Svalbard and Jan Mayen", "SX": "Sint Maarten", "TC": "Turks and Caicos Islands",
+    "TF": "French Southern Territories", "TK": "Tokelau", "UM": "U.S. Minor Outlying Islands",
+    "VG": "British Virgin Islands", "VI": "U.S. Virgin Islands", "WF": "Wallis and Futuna", "YT": "Mayotte",
 }
 # The countries whose clocks do not all show the same time, by the time zone tables (the ones
 # with towns; Kazakhstan's clocks have agreed since 2024).
@@ -1057,12 +1076,10 @@ def _code(value: object) -> str:
     return code if re.fullmatch(r"[A-Z]{2}", code) else ""
 
 
-# The territories of the United States that have its postal codes (Open-Meteo gives some of them
-# no name, only the two letters), and which of its five-digit codes are theirs. (The codes between
-# Guam's and the Northern Marianas' belong to countries of their own, Palau and Micronesia.)
-_TERRITORY_NAMES = {"PR": "Puerto Rico", "VI": "U.S. Virgin Islands", "GU": "Guam", "AS": "American Samoa",
-                    "MP": "Northern Mariana Islands"}
-_US_TERRITORIES = frozenset(_TERRITORY_NAMES)
+# The territories of the United States that have its postal codes, and which of its five-digit
+# codes are theirs. (The codes between Guam's and the Northern Marianas' belong to countries of
+# their own, Palau and Micronesia.)
+_US_TERRITORIES = frozenset({"AS", "GU", "MP", "PR", "VI"})
 _TERRITORY_CODES = ((600, 799, "PR"), (800, 899, "VI"), (900, 999, "PR"), (96799, 96799, "AS"),
                     (96910, 96932, "GU"), (96950, 96952, "MP"))
 
@@ -1248,8 +1265,8 @@ def _row_fits(row: dict, qualifier: str) -> bool:
         return True
     country = _code(row.get("country_code"))
     regions = [_norm(row.get(key)) for key in ("admin1", "admin2", "admin3", "admin4") if row.get(key)]
-    names = regions + [_norm(row.get("country")), country.lower()]
-    if wanted in names or _COUNTRY_ALIASES.get(wanted) == country:
+    names = {*regions, _norm(row.get("country") or _UNNAMED.get(country, "")), country.lower()}
+    if wanted in names or wanted.removeprefix("the ") in names or _COUNTRY_ALIASES.get(wanted) == country:
         return True
     return _region_matches(qualifier, country, regions) or wanted in (row.get("postcodes") or ())
 
@@ -1632,7 +1649,7 @@ def _open_meteo_place(row: dict, *, kind: str = "city", postcode: str = "") -> P
         name = _METRO.sub("", name) or name
     letters = _code(row.get("country_code"))
     return Place(name=name, lat=lat, lon=lon, region=_one_line(row.get("admin1"), 80),
-                 country=_one_line(row.get("country"), 80) or _TERRITORY_NAMES.get(letters, ""), country_code=letters,
+                 country=_one_line(row.get("country"), 80) or _UNNAMED.get(letters, ""), country_code=letters,
                  timezone=tz, kind=kind, postcode=postcode, source="open-meteo")
 
 
