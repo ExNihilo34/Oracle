@@ -5,6 +5,7 @@
 import { h, clear } from './dom.js';
 import { api } from '../api.js';
 import { POLL_MS, machineRows, modelLine, machineProblem, History, sparkPaths } from './monitorstate.js';
+import { jobLines, sharedLine } from './clusterstate.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const W = 100; // (the graph's own units; it stretches to the panel's width)
@@ -91,6 +92,50 @@ function makeCard() {
 }
 
 /**
+ * Oracle 3.5: the replies being written on all the machines ("Jobs", GET /api/jobs, which the
+ * home answers on a machine that shows its chats) and the shared folder (GET /api/shared).
+ * Either part stays hidden when its Oracle doesn't have it yet.
+ */
+function makeCluster() {
+  const jobs = h('div', { class: 'mon-jobs' });
+  const empty = h('div', { class: 'mon-detail' });
+  const mode = h('div', { class: 'mon-detail' });
+  const jobsCard = h('section', { class: 'mon-card mon-cluster', hidden: true },
+    h('div', { class: 'mon-title' }, h('span', { class: 'mon-name' }, 'Jobs')), jobs, empty, mode);
+  const dot = h('span', { class: 'dot' });
+  const text = h('span', { class: 'mon-name' });
+  const detail = h('div', { class: 'mon-detail mon-wrap' });
+  const sharedCard = h('section', { class: 'mon-card mon-cluster', hidden: true },
+    h('div', { class: 'mon-title' }, dot, text), detail);
+  return {
+    els: [jobsCard, sharedCard],
+    jobs(view) {
+      if (!view) { jobsCard.hidden = true; return; }
+      const v = jobLines(view);
+      jobsCard.hidden = false;
+      clear(jobs);
+      for (const line of v.lines) {
+        jobs.append(h('div', { class: `mon-job${line.busy ? ' is-busy' : ''}` },
+          h('div', { class: 'mon-job-title' }, line.title), h('div', { class: 'mon-detail mon-wrap' }, line.text)));
+      }
+      empty.hidden = !v.empty;
+      empty.textContent = v.empty;
+      mode.hidden = !v.mode;
+      mode.textContent = v.mode;
+    },
+    shared(view) {
+      if (!view) { sharedCard.hidden = true; return; }
+      const v = sharedLine(view);
+      sharedCard.hidden = false;
+      dot.className = `dot ${v.dot}`.trim();
+      text.textContent = v.text;
+      detail.hidden = !v.detail;
+      detail.textContent = v.detail;
+    },
+  };
+}
+
+/**
  * The panel. Returns {el, setOpen(open)}: open means the user wants to see it; it still asks
  * the PC only while it is actually on screen.
  */
@@ -99,7 +144,9 @@ export function createMonitor() {
   const cards = new Map();
   const list = h('div', { class: 'mon-list', 'aria-live': 'off' });
   const error = h('div', { class: 'mon-note', hidden: true });
-  const el = h('div', { class: 'monitor', role: 'region', 'aria-label': 'Monitor', hidden: true }, list, error);
+  const cluster = makeCluster();
+  const el = h('div', { class: 'monitor', role: 'region', 'aria-label': 'Monitor', hidden: true },
+    h('div', { class: 'mon-list mon-cluster-list' }, ...cluster.els), list, error);
   let open = false;
   let onScreen = false;
   let timer = null;
@@ -112,8 +159,11 @@ export function createMonitor() {
     if (!running() || inFlight) return;
     inFlight = true;
     try {
-      const res = await api.get('/api/monitor');
+      const quiet = (path) => api.get(path).catch(() => null);
+      const [res, jobs, shared] = await Promise.all([api.get('/api/monitor'), quiet('/api/jobs'), quiet('/api/shared')]);
       render(Array.isArray(res?.machines) ? res.machines : []);
+      cluster.jobs(jobs && Array.isArray(jobs.jobs) ? jobs : null);
+      cluster.shared(shared && typeof shared.on === 'boolean' ? shared : null);
       error.hidden = true;
     } catch (e) {
       error.hidden = false;

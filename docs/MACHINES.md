@@ -169,6 +169,35 @@ home), and it decides for itself what it shares:
 
 How it works inside: [dev/REACH.md](dev/REACH.md).
 
+## Your machines as a team: sharing the work and one shared folder (Oracle 3.5)
+
+**Share the work.** When the machine a chat's model is on is already writing a reply, a free
+machine can write the next one. **Settings → Machines → Share the work → When a machine is busy**:
+
+* **Same model only** (the default): only another machine's copy of the same model, loaded
+  there. Download the same model on two machines (same name and size) and keep it loaded on
+  both to use this.
+* **Any free machine**: also a different model loaded on a free machine (the same model first,
+  then the biggest).
+* **Off**: every reply waits its turn.
+
+A reply that moved says so under it. Only models that are loaded already are used, and a
+machine that is doing anything at all counts as busy. Council replies and screen control stay
+on the chat's model.
+
+**Shared folder.** Switch on **Shared folder** in the same place, on the home machine and on
+each machine that should have a copy. Each one gets an "Oracle Shared" folder in its home
+folder (**Change…** to put it elsewhere), kept in step with the home's copy every 10 seconds,
+both ways. On the home the folder is also a work folder, "Shared", that a chat can switch on
+in the **+** menu. A file changed on two machines at once is kept twice ("… (conflict,
+Gaming PC …)"); anything a sync deletes or replaces goes to Oracle's own trash for 30 days.
+Hidden and temporary files, links and files over 4 GB aren't copied.
+
+**Monitor.** The Monitor's **Jobs** part lists every reply being written on any machine, and
+**Shared folder** says whether this machine's copy is in step.
+
+How it works inside: [dev/CLUSTER.md](dev/CLUSTER.md).
+
 ## What to expect
 
 * **Speed.** Across machines, answers come more slowly than on one machine, because every
