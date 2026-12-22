@@ -193,7 +193,7 @@ QUESTIONS = [
     ("Atlanta", "Columbus", SEVERAL, "Georgia", "Ohio"),
     ("San Francisco", "Dayton", SEVERAL, "Ohio", "Nevada"),
     ("Atlanta", "Cleveland", "Ohio", "Ohio", "Tennessee"),
-    ("Chicago", "Charleston", SEVERAL, "South Carolina", "Illinois"),
+    ("Chicago", "Charleston", SEVERAL, "South Carolina", "Illinois, West Virginia"),
     ("Minneapolis", "Buffalo", SEVERAL, "New York", "Minnesota"),
     ("New York", "Oakland", "California", "California", "New Jersey"),
     ("Chicago", "Berkeley", SEVERAL, "California", "Illinois"),
@@ -451,7 +451,7 @@ def test_a_small_town_some_way_off_is_doubted_for_a_sizeable_one_abroad(picked: 
 
 def test_of_several_towns_at_home_one_much_nearer_for_its_size_is_meant() -> None:
     first = town(100_000, 1_000)
-    for near, much in ((town(100_000, 660), True), (town(100_000, 670), False)):
+    for near, much in ((town(100_000, 495), True), (town(100_000, 505), False)):
         assert geo._nearer([first, near], HERE) is (near if much else first)
     # Beside the capital of a state, or one far larger, it has to be nearer still.
     for sort, near, much in (("PPLA", town(100_000, 145), False), ("PPLA", town(100_000, 140), True),
@@ -468,6 +468,13 @@ def test_of_several_towns_at_home_one_much_nearer_for_its_size_is_meant() -> Non
     # Of several nearer ones the one that draws them most; and nobody knows what is near without the user's place.
     assert geo._nearer([first, town(100_000, 600), near := town(100_000, 500)], HERE) is near
     assert geo._nearer([first, town(100_000, 500)], None) is first
+
+
+def test_the_seat_of_a_state_counts_twice_where_it_is_asked_who_would_think_of_it() -> None:
+    assert geo._weight(town(100_000, sort="PPLA")) == 200_000
+    for sort in ("PPL", "PPLA2", "PPLC", "PPLX"):
+        assert geo._weight(town(100_000, sort=sort)) == 100_000
+    assert geo._weight({}) == 0
 
 
 def test_the_other_towns_that_are_worth_naming() -> None:
@@ -509,6 +516,10 @@ def test_a_town_at_home_that_is_about_as_large_is_meant_before_the_one_the_name_
     # A somewhat smaller one is named, and so is one near the user; the others are not.
     assert stands(town(84_999, 3_000)) == stands(town(40_000, 3_000)) == ("IT", 1, ["United States"])
     assert stands(town(39_999, 3_000)) == ("IT", 1, [])
+    # The capital of a state is thought of like a town twice its size; but it does not go first for that.
+    assert stands(town(20_000, 3_000, sort="PPLA")) == ("IT", 1, ["United States"])
+    assert stands(town(19_999, 3_000, sort="PPLA")) == ("IT", 1, [])
+    assert stands(town(84_999, 3_000, sort="PPLA"))[0] == "IT"
     assert stands(town(84_999, 3_000), country="DE") == stands(town(85_000, 3_000), country="") == ("IT", 1, [])
     far = town(100_000, 9_000, "IT")
     place = geo._stands_for(far, [far, town(5_000, 60), town(30_000, 4_000)], "US", HERE)
@@ -575,6 +586,20 @@ def test_the_towns_near_the_user_and_at_home_come_first_and_of_those_the_stronge
     assert rivals(picked, *rows, near=HERE) == [close, home, further, france, spain]
     # Nobody knows where the user is: those at home as Open-Meteo lists them, the others by their size.
     assert rivals(picked, *rows) == [further, home, spain, france]
+
+
+def test_a_state_capital_can_be_meant_beside_a_town_twice_as_large_for_it() -> None:
+    """Toledo in Spain, 87,000 people, beside the one in Ohio, and before the one in Brazil."""
+    ohio = town(270_000, 5_000)
+    spain, brazil = town(87_000, 6_000, "ES", sort="PPLA"), town(132_000, 9_000, "BR")
+    assert rivals(ohio, spain, brazil) == rivals(ohio, brazil, spain) == [spain, brazil]
+    assert rivals(ohio, brazil, spain, near=HERE) == [spain, brazil]
+    assert rivals(ohio, {**spain, "feature_code": "PPL"}, brazil) == [brazil]
+    # (Forty for every hundred of the first one's people, counted twice.)
+    assert rivals(ohio, seat := town(54_000, 6_000, "ES", sort="PPLA")) == [seat]
+    assert rivals(ohio, town(53_999, 6_000, "ES", sort="PPLA")) == []
+    # One that nobody has counted the people of does no harm.
+    assert rivals(ohio, {**spain, "population": None}, brazil, near=HERE) == [brazil]
 
 
 def first(picked: dict, *others: dict, heard: bool = True, near: Place | None = None) -> dict:
@@ -770,8 +795,115 @@ async def test_a_smaller_near_town_is_named_though_the_map_does_not_know_it() ->
     assert await meant([iowa, {**utah, "longitude": 310 / DEGREE}], known=[], near=HERE) == ["Iowa"]
 
 
+async def test_the_one_people_elsewhere_mean_is_named_with_the_one_that_is_nearer() -> None:
+    """Of three towns at home the near one is meant. The first one of the list is named first:
+    without a word about where the user is it would be meant."""
+    iowa, utah = town(200_000, 5_000, state="Iowa"), town(110_000, 400, state="Utah")
+    texas = town(150_000, 3_000, state="Texas")
+    assert await meant([iowa, texas, utah], near=HERE) == ["Utah", "Iowa", "Texas"]
+    assert await meant([texas, iowa, utah], near=HERE) == ["Utah", "Texas", "Iowa"]
+    # One abroad is the largest, and it is not what is meant elsewhere in the country either.
+    italy = town(900_000, 9_000, "IT")
+    assert await meant([italy, iowa, utah], near=HERE) == ["Utah", "Italy", "Iowa"]
+
+
+async def test_the_town_of_the_name_that_is_better_known_at_home_is_not_left_for_a_near_one() -> None:
+    """"Canton" from Chicago: Open-Meteo lists the one in Ohio, and the map has the one in
+    Illinois around the user, 250 km away and hardly known."""
+    ohio, illinois = town(70_000, 600, state="Ohio"), town(13_000, 250, state="Illinois")
+    several = wikipedia(wiki_page("Springfield", several=True))
+
+    async def asked(fame: float, near_fame: float, rows: list[dict] | None = None, who: Place = HERE) -> str:
+        known = on_map((ohio, fame), (illinois, near_fame))
+        place, _web = await ask("Springfield", rows or [ohio, illinois], wiki=several, on_map=known, near=who)
+        return said_where(place.label())
+
+    here = [ohio, illinois]
+    assert [geo._drawn(here, HERE), geo._standing(ohio, here, "Springfield", HERE)] == [ohio, "town"]
+    # The rule itself: a listed town that is less well known goes, one that is better known stays,
+    # and so does a thing that is no town of the list.
+    around = on_map((illinois, 0.45))
+    assert geo._not_outshone(around, 0.46, here, "springfield") == []
+    assert geo._not_outshone(around, 0.45, here, "springfield") == around
+    assert geo._not_outshone(around, 0.46, [ohio], "springfield") == around
+    lake = [nominatim_row("Springfield", 0.0, 250 / DEGREE, category="natural", sort="water", importance=0.42)]
+    assert geo._not_outshone(lake, 0.9, here, "springfield") == lake
+    assert geo._not_outshone([{**around[0], "lat": None}], 0.9, here, "springfield") == [{**around[0], "lat": None}]
+    assert await asked(0.5, 0.45) == "Ohio"
+
+
+async def test_what_italians_call_a_city_is_not_what_a_name_means() -> None:
+    """What a real PC showed: "Augusta" was Augsburg in Bavaria, which is "Augusta" in Italian and
+    better known than both cities of the name in the United States."""
+    maine = om_row("Augusta", 44.31, -69.78, admin1="Maine", population=18_899, feature_code="PPLA")
+    georgia = om_row("Augusta", 33.47, -81.98, admin1="Georgia", population=43_459, feature_code="PPLA2")
+    sicily = om_row("Augusta", 37.24, 15.22, country_code="IT", country="Italy", admin1="Sicily", population=30_723)
+    augsburg = nominatim_row("Augsburg", 48.37, 10.90, importance=0.688, namedetails={
+        "name": "Augsburg", "name:it": "Augusta"}, address={"city": "Augsburg", "state": "Bavaria", "country": "Germany",
+                                                            "country_code": "de"})
+    known = [augsburg, *on_map((georgia, 0.603), (maine, 0.547), (sicily, 0.511))]
+    for who in ("Chicago", "Los Angeles", "Atlanta"):
+        assert (await meant([maine, georgia, sicily], "Augusta", known=known, near=somebody(who)))[0] == "Georgia"
+    assert await meant([maine, georgia, sicily], "Augusta", known=known, near=somebody("Chicago")) == ["Georgia", "Maine"]
+    # Where nobody has a town of the name at home, it is what it was: the best known by that name.
+    assert await meant([], "Augusta", known=known, near=somebody("Berlin")) == ["Bavaria"]
+
+
+async def test_a_town_abroad_that_is_written_another_way_gives_way_to_the_big_one_at_home() -> None:
+    """Wikipedia leads from "Odessa" to its article "Odesa", and from "St. Petersburg" to "Saint
+    Petersburg": what is called just that at home is meant there."""
+    ukraine = om_row("Odesa", 46.49, 30.74, country_code="UA", country="Ukraine", admin1="Odesa", population=907_000,
+                     feature_code="PPLA")
+    texas = om_row("Odessa", 31.85, -102.37, admin1="Texas", population=114_428, feature_code="PPLA2")
+    missouri = om_row("Odessa", 39.00, -93.95, admin1="Missouri", population=5_178)
+
+    def article_of(title: str, name: str, row: dict[str, Any]) -> Any:
+        return wikipedia(wiki_page(title, row["latitude"], row["longitude"], about="City", sort="city", dim=10_000),
+                         leads={name: title} if title != name else None)
+
+    odesa, rows = article_of("Odesa", "Odessa", ukraine), [ukraine, texas, missouri]
+    assert await meant(rows, "Odessa", wiki=odesa, near=somebody("Chicago")) == ["Texas", "Ukraine"]
+    # Were the article called that itself, the one abroad would be meant, as Birmingham is England's.
+    assert (await meant(rows, "Odessa", wiki=article_of("Odessa", "Odessa", ukraine), near=somebody("Chicago")))[0] \
+        == "Ukraine"
+    # Beside one many times its size it takes a big town at home, and one that is called just that.
+    huge = {**ukraine, "population": 3_000_000}
+    for other, answer in (({**texas, "population": 100_000}, "Texas"), ({**texas, "population": 99_999}, "Ukraine"),
+                          ({**texas, "name": "Odessa Heights"}, "Ukraine")):
+        assert (await meant([huge, other, missouri], "Odessa", wiki=odesa, country="US"))[0] == answer
+    # Elsewhere nothing changes, nor where the article is about the one at home.
+    assert (await meant(rows, "Odessa", wiki=odesa, near=somebody("Berlin"))) == ["Ukraine"]
+    lead = article_of("Odessa, Texas", "Odessa", texas)
+    assert (await meant(rows, "Odessa", wiki=lead, near=somebody("Chicago")))[0] == "Texas"
+    # Two at home: the larger one of them.
+    iowa = {**texas, "latitude": 42.0, "longitude": -93.0, "admin1": "Iowa", "population": 150_000}
+    assert await meant([ukraine, texas, iowa], "Odessa", wiki=odesa, near=somebody("Los Angeles")) == ["Iowa", "Ukraine"]
+
+    florida = om_row("St. Petersburg", 27.77, -82.68, admin1="Florida", population=257_083, id=1)
+    russia = om_row("St Petersburg", 59.94, 30.31, country_code="RU", country="Russia", admin1="St.-Petersburg",
+                    population=5_351_935, feature_code="PPLA", id=2)
+
+    async def saint(typed: str, who: str) -> list[str]:
+        title = "Saint Petersburg"
+        web = (FakeNet().on(geo.OPEN_METEO_GEOCODE, {"results": [florida]}, name="St. Petersburg")
+               .on(geo.OPEN_METEO_GEOCODE, {"results": [russia]}, name="St Petersburg")
+               .on(geo.OPEN_METEO_GEOCODE, {"results": [russia]}, name=title)
+               .on(geo.WIKIPEDIA_API, article_of(title, typed, russia)).on(geo.NOMINATIM_SEARCH, offline))
+        place = await Geo(fetcher(web)).geocode(typed, near=somebody(who))
+        return [said_where(label) for label in (place.label(), *place.others)]
+
+    assert await saint("St. Petersburg", "Chicago") == await saint("St Petersburg", "Chicago") == ["Florida", "Russia"]
+    assert await saint("St. Petersburg", "Berlin") == await saint("St Petersburg", "Berlin") == ["Russia"]
+    # Written in full it is the article's own name: the one in Russia, and the one in Florida is named.
+    assert await saint("Saint Petersburg", "Chicago") == ["Russia", "Florida"]
+
+
 async def test_the_larger_town_at_home_is_named_with_the_nearer_one_when_it_is_as_well_known() -> None:
     iowa, utah = town(30_000, 5_000, state="Iowa"), town(25_000, 400, state="Utah")
+    for fame in (0.45, 0.35):  # (it is larger, so it is named however little known)
+        assert await meant([iowa, utah], known=on_map((iowa, fame), (utah, 0.5)), near=HERE) == ["Utah", "Iowa"]
+    assert await meant([iowa, utah], known=on_map((utah, 0.5)), near=HERE) == ["Utah", "Iowa"]
+    iowa = {**iowa, "population": 24_000}
     for fame, answer in ((0.45, ["Utah", "Iowa"]), (0.35, ["Utah"])):
         assert await meant([iowa, utah], known=on_map((iowa, fame), (utah, 0.5)), near=HERE) == answer
 

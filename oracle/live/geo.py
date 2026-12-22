@@ -44,6 +44,7 @@ Dependency rule: this module imports the standard library and ``oracle.live.net`
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import re
@@ -83,7 +84,7 @@ SIZEABLE_TOWN = 50_000  # people: a town this big can be meant beside a larger o
 METROPOLIS = 1_000_000  # people: a capital this big is what its name means, in every country
 RIVAL_SHARE = 0.4  # a big town with this share of another one's people can be meant by their name just as well
 HOME_FACTOR = 7  # where nothing else says which town is meant, one at home wins over one abroad this many times its size
-MUCH_NEARER = 1.5  # and one of several at home that has this many times the people per kilometre of the way
+MUCH_NEARER = 2.0  # and one of several at home that has this many times the people per kilometre of the way
 AIRPORT_KM = 80.0  # an airport this close to a city can be the city's
 CODE_TOWN_KM = 5.0  # a postal code's own point this close to the centre of a town is in that town
 CODE_AGREE_KM = 100.0  # two services that put a postal code this close together mean the same code
@@ -302,6 +303,13 @@ _HERE = frozenset({
     "the users location", "where i am", "where i live", "home", "my home", "this location", "this area", "this city",
     "default", "auto", "none", "null", "unknown", "n a",
 })
+# Words in the names of towns that are written short or in full. Open-Meteo has each town under one
+# of the ways, or finds it by one (seen on a real PC: "St. Petersburg" is only the one in Florida and
+# "St Petersburg" only the one in Russia, "Mt Vernon" and "Ft. Worth" are nothing).
+_SHORT_WORDS = {"saint": "st", "sankt": "st", "mount": "mt", "fort": "ft"}
+_DOUBLED = re.compile(r"([^\W\d])\1")
+_MOUNT_OR_FORT = re.compile(r"(mt|ft)(?:\.\s*|\s+)(?=[^\W\d])", re.IGNORECASE)
+_SAINT = re.compile(r"(?:st(\.?)|saint)\s+(?=[^\W\d])", re.IGNORECASE)
 _MODIFIERS = re.compile("[\u02b9-\u02c1]")  # the ʻokina and other apostrophes that count as letters
 _INVISIBLE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f"
                         "\ud800-\udfff]")  # (the last: halves of characters)
@@ -350,7 +358,7 @@ class Place:
         parts: list[str] = []
         for part in (self.name, self.locality, self.region, self.country or self.country_code):
             part = " ".join(str(part or "").split())
-            if part and part.casefold() not in (p.casefold() for p in parts):
+            if part and (_norm(part) or part) not in (_norm(p) or p for p in parts):
                 parts.append(part)
         return ", ".join(parts) or f"{self.lat:.2f}, {self.lon:.2f}"
 
@@ -404,13 +412,28 @@ def _one_line(value: object, limit: int) -> str:
     return " ".join(_INVISIBLE.sub(" ", value).split())[:limit].rstrip()
 
 
-def _norm(text: object) -> str:
-    """For comparing names: lower case, no accents, no punctuation, single spaces."""
+def _plain(text: object) -> str:
+    """For comparing words: lower case, no accents, no punctuation, single spaces."""
     if not isinstance(text, str):
         return ""
     plain = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
     plain = _MODIFIERS.sub("", plain)  # ("Oʻahu" is "Oahu", "Hawaiʻi" is "Hawaii")
     return " ".join(re.sub(r"[^\w]+", " ", plain.casefold()).split())
+
+
+def _norm(text: object) -> str:
+    """For comparing names of places: ``_plain``, and the words that are written short or in full
+    are one ("St. Petersburg", "Saint Petersburg"; "Mt. Vernon", "Mount Vernon")."""
+    return " ".join(_SHORT_WORDS.get(word, word) for word in _plain(text).split())
+
+
+def _in_full(name: str) -> str:
+    """The name with "Mount" and "Fort" in front written out: the services know "Mount Vernon" and
+    "Fort Worth", and not "Mt Vernon" or "Ft. Worth"."""
+    found = _MOUNT_OR_FORT.match(name)
+    if found is None:
+        return name
+    return ("Mount " if found.group(1).lower() == "mt" else "Fort ") + name[found.end():]
 
 
 def _is_called(row: dict, name: str) -> bool:
@@ -539,6 +562,7 @@ class Geo:
         coords = parse_coords(query)
         if coords is not None:
             return await self.reverse(*coords, fallback=True)
+        query = _in_full(query)
         if _DIGIT_CODE.fullmatch(query):
             steps = [self._by_code]  # (Photon carries no postal codes: a number would find a house)
         elif _street_alone(query):  # ("Wall Street": the famous one, or the one around the corner)
@@ -576,8 +600,9 @@ class Geo:
         query = clean_place(text)
         if not query or is_here(query) or _split_qualifiers(query)[1] or parse_coords(query) is not None:
             return []
+        query = _in_full(query)
         try:
-            rows = await self._open_meteo_rows(query, "")  # (asked before for ``place``, so it is at hand)
+            rows = await self._rows_named(query)  # (asked before for ``place``, so it is at hand)
         except LiveError:
             return []
         far = haversine_km(near.lat, near.lon, place.lat, place.lon)
@@ -715,7 +740,7 @@ class Geo:
 
     async def _by_open_meteo(self, query: str, near: Place | None, country: str) -> Place | None:
         head, qualifiers = _split_qualifiers(query)
-        rows = await self._open_meteo_rows(query, "")
+        rows = await self._rows_named(query)
         named = _state_named(query, near)
         if named is not None:
             state, sure = named
@@ -755,7 +780,7 @@ class Geo:
             # "Austin TX", "Paris France", or a comma form the geocoder did not take: ask for
             # the name alone and keep the rows the rest of the words fit.
             for name, rest in _peelings(query):
-                peeled = _pick_row(await self._open_meteo_rows(name, ""), name, rest, near, strict=True)
+                peeled = _pick_row(await self._rows_named(name), name, rest, near, strict=True)
                 if peeled is not None:
                     return _open_meteo_place(peeled)
         if qualifiers:  # (the words say which one: nobody else is asked)
@@ -848,7 +873,7 @@ class Geo:
                 found = await self._nominatim_rows(query, None, timeout=SECOND_OPINION_SECONDS)
             except LiveError:
                 return await self._article_place(article, query, rows, place) if part else place
-            famous, mine = _famous(found, names, place, exact=True, confirm=True, loose=False,
+            famous, mine = _famous(found, names, place, exact=True, confirm=True, loose=False, town=True,
                                    larger=_larger_namesakes(rows, picked))
             spot = nominatim_place(famous) if famous is not None else None
             if spot is None:
@@ -867,17 +892,20 @@ class Geo:
         except LiveError:
             return place
         if place is not None and picked is not None:
-            # (A town that stands is named with those about as large and as well known, and with
-            # one near the user. One at home that is as well known goes before one abroad.)
+            # (A town that stands is named with those about as large and as well known, with a larger
+            # one at home, and with one near the user. One at home that is as well known goes before
+            # one abroad.)
             level = _as_well_known(rivals, found, said, picked)
             ours = [] if not home or _at_home(picked, home) else [row for row in level if _at_home(row, home)]
             if ours and (own := _open_meteo_place(ours[0])) is not None:
                 place, level, picked = own, [picked, *level], ours[0]
             close = [row for row in rivals if _close_by(row, picked, near)]
             first = [listed] if listed is not None and _at_home(picked, home) and not _at_home(listed, home) else []
-            place = _with_others(place, [row for row in (*close, *first, *level) if row is not picked])
+            larger = [row for row in rivals if _at_home(row, home) and _people(row) >= _people(picked)]
+            place = _with_others(place, [row for row in (*first, *close, *level, *larger) if row is not picked])
         famous, mine = _famous(found, names, place, exact=exact, confirm=exact or standing == "other",
-                               loose=standing not in ("town", "other"), larger=_larger_namesakes(rows, picked))
+                               loose=standing not in ("town", "other"), town=standing == "town",
+                               larger=_larger_namesakes(rows, picked))
         if mine:
             return place  # (the best-known thing of the name is the pick itself)
         spot = nominatim_place(famous) if famous is not None else None
@@ -889,6 +917,11 @@ class Geo:
                 around = await self._nominatim_rows(query, near, timeout=SECOND_OPINION_SECONDS)
             except LiveError:
                 around = []
+            if standing == "town" and picked is not None:
+                # (Is what would be meant otherwise at home, and how well known is it?)
+                known = _known(famous) if famous is not None and spot is not None else _fame(picked, found, said)
+                if _at_home({"country_code": spot.country_code if spot is not None else picked.get("country_code")}, home):
+                    around = _not_outshone(around, known, rows, said)
             local = nominatim_place(_local(around, said, near, strict=standing == "town"))
             if local is not None:
                 if place is not None and exact and \
@@ -955,7 +988,14 @@ class Geo:
                                         or _close_by(row, picked, near)])
         article = await self._article(query)
         known = _about(article, rows, picked)
-        if known is not None:
+        if known is not None and article is not None:
+            # (The words lead to an article under another title: "Odessa" to "Odesa", "St. Petersburg"
+            # to "Saint Petersburg". A big town at home that is called just that is meant before it.)
+            just = [] if _at_home(known, home) or _plain(article.title) == _plain(query) else [
+                row for row in towns if _at_home(row, home) and _people(row) >= BIG_TOWN and _is_called(row, said)]
+            own = _open_meteo_place(max(just, key=_people)) if just else None
+            if own is not None:
+                return _with_others(own, [known])
             return _stands_for(known, towns, home, near) or place
         meant, level = _at_home_first(picked, rivals, rows, said, home, near, heard=article is not None), []
         if not _at_home(meant, home):
@@ -963,8 +1003,10 @@ class Geo:
         found = _open_meteo_place(meant)
         if found is None:
             return place
+        # (When one was meant for being nearer, the one that is meant by people elsewhere comes first.)
+        first = _at_home_first(picked, rivals, rows, said, home, None, heard=article is not None)
         own = [row for row in rivals if _at_home(row, home) or _close_by(row, meant, near)]
-        return _with_others(found, _worth_naming([picked, *own, *level, *rivals], meant, home, near))
+        return _with_others(found, _worth_naming([picked, first, *own, *level, *rivals], meant, home, near))
 
     async def _best_known(self, query: str, rows: list[dict], picked: dict, rivals: list[dict],
                           home: str) -> tuple[dict, list[dict]]:
@@ -1134,6 +1176,18 @@ class Geo:
         obj = await self._net.get_json("open-meteo", OPEN_METEO_GEOCODE, params=params, ttl=GEOCODE_TTL)
         rows = obj.get("results") if isinstance(obj, dict) else None
         return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    async def _rows_named(self, name: str) -> list[dict]:
+        """Open-Meteo's rows for a name as it was typed. For one that begins with "St." also those
+        for the other way to write it: it finds the one in Florida by "St. Petersburg", the one in
+        Russia by "St Petersburg", and neither by the other's."""
+        rows = await self._open_meteo_rows(name, "")
+        found = _SAINT.match(name)
+        if found is not None:
+            other = ("St " if found.group(1) else "St. ") + name[found.end():]
+            with contextlib.suppress(LiveError):  # (then the first answer has to do)
+                rows = rows + [row for row in await self._open_meteo_rows(other, "") if row not in rows]
+        return rows
 
     async def _nominatim_rows(self, query: str, near: Place | None, *, timeout: float = 0.0,
                               address: bool = False) -> list[dict]:
@@ -1591,6 +1645,13 @@ def _people(row: dict) -> float:
     return _number(row.get("population")) or 0.0
 
 
+def _weight(row: dict) -> float:
+    """How many people a town counts as where the question is whether anybody would think of it:
+    the seat of a state or region is known to more than live there (Toledo in Spain, 87,000
+    people, and not the larger one in Brazil; Charleston, the capital of West Virginia)."""
+    return _people(row) * (2 if str(row.get("feature_code") or "") == "PPLA" else 1)
+
+
 def _largest_first(exact: list[dict]) -> list[dict]:
     """Open-Meteo's rows of one name with the one that leads in front. It lists towns ahead of
     parts of cities, islands and territories of the same name, whatever their size: "Hollywood"
@@ -1703,9 +1764,10 @@ _IN_FULL = re.compile(r" (?:upon|on|under|by|am|an|im|in|ob|de|del|di|do|da|sur|
 def _goes_by_another_name(row: dict, said: str) -> bool:
     """Does the row have quite another name than the words ("Harare" for "Salisbury"), and not
     the words themselves, the fuller form of them ("Washington D.C." for "Washington"), or one
-    with an "s" more or less ("Lyon" for "Lyons")?"""
+    with an "s" more or less ("Lyon" for "Lyons") or a letter doubled ("Odesa" for "Odessa")?"""
     name = _norm(row.get("name"))
-    if _is_called(row, said) or said in (name + "s", name[:-1] if name.endswith("s") else ""):
+    if _is_called(row, said) or said in (name + "s", name[:-1] if name.endswith("s") else "") or \
+            _DOUBLED.sub(r"\1", name) == _DOUBLED.sub(r"\1", said):
         return False
     return not (name.startswith(said) and _IN_FULL.match(name, len(said)) is not None)
 
@@ -1733,7 +1795,7 @@ def _rivals(picked: dict, rows: list[dict], said: str, home: str, near: Place | 
     small = people < SMALL_TOWN and (near is None or haversine_km(near.lat, near.lon, lat, lon) > NEAR_KM)
     out = []
     for row in rows:
-        size = _people(row)
+        size = _weight(row)
         if row is picked or not str(row.get("feature_code") or "").startswith("PPL") or \
                 not HOME_KM < _row_km(row, lat, lon) < math.inf or (small and not (abroad and _at_home(row, home))):
             continue
@@ -1752,8 +1814,8 @@ def _rivals(picked: dict, rows: list[dict], said: str, home: str, near: Place | 
     def order(row: dict) -> tuple[bool, float]:
         elsewhere = not _at_home(row, home) and not _close_by(row, picked, near)
         if near is not None:
-            return elsewhere, -_pull(row, near)
-        return elsewhere, -_people(row) if elsewhere else 0.0
+            return elsewhere, -_pull(row, near) * (_weight(row) / _people(row) if elsewhere and _people(row) else 1.0)
+        return elsewhere, -_weight(row) if elsewhere else 0.0
 
     return sorted(out, key=order)
 
@@ -1947,7 +2009,7 @@ def _stands_for(known: dict, towns: list[dict], home: str, near: Place | None) -
     if place is None or meant is not known:
         return _with_others(place, [known]) if place is not None else None
     return _with_others(place, [row for row in towns if row is not known and (_close_by(row, known, near) or (
-        any(row is one for one in own) and _people(row) >= RIVAL_SHARE * _people(known)))])
+        any(row is one for one in own) and _weight(row) >= RIVAL_SHARE * _people(known)))])
 
 
 def _own_side(picked: dict | None, rows: list[dict], home: str) -> dict | None:
@@ -1973,7 +2035,7 @@ def _fame(town: dict, found: list[dict], said: str) -> float:
     if lat is None or lon is None:
         return 0.0
     names = {said} if _goes_by_another_name(town, said) else {said, _norm(town.get("name"))}
-    return max((_known(row) for row in found if _carries(row, names) == "name"
+    return max((_known(row) for row in found if _carries(row, names) in ("name", "foreign")
                 and _distance_of(row, lat, lon) <= SAME_SPOT_KM), default=0.0)
 
 
@@ -2023,11 +2085,13 @@ def _airport_code(row: dict) -> str:
 
 
 def _lettered(rows: list[dict], said: str) -> dict | None:
-    """The best-known thing on the map that has these letters as its name, as a short or other
-    name, or as its airport code (None: nothing that anybody would know)."""
-    fitting = [row for row in rows if (_airport_code(row) == said or _carries(row, {said}) in ("name", "alias"))
+    """The best-known thing on the map that has these letters as its name, in whatever language,
+    as a short or other name, or as its airport code (None: nothing that anybody would know). An
+    airport is what its code means unless something else is clearly better known: "LAS" is the one
+    of Las Vegas and not Laas, a village in France, while "PEI" is the island in Canada."""
+    fitting = [row for row in rows if (_airport_code(row) == said or _carries(row, {said}) in ("name", "alias", "foreign"))
                and _known(row) >= LOCAL_SIGHT and nominatim_place(row) is not None]
-    return max(fitting, key=_known) if fitting else None
+    return max(fitting, key=lambda row: _known(row) + (CLEARLY if _airport_code(row) == said else 0.0), default=None)
 
 
 @dataclass(frozen=True)
@@ -2162,44 +2226,56 @@ def _known(row: dict) -> float:
     return _number(row.get("importance")) or 0.0
 
 
-# The names a thing on the map goes by: its own (in any language), and its short and other ones.
+# The names a thing on the map goes by: its own, and its short and other ones.
 # (Not its codes: "DC" is the reference of Bogotá's capital district before it is Washington's.)
 _OWN_NAMES = frozenset({"name", "official_name", "int_name", "nat_name", "reg_name"})
 _OTHER_NAMES = frozenset({"short_name", "alt_name", "loc_name", "old_name"})
 
 
 def _carries(row: dict, names: set[str]) -> str:
-    """How a row of the map's answer has one of these names: "name" (it is called just that, in
-    some language), "alias" (that is a short or other name of it: "LA", "Rio"), "more" (it is
-    called that and more: "Yosemite National Park" for "Yosemite"), or "" (it is not)."""
+    """How a row of the map's answer has one of these names: "name" (it is called just that, where
+    it is or in English), "alias" (that is a short or other name of it: "LA", "Rio"), "foreign"
+    (its name in some other language: Augsburg is "Augusta" in Italian, and a village in France
+    "Las" in Occitan), "more" (it is called that and more: "Yosemite National Park" for
+    "Yosemite"), or "" (it is not)."""
     own = _norm(row.get("name"))
     if own in names:
         return "name"
     details = row.get("namedetails") if isinstance(row.get("namedetails"), dict) else {}
-    alias = False
+    local = f" {_norm(details.get('name'))} "
+    ways = set()
     for key, value in details.items():
         if not isinstance(key, str) or not isinstance(value, str):
             continue
-        sort = key.split(":", 1)[0]
-        if sort in _OWN_NAMES and _norm(value) in names:
-            return "name"
-        if sort in _OTHER_NAMES and any(_norm(part) in names for part in value.split(";")):
-            alias = True
-    if alias:
-        return "alias"
+        sort, _, language = key.partition(":")
+        name = _norm(value)
+        if sort in _OWN_NAMES and name in names:
+            # (Where people speak two languages, the map writes both: "Bolzano - Bozen".)
+            if language in ("", "en") or f" {name} " in local:
+                return "name"
+            ways.add("foreign")
+        elif sort in _OTHER_NAMES and any(_norm(part) in names for part in value.split(";")):
+            ways.add("alias")
+    for way in ("alias", "foreign"):
+        if way in ways:
+            return way
     return "more" if any(own.startswith(name + " ") for name in names) else ""
 
 
 def _famous(rows: list[dict], names: set[str], place: Place | None, *, exact: bool, confirm: bool,
-            loose: bool = True, larger: tuple[tuple[float, float], ...] = ()) -> tuple[dict | None, bool]:
+            loose: bool = True, town: bool = False,
+            larger: tuple[tuple[float, float], ...] = ()) -> tuple[dict | None, bool]:
     """(the best-known thing the map has under one of these names, when it is famous and not
     Open-Meteo's own pick; whether the pick is itself that best-known thing).
 
     Famous: well known enough to be what a name means (``FAMOUS``; ``ALIAS_FAMOUS`` for a thing
-    that only has the name as a short or other one). ``exact``: the pick has the name too, so
-    the thing must be clearly better known than the pick's own entry on the map (the town of
-    Lincoln Park in Michigan, 0.50, does not outshine the part of Chicago, 0.42; the White
-    House, 0.70, does outshine White House in Tennessee, 0.40). ``confirm``: a famous thing at
+    that only has the name as a short or other one, or in another language). ``exact``: the pick
+    has the name too, so the thing must be clearly better known than the pick's own entry on the
+    map (the town of Lincoln Park in Michigan, 0.50, does not outshine the part of Chicago, 0.42;
+    the White House, 0.70, does outshine White House in Tennessee, 0.40). ``town``: the pick is a
+    town of some size that has the name, and only things that are called that themselves come up
+    beside it: nobody means Guangzhou by "Canton" in the country of Canton, Ohio, nor Augsburg by
+    "Augusta", which is what Italians call it. ``confirm``: a famous thing at
     the pick's own spot is the pick (not so when the pick only has a name like it: the pier
     beside Navy Pier Park is not the park). ``loose``: a thing called that and more counts when
     nothing is called just that. ``larger``: where Open-Meteo has larger towns of the pick's name.
@@ -2215,10 +2291,10 @@ def _famous(rows: list[dict], names: set[str], place: Place | None, *, exact: bo
     if place is not None:
         own = max((known for known, _row, spot, _how in carried
                    if haversine_km(place.lat, place.lon, spot.lat, spot.lon) <= SAME_SPOT_KM), default=0.0)
-    for wanted in (("name", "alias"), ("more",)):
+    for wanted in (("name",) if town else ("name", "alias", "foreign"), ("more",)):
         best: tuple[float, dict, Place, str] | None = None
         for item in carried:
-            if item[3] in wanted and item[0] >= (ALIAS_FAMOUS if item[3] == "alias" else FAMOUS) \
+            if item[3] in wanted and item[0] >= (ALIAS_FAMOUS if item[3] in ("alias", "foreign") else FAMOUS) \
                     and (best is None or item[0] > best[0]):
                 best = item
         if best is None:
@@ -2233,6 +2309,18 @@ def _famous(rows: list[dict], names: set[str], place: Place | None, *, exact: bo
             return None, False
         return row, False
     return None, False
+
+
+def _not_outshone(around: list[dict], known: float, listed: list[dict], said: str) -> list[dict]:
+    """What the map has around the user, but for the towns of the name that Open-Meteo lists
+    (``listed``) and that are less well known than the one at home that is meant otherwise
+    (``known``). Those were weighed when that one was picked, and were too small or too far away
+    then (``_drawn``): the Canton of Illinois, 250 km from Chicago, beside the one in Ohio."""
+    def town(row: dict) -> bool:
+        spot = nominatim_place(row)
+        return spot is not None and _listed_town(spot, listed, said) is not None
+
+    return [row for row in around if _known(row) >= known or not town(row)]
 
 
 def _local(rows: list[dict], said: str, near: Place, *, strict: bool) -> dict | None:

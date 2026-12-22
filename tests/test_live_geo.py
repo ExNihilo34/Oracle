@@ -87,6 +87,86 @@ def test_a_label_goes_from_small_to_large_and_says_nothing_twice() -> None:
     assert tower.label() == "Eiffel Tower, Paris, Île-de-France, France"
     assert (tower.town(), CHICAGO_PLACE.town()) == ("Paris", "Chicago")
     assert Place(name="", lat=41.88, lon=-87.63, kind="coords").label() == "41.88, -87.63"
+    # Nor in another way of writing it. (What has no letters at all is compared as it stands.)
+    assert Place(name="Hagåtña", lat=13.47, lon=144.75, region="Hagatna", country="Guam").label() == "Hagåtña, Guam"
+    assert Place(name="St. Gallen", lat=47.42, lon=9.37, region="Saint Gallen", country="Switzerland").label() \
+        == "St. Gallen, Switzerland"
+    assert Place(name="!", lat=1.0, lon=1.0, region="?", country="!").label() == "!, ?"
+
+
+@pytest.mark.parametrize(("one", "other"), [
+    ("St. Petersburg", "Saint Petersburg"), ("St Petersburg", "SAINT PETERSBURG"), ("Sankt Moritz", "St. Moritz"),
+    ("Mt. Vernon", "Mount Vernon"), ("Ft. Worth", "Fort Worth"), ("Port St. Lucie", "Port Saint Lucie"),
+])
+def test_a_word_written_short_or_in_full_is_the_same_name(one: str, other: str) -> None:
+    assert geo._norm(one) == geo._norm(other)
+    assert geo._plain(one) != geo._plain(other)  # (word for word they differ)
+
+
+def test_only_whole_words_are_written_short() -> None:
+    assert geo._norm("Saintes, Mountain View & Fortaleza") == "saintes mountain view fortaleza"
+    assert (geo._norm(None), geo._norm(5), geo._plain(None)) == ("", "", "")
+
+
+@pytest.mark.parametrize(("typed", "asked"), [
+    ("Mt. Vernon", "Mount Vernon"), ("mt vernon", "Mount vernon"), ("MT.VERNON", "Mount VERNON"),
+    ("Ft. Worth", "Fort Worth"), ("Ft  Lauderdale", "Fort Lauderdale"), ("ft. worth, TX", "Fort worth, TX"),
+    # Not where it is no short word in front of a name.
+    ("Mtunzini", "Mtunzini"), ("Mt", "Mt"), ("Billings MT", "Billings MT"), ("MT 59101", "MT 59101"),
+    ("Mount Vernon", "Mount Vernon"), ("St. Louis", "St. Louis"), ("Mt.", "Mt."),
+])
+def test_mount_and_fort_are_written_out(typed: str, asked: str) -> None:
+    assert geo._in_full(typed) == asked
+
+
+async def test_a_town_is_found_by_the_short_way_to_write_it() -> None:
+    """Open-Meteo knows no "Mt Vernon" and no "Ft. Worth"."""
+    rows = [om_row("Mount Vernon", 38.3173, -88.9031, admin1="Illinois", population=15_087),
+            om_row("Mount Vernon", 40.9126, -73.8371, admin1="New York", population=68_628)]
+    worth = om_row("Fort Worth", 32.7254, -97.3208, admin1="Texas", population=741_206)
+    web = cities({"Mount Vernon": rows, "Fort Worth": [worth]})
+    finder = Geo(fetcher(web))
+    assert (await finder.geocode("Mt Vernon", near=CHICAGO_PLACE)).region == "Illinois"
+    assert (await finder.geocode("Ft. Worth")).region == (await finder.geocode("ft Worth, TX")).region == "Texas"
+    assert names(web) == ["Mount Vernon", "Fort Worth", "Fort Worth, TX"]
+    # So are the other towns of the name, when no way leads to the first.
+    here = Place(name="Here", lat=38.0, lon=-89.0)
+    far = Place(name="Mount Vernon", lat=40.9126, lon=-73.8371)
+    assert [place.region for place in await finder.namesakes("Mt. Vernon", far, here)] == ["Illinois"]
+
+
+ST_FLORIDA = om_row("St. Petersburg", 27.7709, -82.6793, admin1="Florida", timezone="America/New_York",
+                    population=257_083, id=1)
+ST_RUSSIA = om_row("St Petersburg", 59.9386, 30.3141, country_code="RU", country="Russia", admin1="St.-Petersburg",
+                   timezone="Europe/Moscow", population=5_351_935, feature_code="PPLA", id=2)
+
+
+@pytest.mark.parametrize(("typed", "asked", "first"), [
+    ("St. Petersburg", ["St. Petersburg", "St Petersburg"], [ST_FLORIDA, ST_RUSSIA]),
+    ("St Petersburg", ["St Petersburg", "St. Petersburg"], [ST_RUSSIA, ST_FLORIDA]),
+    ("Saint Petersburg", ["Saint Petersburg", "St. Petersburg"], [ST_RUSSIA, ST_FLORIDA]),
+])
+async def test_a_saint_is_asked_for_both_ways(typed: str, asked: list[str], first: list[dict]) -> None:
+    """Open-Meteo finds the one in Florida only by "St. Petersburg" and the one in Russia only
+    without the dot. What was typed comes first, and a town that both find is in the list once."""
+    known = {"St. Petersburg": [ST_FLORIDA], "St Petersburg": [ST_RUSSIA], "Saint Petersburg": [ST_RUSSIA]}
+    web = cities(known)
+    assert await Geo(fetcher(web))._rows_named(typed) == first and names(web) == asked
+    web = cities({name: [ST_RUSSIA, ST_FLORIDA] for name in known})
+    assert await Geo(fetcher(web))._rows_named(typed) == [ST_RUSSIA, ST_FLORIDA]
+    # The second way cannot be asked: the first answer has to do. Without the first there is none.
+    for silence in (offline, (500, "Oops"), (429, "")):
+        web = cities(known).on(geo.OPEN_METEO_GEOCODE, silence, name=asked[1])
+        assert await Geo(fetcher(web))._rows_named(typed) == first[:1]
+        web = cities(known).on(geo.OPEN_METEO_GEOCODE, silence, name=asked[0])
+        with pytest.raises(LiveError):
+            await Geo(fetcher(web))._rows_named(typed)
+
+
+async def test_other_names_are_asked_for_once() -> None:
+    for name in ("Stanford", "Saintes", "St", "Port St. Lucie", "St. 5"):
+        web = cities({name: [om_row(name, 40.0, -90.0)]})
+        assert len(await Geo(fetcher(web))._rows_named(name)) == 1 and names(web) == [name]
 
 
 def test_a_saved_place_comes_back_as_it_was() -> None:
@@ -973,6 +1053,24 @@ def test_a_code_of_the_map_is_no_name() -> None:
     assert geo._carries({"name": 5, "namedetails": {5: "Rio", "alt_name": 5}}, {"rio"}) == ""
 
 
+def test_the_name_of_a_thing_in_some_other_language_is_told_from_its_own() -> None:
+    """Augsburg is "Augusta" in Italian, and Laas, a village in France, "Las" in Occitan."""
+    augsburg = nominatim_row("Augsburg", 48.3668, 10.8987, namedetails={
+        "name": "Augsburg", "name:it": "Augusta", "name:en": "Augsburg", "old_name": "Augusta Vindelicorum"})
+    assert geo._carries(augsburg, {"augusta"}) == "foreign" and geo._carries(augsburg, {"augsburg"}) == "name"
+    # What it is called in English is its name for us, and where two languages are spoken, so are both names.
+    cologne = nominatim_row("Köln", 50.94, 6.96, namedetails={"name": "Köln", "name:en": "Cologne", "name:it": "Colonia"})
+    assert (geo._carries(cologne, {"cologne"}), geo._carries(cologne, {"colonia"})) == ("name", "foreign")
+    bolzano = nominatim_row("Bolzano", 46.50, 11.35, namedetails={
+        "name": "Bolzano - Bozen", "name:it": "Bolzano", "name:de": "Bozen", "name:la": "Bauzanum"})
+    assert [geo._carries(bolzano, {name}) for name in ("bolzano", "bozen", "bauzanum")] == ["name", "name", "foreign"]
+    # A short or other name says more than one in another language, and both more than a name with more words.
+    both = nominatim_row("Las Example", 42.0, 1.0, namedetails={"name:oc": "Las", "short_name": "Las"})
+    assert geo._carries(both, {"las"}) == "alias"
+    assert geo._carries({**both, "namedetails": {"name:oc": "Las"}}, {"las"}) == "foreign"
+    assert geo._carries({**both, "namedetails": {}}, {"las"}) == "more"
+
+
 # -- which row of Open-Meteo's leads ---------------------------------------------------
 
 @pytest.mark.parametrize(("rows", "leads"), [
@@ -1071,7 +1169,9 @@ WOODSTOCK = Place(name="Woodstock", lat=42.3147, lon=-88.4487, region="Illinois"
     (om_row("Mount Kilimanjaro", -3.07, 37.35), "Kilimanjaro", None, "alike"),  # (has the word, and more)
     (om_row("Las Vegas", 36.175, -115.1372, population=9_000), "Vegas", None, "alike"),
     (om_row("Inndyr", 67.0338, 14.0274, population=649), "Indy", None, "other"),
-    (om_row("St. Moritz", 46.4979, 9.8384, population=5_067), "Sankt Moritz", None, "other"),
+    (om_row("St. Moritz", 46.4979, 9.8384, population=5_067), "San Murezzan", None, "other"),
+    (om_row("St. Moritz", 46.4979, 9.8384, population=5_067), "Sankt Moritz", None, "weak"),  # (written in full)
+    (om_row("St. Moritz", 46.4979, 9.8384, population=15_067), "Saint Moritz", None, "town"),
     (om_row("Munich", 48.1374, 11.5755, population=1_260_391), "München", None, "sure"),
     # Three letters: what they stand for has to be asked, unless they are simply the name of a town.
     (om_row("John F. Kennedy International Airport", 40.6398, -73.7787, feature_code="AIRP"), "JFK", None, "code"),
@@ -1266,10 +1366,15 @@ def test_what_the_map_can_have_under_three_letters(details: Any, importance: flo
 
 def test_the_best_known_thing_with_the_letters_is_meant() -> None:
     airfield = nominatim_row("Example Field", 41.0, -90.0, importance=0.45, namedetails={"iata": "XYZ"})
-    school = nominatim_row("Example Yard Zone", 42.0, -91.0, importance=0.55, namedetails={"short_name": "XYZ"})
+    school = nominatim_row("Example Yard Zone", 42.0, -91.0, importance=0.56, namedetails={"short_name": "XYZ"})
     nowhere = {**school, "importance": 0.9, "lat": "north"}
     assert geo._lettered([airfield, nowhere, school], "xyz") is school
     assert geo._lettered([school, airfield], "xyz") is school and geo._lettered([nowhere], "xyz") is None
+    # An airport is what its code means unless something else is clearly better known.
+    school["importance"] = 0.54
+    assert geo._lettered([airfield, school], "xyz") is airfield and geo._lettered([school, airfield], "xyz") is airfield
+    airfield["namedetails"] = {"iata": "XYY", "short_name": "XYZ"}
+    assert geo._lettered([airfield, school], "xyz") is school
 
 
 @pytest.mark.parametrize(("words", "asked", "state"), [
@@ -1524,8 +1629,8 @@ async def test_only_the_first_town_at_home_is_named_with_the_one_the_name_stands
 
 @pytest.mark.parametrize(("people", "km", "nearer"), [
     # Beside a town of 300,000 people 1,000 km away (300 for each kilometre of the way).
-    (45_000, 100, True), (44_900, 100, False), (300_000, 660, True), (300_000, 700, False),
-    (22_500, 50, True), (22_500, 5, True), (22_400, 5, False),  # (a town next door is no nearer than 50 km)
+    (60_000, 100, True), (59_900, 100, False), (300_000, 499, True), (300_000, 510, False),
+    (30_000, 50, True), (30_000, 5, True), (29_900, 5, False),  # (a town next door is no nearer than 50 km)
 ])
 def test_which_town_is_much_nearer_for_its_size(people: int, km: float, nearer: bool) -> None:
     degree = haversine_km(0, 0, 1, 0)
@@ -1570,6 +1675,10 @@ async def test_springfield_is_named_with_the_others_that_are_about_as_large() ->
     # An "s" more or less is the name in another language.
     ("Lyon", "lyons", False), ("Marseille", "marseilles", False), ("Lyons", "lyon", False), ("Lyo", "lyons", True),
     ("Lyon", "lyo", True), ("", "s", False),
+    # So is a letter written twice or once.
+    ("Odesa", "odessa", False), ("Hannover", "hanover", False), ("Odesa", "odes", True), ("Bali", "baali", False),
+    # And a word written short or in full.
+    ("St Petersburg", "st petersburg", False), ("Saint Petersburg", "st petersburg", False),
 ])
 def test_the_fuller_form_of_a_name_is_told_from_another_name(name: Any, said: str, another: bool) -> None:
     assert geo._goes_by_another_name({"name": name}, said) is another
@@ -1931,28 +2040,28 @@ async def test_a_pick_of_quite_another_name_gives_way_to_a_famous_thing_of_the_n
 @pytest.mark.parametrize("answer", [
     [],  # the map knows nothing of the name
     [nominatim_row("St. Moritz", 46.4980, 9.8390, sort="town", importance=0.55,
-                   namedetails={"name": "St. Moritz", "name:de": "Sankt Moritz"})],  # the best known is the pick itself
-    [nominatim_row("Hotel Sankt Moritz", 47.1, 11.3, category="tourism", sort="hotel", importance=0.55)],
-    [nominatim_row("Sankt Moritz Bad", 46.49, 9.83, sort="suburb", importance=0.55)],  # (called that and more)
+                   namedetails={"name": "St. Moritz", "name:rm": "San Murezzan"})],  # the best known is the pick itself
+    [nominatim_row("Hotel San Murezzan", 47.1, 11.3, category="tourism", sort="hotel", importance=0.55)],
+    [nominatim_row("San Murezzan Bad", 46.49, 9.83, sort="suburb", importance=0.55)],  # (called that and more)
     (500, "Oops"), offline,
 ])
 async def test_a_town_found_under_another_name_stands_unless_something_famous_has_the_words(answer: Any) -> None:
-    """"Sankt Moritz" finds St. Moritz: the same town in another language."""
+    """"San Murezzan" finds St. Moritz: the same town in another language."""
     town = om_row("St. Moritz", 46.4979, 9.8384, country_code="CH", country="Switzerland", timezone="Europe/Zurich",
                   population=5_067)
-    web = cities({"Sankt Moritz": [town]}).on(geo.NOMINATIM_SEARCH, answer)
-    place = await Geo(fetcher(web)).geocode("Sankt Moritz")
+    web = cities({"San Murezzan": [town]}).on(geo.NOMINATIM_SEARCH, answer)
+    place = await Geo(fetcher(web)).geocode("San Murezzan")
     assert (place.name, place.source) == ("St. Moritz", "open-meteo")
-    assert maps_asked(web) == [("Sankt Moritz", False)]
+    assert maps_asked(web) == [("San Murezzan", False)]
     # Wikipedia leads from the words to an article about the pick itself: the map is not asked.
     article = wiki_page("St. Moritz", 46.4983, 9.8383, about="Resort town in Graubünden, Switzerland", sort="city",
                         dim=10_000, country="CH")
-    web = cities({"Sankt Moritz": [town]}).on(geo.NOMINATIM_SEARCH, answer)
-    web.on(geo.WIKIPEDIA_API, wikipedia(article, leads={"Sankt Moritz": "St. Moritz"}))
-    place = await Geo(fetcher(web)).geocode("Sankt Moritz")
+    web = cities({"San Murezzan": [town]}).on(geo.NOMINATIM_SEARCH, answer)
+    web.on(geo.WIKIPEDIA_API, wikipedia(article, leads={"San Murezzan": "St. Moritz"}))
+    place = await Geo(fetcher(web)).geocode("San Murezzan")
     assert (place.name, place.source) == ("St. Moritz", "open-meteo")
     assert web.hosts() == ["geocoding-api.open-meteo.com", "en.wikipedia.org"]
-    assert articles_asked(web) == ["Sankt Moritz|The Sankt Moritz"]
+    assert articles_asked(web) == ["San Murezzan|The San Murezzan"]
 
 
 async def test_a_name_nothing_has_is_the_best_known_real_place_with_the_words_in_its_name() -> None:
@@ -2090,6 +2199,30 @@ def test_how_well_known_a_thing_must_be() -> None:
     assert geo._famous([park], {"yosemite"}, None, exact=False, confirm=False, loose=False) == (None, False)
     assert geo._famous([park], {"yosemite"}, None, exact=False, confirm=False) == (park, False)
     assert geo._famous([], {"yosemite"}, None, exact=False, confirm=False) == (None, False)
+
+
+def test_beside_a_town_only_what_is_called_that_itself_comes_up() -> None:
+    """"Augusta" is Augsburg to Italians, and "Canton" was what the world called Guangzhou."""
+    georgia = Place(name="Augusta", lat=33.471, lon=-81.975)
+    town = nominatim_row("Augusta", 33.471, -81.975, importance=0.45, namedetails={"name": "Augusta"})
+    augsburg = nominatim_row("Augsburg", 48.3668, 10.8987, importance=0.7, namedetails={"name:it": "Augusta"})
+    guangzhou = nominatim_row("Guangzhou", 23.1288, 113.259, importance=0.75, namedetails={"old_name": "Augusta"})
+    sicily = nominatim_row("Augusta", 37.23, 15.22, importance=0.56, namedetails={"name": "Augusta"})
+    for other in (augsburg, guangzhou):
+        assert geo._famous([town, other], {"augusta"}, georgia, exact=True, confirm=True, town=True) == (None, False)
+        # Beside a small place, or without a pick, it does when it is well known enough (0.6).
+        assert geo._famous([town, other], {"augusta"}, georgia, exact=True, confirm=True) == (other, False)
+        assert geo._famous([other], {"augusta"}, None, exact=False, confirm=False) == (other, False)
+        assert geo._famous([{**other, "importance": 0.59}], {"augusta"}, None, exact=False, confirm=False) == (None, False)
+    assert geo._famous([town, sicily], {"augusta"}, georgia, exact=True, confirm=True, town=True) == (sicily, False)
+
+
+def test_what_the_map_calls_a_town_in_another_language_says_how_well_known_it_is() -> None:
+    pick = om_row("Example", 47.0, 8.0, country_code="CH", population=30_000)
+    row = nominatim_row("Exemple", 47.0, 8.0, importance=0.55, namedetails={"name": "Exemple", "name:de": "Example"})
+    assert geo._fame(pick, [row], "example") == 0.55
+    for details in ({"name": "Exemple", "alt_name": "Example"}, {"name": "Exemple"}):  # (a short or other name does not)
+        assert geo._fame(pick, [{**row, "namedetails": details}], "example") == 0.0
 
 
 async def test_a_row_with_an_impossible_number_is_left_out() -> None:
@@ -2475,7 +2608,7 @@ async def test_a_code_open_meteo_lists_under_several_towns_is_the_town_the_other
     assert place == Place(name="Hagåtña", lat=13.4736, lon=144.7522, region="Hagatna", country="Guam",
                           country_code="GU", timezone="Pacific/Guam", kind="postcode", postcode="96910",
                           source="nominatim")
-    assert place.label() == "Hagåtña, Hagatna, Guam"
+    assert place.label() == "Hagåtña, Guam"  # (the region is called the same, without the accents)
     assert asked_where(web) == [("geocoding-api", "GU"), ("nominatim", "us")]
     # The list of codes writes "Hagatna" and has it 5 km from the centre: the same town.
     web = guam().on(geo.NOMINATIM_SEARCH, []).on(ZIPPOPOTAM + "gu/96910", zippopotam(
