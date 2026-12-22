@@ -991,8 +991,8 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   identifies the PC. `ORACLE_NO_LIVE_INFO` (set to anything) keeps the real network unasked;
   Oracle's own tests set it and give a `Fetcher` a made-up `fetch` (`tests/fakes_live.py`).
 * **Words to a place** (`Geo.geocode`): Open-Meteo's geocoder first (it tells the time zone),
-  then Nominatim, then Photon; "Paris, Texas" and "Austin TX" are read, and a place of the same
-  name near the user wins over a far one of similar size. A postal code of digits gets its town
+  then Nominatim, then Photon; "Paris, Texas" and "Austin TX" are read, and of several towns of a
+  name one near the user can go before a larger one (below). A postal code of digits gets its town
   and time zone from Open-Meteo (which puts every code at its town's centre) and its own point
   from Nominatim's structured search; that point is believed when it lies in the same town or
   within 5 km of its centre, else Zippopotam is asked, else the town's centre stands. The user's
@@ -1000,11 +1000,12 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   (Nominatim has a 99999 in Ohio), and a point under the town's own name is believed as far out
   as a town of that size reaches (`_town_reach`). A state, province or UK nation named alone is
   answered by its largest city from a built-in table (75 entries), with `Place.instead_of`
-  naming what was asked; a town of the same name near the user, or a country of that name seen
-  from abroad, wins. A country named alone (a GeoNames `PCL…` row, or one of
+  naming what was asked; a town of the same name in the user's own area, or a country of that
+  name seen from abroad, wins. A country named alone (a GeoNames `PCL…` row, or one of
   `_COUNTRY_ALIASES` such as "USA") is answered by its capital from `_CAPITALS` (235 entries;
   the row marked `PPLC` in that country), again with `instead_of`; a town of 20,000 people or
-  more with the country's name near the user wins (Holland, Michigan). A country without an
+  more with the country's name in the user's own area wins (within 300 km for one of the other
+  names: Holland, Michigan). A country without an
   entry, or whose capital is not found, is the country's own row with `kind="country"`.
   `whole(place)` tells a caller which of these it holds. Open-Meteo sends some fifty lands
   (Aruba, Bermuda, Hong Kong) with two letters and no name; `_UNNAMED` has the names, for the
@@ -1024,15 +1025,29 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   that knows the time zone. Before any of this, `_NICKNAMES` turns "LA", "DC", "Vegas" and a
   few more into names the services know, and `_largest_first` puts an island, a country or a
   part of a big city before a smaller town of exactly the same name.
-* **Several towns of one name** (`Geo._between`, 3.6.1): a big town is beyond doubt only as long
-  as no other one can be meant by the name (`_rivals`: one about as large; one in the user's own
-  country while the pick is abroad; one that simply has the name while the pick had it once, as
-  Harare was Salisbury). Then Wikipedia is asked which one the name stands for. When it stands
-  for none, the town in the user's own country goes first unless the one abroad has more than
-  seven times its people, and of several at home the one that is much nearer for its size
-  (`_nearer`: people per kilometre). The towns that can be meant as well are in `Place.others`,
-  at most three. So is a town of 20,000 people or more at home when the name stands for something
-  far away abroad (Troy). `tools.live._place_note` writes the line about them.
+* **Several towns of one name** (3.6.1): the rules weigh how strongly a town draws people from
+  where the user is (`_pull`): its people per kilometre of the way, twice that for one in the
+  user's own state, and twice for one in their own country beside a town abroad. `_pick_row`
+  goes by Open-Meteo's order (30 rows, `NAMESAKES`), and `_drawn` puts a near town before the one
+  that leads: the town the user is in; one in their own area that isn't tiny beside it; or one
+  as far out as a town of its size is meant (`_reach`, 100 to 300 km) that draws them more than
+  each of the others (`_outdraws`: seven times as much beside a far larger one or a capital). So
+  "Columbus" is Ohio's from Cincinnati, though Indiana's is nearer. A near pick is taken without
+  asking anybody, unless a sizeable town abroad has the name and draws them nearly as much
+  (`_doubtful`: from Raleigh "Oxford" is not the one in North Carolina).
+* **Which of them a name means** (`Geo._between`, 3.6.1): asked where other towns can be meant just
+  as well (`_rivals`). Wikipedia says which one the name stands for (`_about`); one at home that is
+  about as large goes before it all the same (`_stands_for`). When it stands for none of them,
+  `_at_home_first` puts one in the user's own country before one abroad: a big town in any case, a
+  smaller one when the other isn't seven times as large, or draws them less. (A capital of a million
+  people gives way only to one at least a seventh as large.) Of several at home, the one much nearer for
+  its size is meant (`_nearer`). If it is still one abroad, Nominatim's `importance` says whether
+  another is better known (`_best_known`: the Queenstown of New Zealand beside the larger one in South
+  Africa). The towns that are worth a word (`_worth_naming`, `_close_by`) are in `Place.others`, at
+  most three, and `tools.live._place_note` writes the line about them. So is a town of 20,000 people
+  or more at home when the name stands for something far away abroad (Troy).
+  `tests/test_live_shared_names.py` holds 90 questions of this kind ("Columbus", asked in
+  Cincinnati) about 60 names, with the towns from GeoNames.
 * **Three letters** (`Geo._by_letters`, 3.6.1): Open-Meteo finds a city by any code among its
   other names ("LAX" is Los Angeles, "Goa" Genoa). So three letters that are not simply the
   pick's name are asked of Wikipedia in capitals and as a name, then of Nominatim (the

@@ -12,9 +12,11 @@ them. There is nothing to set up: ask as before.
 * **Airport codes work.** A drive from "LAX" began in downtown Los Angeles. Now it begins at the
   airport. The letters people say for a city itself (NYC, ATL, SLC, STL and a few more) are still
   the city.
-* **Large towns that share a name are told apart.** Oracle used to take the first one on the list of
-  towns, usually the largest: the Santa Fe in Argentina, the Valencia in Venezuela. Now it takes
-  the one the name stands for, or else the one in your own country.
+* **Towns that share a name are told apart.** Oracle used to take the nearest one or the first on the
+  list, usually the largest: the Santa Fe in Argentina, the Valencia in Venezuela. Now it goes by
+  what the name stands for, how large each town is and how far away. "Columbus" is the one in
+  Ohio for somebody in Cincinnati, although a much smaller one in Indiana is nearer. And a town in
+  your own country usually goes before one abroad.
 * **When a name stays open, the reply says so.** Ask for the weather in Naples, and you get Italy's
   with a line that says "if Naples, Florida, United States was meant, its full name will find it".
 * **"Petra" and "Alhambra"** are the sights in Jordan and in Spain. They were a village on Mallorca
@@ -34,8 +36,10 @@ them. There is nothing to set up: ask as before.
 
 ## What leaves your computer: a little more
 
-* **To Wikipedia:** also a name that several large towns share, and three letters like "LAX". It gets
-  the name and never where you are.
+* **To Wikipedia:** also a name that several towns share, and three letters like "LAX". It gets the
+  name and never where you are.
+* **To OpenStreetMap's search:** also such a name, when Wikipedia doesn't settle which town it is.
+  Here too it is the name alone.
 * **To Transitous:** the start and the end of a walk or a bike ride, when the first service doesn't
   answer or its way takes a ferry.
 
@@ -51,13 +55,16 @@ them. There is nothing to set up: ask as before.
 * **On a real Windows PC, on December 21, 2026,** Oracle 3.5.1 (which 3.6.0 contains) looked
   everything up from the real services. Of the 118 names and postal codes, 116 led to the right
   place. Two of the 22 whole questions went wrong: the drive from "LAX" and the walk to Navy Pier.
-* **The new place rules were tested with recorded answers, not live.** None of 287 names and codes
-  leads to a worse place than before. For the names that several towns share, the public list of
-  towns that the lookup is based on (GeoNames) stood in for it.
+* **The new place rules were tested with recorded answers, not live.** None of 287 names and codes,
+  asked from 32 cities around the world, leads to a worse place than before.
+* **For towns that share a name,** the public list that the lookup is based on (GeoNames) stood in for
+  it, with 400 questions like "Columbus, asked in Cincinnati". Oracle 3.6.0 takes the wrong town in 67
+  of them, this version in 3. What is right was decided by hand, so take it as a measure and not
+  as a promise.
 * **Walks and bike rides were tried with the real Transitous** in Chicago, Amsterdam and New York, from
   a cloud computer. The new rules for driving were only tested against stand-ins.
-* **Damaged answers were tried too:** 185,000 questions with answers broken at random. The one fault they
-  showed is fixed.
+* **Damaged answers were tried too:** more than 500,000 questions with answers broken at random. The
+  one fault they showed is fixed.
 * **Not tried on a Mac.**
 
 # What came in 3.6.0

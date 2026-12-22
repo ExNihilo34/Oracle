@@ -68,7 +68,15 @@ MAX_PLACE_CHARS = 120  # of the words sent to a geocoder
 GEOCODE_TTL = 24 * 3600.0  # a place does not move
 IP_TTL = 15 * 60.0
 NEAR_KM = 300.0  # "near the user", for places of the same name
-NEAR_FACTOR = 20  # a near place wins over a far one of the same name up to this many times its size
+NEAR_FACTOR = 20  # one in the user's own area wins over a far one of the same name up to this many times its size
+OWN_STATE = 2.0  # a town in the user's own state draws them like one this many times its size (``_pull``)
+OWN_COUNTRY = 2.0  # and so does one in their own country, beside a town abroad
+OUTDRAWS = 7.0  # a near town is meant instead of a far larger one when it draws them this many times as strongly
+BEYOND_DOUBT = 36_000  # people: a smaller town than this has to draw them more strongly still to be meant unasked
+WORTH_A_WORD = 1 / 3  # a near town that draws them this strongly beside the one that is meant is named with it
+OWN_AREA = 4.0  # a town in the user's own area is meant before one further off that draws them less than this many times
+ABOUT_AS_LARGE = 0.85  # a town at home with this share of a famous one's people is meant before it
+NAMESAKES = 30  # how many places of a name Open-Meteo is asked for
 BIG_TOWN = 100_000  # people: a town this big can be meant by its name in another language
 NAMESAKE_TOWN = 20_000  # people: a town of a state's name this big can be meant instead of the state
 SIZEABLE_TOWN = 50_000  # people: a town this big can be meant beside a larger one of the same name and country
@@ -405,6 +413,13 @@ def _norm(text: object) -> str:
     return " ".join(re.sub(r"[^\w]+", " ", plain.casefold()).split())
 
 
+def _is_called(row: dict, name: str) -> bool:
+    """Is this the name (as ``_norm`` writes it) of one of Open-Meteo's rows? It tells some towns
+    from others in brackets: "Halle (Saale)" is called Halle."""
+    full = row.get("name")
+    return isinstance(full, str) and name in (_norm(full), _norm(re.sub(r"\([^()]*\)\s*$", "", full)))
+
+
 def clean_place(text: object) -> str:
     """The words of a place as they are sent to a geocoder: one line, at most 120 characters."""
     if isinstance(text, (list, tuple)):
@@ -566,7 +581,7 @@ class Geo:
         except LiveError:
             return []
         far = haversine_km(near.lat, near.lon, place.lat, place.lon)
-        towns = [row for row in rows if _norm(row.get("name")) == _norm(query) and _people(row) >= VILLAGE and
+        towns = [row for row in rows if _is_called(row, _norm(query)) and _people(row) >= VILLAGE and
                  str(row.get("feature_code") or "").startswith("PPL") and _row_km(row, near.lat, near.lon) < far and
                  _row_km(row, place.lat, place.lon) > HOME_KM]
         towns.sort(key=lambda row: -_pull(row, near))
@@ -720,10 +735,14 @@ class Geo:
         picked = _pick_row(rows, head, qualifiers, near, strict=False)
         # A country named by itself, in the geocoder's words ("Japan") or in other ones ("USA",
         # "Holland"): its capital answers, unless a town of that name is near the user (Holland
-        # in Michigan, Lebanon in Pennsylvania).
+        # in Michigan). For the country's own name it has to be in their own area (Lebanon in
+        # Pennsylvania): from New York "Lebanon" is the country, and so is "Jamaica", which is a
+        # part of the city as well.
+        first = picked if near is None else _pick_row(rows, head, qualifiers, None, strict=False)
         other_name = _COUNTRY_ALIASES.get(_norm(query), "")
-        if other_name or (picked is not None and _is_country_row(picked)):
-            town = _town_near(rows, head, near)
+        if other_name or (first is not None and _is_country_row(first)):
+            town = _town_near(rows, head, near, NEAR_KM if other_name else HOME_KM)
+            picked = first
             if town is not None:
                 picked = town
             else:
@@ -741,7 +760,7 @@ class Geo:
                     return _open_meteo_place(peeled)
         if qualifiers:  # (the words say which one: nobody else is asked)
             return _open_meteo_place(picked) if picked is not None else None
-        return await self._meant(query, rows, picked, near, country)
+        return await self._meant(query, rows, _own_side(picked, rows, _home(near, country)), near, country)
 
     async def _by_fame(self, query: str, near: Place | None, country: str) -> Place | None:
         """A street named by itself, without a house or a town: Open-Meteo knows no streets, so
@@ -767,18 +786,18 @@ class Geo:
         A witness that cannot be asked is no objection: the pick stands. None when there is
         nothing to return (the caller goes on to the next geocoder).
 
-        A town of some size in the user's own country is still worth a word when the name stands
-        for something far away abroad (``Place.others``): "Naples" is in Italy and in Florida,
-        "Troy" a ruined city in Turkey and a town in Michigan."""
+        A town of some size in the user's own country, or one near them, is still worth a word
+        when the name stands for something far away abroad (``Place.others``): "Naples" is in
+        Italy and in Florida, "Troy" a ruined city in Turkey and a town in Michigan."""
         place = await self._weighed(query, rows, picked, near, country)
         home = _home(near, country)
         if place is None or picked is None or place.others or _at_home({"country_code": place.country_code}, home) or (
                 near is not None and haversine_km(near.lat, near.lon, place.lat, place.lon) <= NEAR_KM):
             return place
         said = _norm(query)
-        own = [row for row in (picked, *_rivals(picked, rows, said, home))
-               if _at_home(row, home) and _norm(row.get("name")) == said and _people(row) >= NAMESAKE_TOWN]
-        own.sort(key=lambda row: str(row.get("feature_code") or "") == "PPLX")  # (a part of a city goes last)
+        own = [row for row in (picked, *_rivals(picked, rows, said, home, near)) if _is_called(row, said) and (
+            _close_by(row, picked, near) or (_at_home(row, home) and _people(row) >= NAMESAKE_TOWN))]
+        own.sort(key=_is_part)  # (a part of a city goes last)
         return _with_others(place, own[:1])
 
     async def _weighed(self, query: str, rows: list[dict], picked: dict | None, near: Place | None,
@@ -793,8 +812,15 @@ class Geo:
         said = _norm(query)
         exact = standing in ("town", "weak")
         home = _home(near, country)
-        rivals = _rivals(picked, rows, said, home) if exact and picked is not None else []
+        rivals = _rivals(picked, rows, said, home, near) if exact and picked is not None else []
         article = await self._article(query, the=not exact)
+        listed = picked
+        # (The name stands for none of the towns: one at home can be meant before the pick.)
+        if exact and picked is not None and _about(article, rows, picked) is None:
+            own = _at_home_first(picked, rivals, rows, said, home, near, heard=article is not None)
+            there = _open_meteo_place(own) if own is not picked else None
+            if there is not None:
+                place, rivals, picked = there, [picked, *(row for row in rivals if row is not own)], own
         names = {said}
         if article is not None and not article.several:
             names.add(_norm(article.title))
@@ -802,21 +828,22 @@ class Geo:
         if article is not None and article.lat is not None and article.lon is not None:
             if place is not None and (exact or _norm(place.name) in names) and \
                     haversine_km(place.lat, place.lon, article.lat, article.lon) <= article.km:
-                return place  # (the article is about the pick itself, or about what it is the town of)
+                # (The article is about the pick itself, or about what it is the town of.)
+                return (_stands_for(picked, [picked, *rivals], home, near) if picked is not None else None) or place
             if standing != "town" or place is None:
                 return await self._article_place(article, query, rows, place)
             # The article is about another town of the name (Dover in England), and the pick is
             # not even in the user's own country (Dover in Delaware, for somebody in England).
-            there = [row for row in rivals if _row_km(row, article.lat, article.lon) <= article.km]
-            if there and not _at_home(picked or {}, home):
-                return _open_meteo_place(there[0]) or place
+            there = _about(article, rows)
+            if there is not None and picked is not None and not _at_home(picked, home):
+                return _stands_for(there, [picked, *rivals], home, near) or place
             # A town of some size has the name and the article is about something somewhere
             # else: the map decides. Only a part of a city has no more to say for itself than
             # its size: it stands when it is the best-known thing of the name on the map, and
             # gives way when the map says nothing ("Tuscany" is a part of Calgary, 19,700 people,
             # and "Alhambra" one of Phoenix, 128,000).
-            place = _with_others(place, rivals)
-            part = str((picked or {}).get("feature_code") or "") == "PPLX"
+            place = _with_others(place, _worth_naming(rivals, picked, home, near) if picked is not None else [])
+            part = _is_part(picked or {})
             try:
                 found = await self._nominatim_rows(query, None, timeout=SECOND_OPINION_SECONDS)
             except LiveError:
@@ -833,14 +860,22 @@ class Geo:
         # have the thing itself ("Kilimanjaro" is a hamlet in Mexico and "Mount Kilimanjaro").
         if article is not None and not article.several and _norm(article.title) != said:
             for row in rows:
-                if _norm(row.get("name")) == _norm(article.title) and _row_place(row) is not None:
+                if _is_called(row, _norm(article.title)) and _row_place(row) is not None:
                     return _row_place(row)
         try:
             found = await self._nominatim_rows(query, None, timeout=SECOND_OPINION_SECONDS)
         except LiveError:
             return place
-        if place is not None:  # (a town that stands is named with those about as large and as well known)
-            place = _with_others(place, _as_well_known(rivals, found, said, place))
+        if place is not None and picked is not None:
+            # (A town that stands is named with those about as large and as well known, and with
+            # one near the user. One at home that is as well known goes before one abroad.)
+            level = _as_well_known(rivals, found, said, picked)
+            ours = [] if not home or _at_home(picked, home) else [row for row in level if _at_home(row, home)]
+            if ours and (own := _open_meteo_place(ours[0])) is not None:
+                place, level, picked = own, [picked, *level], ours[0]
+            close = [row for row in rivals if _close_by(row, picked, near)]
+            first = [listed] if listed is not None and _at_home(picked, home) and not _at_home(listed, home) else []
+            place = _with_others(place, [row for row in (*close, *first, *level) if row is not picked])
         famous, mine = _famous(found, names, place, exact=exact, confirm=exact or standing == "other",
                                loose=standing not in ("town", "other"), larger=_larger_namesakes(rows, picked))
         if mine:
@@ -861,13 +896,19 @@ class Geo:
                     return place
                 return _beside(local, place)
         if spot is not None:
-            return _beside(spot, place)
+            town = _listed_town(spot, rows, said) if picked is not None else None
+            there = _open_meteo_place(town) if town is not None else None
+            if picked is None or town is None or there is None:
+                return _beside(spot, place)
+            # (Another town of the name after all. Open-Meteo's own entry knows its time zone, and
+            # one at home that was picked before it is worth a word: Banff in Scotland, from London.)
+            return _with_others(there, _worth_naming([picked], town, home, near) if _at_home(picked, home) else [])
         if exact or standing == "none":
             return place
         # Open-Meteo's pick only has a name like the words. The map may have the thing itself
         # at that very spot, however little known (Navy Pier, beside Navy Pier Park).
         for row in (*around, *found):
-            here = nominatim_place(row) if _norm(row.get("name")) == said else None
+            here = nominatim_place(row) if _is_called(row, said) else None
             if here is not None and place is not None and \
                     haversine_km(place.lat, place.lon, here.lat, here.lon) <= NEXT_DOOR_KM:
                 return _beside(here, place)
@@ -883,42 +924,71 @@ class Geo:
         Spain, "Santa Fe" in Argentina before the one in New Mexico), and people mean the
         better-known one, or the one at home. So where other towns can be meant just as well
         (``_rivals``), Wikipedia says which one the name stands for by itself. When it stands
-        for none of them there ("Salem may refer to"), a town in the user's own country goes
-        before one abroad, unless that is far larger; and of several at home the one that is
-        much nearer for its size (``_nearer``). The others are named with the place
-        (``Place.others``): the words alone can't tell which one a person has in mind.
+        for none of them there ("Salem may refer to"), one in the user's own country goes before
+        one abroad, as a rule (``_at_home_first``); and where one abroad would be meant for its
+        size, the map says whether another is better known (``_best_known``; also when nobody can
+        ask Wikipedia). The others are named with the place (``Place.others``): the words alone
+        can't tell which one a person has in mind.
 
-        A pick that lies near the user was chosen for that, and nobody is asked; only a larger
-        town of the name is worth a word (the Portland of Maine, asked for from Boston)."""
+        A pick that lies near the user was chosen for that, and only a larger town of the name
+        is worth a word (the Portland of Maine, asked for from Boston). Nobody is asked, unless
+        the pick is a small town or no stronger a draw than a sizeable one abroad
+        (``_doubtful``): "Oxford" is a town in North Carolina, 60 km from Raleigh, and all the
+        same it is England's that is meant there."""
         place = _open_meteo_place(picked)
         said, home = _norm(query), _home(near, country)
-        rivals = _rivals(picked, rows, said, home)
-        if place is None or not rivals:
+        rivals = _rivals(picked, rows, said, home, near)
+        # (A town abroad can be the largest and not the one that people have heard of: "Queenstown"
+        # in South Africa has ten times the people of the one in New Zealand.)
+        town = str(picked.get("feature_code") or "").startswith("PPL") and not _great_capital(picked)
+        unheard = town and bool(home) and not _at_home(picked, home) and any(
+            _comparable(row, picked) for row in _namesakes(picked, rows, said))
+        if place is None or not (rivals or unheard):
             return place
-        if near is not None and haversine_km(near.lat, near.lon, place.lat, place.lon) <= NEAR_KM:
-            return _with_others(place, [row for row in rivals if _people(row) >= max(SIZEABLE_TOWN, _people(picked))])
-        article = await self._article(query)
         towns = [picked, *rivals]
-        meant, settled = picked, False
-        if article is not None and article.lat is not None and article.lon is not None:
-            there = [(far, at) for at, row in enumerate(towns)
-                     if (far := _row_km(row, article.lat, article.lon)) <= article.km]
-            if there:
-                meant, settled = towns[min(there)[1]], True
-        own = [row for row in rivals if _at_home(row, home)]
-        if not settled and _at_home(picked, home):
-            meant = _nearer([picked, *own], near) if article is not None else picked
-        elif not settled:
-            if not _goes_by_another_name(picked, said):
-                own = [row for row in own if article is not None and _people(row) * HOME_FACTOR >= _people(picked)]
-            # (Open-Meteo lists the seat of a county before a larger suburb of the same name:
-            # Canton in Ohio, Canton in Michigan. Its order stands among towns of about one size.)
-            first = next((row for row in own if _people(row) >= max(map(_people, own)) / 2), picked)
-            meant = _nearer([first, *own], near)
+        if near is not None and _row_km(picked, near.lat, near.lon) <= NEAR_KM:
+            known = _about(await self._article(query), rows) if _doubtful(picked, rivals, near) else None
+            famous = _open_meteo_place(known) if known is not None and known is not picked else None
+            if famous is not None:
+                return _with_others(famous, [picked])
+            return _with_others(place, [row for row in rivals if _people(row) >= max(SIZEABLE_TOWN, _people(picked))
+                                        or _close_by(row, picked, near)])
+        article = await self._article(query)
+        known = _about(article, rows, picked)
+        if known is not None:
+            return _stands_for(known, towns, home, near) or place
+        meant, level = _at_home_first(picked, rivals, rows, said, home, near, heard=article is not None), []
+        if not _at_home(meant, home):
+            meant, level = await self._best_known(query, rows, meant, rivals, home)
         found = _open_meteo_place(meant)
-        if settled or found is None:
-            return found or place  # (the name stands for this one: the others are not worth a word)
-        return _with_others(found, [row for row in towns if row is not meant])
+        if found is None:
+            return place
+        own = [row for row in rivals if _at_home(row, home) or _close_by(row, meant, near)]
+        return _with_others(found, _worth_naming([picked, *own, *level, *rivals], meant, home, near))
+
+    async def _best_known(self, query: str, rows: list[dict], picked: dict, rivals: list[dict],
+                          home: str) -> tuple[dict, list[dict]]:
+        """(the best-known town of a name that stands for none in particular, the others that are
+        about as well known, best first), given one abroad that is meant by its size. The map
+        says how well known each of them is. One at home goes first when it is about as well
+        known: for somebody who has only told their country, New Zealand, "Queenstown" is the
+        one there (10,000 people), though the one in South Africa has ten times as many. Any
+        other has to be clearly better known than the pick. When the map cannot be asked, or
+        knows none of them, the pick stands."""
+        said = _norm(query)
+        towns = [*rivals, *(row for row in _namesakes(picked, rows, said) if not any(row is one for one in rivals))]
+        try:
+            found = await self._nominatim_rows(query, None, timeout=SECOND_OPINION_SECONDS)
+        except LiveError:
+            return picked, []
+        level, own = _as_well_known(towns, found, said, picked), _fame(picked, found, said)
+        # (Of several at home the one that draws them most: that is the order they come in.)
+        at_home = next((row for row in level if _at_home(row, home) and
+                        _fame(row, found, said) >= own - CLEARLY / 2), None)
+        level.sort(key=lambda row: -_fame(row, found, said))
+        if at_home is not None:
+            return at_home, level
+        return level[0] if level and _fame(level[0], found, said) >= own + CLEARLY else picked, level
 
     async def _by_letters(self, query: str, rows: list[dict], place: Place) -> Place | None:
         """What three letters stand for, given Open-Meteo's pick, which only has them among its
@@ -992,7 +1062,7 @@ class Geo:
 
         for wanted in (title, said):
             for row in rows:
-                if _norm(row.get("name")) == wanted and here(row) and _row_place(row) is not None:
+                if _is_called(row, wanted) and here(row) and _row_place(row) is not None:
                     return _row_place(row)
         if title != said:
             try:
@@ -1029,7 +1099,7 @@ class Geo:
 
     async def _largest_city(self, state: _State) -> Place | None:
         """The largest city of a state, as the place that answers for the state."""
-        rows = await self._open_meteo_rows(state.city, state.country, count=20)
+        rows = await self._open_meteo_rows(state.city, state.country)
         rows = [row for row in rows if _row_fits(row, state.name)]
         picked = _pick_row(rows, state.city, [], None, strict=False)
         place = _open_meteo_place(picked) if picked is not None else None
@@ -1043,11 +1113,11 @@ class Geo:
         if not capital:
             return None
         try:
-            rows = await self._open_meteo_rows(capital, code, count=20)
+            rows = await self._open_meteo_rows(capital, code)
         except LiveError:
             return None
         rows = [row for row in rows if _code(row.get("country_code")) == code]
-        seats = [row for row in rows if str(row.get("feature_code") or "") == "PPLC"]  # (GeoNames: a capital)
+        seats = [row for row in rows if _is_capital(row)]
         picked = seats[0] if seats else _pick_row(rows, capital, [], None, strict=True)
         place = _open_meteo_place(picked) if picked is not None else None
         if place is None:
@@ -1057,7 +1127,7 @@ class Geo:
         same = not whole_name or code in _CITY_STATES or _norm(place.name) == _norm(whole_name)
         return place if same else replace(place, instead_of=whole_name)
 
-    async def _open_meteo_rows(self, name: str, country: str, *, count: int = 10) -> list[dict]:
+    async def _open_meteo_rows(self, name: str, country: str, *, count: int = NAMESAKES) -> list[dict]:
         params: dict[str, Any] = {"name": name, "count": count, "language": "en", "format": "json"}
         if re.fullmatch(r"[A-Za-z]{2}", country or ""):
             params["countryCode"] = country.upper()
@@ -1327,27 +1397,29 @@ def _state_named(query: str, near: Place | None) -> tuple[_State, bool] | None:
 
 
 def _namesake_meant(rows: list[dict], state: _State, near: Place | None, country: str) -> bool:
-    """Is it a town (or a country) of the state's name that the user more likely means? One
-    near the user is; and for a state abroad, so is a country of that name ("Georgia" outside
-    the United States) and a town in the user's own country ("Florida" in Uruguay)."""
+    """Is it a town (or a country) of the state's name that the user more likely means? One in
+    the user's own area is ("Wyoming" is a suburb in Grand Rapids, and the state in Chicago).
+    For a state abroad a town near the user will do, and a country of that name ("Georgia"
+    outside the United States). So will a town elsewhere in the user's own country ("Florida" in
+    Uruguay), as long as nobody knows how far away it is: from New York "Ontario" is the
+    province, and not the town in California. ("Victoria" is a town's name all the same: it is a
+    capital in Canada.)"""
     key = _norm(state.name)
     home = (country or "").upper()
     abroad = home != state.country
+    rows = [row for row in rows if _is_called(row, key)]
+    capital = any(str(row.get("feature_code") or "") in ("PPLA", "PPLC") and _people(row) >= BIG_TOWN for row in rows)
     for row in rows:
-        if _norm(row.get("name")) != key:
-            continue
         sort = str(row.get("feature_code") or "")
         if sort.startswith("PCL"):  # (a country)
             if abroad:
                 return True
             continue
-        if sort.startswith("ADM") or (_number(row.get("population")) or 0.0) < NAMESAKE_TOWN:
+        if sort.startswith("ADM") or _people(row) < NAMESAKE_TOWN:
             continue
-        if abroad and home and _code(row.get("country_code")) == home:
+        if near is not None and _row_km(row, near.lat, near.lon) <= (NEAR_KM if abroad else HOME_KM):
             return True
-        lat, lon = _number(row.get("latitude")), _number(row.get("longitude"))
-        if near is not None and lat is not None and lon is not None and \
-                haversine_km(near.lat, near.lon, lat, lon) <= NEAR_KM:
+        if abroad and home and _code(row.get("country_code")) == home and (near is None or capital):
             return True
     return False
 
@@ -1356,7 +1428,7 @@ def _is_country_row(row: dict) -> bool:
     return str(row.get("feature_code") or "") in _COUNTRY_KINDS
 
 
-def _town_near(rows: list[dict], name: str, near: Place | None) -> dict | None:
+def _town_near(rows: list[dict], name: str, near: Place | None, within: float = NEAR_KM) -> dict | None:
     """The largest town of exactly this name near the user, of a size that people who live
     around it mean by the name (None when there is none, or nobody knows where the user is)."""
     if near is None:
@@ -1367,8 +1439,8 @@ def _town_near(rows: list[dict], name: str, near: Place | None) -> dict | None:
         sort = str(row.get("feature_code") or "")
         size = _number(row.get("population")) or 0.0
         lat, lon = _number(row.get("latitude")), _number(row.get("longitude"))
-        if _norm(row.get("name")) != wanted or not sort.startswith("PPL") or size < NAMESAKE_TOWN \
-                or lat is None or lon is None or haversine_km(near.lat, near.lon, lat, lon) > NEAR_KM:
+        if not _is_called(row, wanted) or not sort.startswith("PPL") or sort == "PPLX" or size < NAMESAKE_TOWN \
+                or lat is None or lon is None or haversine_km(near.lat, near.lon, lat, lon) > within:
             continue
         if best is None or size > (_number(best.get("population")) or 0.0):
             best = row
@@ -1446,7 +1518,7 @@ def _pick_row(rows: list[dict], head: str, qualifiers: list[str], near: Place | 
         return max(1.0, _number(row.get("population")) or 1.0)
 
     wanted = _norm(head)
-    exact = [r for r in rows if _norm(r.get("name")) == wanted]
+    exact = [r for r in rows if _norm(r.get("name")) == wanted or (r is rows[0] and _is_called(r, wanted))]
     if exact:
         exact = _largest_first(exact)
         # The row the service puts first can be the same name in English ("München" finds Munich,
@@ -1467,14 +1539,52 @@ def _pick_row(rows: list[dict], head: str, qualifiers: list[str], near: Place | 
             rows = fitting
         elif strict:
             return None
+    return rows[0] if near is None else _drawn(rows, near)
+
+
+def _drawn(rows: list[dict], near: Place) -> dict:
+    """The one of some places of a name that somebody at ``near`` means by it. The first leads,
+    and gives way
+
+    * to the town they are in themselves ("Paris", for people in Paris, Texas);
+    * to one in their own area, unless the first is far larger (from Cleveland "Medina" is the
+      one in Ohio, and from New York "Oakland" is not the one in New Jersey) or one further off
+      draws them many times as strongly (``OWN_AREA``);
+    * to one near them that draws them more strongly than every other (``_outdraws``):
+      "Springfield" is the one in Illinois from Chicago. But a small town some way off does not
+      hide the city that everybody knows: from Cincinnati "Columbus" is the capital of Ohio
+      (913,000 people, 160 km away) and not the one in Indiana (47,000, 120 km)."""
     top = rows[0]
-    if near is not None and len(rows) > 1:
-        close = [r for r in rows if haversine_km(near.lat, near.lon, float(r["latitude"]), float(r["longitude"]))
-                 <= NEAR_KM and size(r) * NEAR_FACTOR >= size(top)]
-        if close:
-            top = min(close, key=lambda r: haversine_km(near.lat, near.lon, float(r["latitude"]),
-                                                        float(r["longitude"])))
-    return top
+
+    def away(row: dict) -> float:
+        return _row_km(row, near.lat, near.lon)
+
+    def strongest(towns: list[dict]) -> dict | None:
+        return max(towns, key=lambda row: (_pull(row, near), -away(row)), default=None)
+
+    here = strongest([row for row in rows if _is_called(row, _norm(near.name)) and away(row) <= SAME_SPOT_KM])
+    if here is not None:
+        return here
+    area = strongest([row for row in rows if away(row) <= HOME_KM and _comparable(row, top)])
+    drawn = strongest([row for row in rows if away(row) <= _reach(row) and
+                       all(_outdraws(row, other, near) for other in rows if other is not row)])
+    if area is not None and (drawn is None or not _draws_more(drawn, area, near, OWN_AREA)):
+        return area
+    return drawn or top
+
+
+def _reach(row: dict) -> float:
+    """How far around it people can mean a town by its name before a larger one: 150 km for one
+    of 10,000 people, 300 km for one of 40,000. A part of a city is meant in and around that
+    city only: from Chicago "Corona" is in California, and not the one in New York. (Something
+    where nobody lives, a park or a mountain, only ever goes before others like it.)"""
+    if not _people(row):
+        return NEAR_KM
+    return 2 * HOME_KM + (0.0 if _is_part(row) else min(NEAR_KM - 2 * HOME_KM, _people(row) / 200))
+
+
+def _is_part(row: dict) -> bool:
+    return str(row.get("feature_code") or "") == "PPLX"
 
 
 def _people(row: dict) -> float:
@@ -1538,7 +1648,7 @@ def _standing(row: dict, rows: list[dict], head: str, near: Place | None) -> str
     sort = str(row.get("feature_code") or "")
     if not name or not said:
         return "sure"
-    if name != said:
+    if not _is_called(row, said):
         if _THREE_LETTERS.fullmatch(said) is not None:
             return "code"
         if people >= BIG_TOWN:
@@ -1547,7 +1657,7 @@ def _standing(row: dict, rows: list[dict], head: str, near: Place | None) -> str
         return "alike" if alike else "other"
     # (A capital is one however small: Monaco, Valletta. A part of a city is not what its name
     # means for being large: 128,000 people live in the part of Phoenix called Alhambra.)
-    if sort == "PPLC" or (people >= BIG_TOWN and sort != "PPLX"):
+    if _is_capital(row) or (people >= BIG_TOWN and not _is_part(row)):
         return "sure"
     lat, lon = _number(row.get("latitude")), _number(row.get("longitude"))
     if near is not None and lat is not None and lon is not None:
@@ -1592,79 +1702,288 @@ _IN_FULL = re.compile(r" (?:upon|on|under|by|am|an|im|in|ob|de|del|di|do|da|sur|
 
 def _goes_by_another_name(row: dict, said: str) -> bool:
     """Does the row have quite another name than the words ("Harare" for "Salisbury"), and not
-    the words themselves or the fuller form of them ("Washington D.C." for "Washington")?"""
+    the words themselves, the fuller form of them ("Washington D.C." for "Washington"), or one
+    with an "s" more or less ("Lyon" for "Lyons")?"""
     name = _norm(row.get("name"))
-    return name != said and not (name.startswith(said) and _IN_FULL.match(name, len(said)) is not None)
+    if _is_called(row, said) or said in (name + "s", name[:-1] if name.endswith("s") else ""):
+        return False
+    return not (name.startswith(said) and _IN_FULL.match(name, len(said)) is not None)
 
 
-def _rivals(picked: dict, rows: list[dict], said: str, home: str) -> list[dict]:
+def _rivals(picked: dict, rows: list[dict], said: str, home: str, near: Place | None = None) -> list[dict]:
     """The other towns that a town's name can mean just as well: those in the user's own country
-    first, then the largest.
+    and those near them first, then the ones elsewhere; of each the ones that draw them most
+    (``_pull``), or the largest when nobody knows where the user is.
 
     One is as large or nearly so ("Springfield" in Missouri and in Massachusetts; not the
     Portland of Maine beside Oregon's), and beside a big town no small one itself. One is at home
     and the pick is abroad ("Santa Fe" in New Mexico beside Argentina's); beside a capital of a
     million people it has to be a big town itself (nobody means the Paris of Texas by "Paris").
-    And one simply has the name, while the pick goes by another one ("Salisbury" finds Harare,
-    which was called that once)."""
+    One simply has the name, while the pick goes by another one ("Salisbury" finds Harare, which
+    was called that once). And one is near the user (``_close_by``: London in Ontario, for
+    somebody in Detroit)."""
     people, abroad = _people(picked), bool(home) and not _at_home(picked, home)
-    if people < SMALL_TOWN:
-        return []  # (a hamlet: what is meant by its name is another question, see ``Geo._meant``)
-    capital = str(picked.get("feature_code") or "") == "PPLC"
-    renamed = _goes_by_another_name(picked, said)
+    capital = _is_capital(picked)
+    great, renamed = _great_capital(picked), _goes_by_another_name(picked, said)
     lat, lon = _number(picked.get("latitude")), _number(picked.get("longitude"))
     if lat is None or lon is None:
         return []
+    # (Beside a small place far away only one at home counts: what else is meant by its name is
+    # another question, see ``Geo._meant``.)
+    small = people < SMALL_TOWN and (near is None or haversine_km(near.lat, near.lon, lat, lon) > NEAR_KM)
     out = []
     for row in rows:
-        size, name = _people(row), _norm(row.get("name"))
+        size = _people(row)
         if row is picked or not str(row.get("feature_code") or "").startswith("PPL") or \
-                not HOME_KM < _row_km(row, lat, lon) < math.inf:
+                not HOME_KM < _row_km(row, lat, lon) < math.inf or (small and not (abroad and _at_home(row, home))):
             continue
-        if name != said and (_goes_by_another_name(row, said) or size < BIG_TOWN):
+        if not _is_called(row, said) and (_goes_by_another_name(row, said) or size < BIG_TOWN):
             continue  # ("Newcastle upon Tyne" counts for "Newcastle", and "Newcastle-under-Lyme" is too small)
         if abroad and _at_home(row, home):
-            enough = size >= (BIG_TOWN if capital and people >= METROPOLIS else NAMESAKE_TOWN)
+            enough = size >= (BIG_TOWN if great else VILLAGE)
         elif people < BIG_TOWN:
             enough = size >= max(SMALL_TOWN, people * RIVAL_SHARE)
         else:
             same_land = _code(row.get("country_code")) == _code(picked.get("country_code"))
             enough = not capital and size >= max(SIZEABLE_TOWN if same_land else BIG_TOWN, people * RIVAL_SHARE)
-        if enough or (renamed and name == said and size >= NAMESAKE_TOWN):
+        if enough or (renamed and _is_called(row, said) and size >= NAMESAKE_TOWN) or _close_by(row, picked, near):
             out.append(row)
-    return sorted(out, key=lambda row: (not _at_home(row, home), 0.0 if _at_home(row, home) else -_people(row)))
+
+    def order(row: dict) -> tuple[bool, float]:
+        elsewhere = not _at_home(row, home) and not _close_by(row, picked, near)
+        if near is not None:
+            return elsewhere, -_pull(row, near)
+        return elsewhere, -_people(row) if elsewhere else 0.0
+
+    return sorted(out, key=order)
+
+
+def _worth_naming(rows: list[dict], meant: dict, home: str, near: Place | None) -> list[dict]:
+    """The other towns of a name that are worth a word beside the one that is meant. A small one
+    somewhere in the user's own country is not when it is tiny beside a city abroad, or much
+    smaller than another one at home, unless it is near them: nobody in Chicago who asks for
+    "Newcastle" has to hear of the one in Wyoming (3,400 people), and somebody in Belfast has to
+    hear of the one down the coast (8,000)."""
+    share = RIVAL_SHARE if _at_home(meant, home) else 1 / NEAR_FACTOR
+    enough = min(NAMESAKE_TOWN, share * _people(meant))
+    return [row for row in rows if row is not meant and (
+        not _at_home(row, home) or _people(row) >= enough or _close_by(row, meant, near)
+        or (near is not None and _row_km(row, near.lat, near.lon) <= HOME_KM))]
+
+
+def _namesakes(picked: dict, rows: list[dict], said: str) -> list[dict]:
+    """The other towns of some size that have the name, wherever they are (no parts of cities)."""
+    lat, lon = _number(picked.get("latitude")), _number(picked.get("longitude"))
+    if lat is None or lon is None:
+        return []
+    return [row for row in rows if _is_called(row, said) and _people(row) >= SMALL_TOWN and
+            str(row.get("feature_code") or "").startswith("PPL") and not _is_part(row) and
+            HOME_KM < _row_km(row, lat, lon) < math.inf]
+
+
+def _at_home_first(picked: dict, rivals: list[dict], rows: list[dict], said: str, home: str, near: Place | None, *,
+                   heard: bool) -> dict:
+    """The town that a name means when it stands for none of them by itself ("Richmond may refer
+    to"). One in the user's own country goes before one abroad: a big town in any case, unless
+    the other is a great capital; a smaller one if the other is not far larger (``HOME_FACTOR``),
+    or draws them less all the same (``_outdraws``). And one at home that is much nearer for its
+    size goes before another one at home (``_nearer``).
+
+    ``heard``: Wikipedia was asked and said so. When it could not be asked, a town of some size
+    stays what the name means, but for one that goes by quite another name (Harare, for
+    "Salisbury")."""
+    abroad = bool(home) and not _at_home(picked, home)
+    renamed = abroad and _goes_by_another_name(picked, said)
+    if not heard and not renamed and not (abroad and _people(picked) < SMALL_TOWN):
+        return picked
+    def within(row: dict) -> bool:
+        return near is not None and _row_km(row, near.lat, near.lon) <= _reach(row)
+
+    own = [row for row in rivals if _at_home(row, home) and (within(row) or not _is_part(row))]
+    if not abroad:
+        return _nearer([picked, *(row for row in own if _people(row) >= NAMESAKE_TOWN)], near)
+    enough = NAMESAKE_TOWN if renamed else _people(picked) / HOME_FACTOR
+    if not _great_capital(picked):
+        enough = min(BIG_TOWN, enough)
+    level = [row for row in own if _people(row) >= enough]
+    # (Open-Meteo lists the seat of a county before a larger suburb of the same name: Canton in
+    # Ohio, Canton in Michigan. Its order stands among towns of about one size.)
+    meant = next((row for row in rows if any(row is one for one in level) and
+                  _people(row) >= max(map(_people, level)) / 2), picked)
+    if not level and near is not None:
+        # (None is large enough to be thought of from everywhere in the country.)
+        level = [row for row in own if (_people(row) >= SMALL_TOWN or within(row)) and
+                 all(_outdraws(row, other, near, known=_is_capital(other)) for other in (picked, *rivals)
+                     if other is not row)]
+    return _nearer([meant, *level], near)
+
+
+def _is_capital(row: dict) -> bool:
+    return str(row.get("feature_code") or "") == "PPLC"
+
+
+def _great_capital(row: dict) -> bool:
+    """Is this a capital of a million people, which is what its name means everywhere?"""
+    return _is_capital(row) and _people(row) >= METROPOLIS
 
 
 def _nearer(towns: list[dict], near: Place | None) -> dict:
     """The first of some towns, or the one that is much nearer to the user for its size: from New
     York "Arlington" is the one in Virginia (330 km, 239,000 people) and not the one in Texas
-    (2,200 km, 394,000)."""
+    (2,200 km, 394,000). A far smaller one has to be nearer still, and so has one beside the
+    capital of a state: from Los Angeles "Albany" is in New York, and not in Oregon."""
+    first = towns[0]
     if near is None:
-        return towns[0]
-    best = max(towns, key=lambda row: _pull(row, near))
-    return best if _pull(best, near) >= MUCH_NEARER * _pull(towns[0], near) else towns[0]
+        return first
+    seat = str(first.get("feature_code") or "") == "PPLA"
+
+    def times(row: dict) -> float:
+        if _code(row.get("country_code")) != _code(first.get("country_code")):
+            return 1.0
+        return MUCH_NEARER if _comparable(row, first) and not seat else OUTDRAWS
+
+    nearer = [row for row in towns[1:] if _draws_more(row, first, near, times(row))]
+    return max(nearer, key=lambda row: _pull(row, near), default=first)
 
 
-def _pull(row: dict, near: Place) -> float:
-    """How strongly a town draws people from ``near``: how many it has for how far away it is."""
-    return _people(row) / max(HOME_KM, _row_km(row, near.lat, near.lon))
+def _pull(row: dict, near: Place, *, land: bool = False) -> float:
+    """How strongly a town draws people from ``near``: how many it has for how far away it is.
+    One in their own state counts twice: from Cleveland "Warren" is the one in Ohio, though the
+    one in Michigan is three times as large and only twice as far. ``land``: one in their own
+    country does, wherever it is in it (that is what counts beside a town abroad)."""
+    code, home = _code(row.get("country_code")), near.country_code.upper()
+    state, times = _norm(row.get("admin1")), 1.0
+    if state and near.region and code == home != "GB" and (
+            state == _norm(near.region) or _region_matches(near.region, code, [state])):
+        times *= OWN_STATE
+    if land and _at_home(row, home):
+        times *= OWN_COUNTRY
+    return max(1.0, _people(row)) * times / max(HOME_KM, _row_km(row, near.lat, near.lon))
 
 
-def _as_well_known(rivals: list[dict], found: list[dict], said: str, place: Place) -> list[dict]:
-    """The rivals that the map knows about as well as the picked town: Bloomington in Indiana and
-    in Illinois beside the one in Minnesota (not Hollywood in Florida beside the part of Los
-    Angeles, which everybody knows)."""
-    def fame(lat: float, lon: float) -> float:
-        return max((_known(row) for row in found if _carries(row, {said}) == "name"
-                    and _distance_of(row, lat, lon) <= SAME_SPOT_KM), default=0.0)
+def _draws_more(row: dict, other: dict, near: Place, times: float = 1.0) -> bool:
+    """Does a town draw somebody at ``near`` more strongly than another one, or that many times
+    as strongly?"""
+    land = _code(row.get("country_code")) != _code(other.get("country_code"))
+    return _pull(row, near, land=land) >= times * _pull(other, near, land=land)
 
-    own = fame(place.lat, place.lon)
-    out = []
-    for row in rivals:
-        at = _open_meteo_place(row)
-        if at is not None and (known := fame(at.lat, at.lon)) > 0 and known >= own - CLEARLY:
-            out.append(row)
-    return out
+
+def _comparable(row: dict, other: dict) -> bool:
+    """Is a town at least a twentieth of another one's size?"""
+    return max(1.0, _people(row)) * NEAR_FACTOR >= _people(other)
+
+
+def _outdraws(row: dict, other: dict, near: Place, *, known: bool = True) -> bool:
+    """Does a town near the user draw them more strongly than another one of its name, so that it
+    is meant instead? That is enough beside one of about its size in the same country, and for
+    one at home beside a town abroad that is no capital. Beside any other it has to be much the
+    stronger (``OUTDRAWS``), since everybody knows those: "Alexandria" is the one in Virginia
+    from Washington, and "Rome" stays in Italy from Atlanta. (``known``: False when the name is
+    known to stand for none of them, so that a town abroad has no such lead.)
+
+    A small town is never meant instead of one far larger; nor, some way off, instead of a
+    sizeable one in the same country: from Minneapolis "Buffalo" is in New York, though there is
+    one 50 km away with 16,000 people."""
+    abroad = _code(row.get("country_code")) != _code(other.get("country_code"))
+    even, far = _comparable(row, other), _row_km(row, near.lat, near.lon) > HOME_KM
+    if _people(row) < (NAMESAKE_TOWN if far else SMALL_TOWN) and (
+            not even or (far and not abroad and _people(other) >= SIZEABLE_TOWN)):
+        return False
+    even = even and (not abroad or (_at_home(row, near.country_code.upper()) and not _is_capital(other)))
+    return _draws_more(row, other, near, 1.0 if even or (abroad and not known) else OUTDRAWS)
+
+
+def _doubtful(picked: dict, rivals: list[dict], near: Place) -> bool:
+    """Was a town picked because it is near, though its name may well stand for a sizeable one
+    abroad? Not in the user's own area, and not when it is of some size and much the stronger
+    draw ("Athens", for somebody in Atlanta)."""
+    times = OUTDRAWS * max(1.0, BEYOND_DOUBT / max(1.0, _people(picked)))
+    return _row_km(picked, near.lat, near.lon) > HOME_KM and any(
+        _people(row) >= SIZEABLE_TOWN and _code(row.get("country_code")) != _code(picked.get("country_code")) and
+        not _draws_more(picked, row, near, times) for row in rivals)
+
+
+def _close_by(row: dict, picked: dict, near: Place | None) -> bool:
+    """Is this a town near the user that draws them enough to be named beside the picked one? In
+    their own area a village can be; further off it has to be of some size, by itself or beside
+    the picked one."""
+    away = math.inf if near is None else _row_km(row, near.lat, near.lon)
+    if near is None or away > NEAR_KM or _people(row) < VILLAGE:
+        return False
+    known = away <= HOME_KM or _people(row) >= NAMESAKE_TOWN or _comparable(row, picked)
+    return _draws_more(row, picked, near, WORTH_A_WORD if known else 1.0)
+
+
+def _about(article: _Article | None, rows: list[dict], picked: dict | None = None) -> dict | None:
+    """The town that an article is about, of Open-Meteo's rows for the name (None: none is, or it
+    is about several things). A part of a city is it only when no town is; the picked row can be
+    it whatever it is (Bali is an island)."""
+    if article is None or article.lat is None or article.lon is None:
+        return None
+    there = [(_is_part(row), far, at) for at, row in enumerate(rows)
+             if (row is picked or str(row.get("feature_code") or "").startswith("PPL"))
+             and (far := _row_km(row, article.lat, article.lon)) <= article.km]
+    return rows[min(there)[2]] if there else None
+
+
+def _listed_town(spot: Place, rows: list[dict], said: str) -> dict | None:
+    """Open-Meteo's row for an entry of the map's that is a town of the name (None: the entry is
+    something else, or Open-Meteo does not have it)."""
+    if spot.kind not in ("city", "area"):
+        return None
+    there = [(far, at) for at, row in enumerate(rows)
+             if str(row.get("feature_code") or "").startswith("PPL") and _is_called(row, said)
+             and (far := _row_km(row, spot.lat, spot.lon)) <= SAME_SPOT_KM]
+    return rows[min(there)[1]] if there else None
+
+
+def _stands_for(known: dict, towns: list[dict], home: str, near: Place | None) -> Place | None:
+    """The place for a name that stands for one of the towns that have it. One at home that is
+    about as large is meant all the same (Dover in Delaware, though the name stands for the one
+    in England), and a somewhat smaller one is worth a word, like one near the user."""
+    own = [row for row in towns if _at_home(row, home) and not _at_home(known, home)]
+    meant = max((row for row in own if _people(row) >= ABOUT_AS_LARGE * _people(known)), key=_people, default=known)
+    place = _open_meteo_place(meant)
+    if place is None or meant is not known:
+        return _with_others(place, [known]) if place is not None else None
+    return _with_others(place, [row for row in towns if row is not known and (_close_by(row, known, near) or (
+        any(row is one for one in own) and _people(row) >= RIVAL_SHARE * _people(known)))])
+
+
+def _own_side(picked: dict | None, rows: list[dict], home: str) -> dict | None:
+    """The picked town, or its other half on the user's own side of the border: "Niagara Falls"
+    is the one in New York for somebody in the United States, and the one in Ontario for somebody
+    in Canada."""
+    if picked is None or not home or _at_home(picked, home):
+        return picked
+    lat, lon = _number(picked.get("latitude")), _number(picked.get("longitude"))
+    for row in rows:
+        if _at_home(row, home) and _norm(row.get("name")) == _norm(picked.get("name")) and _people(row) >= VILLAGE and \
+                str(row.get("feature_code") or "").startswith("PPL") and lat is not None and lon is not None and \
+                _row_km(row, lat, lon) <= 2 * NEXT_DOOR_KM:
+            return row
+    return picked
+
+
+def _fame(town: dict, found: list[dict], said: str) -> float:
+    """How well known the map says one of Open-Meteo's towns is under a name, or under the fuller
+    form of it that the town goes by ("Newcastle upon Tyne"). 0.0 when the map's rows do not have
+    it under either."""
+    lat, lon = _number(town.get("latitude")), _number(town.get("longitude"))
+    if lat is None or lon is None:
+        return 0.0
+    names = {said} if _goes_by_another_name(town, said) else {said, _norm(town.get("name"))}
+    return max((_known(row) for row in found if _carries(row, names) == "name"
+                and _distance_of(row, lat, lon) <= SAME_SPOT_KM), default=0.0)
+
+
+def _as_well_known(towns: list[dict], found: list[dict], said: str, picked: dict) -> list[dict]:
+    """The towns that the map knows about as well as the picked one, or better: Bloomington in
+    Indiana and in Illinois beside the one in Minnesota (not Hollywood in Florida beside the part
+    of Los Angeles, which everybody knows)."""
+    own = _fame(picked, found, said)
+    return [row for row in towns if _open_meteo_place(row) is not None and
+            (known := _fame(row, found, said)) > 0 and known >= own - CLEARLY]
 
 
 def _distance_of(row: dict, lat: float, lon: float) -> float:
@@ -1884,7 +2203,7 @@ def _famous(rows: list[dict], names: set[str], place: Place | None, *, exact: bo
     the pick's own spot is the pick (not so when the pick only has a name like it: the pier
     beside Navy Pier Park is not the park). ``loose``: a thing called that and more counts when
     nothing is called just that. ``larger``: where Open-Meteo has larger towns of the pick's name.
-    A famous thing at one of them needs no margin over the pick, as two witnesses speak for it
+    A famous thing at one of them needs only half the margin, as two witnesses speak for it
     (Petra in Jordan, 0.56 and 14,000 people, beside Petra on Mallorca, 0.47 and 2,700)."""
     carried: list[tuple[float, dict, Place, str]] = []
     for row in rows:
@@ -1908,7 +2227,8 @@ def _famous(rows: list[dict], names: set[str], place: Place | None, *, exact: bo
         if confirm and place is not None and \
                 haversine_km(place.lat, place.lon, spot.lat, spot.lon) <= SAME_SPOT_KM:
             return None, True
-        backed = known > own and any(haversine_km(lat, lon, spot.lat, spot.lon) <= SAME_SPOT_KM for lat, lon in larger)
+        backed = known >= own + CLEARLY / 2 and any(
+            haversine_km(lat, lon, spot.lat, spot.lon) <= SAME_SPOT_KM for lat, lon in larger)
         if exact and known < own + CLEARLY and not backed:
             return None, False
         return row, False

@@ -76,19 +76,23 @@ Some things to know:
   middle of the country and says that instead. "What time is it in Japan?" is simply Tokyo's
   time, because Japan has one clock; for a country with several (the United States, Russia,
   Australia) the reply adds that other parts can differ.
-* **A name can belong to more than one place.** A town near you wins over a far one of the
-  same name. A name by itself that is no big town means what most people mean by it: "Central
-  Park" is the park in New York (not the hamlet of that name in Washington State), "Yosemite"
-  the national park, "Bali" the island, and "LA", "DC" and "Vegas" are Los Angeles, Washington
-  and Las Vegas. To find that out, Oracle asks Wikipedia what the name stands for and
-  OpenStreetMap how well known each thing of that name is. A thing of that name in your own
-  area still wins: for somebody in Chicago, "Hyde Park" is Chicago's. To pick another one, add
-  the town, the state or the country: "Paris, Texas".
-* **Some names stay open, and then the reply says so.** Several large towns are called
-  Springfield, and Naples is in Italy and in Florida. Oracle answers for the one the name
-  stands for, or else for the one in your own country, and names the others: "The name can mean
-  more than one place. This is the weather in Santa Fe, New Mexico, United States; if Santa Fe,
-  Argentina was meant, its full name will find it."
+* **A name can belong to more than one place.** A name that is no big town means what most people
+  mean by it: "Central Park" is the park in New York (not the hamlet of that name in Washington
+  State), "Yosemite" the national park, "Bali" the island, and "LA", "DC" and "Vegas" are Los
+  Angeles, Washington and Las Vegas. To find that out, Oracle asks Wikipedia what the name
+  stands for and OpenStreetMap how well known each thing of that name is. A thing of that name
+  in your own area still wins: for somebody in Chicago, "Hyde Park" is Chicago's. To pick
+  another one, add the town, the state or the country: "Paris, Texas".
+* **Many towns share a name.** Oracle weighs how large each one is against how far away it is.
+  "Springfield" is the one in Illinois for somebody in Chicago. "Columbus" is the one in Ohio for
+  somebody in Cincinnati, although a much smaller one in Indiana is nearer. A town in your own
+  country usually goes before one abroad, but not before a famous one: "Rome" is in Italy also
+  for somebody in Atlanta, though Georgia has a Rome too. Where that leaves it open, Wikipedia
+  and OpenStreetMap are asked here as well.
+* **Some names stay open, and then the reply says so.** Naples is in Italy and in Florida.
+  Oracle answers for the likelier one and names the others: "The name can mean more than one
+  place. This is the weather in Santa Fe, New Mexico, United States; if Santa Fe, Argentina was
+  meant, its full name will find it."
 * **Three letters can be an airport.** "LAX" is the airport, not downtown Los Angeles. "NYC",
   "ATL", "SLC" and a few more that people say for the city itself are the city; for the airport
   there, use its name.
@@ -115,7 +119,7 @@ Oracle's log.
 | Lookup | What is sent | To |
 | --- | --- | --- |
 | Weather | A point on the map, rounded to about a kilometer | [Open-Meteo](https://open-meteo.com) (forecast and air quality); for places in the United States also the [National Weather Service](https://www.weather.gov) (warnings) |
-| Finding a place you named | The words of the place: "Chicago", an address. So that what is near you comes first, OpenStreetMap's search also gets a box about 300 km (190 miles) wide around you, whose middle is your place rounded to about 10 km, and Photon gets your place rounded to about a kilometer. Wikipedia gets the name and nothing else | Open-Meteo's place search; [OpenStreetMap's search](https://nominatim.openstreetmap.org) (Nominatim) for addresses and sights; then [Photon](https://photon.komoot.io). A name by itself that is no big town ("Central Park", "Yosemite", "Bali") is also asked of [Wikipedia](https://en.wikipedia.org), which says what the name stands for and where that is, and of OpenStreetMap's search, which shows how well known each thing of that name is. So are three letters ("LAX"). A name that several large towns share ("Santa Fe") is asked of Wikipedia only |
+| Finding a place you named | The words of the place: "Chicago", an address. So that what is near you comes first, OpenStreetMap's search also gets a box about 300 km (190 miles) wide around you, whose middle is your place rounded to about 10 km, and Photon gets your place rounded to about a kilometer. Wikipedia gets the name and nothing else | Open-Meteo's place search; [OpenStreetMap's search](https://nominatim.openstreetmap.org) (Nominatim) for addresses and sights; then [Photon](https://photon.komoot.io). A name by itself that is no big town ("Central Park", "Yosemite", "Bali") is also asked of [Wikipedia](https://en.wikipedia.org), which says what the name stands for and where that is, and of OpenStreetMap's search, which shows how well known each thing of that name is. So are three letters ("LAX"), and a name that several towns share ("Santa Fe"): Wikipedia first, and OpenStreetMap's search when that doesn't settle which town it is. It gets the name alone then, without the box around you |
 | Finding a ZIP or postal code | The code and the two letters of your country ("60601", "us"), or of the US territory a code belongs to ("00601", "pr"). A code your country doesn't have is asked once more without a country | Open-Meteo's place search (the town and its time zone) and OpenStreetMap's search (the code's own point); [Zippopotam](https://www.zippopotam.us) when OpenStreetMap doesn't know the code or puts it in another town, and to confirm a US code that only OpenStreetMap lists |
 | The name of the town at a point (for coordinates you type) | The point, rounded to about a kilometer | OpenStreetMap's search, Photon, BigDataCloud |
 | Places nearby | What to look for (the kind of place, or the name you asked for) and a point rounded to about 100 meters | OpenStreetMap's search, Photon |
