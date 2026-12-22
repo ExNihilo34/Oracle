@@ -948,7 +948,8 @@ class Fetcher:
     def resting(self, service_id) -> bool; def last(self, service_id) -> str; def forget(self) -> None
 # oracle/live/geo.py
 Place(name, lat, lon, locality, region, country, country_code, timezone, kind, postcode, detail, source, instead_of,
-      not_in, others)            # the last two belong to one answer and are not saved
+      not_in, others)            # the last two belong to one answer and are not saved; an airport has the kind
+                                 # "airport" and in ``detail`` the terminal that was named with it
 whole(place) -> str              # "region" | "country" | "": what a largest city or capital answers for
 with_article(name) -> str        # "The United States", "Japan"
 class Geo:
@@ -964,12 +965,19 @@ class Locator:
     def kick(self) -> None                     # look in the background when what is known is old
     async def settle(self, timeout=8.0) -> Place | None
     async def refresh(self, *, force=False) -> dict
+# oracle/live/airports.py (3.6.1; no network) and oracle/live/words.py
+read(words) -> Said | None       # .code of an airport, or the .town whose airport is meant; .rest, .nearest, .terminal...
+around(lat, lon, reach=150.0) -> list[tuple[Airport, float]]   # with the distance; the one most people use first
+listed() -> dict[str, Airport]; drawn(airport, km) -> float
+norm(text) -> str                # words as every table compares them: small letters, no accents, no signs
 # oracle/live/weather.py, maps.py, money.py, sports.py, news.py
 WeatherService.weather(place, *, days=5) -> Weather       # now, hours, days, air, alerts
 Maps.nearby(what, centre, *, limit=8) -> Nearby           # spots (nearest first), radius_km, picked, exact, sample, far
-Maps.route(origin, destination, mode="drive") -> Route    # metres, seconds, steps, via; mode in MODES
+Maps.terminals(airport) -> list[Spot]                     # where passengers go in; the one that is meant first
+Maps.route(origin, destination, mode="drive") -> Route    # metres, seconds, steps, via, start_off, end_off; mode in MODES
 Maps.on_land(route, origin, destination) -> Route         # a way with a ferry against one without: Route.other
 plan_of(what) -> Plan | None                              # a kind, a kind narrowed by a word, or a name
+one_of(words) -> tuple[str, str] | None                   # "a bank near Union Station": ("bank", "Union Station")
 Money.rate(base, quote) -> Rate; Money.quote(text) -> Quote; currency_code(words) -> str
 Sports.scores(league, *, day=None) -> Board; Sports.team(words, *, league=None) -> TeamReport
 Sports.standings(league) -> Table; league_for(words) -> League | None
@@ -1040,20 +1048,40 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   about as large goes before it all the same (`_stands_for`). When it stands for none of them,
   `_at_home_first` puts one in the user's own country before one abroad: a big town in any case, a
   smaller one when the other isn't seven times as large, or draws them less. (A capital of a million
-  people gives way only to one at least a seventh as large.) Of several at home, the one much nearer for
-  its size is meant (`_nearer`). If it is still one abroad, Nominatim's `importance` says whether
-  another is better known (`_best_known`: the Queenstown of New Zealand beside the larger one in South
-  Africa). The towns that are worth a word (`_worth_naming`, `_close_by`) are in `Place.others`, at
-  most three, and `tools.live._place_note` writes the line about them. So is a town of 20,000 people
-  or more at home when the name stands for something far away abroad (Troy).
+  people gives way only to one at least a seventh as large.) Of several at home, the one that is much
+  nearer for its size is meant (`_nearer`: twice as strong a draw, `MUCH_NEARER`). If it is still one
+  abroad, Nominatim's `importance` says whether another is better known (`_best_known`: the Queenstown
+  of New Zealand beside the larger one in South Africa). The towns that are worth a word
+  (`_worth_naming`, `_close_by`) are in `Place.others`, at most three, and `tools.live._place_note`
+  writes the line about them; the seat of a state or region counts twice there (`_weight`: Toledo in
+  Spain beside the larger one in Brazil). So is a town of 20,000 people or more at home when the name
+  stands for something far away abroad (Troy). What the map finds around the user is left out when it
+  is a town that was weighed before and is less well known than the one at home (`_not_outshone`: from
+  Chicago "Bangor" is Maine's, and not the one in Michigan).
   `tests/test_live_shared_names.py` holds 90 questions of this kind ("Columbus", asked in
   Cincinnati) about 60 names, with the towns from GeoNames.
+* **One name, two spellings** (3.6.1): Open-Meteo has "St. Petersburg" in Florida and "St Petersburg" in
+  Russia, and neither under the other's spelling, so both are asked (`_rows_named`); "Mt." and
+  "Ft." are written out before anybody is asked (`_in_full`).
+* **Airports** (`Geo._airport`, 3.6.1): no service can say which airport "Chicago airport" or "the
+  airport" means, and to Open-Meteo "Austin airport" is an airstrip in Nevada. So the 750 that
+  airlines fly to are listed by hand in `oracle/live/airports.py`: code, middle of the airfield,
+  millions of passengers a year (roughly), name, and the towns they are the airports of. `read`
+  tells an airport's name from other words ("O'Hare", "JFK Terminal 4", "Heathrow departures"; not
+  "Airport Road" or "Newark"). A town is looked up like any other and its airport chosen from
+  those around it (`_which_airport`): the town's own that draws most people (`drawn`: passengers over
+  the square of the distance), with the others in `Place.others` that draw at least a tenth as many
+  (`WORTH_NAMING`). "The airport" is chosen the same way around the user; a country stands for its
+  largest. An airport that isn't in the list is looked for on the map, near the town
+  (`_airport_on_map`). The point, state and time zone come from Open-Meteo by the code, else from
+  Nominatim, else the list's own point stands (`_airport_place`). To change the list: one line per
+  airport, and `tests/test_live_airports.py` checks every one of them.
 * **Three letters** (`Geo._by_letters`, 3.6.1): Open-Meteo finds a city by any code among its
   other names ("LAX" is Los Angeles, "Goa" Genoa). So three letters that are not simply the
   pick's name are asked of Wikipedia in capitals and as a name, then of Nominatim (the
-  best-known thing with the letters as its name, short name or `iata` code), and last the airport
-  in Open-Meteo's own list next to the city counts. Nine codes that people say for the city itself
-  are in `_NICKNAMES`.
+  best-known thing with the letters as its name, short name or `iata` code, where an airport gives way
+  only to something clearly better known: `_lettered`), and last the airport in Open-Meteo's own list
+  next to the city counts. Nine codes that people say for the city itself are in `_NICKNAMES`.
 * **Postal codes of the territories** (`_territory`): a code of Puerto Rico, the US Virgin
   Islands, Guam, American Samoa or the Northern Mariana Islands is a code of the United States
   to Nominatim, and filed under the territory by Open-Meteo and Zippopotam ("pr/00601"). A
@@ -1083,6 +1111,20 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   joins the one before; a ferry or car train is a step of its own with its own length; runs of
   turns along ways without a name (sidewalks on foot) fold into one line; a long way keeps its
   first and last 3 turns, every crossing and its longest stretches, at most 20 lines.
+* **The ends of a way** (3.6.1): OSRM moves both places to the nearest road, however far that is, and
+  says how far in its `waypoints` (`Route.start_off`, `.end_off`). An end moved by more than 50 km
+  (`OFF_ROAD_M`), or both together by more than half the way (`_joins`), is no way at all: a drive
+  from Dallas to Paris began in Portugal. An end moved by more than 1 km by car, or 400 m on foot
+  or by bike, gets a line in the reply (`SHORT_OF_M`, `_ends_notes`).
+* **To an airport's terminal** (`Maps.terminals`, 3.6.1): the airport's own point is the middle of its
+  airfield, and the nearest road to that can be one behind the runways. The way leads to the
+  terminal that was named (`is_terminal`), else to the nearest `aeroway=terminal` within 6 km that
+  isn't for cargo, private planes or flights abroad only. The reply says which, and names the
+  others. Without one on the map the way leads to the airport's point, and the reply says that too.
+* **To the nearest of many** (`maps.one_of`, `GetDirectionsTool._nearest`, 3.6.1): "the nearest gas
+  station", "a pharmacy near Union Station" and some 300 names of chains (`_CHAINS`) don't go to a
+  geocoder. `Maps.nearby` finds them around the start, or around the place that was named with them,
+  and the way leads to the nearest one. The reply names the next two.
 * **A ferry on the way** (`Maps.on_land`, 3.6.1): the community's router for walkers weighs a boat
   like a street, and its public profiles don't take `exclude=ferry`. On foot and by bike
   Transitous is asked for the way without a timetable (`directModes`, an empty `transitModes`), which never

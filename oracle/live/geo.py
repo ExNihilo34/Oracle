@@ -14,6 +14,8 @@ this PC is.
   among its names (``Geo._by_letters``). Where several large towns have one name, or a town in
   the user's own country has the name of a larger one abroad ("Santa Fe", "Valencia"), Wikipedia
   is asked which one the name stands for, and the place names the others (``Place.others``).
+  An airport goes by the names people use for it ("O'Hare", "Chicago airport", "the airport"):
+  ``oracle.live.airports`` says which one is meant, and its code finds its point (``Geo._airport``).
   A postal code of digits ("60601") gets its town from Open-Meteo and its own point from
   OpenStreetMap, or from Zippopotam where OpenStreetMap's is missing or lies in another town.
   The user's own country is asked first (Puerto Rico and the other territories of the United
@@ -2470,7 +2472,7 @@ def _not_outshone(around: list[dict], known: float, listed: list[dict], said: st
     """What the map has around the user, but for the towns of the name that Open-Meteo lists
     (``listed``) and that are less well known than the one at home that is meant otherwise
     (``known``). Those were weighed when that one was picked, and were too small or too far away
-    then (``_drawn``): the Canton of Illinois, 250 km from Chicago, beside the one in Ohio."""
+    then (``_drawn``): the Bangor of Michigan, 140 km from Chicago, beside the one in Maine."""
     def town(row: dict) -> bool:
         spot = nominatim_place(row)
         return spot is not None and _listed_town(spot, listed, said) is not None

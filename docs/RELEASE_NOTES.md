@@ -72,7 +72,8 @@ first-run setup that could get stuck.
 * **To Transitous:** the start and the end of a walk or a bike ride, when the first service doesn't
   answer or its way takes a ferry.
 
-Which airport is meant is worked out on your computer, from a list that comes with Oracle.
+Which airport is meant is worked out on your computer, from a list that comes with Oracle. Its
+three-letter code is then looked up like any name, for the exact point.
 
 ## Honest limits
 
@@ -94,7 +95,9 @@ Which airport is meant is worked out on your computer, from a list that comes wi
   stopped short of the Statue of Liberty without a word, "Augusta" in Germany, "O'Hare" as a
   neighborhood. They are fixed here.
 * **Those last fixes were tested with the recorded answers, not live.** The airports, their terminals
-  and the way to the nearest shop are new since that check and were only tested against stand-ins.
+  and the way to the nearest shop are new since that check and were only tested against stand-ins. One
+  part was tried for real, from a cloud computer: given the point of the terminal, the route
+  service leads to its door at O'Hare, Midway and Denver.
 * **No recorded name got worse:** 287 names and codes, asked from 32 cities around the world.
 * **For towns that share a name,** the public list that the lookup is based on (GeoNames) stood in for
   it, with 400 questions like "Columbus, asked in Cincinnati". Oracle 3.6.0 takes the wrong town in 67
@@ -104,8 +107,8 @@ Which airport is meant is worked out on your computer, from a list that comes wi
   a cloud computer.
 * **The setup fix was tried in a test browser,** with a model that shows up late, and not on a PC where
   somebody got stuck.
-* **Damaged answers were tried too:** more than 700,000 questions with answers broken at random. The
-  two faults they showed are fixed.
+* **Damaged answers and nonsense words were tried too,** in more than 700,000 questions made up at
+  random. The two faults they showed are fixed.
 * **Not tried on a Mac.**
 
 # What came in 3.6.0
