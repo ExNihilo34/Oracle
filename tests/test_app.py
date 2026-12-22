@@ -642,6 +642,60 @@ async def test_download_double_click_starts_one_download(make_app) -> None:
     assert ns.router.stats["downloads"] == 1
 
 
+async def _follow(app: App) -> list[str]:
+    """Follow the mock router as Oracle does; collects, for every status that calls DOWNLOAD done,
+    the state of its model in the list at that moment ("" = not listed)."""
+    seen: list[str] = []
+
+    class Page:
+        def push(self, st: dict[str, Any]) -> None:
+            if any(d["id"] == DOWNLOAD and d["state"] == "done" for d in st["downloads"]):
+                rm = app._router_models.get(DOWNLOAD)
+                seen.append(rm.status if rm else "")
+
+    app._subs.add(Page())
+    app._spawn(app._router_watch())
+    await wait_for(lambda: app._sse_connected, what="the event stream")
+    return seen
+
+
+async def test_a_download_is_done_only_once_its_model_is_listed(make_app, monkeypatch) -> None:
+    # llama.cpp reads its download folder again before it answers, which can take a while. First-run
+    # setup looked for the new model as soon as the download was "done" and found nothing.
+    app = (await make_app(router=True)).app
+    seen = await _follow(app)
+    real = app.supervisor.client.models
+
+    async def slow(reload: bool = False) -> Any:
+        await asyncio.sleep(0.4)
+        return await real(reload=reload)
+
+    monkeypatch.setattr(app.supervisor.client, "models", slow)
+    await app.download_model(DOWNLOAD)
+    await wait_for(lambda: seen, what="the download to finish")
+    assert set(seen) == {"unloaded"}
+    assert DOWNLOAD in {m["id"] for m in await app.models()}
+
+
+async def test_a_finished_download_survives_a_list_that_cannot_be_read(make_app, monkeypatch) -> None:
+    ns = await make_app(router=True)
+    app = ns.app
+    seen = await _follow(app)
+    real = app.supervisor.client.models
+    failed: list[bool] = []
+
+    async def flaky(reload: bool = False) -> Any:
+        if ns.router.models[DOWNLOAD].status == "unloaded" and not failed:
+            failed.append(True)
+            raise UserError("llama.cpp didn't answer.", 503)
+        return await real(reload=reload)
+
+    await app.download_model(DOWNLOAD)
+    monkeypatch.setattr(app.supervisor.client, "models", flaky)
+    await wait_for(lambda: seen, what="the next poll to settle the download")
+    assert failed and set(seen) == {"unloaded"}
+
+
 async def test_refused_download_does_not_stay_on_screen(make_app, monkeypatch) -> None:
     ns = await make_app(router=True)
     app = ns.app

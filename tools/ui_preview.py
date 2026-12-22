@@ -149,6 +149,8 @@ Dev-only helpers for tests (all POST, except the two GETs above):
     /__preview/restart                  Oracle "restarted": it no longer knows the settings revisions
                                         it handed out before
     /__preview/fail-downloads           every running download stops with a reason
+    /__preview/late-models?seconds=S    from now on a finished download's model joins the model list
+                                        only S seconds after the download says it is done
     /__preview/engine-problem?kind=K    the next llama.cpp install goes wrong: install (it fails) or
                                         vc (it installs but can't start: the Visual C++ runtime is
                                         missing). kind=fixed: the owner installed the runtime, so
@@ -3791,6 +3793,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             with contextlib.suppress(asyncio.QueueFull):
                 q.put_nowait(st)
 
+    late_models = 0.0  # seconds (/__preview/late-models)
+
     def models_list(self) -> list[dict[str, Any]]:
         out = []
         for m in self.models.values():
@@ -3851,6 +3855,9 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
                 return
             self.emit()
         d["state"] = "done"
+        if self.late_models:
+            self.emit()
+            await asyncio.sleep(self.late_models)
         self._model(rid.split("/")[-1].replace(":", "-"), entry["name"], rid.split(":")[-1], entry["params"],
                     entry["sizeBytes"] / GIB, vision="vision" in entry["tags"], fit=entry["fit"],
                     fit_text=entry["fitText"].replace("Runs great on your GPU", "Fits your GPU"), source="cache")
@@ -4495,6 +4502,11 @@ def create_app(fake: Fake) -> web.Application:
             d.update(state="failed", error=MSG_DOWNLOAD_STOPPED)
         fake.emit()
         return web.json_response({"failed": [d["id"] for d in stopped]})
+
+    @routes.post("/__preview/late-models")
+    async def late_models(request):
+        fake.late_models = float(request.query.get("seconds", "0"))
+        return web.json_response({})
 
     @routes.post("/__preview/engine-problem")
     async def engine_problem(request):

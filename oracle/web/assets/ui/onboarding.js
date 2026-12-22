@@ -34,6 +34,9 @@ const VC_REDIST_URL = 'https://aka.ms/vc14/vc_redist.x64.exe';
 const VC_REDIST_RE = /https:\/\/aka\.ms\/[\w./-]*vc_redist[\w.-]*/i;
 const SETTINGS_LOGS_RE = /\s*Details are in Settings → Logs\./;
 const RETRY_PATIENCE_MS = 6000;
+// How long step 3 keeps asking for a model whose download has just finished, and how often.
+const ARRIVAL_PATIENCE_MS = 60000;
+const ARRIVAL_EVERY_MS = 1000;
 
 /**
  * An install problem in words, with what the owner can do about it next to it: the Microsoft
@@ -91,6 +94,8 @@ export function mountOnboarding(container, { onDone }) {
   let search = null;
   let adding = '';
   let folderNote = '';
+  // Step 3, after a download: '' | 'waiting' (it finished, its model isn't in the list yet) | 'late'.
+  let arrival = '';
   // Long lists start short, so both ways stay in view: {models, folders} turn true on "Show all".
   const showAll = { models: false, folders: false };
   const SHORT_MODELS = 4;
@@ -553,6 +558,8 @@ export function mountOnboarding(container, { onDone }) {
       if (!chosen) {
         if (adding) text = 'Reading the models in that folder…';
         else if (running) text = `Continue becomes available when the download finishes${running.total ? ` (${pct(downloadFraction(running))})` : ''}.`;
+        else if (arrival === 'waiting') text = 'The download is finished. Getting the model ready…';
+        else if (arrival === 'late') text = 'The download is finished, but the model hasn’t shown up yet. Close Oracle and open it again.';
         else if (!pc) text = 'Download a model to continue. You can add more later.';
         else if (search?.state === 'running') text = 'Looking for your models. You can also download one.';
         else if (search?.state === 'done' && search.folders.length) text = 'Use a folder or download a model to continue.';
@@ -620,13 +627,39 @@ export function mountOnboarding(container, { onDone }) {
   api.get('/api/hardware').then((hw) => { hardware = hw; if (step === 0) render(); }).catch(() => { hardware = {}; if (step === 0) render(); });
   const loadEngine = () => api.get('/api/engine').then((e) => { engine = e; if (step === 1 && !left) render(); }).catch(() => { if (!engine) engine = { backends: ['cpu'] }; });
   loadEngine();
+  /** Read the models on this PC and the ones to download. Resolves false when that didn't work. */
   const loadModels = () => Promise.all([api.get('/api/models'), api.get('/api/catalog')]).then(([m, c]) => {
     models = m;
     catalog = c;
     if (step === 2 && !left) render();
     searchIfEmpty();
-  }).catch(() => {});
+    return true;
+  }).catch(() => false);
   loadModels();
+
+  /**
+   * A download finished: read the list until its model is in it. One look is not enough: the list
+   * can be a moment behind, or a request can fail, and Continue would then stay off for good.
+   */
+  let arrivalRun = 0;
+  async function awaitArrival(ids) {
+    const run = ++arrivalRun; // (another download that finishes meanwhile takes over)
+    const known = new Set((models?.models || []).map((m) => m.id));
+    // llama.cpp may list a download under a slightly different name: any new model counts too.
+    const here = () => usable(models).some((m) => ids.includes(m.id) || !known.has(m.id));
+    const until = Date.now() + ARRIVAL_PATIENCE_MS;
+    arrival = 'waiting';
+    if (step === 2) updateModelStep();
+    for (;;) {
+      const read = await loadModels();
+      if (left || run !== arrivalRun) return;
+      if (read && here()) { arrival = ''; break; }
+      if (Date.now() >= until) { arrival = 'late'; break; }
+      await new Promise((r) => { setTimeout(r, ARRIVAL_EVERY_MS); });
+      if (left || run !== arrivalRun) return;
+    }
+    if (step === 2) updateModelStep();
+  }
 
   let lastEngine = '';
   const doneSeen = new Set((state.status?.downloads || []).filter((d) => d.state === 'done').map((d) => d.id));
@@ -662,7 +695,7 @@ export function mountOnboarding(container, { onDone }) {
     const fresh = downloads.filter((d) => d.state === 'done' && !doneSeen.has(d.id));
     for (const d of fresh) doneSeen.add(d.id);
     if (step === 2) updateModelStep();
-    if (fresh.length) loadModels(); // a model arrived: the list of models on this PC changes
+    if (fresh.length) awaitArrival(fresh.map((d) => d.id)); // the list of models on this PC changes
   }));
   render();
 
