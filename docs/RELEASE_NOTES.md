@@ -5,7 +5,8 @@ own country, and a walk to the pier no longer goes by boat.**
 
 The live lookups were checked on a real PC once more, with 118 names and postal codes and 22 whole
 questions. All but a few were right. This release fixes the ones that weren't, and names like
-them. There is nothing to set up: ask as before.
+them. There is nothing to set up: ask as before. It also fixes a first-run setup that could get
+stuck.
 
 ## Places
 
@@ -33,6 +34,12 @@ them. There is nothing to set up: ask as before.
   that no road leads to the one in France. Before, the answer was "no way was found".
 * **A second service for walks and bike rides.** When the first one doesn't answer, Oracle asks
   [Transitous](https://transitous.org), the service that public transit comes from.
+
+## First-run setup
+
+* **It no longer gets stuck after the model download.** When the new model showed up a moment after
+  its download was done, **Continue** stayed off for good. Now setup keeps looking for the model
+  for up to a minute, and then goes on.
 
 ## What leaves your computer: a little more
 
@@ -63,6 +70,8 @@ them. There is nothing to set up: ask as before.
   as a promise.
 * **Walks and bike rides were tried with the real Transitous** in Chicago, Amsterdam and New York, from
   a cloud computer. The new rules for driving were only tested against stand-ins.
+* **The setup fix was tried in a test browser,** with a model that shows up late, and not on a PC where
+  somebody got stuck.
 * **Damaged answers were tried too:** more than 500,000 questions with answers broken at random. The
   one fault they showed is fixed.
 * **Not tried on a Mac.**
