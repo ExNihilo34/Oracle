@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from oracle.live import gmaps, transit
+from oracle.live.geo import Place
 from oracle.live.maps import Nearby
 from oracle.live.net import LiveError
 from oracle.tools.live import FindPlacesTool, GetDirectionsTool, trip_time
@@ -151,6 +152,27 @@ async def test_directions_for_a_time_and_a_time_that_is_none() -> None:
     assert bad.invalid and "17:30" in bad.text
     none = await run_live(GetDirectionsTool, live_kit(_world()), {"to": "Wrigley Field", "mode": "bus"})
     assert none.ok and none.summary == "No connection found"
+
+
+async def test_a_trip_names_the_other_places_that_a_name_can_mean() -> None:
+    """Both with trips and without any: that there is no connection to Naples in Italy tells
+    somebody who meant the one in Florida nothing."""
+    naples = Place(name="Naples", lat=40.8522, lon=14.2681, region="Campania", country="Italy", country_code="IT",
+                   timezone="Europe/Rome", others=("Naples, Florida, United States",))
+    several = ("(The name can mean more than one place. {} Naples, Campania, Italy; if Naples, Florida, United States was "
+               "meant, its full name will find it.)")
+    world = _world(_trip())
+    world.places["naples"] = naples
+    there = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Naples", "mode": "transit"})
+    assert inside(there).split("\n")[1] == several.format("The trip goes to")
+    back = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "Naples", "to": "home", "mode": "bus"})
+    assert inside(back).split("\n")[1] == several.format("The trip starts in")
+    world.trips = []
+    none = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Naples", "mode": "transit"})
+    assert none.summary == "No connection found" and none.text.startswith("No connection by public transport was found")
+    assert none.text.endswith("may give a way. " + several.format("The search was for a way to"))
+    plain = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Wrigley Field", "mode": "transit"})
+    assert plain.text.endswith("may give a way.")
 
 
 # ---------------------------------------------------------------------------

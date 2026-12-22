@@ -13,7 +13,18 @@ from oracle.live import maps
 from oracle.live.geo import Place
 from oracle.live.maps import Maps, Nearby, Plan, Route, Spot, Step, plan_of
 from oracle.live.net import LiveError
-from tests.fakes_live import FakeNet, fetcher, offline, osm_poi, osrm_route, osrm_step, photon_poi
+from oracle.live.transit import PLAN_URL
+from tests.fakes_live import (
+    FakeNet,
+    direct_way,
+    fetcher,
+    offline,
+    osm_poi,
+    osrm_route,
+    osrm_step,
+    photon_poi,
+    polyline,
+)
 
 HERE = Place(name="Chicago", lat=41.8781, lon=-87.6298, country_code="US")
 WRIGLEY = Place(name="Wrigley Field", lat=41.94841, lon=-87.65533, kind="poi")
@@ -729,12 +740,43 @@ async def test_a_second_router_is_asked_for_a_car_when_the_first_is_down() -> No
     web.on("https://router.project-osrm.org/route/v1/driving/", osrm_route([]))
     route = await Maps(fetcher(web)).route(HERE, WRIGLEY)
     assert (route.service, route.steps) == ("osrm-demo", [])
-    with pytest.raises(LiveError) as caught:  # on foot there is no second one
-        await Maps(fetcher(FakeNet().on("https://routing.openstreetmap.de/", (503, "")))).route(HERE, WRIGLEY, "walk")
+    with pytest.raises(LiveError) as caught:  # (nobody else knows ways by car)
+        await Maps(fetcher(FakeNet().on("https://rout", (503, "")).on(PLAN_URL, direct_way(TO_THE_PARK)))).route(HERE, WRIGLEY)
     assert caught.value.kind == "failed"
     with pytest.raises(LiveError) as caught:
         await Maps(fetcher(FakeNet().on("https://", offline))).route(HERE, WRIGLEY)
     assert caught.value.kind == "offline"
+
+
+TO_THE_PARK = [("South Canal Street", 400.0, 0.0), ("West Example Street", 900.0, 90.0), ("", 300.0, 0.0)]
+
+
+@pytest.mark.parametrize(("mode", "word"), [("walk", "WALK"), ("bike", "BIKE")])
+async def test_the_way_on_foot_or_by_bike_comes_from_transitous_when_the_router_is_down(mode: str, word: str) -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", (503, ""))
+    web.on(PLAN_URL, direct_way(TO_THE_PARK, mode=word, seconds=1_300))
+    route = await Maps(fetcher(web)).route(HERE, WRIGLEY, mode)
+    assert (route.service, route.mode, route.metres, route.seconds, route.other) == ("transitous", mode, 1_600.0, 1_300.0,
+                                                                                     None)
+    assert route.steps == [Step("Head N on South Canal Street", 400.0), Step("Turn right onto West Example Street", 900.0),
+                           Step("", 300.0, kind="paths", turns=1)]
+    (request,) = web.to("api.transitous.org")
+    assert request["query"] == {"fromPlace": "41.87810,-87.62980", "toPlace": "41.94841,-87.65533", "directModes": word,
+                                "transitModes": "", "maxDirectTime": "21600", "numItineraries": "1"}
+    assert request["timeout"] == 12.0
+    # When it has none either, it is the router's trouble that is told.
+    web.on(PLAN_URL, {"direct": [], "itineraries": []})
+    with pytest.raises(LiveError) as caught:
+        await Maps(fetcher(web)).route(HERE, WRIGLEY, mode)
+    assert (caught.value.kind, caught.value.service) == ("failed", "osrm")
+
+
+@pytest.mark.parametrize(("answer", "kind"), [((400, {"code": "NoRoute"}), "notfound"), (offline, "offline")])
+async def test_transitous_is_not_asked_where_it_could_not_help(answer: Any, kind: str) -> None:
+    web = FakeNet().on(PLAN_URL, direct_way(TO_THE_PARK)).on("https://routing.openstreetmap.de/", answer)
+    with pytest.raises(LiveError) as caught:
+        await Maps(fetcher(web)).route(HERE, WRIGLEY, "walk")
+    assert caught.value.kind == kind and web.to("api.transitous.org") == []
 
 
 async def test_no_way_between_two_places_is_said_as_such() -> None:
@@ -966,3 +1008,234 @@ def test_a_route_without_steps_still_has_its_length() -> None:
                                                                 {"steps": ["junk", {"maneuver": {"type": "arrive"}}]}]}]},
                             "walk")
     assert route == Route(mode="walk", metres=7903.9, seconds=697.5)
+
+
+# -- a way without a timetable from Transitous ------------------------------------
+
+def told(pieces: list[tuple[str, float, float]]) -> list[Step]:
+    """The steps of a direct way made of these pieces: (street, metres, direction in degrees)."""
+    route = maps.read_direct(direct_way(pieces), "walk")
+    assert route is not None and sum(step.metres for step in route.steps) == pytest.approx(route.metres)
+    return route.steps
+
+
+def test_a_direct_way_is_told_street_by_street() -> None:
+    """Transitous sends the way in the pieces the map is drawn in, without a word about turns."""
+    route = maps.read_direct(direct_way([
+        ("", 47.0, 0.0),  # (from the door to the street)
+        ("South Canal Street", 60.0, 2.0), ("South Canal Street", 90.0, 358.0),
+        ("West Monroe Street", 152.0, 90.0), ("", 6.0, 0.0), ("South Side Street", 12.0, 0.0), ("", 9.0, 90.0),
+        ("West Monroe Street", 800.0, 91.0),
+        ("East Monroe Drive", 600.0, 88.0),
+        ("Lakefront Trail", 500.0, 20.0), ("Flyover", 240.0, 60.0), ("East Grand Avenue", 280.0, 200.0),
+    ], mode="BIKE", seconds=968), "bike")
+    assert route == Route(mode="bike", metres=2_796.0, seconds=968.0, service="transitous",
+                          via="West Monroe Street, East Monroe Drive, Lakefront Trail", steps=[
+                              Step("Head N on South Canal Street", 197.0),
+                              Step("Turn right onto West Monroe Street", 979.0),
+                              Step("Continue onto East Monroe Drive", 600.0),
+                              Step("Turn left onto Lakefront Trail", 500.0),
+                              Step("Turn slightly right onto Flyover", 240.0),
+                              Step("Turn sharp right onto East Grand Avenue", 280.0)])
+
+
+@pytest.mark.parametrize(("way", "words"), [
+    (0.0, "Continue onto"), (29.0, "Continue onto"), (331.0, "Continue onto"), (31.0, "Turn slightly right onto"),
+    (329.0, "Turn slightly left onto"), (61.0, "Turn right onto"), (299.0, "Turn left onto"), (134.0, "Turn right onto"),
+    (226.0, "Turn left onto"), (136.0, "Turn sharp right onto"), (224.0, "Turn sharp left onto"),
+])
+@pytest.mark.parametrize("before", [0.0, 90.0, 200.0, 350.0])
+def test_the_turns_are_read_off_the_lines(way: float, words: str, before: float) -> None:
+    assert told([("First Street", 300.0, before), ("Second Street", 300.0, (before + way) % 360)])[1] == \
+        Step(f"{words} Second Street", 300.0)
+
+
+def test_paths_without_a_name_are_one_line_with_their_corners() -> None:
+    assert told([("", 30.0, 90.0), ("", 90.0, 91.0), ("", 200.0, 0.0), ("", 200.0, 270.0), ("", 200.0, 280.0),
+                 ("Riverwalk", 127.0, 270.0), ("", 60.0, 180.0), ("", 45.0, 90.0),
+                 ("Riverwalk", 136.0, 90.0), ("", 400.0, 90.0)]) == [
+        Step("Head E", 0.0), Step("", 720.0, kind="paths", turns=2),
+        Step("Continue onto Riverwalk", 127.0), Step("", 105.0, kind="paths", turns=1),
+        Step("Continue onto Riverwalk", 136.0), Step("", 400.0, kind="paths", turns=1)]
+
+
+def test_what_is_only_crossed_is_not_followed() -> None:
+    """A walk along Southwark Street crosses a side street every hundred metres: on the map each
+    crossing is a few metres without a name, and sometimes a few of the other street."""
+    assert told([("Southwark Street", 152.0, 270.0), ("", 10.0, 270.0), ("Southwark Street", 55.0, 270.0),
+                 ("", 7.0, 270.0), ("Bridge Road", 2.0, 0.0), ("", 17.0, 270.0), ("Bridge Road", 3.0, 0.0),
+                 ("Southwark Street", 56.0, 270.0)]) == [Step("Head W on Southwark Street", 302.0)]
+    # Followed for longer, it is a street of the way (and a longer path is a path).
+    assert [step.text for step in told([("Southwark Street", 152.0, 270.0), ("Bridge Road", 40.0, 0.0),
+                                        ("Southwark Street", 55.0, 270.0), ("", 50.0, 270.0)])] == [
+        "Head W on Southwark Street", "Turn right onto Bridge Road", "Turn left onto Southwark Street", ""]
+
+
+def test_the_names_of_streets_as_the_map_writes_them() -> None:
+    assert [step.text for step in told([("US 31;BL I 196", 300.0, 0.0), ("5;7", 300.0, 0.0),  # (two platforms)
+                                        ("Straße des 17. Juni", 300.0, 90.0), ("13", 300.0, 90.0)])] == [
+        "Head N on US 31 / BL I 196", "", "Turn right onto Straße des 17. Juni", ""]
+
+
+def test_a_long_direct_way_is_summed_up_like_any_other() -> None:
+    route = maps.read_direct(direct_way([(f"Street {at}", 100.0 + at, 90.0 * (at % 2)) for at in range(60)]), "walk")
+    assert route is not None and len(route.steps) <= maps.MAX_LINES and route.more_steps > 30
+    assert [step.text for step in route.steps[:2]] == ["Head N on Street 0", "Turn right onto Street 1"]
+    assert route.via == "" and sum(step.metres for step in route.steps) == pytest.approx(route.metres)
+
+
+def test_a_line_is_read_as_far_as_it_can_be() -> None:
+    known = [(38.5, -120.2), (40.7, -120.95), (43.252, -126.453)]  # (the example in Google's own guide)
+    assert maps._line_of({"points": "_p~iF~ps|U_ulLnnqC_mqNvxq`@", "precision": 5}) == known
+    assert maps._line_of(polyline(known, 7)) == known
+    assert maps._line_of({"points": "_p~iF~ps|U_ulLnnqC_mqNvx", "precision": 5}) == known[:2]  # (cut off)
+    assert maps._line_of({"points": "_p~iF~ps|U_ulL\n", "precision": 5}) == known[:1]
+    assert maps._line_of({"points": "_p~iF~ps|U" + "~" * 500, "precision": 5}) == known[:1]
+    assert maps._line_of(polyline([(10.0, 10.0), (95.0, 10.0), (11.0, 11.0)])) == [(10.0, 10.0)]  # (off the globe)
+    for nothing in (None, "x", {}, {"points": 5, "precision": 6}, {"points": "_p~iF~ps|U"},
+                    {"points": "_p~iF~ps|U", "precision": "5"}, {"points": "", "precision": 6}):
+        assert maps._line_of(nothing) == []
+
+
+@pytest.mark.parametrize("line", [None, 5, {"points": "~~~~", "precision": 6}, polyline([(41.0, -87.0)])])
+def test_a_way_whose_lines_cannot_be_read_still_has_its_streets(line: object) -> None:
+    answer = direct_way([("First Street", 300.0, 0.0), ("Second Street", 200.0, 90.0), ("", 90.0, 0.0), ("", 20.0, 90.0)])
+    for step in answer["direct"][0]["legs"][0]["steps"]:
+        step["polyline"] = line
+    route = maps.read_direct(answer, "walk")
+    assert route is not None and route.steps == [
+        Step("Start on First Street", 300.0), Step("Continue onto Second Street", 200.0),
+        Step("", 110.0, kind="paths", turns=1)]
+
+
+@pytest.mark.parametrize("answer", [
+    None, [], "x", {}, {"direct": None}, {"direct": []}, {"direct": ["walk"]}, {"direct": [{}]},
+    {"direct": [{"duration": 60, "legs": []}]}, {"direct": [{"duration": 60, "legs": "WALK"}]},
+    {"direct": [{"duration": "long", "legs": [{"mode": "WALK", "distance": 100.0, "steps": []}]}]},
+    {"direct": [{"duration": 0, "legs": [{"mode": "WALK", "distance": 100.0, "steps": []}]}]},
+    {"direct": [{"duration": 60, "legs": [{"mode": "WALK", "distance": -100.0, "steps": []}]}]},
+    {"direct": [{"duration": 60, "legs": [{"mode": "WALK", "distance": 1e300, "steps": []}]}]},
+    {"direct": [{"duration": 60, "legs": [{"mode": "CAR", "distance": 100.0, "steps": []}]}]},
+])
+def test_an_answer_without_a_direct_way_is_none(answer: object) -> None:
+    assert maps.read_direct(answer, "walk") is None
+
+
+def test_a_direct_way_without_steps_still_has_its_length() -> None:
+    bare = {"direct": [{"duration": 60, "legs": [{"mode": "WALK", "distance": 100.0, "steps": "none"}, "junk"]}]}
+    assert maps.read_direct(bare, "walk") == Route(mode="walk", metres=100.0, seconds=60.0, service="transitous")
+
+
+# -- a way that takes a ferry, and the one that takes none --------------------------
+
+RIVER_TAXI = "Michigan Avenue - Ogilvie/Union"
+
+
+def by_boat(seconds: float, *, mode: str = "walk", name: str = RIVER_TAXI) -> dict[str, Any]:
+    """The router's answer for a way of 4.5 km, a part of it on a boat."""
+    return osrm_route([osrm_step("depart", name="South Canal Street", bearing_after=0),
+                       osrm_step("notification", "straight", name, 1_642.0, mode="ferry", duration=1_314.0),
+                       osrm_step("turn", "left", "East Grand Avenue", 2_720.0), osrm_step("arrive", metres=0.0)],
+                      metres=4_462.0, seconds=seconds, summary="")
+
+
+async def test_a_walk_goes_on_land_when_that_takes_no_longer_than_the_boat() -> None:
+    """The router for walkers takes a boat as lightly as a street. From Union Station in Chicago to
+    Navy Pier it put people on a river taxi: 60 minutes, where the walk takes 54."""
+    web = FakeNet().on("https://routing.openstreetmap.de/", by_boat(3_570.0))
+    web.on(PLAN_URL, direct_way([("South Canal Street", 900.0, 0.0), ("East Grand Avenue", 2_992.0, 90.0)], seconds=3_251))
+    service = Maps(fetcher(web))
+    boat = await service.route(HERE, WRIGLEY, "walk")
+    assert [step.text for step in boat.crossings] == [RIVER_TAXI] and boat.other is None
+    walk = await service.on_land(boat, HERE, WRIGLEY)
+    assert (walk.service, walk.metres, walk.seconds, walk.crossings) == ("transitous", 3_892.0, 3_251.0, [])
+    assert walk.other == boat and [step.text for step in walk.steps] == [
+        "Head N on South Canal Street", "Turn right onto East Grand Avenue"]
+    (request,) = web.to("api.transitous.org")
+    assert request["query"]["directModes"] == "WALK" and request["query"]["fromPlace"] == "41.87810,-87.62980"
+
+
+@pytest.mark.parametrize(("mode", "boat", "land", "on_land"), [
+    # Up to twenty minutes longer is no longer than waiting for the boat.
+    ("walk", 600.0, 1_800, True), ("bike", 600.0, 1_800, True), ("walk", 600.0, 1_801, False),
+    # Up to an hour longer, when it is not two and a half times as long: walking is what was asked for.
+    ("walk", 1_500.0, 3_750, True), ("walk", 1_500.0, 3_751, False), ("bike", 3_000.0, 6_600, True),
+    ("walk", 3_000.0, 6_601, False),
+    # Amsterdam: five minutes across the water, three hours around it.
+    ("walk", 900.0, 10_611, False),
+])
+async def test_which_of_the_two_ways_is_told(mode: str, boat: float, land: int, on_land: bool) -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", by_boat(boat))
+    web.on(PLAN_URL, direct_way([("Example Road", 5_000.0, 0.0)], mode=mode.upper(), seconds=land))
+    service = Maps(fetcher(web))
+    first = await service.route(HERE, WRIGLEY, mode)
+    route = await service.on_land(first, HERE, WRIGLEY)
+    assert route.other is not None and bool(route.crossings) != on_land and bool(route.other.crossings) == on_land
+    assert {route.seconds, route.other.seconds} == {boat, float(land)}
+
+
+@pytest.mark.parametrize("answer", [{"direct": [], "itineraries": []}, (503, ""), (429, ""), "no JSON", offline])
+async def test_a_way_with_a_ferry_stays_when_nobody_knows_another(answer: Any) -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", by_boat(1_500.0)).on(PLAN_URL, answer)
+    service = Maps(fetcher(web))
+    boat = await service.route(HERE, WRIGLEY, "walk")
+    assert await service.on_land(boat, HERE, WRIGLEY) is boat and boat.other is None
+
+
+async def test_a_way_without_a_ferry_asks_nobody_for_another() -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", osrm_route([osrm_step("depart", name="A")]))
+    service = Maps(fetcher(web))
+    for mode in ("walk", "drive"):
+        route = await service.route(HERE, WRIGLEY, mode)
+        assert await service.on_land(route, HERE, WRIGLEY) is route
+    assert len(web.requests) == 2
+
+
+def with_others(*ways: dict[str, Any]) -> dict[str, Any]:
+    """The router's answer when it was asked for other ways too."""
+    return {"code": "Ok", "routes": [way["routes"][0] for way in ways]}
+
+
+async def test_by_car_the_same_router_is_asked_for_its_other_ways() -> None:
+    around = osrm_route([osrm_step("depart", name="Shore Road")], metres=90_000.0, seconds=5_900.0)
+    longer = osrm_route([osrm_step("depart", name="Hill Road")], metres=99_000.0, seconds=6_900.0)
+    ferry = by_boat(4_600.0, name="Bay Ferry")
+    web = FakeNet().on("https://routing.openstreetmap.de/", ferry)
+    web.on("https://routing.openstreetmap.de/", with_others(ferry, by_boat(5_000.0, name="Night Ferry"), longer, around),
+           alternatives="3")
+    service = Maps(fetcher(web))
+    boat = await service.route(HERE, WRIGLEY)
+    route = await service.on_land(boat, HERE, WRIGLEY)
+    # 22 minutes longer by road: the way with the ferry stays, and the quickest one without goes with it.
+    assert (route.seconds, route.service) == (4_600.0, "osrm") and [step.text for step in route.crossings] == ["Bay Ferry"]
+    assert route.other is not None and (route.other.seconds, route.other.service) == (5_900.0, "osrm")
+    assert web.to("api.transitous.org") == [] and [r["query"].get("alternatives") for r in web.requests] == [None, "3"]
+    # A quarter of an hour longer: nobody wants to wait for a boat for that.
+    web.on("https://routing.openstreetmap.de/", with_others(ferry, osrm_route([osrm_step("depart", name="Shore Road")],
+                                                                              seconds=5_500.0)), alternatives="3")
+    route = await Maps(fetcher(web)).on_land(boat, HERE, WRIGLEY)
+    assert (route.seconds, route.crossings, route.other) == (5_500.0, [], boat)
+
+
+@pytest.mark.parametrize("answer", [
+    (400, {"code": "InvalidOptions", "message": "x"}), (503, ""), {"code": "Ok", "routes": "none"},
+    {"code": "Ok", "routes": ["fast", {}, None]},
+])
+async def test_by_car_the_ferry_stays_when_the_router_gives_no_other_way(answer: Any) -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", by_boat(4_600.0))
+    web.on("https://routing.openstreetmap.de/", answer, alternatives="3")
+    service = Maps(fetcher(web))
+    boat = await service.route(HERE, WRIGLEY)
+    assert await service.on_land(boat, HERE, WRIGLEY) is boat
+    only = FakeNet().on("https://routing.openstreetmap.de/", by_boat(4_600.0))  # (every way takes the ferry)
+    assert await Maps(fetcher(only)).on_land(boat, HERE, WRIGLEY) is boat
+
+
+async def test_the_router_that_answered_is_the_one_that_is_asked_again() -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", (503, ""))
+    web.on("https://router.project-osrm.org/", by_boat(4_600.0))
+    web.on("https://router.project-osrm.org/", with_others(osrm_route([osrm_step("depart", name="Shore Road")],
+                                                                      seconds=4_700.0)), alternatives="3")
+    service = Maps(fetcher(web))
+    route = await service.on_land(await service.route(HERE, WRIGLEY), HERE, WRIGLEY)
+    assert (route.service, route.seconds) == ("osrm-demo", 4_700.0) and len(web.requests) == 3

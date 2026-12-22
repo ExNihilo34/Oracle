@@ -1309,6 +1309,199 @@ async def test_the_other_tools_say_it_too() -> None:
     assert inside(there).split("\n")[1] == ABROAD.format(country="Ukraine")
 
 
+# -- a name that several places have ------------------------------------------------
+
+NAPLES = Place(name="Naples", lat=40.8522, lon=14.2681, region="Campania", country="Italy", country_code="IT",
+               timezone="Europe/Rome", others=("Naples, Florida, United States",))
+SEVERAL = ("(The name can mean more than one place. {this} Naples, Campania, Italy; if Naples, Florida, United States "
+           "was meant, its full name will find it.)")
+
+
+async def test_the_weather_names_the_other_place_that_can_be_meant() -> None:
+    """"The weather in Naples", asked in Chicago: Italy's or Florida's? The words can't tell, so
+    the answer says whose weather it is and which name finds the other."""
+    world = _weather_world()
+    world.places["naples"] = NAPLES
+    lines = inside(await run_live(GetWeatherTool, live_kit(world), {"place": "Naples"})).split("\n")
+    assert lines[0].startswith("Weather for Naples, Campania, Italy (from Open-Meteo; ")
+    assert lines[1] == SEVERAL.format(this="This is the weather in") and lines[2].startswith("Now: ")
+    world.places["naples"] = replace(NAPLES, name="Portland", region="Oregon", country="United States", others=(
+        "Portland, Maine, United States", "Portland, Victoria, Australia", "Portland, Texas, United States"))
+    lines = inside(await run_live(GetWeatherTool, live_kit(world), {"place": "Naples"})).split("\n")
+    assert lines[1] == (
+        "(The name can mean more than one place. This is the weather in Portland, Oregon, United States; if Portland, "
+        "Maine, United States or Portland, Victoria, Australia or Portland, Texas, United States was meant, its full "
+        "name will find it.)")
+
+
+async def test_places_and_the_time_name_it_too() -> None:
+    world = _places_world()
+    world.places["naples"] = NAPLES
+    near = await run_live(FindPlacesTool, live_kit(world), {"what": "coffee", "near": "Naples"})
+    assert inside(near).split("\n")[1] == SEVERAL.format(this="These are around the center of")
+    world.spots = Nearby(spots=[], radius_km=30.0, words="sauna")
+    nothing = await run_live(FindPlacesTool, live_kit(world), {"what": "sauna", "near": "Naples"})
+    assert nothing.text.endswith("it is not on the map. " + SEVERAL.format(this="The search was around the center of"))
+    # A name that no shop nearby has, and that the map knows as a place somewhere else.
+    far = await run_live(FindPlacesTool, live_kit(world), {"what": "Naples"})
+    assert inside(far).split("\n")[2] == SEVERAL.format(this="This is")
+    clock = await run_live(GetTimeTool, live_kit(world), {"place": "Naples"})
+    assert inside(clock).split("\n")[1] == SEVERAL.format(this="This is the time in")
+
+
+async def test_directions_name_it_for_either_end() -> None:
+    world = _route_world()
+    world.places["naples"] = NAPLES
+    there = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Naples", "from": "Paris"})
+    assert inside(there).split("\n")[1] == SEVERAL.format(this="The route goes to")
+    back = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Paris", "from": "Naples"})
+    assert inside(back).split("\n")[1] == SEVERAL.format(this="The route starts in")
+
+
+# -- no way to the place a name stands for ------------------------------------------
+
+PARIS_TEXAS = Place(name="Paris", lat=33.6609, lon=-95.5555, region="Texas", country="United States", country_code="US",
+                    timezone="America/Chicago", source="open-meteo")
+PARIS_KENTUCKY = replace(PARIS_TEXAS, lat=38.2098, lon=-84.253, region="Kentucky")
+NO_WAY = LiveError("notfound", "osrm")
+
+
+def _only(*reachable: Place, way: Any = DRIVE) -> Any:
+    """Routes that lead to (or from) these places alone."""
+    return lambda origin, destination, _mode: way if {id(origin), id(destination)} & {id(p) for p in reachable} else NO_WAY
+
+
+async def test_a_town_of_the_same_name_that_a_road_leads_to_is_found() -> None:
+    """"Drive to Paris", asked in the United States: no road leads to France."""
+    world = _route_world(_only(PARIS_TEXAS))
+    world.same_name["paris"] = [PARIS_TEXAS]
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Paris"})
+    assert inside(result).split("\n")[:3] == [
+        "By car from Chicago, Illinois, United States to Paris, Texas, United States (OpenStreetMap routing)",
+        f"(There is no way by car to {PLACE_PARIS.label()}. This is the way to Paris, Texas, United States, another "
+        "place of that name.)",
+        "Distance: 5.7 mi. Time: about 14 min without traffic."]
+    assert inside(result).split("\n")[-1] == "- Arrive at Paris." and result.summary == "5.7 mi · 14 min"
+    assert result.sources[0]["url"].endswith("&route=41.8781,-87.6298%3B33.6609,-95.5555")
+    assert world.calls("namesakes") == [("Paris", PLACE_PARIS, PLACE_CHICAGO), ("", PLACE_CHICAGO, PLACE_PARIS)]
+    # The way back starts there.
+    back = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "Paris", "to": "home"})
+    assert inside(back).split("\n")[:2] == [
+        "By car from Paris, Texas, United States to Chicago, Illinois, United States (OpenStreetMap routing)",
+        f"(There is no way by car from {PLACE_PARIS.label()}. This is the way from Paris, Texas, United States, "
+        "another place of that name.)"]
+    walk = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Paris", "mode": "walk"})
+    assert inside(walk).split("\n")[1].startswith("(There is no way on foot to Paris")
+
+
+async def test_the_nearest_town_of_the_name_is_tried_first_and_two_at_the_most() -> None:
+    world = _route_world(_only(PARIS_TEXAS))
+    world.same_name["paris"] = [PARIS_TEXAS, PARIS_KENTUCKY]
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Paris"})
+    assert [call[1] for call in world.calls("route")] == [PLACE_PARIS, PARIS_KENTUCKY, PARIS_TEXAS]
+    assert "to Paris, Texas, United States" in inside(result).split("\n")[0]
+    # Either end can be the one that was taken wrong: the shorter way is the likelier one.
+    london = replace(PARIS_KENTUCKY, name="London", lat=37.129, lon=-84.083)
+    world = _route_world(_only(london))
+    world.same_name = {"paris": [PARIS_KENTUCKY], "london": [london]}
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "Paris", "to": "London"})
+    assert [call[:2] for call in world.calls("route")] == [
+        (PLACE_PARIS, PLACE_LONDON), (PARIS_KENTUCKY, PLACE_LONDON), (PLACE_PARIS, london)]
+    assert "This is the way to London, Kentucky, United States" in inside(result)
+
+
+async def test_no_way_at_all_says_so_and_names_the_other_places() -> None:
+    world = _route_world(NO_WAY)
+    world.places["naples"] = NAPLES
+    world.same_name["naples"] = [replace(PARIS_TEXAS, name="Naples"), replace(PARIS_KENTUCKY, name="Naples"), PARIS_TEXAS]
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Naples"})
+    assert result.ok and result.summary == "No route" and len(world.calls("route")) == 3
+    assert result.text == (
+        "No way by car was found between Chicago, Illinois, United States and Naples, Campania, Italy. They may be on "
+        "different landmasses, or one of them is far from any road. " + SEVERAL.format(this="The search was for a way to"))
+    # A router that fails on the second question is no reason to give up what is known.
+    answers = iter([NO_WAY, LiveError("failed", "osrm")])
+    world.way = lambda *_call: next(answers)
+    again = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Naples"})
+    assert again.text == result.text
+
+
+# -- a way with a ferry, and the one without ----------------------------------------
+
+BOAT = Route(mode="walk", metres=4_462.0, seconds=3_570.0, service="osrm", steps=[
+    Step("Head N on South Canal Street", 100.0), Step("River Taxi", 1_642.0, kind="ferry", seconds=1_314.0),
+    Step("Turn left onto East Grand Avenue", 2_720.0)], crossing_metres=1_642.0, crossing_seconds=1_314.0)
+LAND = Route(mode="walk", metres=3_892.0, seconds=3_251.0, service="transitous", via="East Grand Avenue", steps=[
+    Step("Head N on South Canal Street", 900.0), Step("Turn right onto East Grand Avenue", 2_992.0)])
+WALKS = {"from": "Union Station", "to": "Wrigley Field", "mode": "walk"}
+
+
+async def test_a_walk_on_land_is_told_instead_of_the_boat() -> None:
+    world = _route_world(BOAT)
+    world.land = replace(LAND, other=BOAT)
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), WALKS)
+    assert inside(result).split("\n") == [
+        "On foot from Union Station, Chicago, US to Wrigley Field, Chicago, Illinois, United States (Transitous, from "
+        "OpenStreetMap)",
+        "Distance: 2.4 mi. Time: about 54 min.",
+        "Along: East Grand Avenue.",
+        "- Head N on South Canal Street (0.6 mi)",
+        "- Turn right onto East Grand Avenue (1.9 mi)",
+        "- Arrive at Wrigley Field.",
+    ]  # (the boat takes longer: it is not worth a word)
+    assert world.calls("on_land") == [(BOAT, UNION, PLACE_WRIGLEY)]
+    # The page is one that shows the way on land: the usual router's would show the boat.
+    assert "engine=fossgis_valhalla_foot&route=41.8787,-87.6403%3B" in result.sources[0]["url"]
+
+
+async def test_a_boat_that_saves_time_is_named_beside_the_walk() -> None:
+    world = _route_world(BOAT)
+    quick = replace(BOAT, seconds=2_600.0)
+    world.land = replace(LAND, other=quick)
+    lines = inside(await run_live(GetDirectionsTool, live_kit(world, exact=True), WALKS)).split("\n")
+    assert lines[2] == ("(There is also a way that takes a ferry: River Taxi. It is 2.8 mi long and takes about 43 min, "
+                        "plus the wait to board. Sailing times and the fare are not known.)")
+    world.land = replace(LAND, other=replace(BOAT, seconds=LAND.seconds - 599))  # (less than ten minutes)
+    lines = inside(await run_live(GetDirectionsTool, live_kit(world, exact=True), WALKS)).split("\n")
+    assert lines[2] == "Along: East Grand Avenue."
+
+
+async def test_a_way_that_needs_its_ferry_says_how_far_it_is_without() -> None:
+    world = _route_world(BOAT)
+    around = replace(LAND, metres=12_768.0, seconds=10_611.0)
+    world.land = replace(BOAT, other=around)
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), WALKS)
+    lines = inside(result).split("\n")
+    assert lines[0].endswith("(OpenStreetMap routing)") and lines[2] == (
+        "(This way takes a ferry: River Taxi. That is 1.0 mi and about 22 min of the totals above. Sailing times, the "
+        "wait to board and the fare are not known. Without it the way is 7.9 mi long and takes about 2 h 57 min.)")
+    assert "engine=fossgis_osrm_foot&" in result.sources[0]["url"]
+    twice = replace(BOAT, steps=[*BOAT.steps, Step("Night Boat", 100.0, kind="ferry")], other=around)
+    world.land = twice
+    lines = inside(await run_live(GetDirectionsTool, live_kit(world, exact=True), WALKS)).split("\n")
+    assert "takes 2 ferries: River Taxi; Night Boat." in lines[2] and " Without them the way is 7.9 mi long" in lines[2]
+
+
+@pytest.mark.parametrize(("mode", "engine"), [("drive", "car"), ("walk", "foot"), ("bike", "bicycle")])
+async def test_the_page_of_a_way_that_the_usual_router_does_not_give(mode: str, engine: str) -> None:
+    world = _route_world(replace(BOAT, mode=mode))
+    world.land = replace(LAND, mode=mode, service="osrm", other=BOAT)
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {**WALKS, "mode": mode})
+    assert f"engine=fossgis_valhalla_{engine}&" in result.sources[0]["url"]
+    # Transitous answers for a router that is down: its page would not open either.
+    world = _route_world(replace(LAND, mode=mode))
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {**WALKS, "mode": mode})
+    assert f"engine=fossgis_valhalla_{engine}&" in result.sources[0]["url"] and world.calls("on_land") == []
+
+
+async def test_a_call_that_took_long_already_looks_for_no_other_way(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The whole call has forty seconds. An answer in hand is not put at risk for a better one."""
+    monkeypatch.setattr(lt, "LAND_SECONDS", -1.0)
+    world = _route_world(BOAT)
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), WALKS)
+    assert world.calls("on_land") == [] and "takes a ferry: River Taxi" in inside(result)
+
+
 FERRY_LINE = "Portsmouth (UK) - Cherbourg-en-Cotentin (F)"
 
 

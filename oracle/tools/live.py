@@ -577,7 +577,11 @@ def _place_note(place: Place, this: str, other: str = "name a town for another p
 
     A postal code was asked for that the user's own country does not have, and another country
     does (``Place.not_in``): the answer is for that one, and a mistyped code is likelier than a
-    question about a village on the other side of the world."""
+    question about a village on the other side of the world.
+
+    The name can mean another place just as well (``Place.others``: Naples in Italy, Naples in
+    Florida). The words alone can't tell which one the person has in mind, so the answer says
+    which one it is for, and the full name that finds the other."""
     if place.not_in and place.postcode:
         code, country = _name(place.postcode, 16), _name(place.country or place.country_code, 60)
         if geo_mod.with_article(country) != country:
@@ -586,7 +590,9 @@ def _place_note(place: Place, this: str, other: str = "name a town for another p
                 "another place was meant, the name of its town will find it.)")
     sort = geo_mod.whole(place)
     if not sort:
-        return ""
+        others = " or ".join(_name(name, 80) for name in place.others[:3])
+        return (f"(The name can mean more than one place. {this} {_label(place, 80)}; if {others} was meant, its full "
+                "name will find it.)") if others else ""
     if place.kind == "country":
         return (f"({geo_mod.with_article(_name(place.name, 60))} is a whole country or region, not one town. This "
                 f"is for one point in the middle of it; {other}.)")
@@ -964,7 +970,7 @@ class FindPlacesTool(_LiveTool):
             elsewhere = None if found.kind else await self._elsewhere(what, centre)
             if elsewhere is None:
                 note = _place_note(centre, "The search was around the center of")
-                return self._nothing(nothing + (f" {clean_name(note, 300)}" if note else ""), "Nothing found")
+                return self._nothing(nothing + (f" {clean_name(note, 480)}" if note else ""), "Nothing found")
             return self._far(elsewhere, centre, asked, where, origin, units, found.radius_km, ctx)
         # What is called just what was asked for comes first (``Nearby.exact``), and each group
         # the nearest first. Around Times Square a row of hotels named after Central Park stands
@@ -1066,6 +1072,9 @@ class FindPlacesTool(_LiveTool):
         lines = [f'No shop or sight called "{asked}" was found within {_distance(radius_km, units)} of {where}. '
                  "The map's best match for the name:",
                  f"[{cite}] {_label(place, 100)}, {way}" + (f": {detail}." if detail else ".")]
+        note = _place_note(place, "This is")
+        if note:
+            lines.append(note)
         closing = _ELSEWHERE_CLOSE.format(origin=origin)
         body = _fit(lines, ctx.budget_chars - len(closing) - 120)
         return _finish(body, closing, sources, cite, f"{_distance(km, units)} away · OpenStreetMap")
@@ -1088,6 +1097,10 @@ _FLIGHT = frozenset({"flight", "fly", "plane", "flying", "airplane", "by plane"}
 _MODE_WORDS = {"drive": "By car", "walk": "On foot", "bike": "By bike"}
 _MODE_HOW = {"drive": "by car", "walk": "on foot", "bike": "by bike"}
 _MODE_ENGINES = {"drive": "fossgis_osrm_car", "walk": "fossgis_osrm_foot", "bike": "fossgis_osrm_bike"}
+# The page of a way that OpenStreetMap's usual router would not give (it would show the ferry).
+_LAND_ENGINES = {"drive": "fossgis_valhalla_car", "walk": "fossgis_valhalla_foot", "bike": "fossgis_valhalla_bicycle"}
+LAND_SECONDS = 24.0  # a call that has taken this long already asks nobody for a way without a ferry
+FERRY_SAVES = 10 * 60.0  # a ferry that saves less than this is not worth a word when the way without it is told
 
 
 def _mode_of(args: dict) -> tuple[str, bool]:
@@ -1177,6 +1190,27 @@ def _crossing_words(crossings: list[maps_mod.Step]) -> str:
     return " and ".join(parts)
 
 
+def _ferry_note(route: maps_mod.Route, units: Units) -> str:
+    """The line about the ferries and car trains of a way: the ones it takes, with the way that
+    takes none (``Route.other``), or the ones it could take. "": there is nothing to say."""
+    other = route.other
+    crossings = route.crossings or (other.crossings if other is not None else [])
+    if not crossings:
+        return ""
+    names = "; ".join(dict.fromkeys(_name(step.text, 80) for step in crossings if step.text))
+    which = f"{_crossing_words(crossings)}{': ' + names if names else ''}"
+    if not route.crossings:
+        if other is None or route.seconds - other.seconds < FERRY_SAVES:
+            return ""
+        return (f"(There is also a way that takes {which}. It is {_distance(other.metres / 1000, units)} long and takes "
+                f"about {_duration(other.seconds)}, plus the wait to board. Sailing times and the fare are not known.)")
+    without = (f" Without {'it' if len(crossings) == 1 else 'them'} the way is {_distance(other.metres / 1000, units)} "
+               f"long and takes about {_duration(other.seconds)}.") if other is not None else ""
+    return (f"(This way takes {which}. That is {_distance(route.crossing_metres / 1000, units)} and about "
+            f"{_duration(route.crossing_seconds)} of the totals above. Sailing times, the wait to board and the fare "
+            f"are not known.{without})")
+
+
 def _step_line(step: maps_mod.Step, units: Units) -> str:
     """One line of a route (see ``maps.Step`` for the kinds)."""
     far = _distance(step.metres / 1000, units)
@@ -1218,8 +1252,39 @@ class GetDirectionsTool(_LiveTool):
         detail = (f"{start} to {to}" if start and not geo_mod.is_here(start) else f"to {to}") if to else ""
         return ("Got directions" if done else "Getting directions"), clean_name(detail, 120)
 
+    @staticmethod
+    def _no_way(text: str, origin: Place, destination: Place) -> str:
+        """The reply when there is no way, with what is to know about the two places it was looked
+        for between (a state, or a name that several places have, may have been taken wrong)."""
+        notes = (_place_note(origin, "The search was for a way from"),
+                 _place_note(destination, "The search was for a way to"))
+        return " ".join([text, *(clean_name(note, 480) for note in notes if note)])
+
+    async def _to_namesake(self, start: str, to: str, origin: Place, destination: Place,
+                           mode: str) -> tuple[str, Place, Place, maps_mod.Route] | None:
+        """No way leads from the one place to the other. Is there one when a name is taken for
+        another town that has it? ("Paris", asked for in Dallas: France is across an ocean, and
+        there is a Paris in Texas.) (What to say about it, the two ends, the way), or None."""
+        geo = self.kit.live.geo
+        tries = [("to", destination, origin, town) for town in await geo.namesakes(to, destination, origin)]
+        tries += [("from", origin, town, destination) for town in await geo.namesakes(start, origin, destination)]
+        tries.sort(key=lambda each: geo_mod.haversine_km(each[2].lat, each[2].lon, each[3].lat, each[3].lon))
+        for word, gone, begin, end in tries[:2]:
+            try:
+                route = await self.kit.live.maps.route(begin, end, mode)
+            except LiveError as exc:
+                if exc.kind == "notfound":
+                    continue
+                return None
+            taken = end if word == "to" else begin
+            return (f"(There is no way {_MODE_HOW[mode]} {word} {_label(gone, 80)}. This is the way {word} "
+                    f"{_label(taken, 80)}, another place of that name.)", begin, end, route)
+        return None
+
     async def _run(self, args: dict, ctx: ToolContext) -> ToolResult:
         kit = self.kit
+        clock = asyncio.get_running_loop().time
+        began = clock()
         to, start = self._ends(args)
         home = bool(to) and geo_mod.is_here(to)  # ("from the airport to here": the way to the user)
         if not to or (home and geo_mod.is_here(start)):
@@ -1244,17 +1309,27 @@ class GetDirectionsTool(_LiveTool):
                               summary="The same place")
         if mode == "transit":
             return await self._transit(args, origin, destination, a, b, home, first if self._rough(own) else None, ctx)
+        elsewhere = ""
         try:
             route = await kit.live.maps.route(origin, destination, mode)
         except LiveError as exc:
             if exc.kind != "notfound":
                 raise
-            return ToolResult(text=MSG_NO_ROUTE.format(mode=_MODE_HOW[mode], origin=clean_name(a, 80),
-                                                       destination=clean_name(b, 80)), summary="No route")
+            found = await self._to_namesake(start, to, origin, destination, mode)
+            if found is None:
+                none = MSG_NO_ROUTE.format(mode=_MODE_HOW[mode], origin=clean_name(a, 80), destination=clean_name(b, 80))
+                return ToolResult(text=self._no_way(none, origin, destination), summary="No route")
+            elsewhere, origin, destination, route = found
+            a, b = _label(origin, 80), _label(destination, 80)
+        if route.crossings and clock() - began < LAND_SECONDS:
+            route = await kit.live.maps.on_land(route, origin, destination)
         units = kit.unit_set()
-        lines = [f"{_MODE_WORDS[mode]} from {a} to {b} (OpenStreetMap routing)"]
+        whose = "Transitous, from OpenStreetMap" if route.service == "transitous" else "OpenStreetMap routing"
+        lines = [f"{_MODE_WORDS[mode]} from {a} to {b} ({whose})"]
         if flight:
             lines.append("(Oracle has no flight schedules. This is the way by car.)")
+        if elsewhere:
+            lines.append(elsewhere)
         if self._rough(own):
             lines.append(f"(Oracle knows the user's place only roughly, so the route {'ends' if home else 'starts'} "
                          f"at the center of {_name(first.town(), 60)}. "
@@ -1276,13 +1351,9 @@ class GetDirectionsTool(_LiveTool):
             lines.append(f"With the traffic right now (Google Maps): about {_duration(traffic.seconds)}, "
                          f"{_distance(traffic.metres / 1000, units)}"
                          f"{' by ' + _name(traffic.via, 80) if traffic.via else ''}.")
-        crossings = route.crossings
-        if crossings:
-            names = "; ".join(dict.fromkeys(_name(step.text, 80) for step in crossings if step.text))
-            lines.append(f"(This way takes {_crossing_words(crossings)}{': ' + names if names else ''}. That is "
-                         f"{_distance(route.crossing_metres / 1000, units)} and about "
-                         f"{_duration(route.crossing_seconds)} of the totals above. Sailing times, the wait to "
-                         "board and the fare are not known.)")
+        ferries = _ferry_note(route, units)
+        if ferries:
+            lines.append(ferries)
         if route.unnamed_metres > 0 and route.unnamed_metres >= route.metres / 2:
             crow = geo_mod.haversine_km(origin.lat, origin.lon, destination.lat, destination.lon)
             way = geo_mod.compass(geo_mod.bearing(origin.lat, origin.lon, destination.lat, destination.lon))
@@ -1296,8 +1367,9 @@ class GetDirectionsTool(_LiveTool):
         if route.steps:
             lines.append(f"- Arrive at {_name(destination.name or b, 80)}.")
         sources = _Sources(ctx)
-        page = (f"https://www.openstreetmap.org/directions?engine={_MODE_ENGINES[mode]}&route="
-                f"{origin.lat:.4f}%2C{origin.lon:.4f}%3B{destination.lat:.4f}%2C{destination.lon:.4f}")
+        usual = route.service != "transitous" and (route.other is None or bool(route.crossings))
+        page = (f"https://www.openstreetmap.org/directions?engine={(_MODE_ENGINES if usual else _LAND_ENGINES)[mode]}"
+                f"&route={origin.lat:.4f}%2C{origin.lon:.4f}%3B{destination.lat:.4f}%2C{destination.lon:.4f}")
         cite = sources.add(page, f"Route to {clean_name(destination.name or b, 70)}")
         closing = _TRAFFIC_CLOSE if traffic is not None else _ROUTE_CLOSE
         body = _fit(lines, ctx.budget_chars - len(closing) - 120)
@@ -1332,8 +1404,8 @@ class GetDirectionsTool(_LiveTool):
         page = ("https://www.google.com/maps/dir/?api=1&travelmode=transit&origin="
                 f"{origin.lat:.5f}%2C{origin.lon:.5f}&destination={destination.lat:.5f}%2C{destination.lon:.5f}")
         if not trips:
-            return ToolResult(text=MSG_NO_TRANSIT.format(origin=clean_name(a, 80), destination=clean_name(b, 80),
-                                                         when=said), summary="No connection found")
+            none = MSG_NO_TRANSIT.format(origin=clean_name(a, 80), destination=clean_name(b, 80), when=said)
+            return ToolResult(text=self._no_way(none, origin, destination), summary="No connection found")
         units = kit.unit_set()
         service = "Google Maps" if trips[0].service == gmaps_mod.SERVICE else "Transitous"
         zone = geo_mod.zone(trips[0].zone) or zone

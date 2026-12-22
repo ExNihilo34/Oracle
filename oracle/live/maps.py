@@ -20,21 +20,27 @@
   Germany; for a car also OSRM's own). A stretch on a ferry or a car train is a step of its
   own. Turns along ways without a name (on foot in a city, nearly every sidewalk) are folded
   into one step that says how far they lead. Of a long way the start, the end, every crossing
-  and the longest stretches are kept, and what lies between them is counted.
+  and the longest stretches are kept, and what lies between them is counted. When none of the
+  routers answers, the way on foot or by bike comes from Transitous.
+* ``Maps.on_land(route, origin, destination)``: a way that takes a ferry, weighed against the
+  one that takes none. The router for walkers takes a boat as lightly as a street: it sends
+  people along a river on a river taxi that needs longer than the walk.
 
 OpenStreetMap is made by volunteers: it has no ratings or reviews, opening hours can be
 missing or old, and a new shop may not be there yet. The tool says so.
 
 What leaves the PC for a search nearby: the point, rounded to about a hundred metres, and
-either the kind's tag ("amenity=cafe") or the words that were asked for.
+either the kind's tag ("amenity=cafe") or the words that were asked for. For a route: its two
+ends.
 
-Dependency rule: this module imports the standard library, ``oracle.live.net`` and
-``oracle.live.geo``.
+Dependency rule: this module imports the standard library, ``oracle.live.net``,
+``oracle.live.geo`` and (for Transitous) ``oracle.live.transit``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import re
 from collections.abc import Awaitable
@@ -43,6 +49,7 @@ from typing import Any
 
 from oracle.live.geo import Place, _box, _norm, _number, _on_earth, _one_line, bearing, compass, haversine_km
 from oracle.live.net import Fetcher, LiveError
+from oracle.live.transit import PLAN_URL, rows
 
 __all__ = ["MODES", "Maps", "Nearby", "Plan", "Route", "Spot", "Step", "plan_of"]
 
@@ -56,6 +63,13 @@ ROUTERS = {  # mode -> (service id, address) in the order they are tried
     "walk": (("osrm", "https://routing.openstreetmap.de/routed-foot/route/v1/driving/"),),
 }
 MODES = tuple(ROUTERS)
+# Transitous knows the way without a timetable too, and it takes no boat for one that has none.
+# (By car it is not asked: it takes too little time for city streets, and half a minute to find
+# out that there is no way.)
+DIRECT = {"bike": "BIKE", "walk": "WALK"}  # mode -> its word for it
+DIRECT_URL = f"{PLAN_URL}?transitModes="  # (no kind of vehicle at all: it needn't look at timetables)
+DIRECT_SECONDS = 6 * 60 * 60  # the longest such way that is asked for (it looks for none longer than that)
+DIRECT_TIMEOUT = 12.0
 PLACES_TTL = 30 * 60.0
 ROUTE_TTL = 30 * 60.0
 WIDE_KM = 50.0  # how far around the point places are looked for
@@ -73,6 +87,17 @@ MAX_LINES = 20  # lines of a long route: the turns that are told and the lines t
 EDGE_STEPS = 3  # of a long route: this many turns at its start and at its end are always told
 SHORT_PATHS_M = 40.0  # turns without a street name that together are shorter than this are a crossing
 CROSSINGS = ("ferry", "train")  # OSRM's ``mode`` of a step that is not driven
+# A way that takes no ferry is told instead of the one that does when it takes this much longer at
+# the most (a boat has to be waited for and paid, and the router knows neither) ...
+LONGER_SECONDS = 20 * 60.0
+# ... and on foot or by bike, which is what was asked for, up to this much and this many times as long.
+FAR_LONGER_SECONDS, TIMES_LONGER = 60 * 60.0, 2.5
+# Reading the turns off the lines of a direct way (metres and degrees)
+STREET_M = 25.0  # a street that is followed for less than this is only crossed
+REACH_M = 30.0  # the direction in which a street is taken or left is that of this much of it
+CORNER_M = 8.0  # the same for the corners of a path
+SLIGHT, SHARP, CORNER = 60.0, 135.0, 45.0
+STRAIGHT = 30.0
 
 
 @dataclass(frozen=True)
@@ -488,6 +513,9 @@ class Route:
     crossing_metres: float = 0.0  # of the way: on ferries and car trains
     crossing_seconds: float = 0.0
     unnamed_metres: float = 0.0  # of the way: along ways without a name (the "paths" lines together)
+    # From ``Maps.on_land``: the way without a ferry when this one takes one, or the way with a
+    # ferry when this one takes none. None: there is no other, or it was not looked for.
+    other: Route | None = None
 
     @property
     def crossings(self) -> list[Step]:
@@ -708,7 +736,58 @@ class Maps:
             last = LiveError("notfound" if code in ("NoRoute", "NoSegment") else "failed", service_id)
             if last.kind == "notfound":
                 break
-        raise last or LiveError("failed")
+        last = last or LiveError("failed")
+        if mode in DIRECT and last.kind not in ("notfound", "offline"):
+            with contextlib.suppress(LiveError):  # (then it is the router's own trouble that is told)
+                return await self._direct(origin, destination, mode)
+        raise last
+
+    async def on_land(self, route: Route, origin: Place, destination: Place) -> Route:
+        """The way to tell when ``route`` takes a ferry or a car train, with the other way in
+        ``Route.other``. On foot and by bike the way that takes none is told unless it is far
+        longer; by car only when it takes hardly longer. ``route`` itself when it takes no
+        ferry, when there is no way without one, and when nobody can be asked."""
+        if not route.crossings:
+            return route
+        try:
+            dry = await (self._direct(origin, destination, route.mode) if route.mode in DIRECT
+                         else self._beside(route, origin, destination))
+        except LiveError:
+            return route
+        if dry is None:
+            return route
+        longer = dry.seconds - route.seconds
+        if longer <= LONGER_SECONDS or (route.mode in DIRECT and longer <= FAR_LONGER_SECONDS
+                                        and dry.seconds <= TIMES_LONGER * route.seconds):
+            return replace(dry, other=route)
+        return replace(route, other=dry)
+
+    async def _direct(self, origin: Place, destination: Place, mode: str) -> Route:
+        """The way on foot or by bike from Transitous. Raises ``LiveError`` ("notfound": it has none)."""
+        obj = await self._net.get_json("transitous", DIRECT_URL, ttl=ROUTE_TTL, timeout=DIRECT_TIMEOUT, params={
+            "fromPlace": f"{origin.lat:.5f},{origin.lon:.5f}", "toPlace": f"{destination.lat:.5f},{destination.lon:.5f}",
+            "directModes": DIRECT[mode], "maxDirectTime": DIRECT_SECONDS, "numItineraries": 1})
+        route = read_direct(obj, mode)
+        if route is None:
+            raise LiveError("notfound", "transitous")
+        route.service = "transitous"
+        return route
+
+    async def _beside(self, route: Route, origin: Place, destination: Place) -> Route | None:
+        """The quickest of the router's other ways that takes no ferry (None: it gives none; it only
+        gives ways that are nearly as quick as the first)."""
+        base = dict(ROUTERS[route.mode]).get(route.service)
+        if base is None:
+            return None
+        points = f"{origin.lon:.5f},{origin.lat:.5f};{destination.lon:.5f},{destination.lat:.5f}"
+        obj = await self._net.get_json(route.service, base + points, ttl=ROUTE_TTL, ok=(200, 400), timeout=DIRECT_TIMEOUT,
+                                       params={"overview": "false", "steps": "true", "alternatives": "3"})
+        dry = [other for other in read_routes(obj, route.mode) if not other.crossings]
+        if not dry:
+            return None
+        best = min(dry, key=lambda other: other.seconds)
+        best.service = route.service
+        return best
 
 
 def _photon_spots(obj: object, lat: float, lon: float, *, kind: str = "") -> list[Spot]:
@@ -995,12 +1074,20 @@ def _chosen(steps: list[Step]) -> list[Step]:
 
 
 def read_route(obj: object, mode: str) -> Route | None:
-    """An OSRM route answer (``steps=true``). None when it holds no route."""
-    if not isinstance(obj, dict) or obj.get("code") != "Ok":
-        return None
-    routes = obj.get("routes")
-    first = routes[0] if isinstance(routes, list) and routes and isinstance(routes[0], dict) else None
-    if first is None:
+    """The way in an OSRM route answer (``steps=true``). None when it holds no route."""
+    routes = obj.get("routes") if isinstance(obj, dict) and obj.get("code") == "Ok" else None
+    return _osrm_route(routes[0], mode) if isinstance(routes, list) and routes else None
+
+
+def read_routes(obj: object, mode: str) -> list[Route]:
+    """Every way in an OSRM route answer that was asked for other ways as well."""
+    routes = obj.get("routes") if isinstance(obj, dict) and obj.get("code") == "Ok" else None
+    found = (_osrm_route(row, mode) for row in (routes[:8] if isinstance(routes, list) else ()))
+    return [route for route in found if route is not None]
+
+
+def _osrm_route(first: object, mode: str) -> Route | None:
+    if not isinstance(first, dict):
         return None
     metres, seconds = _number(first.get("distance")), _number(first.get("duration"))
     if metres is None or seconds is None or metres < 0 or seconds < 0:
@@ -1054,5 +1141,149 @@ def read_route(obj: object, mode: str) -> Route | None:
         told = _folded(told, nameless)
         route.unnamed_metres = sum(step.metres for step in told if step.kind == "paths")
     route.steps = _chosen(told)
+    route.more_steps = sum(step.turns for step in route.steps if step.kind == "gap")
+    return route
+
+
+# ---------------------------------------------------------------------------
+# A direct way of Transitous
+# ---------------------------------------------------------------------------
+# It comes in the pieces the map is drawn in (two hundred for a walk of four kilometres), each with
+# the street's name, its length and its line, and without a word about turns. So the pieces of one
+# street are put together, and the turns are read off the lines.
+
+_Line = list[tuple[float, float]]
+MAX_PIECES = 6_000
+MAX_LETTERS = 20_000  # of the line of one piece
+
+
+@dataclass
+class _Stretch:
+    """What is followed under one name, or along ways without any."""
+
+    name: str
+    metres: float
+    line: _Line
+    corners: int = 0  # turns on the way along it
+
+
+def _line_of(shape: object) -> _Line:
+    """The points of a piece: Google's "encoded polyline", as far as it can be read."""
+    letters = shape.get("points") if isinstance(shape, dict) else None
+    precision = shape.get("precision") if isinstance(shape, dict) else None
+    if not isinstance(letters, str) or precision not in (5, 6, 7):
+        return []
+    line: _Line = []
+    spot, axis, value, shift = [0, 0], 0, 0, 0
+    for letter in letters[:MAX_LETTERS]:
+        bits = ord(letter) - 63
+        if not 0 <= bits < 64 or shift > 40:
+            break
+        value |= (bits & 31) << shift
+        shift += 5
+        if bits >= 32:  # (more of the same number follows)
+            continue
+        spot[axis] += ~(value >> 1) if value & 1 else value >> 1
+        value = shift = 0
+        axis = 1 - axis
+        if axis == 0:
+            lat, lon = spot[0] / 10**precision, spot[1] / 10**precision
+            if not _on_earth(lat, lon):
+                break
+            line.append((lat, lon))
+    return line
+
+
+def _leaves(line: _Line, reach: float) -> float | None:
+    """The direction in which a line starts, taken over its first ``reach`` metres (None: a dot)."""
+    if len(line) < 2:
+        return None
+    far = next((spot for spot in line[1:] if haversine_km(*line[0], *spot) * 1000 >= reach), line[-1])
+    return bearing(*line[0], *far) if haversine_km(*line[0], *far) * 1000 >= 1.0 else None
+
+
+def _turned(before: _Line, after: _Line, reach: float) -> float | None:
+    """How far the way turns between two lines: -90 is a left turn, 90 a right one."""
+    back, on = _leaves(before[::-1], reach), _leaves(after, reach)
+    return None if back is None or on is None else (on - back) % 360 - 180  # (``back`` looks the other way)
+
+
+def _onto(before: _Stretch, street: _Stretch) -> str:
+    """"Turn left onto West Example Street", as the lines of the two show it."""
+    turned = _turned(before.line, street.line, REACH_M)
+    if turned is None or abs(turned) < STRAIGHT:
+        return f"Continue onto {street.name}"
+    side = "left" if turned < 0 else "right"
+    how = "slightly " if abs(turned) < SLIGHT else "sharp " if abs(turned) > SHARP else ""
+    return f"Turn {how}{side} onto {street.name}"
+
+
+def _stretches(steps: list[dict]) -> list[_Stretch]:
+    """The pieces of a direct way, put together by the street they follow. A few metres of another
+    street, or of none, are the crossing of a side street: the street goes on."""
+    parts: list[_Stretch] = []
+    for step in steps[:MAX_PIECES]:
+        name = re.sub(r"\s*;\s*", " / ", _one_line(step.get("streetName"), 80))
+        if not any(letter.isalpha() for letter in name):
+            name = ""  # ("5;7": the numbers of two platforms)
+        metres, line = max(0.0, _number(step.get("distance")) or 0.0), _line_of(step.get("polyline"))
+        last = parts[-1] if parts else None
+        if last is None or last.name != name:
+            parts.append(_Stretch(name, metres, line))
+            continue
+        turned = _turned(last.line, line, CORNER_M)
+        last.corners += turned is not None and abs(turned) >= CORNER
+        last.metres += metres
+        last.line += line
+    joined: list[_Stretch] = []
+    for part in parts:
+        if part.name and part.metres < STREET_M:
+            part.name = ""
+        if joined and not part.name and not joined[-1].name:
+            joined[-1].metres += part.metres
+            joined[-1].line += part.line
+            joined[-1].corners += part.corners + 1
+        else:
+            joined.append(part)
+    out: list[_Stretch] = []
+    for part in joined:
+        if out and not part.name and part.metres < SHORT_PATHS_M:
+            out[-1].metres += part.metres  # (its line is not the street's)
+        elif out and part.name == out[-1].name:
+            out[-1].metres += part.metres
+            out[-1].line += part.line
+        else:
+            out.append(part)
+    if len(out) > 1 and not out[0].name and out[0].metres < 2 * SHORT_PATHS_M:
+        out[1].metres += out.pop(0).metres  # (from the door to the first street)
+    return out
+
+
+def read_direct(obj: object, mode: str) -> Route | None:
+    """The way without a timetable in an answer of Transitous (``directModes``); None when it has none."""
+    way = next(iter(rows(obj.get("direct")) if isinstance(obj, dict) else ()), {})
+    legs = rows(way.get("legs"))
+    seconds = _number(way.get("duration")) or 0.0
+    metres = sum(max(0.0, _number(leg.get("distance")) or 0.0) for leg in legs)
+    if not 0 < seconds < 1e7 or not 0 < metres < 4.1e7 or all(leg.get("mode") != DIRECT.get(mode) for leg in legs):
+        return None
+    streets = _stretches([step for leg in legs for step in rows(leg.get("steps"))])
+    told: list[Step] = []
+    named: dict[str, float] = {}
+    for at, street in enumerate(streets):
+        if at == 0:
+            way_out = _leaves(street.line, REACH_M)
+            words = f"Head {compass(way_out)}" if way_out is not None else "Start"
+            told.append(Step(f"{words} on {street.name}", street.metres) if street.name else Step(words, 0.0))
+        elif street.name:
+            told.append(Step(_onto(streets[at - 1], street), street.metres))
+        if street.name:
+            named[street.name] = named.get(street.name, 0.0) + street.metres
+        else:
+            told.append(Step("", street.metres, kind="paths", turns=max(1, street.corners)))
+    main = sorted(named, key=lambda name: -named[name])[:3]
+    route = Route(mode=mode, metres=metres, seconds=seconds, service="transitous", steps=_chosen(told),
+                  via=", ".join(name for name in named if name in main and named[name] >= metres / 10)[:160],
+                  unnamed_metres=sum(step.metres for step in told if step.kind == "paths"))
     route.more_steps = sum(step.turns for step in route.steps if step.kind == "gap")
     return route
