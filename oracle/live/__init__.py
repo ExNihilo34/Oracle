@@ -12,13 +12,15 @@ the services that publish the facts and hand the model the numbers:
   keeps the user's place.
 * ``oracle.live.weather``: the weather now and the forecast, air quality and official warnings.
 * ``oracle.live.maps``: places nearby and routes (OpenStreetMap).
+* ``oracle.live.transit``: buses, trains and ferries with their times (Oracle 3.6).
+* ``oracle.live.gmaps``: Google Maps, only with the owner's own key (Oracle 3.6).
 * ``oracle.live.money``: exchange rates, cryptocurrency and market prices.
 * ``oracle.live.sports``: scores, schedules and standings.
 * ``oracle.live.news``: headlines.
 * ``oracle.live.region``: the country this computer is set to (no network).
 
-``Live`` puts them together for the app. None of these services needs a key or an account,
-and each request carries Oracle's honest User-Agent. What the model sees of all this is in
+``Live`` puts them together for the app. None of these services but Google Maps needs a key or
+an account, and each request carries Oracle's honest User-Agent. What the model sees of all this is in
 ``oracle.tools.live``; nothing here writes prompt text.
 
 Dependency rule: the modules of this package import the standard library, aiohttp,
@@ -35,6 +37,7 @@ from oracle.live.net import Fetcher, LiveError
 from oracle.live.news import News
 from oracle.live.region import pc_region
 from oracle.live.sports import Sports
+from oracle.live.transit import Transit
 from oracle.live.weather import WeatherService
 
 __all__ = ["Fetcher", "Geo", "Live", "LiveError", "Locator", "Place", "pc_region"]
@@ -50,6 +53,7 @@ class Live:
         self.geo = Geo(self.net)
         self.weather = WeatherService(self.net)
         self.maps = Maps(self.net)
+        self.transit = Transit(self.net)
         self.money = Money(self.net)
         self.sports = Sports(self.net)
         self.news = News(self.net)

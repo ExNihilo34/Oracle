@@ -1040,6 +1040,17 @@ on them. All new files are in `sw.js`'s `SHELL`.
   `--t-panel` (`.msg.is-entering`, removed when the animation ends). Opening a chat draws it at
   once, and nothing moves under `prefers-reduced-motion`.
 
+## Oracle 3.6: Google
+
+Shown only when `Status.features` has `"google"`. `ui/googlestate.js` is the pure part (words,
+which step of the setup comes next, usage lines; `tests/web/googlestate.test.mjs`), `ui/google.js`
+draws **Settings → Tools → Google**: the file, **Sign in**, one switch each for Gmail, Calendar and
+Drive, and the Maps key (a password box that is emptied after saving; the page never gets the key
+back). On another device it is words, not controls. Both files are in `sw.js`'s `SHELL`.
+
+* **Steps** of kind `mail`, `calendar` and `drive` have icons. A question with `askOnce` shows
+  **Allow** and **Don’t allow** only, and its text as plain wrapped lines in place of a diff.
+
 ## Oracle 3.4: live information
 
 Shown only when `Status.features` has `"live"` (`liveSupported` in `ui/livestate.js`, the pure

@@ -31,7 +31,7 @@ the project's instructions stay, its files are not used. When it may not, the re
 one with the gate's notice.
 
 Dependency rule: this module imports ``oracle.tools`` (and its ``prompt``, ``web``, ``files``,
-``folders``, ``own`` and ``live``), ``oracle.projects``, ``oracle.websearch``, ``oracle.screen``, ``oracle.llamasrv`` (types
+``folders``, ``own``, ``live`` and ``google``), ``oracle.projects``, ``oracle.websearch``, ``oracle.screen``, ``oracle.llamasrv`` (types
 only), ``oracle.config`` (types only) and ``oracle.schema``; nothing imports it but ``oracle.app``.
 """
 
@@ -64,6 +64,7 @@ from oracle.tools.files import ReadFileTool, SearchFilesTool
 from oracle.tools.folders import PER_TOOL as FOLDER_PER_TOOL
 from oracle.tools.folders import make_folder_tools
 from oracle.tools.live import CORE_TOOLS as LIVE_CORE_TOOLS
+from oracle.tools.google import PER_TOOL as GOOGLE_PER_TOOL
 from oracle.tools.live import PER_TOOL as LIVE_PER_TOOL
 from oracle.tools.own import PER_TOOL as OWN_PER_TOOL
 from oracle.tools.web import PageError, PageReader, PageText, ReadPageTool, WebSearchTool
@@ -486,6 +487,9 @@ class Toolkit:
         # doesn't know. Both set by the app; None: no live information at all.
         self.live: Callable[..., Sequence[Tool]] | None = None
         self.where: Callable[[], tuple[str, bool]] | None = None
+        # Oracle 3.6: google(chat) -> the Google tools for a reply in that chat (oracle.tools.google;
+        # none while nobody is signed in). Set by the app; None: none at all.
+        self.google: Callable[[Chat], Sequence[Tool]] | None = None
         self._web_seen: dict[str, str] = {}  # chat id -> tools.webBy at its last reply
         # (project id, version, model id, file name) -> the file text after the control-token check
         self._checked: OrderedDict[tuple[str, int, str, str], str] = OrderedDict()
@@ -669,11 +673,14 @@ class Toolkit:
         # and its context is large enough. (Not beside a forced test tool: its run stays short.)
         own: list[Tool] = []
         live: list[Tool] = []
+        google: list[Tool] = []
         if can_call and not seat and not chat.get("kind") and not wanted_tests and known_ctx >= OWN_MIN_CTX:
             own = self._own_tools(chat)
             live = self._live_tools(chat, web=web, from_pc=from_pc)
             if known_ctx < LIVE_FULL_CTX:
                 live = [t for t in live if t.spec.name in LIVE_CORE_TOOLS]
+            else:  # (ten more definitions, and mails and files are long: not in a small context)
+                google = self._google_tools(chat)
 
         block = project.block if project is not None else ""
         prefix = project.prefix if project is not None else ""
@@ -686,11 +693,13 @@ class Toolkit:
         house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock, away=away)
         own_only = own_offered = False
         live_names: set[str] = set()
+        google_names: set[str] = set()
         # With Oracle's own tools and the live tools first; when they don't fit beside the rest,
-        # with fewer of them: the live tools asked for most, then Oracle's own alone, then none.
+        # with fewer of them: the live tools asked for most, then none of those, then without Google, then
+        # Oracle's own alone, then none.
         core = [t for t in live if t.spec.name in LIVE_CORE_TOOLS]
         trials: list[list[Tool]] = []
-        for extra in (own + live, own + core, own, []):
+        for extra in (own + live + google, own + core + google, own + google, own + live, own + core, own, []):
             if extra not in trials:
                 trials.append(extra)
         for extra in trials:
@@ -702,8 +711,9 @@ class Toolkit:
                                       remember_tool=any(t.spec.name == "remember" for t in extra), away=away)
             names = [t.spec.name for t in extra]
             section = texts.tools_section(today=self._today(), web=web, screen=False, folders=folders_on,
-                                          own=[n for n in names if n not in LIVE_PER_TOOL],
-                                          live=[n for n in names if n in LIVE_PER_TOOL])
+                                          own=[n for n in names if n in OWN_PER_TOOL],
+                                          live=[n for n in names if n in LIVE_PER_TOOL],
+                                          google=[n for n in names if n in GOOGLE_PER_TOOL])
             trial = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, section, trial_house),
                                                            [t.spec for t in offered]),
                                   user=user, tools_on=True, plain=only and project is None,
@@ -711,6 +721,7 @@ class Toolkit:
             if trial.tools_fit:
                 budget, tools, house, own_only, own_offered = trial, offered, trial_house, only, bool(extra)
                 live_names = {n for n in names if n in LIVE_PER_TOOL}
+                google_names = {n for n in names if n in GOOGLE_PER_TOOL}
                 system_text = "\n\n".join(part for part in (block, section) if part)
                 break
             if not extra and tools:  # (the tools the chat was switched on for don't fit)
@@ -757,6 +768,8 @@ class Toolkit:
                 plan.per_tool.update(OWN_PER_TOOL)
             if live_names:
                 plan.per_tool.update({name: LIVE_PER_TOOL[name] for name in live_names})
+            if google_names:
+                plan.per_tool.update({name: GOOGLE_PER_TOOL[name] for name in google_names})
             if own_only:
                 # An ordinary reply that may use Oracle's own tools: the model's own sampling, and
                 # as much time and text as a reply without tools gets.
@@ -798,6 +811,16 @@ class Toolkit:
             return [t for t in self.live(chat, web=web, from_pc=from_pc) if t is not None]
         except Exception:  # noqa: BLE001 - the reply goes on without them
             log.exception("Preparing the live tools failed")
+            return []
+
+    def _google_tools(self, chat: Chat) -> list[Tool]:
+        """The Google tools for a reply in this chat (``self.google``; [] when there are none)."""
+        if self.google is None:
+            return []
+        try:
+            return [t for t in self.google(chat) if t is not None]
+        except Exception:  # noqa: BLE001 - the reply goes on without them
+            log.exception("Preparing the Google tools failed")
             return []
 
     def _whereabouts(self, chat: Chat, *, away: bool) -> str:

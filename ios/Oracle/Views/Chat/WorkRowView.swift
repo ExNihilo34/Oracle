@@ -292,8 +292,13 @@ private struct StepLine: View {
         if step.kind == "code" {
             codeParts
         } else if !diff.isEmpty && status == "waiting" {
-            DiffView(diff: step.diff)
-                .padding(.leading, 26)
+            if step.askOnce {
+                AskTextView(diff: step.diff)
+                    .padding(.leading, 26)
+            } else {
+                DiffView(diff: step.diff)
+                    .padding(.leading, 26)
+            }
         } else if !diff.isEmpty && status == "done" {
             DisclosureGroup {
                 DiffView(diff: step.diff)
@@ -377,6 +382,27 @@ private struct CodeTextView: View {
 
 /// A change in a file as the PC shows it (a unified diff): added lines in the accent colour,
 /// removed ones in the danger colour. Plain text only; it scrolls sideways for long lines.
+/// All of an email, an event or a file the person is asked about (Oracle 3.6): words to read, so the
+/// lines wrap and the whole text can be scrolled to its end.
+private struct AskTextView: View {
+    let diff: String
+
+    var body: some View {
+        ScrollView(.vertical) {
+            Text(verbatim: StepMerge.askText(diff))
+                .font(.footnote)
+                .foregroundStyle(Theme.text)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Theme.Space.sm)
+        }
+        .frame(maxHeight: 320)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Theme.codeBg, in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous).strokeBorder(Theme.border))
+    }
+}
+
 private struct DiffView: View {
     let diff: String
 

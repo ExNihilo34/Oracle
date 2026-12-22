@@ -20,6 +20,7 @@ import { refreshModels, unloadModel, reloadModel, sortedModels, machineOf, short
 import { remindersSettings } from './reminders.js';
 import { ownSupported } from './ownstate.js';
 import { liveSettings } from './live.js';
+import { googleSettings } from './google.js';
 import { onPC, canManageDevice, reachableFromOtherDevices, remoteConflictView, PC_ONLY_NOTE, PC_ONLY_SETTINGS } from './access.js';
 import { openApiKeyDialog } from './apikey.js';
 import { downloadSlot, downloadState } from './downloads.js';
@@ -1743,7 +1744,8 @@ function toolsPage(ctx) {
     row({ label: 'Artifacts', desc: 'Pages, documents and programs the model writes open beside the chat, where you can preview, edit and download them.', control: settingSwitch('artifacts', 'Artifacts') }),
   ]) : null;
   const live = liveSettings(ctx, { row, group, selectControl, settingSwitch, pcOnlyNote, saveSettings, hostWord });
-  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services, live, artifacts, ...ownToolsSettings(ctx), screen);
+  const google = googleSettings(ctx, { row, group, settingSwitch, pcOnlyNote, hostWord });
+  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services, live, google, artifacts, ...ownToolsSettings(ctx), screen);
 }
 
 // Oracle's own tools (Oracle 2.6): on in every ordinary chat, no switch in the chat itself.

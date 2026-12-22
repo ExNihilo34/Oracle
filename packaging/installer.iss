@@ -1,10 +1,10 @@
 ; Inno Setup script for Oracle (per-user install, no admin rights needed).
 ; Build after PyInstaller, from the repository root:
-;   iscc /DAppVersion=3.5.1 packaging\installer.iss
+;   iscc /DAppVersion=3.6.0 packaging\installer.iss
 ; Output: dist\Oracle-Setup-v<version>.exe
 
 #ifndef AppVersion
-  #define AppVersion "3.5.1"
+  #define AppVersion "3.6.0"
 #endif
 
 [Setup]

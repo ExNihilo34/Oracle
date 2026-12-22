@@ -143,6 +143,13 @@ struct ToolStep: Decodable, Equatable, Identifiable {
             return "trophy"
         case "news":
             return "newspaper"
+        // Google (Oracle 3.6).
+        case "mail":
+            return "envelope"
+        case "calendar":
+            return "calendar"
+        case "drive":
+            return "externaldrive"
         default:
             return "wrench.and.screwdriver"
         }

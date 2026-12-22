@@ -14,6 +14,7 @@ Just ask, the way you would ask a person. There is no switch per chat.
 | **The weather** | "Do I need an umbrella tomorrow?", "weather in Tokyo this week" | Now, the next hours and up to ten days; official warnings in the United States; air quality |
 | **Places** | "a pharmacy near me", "sushi near Wrigley Field", "where is the nearest Costco?" | Up to eight places, the nearest first, with address, distance and direction, and opening hours, phone and website when the map has them. When you ask for a place by its name, the one called exactly that comes before places that only have the words in their name |
 | **Directions** | "how long is the drive to O'Hare?", "walk from Union Station to Navy Pier" | Distance, time and the turns, by car, on foot or by bike. A ferry on the way is named, with how long the crossing takes |
+| **Public transit** (3.6) | "best transit route to Wrigley Field", "train to the airport, arriving by 5 pm" | Up to four connections: when to leave, the walk to the stop, the bus, train or ferry with its line and direction, where to change, when you arrive |
 | **The time** | "what time is it in Sydney?" | The date and time there, and how far ahead or behind that is |
 | **Currency** | "what is 250 dollars in yen?", "1 bitcoin in euros" | The amount at today's reference rate; cryptocurrencies at the price right now |
 | **Prices** | "Apple's share price", "how is the S&P 500 doing?", "price of gold" | The price, the change today, the day's range (shares can be up to 15 minutes behind) |
@@ -98,7 +99,7 @@ device may change this one.
 ## What leaves your computer
 
 Your chats stay on your computer. A lookup goes straight from the computer that runs Oracle to
-the service that answers it. There is no account and no key, and nothing passes through a
+the service that answers it. There is no account and no key (unless you add one of your own for Google), and nothing passes through a
 server of Oracle's (there is none). A lookup sends only what it needs. Like any website you
 open, each service also sees your internet address. None of what is asked is written to
 Oracle's log.
@@ -111,6 +112,8 @@ Oracle's log.
 | The name of the town at a point (for coordinates you type) | The point, rounded to about a kilometer | OpenStreetMap's search, Photon, BigDataCloud |
 | Places nearby | What to look for (the kind of place, or the name you asked for) and a point rounded to about 100 meters | OpenStreetMap's search, Photon |
 | Directions | The start and the end as exact points | [OSRM](https://project-osrm.org), run by the OpenStreetMap community in Germany; OSRM's own demo server when that one doesn't answer |
+| Public transit | The start and the end as exact points, and the time you asked for | [Transitous](https://transitous.org), a free service run by volunteers. The timetables come from the transit agencies ([its sources](https://transitous.org/sources/)) |
+| Places and directions with **your own Google Maps key** (only when you have added one) | The words you look for and a point; or the start, the end and the time | Google Maps, before the services above ([GOOGLE.md](GOOGLE.md#google-maps-key)) |
 | The time somewhere | The words of the place (the time itself is worked out on your computer) | The place search above |
 | Currency | The two currency codes | [Frankfurter](https://frankfurter.dev) (European Central Bank rates), ExchangeRate-API; for cryptocurrencies Coinbase, CoinGecko |
 | Prices | The ticker symbol, or the name you asked for ("apple") | Yahoo Finance; for cryptocurrencies Coinbase |
@@ -151,14 +154,21 @@ These can only be changed on the computer that runs Oracle, not from a phone.
 ## Honest limits
 
 * **The map is OpenStreetMap**, made by volunteers. It has no ratings or reviews, and opening
-  hours can be missing or out of date. Distances to places are straight lines. Places are
+  hours can be missing or out of date. (With a [Google Maps key](GOOGLE.md#google-maps-key) of
+  your own, places come with Google's ratings and hours.) Distances to places are straight lines. Places are
   looked for up to about 50 kilometers (30 miles) around the point. When there is no place of
   the kind you asked for that close (a pharmacy in the middle of a national park), Oracle
   looks up to about 150 kilometers (93 miles) out and says that these are the nearest ones
   further away. A place you ask for by its name is looked for within the 50 kilometers.
 * **"The best sushi" is not something the map knows.** Oracle can find places of a kind, and
   pick out the ones whose name or tags say sushi, vegan or open 24 hours. It can't rank them.
-* **Directions know nothing about traffic**, closed roads or public transport.
+* **Directions by car know nothing about traffic** or closed roads, unless you add a
+  [Google Maps key](GOOGLE.md#google-maps-key).
+* **Public transit is only as good as the timetables.** Transitous covers many cities and
+  countries, not all of them; where an agency publishes live times, delays are included. Oracle
+  knows no fares there. Gaps can be odd: in December 2026 it knew the subway to JFK's Howard Beach
+  station but not the AirTrain, so "to JFK airport" found nothing. Naming a station nearby helps. Check the agency's own app before a trip that matters, and note that
+  flights are not covered at all.
 * **Walking and cycling directions in big cities can have few street names.** Where the map
   draws sidewalks and paths as lines of their own, without names, Oracle tells the distance,
   the time, the named streets along the way and which way the destination lies, and says that

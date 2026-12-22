@@ -106,7 +106,7 @@ class RemoteStatus(TypedDict, total=False):
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
 FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk",
-            "messages", "council", "context", "folders", "ownTools", "lessons", "live")
+            "messages", "council", "context", "folders", "ownTools", "lessons", "live", "google")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -987,6 +987,21 @@ class LiveStatus(TypedDict, total=False):
     unitsNow: str  # the units in use: "°F and miles" | "°C and kilometers" | "°C and miles"
 
 
+class GoogleStatus(TypedDict, total=False):
+    """GET /api/google/status and the answer of every POST /api/google/... (Oracle 3.6). Holds no
+    secret: neither the client's, nor the sign-in's, nor the Google Maps key."""
+
+    client: bool  # the file from Google's console was added
+    signedIn: bool
+    email: str  # the account ("" while signed out)
+    waiting: bool  # Google's page is open and Oracle waits for its answer
+    problem: str  # why the last try to sign in did not work ("" = nothing to say)
+    allowed: dict[str, bool]  # "mail", "calendar", "drive": what was allowed on Google's page
+    mapsKey: bool  # there is a Google Maps key
+    mapsUsage: dict[str, dict[str, int]]  # "places", "routes" -> {"used", "limit"} of this month
+    url: str  # only in the answer of POST /api/google/signin: Google's page
+
+
 class ScreenCheck(TypedDict, total=False):
     """POST /api/screen/check ("Check this PC")."""
 
@@ -1114,6 +1129,10 @@ class Settings(TypedDict, total=False):
     location: Literal["auto", "manual", "off"]  # where the user is: found from the internet connection, set by hand, or not known
     locationPlace: str  # location "manual": a city, an address or a postal code (at most 120 characters)
     units: Literal["auto", "us", "metric"]  # "auto": by the country the user is in
+    # Google (Oracle 3.6): what chats may use of the account the owner signed in with; only the PC may change them
+    googleMail: bool  # read, write and organize Gmail (default True)
+    googleCalendar: bool  # read and change Google Calendar (default True)
+    googleDrive: bool  # read Google Drive and save files there (default True)
     # The Council (Oracle 2.3)
     council: bool  # the Council button in the message box (default True)
     councilLineups: dict[str, CouncilLineup]  # style -> its lineup (a PUT may send only some styles)
@@ -1385,6 +1404,16 @@ class Backend(Protocol):
         PC's own page asks (another device gets ``message`` in words that are right there)."""
     async def live_locate(self) -> LiveStatus:
         """Find where the user is again, now. PC-only in the gateway."""
+
+    # Google (Oracle 3.6; all but the status are PC-only in the gateway)
+    async def google_status(self) -> GoogleStatus: ...
+    async def google_client(self, text: str) -> GoogleStatus:
+        """Take the client file from Google's console. UserError 400 when it is another file."""
+    async def google_signin(self) -> GoogleStatus:
+        """Open Google's page on the PC and wait for its answer. UserError 409 without a client."""
+    async def google_signout(self) -> GoogleStatus: ...
+    async def google_maps_key(self, key: str) -> GoogleStatus:
+        """Keep a Google Maps key ("" removes it). UserError 400 when it can't be one."""
 
     # Screen control and the test report (all but stop_screen are PC-only in the gateway)
     async def stop_screen(self) -> None:

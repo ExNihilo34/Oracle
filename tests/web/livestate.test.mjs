@@ -166,7 +166,8 @@ test('the words name the computer Oracle runs on, and every service a lookup can
     'ipapi-is': 'ipapi.is',
     ifconfig: 'ifconfig.co', ipinfo: 'ipinfo.io', bigdatacloud: 'BigDataCloud', frankfurter: 'Frankfurter',
     'er-api': 'ExchangeRate-API', coinbase: 'Coinbase', coingecko: 'CoinGecko', yahoo: 'Yahoo Finance',
-    'yahoo-search': 'Yahoo Finance', espn: 'ESPN', 'bing-news': 'Bing News', 'google-news': 'Google News' };
+    'yahoo-search': 'Yahoo Finance', espn: 'ESPN', 'bing-news': 'Bing News', 'google-news': 'Google News',
+    transitous: 'Transitous', 'google-maps': 'Google Maps' };
   for (const id of ids) {
     assert.ok(named[id], `a new service (${id}) must be named in Settings and in this test`);
     assert.ok(T.services('PC').includes(named[id]), id);

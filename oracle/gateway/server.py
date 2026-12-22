@@ -172,6 +172,10 @@ PC_ONLY_SETTINGS = {
     "liveInfo": "Live information",
     "location": "Your location",
     "locationPlace": "Your location",
+    # Google (Oracle 3.6): what chats may use of the owner's account.
+    "googleMail": "Gmail in chats",
+    "googleCalendar": "Google Calendar in chats",
+    "googleDrive": "Google Drive in chats",
 }
 # Settings whose change waits for a click on the PC while screen control is switched on
 # (``Backend.confirm_native``; the value is what it is asked about). A script left behind in
@@ -209,6 +213,7 @@ MAX_SEARCH_QUERY = 200  # characters of GET /api/chats/search?q=
 MSG_REMINDER_GONE = "This reminder isn't in the list any more."
 MSG_PC_ONLY_WEB_TEST = "Web search can only be tested on the PC itself."
 MSG_PC_ONLY_LOCATE = "Your location can only be looked up from the PC itself."
+MSG_PC_ONLY_GOOGLE = "For your security, Google can only be set up on the PC itself."
 MSG_PC_ONLY_SCREEN = "For your security, screen control can only be set up and tested on the PC itself."
 MSG_PC_ONLY_SHOTS = "Screenshots of screen control can only be seen on the PC itself."
 MSG_PC_ONLY_SHOTS_DELETE = "Screenshots of screen control can only be deleted on the PC itself."
@@ -2060,6 +2065,30 @@ class _Api:
         _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_LOCATE)
         return json_response(await self.backend.live_locate())
 
+    # -- Google (Oracle 3.6) -------------------------------------------------
+
+    async def google_status(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.google_status())
+
+    async def google_client(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_GOOGLE)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        return json_response(await self.backend.google_client(body.get("client")))
+
+    async def google_signin(self, request: web.Request) -> web.Response:
+        # (Google's page opens on the PC, and answers to the PC.)
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_GOOGLE)
+        return json_response(await self.backend.google_signin())
+
+    async def google_signout(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_GOOGLE)
+        return json_response(await self.backend.google_signout())
+
+    async def google_maps_key(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_GOOGLE)
+        body = await read_json_object(request, MAX_JSON_BODY)
+        return json_response(await self.backend.google_maps_key(body.get("key")))
+
     # -- voice typing (Oracle 2.2) -----------------------------------------
     #
     # Every paired device may dictate and start the one-time download (a fixed program from
@@ -2463,6 +2492,11 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_post("/api/web/test", api.web_test)
     r.add_get("/api/live/status", api.live_status)
     r.add_post("/api/live/locate", api.live_locate)
+    r.add_get("/api/google/status", api.google_status)
+    r.add_post("/api/google/client", api.google_client)
+    r.add_post("/api/google/signin", api.google_signin)
+    r.add_post("/api/google/signout", api.google_signout)
+    r.add_post("/api/google/maps", api.google_maps_key)
 
     r.add_post("/api/screen/stop", api.stop_screen, name=ROUTE_SCREEN_STOP)
     r.add_post("/api/screen/check", api.screen_check)

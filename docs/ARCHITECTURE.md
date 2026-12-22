@@ -390,6 +390,28 @@ asking.
   `tzdata` for time zones). It is **not a sandbox**: the program can do what the person can,
   which is exactly why it is shown first and why the setting can only be switched on at the PC.
 
+## Google (3.6)
+
+Optional, and off until the owner sets it up (docs/GOOGLE.md). There is no server of Oracle's and
+no Google project of Oracle's: the owner makes an OAuth client of their own, so nobody else is
+between them and Google.
+
+* **Signing in** (`oracle/google.py`): Google's flow for desktop apps. The PC's browser opens
+  Google's page; the answer comes to a port on `127.0.0.1` that is open only while Oracle waits, and
+  counts only with the `state` Oracle made; the code is worth nothing without the PKCE
+  verifier. Oracle never sees the password.
+* **What is kept**: `google.json` in Oracle's data folder: the client, the refresh token and the
+  Maps key, encrypted with the person's Windows account (DPAPI) on Windows, readable by the
+  owner's account only elsewhere. No route, step or log line carries them. A request
+  goes to Google's own hosts only (`HOSTS`), checked before a token is attached.
+* **The tools** (`oracle/tools/google.py`): reading is free, every change asks. What the person
+  is shown is made from the same values as what is sent, with characters that can't be seen
+  taken out first, and the answer is good for that one time. A mail, an event or a file is outside
+  text: it reaches the model marked as such, and cannot send anything by itself, because the question
+  goes to the person, not to the model.
+* **Google Maps** (`oracle/live/gmaps.py`): with a key, places and routes are asked of Google first.
+  Oracle counts its requests and stops for the month below the number Google gives for free.
+
 ## Live information (3.4)
 
 A web search answers "what's the weather?" with whatever a result page happens to say, when
@@ -405,8 +427,8 @@ sent; docs/API.md ("Live information (3.4)") has the settings, the routes and th
 * **The services** (`oracle/live/`): Open-Meteo and the US National Weather Service (weather),
   OpenStreetMap's Nominatim and Photon (places and place names), Wikipedia (what a name by
   itself stands for: "Central Park", "Yosemite"), Zippopotam (a postal code's own point), OSRM
-  (routes), Frankfurter, ExchangeRate-API, Coinbase, CoinGecko and Yahoo Finance (money), ESPN
-  (scores), Bing News and Google News (headlines). None needs a key or an account. Each kind of
+  (routes), Transitous (public transit, 3.6), Frankfurter, ExchangeRate-API, Coinbase, CoinGecko
+  and Yahoo Finance (money), ESPN (scores), Bing News and Google News (headlines). None needs a key or an account. Each kind of
   lookup has a second service behind the first where one exists.
 * **One door** (`oracle/live/net.py`): every request goes through one `Fetcher` with a pause
   between requests, an hourly limit per service, a rest after a refusal and a short memory of

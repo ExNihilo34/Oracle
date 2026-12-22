@@ -60,6 +60,11 @@ says so and the reply gets its notice), "weather nowhere" (Oracle doesn't know w
 the step says what to do, no notice), "weather" (a lookup with a source) and "near me" (three
 places, a source each).
 
+Google (Oracle 3.6): Status lists "google"; GET /api/google/status and the PC-only POSTs under
+/api/google take the real client file and key checks of oracle.google and never ask Google: "Sign in"
+waits until /__preview/google says how it ended. The prompt "email Ann" writes an email, which is
+shown whole and waits for the answer.
+
 Thinking (the effort picker; docs/API.md "Thinking"): Status lists "effort" too. Gemma 4 12B offers
 Off / Low / Medium / High, Qwen 3.6 only Off / Low / High (a template with two trained levels),
 Llama 3.3 8B can't think (Status.model.thinking false: the picker says why), DeepSeek was never
@@ -171,6 +176,9 @@ Dev-only helpers for tests (all POST, except the two GETs above):
     /__preview/live?state=S             how finding where the "PC" is ends (Settings → Tools → Live
                                         information): found (Chicago), unsure (the connection points
                                         to another time zone than the clock), failed, or offline
+    /__preview/google?state=S           the Google account: in (signed in), partly (Drive was not
+                                        allowed), denied (the person said no on Google's page) or
+                                        none (as at first)
     /__preview/find?kind=K&seconds=N    how the search for models on the PC ends from now on: found
                                         (two folders), none, ollama (none, but Ollama has models),
                                         partial (found, but it ran out of time), busy (it can't
@@ -218,8 +226,8 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
 from oracle import persona as persona_mod  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.5.1"
-PREVIEW_NEXT_VERSION = "3.5.2"  # the newer release the preview's update check "finds"
+VERSION = "3.6.0"
+PREVIEW_NEXT_VERSION = "3.6.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -292,6 +300,9 @@ PC_ONLY_SETTINGS = {
     "liveInfo": "Live information",
     "location": "Your location",
     "locationPlace": "Your location",
+    "googleMail": "Gmail in chats",
+    "googleCalendar": "Google Calendar in chats",
+    "googleDrive": "Google Drive in chats",
     "lendMachine": "Lending this machine to your other machines",
     "machineName": "This machine's name",
     "lendMemory": "Lending this computer's memory",
@@ -2574,6 +2585,9 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
 # Oracle's own tools (Oracle 2.6): earlier chats, a program that asks first, reminders
 # ---------------------------------------------------------------------------
 
+MAIL_SHOWN = (" To: ann@example.org\n Subject: Lunch on Friday\n \n Hi Ann,\n \n are you free for lunch on Friday at noon? "
+              "I found a small place near the station that has good soup, and it would be nice to catch up before the "
+              "holidays.\n \n + one more is welcome\n \n Alex")
 OWN_CODE = "from datetime import date\n\ndays = (date(2026, 12, 25) - date(2026, 12, 11)).days\nprint(f\"{days} days until 25 December\")"
 OWN_CODE_OUTPUT = "14 days until 25 December"
 OWN_CODE_REPLY = "There are **14 days** until 25 December."
@@ -2658,7 +2672,8 @@ class OwnFake:
         # ("Remind me to water the plants..." is what the pretend microphone hears: not this one.)
         wants_reminder = "remind me" in low and "dentist" in low and self.settings.get("reminders") is not False
         wants_search = "earlier chat" in low and self.settings.get("chatSearch") is not False
-        if not (wants_code or wants_reminder or wants_search):
+        wants_mail = "email ann" in low
+        if not (wants_code or wants_reminder or wants_search or wants_mail):
             return False
         steps: dict[str, dict[str, Any]] = {}
 
@@ -2702,6 +2717,26 @@ class OwnFake:
                 step({**base, "status": "refused", "title": "Running a program",
                       "error": "You said no, so the program wasn't run."})
                 await say(OWN_CODE_DENIED_REPLY)
+        elif wants_mail:
+            base = {"id": "s1", "kind": "mail", "tool": "write_email", "title": "Writing an email",
+                    "detail": "Lunch on Friday", "diff": MAIL_SHOWN, "askOnce": True}
+            fut = asyncio.get_running_loop().create_future()
+            fut.ask_id = uuid.uuid4().hex[:16]
+            fut.once = True
+            self.folder_answers[(cid, "s1")] = fut
+            step({**base, "kind": "folder", "status": "waiting", "ask": "Send this email?", "askId": fut.ask_id})
+            try:
+                answer = await asyncio.wait_for(fut, 600)
+            except asyncio.TimeoutError:
+                answer = "timeout"
+            finally:
+                self.folder_answers.pop((cid, "s1"), None)
+            if answer in ("allow", "allow-all"):
+                step({**base, "status": "done", "title": "Wrote an email", "result": "Sent to ann@example.org"})
+                await say("Done. I sent Ann the invitation for lunch on Friday at noon.")
+            else:
+                step({**base, "status": "refused", "error": "You said no, so nothing was changed or sent."})
+                await say("Okay, I didn't send it. What should I change?")
         elif wants_reminder:
             base = {"id": "s1", "kind": "reminder", "tool": "set_reminder", "detail": "Call the dentist"}
             step({**base, "status": "running", "title": "Setting a reminder"})
@@ -2918,6 +2953,11 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.vc_runtime_ok = True
         self.find_kind, self.find_seconds = "found", FIND_SECONDS  # see /__preview/find
         self.web_state = "ok"  # see /__preview/web
+        # Oracle 3.6: the Google account of Settings → Tools (/__preview/google)
+        self.google: dict[str, Any] = {"client": False, "signedIn": False, "email": "", "waiting": False, "problem": "",
+                                       "allowed": {"mail": False, "calendar": False, "drive": False}, "mapsKey": False,
+                                       "mapsUsage": {"places": {"used": 0, "limit": 900},
+                                                     "routes": {"used": 0, "limit": 4500}}}
         self.live_state = "found"  # see /__preview/live
         self.live_looking_until = 0.0  # the "PC" is finding the place until then (time.monotonic)
         self.find_cancel = asyncio.Event()
@@ -2973,6 +3013,9 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "location": "auto",
             "locationPlace": "",
             "units": "auto",
+            "googleMail": True,  # Oracle 3.6 (oracle.google)
+            "googleCalendar": True,
+            "googleDrive": True,
             "artifacts": True,
             "memory": True,
             "memoryAuto": True,
@@ -3015,7 +3058,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
                          "talk", "messages", "council", "context", "folders", "ownTools", "lessons",
-                         "monitor", "reach", "live"]  # see /__preview/features
+                         "monitor", "reach", "live", "google"]  # see /__preview/features
         # Oracle 3.3 (oracle.reach): what the paired machines let this one use (/__preview/reach),
         # and the chats switched on for another machine's screen.
         self.reach_shared = False
@@ -4214,12 +4257,14 @@ def err(message: str, status: int = 400) -> web.Response:
 def create_app(fake: Fake) -> web.Application:
     from oracle import artifacts as real_artifacts
     from oracle import projects as real_projects
-    from oracle.gateway.server import ARTIFACT_CSP, MSG_PC_ONLY_LOCATE
+    from oracle.gateway.server import ARTIFACT_CSP, MSG_PC_ONLY_GOOGLE, MSG_PC_ONLY_LOCATE
+    from oracle import google as google_mod
+    from oracle.schema import UserError
     from oracle.artifacts import MSG_VERSION_GONE
     from oracle.gateway.server import download_headers
     from oracle.app import MSG_LOCATION_PLACE
     from oracle.config import CHOICES, clean_location_place
-    from oracle.schema import MSG_FILE_GONE, MSG_PROJECT_GONE, UserError
+    from oracle.schema import MSG_FILE_GONE, MSG_PROJECT_GONE
 
     routes = web.RouteTableDef()
 
@@ -5759,7 +5804,7 @@ def create_app(fake: Fake) -> web.Application:
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
         known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council", "folders",
-                 "ownTools", "lessons", "monitor", "reach", "live")
+                 "ownTools", "lessons", "monitor", "reach", "live", "google")
         fake.features = [f for f in request.query.get("list", "").split(",") if f in known]
         fake.emit()
         return web.json_response({"features": fake.features})
@@ -5981,6 +6026,68 @@ def create_app(fake: Fake) -> web.Application:
         await asyncio.sleep(LIVE_LOOK_SECONDS / 2)
         fake.live_looking_until = 0.0
         return web.json_response(live_now(request))
+
+    # ---- Google (Oracle 3.6) ---------------------------------------------------------------
+
+    def google_now(**more: Any) -> web.Response:
+        return web.json_response({**fake.google, **more})
+
+    def google_post(path: str):
+        """A PC-only POST under /api/google; the handler gets the JSON body."""
+        def wrap(handler):
+            async def run(request):
+                refused = pc_only(request, MSG_PC_ONLY_GOOGLE)
+                if refused:
+                    return refused
+                try:
+                    return handler(await request.json())
+                except UserError as exc:
+                    return err(exc.message, exc.status)
+            routes.post("/api/google" + path)(run)
+            return handler
+        return wrap
+
+    @routes.get("/api/google/status")
+    async def google_status(_r):
+        return google_now()
+
+    @google_post("/client")
+    def google_client(body):
+        google_mod._client_of(body.get("client"))
+        fake.google.update(client=True, problem="")
+        return google_now()
+
+    @google_post("/signin")
+    def google_signin(_body):
+        if not fake.google["client"]:
+            raise UserError(google_mod.MSG_NO_CLIENT, 409)
+        fake.google.update(waiting=True, problem="")
+        return google_now(url="https://accounts.google.com/o/oauth2/v2/auth?preview=1")
+
+    @google_post("/signout")
+    def google_signout(_body):
+        fake.google.update(signedIn=False, email="", allowed=dict.fromkeys(google_mod.PRODUCTS, False), problem="")
+        return google_now()
+
+    @google_post("/maps")
+    def google_maps(body):
+        key = body.get("key")
+        if not isinstance(key, str) or (key and len(key) < 20):
+            raise UserError(google_mod.MSG_BAD_KEY, 400)
+        fake.google["mapsKey"] = bool(key)
+        return google_now()
+
+    @routes.post("/__preview/google")
+    async def google_preview(request):
+        how = request.query.get("state", "in")
+        if how not in ("in", "partly", "denied", "none"):
+            return err("state must be in, partly, denied or none.")
+        signed_in = how in ("in", "partly")
+        fake.google.update(
+            client=how != "none", signedIn=signed_in, email="alex@example.com" if signed_in else "", waiting=False,
+            allowed={"mail": signed_in, "calendar": signed_in, "drive": how == "in"},
+            problem="You didn't allow it on Google's page, so Oracle isn't signed in." if how == "denied" else "")
+        return web.json_response({})
 
     @routes.post("/__preview/live")
     async def live_preview(request):
