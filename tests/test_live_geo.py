@@ -1006,13 +1006,14 @@ def test_the_row_of_a_name_that_leads(rows: list[dict], leads: int) -> None:
     assert sorted(map(id, geo._largest_first(rows))) == sorted(map(id, rows))  # (nothing is lost)
 
 
-async def test_an_island_listed_after_a_hamlet_of_its_name_is_found_without_asking_anybody_else() -> None:
-    florida = om_row("Hollywood", 26.0112, -80.1495, admin1="Florida", timezone="America/New_York", population=149_728)
-    district = om_row("Hollywood", 34.0983, -118.3267, admin1="California", timezone="America/Los_Angeles",
-                      population=167_664, feature_code="PPLX")
-    web = cities({"Hollywood": [florida, district]})
-    place = await Geo(fetcher(web)).geocode("Hollywood", near=CHICAGO_PLACE)
-    assert (place.region, place.timezone) == ("California", "America/Los_Angeles")
+async def test_an_island_listed_after_a_town_of_its_name_is_found_without_asking_anybody_else() -> None:
+    town = om_row("Bāli", 22.6490, 88.3411, country_code="IN", country="India", admin1="West Bengal",
+                  timezone="Asia/Kolkata", population=296_973)
+    island = om_row("Bali", -8.3333, 115.0, country_code="ID", country="Indonesia", admin1="Bali",
+                    timezone="Asia/Makassar", population=4_225_384, feature_code="ISL")
+    web = cities({"Bali": [town, island]})
+    place = await Geo(fetcher(web)).geocode("Bali", near=CHICAGO_PLACE)
+    assert (place.country, place.timezone, place.others) == ("Indonesia", "Asia/Makassar", ())
     assert web.hosts() == ["geocoding-api.open-meteo.com"]
 
 
@@ -1062,6 +1063,8 @@ WOODSTOCK = Place(name="Woodstock", lat=42.3147, lon=-88.4487, region="Illinois"
     ({**HAMLET, "population": 99_999}, "Central Park", None, "town"),
     ({**HAMLET, "population": 100_000}, "Central Park", None, "sure"),
     ({**HAMLET, "population": 902, "feature_code": "PPLC"}, "Central Park", None, "sure"),  # a capital
+    ({**HAMLET, "population": 127_764, "feature_code": "PPLX"}, "Central Park", None, "town"),  # a part of a city
+    ({**HARVARD, "population": 127_764, "feature_code": "PPLX"}, "Harvard", CHICAGO_PLACE, "sure"),  # (near them)
     (LOUVRES, "Louvre", None, "alike"), (LOUVRES, "Louvre", Place(name="Paris", lat=48.85, lon=2.35), "alike"),
     ({**LOUVRES, "population": 100_000}, "Louvre", None, "sure"),
     (om_row("Navy Pier Park", 41.892, -87.6131), "Navy Pier", CHICAGO_PLACE, "alike"),
@@ -1070,8 +1073,17 @@ WOODSTOCK = Place(name="Woodstock", lat=42.3147, lon=-88.4487, region="Illinois"
     (om_row("Inndyr", 67.0338, 14.0274, population=649), "Indy", None, "other"),
     (om_row("St. Moritz", 46.4979, 9.8384, population=5_067), "Sankt Moritz", None, "other"),
     (om_row("Munich", 48.1374, 11.5755, population=1_260_391), "München", None, "sure"),
-    (om_row("John F. Kennedy International Airport", 40.6398, -73.7787, feature_code="AIRP"), "JFK", None, "sure"),
-    (om_row("John F. Kennedy International Airport", 40.6398, -73.7787), "JFK", None, "other"),
+    # Three letters: what they stand for has to be asked, unless they are simply the name of a town.
+    (om_row("John F. Kennedy International Airport", 40.6398, -73.7787, feature_code="AIRP"), "JFK", None, "code"),
+    (om_row("Los Angeles", 34.0522, -118.2437, population=3_820_914), "lax", None, "code"),
+    (om_row("Laxou", 48.6836, 6.1490, population=16_323), "Lax", None, "code"),
+    (om_row("Ulm", 48.3984, 9.9916, population=120_451), "ULM", None, "sure"),
+    (om_row("Ord", 41.6034, -98.9262, population=2_112), "Ord", None, "weak"),
+    (om_row("Ord", 41.6034, -98.9262, population=2_112), "ORD", None, "code"),  # (typed like a code)
+    (om_row("Ord", 41.6034, -98.9262, population=2_112), "ORD", Place(name="Grand Island", lat=40.92, lon=-98.34),
+     "code"),
+    (om_row("Ord", 41.6034, -98.9262, population=2_112), "ORD", Place(name="Burwell", lat=41.78, lon=-99.13),
+     "sure"),  # (the town next door)
     (om_row("", 1.0, 1.0), "Somewhere", None, "sure"), (HAMLET, " , ", None, "sure"),
 ])
 def test_how_far_open_meteos_pick_is_trusted(row: dict, words: str, near: Place | None, standing: str) -> None:
@@ -1093,8 +1105,9 @@ def test_a_small_town_that_was_picked_because_it_is_near_is_trusted() -> None:
     ("Central Park", [{**HAMLET, "population": 100_000}], None),  # a big town
     ("Central Park, Washington", [HAMLET], None),  # the words say which one
     ("Central Park WA", [HAMLET], None),
-    ("JFK", [om_row("John F. Kennedy International Airport", 40.6398, -73.7787, admin1="New York",
-                    feature_code="AIRP")], None),
+    # (Another town of the name that nobody means by the name alone, and a small one at home.)
+    ("Central Park", [{**HAMLET, "population": 100_000}, {**HAMLET, "latitude": 40.0, "population": 39_999}], None),
+    ("Paris", [{**OM_PARIS, "feature_code": "PPLC"}, OM_PARIS_TEXAS], CHICAGO_PLACE),
     ("München", [om_row("Munich", 48.1374, 11.5755, country_code="DE", population=1_260_391)], None),
     ("Monaco", [om_row("Monaco", 43.7333, 7.4167, country_code="MC", population=32_965, feature_code="PPLC")], None),
 ])
@@ -1106,6 +1119,540 @@ async def test_a_pick_that_is_beyond_doubt_asks_nobody_else(words: str, rows: li
     place = await Geo(fetcher(web)).geocode(words, near=near)
     assert place.source == "open-meteo" and place.name == rows[0]["name"]
     assert set(web.hosts()) == {"geocoding-api.open-meteo.com"}
+
+
+# -- three letters --------------------------------------------------------------------
+
+LAX_ROWS = [om_row("Los Angeles", 34.0522, -118.2437, admin1="California", timezone="America/Los_Angeles",
+                   population=3_820_914, feature_code="PPLA2"),
+            om_row("Lax", 46.3883, 8.1167, country_code="CH", country="Switzerland", timezone="Europe/Zurich",
+                   population=315),
+            om_row("Los Angeles International Airport", 33.9425, -118.4090, admin1="California",
+                   timezone="America/Los_Angeles", feature_code="AIRP")]
+LAX_ARTICLE = wiki_page("Los Angeles International Airport", 33.9425, -118.4081, sort="airport",
+                        about="Airport in Los Angeles, California, U.S.", country="US")
+LAX_ON_THE_MAP = nominatim_row(
+    "Los Angeles International Airport", 33.9422, -118.4212, category="aeroway", sort="aerodrome", importance=0.553,
+    namedetails={"name": "Los Angeles International Airport", "iata": "LAX", "icao": "KLAX"},
+    address={"aeroway": "Los Angeles International Airport", "city": "Los Angeles", "state": "California",
+             "country": "United States", "country_code": "us"})
+
+
+@pytest.mark.parametrize(("wiki", "found", "hosts"), [
+    # Wikipedia's article is about the airport.
+    (wikipedia(LAX_ARTICLE, leads={"LAX": "Los Angeles International Airport"}), (500, "Oops"),
+     ["geocoding-api.open-meteo.com", "en.wikipedia.org"]),
+    # It has only a list of what the letters stand for, or cannot be asked: the map knows the airport by its code.
+    (wikipedia(wiki_page("LAX", several=True), wiki_page("Lax", several=True)), [LAX_ON_THE_MAP],
+     ["geocoding-api.open-meteo.com", "en.wikipedia.org", "nominatim.openstreetmap.org"]),
+    (offline, [nominatim_row("Lax", 46.3883, 8.1167, importance=0.42), LAX_ON_THE_MAP],
+     ["geocoding-api.open-meteo.com", "en.wikipedia.org", "nominatim.openstreetmap.org"]),
+    # Nobody else knows or can be asked: the airport is in Open-Meteo's own list, next to the city it put first.
+    *((offline, answer, ["geocoding-api.open-meteo.com", "en.wikipedia.org", "nominatim.openstreetmap.org"])
+      for answer in ([], [{"name": 5}], {"error": "Unable to geocode"}, (500, "Oops"), offline)),
+])
+async def test_the_code_of_an_airport_is_the_airport_and_not_its_city(wiki: Any, found: Any, hosts: list[str]) -> None:
+    """What a real PC showed: a drive to Santa Monica from "LAX" began in downtown Los Angeles.
+    Open-Meteo has the letters among the names of the city, which it lists first."""
+    for words in ("LAX", "lax"):
+        web = cities({words: LAX_ROWS}).on(geo.WIKIPEDIA_API, wiki).on(geo.NOMINATIM_SEARCH, found)
+        place = await Geo(fetcher(web)).geocode(words, near=CHICAGO_PLACE, country="US")
+        assert (place.name, place.timezone, place.source) == (
+            "Los Angeles International Airport", "America/Los_Angeles", "open-meteo")
+        assert web.hosts() == hosts and articles_asked(web) == ["LAX|Lax"]
+        assert maps_asked(web) == ([(words, False)] if len(hosts) == 3 else [])
+
+
+async def test_an_airport_open_meteo_does_not_list_is_the_maps_own() -> None:
+    web = cities({"LAX": LAX_ROWS[:2]}).on(geo.NOMINATIM_SEARCH, [LAX_ON_THE_MAP])
+    place = await Geo(fetcher(web)).geocode("LAX")
+    assert (place.name, place.locality, place.kind, place.source) == (
+        "Los Angeles International Airport", "Los Angeles", "poi", "nominatim")
+    # Its own list has airports of other cities too ("SLC" begins the long codes of ten in Bolivia):
+    # one far from the city it put first is no better answer than the city.
+    elsewhere = om_row("Example Airport", -17.421, -66.177, country_code="BO", feature_code="AIRP")
+    web = cities({"LAX": [*LAX_ROWS[:2], elsewhere]}).on(geo.NOMINATIM_SEARCH, [])
+    assert (await Geo(fetcher(web)).geocode("LAX")).name == "Los Angeles"
+
+
+async def test_three_letters_can_be_a_university_or_a_land() -> None:
+    """"MIT" is the code of an airfield in California at Open-Meteo, and its first row for "Goa" is
+    Genoa, the port in Italy."""
+    airfield = om_row("Example Field", 35.5063, -119.1896, admin1="California", feature_code="AIRP")
+    article = wiki_page("Massachusetts Institute of Technology", 42.3598, -71.0921, sort="edu", country="US",
+                        about="Private university in Cambridge, Massachusetts, US")
+    cambridge = nominatim_row("Cambridge", 42.3656, -71.1040, address={
+        "city": "Cambridge", "state": "Massachusetts", "country": "United States", "country_code": "us"})
+    web = cities({"MIT": [airfield]}).on(geo.NOMINATIM_REVERSE, cambridge)
+    web.on(geo.WIKIPEDIA_API, wikipedia(article, leads={"MIT": "Massachusetts Institute of Technology"}))
+    place = await Geo(fetcher(web)).geocode("MIT", near=CHICAGO_PLACE)
+    assert (place.name, place.locality, place.kind) == ("Massachusetts Institute of Technology", "Cambridge", "poi")
+
+    genoa = om_row("Genoa", 44.4048, 8.9444, country_code="IT", country="Italy", admin1="Liguria",
+                   timezone="Europe/Rome", population=580_223)
+    state = wiki_page("Goa", 15.4989, 73.8278, about="State in western India", sort="adm1st", dim=100_000, country="IN")
+    around = nominatim_row("Panaji", 15.4989, 73.8278, address={
+        "city": "Panaji", "state": "Goa", "country": "India", "country_code": "in"})
+    web = cities({"Goa": [genoa]}).on(geo.WIKIPEDIA_API, wikipedia(state)).on(geo.NOMINATIM_REVERSE, around)
+    place = await Geo(fetcher(web)).geocode("Goa")
+    assert (place.name, place.country, place.kind) == ("Goa", "India", "area")
+    assert articles_asked(web) == ["Goa|GOA"]  # (written like a name: that spelling goes first)
+
+
+async def test_three_letters_that_are_another_name_of_the_city_are_the_city() -> None:
+    """"Rom" is Rome in German: the best-known thing the map has under it is the city Open-Meteo
+    picked."""
+    rome = om_row("Rome", 41.8919, 12.5113, country_code="IT", country="Italy", admin1="Lazio",
+                  timezone="Europe/Rome", population=2_318_895, feature_code="PPLC")
+    on_the_map = nominatim_row("Rome", 41.8933, 12.4829, importance=0.879, namedetails={
+        "name": "Roma", "name:en": "Rome", "name:de": "Rom"}, address={"city": "Rome", "country_code": "it"})
+    river = nominatim_row("Rom", 57.0, 10.0, category="waterway", sort="river", importance=0.41)
+    web = cities({"Rom": [rome]}).on(geo.NOMINATIM_SEARCH, [river, on_the_map])
+    web.on(geo.WIKIPEDIA_API, wikipedia(wiki_page("Rom", several=True)))
+    place = await Geo(fetcher(web)).geocode("Rom")
+    assert (place.name, place.timezone, place.source) == ("Rome", "Europe/Rome", "open-meteo")
+    # Wikipedia's article is about the city itself: the map is not asked.
+    web = cities({"Rom": [rome]}).on(geo.WIKIPEDIA_API, wikipedia(
+        wiki_page("Rome", 41.8931, 12.4828, about="Capital of Italy", sort="city"), leads={"Rom": "Rome"}))
+    assert (await Geo(fetcher(web)).geocode("Rom")).source == "open-meteo"
+    assert web.hosts() == ["geocoding-api.open-meteo.com", "en.wikipedia.org"]
+
+
+async def test_a_small_town_spelled_like_a_code_gives_way_only_when_the_letters_are_typed_like_one() -> None:
+    """"ORD" is the code of Chicago's airport, and Ord a town of 2,100 people in Nebraska."""
+    ord_ = om_row("Ord", 41.6034, -98.9262, admin1="Nebraska", population=2_112, feature_code="PPLA2")
+    ohare = nominatim_row("O'Hare International Airport", 41.9774, -87.9045, category="aeroway", sort="aerodrome",
+                          importance=0.565, namedetails={"iata": "ORD"}, address={
+                              "city": "Chicago", "state": "Illinois", "country_code": "us"})
+    town = nominatim_row("Ord", 41.6036, -98.9262, sort="town", importance=0.43, address={
+        "town": "Ord", "state": "Nebraska", "country_code": "us"})
+    articles = wikipedia(wiki_page("ORD", several=True), wiki_page("Ord", several=True))
+
+    async def found(words: str, rows: list[dict]) -> Place:
+        web = cities({words: [ord_]}).on(geo.WIKIPEDIA_API, articles).on(geo.NOMINATIM_SEARCH, rows)
+        return await Geo(fetcher(web)).geocode(words)
+
+    assert (await found("ORD", [town, ohare])).name == "O'Hare International Airport"
+    assert (await found("Ord", [town, ohare])).region == "Nebraska"
+    # Typed in capitals, it is still the town when no airport has the code: another town of the
+    # name has to be clearly better known.
+    namesake = {**town, "lat": "52.1000000", "lon": "0.5000000", "address": {"town": "Ord", "country_code": "gb"}}
+    assert (await found("ORD", [{**namesake, "importance": 0.52}, town])).region == "Nebraska"
+    assert (await found("ORD", [{**namesake, "importance": 0.56}, town])).country_code == "GB"
+    assert (await found("ORD", [])).region == "Nebraska"
+
+
+@pytest.mark.parametrize(("words", "asked"), [("ATL", "Atlanta"), ("slc", "Salt Lake City"), ("NYC", "New York City")])
+async def test_letters_that_people_say_for_the_city_are_the_city(words: str, asked: str) -> None:
+    town = om_row(asked, 33.749, -84.388, admin1={"ATL": "Georgia", "slc": "Utah"}.get(words, "New York"),
+                  population=510_823)
+    airport = om_row(f"{asked} International Airport", 33.641, -84.423, feature_code="AIRP")
+    web = cities({words: [town, airport], asked: [town]})
+    assert (await Geo(fetcher(web)).geocode(words)).name == asked
+    assert set(web.hosts()) == {"geocoding-api.open-meteo.com"}
+
+
+@pytest.mark.parametrize(("words", "asked"), [
+    ("LAX", ["LAX", "Lax"]), ("lax", ["LAX", "Lax"]), ("Lax", ["Lax", "LAX"]), ("l a x", ["LAX", "Lax"]),
+    ("L|X", []), ("", []),
+])
+def test_the_ways_three_letters_are_written(words: str, asked: list[str]) -> None:
+    assert geo._spellings(words) == asked
+
+
+# -- several large towns of one name ---------------------------------------------------
+
+NEW_YORK_PLACE = Place(name="New York", lat=40.7143, lon=-74.006, region="New York", country="United States",
+                       country_code="US", timezone="America/New_York", source="open-meteo")
+SANTA_FE = [om_row("Santa Fe", -31.6107, -60.6973, country_code="AR", country="Argentina", admin1="Santa Fe",
+                   timezone="America/Argentina/Cordoba", population=489_505, feature_code="PPLA"),
+            om_row("Santa Fe", 35.6870, -105.9378, admin1="New Mexico", timezone="America/Denver", population=87_505,
+                   feature_code="PPLA")]
+VALENCIAS = [om_row("Valencia", 10.1620, -68.0077, country_code="VE", country="Venezuela", admin1="Carabobo",
+                    timezone="America/Caracas", population=1_619_470, feature_code="PPLA"),
+             om_row("Valencia", 39.4739, -0.3797, country_code="ES", country="Spain", admin1="Valencia",
+                    timezone="Europe/Madrid", population=792_492, feature_code="PPLA"),
+             om_row("Valencia", 34.4437, -118.6095, admin1="California", timezone="America/Los_Angeles",
+                    population=60_000, feature_code="PPLX")]
+NAPLES = [om_row("Naples", 40.8522, 14.2681, country_code="IT", country="Italy", admin1="Campania",
+                 timezone="Europe/Rome", population=909_048, feature_code="PPLA"),
+          om_row("Naples", 26.1423, -81.7960, admin1="Florida", timezone="America/New_York", population=21_512,
+                 feature_code="PPLA2")]
+HARARE = om_row("Harare", -17.8277, 31.0534, country_code="ZW", country="Zimbabwe", admin1="Harare",
+                timezone="Africa/Harare", population=1_542_813, feature_code="PPLC")
+SALISBURY = [HARARE,
+             om_row("Salisbury", 38.3607, -75.5994, admin1="Maryland", timezone="America/New_York", population=32_899),
+             om_row("Salisbury", 51.0693, -1.7957, country_code="GB", country="United Kingdom", admin1="England",
+                    timezone="Europe/London", population=44_748),
+             om_row("Salisbury", 42.8418, -70.8606, admin1="Massachusetts", population=8_283)]
+SEVERAL_TOWNS = wikipedia(*(wiki_page(name, several=True) for name in (
+    "Santa Fe", "Valencia", "Naples", "Salisbury", "Arlington", "Springfield", "Bloomington", "Hollywood", "Dover")))
+
+
+async def met(name: str, rows: list[dict], wiki: Any, near: Place | None, country: str = "") -> tuple[Place, FakeNet]:
+    """What a name leads to, and who was asked for it."""
+    web = cities({name: rows}).on(geo.WIKIPEDIA_API, wiki)
+    return await Geo(fetcher(web)).geocode(name, near=near, country=country), web
+
+
+async def test_the_town_at_home_is_meant_when_the_name_stands_for_none_by_itself() -> None:
+    """Open-Meteo lists the larger town first: "Santa Fe" is the one in Argentina."""
+    for near, country in ((CHICAGO_PLACE, ""), (None, "US")):
+        place, web = await met("Santa Fe", SANTA_FE, SEVERAL_TOWNS, near, country)
+        assert (place.region, place.timezone) == ("New Mexico", "America/Denver")
+        assert place.others == ("Santa Fe, Argentina",)
+        assert web.hosts() == ["geocoding-api.open-meteo.com", "en.wikipedia.org"]
+    # In Argentina, and where nobody knows the user's country, it is the large one, and nobody is asked.
+    for country in ("AR", ""):
+        place, web = await met("Santa Fe", SANTA_FE, SEVERAL_TOWNS, None, country)
+        assert (place.country, place.others) == ("Argentina", ())
+        assert web.hosts() == ["geocoding-api.open-meteo.com"]
+    # Without Wikipedia, too: it is not known then whether the name stands for the one abroad.
+    place, _web = await met("Santa Fe", SANTA_FE, offline, None, "US")
+    assert (place.country, place.others) == ("Argentina", ("Santa Fe, New Mexico, United States",))
+    # And one more than seven times as large as the one at home stays ahead of it.
+    larger = [{**SANTA_FE[0], "population": 7 * 87_505 + 1}, SANTA_FE[1]]
+    place, _web = await met("Santa Fe", larger, SEVERAL_TOWNS, None, "US")
+    assert (place.country, place.others) == ("Argentina", ("Santa Fe, New Mexico, United States",))
+
+
+async def test_wikipedia_says_which_of_the_large_towns_a_name_stands_for() -> None:
+    """"Valencia" is the one in Spain for the world, and Open-Meteo lists the larger one in
+    Venezuela first."""
+    spain = wikipedia(wiki_page("Valencia", 39.47, -0.3764, about="City in Spain", sort="city", dim=30_000, country="ES"))
+    place, web = await met("Valencia", VALENCIAS, spain, None)
+    assert (place.country, place.timezone, place.others) == ("Spain", "Europe/Madrid", ())
+    assert web.hosts() == ["geocoding-api.open-meteo.com", "en.wikipedia.org"]
+    # A town of the name in the user's own country is still worth a word.
+    place, _web = await met("Valencia", VALENCIAS, spain, CHICAGO_PLACE)
+    assert (place.country, place.others) == ("Spain", ("Valencia, California, United States",))
+    # When the name stands for none of them, the largest stands and the others are named, the one at home first.
+    place, _web = await met("Valencia", VALENCIAS, SEVERAL_TOWNS, CHICAGO_PLACE)
+    assert (place.country, place.others) == ("Venezuela", ("Valencia, California, United States", "Valencia, Spain"))
+    place, _web = await met("Valencia", VALENCIAS, SEVERAL_TOWNS, None)
+    assert (place.country, place.others) == ("Venezuela", ("Valencia, Spain",))
+
+
+async def test_a_large_town_abroad_that_a_name_stands_for_is_named_with_the_one_at_home() -> None:
+    italy = wikipedia(wiki_page("Naples", 40.8358, 14.2486, about="City in Campania, Italy", sort="city", country="IT"))
+    place, _web = await met("Naples", NAPLES, italy, CHICAGO_PLACE)
+    assert (place.country, place.others) == ("Italy", ("Naples, Florida, United States",))
+    place, web = await met("Naples", NAPLES, italy, None, "DE")
+    assert (place.country, place.others) == ("Italy", ()) and web.hosts() == ["geocoding-api.open-meteo.com"]
+
+
+async def test_a_town_that_was_only_called_that_once_gives_way_to_the_ones_that_are() -> None:
+    """"Salisbury" finds Harare, which had that name until 1982."""
+    england = wikipedia(wiki_page("Salisbury", 51.0690, -1.7953, about="City in Wiltshire, England", sort="city",
+                                  country="GB"))
+    for near, country, others in ((None, "", ()), (LONDON_PLACE, "", ()),
+                                  (CHICAGO_PLACE, "US", ("Salisbury, Maryland, United States",))):
+        place, _web = await met("Salisbury", SALISBURY, england, near, country)
+        assert (place.name, place.country, place.others) == ("Salisbury", "United Kingdom", others)
+    # Nobody else says so: the one at home has the name, and the capital had it.
+    for wiki in (SEVERAL_TOWNS, offline):
+        place, _web = await met("Salisbury", SALISBURY, wiki, None, "US")
+        assert (place.region, place.others) == ("Maryland", ("Harare, Zimbabwe", "Salisbury, England, United Kingdom"))
+    place, _web = await met("Salisbury", SALISBURY, SEVERAL_TOWNS, None)
+    assert place.name == "Harare" and len(place.others) == 2
+
+
+async def test_a_capital_is_not_doubted_for_a_small_town_at_home() -> None:
+    """Nobody in Texas means the Paris of Texas by "Paris"; London in Ontario is worth a word in
+    Canada."""
+    london = om_row("London", 51.5085, -0.1257, country_code="GB", country="United Kingdom", admin1="England",
+                    timezone="Europe/London", population=8_961_989, feature_code="PPLC")
+    ontario = om_row("London", 42.9834, -81.2330, country_code="CA", country="Canada", admin1="Ontario",
+                     timezone="America/Toronto", population=422_324)
+    kentucky = om_row("London", 37.1290, -84.0833, admin1="Kentucky", population=99_999)
+    article = wikipedia(wiki_page("London", 51.5072, -0.1275, about="Capital of the United Kingdom", sort="city"))
+    place, web = await met("London", [london, ontario, kentucky], article, CHICAGO_PLACE)
+    assert (place.country, place.others) == ("United Kingdom", ()) and web.hosts() == ["geocoding-api.open-meteo.com"]
+    for wiki in (article, SEVERAL_TOWNS, offline):
+        place, _web = await met("London", [london, ontario, kentucky], wiki, None, "CA")
+        assert (place.country, place.others) == ("United Kingdom", ("London, Ontario, Canada",))
+
+
+async def test_a_town_near_the_user_is_named_with_the_larger_one_far_away() -> None:
+    """Portland is the one in Maine for somebody in Boston."""
+    oregon = om_row("Portland", 45.5235, -122.6762, admin1="Oregon", timezone="America/Los_Angeles",
+                    population=652_503)
+    maine = om_row("Portland", 43.6574, -70.2589, admin1="Maine", timezone="America/New_York", population=68_408)
+    boston = Place(name="Boston", lat=42.3584, lon=-71.0598, region="Massachusetts", country_code="US")
+    place, web = await met("Portland", [oregon, maine], SEVERAL_TOWNS, boston)
+    assert (place.region, place.others) == ("Maine", ("Portland, Oregon, United States",))
+    assert web.hosts() == ["geocoding-api.open-meteo.com"]
+    # From elsewhere the other one is not large enough to be meant beside Oregon's.
+    place, web = await met("Portland", [oregon, maine], SEVERAL_TOWNS, CHICAGO_PLACE)
+    assert (place.region, place.others) == ("Oregon", ()) and web.hosts() == ["geocoding-api.open-meteo.com"]
+
+
+async def test_of_several_towns_at_home_the_much_nearer_one_is_meant() -> None:
+    arlingtons = [om_row("Arlington", 32.7357, -97.1081, admin1="Texas", population=394_266),
+                  om_row("Arlington", 38.8810, -77.1043, admin1="Virginia", timezone="America/New_York",
+                         population=238_643)]
+    for near, state, other in ((NEW_YORK_PLACE, "Virginia", "Texas"), (None, "Texas", "Virginia"),
+                               (Place(name="Denver", lat=39.7392, lon=-104.9847, country_code="US"), "Texas",
+                                "Virginia")):
+        place, _web = await met("Arlington", arlingtons, SEVERAL_TOWNS, near, "US")
+        assert (place.region, place.others) == (state, (f"Arlington, {other}, United States",))
+    # (Without Wikipedia the order of the list stands: it may be that the name means the first.)
+    place, _web = await met("Arlington", arlingtons, offline, NEW_YORK_PLACE)
+    assert place.region == "Texas"
+
+
+async def test_springfield_is_named_with_the_others_that_are_about_as_large() -> None:
+    rows = [om_row("Springfield", 37.2153, -93.2982, admin1="Missouri", population=169_176),
+            om_row("Springfield", 42.1015, -72.5898, admin1="Massachusetts", population=155_929),
+            om_row("Springfield", 39.8017, -89.6437, admin1="Illinois", population=114_394),
+            om_row("Springfield", 44.0462, -123.0220, admin1="Oregon", population=61_851),
+            om_row("Springfield", 39.9242, -83.8088, admin1="Ohio", population=58_662)]
+    place, _web = await met("Springfield", rows, SEVERAL_TOWNS, None, "US")
+    assert (place.region, place.others) == ("Missouri", (
+        "Springfield, Massachusetts, United States", "Springfield, Illinois, United States"))
+    place, web = await met("Springfield", rows, SEVERAL_TOWNS, CHICAGO_PLACE)  # (three hours down the road)
+    assert (place.region, place.others) == ("Illinois", (
+        "Springfield, Missouri, United States", "Springfield, Massachusetts, United States"))
+    assert web.hosts() == ["geocoding-api.open-meteo.com"]
+
+
+@pytest.mark.parametrize(("name", "said", "another"), [
+    ("Harare", "salisbury", True), ("Santa Fe", "santa fe", False), ("Newcastle upon Tyne", "newcastle", False),
+    ("Washington D.C.", "washington", False), ("Frankfurt am Main", "frankfurt", False),
+    ("Santiago de Compostela", "santiago", False), ("Jersey City", "jersey", True), ("Richmond Hill", "richmond", True),
+    ("Kansas City", "kansas", True), ("Frankfurt (Oder)", "frankfurt", True), (None, "salisbury", True),
+])
+def test_the_fuller_form_of_a_name_is_told_from_another_name(name: Any, said: str, another: bool) -> None:
+    assert geo._goes_by_another_name({"name": name}, said) is another
+
+
+def namesake(people: int, *, name: str = "Example", land: str = "US", sort: str = "PPL", north: float = 5.0) -> dict:
+    """Another town of the name, ``north`` degrees from the one that was picked."""
+    return om_row(name, 40.0 + north, -90.0, country_code=land, population=people, feature_code=sort)
+
+
+@pytest.mark.parametrize(("picked", "other", "home", "rival"), [
+    # In one country: 40 people for every 100, and 50,000 of them.
+    ((200_000, "US", "PPL"), namesake(80_000), "US", True), ((200_000, "US", "PPL"), namesake(79_999), "US", False),
+    ((110_000, "US", "PPL"), namesake(50_000), "US", True), ((110_000, "US", "PPL"), namesake(49_999), "US", False),
+    # In another country: a big town.
+    ((200_000, "US", "PPL"), namesake(100_000, land="GB"), "US", True),
+    ((200_000, "US", "PPL"), namesake(99_999, land="GB"), "US", False),
+    # At home, while the pick is abroad: any town of some size, and beside a great capital a big one.
+    ((900_000, "IT", "PPL"), namesake(20_000), "US", True), ((900_000, "IT", "PPL"), namesake(19_999), "US", False),
+    ((900_000, "IT", "PPL"), namesake(20_000, land="PR"), "US", True),  # (Puerto Rico is at home)
+    ((900_000, "IT", "PPL"), namesake(20_000), "", False), ((900_000, "IT", "PPL"), namesake(20_000), "GB", False),
+    ((999_999, "IE", "PPLC"), namesake(20_000), "US", True),
+    ((1_000_000, "IE", "PPLC"), namesake(99_999), "US", False),
+    ((1_000_000, "IE", "PPLC"), namesake(100_000), "US", True),
+    # Beside a capital nobody else counts.
+    ((300_000, "IE", "PPLC"), namesake(290_000, land="GB"), "US", False),
+    # Small towns among themselves; and what is meant by the name of a hamlet is another question.
+    ((38_000, "US", "PPL"), namesake(15_200), "US", True), ((38_000, "US", "PPL"), namesake(15_199), "US", False),
+    ((20_000, "US", "PPL"), namesake(10_000), "US", True), ((20_000, "US", "PPL"), namesake(9_999), "US", False),
+    ((9_999, "US", "PPL"), namesake(9_999), "US", False), ((9_999, "IT", "PPL"), namesake(50_000), "US", False),
+    # The same town twice, a thing that is no town, and other names.
+    ((200_000, "US", "PPL"), namesake(190_000, north=0.4), "US", False),
+    ((200_000, "US", "PPL"), namesake(190_000, sort="ADM2"), "US", False),
+    ((200_000, "US", "PPL"), namesake(190_000, name="Example City"), "US", False),
+    ((200_000, "US", "PPL"), namesake(190_000, name="Example upon Water"), "US", True),
+    ((90_000, "US", "PPL"), namesake(80_000, name="Example upon Water"), "US", False),
+    ((200_000, "US", "PPL"), {**namesake(190_000), "latitude": "north"}, "US", False),
+])
+def test_which_towns_can_be_meant_beside_another_one(picked: tuple[int, str, str], other: dict, home: str,
+                                                     rival: bool) -> None:
+    people, land, sort = picked
+    row = om_row("Example", 40.0, -90.0, country_code=land, population=people, feature_code=sort)
+    assert geo._rivals(row, [row, other], "example", home) == ([other] if rival else [])
+
+
+def test_the_towns_at_home_come_first_and_then_the_largest() -> None:
+    row = om_row("Example", 40.0, -90.0, country_code="VE", population=900_000)
+    first, second = namesake(30_000), namesake(400_000, north=10.0)
+    abroad, larger = namesake(500_000, land="ES", north=15.0), namesake(800_000, land="MX", north=-15.0)
+    assert geo._rivals(row, [row, abroad, first, larger, second], "example", "US") == [first, second, larger, abroad]
+    # A pick without a point has no rivals (nobody could say how far away they are).
+    assert geo._rivals({**row, "latitude": None}, [row, second], "example", "US") == []
+
+
+async def test_a_town_of_some_size_is_named_with_the_ones_that_are_as_well_known() -> None:
+    """Bloomington in Minnesota is the largest, and the two others are university towns."""
+    rows = [om_row("Bloomington", 44.8408, -93.2983, admin1="Minnesota", population=89_987),
+            om_row("Bloomington", 39.1653, -86.5264, admin1="Indiana", population=79_168),
+            om_row("Bloomington", 40.4842, -88.9937, admin1="Illinois", population=78_680),
+            om_row("Bloomington", 34.0703, -117.3959, admin1="California", population=23_851)]
+    on_the_map = [nominatim_row("Bloomington", row["latitude"], row["longitude"], importance=known)
+                  for row, known in zip(rows, (0.531, 0.561, 0.430, 0.436), strict=True)]
+    web = cities({"Bloomington": rows}).on(geo.WIKIPEDIA_API, SEVERAL_TOWNS).on(geo.NOMINATIM_SEARCH, on_the_map)
+    place = await Geo(fetcher(web)).geocode("Bloomington", country="US")
+    assert (place.region, place.others) == ("Minnesota", ("Bloomington, Indiana, United States",))  # (0.430 is less)
+
+
+async def test_a_part_of_a_city_gives_way_to_the_sight_its_name_comes_from() -> None:
+    """What a real PC showed: "Alhambra" was a part of Phoenix with 128,000 people. Open-Meteo's
+    list has no palace in Granada; Wikipedia knows where it is."""
+    phoenix = om_row("Alhambra", 33.4984, -112.1343, admin1="Arizona", timezone="America/Phoenix", population=127_764,
+                     feature_code="PPLX")
+    california = om_row("Alhambra", 34.0953, -118.1270, admin1="California", timezone="America/Los_Angeles",
+                        population=85_551)
+    article = wiki_page("Alhambra", 37.1770, -3.5900, about="Palace and fortress in Granada, Spain", country="ES")
+    granada = nominatim_row("Granada", 37.1735, -3.5995, address={
+        "city": "Granada", "state": "Andalusia", "country": "Spain", "country_code": "es"})
+    palace = nominatim_row("Alhambra", 37.1761, -3.5881, category="historic", sort="castle", importance=0.607, address={
+        "historic": "Alhambra", "city": "Granada", "state": "Andalusia", "country": "Spain", "country_code": "es"})
+    town = nominatim_row("Alhambra", 34.0930, -118.1273, importance=0.525, address={
+        "city": "Alhambra", "state": "California", "country": "United States", "country_code": "us"})
+    part = nominatim_row("Alhambra", 33.4984, -112.1343, sort="suburb", importance=0.35, address={
+        "suburb": "Alhambra", "city": "Phoenix", "state": "Arizona", "country_code": "us"})
+
+    async def found(answer: Any) -> Place:
+        web = cities({"Alhambra": [california, phoenix]}).on(geo.WIKIPEDIA_API, wikipedia(article))
+        web.on(geo.NOMINATIM_SEARCH, answer).on(geo.NOMINATIM_REVERSE, granada)
+        return await Geo(fetcher(web)).geocode("Alhambra", near=CHICAGO_PLACE)
+
+    for answer in ([palace, town, part], [part], [], (500, "Oops"), offline):
+        place = await found(answer)
+        assert (place.name, place.locality, place.country_code) == ("Alhambra", "Granada", "ES"), answer
+    # The map may know another thing of the name far better than the part of the city, or the part best of all.
+    assert (await found([town, {**palace, "importance": 0.4}, part])).region == "California"
+    assert (await found([{**part, "importance": 0.7}, palace])).region == "Arizona"
+
+
+async def test_a_part_of_a_city_that_everybody_knows_is_what_its_name_means() -> None:
+    """Hollywood in Florida is a town that Open-Meteo lists first; the part of Los Angeles has more
+    people and is far better known."""
+    florida = om_row("Hollywood", 26.0112, -80.1495, admin1="Florida", timezone="America/New_York", population=149_728)
+    district = om_row("Hollywood", 34.0983, -118.3267, admin1="California", timezone="America/Los_Angeles",
+                      population=167_664, feature_code="PPLX")
+    on_the_map = [nominatim_row("Hollywood", 34.0980, -118.3295, sort="suburb", importance=0.737),
+                  nominatim_row("Hollywood", 26.0112, -80.1495, importance=0.553)]
+    for answer in (on_the_map, (500, "Oops"), offline):
+        web = cities({"Hollywood": [florida, district]}).on(geo.WIKIPEDIA_API, SEVERAL_TOWNS)
+        web.on(geo.NOMINATIM_SEARCH, answer)
+        place = await Geo(fetcher(web)).geocode("Hollywood", near=CHICAGO_PLACE)
+        assert (place.region, place.timezone, place.others) == ("California", "America/Los_Angeles", ())
+
+
+async def test_a_town_abroad_gives_way_to_the_one_the_article_is_about() -> None:
+    """Dover in Delaware has more people than the port in England, which the name stands for."""
+    delaware = om_row("Dover", 39.1582, -75.5244, admin1="Delaware", timezone="America/New_York", population=39_403,
+                      feature_code="PPLA")
+    england = om_row("Dover", 51.1260, 1.3121, country_code="GB", country="United Kingdom", admin1="England",
+                     timezone="Europe/London", population=31_022)
+    article = wikipedia(wiki_page("Dover", 51.1295, 1.3089, about="Town and port in Kent, England", sort="city",
+                                  country="GB"))
+    on_the_map = [nominatim_row("Dover", 51.1251, 1.3134, sort="town", importance=0.553),
+                  nominatim_row("Dover", 39.1582, -75.5244, importance=0.528)]
+    for near, country in ((LONDON_PLACE, "GB"), (None, "DE"), (None, "")):
+        web = cities({"Dover": [delaware, england]}).on(geo.WIKIPEDIA_API, article)
+        place = await Geo(fetcher(web)).geocode("Dover", near=near, country=country)
+        assert (place.region, place.timezone) == ("England", "Europe/London") and maps_asked(web) == []
+    # In the United States the one at home stands (the other is not clearly better known), and says so.
+    web = cities({"Dover": [delaware, england]}).on(geo.WIKIPEDIA_API, article).on(geo.NOMINATIM_SEARCH, on_the_map)
+    place = await Geo(fetcher(web)).geocode("Dover", near=CHICAGO_PLACE)
+    assert (place.region, place.others) == ("Delaware", ("Dover, England, United Kingdom",))
+
+
+async def test_a_famous_thing_where_open_meteo_has_a_larger_town_needs_no_margin() -> None:
+    """What a real PC showed: "Petra" was a village of 2,700 people on Mallorca (0.466 on the map).
+    The ruins in Jordan are not better known by a clear margin (0.555), but Open-Meteo has a
+    larger town of the name right there."""
+    mallorca = om_row("Petra", 39.6136, 3.1125, country_code="ES", country="Spain", admin1="Balearic Islands",
+                      timezone="Europe/Madrid", population=2_707, feature_code="PPLA3")
+    jordan = om_row("Petra", 30.3209, 35.4790, country_code="JO", country="Jordan", admin1="Ma'an",
+                    timezone="Asia/Amman", population=14_000, feature_code="PPLA2")
+    ruins = nominatim_row("Petra", 30.3498, 35.3765, category="historic", sort="archaeological_site", importance=0.555,
+                          namedetails={"name": "البترا", "name:en": "Petra"},
+                          address={"historic": "Petra", "state": "Aqaba", "country": "Jordan", "country_code": "jo"})
+    village = nominatim_row("Petra", 39.6135, 3.1128, category="boundary", sort="administrative", addresstype="village",
+                            importance=0.466, address={"village": "Petra", "country_code": "es"})
+    no_point = wikipedia(wiki_page("Petra", about="Ancient rock-cut historical city in Jordan"))
+
+    async def found(rows: list[dict], answer: list[dict]) -> Place:
+        web = cities({"Petra": rows}).on(geo.WIKIPEDIA_API, no_point).on(geo.NOMINATIM_SEARCH, answer)
+        return await Geo(fetcher(web)).geocode("Petra", near=CHICAGO_PLACE)
+
+    assert (await found([mallorca, jordan], [ruins, village])).country == "Jordan"
+    # One witness is not enough for so narrow a lead; nor two for a thing that is no better known.
+    assert (await found([mallorca], [ruins, village])).country == "Spain"
+    assert (await found([mallorca, {**jordan, "population": 2_707}], [ruins, village])).country == "Spain"
+    assert (await found([mallorca, jordan], [{**ruins, "importance": 0.501}, {**village, "importance": 0.501}])) \
+        .country == "Spain"
+    # With a clear lead one witness will do.
+    assert (await found([mallorca], [{**ruins, "importance": 0.57}, village])).country == "Jordan"
+
+
+def test_a_place_names_at_most_three_others_and_none_twice() -> None:
+    place = geo._open_meteo_place(om_row("Example", 40.0, -90.0, admin1="Illinois", population=10_000))
+    rows = [om_row("Example", 41.0, -90.0, admin1=state) for state in (
+        "Illinois", "Iowa", "Iowa", "Ohio", "Texas", "Utah")]
+    named = geo._with_others(place, [{"name": "Nowhere"}, *rows])
+    assert named.others == ("Example, Iowa, United States", "Example, Ohio, United States",
+                            "Example, Texas, United States")
+    assert replace(named, others=()) == place
+    # What an answer says about the other places is not kept with a saved place.
+    assert "others" not in named.as_dict() and Place.from_dict(named.as_dict()) == place
+
+
+# -- the other towns of a name, for when no road leads to the one it stands for ------------
+
+OM_PARIS = om_row("Paris", 48.85341, 2.3488, country_code="FR", country="France", admin1="Île-de-France",
+                  timezone="Europe/Paris", population=2_138_551, feature_code="PPLC")
+OM_PARIS_TX = om_row("Paris", 33.66094, -95.55551, admin1="Texas", population=24_171, feature_code="PPLA2")
+OM_PARIS_TN = om_row("Paris", 36.302, -88.32671, admin1="Tennessee", population=10_156, feature_code="PPLA2")
+OM_PARIS_KY = om_row("Paris", 38.2098, -84.25299, admin1="Kentucky", timezone="America/New_York", population=9_791,
+                     feature_code="PPLA2")
+PARIS_PLACE = Place(name="Paris", lat=48.85341, lon=2.3488, region="Île-de-France", country="France",
+                    country_code="FR", timezone="Europe/Paris", kind="city", source="open-meteo")
+DALLAS = Place(name="Dallas", lat=32.78306, lon=-96.80667, region="Texas", country="United States",
+               country_code="US", timezone="America/Chicago")
+
+
+async def test_the_other_towns_of_a_name_are_the_ones_a_road_may_lead_to() -> None:
+    """From Dallas no road leads to the Paris of France. The one in Texas is 150 km away."""
+    web = cities({"Paris": [OM_PARIS, OM_PARIS_KY, OM_PARIS_TN, OM_PARIS_TX]})
+    geocoder = Geo(fetcher(web))
+    found = await geocoder.namesakes("Paris", PARIS_PLACE, DALLAS)
+    assert [(town.name, town.region, town.country_code) for town in found] == [
+        ("Paris", "Texas", "US"), ("Paris", "Tennessee", "US")]  # (two, the most people for the distance first)
+    assert found[0].lat == 33.66094 and found[0].source == "open-meteo"
+    # From Lexington in Kentucky it is another one.
+    lexington = replace(DALLAS, name="Lexington", lat=37.98869, lon=-84.47772, region="Kentucky")
+    assert (await geocoder.namesakes("  Paris ", PARIS_PLACE, lexington))[0].region == "Kentucky"
+    # The name was looked up for the first place already: nobody is asked again.
+    assert names(web) == ["Paris"]
+
+
+@pytest.mark.parametrize(("row", "why"), [
+    ({**OM_PARIS_TX, "name": "Paris Crossing"}, "another name"), ({**OM_PARIS_TX, "name": None}, "no name"),
+    ({**OM_PARIS_TX, "population": 999}, "hardly anybody lives there"), ({**OM_PARIS_TX, "population": None}, "nobody"),
+    ({**OM_PARIS_TX, "feature_code": "ADM2"}, "a county"), ({**OM_PARIS_TX, "feature_code": "AIRP"}, "an airport"),
+    ({**OM_PARIS_TX, "feature_code": None}, "it does not say what it is"),
+    ({**OM_PARIS_TX, "latitude": 48.9, "longitude": 2.0}, "the same town once more"),
+    ({**OM_PARIS_TX, "latitude": -33.0, "longitude": 151.0}, "farther away than the first"),
+    ({**OM_PARIS_TX, "latitude": None}, "no point"), ({**OM_PARIS_TX, "longitude": "west"}, "no point either"),
+])
+async def test_what_is_not_another_town_of_the_name(row: dict, why: str) -> None:
+    geocoder = Geo(fetcher(cities({"Paris": [OM_PARIS, row]})))
+    assert await geocoder.namesakes("Paris", PARIS_PLACE, DALLAS) == [], why
+
+
+async def test_a_small_town_is_another_town_of_the_name_too() -> None:
+    geocoder = Geo(fetcher(cities({"Paris": [OM_PARIS, {**OM_PARIS_TX, "population": 1_000}]})))
+    assert [town.region for town in await geocoder.namesakes("Paris", PARIS_PLACE, DALLAS)] == ["Texas"]
+
+
+@pytest.mark.parametrize("words", ["", "  ", None, "here", "near me", "Paris, France", "Paris, Texas", "48.85, 2.35"])
+async def test_words_that_say_which_town_they_mean_have_no_others(words: Any) -> None:
+    web = cities({"Paris": [OM_PARIS, OM_PARIS_TX]})
+    assert await Geo(fetcher(web)).namesakes(words, PARIS_PLACE, DALLAS) == []
+    assert web.requests == []
+
+
+@pytest.mark.parametrize("answer", [offline, (500, "Oops"), (429, ""), {"results": "none"}, {}])
+async def test_without_the_list_of_towns_there_are_no_others(answer: Any) -> None:
+    web = FakeNet().on(geo.OPEN_METEO_GEOCODE, answer)
+    assert await Geo(fetcher(web)).namesakes("Paris", PARIS_PLACE, DALLAS) == []
 
 
 # -- names that only look like the pick's ----------------------------------------------
@@ -2001,6 +2548,20 @@ async def test_a_country_named_by_itself_is_answered_by_its_capital() -> None:
     ("u.s.a.", "Washington", OM_WASHINGTON, "United States"),
     ("Holland", "Amsterdam", OM_AMSTERDAM, "Netherlands"),
     ("The Netherlands", "Amsterdam", OM_AMSTERDAM, "Netherlands"),
+    # The letters people write for a country.
+    *((words, "Wellington", om_row("Wellington", -41.28664, 174.77557, country_code="NZ", country="New Zealand",
+                                   population=381_900, feature_code="PPLC"), "New Zealand") for words in ("NZ", "nz")),
+    ("PNG", "Port Moresby", om_row("Port Moresby", -9.44314, 147.17972, country_code="PG", population=283_733,
+                                   country="Papua New Guinea", feature_code="PPLC"), "Papua New Guinea"),
+    ("KSA", "Riyadh", om_row("Riyadh", 24.68773, 46.72185, country_code="SA", country="Saudi Arabia",
+                             population=4_205_961, feature_code="PPLC"), "Saudi Arabia"),
+    ("RSA", "Pretoria", om_row("Pretoria", -25.74486, 28.18783, country_code="ZA", country="South Africa",
+                               population=1_619_438, feature_code="PPLC"), "South Africa"),
+    ("PRC", "Beijing", om_row("Beijing", 39.9075, 116.39723, country_code="CN", country="China",
+                              population=18_960_744, feature_code="PPLC"), "China"),
+    *((words, "Kinshasa", om_row("Kinshasa", -4.32758, 15.31357, country_code="CD", country="DR Congo",
+                                 population=16_000_000, feature_code="PPLC"), "DR Congo")
+      for words in ("DRC", "the DRC", "DR Congo")),
 ])
 async def test_a_country_by_another_of_its_names_is_its_capital_too(words: str, capital: str, row: dict,
                                                                     whole: str) -> None:
