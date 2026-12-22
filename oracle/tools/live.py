@@ -590,7 +590,7 @@ def _place_note(place: Place, this: str, other: str = "name a town for another p
                 "another place was meant, the name of its town will find it.)")
     sort = geo_mod.whole(place)
     if not sort:
-        others = " or ".join(_name(name, 80) for name in place.others[:3])
+        others = " or ".join(_name(name, 80) for name in place.others)
         return (f"(The name can mean more than one place. {this} {_label(place, 80)}; if {others} was meant, its full "
                 "name will find it.)") if others else ""
     if place.kind == "country":

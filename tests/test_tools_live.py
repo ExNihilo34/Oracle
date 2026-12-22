@@ -1419,11 +1419,29 @@ async def test_no_way_at_all_says_so_and_names_the_other_places() -> None:
     assert result.text == (
         "No way by car was found between Chicago, Illinois, United States and Naples, Campania, Italy. They may be on "
         "different landmasses, or one of them is far from any road. " + SEVERAL.format(this="The search was for a way to"))
+    back = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "Naples", "to": "Chicago"})
+    assert back.text.endswith("far from any road. " + SEVERAL.format(this="The search was for a way from"))
     # A router that fails on the second question is no reason to give up what is known.
     answers = iter([NO_WAY, LiveError("failed", "osrm")])
     world.way = lambda *_call: next(answers)
     again = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Naples"})
     assert again.text == result.text
+
+
+async def test_the_notes_about_long_names_stay_whole() -> None:
+    names = tuple(f"{word} de los Santos Reyes Magos de la Villa del Norte, Example Province, Exampleland"
+                  for word in ("Maria", "Marta", "Magda"))
+    place = replace(NAPLES, name="Marina " + names[0].split(",")[0], others=names)
+    world = _route_world(NO_WAY)
+    world.places["naples"] = place
+    world.places["naples, too"] = replace(place, lat=45.0)
+    result = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "Naples", "to": "Naples, too"})
+    assert result.text.count("was meant, its full name will find it.)") == 2
+    world = _places_world()
+    world.places["naples"] = place
+    world.spots = Nearby(spots=[], radius_km=30.0, words="sauna")
+    nothing = await run_live(FindPlacesTool, live_kit(world), {"what": "sauna", "near": "Naples"})
+    assert nothing.text.endswith("was meant, its full name will find it.)")
 
 
 # -- a way with a ferry, and the one without ----------------------------------------

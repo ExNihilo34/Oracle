@@ -765,7 +765,25 @@ class Geo:
           things), and to judge between a town and an article.
 
         A witness that cannot be asked is no objection: the pick stands. None when there is
-        nothing to return (the caller goes on to the next geocoder)."""
+        nothing to return (the caller goes on to the next geocoder).
+
+        A town of some size in the user's own country is still worth a word when the name stands
+        for something far away abroad (``Place.others``): "Naples" is in Italy and in Florida,
+        "Troy" a ruined city in Turkey and a town in Michigan."""
+        place = await self._weighed(query, rows, picked, near, country)
+        home = _home(near, country)
+        if place is None or picked is None or place.others or _at_home({"country_code": place.country_code}, home) or (
+                near is not None and haversine_km(near.lat, near.lon, place.lat, place.lon) <= NEAR_KM):
+            return place
+        said = _norm(query)
+        own = [row for row in (picked, *_rivals(picked, rows, said, home))
+               if _at_home(row, home) and _norm(row.get("name")) == said and _people(row) >= NAMESAKE_TOWN]
+        own.sort(key=lambda row: str(row.get("feature_code") or "") == "PPLX")  # (a part of a city goes last)
+        return _with_others(place, own[:1])
+
+    async def _weighed(self, query: str, rows: list[dict], picked: dict | None, near: Place | None,
+                       country: str) -> Place | None:
+        """``_meant`` without the word about a town at home."""
         place = _open_meteo_place(picked) if picked is not None else None
         standing = _standing(picked, rows, query, near) if picked is not None and place is not None else "none"
         if standing == "sure" and picked is not None:
@@ -824,8 +842,7 @@ class Geo:
         if place is not None:  # (a town that stands is named with those about as large and as well known)
             place = _with_others(place, _as_well_known(rivals, found, said, place))
         famous, mine = _famous(found, names, place, exact=exact, confirm=exact or standing == "other",
-                               loose=standing not in ("town", "other"),
-                               larger=_larger_namesakes(rows, picked) if exact else ())
+                               loose=standing not in ("town", "other"), larger=_larger_namesakes(rows, picked))
         if mine:
             return place  # (the best-known thing of the name is the pick itself)
         spot = nominatim_place(famous) if famous is not None else None
@@ -889,20 +906,19 @@ class Geo:
             if there:
                 meant, settled = towns[min(there)[1]], True
         own = [row for row in rivals if _at_home(row, home)]
-        if own and not settled and _at_home(picked, home):
+        if not settled and _at_home(picked, home):
             meant = _nearer([picked, *own], near) if article is not None else picked
-        elif own and not settled:
+        elif not settled:
+            if not _goes_by_another_name(picked, said):
+                own = [row for row in own if article is not None and _people(row) * HOME_FACTOR >= _people(picked)]
             # (Open-Meteo lists the seat of a county before a larger suburb of the same name:
             # Canton in Ohio, Canton in Michigan. Its order stands among towns of about one size.)
-            best = _nearer([row for row in own if _people(row) >= max(map(_people, own)) / 2], near)
-            if _goes_by_another_name(picked, said) or \
-                    (article is not None and _people(best) * HOME_FACTOR >= _people(picked)):
-                meant = best
-        rest = [row for row in towns if row is not meant]
-        if settled:  # (the name stands for this one: only a town at home is still worth a word)
-            rest = [row for row in rest if _at_home(row, home) and not _at_home(meant, home)][:1]
+            first = next((row for row in own if _people(row) >= max(map(_people, own)) / 2), picked)
+            meant = _nearer([first, *own], near)
         found = _open_meteo_place(meant)
-        return _with_others(found, rest) if found is not None else place
+        if settled or found is None:
+            return found or place  # (the name stands for this one: the others are not worth a word)
+        return _with_others(found, [row for row in towns if row is not meant])
 
     async def _by_letters(self, query: str, rows: list[dict], place: Place) -> Place | None:
         """What three letters stand for, given Open-Meteo's pick, which only has them among its
@@ -917,9 +933,6 @@ class Geo:
         said = _norm(query)
         article = await self._article(query, letters=True)
         if article is not None and article.lat is not None and article.lon is not None:
-            if _norm(place.name) in (said, _norm(article.title)) and \
-                    haversine_km(place.lat, place.lon, article.lat, article.lon) <= article.km:
-                return place
             return await self._article_place(article, query, rows, place)
         try:
             found = await self._nominatim_rows(query, None, timeout=SECOND_OPINION_SECONDS)

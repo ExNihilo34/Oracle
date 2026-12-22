@@ -5,6 +5,7 @@ in the shape the two map services really send.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -1059,6 +1060,34 @@ def test_paths_without_a_name_are_one_line_with_their_corners() -> None:
         Step("Continue onto Riverwalk", 136.0), Step("", 400.0, kind="paths", turns=1)]
 
 
+def test_paths_that_a_street_crosses_are_still_one_line() -> None:
+    """The turn at the end is told from where the last path leads, and the crossing counts as one."""
+    pieces = [("", 100.0, 0.0), ("Example Street", 10.0, 0.0), ("", 200.0, 90.0), ("Second Street", 300.0, 180.0)]
+    assert told(pieces) == [Step("Head N", 0.0), Step("", 310.0, kind="paths", turns=2),
+                            Step("Turn right onto Second Street", 300.0)]
+    route = maps.read_direct(direct_way([*pieces, ("", 90.0, 0.0)]), "walk")
+    assert route is not None and route.unnamed_metres == pytest.approx(400.0)
+
+
+def test_a_kink_at_the_corner_is_not_the_way_a_street_leads() -> None:
+    answer = direct_way([("First Street", 300.0, 0.0), ("Second Street", 300.0, 90.0)])
+    lat, lon = 41.90, -87.63
+    answer["direct"][0]["legs"][0]["steps"][1]["polyline"] = polyline(
+        [(lat, lon), (lat + 0.00005, lon), (lat + 0.00005, lon + 0.0036)])  # (six metres straight on, then east)
+    route = maps.read_direct(answer, "walk")
+    assert route is not None and route.steps[1].text == "Turn right onto Second Street"
+
+
+def test_a_very_long_way_is_read_in_no_time() -> None:
+    """(The line of a street grows with every piece of it: looking back along it must not take
+    longer for that.)"""
+    answer = direct_way([("Example Trail", 25.0, 10.0)] * 12_000, mode="BIKE")
+    began = time.process_time()
+    route = maps.read_direct(answer, "bike")
+    assert route is not None and route.steps == [Step("Head N on Example Trail", pytest.approx(300_000.0))]
+    assert time.process_time() - began < 5.0  # (a quarter of a second, when it does not)
+
+
 def test_what_is_only_crossed_is_not_followed() -> None:
     """A walk along Southwark Street crosses a side street every hundred metres: on the map each
     crossing is a few metres without a name, and sometimes a few of the other street."""
@@ -1097,7 +1126,8 @@ def test_a_line_is_read_as_far_as_it_can_be() -> None:
         assert maps._line_of(nothing) == []
 
 
-@pytest.mark.parametrize("line", [None, 5, {"points": "~~~~", "precision": 6}, polyline([(41.0, -87.0)])])
+@pytest.mark.parametrize("line", [None, 5, {"points": "~~~~", "precision": 6}, polyline([(41.0, -87.0)]),
+                                  polyline([(41.0, -87.0), (41.0, -87.0)])])
 def test_a_way_whose_lines_cannot_be_read_still_has_its_streets(line: object) -> None:
     answer = direct_way([("First Street", 300.0, 0.0), ("Second Street", 200.0, 90.0), ("", 90.0, 0.0), ("", 20.0, 90.0)])
     for step in answer["direct"][0]["legs"][0]["steps"]:
@@ -1106,6 +1136,16 @@ def test_a_way_whose_lines_cannot_be_read_still_has_its_streets(line: object) ->
     assert route is not None and route.steps == [
         Step("Start on First Street", 300.0), Step("Continue onto Second Street", 200.0),
         Step("", 110.0, kind="paths", turns=1)]
+
+
+def test_a_piece_without_a_length_adds_none() -> None:
+    answer = direct_way([("First Street", 300.0, 0.0), *[("First Street", 50.0, 0.0)] * 4, ("Second Street", 200.0, 90.0)])
+    pieces = answer["direct"][0]["legs"][0]["steps"]
+    for piece, far in zip(pieces[1:5], (-50.0, None, "far", float("nan")), strict=True):
+        piece["distance"] = far
+    route = maps.read_direct(answer, "walk")
+    assert route is not None and route.steps == [
+        Step("Head N on First Street", 300.0), Step("Turn right onto Second Street", 200.0)]
 
 
 @pytest.mark.parametrize("answer", [

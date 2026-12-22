@@ -739,7 +739,9 @@ class Maps:
         last = last or LiveError("failed")
         if mode in DIRECT and last.kind not in ("notfound", "offline"):
             with contextlib.suppress(LiveError):  # (then it is the router's own trouble that is told)
-                return await self._direct(origin, destination, mode)
+                way = await self._direct(origin, destination, mode)
+                if way is not None:
+                    return way
         raise last
 
     async def on_land(self, route: Route, origin: Place, destination: Place) -> Route:
@@ -762,23 +764,17 @@ class Maps:
             return replace(dry, other=route)
         return replace(route, other=dry)
 
-    async def _direct(self, origin: Place, destination: Place, mode: str) -> Route:
-        """The way on foot or by bike from Transitous. Raises ``LiveError`` ("notfound": it has none)."""
+    async def _direct(self, origin: Place, destination: Place, mode: str) -> Route | None:
+        """The way on foot or by bike from Transitous (None: it has none)."""
         obj = await self._net.get_json("transitous", DIRECT_URL, ttl=ROUTE_TTL, timeout=DIRECT_TIMEOUT, params={
             "fromPlace": f"{origin.lat:.5f},{origin.lon:.5f}", "toPlace": f"{destination.lat:.5f},{destination.lon:.5f}",
             "directModes": DIRECT[mode], "maxDirectTime": DIRECT_SECONDS, "numItineraries": 1})
-        route = read_direct(obj, mode)
-        if route is None:
-            raise LiveError("notfound", "transitous")
-        route.service = "transitous"
-        return route
+        return read_direct(obj, mode)
 
     async def _beside(self, route: Route, origin: Place, destination: Place) -> Route | None:
         """The quickest of the router's other ways that takes no ferry (None: it gives none; it only
         gives ways that are nearly as quick as the first)."""
-        base = dict(ROUTERS[route.mode]).get(route.service)
-        if base is None:
-            return None
+        base = dict(ROUTERS[route.mode])[route.service]
         points = f"{origin.lon:.5f},{origin.lat:.5f};{destination.lon:.5f},{destination.lat:.5f}"
         obj = await self._net.get_json(route.service, base + points, ttl=ROUTE_TTL, ok=(200, 400), timeout=DIRECT_TIMEOUT,
                                        params={"overview": "false", "steps": "true", "alternatives": "3"})
@@ -1153,8 +1149,6 @@ def _osrm_route(first: object, mode: str) -> Route | None:
 # street are put together, and the turns are read off the lines.
 
 _Line = list[tuple[float, float]]
-MAX_PIECES = 6_000
-MAX_LETTERS = 20_000  # of the line of one piece
 
 
 @dataclass
@@ -1175,7 +1169,7 @@ def _line_of(shape: object) -> _Line:
         return []
     line: _Line = []
     spot, axis, value, shift = [0, 0], 0, 0, 0
-    for letter in letters[:MAX_LETTERS]:
+    for letter in letters:
         bits = ord(letter) - 63
         if not 0 <= bits < 64 or shift > 40:
             break
@@ -1194,17 +1188,20 @@ def _line_of(shape: object) -> _Line:
     return line
 
 
-def _leaves(line: _Line, reach: float) -> float | None:
-    """The direction in which a line starts, taken over its first ``reach`` metres (None: a dot)."""
+def _leaves(line: _Line, reach: float, *, back: bool = False) -> float | None:
+    """The direction in which a line starts, or in which it leads ``back`` from its end, taken
+    over ``reach`` metres (None: it is a dot)."""
     if len(line) < 2:
         return None
-    far = next((spot for spot in line[1:] if haversine_km(*line[0], *spot) * 1000 >= reach), line[-1])
-    return bearing(*line[0], *far) if haversine_km(*line[0], *far) * 1000 >= 1.0 else None
+    start, end = (line[-1], line[0]) if back else (line[0], line[-1])
+    spots = reversed(line) if back else iter(line)
+    far = next((spot for spot in spots if haversine_km(*start, *spot) * 1000 >= reach), end)
+    return bearing(*start, *far) if haversine_km(*start, *far) * 1000 >= 1.0 else None
 
 
 def _turned(before: _Line, after: _Line, reach: float) -> float | None:
     """How far the way turns between two lines: -90 is a left turn, 90 a right one."""
-    back, on = _leaves(before[::-1], reach), _leaves(after, reach)
+    back, on = _leaves(before, reach, back=True), _leaves(after, reach)
     return None if back is None or on is None else (on - back) % 360 - 180  # (``back`` looks the other way)
 
 
@@ -1222,7 +1219,7 @@ def _stretches(steps: list[dict]) -> list[_Stretch]:
     """The pieces of a direct way, put together by the street they follow. A few metres of another
     street, or of none, are the crossing of a side street: the street goes on."""
     parts: list[_Stretch] = []
-    for step in steps[:MAX_PIECES]:
+    for step in steps:
         name = re.sub(r"\s*;\s*", " / ", _one_line(step.get("streetName"), 80))
         if not any(letter.isalpha() for letter in name):
             name = ""  # ("5;7": the numbers of two platforms)
