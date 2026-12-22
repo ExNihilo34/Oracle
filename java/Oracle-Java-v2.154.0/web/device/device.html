@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en" translate="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#060f1d">
+  <meta name="format-detection" content="telephone=no">
+  <title>Oracle · Device chat</title>
+  <link rel="stylesheet" href="/device.css">
+  <script src="/device.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <h1><span class="mark" aria-hidden="true"></span>Oracle</h1>
+      <span id="status" role="status">Checking</span>
+      <button id="refresh" type="button" title="Refresh connection" aria-label="Refresh connection">
+        <span class="refresh-icon" aria-hidden="true"></span>
+      </button>
+    </header>
+    <main>
+      <section id="gate" aria-labelledby="heading">
+        <div class="card">
+          <div class="signal" aria-hidden="true"><span class="mark"></span></div>
+          <p class="eyebrow">Private device chat</p>
+          <h2 id="heading">Checking your connection</h2>
+          <p id="device" dir="auto" hidden></p>
+          <p id="guide">Keep this device and the PC connected to Tailscale.</p>
+          <noscript>Turn on JavaScript to connect to Oracle on your PC.</noscript>
+          <p id="gate-error" class="warning" role="alert"></p>
+          <button id="pair" class="primary" type="button" hidden>Request approval</button>
+          <button id="withdraw" type="button" hidden>Cancel request</button>
+          <p class="hint">Only pair a device you trust. Anyone using it can access this chat while paired.</p>
+        </div>
+      </section>
+      <section id="chat" aria-label="Private device chat" hidden>
+        <div class="tools">
+          <div>
+            <h2 id="peer" dir="auto"></h2>
+            <p id="minutes"></p>
+          </div>
+          <button type="button" id="clear">Clear</button>
+          <button type="button" id="leave">Disconnect</button>
+        </div>
+        <div id="history" tabindex="0" aria-label="Conversation">
+          <div id="empty">
+            <span class="mark" aria-hidden="true"></span>
+            <h2>Ask Oracle</h2>
+            <p>Your PC answers here. This temporary chat stays separate from your desktop chats.</p>
+            <p>Oracle uses up to 10 recent exchanges. Leave out passwords and other secrets.</p>
+          </div>
+          <div id="messages" role="log" aria-label="Messages" aria-relevant="additions"></div>
+        </div>
+        <div class="composer">
+          <p id="notice" class="warning" role="alert"></p>
+          <div id="work" role="status" hidden>
+            <span>Waiting for Oracle</span>
+            <button type="button" id="cancel">Stop reply</button>
+          </div>
+          <form id="question" autocomplete="off">
+            <textarea id="draft" rows="2" maxlength="4000" autocomplete="off" autocorrect="off"
+              spellcheck="false" aria-label="Message Oracle" aria-describedby="hint"
+              placeholder="Message Oracle…"></textarea>
+            <button id="send" type="submit" class="primary" disabled>Send</button>
+          </form>
+          <div class="foot"><span id="hint">Text only · Short memory</span><span id="count">0 / 4,000</span></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
