@@ -221,6 +221,7 @@ static class Layout
             ToolReviewChecks.Run(w, output);
             ActivityChecks.Run(w, output);
             ApprovalWorkflow.Run(output);
+            SearchWorkflow.Run(output);
             Endurance.Run(0);
             ExchangeChecks.Run();
             MenuChecks.Run(output);

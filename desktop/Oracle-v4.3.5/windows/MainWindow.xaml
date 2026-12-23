@@ -56,7 +56,7 @@
                         <local:Orbit Width="38" Height="38" Margin="-5,0,0,0" IsHitTestVisible="False"/>
                         <TextBlock Text="ORACLE" FontFamily="./assets/fonts/#Chakra Petch SemiBold, Segoe UI Semibold" FontSize="23" FontWeight="SemiBold" Margin="8,0,10,0" VerticalAlignment="Center"/>
                         <Border CornerRadius="7" Background="#123029" BorderThickness="1" BorderBrush="#254D40" Padding="7,2" HorizontalAlignment="Left" VerticalAlignment="Center">
-                            <TextBlock Foreground="{StaticResource Mint}" FontFamily="{StaticResource Mono}" FontSize="13" Text="4.3.4"/>
+                            <TextBlock Foreground="{StaticResource Mint}" FontFamily="{StaticResource Mono}" FontSize="13" Text="4.3.5"/>
                         </Border>
                     </DockPanel>
                     <Grid>
@@ -72,13 +72,40 @@
                                 IsEnabled="{Binding IsEnabled, ElementName=NewButton}" ToolTip="Choose an Oracle or direct chat" AutomationProperties.Name="Choose an Oracle or direct chat"
                                 FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Content="&#xE70D;" Background="#16332E" BorderBrush="#31645B" Foreground="{StaticResource Mint}"/>
                     </Grid>
-                    <Grid Margin="0,10,0,18">
-                        <TextBox x:Name="Filter" MaxLength="200" TextChanged="FilterChanged" Padding="36,9,8,9" FontSize="14" Background="#75071114" BorderBrush="#26363C" AutomationProperties.Name="Search titles, messages and models"/>
-                        <TextBlock Style="{StaticResource Glyph}" Text="&#xE721;" HorizontalAlignment="Left" Margin="12,0,0,0" Foreground="{StaticResource Soft}" IsHitTestVisible="False"/>
-                        <DockPanel x:Name="FindHint" IsHitTestVisible="False" Margin="38,0,12,0" VerticalAlignment="Center">
-                            <TextBlock DockPanel.Dock="Right" Text="Ctrl K" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="SearchHint" Text="Search all chats" FontSize="14" Foreground="{StaticResource Soft}"/>
+                    <Grid Margin="0,10,0,12">
+                        <TextBox x:Name="Filter" MaxLength="200" TextChanged="FilterChanged"
+                                 Padding="38,8,40,8" MinHeight="40" VerticalContentAlignment="Center" FontSize="14"
+                                 Background="#0A1519" BorderBrush="#30484C"
+                                 AutomationProperties.Name="Search titles, messages and models" AutomationProperties.AcceleratorKey="Ctrl+K"
+                                 AutomationProperties.HelpText="Press Enter to open the first matching conversation."/>
+                        <TextBlock Text="&#xE721;" HorizontalAlignment="Left" Margin="12,0,0,0" IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Glyph}">
+                                    <Setter Property="Foreground" Value="#9EC5C4"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=Filter}" Value="True">
+                                            <Setter Property="Foreground" Value="{StaticResource Mint}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <DockPanel x:Name="FindHint" IsHitTestVisible="False" Margin="38,0,9,0" VerticalAlignment="Center">
+                            <Border DockPanel.Dock="Right" Background="#132629" BorderBrush="#2B4448" BorderThickness="1"
+                                    CornerRadius="6" Padding="6,2" Margin="5,0,0,0">
+                                <TextBlock Text="Ctrl K" FontSize="11" FontWeight="SemiBold" Foreground="#B3D4CF"/>
+                            </Border>
+                            <TextBlock x:Name="SearchHint" Text="Search all chats" FontSize="14" Foreground="#B4C9CD"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         </DockPanel>
+                        <Button x:Name="ClearHistoryFilter" Click="ClearHistoryFilter_Click" Visibility="Collapsed"
+                                Style="{StaticResource Quiet}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Width="31" Height="31" Margin="0,0,5,0" Padding="0" Background="#15312E" Foreground="{StaticResource Mint}"
+                                ToolTip="Clear search" AutomationProperties.Name="Clear history search"
+                                AutomationProperties.HelpText="Clear the search text and show the selected collection.">
+                            <Path Data="M0,0 L9,9 M0,9 L9,0" Stroke="{StaticResource Mint}" StrokeThickness="1.6"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+                        </Button>
                     </Grid>
                     <StackPanel x:Name="ProjectShelf" Margin="0,0,0,14" Visibility="Collapsed">
                         <Button Click="Full" Tag="projects" Style="{StaticResource Nav}" MinHeight="28" Padding="10,3" ToolTip="Browse all projects" AutomationProperties.Name="View all projects">
@@ -103,9 +130,35 @@
                         </ItemsControl>
                     </StackPanel>
                     <DockPanel>
-                        <Border DockPanel.Dock="Right" Background="#122328" CornerRadius="10" MinWidth="29" Padding="5,3" VerticalAlignment="Center" Margin="8,0,4,0"><TextBlock x:Name="ChatCount" Foreground="#B4CEC9" TextAlignment="Center" FontSize="12" FontFamily="{StaticResource Mono}"/></Border>
-                        <ComboBox x:Name="Scope" MinHeight="32" FontSize="13" SelectionChanged="ScopeChanged" AutomationProperties.Name="Choose chat collection"/>
+                        <Border DockPanel.Dock="Right" Background="#12312E" BorderThickness="1" BorderBrush="#234941"
+                                CornerRadius="8" MinWidth="32" Padding="6,3" VerticalAlignment="Center" Margin="8,0,2,0"
+                                ToolTip="Conversations in this list">
+                            <TextBlock x:Name="ChatCount" Foreground="#A6F4D8" TextAlignment="Center" FontSize="14" FontFamily="{StaticResource Mono}"
+                                       AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}, StringFormat='Conversations in this list: {0}'}"/>
+                        </Border>
+                        <Grid>
+                            <ComboBox x:Name="Scope" MinHeight="36" FontSize="14" FontWeight="SemiBold" SelectionChanged="ScopeChanged"
+                                      AutomationProperties.Name="Choose chat collection"
+                                      AutomationProperties.HelpText="Press Alt+Down to open the list. Use the arrow keys to choose a collection."/>
+                            <Border IsHitTestVisible="False" CornerRadius="11" BorderThickness="1">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=Scope}" Value="True">
+                                                <Setter Property="BorderBrush" Value="{StaticResource FocusEdge}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsDropDownOpen, ElementName=Scope}" Value="True">
+                                                <Setter Property="BorderBrush" Value="{StaticResource Mint}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                            </Border>
+                        </Grid>
                     </DockPanel>
+                    <TextBlock x:Name="HistorySearchStatus" Visibility="Collapsed" TextWrapping="Wrap" Margin="8,6,6,0"
+                               FontSize="13" LineHeight="18" Foreground="#AFD5D0" AutomationProperties.LiveSetting="Polite"/>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Bottom">
                     <Border BorderBrush="{StaticResource Subtle}" BorderThickness="0,1,0,0" Padding="0,7,0,0" Margin="0,8,0,0">
@@ -186,16 +239,23 @@
                             <DataTemplate>
                                 <StackPanel>
                                     <TextBlock x:Name="Heading" Text="{Binding Heading}" FontSize="12" Margin="10,10,0,5" Foreground="{StaticResource Soft}"/>
-                                    <Button x:Name="HistoryLink" Style="{StaticResource Nav}" MinHeight="34" Click="HistoryClick" ToolTip="{Binding Detail}" AutomationProperties.Name="{Binding Title}">
+                                    <Button x:Name="HistoryLink" Style="{StaticResource Nav}" MinHeight="34" Click="HistoryClick" ToolTip="{Binding Detail}" AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding ProjectLabel}">
                                         <DockPanel>
                                             <TextBlock x:Name="PinGlyph" Style="{StaticResource Glyph}" Visibility="Collapsed" FontSize="13" Foreground="{StaticResource Mint}" Text="&#xE718;" Margin="0,0,4,0"/>
                                             <TextBlock x:Name="DraftTag" DockPanel.Dock="Right" Visibility="Collapsed" Text="Draft" Foreground="{StaticResource Warn}" FontSize="12" Margin="5,0,0,0"/>
-                                            <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+                                                <DockPanel x:Name="ProjectTag" Margin="0,3,0,1">
+                                                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE8B7;" FontSize="12" Foreground="#86D7C9" Margin="0,1,6,0"/>
+                                                    <TextBlock Text="{Binding ProjectLabel}" FontSize="12" Foreground="#9BD4C9" TextTrimming="CharacterEllipsis"/>
+                                                </DockPanel>
+                                            </StackPanel>
                                         </DockPanel>
                                     </Button>
                                 </StackPanel>
                                 <DataTemplate.Triggers>
                                     <DataTrigger Binding="{Binding Heading}" Value=""><Setter TargetName="Heading" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding ProjectLabel}" Value=""><Setter TargetName="ProjectTag" Property="Visibility" Value="Collapsed"/></DataTrigger>
                                     <DataTrigger Binding="{Binding Active}" Value="True"><Setter TargetName="HistoryLink" Property="Background" Value="{StaticResource Raised}"/></DataTrigger>
                                     <DataTrigger Binding="{Binding Pinned}" Value="True"><Setter TargetName="PinGlyph" Property="Visibility" Value="Visible"/></DataTrigger>
                                     <DataTrigger Binding="{Binding Draft}" Value="True"><Setter TargetName="DraftTag" Property="Visibility" Value="Visible"/></DataTrigger>

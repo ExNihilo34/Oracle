@@ -49,3 +49,9 @@
 - Expand the activity line under a finished service reply. See which steps finished, stopped, failed or needed approval. If the service reports an unanswered request, its timeout stays visible.
 - Read timings in minutes or seconds. Show the reported generation speed only for replies with at least 32 measured tokens. Keep code, files, queries and tool output out of these summaries and saved data.
 - Keep older message controls and selections stable as a new reply arrives, even in chats with long tool histories.
+
+## 4.3.5
+
+- The search box now shows when it is checking message text and when only local matches are available. A refresh cannot swallow the search, and old responses cannot replace a more recent query.
+- A folder label identifies project matches. Press × to clear and return to your chosen list. Earlier chats and Archive never send queries to the service.
+- Restyled the search and collection controls, including keyboard focus and clearer counts.

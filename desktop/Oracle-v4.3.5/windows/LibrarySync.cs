@@ -29,6 +29,7 @@ public partial class MainWindow
             {
                 if (!CanApply()) return;
                 connected = chatsAvailable = projectsAvailable = false;
+                RestartHistorySearch();
                 toolsState = null;
                 if (CanAnnounce()) SetStatus("Service offline. Press F5 to reconnect or start a local chat.", true);
                 return;
@@ -40,8 +41,13 @@ public partial class MainWindow
             {
                 if (!CanApply()) return;
                 summaries = rows; connected = chatsAvailable = true;
-                IndexChats(); RenderHistory(); Controls(); UpdateProjectView(true);
-            }, _ => { if (CanApply()) connected = chatsAvailable = false; });
+                IndexChats(); RestartHistorySearch(); Controls(); UpdateProjectView(true);
+            }, _ =>
+            {
+                if (!CanApply()) return;
+                connected = chatsAvailable = false;
+                RestartHistorySearch();
+            });
             var folders = LibraryCoordinator.Deliver(chats.Projects(token), rows =>
             {
                 if (!CanApply()) return;

@@ -19,8 +19,6 @@ public partial class MainWindow
     bool UsingService => current.ServiceId != null;
     bool OnPage => Pages.Content != null;
     ParallelSearchWindow? parallel;
-    CancellationTokenSource? finding;
-    HashSet<string>? hits;
     string? deferredPage;
 
     async Task<bool> ConnectService()
@@ -78,24 +76,6 @@ public partial class MainWindow
         }
         ProjectLinks();
         if (UsingService && current.ServiceId != "") UpdateThreadTitle();
-    }
-
-    async void SearchService()
-    {
-        if (!connected || Application.Current is App { LayoutOnly: true } || CurrentScope is HistoryScope.Archive or HistoryScope.Earlier) return;
-        string query = Filter.Text.Trim();
-        if (query.Length == 0 || Privacy.Secret(query)) return;
-        finding?.Cancel();
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        finding = request;
-        try
-        {
-            var results = await chats.Search(query, request.Token);
-            if (request.IsCancellationRequested || exiting || Filter.Text.Trim() != query) return;
-            hits = results; RenderHistory();
-        }
-        catch (Exception) { if (!exiting && !request.IsCancellationRequested) SetStatus("Showing title and local matches. Full search is unavailable."); }
-        finally { if (finding == request) finding = null; }
     }
 
     Conversation Fresh(string project = "") => (connected && session == null) || project != ""

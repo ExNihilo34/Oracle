@@ -1,12 +1,16 @@
-# Oracle 4.3.4 for Windows
+# Oracle 4.3.5 for Windows
 
-Open **Oracle-Windows-v4.3.4.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Open **Oracle-Windows-v4.3.5.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 ## When a tool needs permission
 
 A message saying that Oracle is about to use a tool does not mean it ran. Look for **Review** above the message box or press **Ctrl+Shift+Y**. Check the full request, then choose **Allow once** or **Deny**. Closing the review gives no permission. An unanswered request normally expires after ten minutes. Reopen a pending chat to see a current request. Use **Stop** or **Esc** to stop it after confirmation. If the connection drops, Oracle checks again up to three times. It won’t automatically resend your message or your decision. Press **F5** to check the chat if the service stays offline.
 
 **Always allow for this reply** needs a second confirmation and is available only for eligible folder changes. It can allow later folder changes including deletions for the remainder of the reply, for up to one hour. Stop the reply to end that permission. Programs always require a fresh decision. Requests without a safe complete preview or a verified identity can’t be approved here.
+
+## Find a conversation
+
+**Ctrl+K** searches from the sidebar. In General, an empty search keeps project chats out of your list. Typing includes project matches with the folder name below the title. Clear the search with **×** to return to your list. **Archive** and **Earlier chats** search their own local collections. If the service is offline, you can still search the available titles and local messages. Press **F5** to reconnect.
 
 ## What actually ran
 

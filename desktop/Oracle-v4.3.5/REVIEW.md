@@ -1,4 +1,4 @@
-# Oracle 4.3.4 verification
+# Oracle 4.3.5 verification
 
 The Windows release build and synthetic checks passed with .NET 10. Tests covered local storage, transcript export, engine ownership, loopback access, web results, Java history, service records, project assignment, stale model selection, cancellation and chat permission cleanup.
 

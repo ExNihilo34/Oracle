@@ -38,8 +38,10 @@ public partial class MainWindow : Window
     bool Busy => operation != null;
     Brush B(string key) => (Brush)FindResource(key);
     Model? Selected => Models.SelectedItem as Model;
-    internal MainWindow(Workspace workspace, int port = OracleService.DefaultPort, HttpMessageHandler? chatTest = null)
+    internal MainWindow(Workspace workspace, int port = OracleService.DefaultPort, HttpMessageHandler? chatTest = null,
+        bool allowSearchTest = false)
     {
+        searchFixture = allowSearchTest && chatTest != null;
         db = workspace; workspacePort = port;
         service = new(port); chats = new(service, chatTest); modelTools = new(service, chatTest); InitializeComponent(); ConfigureHistory(); ConfigureDrop();
         Draft.IsReadOnly = true; Send.IsEnabled = LibraryButton.IsEnabled = false;
@@ -386,6 +388,7 @@ public partial class MainWindow : Window
         }
         if (Pages.Content is IDisposable page) page.Dispose();
         EndApprovalWatch();
+        CancelHistorySearch();
         lifetime.Cancel(); chats.Dispose(); modelTools.Dispose(); lifetime.Dispose();
         StopSpeech(); activityTimer.Stop(); filterDelay.Stop();
         exiting = true; operation?.Cancel(); api.Dispose();

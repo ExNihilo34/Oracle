@@ -18,7 +18,7 @@ public partial class MainWindow
     {
         Scope.ItemsSource = new[] { "General chats", "All chats", "Pinned", "Archive", "Earlier chats" };
         Scope.SelectedIndex = 0;
-        filterDelay.Tick += (_, _) => { RenderHistory(); SearchService(); };
+        filterDelay.Tick += (_, _) => RunHistorySearch();
         Surface.PreviewMouseWheel += (_, e) =>
         {
             if (compact && Scrim.Visibility == Visibility.Visible && !SideBar.IsMouseOver) e.Handled = true;
@@ -91,16 +91,23 @@ public partial class MainWindow
     void FilterChanged(object sender, TextChangedEventArgs e)
     {
         if (!loaded) return;
-        finding?.Cancel(); hits = null; ArrangeProjects(Surface.ActualHeight);
+        CancelHistorySearch();
+        ArrangeProjects(Surface.ActualHeight);
+        ClearHistoryFilter.Visibility = Filter.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         FindHint.Visibility = Filter.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         filterDelay.Stop();
-        if (Filter.Text.Length == 0) RenderHistory(); else filterDelay.Start();
+        if (Filter.Text.Trim().Length == 0) RenderHistory();
+        else
+        {
+            filterDelay.Start();
+            ShowHistorySearchState();
+        }
     }
     async void ScopeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!loaded) return;
-        RenderHistory();
-        if (Filter.Text.Trim().Length > 0 && hits == null && finding == null) SearchService();
+        CancelHistorySearch();
+        RunHistorySearch();
         if (CurrentScope != HistoryScope.Earlier || earlierChecked || loadingEarlier || history.Any(c => c.Earlier)) return;
         loadingEarlier = true;
         EmptyHistory.Text = "Opening earlier chats…";
@@ -118,15 +125,16 @@ public partial class MainWindow
     }
     void HistoryClick(object sender, RoutedEventArgs e)
     {
+        if (displayedFilter != Filter.Text.Trim()) { RunHistorySearch(); return; }
         if (sender is FrameworkElement { DataContext: HistoryRow row }) OpenRow(row.Chat);
     }
     internal void OpenFirstMatch()
     {
         // Enter can arrive before the filter's debounce interval has elapsed.
-        if (filterDelay.IsEnabled) { RenderHistory(); SearchService(); }
+        if (filterDelay.IsEnabled) RunHistorySearch();
         if (History.Items.Count == 0)
         {
-            if (finding != null) { SetStatus("Searching Oracle…"); return; }
+            if (finding != null) return; // The sidebar already announces pending searches.
             SetStatus(loadingEarlier ? "Opening earlier chats…" : "No matching chat. Try a different search.");
             return;
         }
@@ -134,11 +142,17 @@ public partial class MainWindow
     }
     void RenderHistory()
     {
-        filterDelay.Stop();
+        // Painting new project or library data must not consume a pending search.
         bool global = CurrentScope is HistoryScope.Chats or HistoryScope.All;
-        SearchHint.Text = global ? "Search all chats" : "Search chats";
+        SearchHint.Text = global ? "Search all chats" : CurrentScope switch
+        {
+            HistoryScope.Archive => "Search archive",
+            HistoryScope.Earlier => "Search earlier chats",
+            _ => "Search pinned chats"
+        };
         Scope.ToolTip = CurrentScope == HistoryScope.Chats ? "Project chats stay in Projects. Search includes all chats." : null;
         var rows = ConversationTools.Rows(history.Concat(shared.Values), CurrentScope, Filter.Text, current.Id, hits);
+        displayedFilter = Filter.Text.Trim();
         History.ItemsSource = rows;
         ChatCount.Text = rows.Count.ToString("N0");
         EmptyHistory.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -150,6 +164,7 @@ public partial class MainWindow
             HistoryScope.Earlier => "No earlier chats on this PC.",
             _ => "Your saved chats will appear here."
         };
+        ShowHistorySearchState();
     }
     void UpdateActions()
     {

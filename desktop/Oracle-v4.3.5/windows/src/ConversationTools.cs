@@ -8,6 +8,8 @@ internal enum HistoryScope { Chats, All, Pinned, Archive, Earlier }
 internal sealed record HistoryRow(Conversation Chat, string Heading, bool Active)
 {
     public string Title => Chat.Title;
+    public string ProjectLabel => Chat.ProjectId == "" ? "" :
+        Chat.ProjectName.Length == 0 ? "Project chat" : Chat.ProjectName;
     public bool Pinned => Chat.Pinned;
     public bool Draft => Chat.Draft.Length > 0 || Chat.PendingImage != null;
     public string Detail => Chat.ServiceId != null
