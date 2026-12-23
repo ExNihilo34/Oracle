@@ -4,17 +4,17 @@
 
 <h1 align="center">Oracle</h1>
 
-## Windows · Oracle Native 4.0.1
+## Windows · Oracle Native 4.0.2
 
-[**Download Oracle 4.0.1 for Windows x64**](https://github.com/ExNihilo34/Oracle/raw/refs/tags/oracle-native-v4.0.1/native/packages/Oracle-Windows-v4.0.1-x64.zip) · [SHA-256](native/packages/Oracle-Windows-v4.0.1-x64.zip.sha256) · [Windows guide](native/Oracle-Native-v4.0.1/windows/README.md) · [Native source and tests](native/Oracle-Native-v4.0.1)
+[**Download Oracle 4.0.2 for Windows x64**](https://github.com/ExNihilo34/Oracle/raw/refs/tags/oracle-native-v4.0.2/native/packages/Oracle-Windows-v4.0.2-x64.zip) · [SHA-256](native/packages/Oracle-Windows-v4.0.2-x64.zip.sha256) · [Windows guide](native/Oracle-Native-v4.0.2/windows/README.md) · [Native source and tests](native/Oracle-Native-v4.0.2)
 
-![Oracle 4.0 native Windows desktop](native/Oracle-Native-v4.0.1/examples/home-1280.png)
+![Oracle 4.0 native Windows desktop](native/Oracle-Native-v4.0.2/examples/home-1280.png)
 
-Oracle Native 4.0.1 is the primary Windows desktop app. This patch brings a new desktop theme, a compact sidebar, clearer code blocks and a welcome screen that adapts to ultrawide displays. Extract the unsigned ZIP, keep the files together and open **Oracle-Windows-v4.0.1.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed.
+Oracle Native 4.0.2 is the primary Windows desktop app. Press **Ctrl+Shift+P** to find a command, **F11** to focus on a chat or **Ctrl+J** to check session activity. Drop a local text file or photo onto the message box to review it. You can draft the next message while Oracle replies. Extract the unsigned ZIP, keep the files together and open **Oracle-Windows-v4.0.2.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed.
 
 Press **Ctrl+M** to start an installed local model, or connect to a compatible running server. The ZIP contains the client only. **Ctrl+K** finds a chat, **Ctrl+F** jumps to a message and **Ctrl+Shift+N** starts a temporary chat. Use **Workspace** for your original conversations, model downloads and advanced tools.
 
-Already using 4.0.0? Close the previous desktop client before starting 4.0.1. Both versions use the same Windows chat profile.
+Already using a Windows 4.0 build? Close the previous desktop client before starting 4.0.2. Windows 4.0 builds share a native chat profile.
 
 ## Oracle workspace and other devices
 
