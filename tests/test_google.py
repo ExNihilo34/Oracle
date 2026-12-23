@@ -117,14 +117,14 @@ async def test_signing_in_from_the_page_to_the_kept_token(tmp_path: Path) -> Non
     status = account.status()
     assert (status["signedIn"], status["email"], status["waiting"]) == (True, "alex@example.com", False)
     assert all(status["allowed"].values()) and web.asked[0].data["code"] == "one-time"
-    assert "shh" not in json.dumps(status)
+    assert "shh-" not in json.dumps(status)
     # Kept for the next start, readable by its owner only.
     again = g.GoogleAccount(tmp_path / "google.json", fetch=web)
     assert again.signed_in and again.may("mail")
     if sys.platform != "win32":
         assert os.stat(tmp_path / "google.json").st_mode & 0o777 == 0o600
     else:
-        assert "shh" not in (tmp_path / "google.json").read_text("utf-8")
+        assert "shh-" not in (tmp_path / "google.json").read_text("utf-8")
     await account.close()
 
 
@@ -211,8 +211,8 @@ async def test_errors_are_plain_sentences(tmp_path: Path, answer: Any, says: str
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' own encryption")
 def test_windows_encrypts_secrets() -> None:
-    kept = g.seal("shh ü")
-    assert kept.startswith("dpapi:") and "shh" not in kept and g.unseal(kept) == "shh ü"
+    kept = g.seal("shh-refresh ü")
+    assert kept.startswith("dpapi:") and "shh-" not in kept and g.unseal(kept) == "shh-refresh ü"
     assert g.unseal("dpapi:AAAA") == ""
 
 
