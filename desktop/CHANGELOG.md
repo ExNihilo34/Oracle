@@ -31,3 +31,9 @@
 ## 4.3.1
 
 - Use six scored samples per mode, with a different warm-up and a changed task order. Compare matching tasks and require a gain in both rounds. Show throughput bars, missing measurements, first text, total time and memory together. Verify the installed + menu and speed picker without showing a window.
+
+## 4.3.2
+
+- Review a verified request above the composer or with Ctrl+Shift+Y. Reopening a waiting reply restores the prompt. Read the program or exact file change and choose Allow once or Deny. Closing the review grants nothing.
+- Always allow for this reply needs a second confirmation. Only eligible local file edits can start it, and it includes later eligible folder changes, even deletions. Programs always need a new decision.
+- Check that the question still matches before answering. Stop cancels an unsent approval. A failed identity check allows a fresh review, and an uncertain submission is never automatically repeated.

@@ -1,0 +1,228 @@
+using System.Globalization;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace OracleWindows;
+
+// Transient only. Never put a question, program or diff in a saved Turn.
+internal sealed record ToolApproval(string ChatId, string MessageId, string StepId, string AskId,
+    string Kind, string Tool, string Question, string Detail, string Preview, bool CanAllow)
+{
+    internal bool CanAllowReply { get; init; }
+    internal string Fingerprint { get; init; } = "";
+    public override string ToString() => "Pending Oracle tool request";
+}
+
+internal sealed partial class OracleChats
+{
+    const string StaleQuestion = "This request changed or expired. Review the latest reply.";
+    static string Field(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
+
+    static bool StepId(string id) => id is { Length: >= 2 and <= 7 } &&
+        id[0] == 's' && id.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0;
+    static bool AskId(string id) => id is { Length: 16 } && id.All(char.IsAsciiHexDigitLower);
+
+    static string Activity(JsonElement step) => Field(step, "status") switch
+    {
+        "waiting" => "Waiting for your decision.",
+        "running" => Field(step, "kind") switch
+        {
+            "code" => "Running a program…",
+            "search" => "Searching the web…",
+            "page" => "Reading a web page…",
+            "screen" => "Using screen control…",
+            "files" => "Reading project files…",
+            "folder" => "Working with files…",
+            _ => "Using a tool…"
+        },
+        "done" => "Tool finished. Preparing the reply…",
+        "refused" => "Tool request declined.",
+        "stopped" => "Tool stopped.",
+        "error" => "The tool couldn’t finish.",
+        _ => ""
+    };
+
+    static OracleChat WithToolStatus(OracleChat chat, JsonElement root, string? target)
+    {
+        var messages = root.GetProperty("messages");
+        int count = messages.GetArrayLength();
+        if (count == 0) return chat;
+        var latest = messages[count - 1];
+        string message = Field(latest, "id");
+        if (Field(latest, "role") != "assistant" || !Flag(latest, "pending") ||
+            (target != null && message != target) || !latest.TryGetProperty("steps", out var steps) ||
+            steps.ValueKind != JsonValueKind.Array || steps.GetArrayLength() == 0) return chat;
+        var last = steps[steps.GetArrayLength() - 1];
+        if (!steps.EnumerateArray().Any(s => Field(s, "status") == "waiting"))
+            return chat with { ToolStatus = Activity(last) };
+
+        // Step IDs restart at s1 in every message. Neither a historical step
+        // nor an ambiguous set of waiting requests may produce a decision.
+        ToolApproval? approval = null;
+        string step = Field(last, "id"), ask = Field(last, "askId");
+        if (Field(last, "status") == "waiting" && Field(last, "kind") != "screen" &&
+            StepId(step) && AskId(ask) && message.Length is > 0 and <= 64 &&
+            message.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') && !Privacy.Secret(message) &&
+            steps.GetArrayLength() <= 80 && Field(latest, "error") == "" &&
+            steps.EnumerateArray().Count(s => Field(s, "status") == "waiting" || Field(s, "id") == step ||
+                Field(s, "askId") == ask) == 1 &&
+            messages.EnumerateArray().Count(m => Field(m, "id") == message || Flag(m, "pending")) == 1)
+            approval = Review(chat.Id, message, last, root);
+        string status = approval == null ? "A tool is waiting. Review it on the original device or press Stop."
+            : "Waiting for your decision.";
+        return chat with { NeedsApproval = true, Approval = approval, Status = status, ToolStatus = status };
+    }
+
+    static bool Visible(string value, int limit, int lines = 1)
+    {
+        if (value.Length > limit || Privacy.Secret(value) || value.Contains('…')) return false;
+        foreach (char c in value)
+        {
+            if (c == '\n' && --lines > 0 || c == '\t' && limit >= 10000) continue;
+            if (char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format or
+                UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or
+                UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse || c is >= '\uFE00' and <= '\uFE0F') return false;
+        }
+        return true;
+    }
+
+    static bool FolderPath(string text) => text.Length is > 0 and < 200 && text.Contains('/') &&
+        text.IndexOfAny(['\\', ':', '*', '?', '"', '<', '>', '|']) < 0 &&
+        text.Split('/').All(part => part != "" && part.Trim() == part && !part.EndsWith('.'));
+
+    // The server uses difflib with two context lines. Verify hunk counts too:
+    // an incomplete diff must never be mistaken for a whole change.
+    [GeneratedRegex(@"^@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@$")]
+    private static partial Regex Hunk();
+
+    static bool CompleteDiff(string text, string file)
+    {
+        if (!Visible(text, 12000, 400)) return false;
+        var lines = text.Split('\n');
+        if (lines.Length < 4 || lines[0] != $"--- {file} (before)" || lines[1] != $"+++ {file} (after)") return false;
+        int old = 0, next = 0;
+        bool changed = false;
+        foreach (string line in lines.Skip(2))
+        {
+            if (line.Length is 0 or > 500) return false;
+            if (line.StartsWith("@@", StringComparison.Ordinal))
+            {
+                var match = Hunk().Match(line);
+                if (!match.Success || old != 0 || next != 0) return false;
+                old = next = 1;
+                if (match.Groups[1].Success && !int.TryParse(match.Groups[1].Value, out old) ||
+                    match.Groups[2].Success && !int.TryParse(match.Groups[2].Value, out next)) return false;
+            }
+            else
+            {
+                if (line[0] is not (' ' or '-' or '+')) return false;
+                if (line[0] != '+') old--;
+                if (line[0] != '-') next--;
+                if (old < 0 || next < 0) return false;
+                changed |= line[0] != ' ';
+            }
+        }
+        return changed && old == 0 && next == 0;
+    }
+
+    static bool FolderAction(string tool, string question, string detail, string diff)
+    {
+        if (tool == "move_file")
+        {
+            var paths = detail.Split(" → ");
+            return diff == "" && paths.Length == 2 && paths.All(FolderPath) &&
+                (question == $"Move {paths[0]} to {paths[1]}?" || question == $"Move the folder {paths[0]} to {paths[1]}?");
+        }
+        if (!FolderPath(detail)) return false;
+        return tool switch
+        {
+            "edit_file" => question == $"Change {detail}?" && CompleteDiff(diff, detail),
+            "write_file" => question == $"Replace all the text of {detail}?" && CompleteDiff(diff, detail),
+            "delete_file" => diff == "" && (question == $"Delete the empty folder {detail}?" ||
+                Regex.IsMatch(question, "^Delete " + Regex.Escape(detail) + @" \([0-9]+(?:\.[0-9]+)? (?:B|KB|MB|GB)\)\?$") ||
+                Regex.IsMatch(question, "^Delete the folder " + Regex.Escape(detail) + @" and the [0-9]+ files? in it\?$")),
+            _ => false
+        };
+    }
+
+    static ToolApproval Review(string chat, string message, JsonElement step, JsonElement root)
+    {
+        string kind = Field(step, "kind"), tool = Field(step, "tool"), ask = Field(step, "ask"),
+            detail = Field(step, "detail"), code = Field(step, "code"), diff = Field(step, "diff");
+        bool supplied = step.TryGetProperty("askOnce", out var once);
+        bool readable = step.EnumerateObject().All(p => p.Name switch
+        {
+            "id" or "kind" or "tool" or "status" or "ask" or "askId" or "detail" or "code" or "diff" =>
+                p.Value.ValueKind == JsonValueKind.String,
+            "title" => p.Value.ValueKind == JsonValueKind.String && Visible(p.Value.GetString()!, 300),
+            "at" or "ms" => p.Value.ValueKind == JsonValueKind.Number,
+            "askOnce" => once.ValueKind is JsonValueKind.True or JsonValueKind.False,
+            _ => false
+        }) && Visible(ask, 300) && Visible(detail, 200);
+        bool program = readable && kind == "code" && tool == "run_python" && once.ValueKind == JsonValueKind.True &&
+            ask == "Run this program on the PC?" && !step.TryGetProperty("diff", out _) &&
+            !string.IsNullOrWhiteSpace(code) && Visible(code, 10000, 300);
+        bool folder = readable && kind == "folder" && !step.TryGetProperty("code", out _) && FolderAction(tool, ask, detail, diff);
+        bool complete = program || folder;
+        bool local = root.TryGetProperty("folders", out var folders) && folders.ValueKind == JsonValueKind.Array &&
+            folders.GetArrayLength() > 0 && folders.EnumerateArray().All(f => f.ValueKind == JsonValueKind.String &&
+                f.GetString() is { Length: 12 } id && id.All(char.IsAsciiHexDigitLower));
+
+        // Match all fields on recheck, even ones withheld from a deny-only
+        // preview. Only the digest survives parsing, never the hidden text.
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            step, project = Field(root, "projectId"),
+            folders = folders.ValueKind == JsonValueKind.Undefined ? (JsonElement?)null : folders
+        });
+        string fingerprint;
+        try { fingerprint = Convert.ToHexString(SHA256.HashData(bytes)); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+        return new(chat, message, Field(step, "id"), Field(step, "askId"),
+            complete ? kind : "other", complete ? tool : "", complete ? ask : "This request cannot be shown safely.",
+            complete ? detail : "", complete ? (program ? code : diff) : "", complete)
+        {
+            Fingerprint = fingerprint,
+            CanAllowReply = folder && local && (tool is "write_file" or "edit_file") &&
+                (!supplied || once.ValueKind == JsonValueKind.False)
+        };
+    }
+
+    // Keep duplicate clicks and uncertain network outcomes from replaying a
+    // decision. This lock never covers I/O or the emergency Stop path.
+    readonly Queue<(string Chat, string Ask)> submittedQuestions = new();
+    internal bool DecisionSubmitted(ToolApproval item)
+    {
+        lock (submittedQuestions) return submittedQuestions.Contains((item.ChatId, item.AskId));
+    }
+
+    internal async Task Answer(ToolApproval expected, bool allow, CancellationToken token, bool allowReply = false)
+    {
+        string chat = Id(expected.ChatId);
+        if (!StepId(expected.StepId) || !AskId(expected.AskId) || expected.Fingerprint.Length == 0 ||
+            allow && !expected.CanAllow || allowReply && (!allow || !expected.CanAllowReply))
+            throw new Notice("This approval option isn’t available. Review the request again.");
+        await ConfirmService(token);
+        if (allowReply && !await Request(HttpMethod.Get, "api/status", null, root =>
+            Field(root.GetProperty("sync"), "state") == "off", token))
+            throw new Notice("Reply-wide permission requires a local chat.");
+        var latest = await Chat(chat, token);
+        if (latest.Approval != expected) throw new Notice(StaleQuestion);
+        var key = (chat, expected.AskId);
+        lock (submittedQuestions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (submittedQuestions.Contains(key)) throw new Notice(StaleQuestion);
+            if (submittedQuestions.Count >= 256) submittedQuestions.Dequeue();
+            submittedQuestions.Enqueue(key);
+        }
+        var body = new { answer = allowReply ? "allow-all" : allow ? "allow" : "deny", askId = expected.AskId };
+        bool accepted = await Request(HttpMethod.Post, $"api/chats/{chat}/steps/{expected.StepId}/answer",
+            body, result => Flag(result, "ok"), token, 8192);
+        if (!accepted) throw new Notice("Oracle couldn’t confirm the decision. Refresh the reply.");
+    }
+}

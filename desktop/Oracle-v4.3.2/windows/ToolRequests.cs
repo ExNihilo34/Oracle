@@ -1,0 +1,173 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+
+namespace OracleWindows;
+
+public partial class MainWindow
+{
+    internal ToolApproval? PendingApproval { get; private set; }
+    ToolReviewSheet? review;
+    CancellationTokenSource? watchingApproval, sendingDecision;
+    (string Chat, string Message, string Ask)? answered;
+    bool uncertain;
+
+    static (string, string, string) QuestionKey(ToolApproval item) =>
+        (item.ChatId, item.MessageId, item.AskId);
+
+    void EndApprovalWatch()
+    {
+        watchingApproval?.Cancel();
+        watchingApproval = null;
+        sendingDecision?.Cancel();
+        PendingApproval = null;
+        review?.Invalidate();
+        ApprovalBar.Visibility = Visibility.Collapsed;
+    }
+
+    void ShowToolState(OracleChat snapshot)
+    {
+        if (exiting || snapshot.Id != current.ServiceId || stopping && snapshot.Pending) return;
+        var next = snapshot.Pending && snapshot.NeedsApproval ? snapshot.Approval : null;
+        bool changed = next != PendingApproval;
+        if (changed)
+        {
+            PendingApproval = next;
+            review?.Invalidate();
+        }
+        if (!snapshot.Pending || !snapshot.NeedsApproval)
+        {
+            ApprovalBar.Visibility = Visibility.Collapsed;
+            var status = snapshot.ToolStatus.Length != 0 ? snapshot.ToolStatus :
+                snapshot.Status.Length != 0 ? snapshot.Status : snapshot.Pending ? "Oracle is writing…" : "Saved in Oracle";
+            if (status != Status.Text) SetStatus(status);
+            return;
+        }
+
+        bool announce = changed || ApprovalBar.Visibility != Visibility.Visible;
+        bool submitted = next != null && answered == QuestionKey(next);
+        bool replying = submitted && sendingDecision != null;
+        ReviewRequest.Visibility = next == null || submitted ? Visibility.Collapsed : Visibility.Visible;
+        ReviewRequest.IsEnabled = next != null && !submitted && sendingDecision == null;
+        ApprovalTitle.Text = next == null ? "Approval required on the host" :
+            replying ? "Sending your decision…" :
+            submitted ? uncertain ? "Decision not confirmed" : "Decision received" :
+            next.Kind switch
+            {
+                "code" => "Review a program before it runs",
+                "folder" => "Review a requested change",
+                _ => "A tool is waiting for your decision"
+            };
+        ApprovalHint.Text = next == null ? "This request cannot be verified here. Check the host or stop the reply." :
+            submitted ? uncertain ? "Check the host before continuing. The request won’t be repeated." :
+                "Waiting for the service to update this step." :
+            next.CanAllow ? "Nothing here runs until you agree. Open Review to see the details." :
+                "The full action isn’t available. You can review and deny it.";
+        ApprovalBar.Visibility = Visibility.Visible;
+        AutomationProperties.SetName(ApprovalBar, ApprovalTitle.Text + ". " + ApprovalHint.Text);
+        if (!announce) return;
+        if (compact && SideBar.IsVisible) SetPanel(false);
+        SetStatus("Oracle paused for approval. The service decides when the request expires.", true);
+        if (ApprovalBar.IsVisible && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+            UIElementAutomationPeer.CreatePeerForElement(ApprovalTitle)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+    }
+
+    async void ReviewWaiting(object? sender, RoutedEventArgs? args)
+    {
+        if (PendingApproval is not { } request || review != null || !ReviewRequest.IsEnabled || exiting) return;
+        var sheet = review = new ToolReviewSheet(this, request);
+        try
+        {
+            if (sheet.ShowDialog() != true || sheet.Decision is not bool allow) return;
+            review = null;
+            await DecideApproval(request, allow, sheet.AllowReply);
+        }
+        finally { if (review == sheet) review = null; }
+    }
+
+    internal Task DecideApproval(ToolApproval expected, bool allow) => DecideApproval(expected, allow, false);
+
+    async Task DecideApproval(ToolApproval expected, bool allow, bool reply)
+    {
+        if (exiting || sendingDecision != null || !sharedPending || stopping || PendingApproval != expected ||
+            current.ServiceId != expected.ChatId || answered == QuestionKey(expected) ||
+            (allow && !expected.CanAllow) || (reply && (!allow || !expected.CanAllowReply))) return;
+        // The regular reply is still active. Don't replace its cancellation source
+        // or mistake confirmation of a decision for successful execution.
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        request.CancelAfter(TimeSpan.FromSeconds(16));
+        sendingDecision = request;
+        answered = QuestionKey(expected);
+        uncertain = false;
+        ReviewRequest.IsEnabled = false;
+        ApprovalTitle.Text = "Sending your decision…";
+        ApprovalHint.Text = "Checking the current request with the service.";
+        try
+        {
+            await chats.Answer(expected, allow, request.Token, reply);
+            if (exiting || PendingApproval != expected) return;
+            ApprovalTitle.Text = "Decision received";
+            ApprovalHint.Text = "Waiting for the service to update this step.";
+            SetStatus(allow ? "Permission sent. Waiting for a tool result." : "Denied. Waiting for Oracle to continue.");
+        }
+        catch (Exception)
+        {
+            uncertain = chats.DecisionSubmitted(expected);
+            if (!uncertain) answered = null;
+            if (exiting || PendingApproval != expected) return;
+            if (!uncertain)
+            {
+                PendingApproval = null;
+                ApprovalBar.Visibility = Visibility.Collapsed;
+                SetStatus("Decision not sent. Wait for an updated request or press F5 to reconnect.", true);
+                return;
+            }
+            ApprovalTitle.Text = "Decision not confirmed";
+            ApprovalHint.Text = "This request may have changed or expired. Check the host or stop the reply.";
+            SetStatus("Oracle could not confirm your decision. It won’t send it twice.", true);
+        }
+        finally
+        {
+            sendingDecision = null;
+            ReviewRequest.IsEnabled = PendingApproval != null && answered != QuestionKey(PendingApproval);
+        }
+    }
+
+    // Chats opened in the middle of a reply have no local Send task. Follow that
+    // chat read-only until it finishes, the user moves away or the connection fails.
+    async void WatchPendingChat(Conversation chat, string id)
+    {
+        using var watch = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        watchingApproval = watch;
+        bool Current() => !exiting && !watch.IsCancellationRequested && watchingApproval == watch &&
+            current == chat && chat.ServiceId == id;
+        try
+        {
+            Controls();
+            while (Current() && sharedPending)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(1800), watch.Token);
+                if (!Current() || OnPage || Busy) continue;
+                var snapshot = await chats.Chat(id, watch.Token);
+                if (!Current() || Busy || OnPage) continue;
+                sharedPending = snapshot.Pending;
+                ShowToolState(snapshot);
+                if (!sharedPending)
+                {
+                    ApplyChat(chat, snapshot);
+                    RenderMessages(follow ? null : Reader.VerticalOffset);
+                    RenderHistory();
+                    Controls();
+                }
+            }
+        }
+        catch (Exception)
+        {
+            if (!Current()) return;
+            EndApprovalWatch();
+            SetStatus("Couldn’t check this reply. Press F5 to reconnect before reviewing a request.", true);
+        }
+        finally { if (watchingApproval == watch) watchingApproval = null; }
+    }
+}
