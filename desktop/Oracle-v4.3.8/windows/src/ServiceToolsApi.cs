@@ -34,6 +34,8 @@ internal sealed record ServiceToolsState(ServiceModel? Current, IReadOnlyList<Se
     bool Web, bool ScreenEnabled, bool Active, bool Checked, string Verdict, bool Available, bool Linked)
 {
     public bool CanTest => !Active && !Linked && Current is { Loaded: true, Usable: true, Vision: true, Tools: true };
+    public bool ReadyForScreen => CanTest && Available && Checked && ScreenEnabled &&
+        Current!.Context >= 16000 && Verdict == "pass";
     public string Readiness => this switch
     {
         { Active: true } => "Screen control is active. Press Esc or use Stop screen.",
@@ -45,10 +47,10 @@ internal sealed record ServiceToolsState(ServiceModel? Current, IReadOnlyList<Se
         { Current.Tools: not true } => "Tool support must be confirmed by the loaded model.",
         { Current.Context: 0 } => "Waiting for the active context size. Refresh after loading.",
         { Current.Context: < 16000 } => "Screen control needs a context of at least 16,000 tokens.",
-        { Verdict: "fail" } => "The model missed the accuracy threshold. Screen control stays locked for it.",
-        { Verdict: not "pass" } => "Test this model on nine targets. It must hit at least seven.",
+        { Verdict: "fail" } => "Pointing test failed. Try a different vision model or test again. At least 7 of 9 targets must be correct.",
+        { Verdict: not "pass" } => "Choose Test model. It must hit 7 of 9 targets in a sample image. This test doesn’t use your screen.",
         { ScreenEnabled: false } => "Both checks passed. Enable screen control to use it in a chat.",
-        _ => "Checks passed. Enable screen control separately in a compatible chat."
+        _ => "Checks passed. Type a message and choose + → Send with screen control to review the request."
     };
 }
 
@@ -207,9 +209,11 @@ internal sealed class ServiceToolsApi : IDisposable
         return Parse(list.RootElement, status.RootElement, web.RootElement);
     }
 
-    internal async Task VerifyDestination(ServiceModel expected, CancellationToken token)
+    internal async Task VerifyDestination(ServiceModel expected, CancellationToken token, bool screen = false)
     {
         var now = await Load(token).ConfigureAwait(false);
+        if (screen && !now.ReadyForScreen)
+            throw new Notice("Screen readiness changed. Check Models & tools before sending.");
         if (now.Active || now.Current is not { Usable: true } model || !model.SameDestination(expected))
             throw new Notice("The model or destination changed. Refresh and check where the reply will run before sending.");
     }
@@ -246,11 +250,22 @@ internal sealed class ServiceToolsApi : IDisposable
         var state = await Load(token).ConfigureAwait(false);
         if (!state.CanTest || state.Current?.SameDestination(expected) != true) throw new Notice("Model or screen state changed. Review it before testing.");
         using var result = await Request("api/screen/test", token, new { }, 1800).ConfigureAwait(false);
-        var body = result.RootElement;
-        int hits = Count(body, "hits");
+        return PointingResult(result.RootElement);
+    }
+
+    internal static string PointingResult(JsonElement body)
+    {
+        var score = Field(body, "hits");
         string verdict = Label(body, "verdict");
-        if (Count(body, "total") != 9 || hits > 9 || verdict is not ("pass" or "fail")) throw new Notice(Invalid);
-        return $"{hits} of 9 targets hit. " + (verdict == "pass" && hits >= 7 ? "Pointing test passed." : "Pointing test failed.");
+        if (score.ValueKind != JsonValueKind.Number || !score.TryGetInt32(out var hits) || hits is < 0 or > 9 ||
+            Count(body, "total") != 9 || verdict is not ("pass" or "fail") || verdict == "pass" && hits < 7)
+            throw new Notice(Invalid);
+        string report = $"{hits} of 9 targets hit. ";
+        if (verdict == "pass")
+            return report + (Label(body, "coords") == "pixels" ? "Pointing test passed using pixels." : "Pointing test passed.");
+        if (Label(body, "habit") == "swapped")
+            return report + "Pointing test failed. The model reversed horizontal and vertical positions. Choose another vision model.";
+        return report + "Pointing test failed. Screen control needs a passing result with at least 7 hits.";
     }
 
     internal async Task<string> Stop(CancellationToken token)

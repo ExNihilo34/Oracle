@@ -201,6 +201,26 @@ static partial class Tests
         live = status.Replace("32768", "8192");
         listing = original;
         Verify((await api.Load(ct)).Readiness.Contains("16,000"), "real context limit");
+        await Reject<Notice>(() => api.VerifyDestination(snapshot.Current!, ct, true), "screen needs sufficient active context");
+        Verify(snapshot.ReadyForScreen && !(snapshot with { Checked = false }).ReadyForScreen &&
+            !(snapshot with { Active = true }).ReadyForScreen && !(snapshot with { Verdict = "" }).ReadyForScreen &&
+            !(snapshot with { Available = false }).ReadyForScreen && !(snapshot with { ScreenEnabled = false }).ReadyForScreen &&
+            !(snapshot with { Current = snapshot.Current! with { Vision = false } }).ReadyForScreen, "all pointing prerequisites");
+        string Result(object value) => ServiceToolsApi.PointingResult(JsonSerializer.SerializeToElement(value));
+        Verify(Result(new { hits = 7, total = 9, verdict = "pass", coords = "pixels" }).Contains("passed using pixels") &&
+            Result(new { hits = 3, total = 9, verdict = "fail", habit = "swapped" }).Contains("reversed"),
+            "explain coordinate format without changing score");
+        foreach (object bad in new object[]
+        {
+            new { total = 9, verdict = "fail" }, new { hits = -1, total = 9, verdict = "fail" },
+            new { hits = 6, total = 9, verdict = "pass" }, new { hits = 10, total = 9, verdict = "pass" },
+            new { hits = 7, total = 8, verdict = "pass" }, new { hits = "9", total = 9, verdict = "pass" }
+        })
+        {
+            bool rejected = false;
+            try { _ = Result(bad); } catch (Notice) { rejected = true; }
+            Verify(rejected, "reject inconsistent screen scores");
+        }
         live = status.Replace("local", "stale");
         await Reject<Notice>(() => api.Load(ct), "inconsistent model selection");
         live = status;

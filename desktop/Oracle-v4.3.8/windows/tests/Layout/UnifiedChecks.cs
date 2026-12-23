@@ -139,6 +139,18 @@ internal static class UnifiedChecks
             Check(w.ServiceChoice.Visibility == Visibility.Visible && w.Models.Visibility == Visibility.Collapsed &&
                 w.ServiceLabel.Text.Contains(model.Name) && w.Hero.Visibility == Visibility.Visible, "service home");
             Check(w.Web.IsChecked == false && !w.Draft.IsReadOnly && !w.Send.IsEnabled, "empty service composer");
+            var initialTools = Field<ServiceToolsState>(w, "toolsState");
+            MenuItem ScreenMenu() => w.ComposerCommands().Items.OfType<MenuItem>()
+                .Single(i => i.Header is string text && text.Contains("screen control"));
+            Check(ScreenMenu() is { Header: "Check screen control…", IsEnabled: true }, "test path from empty composer");
+            var passed = initialTools with { Checked = true, Verdict = "pass", ScreenEnabled = true };
+            Set("toolsState", passed);
+            Check(ScreenMenu() is { Header: "Send with screen control…", IsEnabled: false }, "no empty screen send");
+            w.Draft.Text = "Select a test target";
+            Check(ScreenMenu() is { Header: "Send with screen control…", IsEnabled: true }, "review offered after both tests");
+            Set("toolsState", initialTools);
+            Check(ScreenMenu().Header as string == "Check screen control…", "lost readiness prevents send");
+            w.Draft.Clear();
             void CheckPicker(bool compact, string destination)
             {
                 double Left(FrameworkElement control) => control.TranslatePoint(new Point(), w.ComposerTools).X;
@@ -308,6 +320,16 @@ internal static class UnifiedChecks
             typeof(ServiceTools).GetMethod("Display", Private)!.Invoke(tools, [Field<ServiceToolsState>(w, "toolsState")]);
             Capture("tools");
             Capture("tools-compact", 488, 610);
+            void DisplayChecks(ServiceToolsState state, string name, string expected)
+            {
+                typeof(ServiceTools).GetMethod("Display", Private)!.Invoke(tools, [state]);
+                Capture(name, 1366, 768);
+                Check(Field<TextBlock>(tools, "readiness").Text.Contains(expected) &&
+                    Field<WrapPanel>(tools, "checks").Children.Count == 2, "explain each test " + name);
+            }
+            DisplayChecks(initialTools with { Checked = true }, "tools-test-needed", "Test model");
+            DisplayChecks(passed with { Verdict = "fail" }, "tools-test-failed", "7 of 9");
+            DisplayChecks(passed, "tools-ready", "Send with screen control");
             using var panel = new DelphiPage(new OracleService(8484), () => action = "back", () => action = "models",
                 () => action = "chat", () => action = "server");
             var reading = new DelphiSnapshot("ok", "Connected to Delphi", 21.4, "Apple M5 Pro", 63.5,

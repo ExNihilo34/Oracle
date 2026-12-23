@@ -17,7 +17,8 @@ internal sealed class ServiceTools : UserControl, IDisposable
     readonly Grid columns = new();
     readonly StackPanel catalog = new(), controls = new(), rows = new();
     readonly TextBox filter = new() { MaxLength = 120, MinHeight = 40, VerticalContentAlignment = VerticalAlignment.Center };
-    readonly TextBlock headline, subtitle, facts, status, readiness, score, count;
+    readonly TextBlock headline, subtitle, facts, status, readiness, count;
+    readonly WrapPanel checks = new() { Margin = new Thickness(0, 1, 0, 7) };
     readonly Button refresh, stop, check, test, parallel;
     readonly CheckBox web, screen;
     ServiceToolsState? snapshot;
@@ -141,7 +142,7 @@ internal sealed class ServiceTools : UserControl, IDisposable
         controls.Children.Add(Card(webPanel));
         var screenPanel = new StackPanel();
         screenPanel.Children.Add(screen = Switch("Screen control", true));
-        screenPanel.Children.Add(score = Note("PC and model checks", 14, "Ink"));
+        screenPanel.Children.Add(checks);
         screenPanel.Children.Add(readiness = Note(""));
         var actions = new WrapPanel { Margin = new Thickness(0, 9, 0, 0) };
         actions.Children.Add(check = Command("Check this PC", CheckPc));
@@ -202,6 +203,18 @@ internal sealed class ServiceTools : UserControl, IDisposable
         parallel.IsEnabled = !closed && snapshot is { Web: true };
     }
 
+    void CheckBadge(string text, string tone)
+    {
+        var caption = Note(text, 13, tone);
+        caption.FontWeight = FontWeights.SemiBold;
+        checks.Children.Add(new Border
+        {
+            Child = caption, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 3, 10, 3),
+            Background = ColorOf("InputSurface"), BorderBrush = ColorOf("Edge"),
+            BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 7, 4)
+        });
+    }
+
     void Display(ServiceToolsState? value)
     {
         snapshot = value;
@@ -211,9 +224,24 @@ internal sealed class ServiceTools : UserControl, IDisposable
         facts.Text = model?.Details ?? "The Oracle service shares its selected model across chats.";
         web.IsChecked = value?.Web == true;
         screen.IsChecked = value?.ScreenEnabled == true;
-        score.Text = value == null ? "Status unavailable" :
-            "PC   " + (value.Checked ? "Passed" : "Check needed") + "     /     Model   " +
-            (value.Verdict switch { "pass" => "Passed", "fail" => "Failed", _ => "Test needed" });
+        checks.Children.Clear();
+        if (value == null) CheckBadge("Status unavailable", "Soft");
+        else
+        {
+            CheckBadge(value.Checked ? "PC  ·  Passed" : "PC  ·  Check needed", value.Checked ? "Mint" : "Soft");
+            CheckBadge(value.Verdict switch
+            {
+                "pass" => "Model  ·  Passed",
+                "fail" => "Model  ·  Failed",
+                _ => "Model  ·  Not tested"
+            }, value.Verdict switch { "pass" => "Mint", "fail" => "Warn", _ => "Ink" });
+        }
+        bool suggestTest = value is { CanTest: true, Checked: true, Available: true, Verdict: not "pass" };
+        test.BorderBrush = ColorOf(suggestTest ? "Mint" : "Edge");
+        test.Foreground = ColorOf(suggestTest ? "Mint" : "Ink");
+        test.ToolTip = value?.CanTest == true ? "Use a sample image only. No mouse movements or desktop capture." :
+            value?.Readiness ?? "Refresh to check the selected model.";
+        ToolTipService.SetShowOnDisabled(test, true);
         readiness.Text = value?.Readiness ?? "Refresh when the local service is running.";
         readiness.Foreground = ColorOf(value is { Active: true } or { Verdict: "fail" } ? "Warn" : "Soft");
         stop.Background = ColorOf(value is { Active: true } ? "Raised" : "Panel");

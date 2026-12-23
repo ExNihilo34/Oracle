@@ -66,3 +66,8 @@
 
 - A mint shortcut appears when Oracle reports replies in progress. Choose it or use the new In progress collection to find replies across projects and General. Select a chat to review its current status and any verified waiting request.
 - Project conversations remain linked to their projects. Active membership is read from the service, never inferred from a chat title or saved as a permanent flag.
+
+## 4.3.8
+
+- Separate PC and model results. The + menu takes you to the tests until the loaded model and PC are ready.
+- Recheck screen access and model identity before sending. Reject inconsistent scores and explain reversed coordinates. The passing score is unchanged.

@@ -4,12 +4,12 @@ param([string]$OutputRoot)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 
-$edition='Oracle-v4.3.7'
-$program='Oracle-Windows-v4.3.7'
+$edition='Oracle-v4.3.8'
+$program='Oracle-Windows-v4.3.8'
 $source=[IO.Path]::GetDirectoryName($PSScriptRoot)
 $sourceParent=[IO.Path]::GetDirectoryName($source)
 if([IO.Path]::GetFileName($source) -cne $edition -or [IO.Path]::GetFileName($PSScriptRoot) -cne 'windows'){
-    throw 'Run Package.ps1 from the windows directory of Oracle-v4.3.7.'
+    throw 'Run Package.ps1 from the windows directory of Oracle-v4.3.8.'
 }
 if(!$OutputRoot){$OutputRoot=$sourceParent}
 if(![IO.Path]::IsPathFullyQualified($OutputRoot)){throw 'Supply an absolute path for -OutputRoot.'}

@@ -56,7 +56,7 @@
                         <local:Orbit Width="38" Height="38" Margin="-5,0,0,0" IsHitTestVisible="False"/>
                         <TextBlock Text="ORACLE" FontFamily="./assets/fonts/#Chakra Petch SemiBold, Segoe UI Semibold" FontSize="23" FontWeight="SemiBold" Margin="8,0,10,0" VerticalAlignment="Center"/>
                         <Border CornerRadius="7" Background="#123029" BorderThickness="1" BorderBrush="#254D40" Padding="7,2" HorizontalAlignment="Left" VerticalAlignment="Center">
-                            <TextBlock Foreground="{StaticResource Mint}" FontFamily="{StaticResource Mono}" FontSize="13" Text="4.3.7"/>
+                            <TextBlock Foreground="{StaticResource Mint}" FontFamily="{StaticResource Mono}" FontSize="13" Text="4.3.8"/>
                         </Border>
                     </DockPanel>
                     <Grid>

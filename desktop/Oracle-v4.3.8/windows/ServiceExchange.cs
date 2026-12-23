@@ -82,7 +82,7 @@ public partial class MainWindow
         bool web = !screen && photo == null && Web.IsEnabled && Web.IsChecked == true;
         if (screen)
         {
-            if (photo != null || toolsState is not { ScreenEnabled: true, Checked: true, Verdict: "pass", Linked: false })
+            if (photo != null || toolsState is not { ReadyForScreen: true })
             { SetStatus("Open Models & tools to check screen control and test the model first.", true); return; }
             if (!Sheet.Confirm(this, "Enable screen control in this chat?",
                 "Oracle can view and operate this PC using " + model.Name + ". Close private windows first. " +
@@ -136,7 +136,7 @@ public partial class MainWindow
                 if (follow) Reader.ScrollToEnd();
             }
             await chats.Send(chat.ServiceId!, text, web, screen, Progress, run.Token, photo, model.Id,
-                ct => modelTools.VerifyDestination(model, ct), attempt =>
+                ct => modelTools.VerifyDestination(model, ct, screen), attempt =>
                 {
                     if (!exiting && !stopping && current == chat && !run.IsCancellationRequested) Reconnecting(attempt);
                 }, previewServiceText ? PreviewText : null);

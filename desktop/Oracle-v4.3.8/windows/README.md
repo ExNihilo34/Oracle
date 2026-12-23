@@ -1,6 +1,6 @@
-# Oracle 4.3.7 for Windows
+# Oracle 4.3.8 for Windows
 
-Open **Oracle-Windows-v4.3.7.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Open **Oracle-Windows-v4.3.8.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 ## Find a reply in progress
 
@@ -67,7 +67,7 @@ Oracle stores service chats in the existing local Oracle service. Local chat his
 
 ## Web and screen
 
-1. In **Models & tools**, check this PC, choose an eligible vision model and run **Test model**. A passing result is required for that model. The screen-control approval overlay and emergency stop remain in effect.
+1. Choose **+ → Check screen control** to open **Models & tools**. Check this PC, choose an eligible vision model and run **Test model**. The PC and model have separate results. The model test uses a sample image and requires at least 7 of 9 targets. Enable screen control only after both pass. The screen-control approval overlay and emergency stop remain in effect.
 2. Type the screen task and choose **+ → Send with screen control**. Confirm only after checking what is visible. Keep private windows closed.
 3. Use the **globe** in the composer to run **Parallel search** separately. You approve the public search terms. Bing receives the query. The lookup panel keeps its results out of chat and screen-control input. A queued search expires after five minutes.
 

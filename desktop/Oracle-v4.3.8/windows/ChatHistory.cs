@@ -380,8 +380,20 @@ public partial class MainWindow
         menu.Items.Add(speed);
         if (UsingService && current.PendingImage == null)
         {
-            var screen = new MenuItem { Header = "Send with screen control…", IsEnabled = !string.IsNullOrWhiteSpace(Draft.Text), Padding = new Thickness(8) };
-            screen.Click += async (_, _) => await SendShared(true);
+            bool ready = connected && toolsState is { ReadyForScreen: true };
+            var screen = new MenuItem
+            {
+                Header = ready ? "Send with screen control…" : "Check screen control…",
+                IsEnabled = !Busy && (!ready || !sharedPending && !string.IsNullOrWhiteSpace(Draft.Text)),
+                Padding = new Thickness(8),
+                ToolTip = ready ? "Review screen access before sending your message." :
+                    toolsState?.Readiness ?? "Open Models & tools to check the service."
+            };
+            screen.Click += async (_, _) =>
+            {
+                if (ready) await SendShared(true);
+                else Navigate("tools");
+            };
             menu.Items.Add(screen);
         }
         return menu;
