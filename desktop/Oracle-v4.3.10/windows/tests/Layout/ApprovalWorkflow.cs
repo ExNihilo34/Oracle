@@ -160,6 +160,7 @@ internal static class ApprovalWorkflow
         var review = w.ReviewRequest;
         var p = review.TranslatePoint(new Point(), surface);
         Check(!w.IsVisible && !w.IsLoaded && w.ApprovalBar.Visibility == Visibility.Visible &&
+            w.ApprovalHint.Text.Contains("Ctrl+Shift+Y") && w.ApprovalHint.Text.Contains("10 minutes") &&
             review.Visibility == Visibility.Visible && review.IsEnabled && review.ActualWidth >= 35 && review.ActualHeight >= 12 &&
             p.X >= 0 && p.Y >= 0 && p.X + review.ActualWidth <= width + 1 && p.Y + review.ActualHeight <= height + 1,
             "review action fits offscreen layout at width " + width);

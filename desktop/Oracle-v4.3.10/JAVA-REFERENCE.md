@@ -1,4 +1,4 @@
-# Earlier history in Oracle 4.3.9
+# Earlier history in Oracle 4.3.10
 
 Windows 4.0.2 used a separate list for chats created in its Windows interface. Project conversations remained in the Oracle service. The current home window indexes service chat summaries and projects together with the current Windows profile, the earlier Windows profile and supported Java history.
 

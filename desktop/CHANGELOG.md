@@ -76,3 +76,8 @@
 
 - If another version has your profile open, explain how to switch safely. Only a matching version receives the new launch signal. Older shortcuts can still bring this window forward.
 - The installed offline check now also confirms the screen-check shortcut and verifies an incomplete or expired tool request cannot be approved.
+
+## 4.3.10
+
+- A finished reply with missing tool records explains what the service can verify. Missed program approvals, stopped programs and programs that ran out of time have separate guidance.
+- The review bar shows its keyboard shortcut and usual expiry time. It never assumes that a reopened request has a full ten minutes left.

@@ -80,6 +80,8 @@ static class ActivityChecks
             Layout.Save(panel, width, (int)Math.Ceiling(closed + 22), "activity-closed", output);
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Arrange(panel, width, height);
+            Check(Children<TextBlock>(panel).Any(t => t.Text.Contains("didn’t run") &&
+                t.Text.Contains("Ctrl+Shift+Y")), "guide after an approval timeout");
             Check(element.ActualHeight > closed && element.ActualHeight <= height, "expanded");
             foreach (var text in Children<TextBlock>(panel).Where(t => t.ActualWidth > 0))
             {
@@ -91,6 +93,27 @@ static class ActivityChecks
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Arrange(panel, width, height);
             Check(Math.Abs(element.ActualHeight - closed) < 1, "collapse restores original height");
+        }
+        foreach (var (state, missing, expected) in new[]
+        {
+            ("Timed out", false, "started"), ("Declined", false, "didn’t run"),
+            ("Stopped", false, "partial changes"), ("", true, "no usable tool record"),
+            ("", false, "no usable tool record")
+        })
+        {
+            var stateData = new ReplyActivity(state == "" ? [] : [new ActivityStep("Program", state, true, 0)],
+                0, missing ? 0 : 124, 0);
+            var panel = new StackPanel { Background = window.Background, Children = { window.ActivityView(stateData, missing) } };
+            Arrange(panel, 330, 370);
+            var toggle = Toggle(panel);
+            if (state == "") Check(AutomationProperties.GetName(toggle).Contains("No recorded steps"), "no inferred calls");
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Arrange(panel, 330, 370);
+            var guide = Children<TextBlock>(panel).Single(t => AutomationProperties.GetAutomationId(t) == "ActivityGuide");
+            Check(guide.Text.Contains(expected) && !guide.Text.Contains("Ctrl+Shift+Y"), "specific guidance for " + state);
+            if (missing || state == "Timed out")
+                Layout.Save(panel, 330, (int)Math.Ceiling(panel.DesiredSize.Height + 15),
+                    missing ? "activity-unconfirmed" : "activity-time-limit", output);
         }
         Console.WriteLine("Reply activity passed narrow, wide, keyboard, outcome and privacy checks.");
     }

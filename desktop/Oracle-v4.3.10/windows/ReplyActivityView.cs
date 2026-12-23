@@ -16,19 +16,19 @@ public partial class MainWindow
         return seconds == 0 ? $"{ms / 60000} min" : $"{ms / 60000} min {seconds} s";
     }
 
-    internal FrameworkElement ActivityView(ReplyActivity activity)
+    internal FrameworkElement ActivityView(ReplyActivity activity, bool incomplete = false)
     {
         long total = activity.Steps.LongLength + Math.Max(0, activity.Omitted);
         bool hasRate = double.IsFinite(activity.Rate) && activity.Rate > 0;
-        if (total == 0 && activity.Tokens <= 0 && !hasRate) return new Border { Visibility = Visibility.Collapsed };
+        if (total == 0 && activity.Tokens <= 0 && !hasRate && !incomplete) return new Border { Visibility = Visibility.Collapsed };
 
         // An earlier skipped step must not obscure a later failure. The expanded
         // list always keeps the original order, including limited or undone work.
         var problem = activity.Steps.FirstOrDefault(step => step.Attention &&
             step.Outcome is "Failed" or "Timed out" or "Approval timed out" or "Reported an error")
             ?? activity.Steps.FirstOrDefault(step => step.Attention);
-        string accent = problem == null ? "Mint" : "Warn";
-        string title = total == 0 ? "Reply stats" : total == 1 ? "1 step" : $"{total:N0} steps";
+        string accent = problem != null || incomplete ? "Warn" : total == 0 ? "Soft" : "Mint";
+        string title = total == 0 ? "No recorded steps" : total == 1 ? "1 step" : $"{total:N0} steps";
         string alert = problem == null ? "" : $"{problem.Label} · {problem.Outcome}";
         string tokens = activity.Tokens <= 0 ? "" : activity.Tokens == 1 ? "1 token" : $"{activity.Tokens:N0} tokens";
         string rate = !hasRate ? "" : activity.Rate < .01 ? "<0.01 tokens/s" : $"{activity.Rate:0.##} tokens/s";
@@ -142,9 +142,29 @@ public partial class MainWindow
                 outcomes.Add(result);
                 details.Children.Add(row);
             }
+            string guidance = (problem?.Label, problem?.Outcome) switch
+            {
+                ("Program", "Approval timed out") => "This program didn’t run. The request expired. For a new request, choose Review above the message box or press Ctrl+Shift+Y.",
+                (_, "Approval timed out") => "This request expired without an answer. Check the original device for a new request.",
+                ("Program", "Timed out") => "The program started and was stopped after its time limit. Check for partial changes before trying again.",
+                ("Program", "Declined") => "Permission was declined. This program didn’t run.",
+                (_, "Incomplete" or "Stopped") => "Check for partial changes before asking Oracle to repeat the task.",
+                _ when total == 0 => "The service supplied no usable tool record for this reply. A message alone can’t confirm that an action ran.",
+                _ => ""
+            };
+            if (guidance.Length > 0)
+            {
+                var tip = Label(guidance, "Ink");
+                AutomationProperties.SetAutomationId(tip, "ActivityGuide");
+                details.Children.Add(new Border
+                {
+                    Child = tip, Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 6, 0, 2),
+                    Background = B("Panel"), BorderBrush = B(accent), BorderThickness = new Thickness(2, 0, 0, 0),
+                    CornerRadius = new CornerRadius(3, 10, 10, 3)
+                });
+            }
             if (metrics.Length > 0)
             {
-                if (total == 0) details.Children.Add(Label("No tool steps recorded for this reply.", "Soft"));
                 string exact = hasRate ? "Generation speed   " + rate : "";
                 string count = tokens == "" ? "" : "Reply length   " + tokens;
                 var stats = Label(string.Join("\n", new[] { count, exact }.Where(t => t.Length > 0)), "Soft");

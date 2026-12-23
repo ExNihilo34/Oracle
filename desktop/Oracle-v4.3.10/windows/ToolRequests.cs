@@ -87,7 +87,7 @@ public partial class MainWindow
         ApprovalHint.Text = next == null ? "This request cannot be verified here. Check the host or stop the reply." :
             submitted ? uncertain ? "Check the host before continuing. The request won’t be repeated." :
                 "Waiting for the service to update this step." :
-            next.CanAllow ? "Nothing here runs until you agree. Open Review to see the details." :
+            next.CanAllow ? "Choose Review or press Ctrl+Shift+Y. Unanswered requests normally expire after 10 minutes." :
                 "The full action isn’t available. You can review and deny it.";
         ApprovalBar.Visibility = Visibility.Visible;
         AutomationProperties.SetName(ApprovalBar, ApprovalTitle.Text + ". " + ApprovalHint.Text);

@@ -1,6 +1,6 @@
-# Oracle 4.3.9 for Windows
+# Oracle 4.3.10 for Windows
 
-Open **Oracle-Windows-v4.3.9.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Open **Oracle-Windows-v4.3.10.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 If an earlier version is already open, save your draft and finish any work there before closing it. Then open the new program again. Check the version beside the Oracle logo. Opening the same version twice brings your existing window forward.
 
@@ -26,7 +26,9 @@ Shared chats can display incoming text before the reply is complete. If live upd
 
 Expand **steps** below a finished service reply to see the recorded work. A timed-out approval is different from a program that started and then failed. A finished step only tells you the service finished processing it. Long lists show the most recent 40 steps. Commands, output and file contents are kept out of this panel.
 
-**Reply stats** uses the service’s own count of generated pieces of text, called tokens. A speed appears when the service reports one for at least 32 tokens. It measures generation and excludes time waiting for a decision. It does not tell you how fast a different model will be.
+**No recorded steps** means the service supplied no usable tool record for the reply. Expand it for details. A missed approval means the requested program didn’t run. A program stopped at its time limit may have made changes before it stopped. Check before repeating it.
+
+The speed display uses the service’s own count of generated pieces of text, called tokens. A speed appears when the service reports one for at least 32 tokens. It measures generation and excludes time waiting for a decision. It does not tell you how fast a different model will be.
 
 ## Choose a speed
 

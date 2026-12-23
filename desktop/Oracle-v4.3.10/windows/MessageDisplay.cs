@@ -479,8 +479,8 @@ public partial class MainWindow
         }
         if (!waiting)
         {
-            if (!mine && UsingService && turn.Activity is { } recorded)
-                outer.Children.Add(ActivityView(recorded));
+            if (!mine && UsingService && !turn.InProgress && (turn.Activity != null || turn.Partial))
+                outer.Children.Add(ActivityView(turn.Activity ?? new ReplyActivity([], 0, 0, 0), turn.Partial));
             var actions = new WrapPanel
             {
                 HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left,
