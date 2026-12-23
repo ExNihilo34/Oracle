@@ -1,0 +1,162 @@
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using OracleWindows;
+
+// Only in-memory fixtures and an empty temporary profile. Never show the
+// window, resume monitoring, connect to a service or open a real chat.
+internal static class UnifiedChecks
+{
+    const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    static void Check(bool ok, string detail)
+    {
+        if (!ok) throw new InvalidOperationException("Unified window failed: " + detail);
+    }
+    static T Field<T>(object target, string name) => (T)target.GetType().GetField(name, Private)!.GetValue(target)!;
+    static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
+    static IEnumerable<T> Children<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T item) yield return item;
+            foreach (var descendant in Children<T>(child)) yield return descendant;
+        }
+    }
+
+    internal static void Run(string? output)
+    {
+        Check(Application.Current is App { LayoutOnly: true }, "offscreen application required");
+        var directory = Directory.CreateTempSubdirectory("oracle-unified-");
+        try
+        {
+            var w = new MainWindow(new Workspace(directory.FullName));
+            using var api = Field<Gateway>(w, "api");
+            using var server = Field<LocalServer>(w, "owned");
+            using var chats = Field<OracleChats>(w, "chats");
+            using var toolApi = Field<ServiceToolsApi>(w, "modelTools");
+            using var lifetime = Field<CancellationTokenSource>(w, "lifetime");
+            void Set(string name, object value) => typeof(MainWindow).GetField(name, Private)!.SetValue(w, value);
+            void Call(string name, params object[] args) => typeof(MainWindow).GetMethod(name, Private)!.Invoke(w, args);
+            void Capture(string name, int width = 1440, int height = 900)
+            {
+                var visual = w.Surface;
+                visual.Measure(new Size(width, height));
+                visual.Arrange(new Rect(0, 0, width, height));
+                visual.UpdateLayout();
+                Check(!w.IsVisible && !w.IsLoaded && visual.ActualWidth == width, "offscreen " + name);
+                if (output == null) return;
+                var image = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                image.Render(visual);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(image));
+                using var file = File.Create(Path.Combine(output, name + ".png"));
+                encoder.Save(file);
+            }
+            var now = DateTimeOffset.Now;
+            OracleProject Project(int index, string name, string description, int files) =>
+                new(index.ToString("x16"), name, description, files, 2, now.AddHours(-index), index <= 2);
+            OracleProject[] projects =
+            [
+                Project(1, "Night sky atlas", "A field guide to the stars, planets and meteor showers visible this winter.", 6),
+                Project(2, "Coastal railway", "A slow trip by train along the Pacific, with stops for sketching.", 4),
+                Project(3, "Studio acoustics", "Measure reflections and compare two layouts for the listening room.", 3),
+                Project(4, "Pocket observatory", "From a rough instrument sketch to a working lens assembly.", 8),
+                Project(5, "The herb garden", "A seasonal plan for growing basil, thyme and mint indoors.", 2),
+                Project(6, "Field recordings", "Organize the sound archive and prepare a short documentary.", 5)
+            ];
+            string[] titles = ["A map of Orion", "Jupiter at dusk", "Stops near the ocean", "Packing light",
+                "Listening room layout", "First reflection points", "Designing a lens mount", "Lens size comparison",
+                "An indoor planting calendar", "Light for young plants", "Wind and water", "Editing the opening scene"];
+            var summaries = titles.Select((title, i) => new OracleChatSummary((i + 100).ToString("x16"), title,
+                projects[i / 2].Id, now.AddMinutes(-15 - i * 45), i is 0 or 2, "chat")).ToArray();
+            var model = new ServiceModel("gemma@0123456789ab", "Gemma 4", "Delphi", "loaded",
+                true, true, 32768, 131072, true, true, "Q4_K_M");
+            Set("loaded", true);
+            Set("connected", true);
+            Set("projects", projects);
+            Set("summaries", summaries);
+            Set("toolsState", new ServiceToolsState(model, [model], true, false, false, false, "", true, false));
+            Call("IndexChats");
+            Call("OpenConversation", new Conversation { ServiceId = "", Search = false });
+            w.Activity.Text = "Ready";
+            Capture("unified");
+            Check(w.History.Items.Count == summaries.Length && w.ProjectCount.Text == "6", "project and chat totals");
+            Check(w.ProjectShelf.IsVisible == false && w.ProjectShelf.Visibility == Visibility.Visible && w.RecentProjects.Items.Count == 3, "main project shortcuts");
+            Check(w.History.Items[0] is HistoryRow { Chat.Pinned: true, Chat.ProjectName: "Night sky atlas" }, "pinned project chat");
+            Check(w.ServiceChoice.Visibility == Visibility.Visible && w.Models.Visibility == Visibility.Collapsed &&
+                w.ServiceLabel.Text.Contains(model.Name) && w.Hero.Visibility == Visibility.Visible, "service home");
+            Check(w.Web.IsChecked == false && !w.Draft.IsReadOnly && !w.Send.IsEnabled, "empty service composer");
+            Capture("unified-compact", 488, 610);
+            Check(w.SideBar.Visibility == Visibility.Collapsed && w.ServiceChoice.ActualWidth > 30 &&
+                w.SearchButton.ActualWidth > 20 && w.Send.ActualWidth > 30, "compact service controls");
+            Call("SetPanel", true);
+            Capture("unified-sidebar", 488, 610);
+            Check(w.SmallTools.Visibility == Visibility.Visible && w.History.ActualHeight > 65, "compact history");
+            Call("SetPanel", false);
+
+            string action = "";
+            var library = new ProjectPage(projects, summaries, "", () => action = "back", () => action = "create",
+                id => action = "open-" + id, id => action = "new-" + id, () => action = "refresh");
+            Call("ShowContent", library);
+            Capture("projects");
+            var results = Field<UniformGrid>(library, "results");
+            Check(results.Children.Count == projects.Length && w.Pages.Visibility == Visibility.Visible &&
+                w.Stage.Visibility == Visibility.Collapsed, "all six project cards");
+            Check(results.Columns == 3, "wide project grid");
+            Capture("projects-compact", 488, 610);
+            Check(results.Columns == 1, "compact project grid");
+            var filter = Field<TextBox>(library, "filter");
+            filter.Text = "coastal";
+            Check(results.Children.Count == 1, "project filter");
+            Click((Button)results.Children[0]);
+            Check(results.Children.Count == 2, "chats in selected project");
+            Click(Field<Button>(library, "start"));
+            Check(action == "new-" + projects[1].Id, "new chat belongs to selected project");
+            Click((Button)results.Children[0]);
+            Check(action == "open-" + summaries[2].Id, "open a project's pinned chat");
+            Click(Field<Button>(library, "returnButton"));
+            Check(filter.Text == "coastal" && results.Children.Count == 1, "restore project filter");
+
+            using var tools = new ServiceTools(new OracleService(8484), () => { }, () => { }, () => { }, () => { });
+            Call("ShowContent", tools);
+            typeof(ServiceTools).GetMethod("Display", Private)!.Invoke(tools, [Field<ServiceToolsState>(w, "toolsState")]);
+            Capture("tools");
+            Capture("tools-compact", 488, 610);
+            using var panel = new DelphiPage(new OracleService(8484), () => action = "back", () => action = "models",
+                () => action = "chat", () => action = "server");
+            var reading = new DelphiSnapshot("ok", "Connected to Delphi", 21.4, "Apple M5 Pro", 63.5,
+                31L << 30, 64L << 30, "Gemma 4", 1, 1, 32.4, 31, null,
+                [
+                    new("Gemma 4", "Q4_K_M", true, true, 32768, true, true, null),
+                    new("Qwen 3.5", "Q5_K_M", true, true, 65536, false, false, null),
+                    new("Mistral Small", "Q4_K_M", false, true, 32768, false, false, null)
+                ])
+            { Version = "3.6.0", Phase = "writing", ReplyTokens = 324, ReplySeconds = 10 };
+            panel.ShowSnapshot(reading);
+            Call("ShowContent", panel);
+            Capture("delphi");
+            Check(Field<TextBlock>(panel, "running").Text == "Gemma 4" &&
+                Field<StackPanel>(panel, "catalog").Children.Count == 3, "paired Mac readings");
+            foreach (var (label, expected) in new[] { ("Models", "models"), ("New chat", "chat"), ("Server mode", "server"), ("Back", "back") })
+            {
+                Click(Children<Button>(panel).Single(b => AutomationProperties.GetName(b) == label));
+                Check(action == expected, "Delphi " + label);
+            }
+            Capture("delphi-compact", 488, 610);
+            panel.ShowSnapshot(new("offline", "Delphi is offline.", null, "", null, null, null, "", null, null, null, null, null, []));
+            Check(Field<TextBlock>(panel, "running").Text == "—" && Field<StackPanel>(panel, "catalog").Children.Count == 0 &&
+                !Field<bool>(panel, "resumed"), "no stale models or live polling");
+            Call("Back");
+            Check(w.Pages.Content == null && w.Stage.Visibility == Visibility.Visible && w.Draft.Text == "", "return to service home");
+            Check(!directory.EnumerateFileSystemInfos().Any(), "fixture stayed in memory");
+            Console.WriteLine("Unified home, project library and Delphi desktop views passed offscreen checks.");
+        }
+        finally { directory.Delete(); }
+    }
+}

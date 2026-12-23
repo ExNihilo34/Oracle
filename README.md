@@ -4,21 +4,21 @@
 
 <h1 align="center">Oracle</h1>
 
-## Windows · Oracle Native 4.0.2
+## Oracle 4.1.0 for Windows
 
-[**Download Oracle 4.0.2 for Windows x64**](https://github.com/ExNihilo34/Oracle/raw/refs/tags/oracle-native-v4.0.2/native/packages/Oracle-Windows-v4.0.2-x64.zip) · [SHA-256](native/packages/Oracle-Windows-v4.0.2-x64.zip.sha256) · [Windows guide](native/Oracle-Native-v4.0.2/windows/README.md) · [Native source and tests](native/Oracle-Native-v4.0.2)
+[**Download Oracle 4.1.0 for Windows x64**](https://github.com/ExNihilo34/Oracle/raw/refs/tags/oracle-windows-v4.1.0/desktop/packages/Oracle-Windows-v4.1.0-x64.zip) · [SHA-256](desktop/packages/Oracle-Windows-v4.1.0-x64.zip.sha256) · [Windows guide](desktop/Oracle-v4.1.0/windows/README.md) · [Source and tests](desktop/Oracle-v4.1.0)
 
-![Oracle 4.0 native Windows desktop](native/Oracle-Native-v4.0.2/examples/home-1280.png)
+![Oracle 4.1.0 with sample project conversations](desktop/Oracle-v4.1.0/examples/unified.png)
 
-Oracle Native 4.0.2 is the primary Windows desktop app. Press **Ctrl+Shift+P** to find a command, **F11** to focus on a chat or **Ctrl+J** to check session activity. Drop a local text file or photo onto the message box to review it. You can draft the next message while Oracle replies. Extract the unsigned ZIP, keep the files together and open **Oracle-Windows-v4.0.2.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed.
+Oracle 4.1.0 is the primary Windows desktop application. Extract the unsigned ZIP, keep the files together and launch **Oracle-Windows-v4.1.0.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed.
 
-Press **Ctrl+M** to start an installed local model, or connect to a compatible running server. The ZIP contains the client only. **Ctrl+K** finds a chat, **Ctrl+F** jumps to a message and **Ctrl+Shift+N** starts a temporary chat. Use **Workspace** for your original conversations, model downloads and advanced tools.
+**All chats** brings together projects, shared conversations and earlier Windows history in one C# interface. Press **Ctrl+K** to search, **Ctrl+D** for the Delphi server panel, **Ctrl+Shift+O** for models and tools or **Ctrl+M** for models stored on your PC. The animated welcome ring follows Windows motion preferences.
 
-Already using a Windows 4.0 build? Close the previous desktop client before starting 4.0.2. Windows 4.0 builds share a native chat profile.
+The download includes the Windows application only. Keep the Oracle service installed for the shared library, paired computers and tool features. The [Windows service update](https://github.com/ExNihilo34/Oracle/tree/oracle-native-v4.0.3/oracle) includes the separate parallel lookup endpoint and Qwen pointing adjustments. Each model must still pass the pointing check. See the [Windows guide](desktop/Oracle-v4.1.0/windows/README.md) for setup and feature limits.
 
 ## Oracle workspace and other devices
 
-The 3.x workspace service, Mac and phone apps use their existing release tracks. Keep the service installed for the features below. Workspace updates and the Windows 4.0 desktop download are independent.
+The 3.x workspace service, Mac and phone apps use their existing release tracks. Keep the service installed for the features below. Workspace updates and the Windows 4.1 desktop download are independent.
 
 <p align="center">Your own private AI, running on your own computers, joined together so bigger models fit. Chat from any of them, your iPhone, or anywhere.</p>
 

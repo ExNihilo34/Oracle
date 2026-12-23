@@ -1,0 +1,25 @@
+# Design decisions in Oracle 4.1.0
+
+## Windows owns the interface
+
+The main window, model picker, history, conversation renderer, search and service controls use WPF. The shared Oracle process provides structured data and inference. It does not supply a document, script or user interface to this application. The dependency lock contains no external packages.
+
+A source check rejects known embedded-browser references and web application assets. [MSBuild target ordering](https://learn.microsoft.com/en-us/visualstudio/msbuild/target-build-order) lets the project invoke it before compilation. Build and packaging scripts also inspect the application output. The packaging allowlist contains only the executable, its application assembly, two runtime manifests, the guide and font notices. This check covers common accidental regressions. Review new dependencies and launch paths as part of every change.
+
+## One window, several sources
+
+A service identifier denotes a shared conversation, an empty service identifier denotes a draft and a missing one denotes a local conversation. The service record is never serialized through local conversation storage. Search joins title and project matches with service search IDs and local message matches. Drafts belong to a conversation, independent of its recycled visual row. Only selected service conversations need a full transcript.
+
+The history list uses [WPF container recycling](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/advanced/optimizing-performance-controls). The fixture exercises a 2,500-item collection at small window sizes. Conversation rendering is paged separately. A project grid adapts to its measured width and keeps its own filter.
+
+## Motion and control
+
+The welcome O uses WPF transforms and gradient rotation on retained drawings. Its light moves independently of its small horizontal and vertical drift. The smaller navigation mark stays still. We release [animation clocks](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/graphics-multimedia/animation-and-timing-system-overview) on a hidden or minimized surface and respect disabled Windows animation and high contrast.
+
+Delphi telemetry refreshes only while the panel is visible. Startup management is separate from telemetry. The one-shot helper checks machine identity and local Oracle access. The Windows command fixes its executable, host syntax, helper path and operation, using [OpenSSH strict host verification and noninteractive options](https://man.openbsd.org/ssh_config). Neither the helper nor its connection details are required for the read-only dashboard.
+
+## Concurrency limits
+
+The service manages projects, models and chat tool permissions. The client confirms the selected model, rejects a pending or queued chat, validates permission changes before submission and follows the acknowledged reply. It does not silently retry a failed send. The separate public search window does not place results into the active screen-control conversation.
+
+The service API cannot atomically compare chat state and submit a reply in one call. Changes by a second client in that interval can still race with a send. The UI explains the scope of tool access and offers permission reset. A future service protocol should bind permissions and cancellation to an individual request on the server.
