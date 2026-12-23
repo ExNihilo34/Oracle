@@ -15,3 +15,7 @@
 ## 4.2.2
 
 - Check the model, machine, helper plan and linked storage before sending. Confirm local access before changing settings or running checks. Keep emergency Stop direct and show the completed reply if permission reset fails.
+
+## 4.2.3
+
+- Choose Move to project from the chat menu to file an ordinary shared conversation or return it to General. Check the destination first and leave dedicated project threads untouched. Ctrl+N stays in the current project. Interrupted opens preserve your place and give a retry instruction.
