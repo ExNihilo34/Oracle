@@ -2409,6 +2409,44 @@ async def test_test_this_model_needs_a_model_that_sees_and_uses_tools(make_app, 
     assert none.value.status == 409
 
 
+@pytest.mark.parametrize("family, changed", [("qwen", False), ("qwen", True), ("gemma", False)])
+async def test_screen_test_uses_live_sampling_and_a_matching_text_baseline(
+        make_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, family: str, changed: bool) -> None:
+    ns = await screen_app(make_app, tmp_path, monkeypatch, tested=False, switch_on=False)
+    app = ns.app
+    requests: list[tuple[list[dict], dict]] = []
+
+    async def caps(mid: str) -> llamasrv.ModelCaps:
+        assert mid == "sees"
+        return llamasrv.ModelCaps(tools=True, family=family, n_ctx=32_768)
+
+    async def complete(mid: str, messages: list[dict], on_delta: Any, *, extra: dict) -> dict:
+        requests.append((messages, extra))
+        return await app_mod._test_pointer(mid, messages, on_delta, extra=extra)
+
+    monkeypatch.setattr(app.caps, "current", caps)
+    monkeypatch.setattr(app.toolkit, "_sampling_changed", lambda mid: changed)
+    monkeypatch.setattr(app, "screen_testing", False)
+    monkeypatch.setattr(app, "_complete", complete)
+    result = await app.screen_test()
+    assert result["hits"] == result["total"] == 9 and not ns.fake.calls
+    assert result["tokensPerScreenshot"] == 900 and len(requests) == 10
+    for _messages, extra in requests:
+        assert extra["presence_penalty"] == 0 and extra["parallel_tool_calls"] is False
+        if family == "qwen" and not changed:
+            assert (extra["temperature"], extra["top_p"], extra["top_k"]) == (0.6, 0.95, 20)
+        else:
+            assert not {"temperature", "top_p", "top_k"}.intersection(extra)
+    for (messages, extra), n in zip(requests[:-1], app_mod.screen_mod.POINTING_ORDER, strict=True):
+        question = messages[0]["content"][1]["text"]
+        assert question.startswith(f"Click the button labelled {n}.")
+        assert ("exactly one computer tool call" in question) == (family == "qwen")
+        assert extra["max_tokens"] == app_mod.screen_mod.POINTING_MAX_TOKENS
+        if n == 1:
+            assert requests[-1][0][0]["content"] == question
+    assert requests[-1][1]["max_tokens"] == 1
+
+
 async def test_native_confirmations_are_asked_only_while_screen_control_is_on(make_app, tmp_path: Path,
                                                                               monkeypatch) -> None:
     ns = await screen_app(make_app, tmp_path, monkeypatch, switch_on=False)

@@ -14,7 +14,7 @@ Oracle 4.1.0 is the primary Windows desktop application. Extract the unsigned ZI
 
 **All chats** brings together projects, shared conversations and earlier Windows history in one C# interface. Press **Ctrl+K** to search, **Ctrl+D** for the Delphi server panel, **Ctrl+Shift+O** for models and tools or **Ctrl+M** for models stored on your PC. The animated welcome ring follows Windows motion preferences.
 
-The download includes the Windows application only. Keep the Oracle service installed for the shared library, paired computers and tool features. The [Windows service update](https://github.com/ExNihilo34/Oracle/tree/oracle-native-v4.0.3/oracle) includes the separate parallel lookup endpoint and Qwen pointing adjustments. Each model must still pass the pointing check. See the [Windows guide](desktop/Oracle-v4.1.0/windows/README.md) for setup and feature limits.
+The download includes the Windows application only. Keep the Oracle service installed for the shared library, paired computers and tool features. The service from [version 3.6.3](https://github.com/ExNihilo34/Oracle/releases) on includes the separate parallel lookup endpoint and Qwen pointing adjustments. Each model must still pass the pointing check. See the [Windows guide](desktop/Oracle-v4.1.0/windows/README.md) for setup and feature limits.
 
 ## Oracle workspace and other devices
 

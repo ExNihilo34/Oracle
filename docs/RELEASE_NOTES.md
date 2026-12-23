@@ -1,11 +1,12 @@
-# Oracle v3.6.1
+# Oracle v3.6.3
 
 **Places and directions that are what you meant: "the airport" and "the nearest gas station" work,
 "Santa Fe" is the one in your own country, and a route ends where you can walk in.**
 
 The live lookups were checked twice more on a real PC. Most answers were right. This release fixes the
 ones that weren't, and names like them. There is nothing to set up: ask as before. It also fixes a
-first-run setup that could get stuck.
+first-run setup that could get stuck, and brings what the new Windows app (Oracle 4.1) needs. There
+are no releases 3.6.1 and 3.6.2: both are in this one.
 
 ## Airports
 
@@ -65,6 +66,18 @@ first-run setup that could get stuck.
   its download was done, **Continue** stayed off for good. Now setup keeps looking for the model
   for up to a minute, and then goes on.
 
+## For the new Windows app (4.1)
+
+* **Its "Parallel search" works with this version.** The app asks Oracle whether web search is on,
+  and whether screen control is on and running. Older versions couldn't answer, and the app said
+  "Can't check Oracle permissions". These three answers are all it gets, and only on the same computer.
+
+## Screen control
+
+* **"Test this model" is closer to the real thing.** It uses the settings of a real run, counts only
+  a single click that a real run would accept, and gives Qwen models clearer instructions. A model
+  still has to hit seven of nine buttons. One that passed before keeps its result.
+
 ## What leaves your computer: a little more
 
 * **To Wikipedia:** also a name that several towns share, and three letters like "LAX". It gets the
@@ -123,6 +136,7 @@ three-letter code is then looked up like any name, for the exact point.
   somebody got stuck.
 * **Damaged answers and nonsense words were tried too,** in more than 700,000 questions made up at
   random. The two faults they showed are fixed.
+* **What the Windows app needs** was tested with Oracle's own tests, not together with the app.
 * **Not tried on a Mac.**
 
 # What came in 3.6.0
@@ -597,20 +611,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.6.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.6.3.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.6.1-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.6.3-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.6.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.6.3-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.6.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.6.3-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

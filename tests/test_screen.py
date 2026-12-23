@@ -1792,6 +1792,47 @@ def test_pointing_answer_reads_what_models_send():
     assert screen.pointing_answer({"toolCalls": ["x"]}) is None
 
 
+def test_pointing_requires_one_executable_left_click():
+    args = {"action": "left_click", "x": 724, "y": 570}
+    click = call("computer", args)
+    assert screen.pointing_answer(said(calls=[click, click])) is None
+    assert screen.pointing_answer(said(calls=[call("other_tool", args)])) is None
+    assert screen.pointing_answer({"toolCalls": {"computer": args}}) is None
+    for action in ("right_click", "double_click", "scroll", "type", "screenshot", "unknown", None):
+        assert screen.pointing_answer(said(calls=[call("computer", {**args, "action": action})])) is None
+    for x, y in ((-1, 10), (1280, 10), (10, 1001), (1200, 900), (True, 20), (math.inf, 10), (10**400, 10)):
+        assert screen.pointing_answer(said(calls=[call("computer", {**args, "x": x, "y": y})])) is None
+    # Valid in pixel mode only. Aliases are the same as those accepted in a real session.
+    pixel = call("computer", {"command": "tap", "coordinate": [1144, 190]})
+    assert screen.pointing_answer(said(calls=[pixel])) == (1144, 190)
+
+
+def test_pointing_uses_live_fractional_coordinates_and_rounding():
+    answers = []
+    for n in screen.POINTING_ORDER:
+        x, y = centre(n)
+        args = {"action": "click", "coordinate": [x / 1280, y / 720]}
+        point = screen.pointing_answer(said(calls=[call("computer", args)]))
+        answers.append((n, point))
+    scores = screen.score_pointing(answers)
+    assert scores["grid"] == scores["pixels"] == 9
+    assert screen.pointing_verdict(scores)["coords"] == "grid"
+    # Pixel 264 is outside button 1. Fractional inputs round before the click.
+    assert screen.score_pointing([(1, (263.75, 94))])["pixels"] == 0
+    assert screen.score_pointing([(1, (95.75, 94))])["pixels"] == 1
+    assert screen.score_pointing([(1, (1, 1))])["grid"] == 0
+
+
+def test_pointing_still_requires_seven_hits_in_one_mode():
+    answers = [(n, habit(n, "grid") if i < 6 else None) for i, n in enumerate(screen.POINTING_ORDER)]
+    assert screen.pointing_verdict(screen.score_pointing(answers))["verdict"] == "fail"
+    n = screen.POINTING_ORDER[6]
+    answers[6] = (n, habit(n, "pixels"))
+    assert screen.pointing_verdict(screen.score_pointing(answers))["verdict"] == "fail"
+    answers[6] = (n, habit(n, "grid"))
+    assert screen.pointing_verdict(screen.score_pointing(answers))["verdict"] == "pass"
+
+
 @pytest.mark.parametrize("kind, verdict, coords", [("grid", "pass", "grid"), ("pixels", "pass", "pixels"),
                                                    ("swapped", "fail", "grid")])
 async def test_run_pointing_test(kind, verdict, coords, tmp_path):
