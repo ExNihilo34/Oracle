@@ -55,3 +55,9 @@
 - The search box now shows when it is checking message text and when only local matches are available. A refresh cannot swallow the search, and old responses cannot replace a more recent query.
 - A folder label identifies project matches. Press × to clear and return to your chosen list. Earlier chats and Archive never send queries to the service.
 - Restyled the search and collection controls, including keyboard focus and clearer counts.
+
+## 4.3.6
+
+- Display live updates for a shared chat. A broken stream falls back to normal reads. Oracle checks the saved answer and every tool request separately. It never sends another message to recover.
+- Keep the destination readable on smaller screens while the reply animation is moving. Give conversations more room and keep the three starting prompts within reach.
+- Added ten service stream scenarios and an extended session exercise. The 36-minute run passed 158 cycles of search, approvals, connection interruptions and long conversations.
