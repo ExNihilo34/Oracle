@@ -4,6 +4,20 @@
 
 <h1 align="center">Oracle</h1>
 
+## Windows · Oracle Native 4.0.0
+
+[**Download Oracle 4.0 for Windows x64**](https://github.com/ExNihilo34/Oracle/raw/refs/tags/oracle-native-v4.0.0/native/packages/Oracle-Windows-v4.0.0-x64.zip) · [SHA-256](native/packages/Oracle-Windows-v4.0.0-x64.zip.sha256) · [Windows guide](native/Oracle-Native-v4.0.0/windows/README.md) · [Native source and tests](native/Oracle-Native-v4.0.0)
+
+![Oracle 4.0 native Windows desktop](native/Oracle-Native-v4.0.0/examples/home-1280.png)
+
+Oracle Native 4.0 is the primary Windows desktop app. Extract the unsigned ZIP, keep the files together and open **Oracle-Windows-v4.0.0.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed.
+
+Press **Ctrl+M** to start an installed local model, or connect to a compatible running server. The ZIP contains the client only. **Ctrl+K** finds a chat, **Ctrl+F** jumps to a message and **Ctrl+Shift+N** starts a temporary chat. Use **Workspace** for your original conversations, model downloads and advanced tools.
+
+## Oracle workspace and other devices
+
+The 3.x workspace service, Mac and phone apps use their existing release tracks. Keep the service installed for the features below. Workspace updates and the Windows 4.0 desktop download are independent.
+
 <p align="center">Your own private AI, running on your own computers, joined together so bigger models fit. Chat from any of them, your iPhone, or anywhere.</p>
 
 <p align="center">
@@ -79,7 +93,7 @@ sent to an AI company.
   and an optimizer) or the **Magi** (three judges vote on the reply). Choose which model sits in
   each seat, and add or remove seats, in **Settings → Council**.
 
-## Install (Windows 10 or 11)
+## Install the workspace service (Windows 10 or 11)
 
 On a Mac (Apple silicon, macOS 13 or newer), download the file ending in **-macOS.dmg** instead
 and follow [docs/SETUP-MAC.md](docs/SETUP-MAC.md).
@@ -103,7 +117,7 @@ keeps your chats and settings in `%LOCALAPPDATA%\Oracle`, not in its own folder.
 uninstaller, so before you delete its folder follow
 [Removing a portable copy](docs/SETUP.md#removing-a-portable-copy).
 
-## Updating Oracle
+## Updating the workspace service
 
 Oracle updates itself (since 2.1.1). It looks for a new version on GitHub a few minutes after it
 starts and every few hours after that, downloads it in the background, checks it, and installs it
