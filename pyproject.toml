@@ -1,6 +1,6 @@
 [project]
 name = "oracle-local-ai"
-version = "3.6.1"
+version = "3.6.3"
 description = "Oracle: a private, local AI app for llama.cpp on Windows and macOS that joins your computers, with an iPhone companion."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -47,6 +47,9 @@ markers = [
 [tool.ruff]
 line-length = 120
 target-version = "py310"
+# The Windows app has its own checks. Its one Python program runs on a Mac's own Python 3.9, which
+# doesn't know everything that is asked for here (zip's strict=).
+extend-exclude = ["desktop"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "UP", "SIM", "ASYNC"]

@@ -166,9 +166,19 @@ export function openToolsMenu(anchor, { onPictures, openModelPicker }) {
     });
     const web = webState();
     const blocked = webBlocked();
+    // The native host intercepts only this fixed, user-initiated link. Nothing
+    // from the page is passed to the lookup. It is never a chat tool grant.
+    const separate = web.master && screenArmed() && /\bOracleParallelSearch\/1\b/.test(navigator.userAgent);
+    const lookup = separate ? h('a', {
+      class: 'menu-item tool-row', role: 'menuitem', 'data-focus-key': 'tool-parallel',
+      href: '/?w=parallel-search', target: '_blank', rel: 'noopener noreferrer',
+    }, icon('globe', 18), h('span', { class: 'tool-text' },
+      h('span', { class: 'tool-label' }, 'Parallel search'),
+      h('span', { class: 'tool-help' }, 'Search beside screen control. Results stay separate.'))) : null;
+    if (lookup) lookup.addEventListener('click', () => closePopover());
     const rows = [pics, vision ? null : h('div', { class: 'tool-why', id: 'tool-why-pictures' }, NO_PICTURES),
       h('div', { class: 'menu-sep', role: 'separator' }), h('div', { class: 'menu-heading', role: 'presentation' }, 'Tools'),
-      ...toolRow({
+      ...(lookup ? [lookup] : toolRow({
         id: 'web', iconName: 'globe', label: 'Web search', help: 'Look things up on the internet',
         checked: web.switchOn && web.master && !screenArmed(), blocked,
         onToggle: async (next) => {
@@ -176,8 +186,8 @@ export function openToolsMenu(anchor, { onPictures, openModelPicker }) {
           await setWeb(next);
         },
         onLink: () => { closePopover(); openModelPicker(); },
-      })];
-    if (showNote && web.switchOn) rows.push(webNote());
+      }))];
+    if (!lookup && showNote && web.switchOn) rows.push(webNote());
     for (const fn of extraRows) {
       const extra = fn({ close: closePopover });
       if (extra) rows.push(...[].concat(extra));

@@ -245,6 +245,8 @@ TEST_POOR = "{hits} of {total} buttons hit. This model points too poorly, so scr
 TEST_SWAPPED = "This model mixes up left-right and up-down, so screen control stays off for it."
 TEST_SPEED = " About {seconds} per step."  # "14 seconds" (see speed_line)
 POINTING_QUESTION = "Click the button labelled {n}."
+QWEN_POINTING_QUESTION = (POINTING_QUESTION + " Use exactly one computer tool call with action left_click. "
+                          "Aim at the visual centre of that button using integer x and y on the 0-1000 grid.")
 
 
 class ScreenError(Exception):
@@ -415,7 +417,10 @@ def _number(value: Any) -> float | None:
     if not (isinstance(value, (int, float)) or
             (isinstance(value, str) and re.fullmatch(r"\s*-?\d+(?:\.\d+)?\s*", value))):
         return None
-    out = float(value)
+    try:
+        out = float(value)
+    except OverflowError:
+        return None
     return out if math.isfinite(out) else None
 
 
@@ -489,15 +494,19 @@ def _first_text(args: Mapping[str, Any], *keys: str) -> Any:
     return None
 
 
+def _action_kind(args: Mapping[str, Any]) -> str:
+    raw = _first_text(args, "action", "command", "name")
+    kind = raw.strip().lower().replace("-", "_").replace(" ", "_") if isinstance(raw, str) else ""
+    return _ACTION_ALIASES.get(kind, kind)
+
+
 def normalize_call(args: Any, *, coords: str = "grid", shot: tuple[int, int] = PICTURE_SIZE) -> Action | str:
     """What the model sent for ``computer``, as an ``Action``; or one sentence that tells it what
     to send instead (the call counts as malformed). ``coords``: how this model's positions are
     read ("grid" 0 to 1000, or "pixels" of a screenshot of size ``shot``)."""
     if not isinstance(args, Mapping):
         return MSG_ACTION
-    raw = _first_text(args, "action", "command", "name")
-    kind = raw.strip().lower().replace("-", "_").replace(" ", "_") if isinstance(raw, str) else ""
-    kind = _ACTION_ALIASES.get(kind, kind)
+    kind = _action_kind(args)
     if kind not in ACTIONS:
         return MSG_ACTION
     if kind == "screenshot":
@@ -518,7 +527,7 @@ def normalize_call(args: Any, *, coords: str = "grid", shot: tuple[int, int] = P
             return point
         if kind in CLICKS:
             return Action(kind, x=point[0], y=point[1])
-        return _scroll(args, raw, point)
+        return _scroll(args, _first_text(args, "action", "command", "name"), point)
     if kind == "type":
         text = _first_text(args, "text", "content", "value", "string")
         if not isinstance(text, str) or not text:
@@ -1678,12 +1687,13 @@ class ScreenController:
         result = self.model_result(key) or {}
         return "pixels" if result.get("coords") == "pixels" else "grid"
 
-    async def pointing_test(self, complete: Callable[..., Awaitable[dict]], model_id: str, key: str) -> dict:
+    async def pointing_test(self, complete: Callable[..., Awaitable[dict]], model_id: str, key: str, *,
+                            sampling: Mapping[str, Any] | None = None, qwen: bool = False) -> dict:
         """"Test this model": nine questions on a picture of nine buttons (nothing is clicked, the
         screen is not captured), scored on the grid, as pixels and swapped. Stored under ``key``."""
         if self._session is not None:
             raise UserError(MSG_RUN_ACTIVE, 409)
-        result = await run_pointing_test(complete, model_id, clock=self.clock)
+        result = await run_pointing_test(complete, model_id, clock=self.clock, sampling=sampling, qwen=qwen)
         if self._state is not None:
             self._state.set_screen_model(key, {**result, "model": model_id, "at": _iso()})
         self.changed()
@@ -2745,19 +2755,29 @@ def _hit(px: float, py: float) -> int:
     return 0
 
 
+def _pointing_hit(x: float, y: float, coords: str, size: tuple[int, int]) -> int:
+    """Apply exactly the rounding, fractional input and display mapping used for live clicks."""
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return 0
+    point = _in_range(x, y, coords, size)
+    if isinstance(point, str):
+        return 0
+    pixel = to_screen(*point, (0, 0, *size), coords=coords, shot=size)
+    return _hit(*pixel) if pixel is not None else 0
+
+
 def score_pointing(answers: Sequence[tuple[int, tuple[float, float] | None]],
                    size: tuple[int, int] = PICTURE_SIZE) -> dict[str, int]:
     """Hits of (button asked for, (x, y) answered) read three ways: on the grid, as pixels of the
     picture, and with x and y swapped (on the grid or as pixels)."""
-    w, h = size
     grid = pixels = swapped = 0
     for wanted, point in answers:
         if point is None:
             continue
         x, y = point
-        grid += _hit(x * w / GRID, y * h / GRID) == wanted
-        pixels += _hit(x, y) == wanted
-        swapped += _hit(y * w / GRID, x * h / GRID) == wanted or _hit(y, x) == wanted
+        grid += _pointing_hit(x, y, "grid", size) == wanted
+        pixels += _pointing_hit(x, y, "pixels", size) == wanted
+        swapped += _pointing_hit(y, x, "grid", size) == wanted or _pointing_hit(y, x, "pixels", size) == wanted
     return {"grid": grid, "pixels": pixels, "swapped": swapped}
 
 
@@ -2790,38 +2810,44 @@ def pointing_verdict(scores: Mapping[str, int], total: int = POINTING_TOTAL, sec
 
 
 def pointing_answer(result: Mapping[str, Any]) -> tuple[float, float] | None:
-    """The (x, y) of the first call in a completion, as given (not yet read as grid or pixels)."""
+    """Accept only one computer left-click. Keep raw coordinates until each mode is scored."""
     calls = result.get("toolCalls") or []
-    if not calls or not isinstance(calls[0], Mapping):
+    if not isinstance(calls, (list, tuple)) or len(calls) != 1 or not isinstance(calls[0], Mapping):
+        return None
+    if calls[0].get("name") != "computer":
         return None
     raw = calls[0].get("arguments")
     try:
         args = json.loads(raw) if isinstance(raw, str) else raw
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
-    if not isinstance(args, Mapping):
+    if not isinstance(args, dict) or _action_kind(args) != "left_click":
         return None
     pos = _position(args)
-    if pos is None or isinstance(pos, str):
+    if pos is None or isinstance(pos, str) or not all(math.isfinite(n) for n in pos):
+        return None
+    if all(isinstance(_in_range(*pos, mode, PICTURE_SIZE), str) for mode in ("grid", "pixels")):
         return None
     return pos
 
 
 async def run_pointing_test(complete: Callable[..., Awaitable[dict]], model_id: str, *,
-                            clock: Callable[[], float] = time.monotonic) -> dict:
+                            clock: Callable[[], float] = time.monotonic,
+                            sampling: Mapping[str, Any] | None = None, qwen: bool = False) -> dict:
     """Ask the model nine times to click a numbered button on ``pointing_picture`` (nothing is
     clicked) and score the answers. ``complete`` is the chat engine's completer."""
     jpeg, _ = encode_shot(pointing_picture())
     url = data_url(jpeg)
     spec = pointing_spec().openai()
-    extra = {"tools": [spec], "tool_choice": "auto", "parallel_tool_calls": False,
+    question = QWEN_POINTING_QUESTION if qwen else POINTING_QUESTION
+    extra = {**(sampling or {}), "tools": [spec], "tool_choice": "auto", "parallel_tool_calls": False,
              "max_tokens": POINTING_MAX_TOKENS}
     answers: list[tuple[int, tuple[float, float] | None]] = []
     seconds = 0.0
     prompt_with: int | None = None
     for n in POINTING_ORDER:
         messages = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}},
-                                                 {"type": "text", "text": POINTING_QUESTION.format(n=n)}]}]
+                                                 {"type": "text", "text": question.format(n=n)}]}]
         started = clock()
         result = await complete(model_id, messages, lambda content, reasoning: None, extra=dict(extra))
         seconds += clock() - started
@@ -2831,7 +2857,7 @@ async def run_pointing_test(complete: Callable[..., Awaitable[dict]], model_id: 
             prompt_with = stats["promptTokens"]
     tokens = 0
     if prompt_with:
-        text_only = [{"role": "user", "content": POINTING_QUESTION.format(n=1)}]
+        text_only = [{"role": "user", "content": question.format(n=1)}]
         try:
             result = await complete(model_id, text_only, lambda content, reasoning: None,
                                     extra={**extra, "max_tokens": 1})

@@ -1002,6 +1002,14 @@ class GoogleStatus(TypedDict, total=False):
     url: str  # only in the answer of POST /api/google/signin: Google's page
 
 
+class ScreenSearchState(TypedDict):
+    """GET /api/screen/search-state. Only the local switches and whether a run is active."""
+
+    web: bool
+    enabled: bool
+    active: bool
+
+
 class ScreenCheck(TypedDict, total=False):
     """POST /api/screen/check ("Check this PC")."""
 
@@ -1418,6 +1426,7 @@ class Backend(Protocol):
     # Screen control and the test report (all but stop_screen are PC-only in the gateway)
     async def stop_screen(self) -> None:
         """Stop a running screen run. Nothing happens when none is running."""
+    def screen_search_state(self) -> ScreenSearchState: ...
     async def screen_check(self) -> ScreenCheck: ...
     async def screen_test(self) -> ScreenTest: ...
     def screenshot_path(self, chat_id: str, run_id: str, n: int) -> Path:

@@ -1329,6 +1329,12 @@ class FakeBackend:
         self.screen.update(active=False, state="", phase="", ask="")
         self.publish()
 
+    def screen_search_state(self) -> dict[str, bool]:
+        self._call("screen_search_state")
+        return {"web": self._settings.get("webSearch") is True,
+                "enabled": self._settings.get("screenControl") is True,
+                "active": self.locked or bool(self.screen.get("active"))}
+
     async def screen_check(self) -> dict[str, Any]:
         self._call("screen_check")
         if self.locked:

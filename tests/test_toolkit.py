@@ -736,6 +736,7 @@ async def test_an_armed_chat_from_the_pc_gets_only_the_computer_tool(tmp_path: P
     assert plan.step_max_tokens == loop_mod.SCREEN_STEP_MAX_TOKENS and plan.compact is True
     assert plan.keep_images == screen_mod.KEEP_IMAGES and plan.image_role == screen_mod.IMAGE_ROLE
     assert plan.step_extra == {"presence_penalty": 0, **toolkit_mod.SCREEN_QWEN_SAMPLING}
+    assert plan.step_extra == kit.screen_sampling(MODEL, ModelCaps(family="qwen"))
     assert plan.system_text.endswith(texts.tools_section(today=TODAY, web=False, screen=True, coords="grid"))
     assert fake.inputs == [] and stopped == []  # nothing happens until the run starts
 
@@ -814,6 +815,7 @@ async def test_sampling_the_person_changed_is_left_alone(tmp_path: Path) -> None
     kit.screen.arm("c0ffee01")
     plan = await kit.plan(_chat(), from_pc=True, model_id=MODEL)
     assert plan.step_extra == {"presence_penalty": 0}
+    assert plan.step_extra == kit.screen_sampling(MODEL, ModelCaps(family="qwen"))
     kit, _, _ = screen_toolkit(tmp_path, caps=ModelCaps(tools=True, n_ctx=32_768, family="gemma"))
     kit.screen.arm("c0ffee01")
     assert (await kit.plan(_chat(), from_pc=True, model_id=MODEL)).step_extra == {"presence_penalty": 0}

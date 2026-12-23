@@ -2188,6 +2188,10 @@ class _Api:
         await self.backend.stop_screen()  # anyone who may use Oracle may stop it; never locked
         return _ok()
 
+    async def screen_search_state(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SCREEN)
+        return json_response(self.backend.screen_search_state())
+
     async def screen_check(self, request: web.Request) -> web.Response:
         _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SCREEN)
         return json_response(await self.backend.screen_check())
@@ -2499,6 +2503,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_post("/api/google/maps", api.google_maps_key)
 
     r.add_post("/api/screen/stop", api.stop_screen, name=ROUTE_SCREEN_STOP)
+    r.add_get("/api/screen/search-state", api.screen_search_state)
     r.add_post("/api/screen/check", api.screen_check)
     r.add_post("/api/screen/test", api.screen_test)
     r.add_delete("/api/screen/shots", api.delete_screenshots)
