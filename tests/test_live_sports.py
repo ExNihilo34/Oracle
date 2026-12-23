@@ -341,9 +341,15 @@ async def test_a_league_that_is_named_is_the_only_one_asked() -> None:
     ("Packers", "Green Bay Packers"), ("Man Utd", "Manchester United"), ("man united", "Manchester United"),
     ("Manchester United FC", "Manchester United"), ("bay packers", "Green Bay Packers"),
     ("Packers Green", "Green Bay Packers"),
+    # A saint is written short or in full.
+    ("the PSG game", "Paris Saint-Germain"), ("Paris St. Germain", "Paris Saint-Germain"),
+    ("Saint Louis Blues", "St. Louis Blues"), ("St Louis", "St. Louis Blues"), ("Saints", "New Orleans Saints"),
 ])
 async def test_how_fans_say_a_team(words: str, team: str) -> None:
-    web = league_web({"football/nfl": [BEARS, BILLS, PACKERS, LIONS], "soccer/eng.1": [UNITED]})
+    saints, blues = espn_team(18, "New Orleans", "Saints", "NO"), espn_team(19, "St. Louis", "Blues", "STL")
+    germain = espn_team(160, "Paris", "Saint-Germain", "PSG")
+    web = league_web({"football/nfl": [BEARS, BILLS, PACKERS, LIONS, saints], "soccer/eng.1": [UNITED],
+                      "hockey/nhl": [blues], "soccer/fra.1": [germain]})
     found = await Sports(fetcher(web)).find_team(words, month=12)
     assert found and found[0].name == team
 

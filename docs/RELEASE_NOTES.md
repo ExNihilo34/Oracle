@@ -1,4 +1,131 @@
-# Oracle v3.6.0
+# Oracle v3.6.1
+
+**Places and directions that are what you meant: "the airport" and "the nearest gas station" work,
+"Santa Fe" is the one in your own country, and a route ends where you can walk in.**
+
+The live lookups were checked twice more on a real PC. Most answers were right. This release fixes the
+ones that weren't, and names like them. There is nothing to set up: ask as before. It also fixes a
+first-run setup that could get stuck.
+
+## Airports
+
+* **Oracle knows 750 airports** that airlines fly to, by the names people use: "O'Hare", "Heathrow",
+  "Austin airport", "LAX". Before, "O'Hare" was a neighborhood of Chicago, and "Austin airport" an
+  airstrip in Nevada.
+* **"The airport"** is the one that most people near you use. If there is another one, the reply names
+  it.
+* **Directions end at the terminal,** not in the middle of the airfield, where the nearest road can be
+  one behind the runways. Say which one ("JFK Terminal 4", "the McNamara Terminal at DTW"), or you
+  are taken to the largest, and the reply names the others.
+* **"Airports near me"** lists the ones with airline flights, not every small airstrip.
+* **Ask how long a flight takes,** and you get a rough time and the two airports people would use.
+  Oracle still has no flight schedules.
+
+## Places
+
+* **Towns that share a name are told apart.** Oracle used to take the nearest one or the first on the
+  list, usually the largest: the Santa Fe in Argentina, the Valencia in Venezuela. Now it goes by
+  what the name stands for, how large each town is and how far away. "Columbus" is the one in
+  Ohio for somebody in Cincinnati, although a much smaller one in Indiana is nearer. And a town in
+  your own country usually goes before one abroad.
+* **When a name stays open, the reply says so.** Ask for the weather in Naples, and you get Italy's
+  with a line that says "if Naples, Florida, United States was meant, its full name will find it".
+* **"Petra" and "Alhambra"** are the sights in Jordan and in Spain. They were a village on Mallorca
+  and a part of Phoenix. The "Grand Canyon" is where its visitors go, and not a spot in the wilderness
+  60 km from there.
+* **"Richmond, CA" is in California.** CA is short for Canada too, and Oracle went there: to
+  Richmond near Vancouver, and for "Ontario, CA" to Toronto. In the same way "Salem, IN" was in India
+  and "Trinidad, CO" in Colombia. Now the two letters are the American state, unless you are in the
+  other country yourself.
+* **Short forms** are understood: "Ft. Worth", "Mt. Vernon", and countries like NZ, PNG and KSA.
+
+## Directions
+
+* **"Directions to the nearest gas station"** go to the nearest one. So does "Costco", "a pharmacy near
+  Union Station", and some 300 other names that stand on many doors.
+* **On foot and by bike, over land.** The free route service treats a boat like a street: from Union
+  Station in Chicago to Navy Pier it sent walkers on a river taxi, 59 minutes and a fare, where the
+  walk takes 54. Now the way over land is the answer, unless it is much longer.
+* **When a ferry is the better way,** the reply also says how long the way without it would be.
+* **"Drive to Paris", asked in Dallas,** is answered with the way to Paris, Texas, and the reply says
+  that no road leads to the one in France. Before, the answer was "no way was found", or worse, a
+  drive that began in Portugal.
+* **When a route stops short,** the reply says how far: no path leads to the Statue of Liberty.
+* **A second service for walks and bike rides.** When the first one doesn't answer, Oracle asks
+  [Transitous](https://transitous.org), the service that public transit comes from.
+
+## Weather
+
+* **"Rain" or "snow", by the temperature.** The forecast said "chance of rain or snow" on a day with
+  13 °C (56 °F).
+
+## First-run setup
+
+* **It no longer gets stuck after the model download.** When the new model showed up a moment after
+  its download was done, **Continue** stayed off for good. Now setup keeps looking for the model
+  for up to a minute, and then goes on.
+
+## What leaves your computer: a little more
+
+* **To Wikipedia:** also a name that several towns share, and three letters like "LAX". It gets the
+  name and never where you are.
+* **To OpenStreetMap's search:** also such a name, when Wikipedia doesn't settle which town it is.
+  Here too it is the name alone.
+* **To OpenStreetMap's search and Photon:** the point of an airport, to find its terminals. And for
+  directions to the nearest of a kind, what "near me" always sent: what you look for, and the starting
+  point rounded to about 100 meters.
+* **To Transitous:** the start and the end of a walk or a bike ride, when the first service doesn't
+  answer or its way takes a ferry.
+
+Which airport is meant is worked out on your computer, from a list that comes with Oracle. Its
+three-letter code is then looked up like any name, for the exact point.
+
+## Honest limits
+
+* **The list of airports is Oracle's own,** written down from general knowledge and not taken from an
+  airline or an authority. It can miss one, and it will not notice when an airport closes.
+* **Oracle doesn't know which terminal your flight leaves from.** The airline does.
+* **The nearest gas station is the nearest on the map,** in a straight line, and may be closed.
+* **By car, the way around the water** is only known when it is nearly as quick as the ferry.
+* **Oracle doesn't know when a ferry sails or what it costs.**
+* **A name can still mean another place than you think.** The town, the state or the country behind it
+  settles it: "Naples, Florida".
+
+## How it was tried
+
+* **On a real Windows PC, on December 21, 2026,** Oracle 3.5.1 (which 3.6.0 contains) looked
+  everything up from the real services: 118 names and postal codes and 22 whole questions.
+* **On the same PC, on December 22,** an earlier build of this version did it once more, with 139 names
+  and 19 whole questions. That showed new mistakes: the drive that began in Portugal, a route that
+  stopped short of the Statue of Liberty without a word, "Augusta" in Germany, "O'Hare" as a
+  neighborhood. They are fixed here.
+* **Those last fixes were tested with the recorded answers, not live.** The airports, their terminals
+  and the way to the nearest shop are new since that check and were only tested against stand-ins. Two
+  parts were checked for real, from a cloud computer: how the open map names the terminals of 40
+  airports, and that the route service, given the point of a terminal, leads to its door (at O'Hare,
+  Midway and Denver).
+* **All 750 airports were asked for in every way we could think of:** their terminals in some 30 ways
+  each ("the Delta terminal at LaGuardia"), and their names with an address behind them. None of
+  these 172,000 phrases led to another airport, but for the codes MAO and GOA, which Oracle takes for
+  the towns Maó and Goa. Another 33,000 questions went through the whole lookup, up to the point on
+  the map, with the same result.
+* **"Richmond, CA" and its like:** 91 American towns share their name and their two letters with a town
+  abroad. Oracle 3.6.0 went abroad for 39 of them, this version for none when asked in the United
+  States.
+* **No recorded name got worse:** 287 names and codes, asked from 32 cities around the world.
+* **For towns that share a name,** the public list that the lookup is based on (GeoNames) stood in for
+  it, with 400 questions like "Columbus, asked in Cincinnati". Oracle 3.6.0 takes the wrong town in 67
+  of them, this version in 3. What is right was decided by hand, so take it as a measure and not
+  as a promise.
+* **Walks and bike rides were tried with the real Transitous** in Chicago, Amsterdam and New York, from
+  a cloud computer.
+* **The setup fix was tried in a test browser,** with a model that shows up late, and not on a PC where
+  somebody got stuck.
+* **Damaged answers and nonsense words were tried too,** in more than 700,000 questions made up at
+  random. The two faults they showed are fixed.
+* **Not tried on a Mac.**
+
+# What came in 3.6.0
 
 **Ask for a bus or train route and get one. And if you want, Oracle can use your Gmail, Google
 Calendar and Google Drive, asking you before it sends or changes anything.**
@@ -470,20 +597,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.6.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.6.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.6.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.6.1-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.6.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.6.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.6.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.6.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

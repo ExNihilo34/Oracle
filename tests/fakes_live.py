@@ -9,6 +9,7 @@ never a real person's place.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
@@ -175,12 +176,12 @@ def photon_feature(name: str, lat: float, lon: float, *, sort: str = "city", **p
 
 
 def wiki_page(title: str, lat: float | None = None, lon: float | None = None, *, about: str = "",
-              sort: str = "landmark", dim: int = 1000, country: str = "", globe: str = "earth",
+              sort: str = "landmark", dim: int = 1000, country: str = "", region: str = "", globe: str = "earth",
               several: bool = False) -> dict[str, Any]:
     """One article as Wikipedia's API tells of it (``action=query`` with ``formatversion=2``):
-    its point when it has one (``sort``: what kind of thing; ``dim``: how many metres across),
-    the line that says what it is about, and ``several`` for a page that lists the things a
-    name stands for."""
+    its point when it has one (``sort``: what kind of thing; ``dim``: how many metres across;
+    ``region``: the letters of its state), the line that says what it is about, and ``several``
+    for a page that lists the things a name stands for."""
     page: dict[str, Any] = {"pageid": sum(map(ord, title)), "ns": 0, "title": title}
     if lat is not None and lon is not None:
         spot: dict[str, Any] = {"lat": lat, "lon": lon, "primary": True, "dim": str(dim), "globe": globe}
@@ -188,6 +189,8 @@ def wiki_page(title: str, lat: float | None = None, lon: float | None = None, *,
             spot["type"] = sort
         if country:
             spot["country"] = country
+        if region:
+            spot["region"] = region
         page["coordinates"] = [spot]
     if several:
         page["pageprops"] = {"disambiguation": ""}
@@ -413,6 +416,43 @@ def osrm_route(steps: list[dict[str, Any]], *, metres: float = 9_100.0, seconds:
                                                                    "steps": steps}]}],
             "waypoints": [{"name": "North Clark Street", "location": [-87.63, 41.88], "distance": 2.0, "hint": "x"},
                           {"name": "West Addison Street", "location": [-87.66, 41.95], "distance": 4.0, "hint": "y"}]}
+
+
+def polyline(points: list[tuple[float, float]], precision: int = 6) -> dict[str, Any]:
+    """A line as Transitous writes it (Google's "encoded polyline")."""
+    letters: list[str] = []
+    last = [0, 0]
+    for point in points:
+        for axis, part in enumerate(point):
+            value = round(part * 10**precision)
+            step, last[axis] = value - last[axis], value
+            step = ~(step << 1) if step < 0 else step << 1
+            while step >= 32:
+                letters.append(chr((32 | (step & 31)) + 63))
+                step >>= 5
+            letters.append(chr(step + 63))
+    return {"points": "".join(letters), "precision": precision, "length": len(points)}
+
+
+def direct_way(pieces: list[tuple[str, float, float]], *, mode: str = "WALK", seconds: float = 0,
+               start: tuple[float, float] = CHICAGO) -> dict[str, Any]:
+    """Transitous's answer for a way without a timetable (``directModes``). ``pieces``: the name of
+    the street ("" for a path), its metres and the direction it leads in, in degrees."""
+    steps, (lat, lon) = [], start
+    for name, metres, way in pieces:
+        north, east = metres * math.cos(math.radians(way)), metres * math.sin(math.radians(way))
+        end = (lat + north / 111_195, lon + east / (111_195 * math.cos(math.radians(lat))))
+        steps.append({"relativeDirection": "CONTINUE", "distance": metres, "fromLevel": 0.0, "toLevel": 0.0,
+                      "osmWay": 1, "polyline": polyline([(lat, lon), end]), "streetName": name, "exit": "",
+                      "stayOn": False, "area": False, "toll": False, "elevationUp": 0, "elevationDown": 0})
+        lat, lon = end
+    far = float(sum(metres for _name, metres, _way in pieces))
+    took = round(seconds or far / 1.2)
+    leg = {"mode": mode, "from": {"name": "START"}, "to": {"name": "END"}, "duration": took, "distance": far,
+           "legGeometry": polyline([start, (lat, lon)]), "steps": steps}
+    return {"requestParameters": {}, "debugOutput": {}, "from": {"name": "START"}, "to": {"name": "END"},
+            "direct": [{"duration": took, "transfers": 0, "legs": [leg]}], "itineraries": [], "previousPageCursor": "",
+            "nextPageCursor": ""}
 
 
 # ---------------------------------------------------------------------------
@@ -705,18 +745,22 @@ class LiveWorld:
     ``asked`` keeps every call."""
 
     def __init__(self) -> None:
-        self.geo = SimpleNamespace(geocode=self._geocode, timezone_of=self._timezone_of)
+        self.geo = SimpleNamespace(geocode=self._geocode, timezone_of=self._timezone_of, namesakes=self._namesakes)
         self.weather = SimpleNamespace(weather=self._weather)
-        self.maps = SimpleNamespace(nearby=self._nearby, route=self._route)
+        self.maps = SimpleNamespace(nearby=self._nearby, route=self._route, on_land=self._on_land,
+                                    terminals=self._terminals)
         self.transit = SimpleNamespace(plan=self._plan)
         self.money = SimpleNamespace(rate=self._rate, quote=self._quote)
         self.sports = SimpleNamespace(scores=self._scores, standings=self._standings, team=self._team)
         self.news = SimpleNamespace(headlines=self._headlines)
         self.places: dict[str, Any] = {}  # geocode: the words, lower case -> a Place (anything else: not found)
         self.zone_names: dict[str, str] = {}  # timezone_of: a place's name -> the zone's name
+        self.same_name: dict[str, list[Any]] = {}  # namesakes: the words, lower case -> the other towns of that name
         self.forecast: Any = None
         self.spots: Any = None
+        self.halls: Any = []  # terminals: those of every airport, the one a way leads to first
         self.way: Any = None
+        self.land: Any = None  # on_land: the way to tell instead (None: the one with the ferry, as it is)
         self.trips: Any = []
         self.rates: Any = None
         self.quotes: dict[str, Any] = {}  # quote: the words, lower case -> a Quote (anything else: not found)
@@ -741,6 +785,10 @@ class LiveWorld:
         self.asked.append(("timezone_of", place))
         return _give(self.zone_names.get(place.name, ""))
 
+    async def _namesakes(self, words: str, place: Any, near: Any) -> list[Any]:
+        self.asked.append(("namesakes", words, place, near))
+        return self.same_name.get(" ".join(str(words).lower().split()), [])
+
     async def _weather(self, place: Any, *, days: int = 5) -> Any:
         self.asked.append(("weather", place, days))
         return _give(self.forecast, place, days)
@@ -749,9 +797,17 @@ class LiveWorld:
         self.asked.append(("nearby", what, centre, limit))
         return _give(self.spots, what, centre)
 
+    async def _terminals(self, airport: Any) -> Any:
+        self.asked.append(("terminals", airport))
+        return _give(self.halls, airport)
+
     async def _route(self, origin: Any, destination: Any, mode: str) -> Any:
         self.asked.append(("route", origin, destination, mode))
         return _give(self.way, origin, destination, mode)
+
+    async def _on_land(self, route: Any, origin: Any, destination: Any) -> Any:
+        self.asked.append(("on_land", route, origin, destination))
+        return route if self.land is None else _give(self.land, route, origin, destination)
 
     async def _plan(self, origin: Any, destination: Any, when: Any = None, *, arrive: bool = False) -> Any:
         self.asked.append(("transit", origin, destination, when, arrive))

@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 
 from oracle.live import gmaps, transit
-from oracle.live.maps import Nearby
+from oracle.live.geo import Place
+from oracle.live.maps import Nearby, Spot
 from oracle.live.net import LiveError
 from oracle.tools.live import FindPlacesTool, GetDirectionsTool, trip_time
 from tests.fakes_live import (
@@ -151,6 +152,44 @@ async def test_directions_for_a_time_and_a_time_that_is_none() -> None:
     assert bad.invalid and "17:30" in bad.text
     none = await run_live(GetDirectionsTool, live_kit(_world()), {"to": "Wrigley Field", "mode": "bus"})
     assert none.ok and none.summary == "No connection found"
+
+
+async def test_a_trip_names_the_other_places_that_a_name_can_mean() -> None:
+    """Both with trips and without any: that there is no connection to Naples in Italy tells
+    somebody who meant the one in Florida nothing."""
+    naples = Place(name="Naples", lat=40.8522, lon=14.2681, region="Campania", country="Italy", country_code="IT",
+                   timezone="Europe/Rome", others=("Naples, Florida, United States",))
+    several = ("(The name can mean more than one place. {} Naples, Campania, Italy; if Naples, Florida, United States was "
+               "meant, its full name will find it.)")
+    world = _world(_trip())
+    world.places["naples"] = naples
+    there = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Naples", "mode": "transit"})
+    assert inside(there).split("\n")[1] == several.format("The trip goes to")
+    back = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "Naples", "to": "home", "mode": "bus"})
+    assert inside(back).split("\n")[1] == several.format("The trip starts in")
+    world.trips = []
+    none = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Naples", "mode": "transit"})
+    assert none.summary == "No connection found" and none.text.startswith("No connection by public transport was found")
+    assert none.text.endswith("may give a way. " + several.format("The search was for a way to"))
+    plain = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "Wrigley Field", "mode": "transit"})
+    assert plain.text.endswith("may give a way.")
+
+
+async def test_a_trip_goes_to_the_terminal_of_an_airport() -> None:
+    """The stop is there, and not in the middle of the airfield."""
+    halls = [Spot(name=f"Terminal {n}", kind="terminal", lat=lat, lon=lon, distance_km=0.3, heading=0.0)
+             for n, lat, lon in ((2, 41.9773, -87.9045), (5, 41.971, -87.89))]
+    world = _world(_trip())
+    world.places["o'hare"] = Place(name="O'Hare International Airport (ORD)", lat=41.9796, lon=-87.9045, locality="Chicago",
+                                   region="Illinois", country="United States", country_code="US", kind="airport")
+    world.halls = halls
+    told = "Terminal 2. On the map the airport also has Terminal 5; the airline says which terminal a flight uses.)"
+    there = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"to": "O'Hare", "mode": "transit"})
+    assert inside(there).split("\n")[1] == f"(The trip goes to {told}"
+    back = await run_live(GetDirectionsTool, live_kit(world, exact=True), {"from": "O'Hare", "to": "here", "mode": "transit"})
+    assert inside(back).split("\n")[1] == f"(The trip starts at {told}"
+    (_, end, *_), (start, *_) = world.calls("transit")
+    assert (end.lat, end.lon) == (start.lat, start.lon) == (halls[0].lat, halls[0].lon)
 
 
 # ---------------------------------------------------------------------------
