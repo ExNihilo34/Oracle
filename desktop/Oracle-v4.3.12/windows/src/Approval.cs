@@ -149,6 +149,25 @@ internal sealed partial class OracleChats
         };
     }
 
+    // The service records the model's spelling in detail, but writes the
+    // resolved, folder-qualified path into the question and both diff headers.
+    // Do not infer a folder when projects or several roots can be in scope.
+    static string ReviewPath(string detail, string diff, bool singleLocalRoot)
+    {
+        if (detail.Length is 0 or >= 200) return detail;
+        string relative = detail.Replace('\\', '/');
+        if (!FolderPath("root/" + relative)) return detail;
+        if (!singleLocalRoot) return relative;
+        int end = diff.IndexOf('\n');
+        if (end is <= 0 or > 215) return relative;
+        string before = diff[..end];
+        if (!before.StartsWith("--- ", StringComparison.Ordinal) ||
+            !before.EndsWith(" (before)", StringComparison.Ordinal) || before.Length <= 13) return relative;
+        string resolved = before[4..^9];
+        int split = resolved.IndexOf('/');
+        return FolderPath(resolved) && split > 0 && resolved[(split + 1)..] == relative ? resolved : relative;
+    }
+
     static ToolApproval Review(string chat, string message, JsonElement step, JsonElement root)
     {
         string kind = Field(step, "kind"), tool = Field(step, "tool"), ask = Field(step, "ask"),
@@ -166,11 +185,15 @@ internal sealed partial class OracleChats
         bool program = readable && kind == "code" && tool == "run_python" && once.ValueKind == JsonValueKind.True &&
             ask == "Run this program on the PC?" && !step.TryGetProperty("diff", out _) &&
             !string.IsNullOrWhiteSpace(code) && Visible(code, 10000, 300);
-        bool folder = readable && kind == "folder" && !step.TryGetProperty("code", out _) && FolderAction(tool, ask, detail, diff);
-        bool complete = program || folder;
         bool local = root.TryGetProperty("folders", out var folders) && folders.ValueKind == JsonValueKind.Array &&
             folders.GetArrayLength() > 0 && folders.EnumerateArray().All(f => f.ValueKind == JsonValueKind.String &&
                 f.GetString() is { Length: 12 } id && id.All(char.IsAsciiHexDigitLower));
+
+        if (readable && kind == "folder" && tool is "edit_file" or "write_file")
+            detail = ReviewPath(detail, diff, local && folders.GetArrayLength() == 1 &&
+                (!root.TryGetProperty("projectId", out var project) || project.ValueKind == JsonValueKind.String && project.ValueEquals("")));
+        bool folder = readable && kind == "folder" && !step.TryGetProperty("code", out _) && FolderAction(tool, ask, detail, diff);
+        bool complete = program || folder;
 
         // Match all fields on recheck, even ones withheld from a deny-only
         // preview. Only the digest survives parsing, never the hidden text.

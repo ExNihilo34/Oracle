@@ -86,3 +86,8 @@
 
 - Quick actions can find a pending review or any of the five speed modes. Expired menu items cannot open a replacement request. F1 now uses the installed version and includes help on approval, projects and speed. Corrected generic menu icons.
 - Added an optional service integration test. It exercises Windows review and answer handling with two independently read snapshots of a fixed arithmetic request and checks the isolated service’s result. There is no live transport.
+
+## 4.3.12
+
+- Resolve Windows-style separators for file edits. A missing folder name is accepted only for one local folder with no project and matching question and change headers. Keep raw request identity for the final recheck.
+- Label added and removed lines. Clarify that broader permission can affect every eligible folder. Verified three file-edit requests in an isolated service and retained the arithmetic approval and denial checks.

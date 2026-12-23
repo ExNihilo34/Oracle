@@ -212,6 +212,25 @@ static partial class Tests
                 await Block(Document(step));
             }
             var incomplete = Code(); incomplete.Remove("askOnce"); await Block(Document(incomplete));
+            var shortPath = Edit(); shortPath["detail"] = "todo.txt";
+            await Decide(Document(shortPath), true, true);
+            var windowsPath = Edit(); windowsPath["detail"] = @"Notes\todo.txt";
+            await Decide(Document(windowsPath), true, true);
+            await Block(Document(shortPath, folder: ""));
+            var multipleRoots = JsonNode.Parse(Document(shortPath))!.AsObject();
+            multipleRoots["folders"]!.AsArray().Add("123456789abc");
+            await Block(multipleRoots.ToJsonString());
+            var inProject = JsonNode.Parse(Document(shortPath))!.AsObject();
+            inProject["projectId"] = project;
+            await Block(inProject.ToJsonString());
+            foreach (string ambiguous in new[] { "", "../todo.txt", "wrong.txt", "Notes//todo.txt", "/todo.txt",
+                @"C:\Notes\todo.txt", @"\Notes\todo.txt", "./todo.txt", "todo.txt ", "sub/todo.txt" })
+            {
+                var unsafePath = Edit(); unsafePath["detail"] = ambiguous;
+                await Block(Document(unsafePath));
+            }
+            var wrongQuestion = Edit(); wrongQuestion["detail"] = "todo.txt"; wrongQuestion["ask"] = "Change Other/todo.txt?";
+            await Block(Document(wrongQuestion));
             var hidden = Edit(); hidden["diff"] = diff + "…"; await Block(Document(hidden));
             hidden["diff"] = diff.Replace("+new", ""); await Block(Document(hidden));
             hidden["diff"] = diff.Replace("todo", "other"); await Block(Document(hidden));

@@ -12,7 +12,7 @@ namespace OracleWindows;
 internal sealed class ToolReviewSheet : Sheet
 {
     const string OnceWarning = "This action runs on the computer hosting the Oracle service. A program there can read or change files and access the network.";
-    const string ReplyWarning = "Allow this request and all later eligible folder changes in this reply, including deletions? Permission ends with the reply or after one hour, whichever comes first. Stop ends the reply.";
+    const string ReplyWarning = "Allow changes across all eligible folders, including deletions? Access ends with this reply or after one hour, whichever comes first. Stop ends the reply.";
     readonly Button deny;
     readonly Button? scope;
     readonly string warning;
@@ -54,8 +54,14 @@ internal sealed class ToolReviewSheet : Sheet
         }
         if (!sensitive)
         {
+            string action = request.Tool switch
+            {
+                "edit_file" => "Edit text", "write_file" => "Replace text",
+                "move_file" => "Move", "delete_file" => "Delete",
+                "run_python" => "Python program", _ => ""
+            };
+            if (action != "") Label("Action", action);
             Label("Tool", request.Tool);
-            Label("Type", request.Kind);
         }
         header.Children.Add(labels);
         var question = Note(sensitive ? "This request may contain private credentials." :
@@ -74,10 +80,10 @@ internal sealed class ToolReviewSheet : Sheet
         if (source.Length != 0)
         {
             var bar = new DockPanel { Margin = new Thickness(1, 10, 1, 4) };
-            var info = Note("Preview", 13, "Mint");
+            var info = Note(request.Kind == "folder" ? "− Removed     + Added" : "Read only", 13, "Mint");
             DockPanel.SetDock(info, Dock.Right);
             bar.Children.Add(info);
-            var heading = Note("Exact request", 14, "Ink");
+            var heading = Note(request.Kind == "folder" ? "File changes" : "Exact request", 14, "Ink");
             heading.FontWeight = FontWeights.SemiBold;
             bar.Children.Add(heading);
             Body.Children.Add(bar);

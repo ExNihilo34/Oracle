@@ -4,10 +4,11 @@ using OracleWindows;
 static partial class Tests
 {
     // No live transport. The companion test supplies two independent reads of
-    // its own temporary chat. Only a fixed arithmetic example is eligible.
+    // its own temporary chat. Only fixed arithmetic and sample file edits are eligible.
     static async Task ServiceRoundTrip(string mode)
     {
-        if (mode is not ("allow" or "deny") || !Console.IsInputRedirected)
+        bool folder = mode == "allow-all";
+        if (mode is not ("allow" or "deny" or "allow-all") || !Console.IsInputRedirected)
             throw new InvalidOperationException("Use the isolated service test.");
         var first = await Console.In.ReadLineAsync() ?? throw new InvalidDataException();
         var second = await Console.In.ReadLineAsync() ?? throw new InvalidDataException();
@@ -23,6 +24,7 @@ static partial class Tests
             {
                 if (path == "/api/ping") return Reply("""{"app":"oracle","version":"3.6.0"}""");
                 if (path == "/api/auth") return Reply("""{"authenticated":true,"local":true,"pairingRequired":false}""");
+                if (path == "/api/status" && folder) return Reply("""{"sync":{"state":"off"}}""");
                 if (path == route) return Reply(++reads == 1 ? first : second);
             }
             if (request.Method != HttpMethod.Post || path != route + "/steps/s1/answer" || sent != null)
@@ -32,10 +34,13 @@ static partial class Tests
         }));
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var view = await api.Chat(chat, deadline.Token);
-        if (view.Approval is not { Kind: "code", StepId: "s1", CanAllow: true, CanAllowReply: false,
-                Tool: "run_python", Preview: "print(17 * 23)" } request)
+        const string diff = "--- Notes/sample.txt (before)\n+++ Notes/sample.txt (after)\n@@ -1 +1 @@\n-winter\n+spring";
+        if (view.Approval is not { StepId: "s1", CanAllow: true } request ||
+            (folder ? request is not { Kind: "folder", CanAllowReply: true, Tool: "edit_file", Preview: diff,
+                Detail: "Notes/sample.txt" } : request is not { Kind: "code", CanAllowReply: false,
+                Tool: "run_python", Preview: "print(17 * 23)" }))
             throw new InvalidOperationException("The service example did not produce a reviewable request.");
-        await api.Answer(request, mode == "allow", deadline.Token);
+        await api.Answer(request, mode != "deny", deadline.Token, folder);
         using var body = JsonDocument.Parse(sent ?? throw new InvalidOperationException("Missing decision."));
         var decision = body.RootElement;
         Verify(reads == 2 && decision.EnumerateObject().Count() == 2 &&

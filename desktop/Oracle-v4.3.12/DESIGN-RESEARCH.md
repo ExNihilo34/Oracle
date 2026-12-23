@@ -1,4 +1,4 @@
-# Design decisions in Oracle 4.3.11
+# Design decisions in Oracle 4.3.12
 
 ## Independent library refresh
 

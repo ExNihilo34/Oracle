@@ -73,20 +73,22 @@ internal static class ToolReviewChecks
 
         var folder = code with
         {
-            Kind = "folder", Tool = "edit_file", Question = "Update the field guide?",
-            Detail = "Replace one heading in winter-notes.md.",
-            Preview = "--- winter-notes.md\n+++ winter-notes.md\n@@ -1 +1 @@\n-# Notes\n+# Winter field guide\n",
+            Kind = "folder", Tool = "edit_file", Question = "Change Notes/winter-notes.md?",
+            Detail = "Notes/winter-notes.md",
+            Preview = "--- Notes/winter-notes.md (before)\n+++ Notes/winter-notes.md (after)\n@@ -1 +1 @@\n-# Notes\n+# Winter field guide",
             CanAllowReply = true
         };
         var scoped = new ToolReviewSheet(owner, folder);
         var initial = Draw(scoped, "tool-folder", 816, 675, output);
+        Check(Shows(initial, "Removed") && Shows(initial, "Added") && Shows(initial, "Edit text") &&
+            Children<TextBox>(initial).Single().Text == folder.Preview, "readable edit and exact difference");
         var broader = Find(initial, Scope)!;
         Check(broader.IsEnabled && Find(initial, "Allow for this reply") == null,
             "longer access requires an explicit second step");
         Click(broader);
         var expanded = Draw(scoped, "tool-reply", 816, 675, output);
         Check(Find(expanded, "Allow for this reply") != null && Find(expanded, "Allow once") == null &&
-            Shows(expanded, "including deletions") && Shows(expanded, "one hour") && Shows(expanded, "Stop ends the reply"),
+            Shows(expanded, "all eligible folders") && Shows(expanded, "including deletions") && Shows(expanded, "one hour") && Shows(expanded, "Stop ends the reply"),
             "specific scope, time limit and Stop behavior before confirmation");
         Draw(scoped, "tool-reply-compact", 475, 475, output);
         Check(scoped.TryDecide(true) && scoped.Decision == true && scoped.AllowReply, "confirmed reply-only permission");
