@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleIdentifier</key><string>local.oracle.native</string>
+    <key>CFBundleName</key><string>Oracle Native</string>
+    <key>CFBundleDisplayName</key><string>Oracle Native</string>
+    <key>CFBundleExecutable</key><string>OracleNative</string>
+    <key>CFBundleIconFile</key><string>Oracle.icns</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Oracle uses the microphone when you start voice input in the local workspace. Recorded speech goes to your selected Oracle server.</string>
+    <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+    <key>ATSApplicationFontsPath</key><string>Fonts</string>
+    <key>NSAppTransportSecurity</key>
+    <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>
+
