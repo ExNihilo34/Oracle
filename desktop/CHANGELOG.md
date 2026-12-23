@@ -7,3 +7,7 @@
 - Protect previously saved conversations if a second writer edits or deletes the same file. The history format stays unchanged.
 - Keep your place and your next draft during a long reply. Open older pages again after completion or cancellation.
 - Retained the 4.1.1 General chats view, projects, Delphi, local vision, search and screen safeguards. No existing feature was removed.
+
+## 4.2.1
+
+- Preserve project filters, scroll, pagination and keyboard focus through refreshes. Show actionable offline and missing-project states. Exercise long sessions, canceled navigation and narrow windows.
