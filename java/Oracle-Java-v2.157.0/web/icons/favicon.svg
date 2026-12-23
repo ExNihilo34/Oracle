@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128">
+  <title>Oracle · Ouroboros</title>
+  <defs>
+    <linearGradient id="field" gradientUnits="userSpaceOnUse" x1="30" y1="0" x2="92" y2="124">
+      <stop stop-color="#0b1d14"/><stop offset=".42" stop-color="#030d08"/><stop offset="1" stop-color="#000000"/>
+    </linearGradient>
+    <linearGradient id="edge" gradientUnits="userSpaceOnUse" x1="30" y1="0" x2="80" y2="122">
+      <stop stop-color="#224831"/><stop offset=".42" stop-color="#0c2115"/><stop offset="1" stop-color="#031009"/>
+    </linearGradient>
+    <linearGradient id="head" gradientUnits="userSpaceOnUse" x1="64" y1="17" x2="64" y2="65">
+      <stop stop-color="#60ff98"/><stop offset="1" stop-color="#35ed7b"/>
+    </linearGradient>
+    <linearGradient id="body" gradientUnits="userSpaceOnUse" x1="28" y1="65" x2="100" y2="65">
+      <stop stop-color="#35ed7b"/><stop offset=".55" stop-color="#15ce66"/><stop offset="1" stop-color="#049251"/>
+    </linearGradient>
+    <linearGradient id="tail" gradientUnits="userSpaceOnUse" x1="100" y1="65" x2="100" y2="25.8">
+      <stop stop-color="#049251"/><stop offset=".7" stop-color="#03532e"/><stop offset="1" stop-color="#000000"/>
+    </linearGradient>
+    <clipPath id="coil"><path d="M44.56 23.31A46 46 0 1 0 103.84 42C98.4 32.58 89.86 26.81 79.4 25.8C95 34.75 103 47.96 103 65A39 39 0 1 1 47.52 29.65C52.38 27.38 58.62 26.15 64.61 26.64C66.32 26.81 67.4 26.52 68.56 25.54L74.84 19.75C75.75 18.95 75.58 18.06 74.45 17.78L64.35 15.54C62.65 15.16 61.06 15.38 59.12 16.19C55.41 17.75 50.39 20.59 44.56 23.31Z"/></clipPath>
+  </defs>
+  <rect x=".5" y=".5" width="127" height="127" rx="28.5" fill="url(#field)" stroke="url(#edge)"/>
+  <g transform="rotate(17 64 65)" clip-path="url(#coil)">
+    <rect width="128" height="128" fill="url(#body)"/>
+    <rect width="76" height="65" fill="url(#head)"/>
+    <rect x="76" width="52" height="65" fill="url(#tail)"/>
+  </g>
+</svg>

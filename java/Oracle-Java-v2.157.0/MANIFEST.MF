@@ -1,0 +1,5 @@
+Manifest-Version: 1.0
+Main-Class: oracle.Oracle
+Implementation-Title: Oracle Java
+Implementation-Version: 2.157.0
+Class-Path: lib/gson-2.11.0.jar lib/pdfbox-app-2.0.35.jar
