@@ -61,3 +61,8 @@
 - Display live updates for a shared chat. A broken stream falls back to normal reads. Oracle checks the saved answer and every tool request separately. It never sends another message to recover.
 - Keep the destination readable on smaller screens while the reply animation is moving. Give conversations more room and keep the three starting prompts within reach.
 - Added ten service stream scenarios and an extended session exercise. The 36-minute run passed 158 cycles of search, approvals, connection interruptions and long conversations.
+
+## 4.3.7
+
+- A mint shortcut appears when Oracle reports replies in progress. Choose it or use the new In progress collection to find replies across projects and General. Select a chat to review its current status and any verified waiting request.
+- Project conversations remain linked to their projects. Active membership is read from the service, never inferred from a chat title or saved as a permanent flag.
