@@ -91,3 +91,7 @@
 
 - Resolve Windows-style separators for file edits. A missing folder name is accepted only for one local folder with no project and matching question and change headers. Keep raw request identity for the final recheck.
 - Label added and removed lines. Clarify that broader permission can affect every eligible folder. Verified three file-edit requests in an isolated service and retained the arithmetic approval and denial checks.
+
+## 4.3.13
+
+- Added Wrap lines in approval previews, the original program line count and a shorter header for file edits. Wrapping preserves the exact text, the selection and the unanswered state. Scrollbars remain available for original line breaks.

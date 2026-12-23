@@ -110,6 +110,18 @@ internal static class ToolReviewChecks
             Children<ScrollBar>(preview).Any(b => b.Orientation == Orientation.Vertical && b.ActualHeight > 60),
             "both axes of the full source are scrollable");
         Check(Find(narrow, Scope) == null, "a program cannot grant reply-wide permission");
+        Check(Shows(narrow, "132 lines") && !Shows(narrow, "Read only"), "count physical source lines");
+        preview.Select(12, 9);
+        Click(Find(narrow, "Wrap lines")!);
+        Draw(stale, "tool-wrapped", 475, 620, output);
+        Check(preview.IsReadOnly && preview.Text == longSource && preview.TextWrapping == TextWrapping.Wrap &&
+            preview.SelectionStart == 12 && preview.SelectionLength == 9 && scroll.ScrollableWidth == 0 &&
+            scroll.ScrollableHeight > 0 && stale.Decision == null && Shows(narrow, "132 lines"),
+            "wrap changes only the display and keeps selection, count and consent");
+        Click(Find(narrow, "No wrap")!);
+        Draw(stale, "tool-unwrapped", 475, 500, null);
+        Check(preview.TextWrapping == TextWrapping.NoWrap && scroll.ScrollableWidth > 0 &&
+            preview.Text == longSource && stale.Decision == null, "restore original breaks without a decision");
         stale.Invalidate();
         stale.Invalidate();
         Check(!stale.TryDecide(true) && !stale.TryDecide(false) && !stale.AllowReply && stale.Decision == null &&

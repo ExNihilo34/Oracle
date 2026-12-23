@@ -68,7 +68,8 @@ internal sealed class ToolReviewSheet : Sheet
             string.IsNullOrWhiteSpace(request.Question) ? "Review the proposed action" : request.Question, 18, "Ink");
         AutomationProperties.SetHeadingLevel(question, AutomationHeadingLevel.Level1);
         header.Children.Add(question);
-        if (!sensitive && !string.IsNullOrWhiteSpace(request.Detail))
+        if (!sensitive && !string.IsNullOrWhiteSpace(request.Detail) &&
+            !(request.Kind == "folder" && request.Question.Contains(request.Detail, StringComparison.Ordinal)))
             header.Children.Add(Note(request.Detail));
         var requestCard = new Border
         {
@@ -80,10 +81,25 @@ internal sealed class ToolReviewSheet : Sheet
         if (source.Length != 0)
         {
             var bar = new DockPanel { Margin = new Thickness(1, 10, 1, 4) };
-            var info = Note(request.Kind == "folder" ? "− Removed     + Added" : "Read only", 13, "Mint");
+            int lines = source.Count(c => c == '\n') + (source.EndsWith('\n') ? 0 : 1);
+            var wrap = new Button { Content = "Wrap lines", MinWidth = 91, FontWeight = FontWeights.SemiBold };
+            wrap.Style = (Style)FindResource("Quiet");
+            wrap.Foreground = ColorOf("Ink");
+            wrap.BorderBrush = ColorOf("Edge");
+            wrap.MinHeight = 32;
+            wrap.FontSize = 13;
+            wrap.Padding = new Thickness(10, 4, 10, 4);
+            wrap.Margin = new Thickness(10, 0, 0, 0);
+            wrap.ToolTip = "Fit long lines inside this preview. The original text stays unchanged.";
+            DockPanel.SetDock(wrap, Dock.Right);
+            bar.Children.Add(wrap);
+            var info = Note(request.Kind == "folder" ? "− Removed     + Added" :
+                lines == 1 ? "1 line" : $"{lines:N0} lines", 13, "Mint");
+            info.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(info, Dock.Right);
             bar.Children.Add(info);
             var heading = Note(request.Kind == "folder" ? "File changes" : "Exact request", 14, "Ink");
+            heading.VerticalAlignment = VerticalAlignment.Center;
             heading.FontWeight = FontWeights.SemiBold;
             bar.Children.Add(heading);
             Body.Children.Add(bar);
@@ -96,6 +112,15 @@ internal sealed class ToolReviewSheet : Sheet
                 Padding = new Thickness(14, 12, 14, 12), FlowDirection = FlowDirection.LeftToRight,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+            wrap.Click += (_, _) =>
+            {
+                bool on = preview.TextWrapping == TextWrapping.NoWrap;
+                preview.HorizontalScrollBarVisibility = on ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+                preview.TextWrapping = on ? TextWrapping.Wrap : TextWrapping.NoWrap;
+                wrap.Content = on ? "No wrap" : "Wrap lines";
+                wrap.ToolTip = on ? "Show original line breaks and scroll sideways." :
+                    "Fit long lines inside this preview. The original text stays unchanged.";
             };
             // The app's implicit scrollbar template is vertical. Use the native
             // templates within this box so long lines scroll horizontally too.

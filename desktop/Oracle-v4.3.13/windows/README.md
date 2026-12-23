@@ -1,6 +1,6 @@
-# Oracle 4.3.12 for Windows
+# Oracle 4.3.13 for Windows
 
-Open **Oracle-Windows-v4.3.12.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Open **Oracle-Windows-v4.3.13.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 If an earlier version is already open, save your draft and finish any work there before closing it. Then open the new program again. Check the version beside the Oracle logo. Opening the same version twice brings your existing window forward.
 
@@ -10,7 +10,7 @@ The mint **replies in progress** button appears above your chat list when the se
 
 ## When a tool needs permission
 
-A message saying that Oracle is about to use a tool does not mean it ran. Look for **Review** above the message box or press **Ctrl+Shift+Y**. Quick actions also offers **Review tool request** while a request is waiting. Check the full request, then choose **Allow once** or **Deny**. Closing the review gives no permission. An unanswered request normally expires after ten minutes. Reopen a pending chat to see a current request. Use **Stop** or **Esc** to stop it after confirmation. If the connection drops, Oracle checks again up to three times. It won’t automatically resend your message or your decision. Press **F5** to check the chat if the service stays offline.
+A message saying that Oracle is about to use a tool does not mean it ran. Look for **Review** above the message box or press **Ctrl+Shift+Y**. Quick actions also offers **Review tool request** while a request is waiting. Use **Wrap lines** to see long commands without scrolling sideways. Wrapping changes only the preview. A program can change files or use the network. Check the full request, then choose **Allow once** or **Deny**. Closing the review gives no permission. An unanswered request normally expires after ten minutes. Reopen a pending chat to see a current request. Use **Stop** or **Esc** to stop it after confirmation. If the connection drops, Oracle checks again up to three times. It won’t automatically resend your message or your decision. Press **F5** to check the chat if the service stays offline.
 
 **Always allow for this reply** needs a second confirmation and is available only for eligible folder changes. It can allow later changes across all eligible folders, including deletions for the remainder of the reply, for up to one hour. Stop the reply to end that permission. For file edits, check the full folder and filename and the lines marked − for removal or + for addition. Programs always require a fresh decision. Requests without a safe complete preview or a verified identity can’t be approved here.
 
