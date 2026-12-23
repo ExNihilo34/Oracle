@@ -65,6 +65,24 @@ public partial class MainWindow
         panel.UpdateLayout();
         if (picker.IsActive || picker.IsVisible || panel.ActualHeight < 400) return 1;
         picker.Close();
+        if (!menu.Items.OfType<System.Windows.Controls.MenuItem>()
+            .Any(i => i.Header as string == "Check screen control…" && i.IsEnabled)) return 1;
+        // Exercise the installed review UI with no identifiers, service or executable command.
+        var request = new ToolApproval("", "", "", "", "code", "run_python", "", "", "", false);
+        var review = new ToolReviewSheet(this, request);
+        try
+        {
+            if (review.Content is not FrameworkElement view) return 1;
+            var compact = new Size(488, 560);
+            view.Measure(compact);
+            view.Arrange(new Rect(compact));
+            view.UpdateLayout();
+            if (review.IsActive || review.IsVisible || view.ActualWidth != compact.Width ||
+                review.TryDecide(true) || review.Decision != null || review.AllowReply) return 1;
+            review.Invalidate();
+            if (review.TryDecide(false)) return 1;
+        }
+        finally { review.Close(); }
         if (library)
         {
             // Only read the active loopback service. No login, service startup, or mutation.

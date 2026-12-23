@@ -30,14 +30,14 @@ if (!$SkipTests) {
         Invoke-BuildStep run --project tests/Layout/Layout.csproj --configuration Release --no-build -- --live-gemma
     }
 }
-$target = 'dist\Oracle-Windows-v4.3.8'
+$target = 'dist\Oracle-Windows-v4.3.9'
 Invoke-BuildStep publish Oracle.Windows.csproj --configuration Release --no-restore --output $target
 & "$PSScriptRoot\Check-Architecture.ps1" -OutputFolder $target
 Copy-Item -LiteralPath README.md -Destination $target
 if (!$SkipTests) {
-    $check = Start-Process -FilePath "$PSScriptRoot\$target\Oracle-Windows-v4.3.8.exe" -ArgumentList '--check' -PassThru -WindowStyle Hidden
+    $check = Start-Process -FilePath "$PSScriptRoot\$target\Oracle-Windows-v4.3.9.exe" -ArgumentList '--check' -PassThru -WindowStyle Hidden
     if (!$check.WaitForExit(30000)) { throw 'Oracle installation check did not finish in 30 seconds.' }
     if ($check.ExitCode -ne 0) { throw "Oracle installation check failed with exit code $($check.ExitCode)" }
     Write-Output 'Published executable passed the offline launch check without activating a desktop window.'
 }
-Write-Output "Launch $target\Oracle-Windows-v4.3.8.exe"
+Write-Output "Launch $target\Oracle-Windows-v4.3.9.exe"

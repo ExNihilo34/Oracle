@@ -1,4 +1,4 @@
-# Design decisions in Oracle 4.3.8
+# Design decisions in Oracle 4.3.9
 
 ## Independent library refresh
 
@@ -47,6 +47,10 @@ The Windows test uses a [Qwen 2.5 1.5B Instruct Q4_K_M GGUF](https://huggingface
 ## Tool requests and connection loss
 
 The service defines each question in oracle/schema.py and checks its identity in oracle/gateway/server.py, oracle/app.py and oracle/workfolders.py. Programs always ask once. The Windows client retrieves the pending step again immediately before giving an answer, submits only the requested decision and question ID, and disables repeats after an uncertain delivery. It refreshes reads after a brief outage using a bounded delay. Stop still works at chat level in the service, so an update between the final check and a stop cannot be ruled out.
+
+## Opening the intended version
+
+A single [named mutex](https://learn.microsoft.com/en-us/dotnet/api/system.threading.mutex.-ctor?view=net-10.0) still guards each shared profile across releases. A second launch uses [EventWaitHandle.TryOpenExisting](https://learn.microsoft.com/en-us/dotnet/api/system.threading.eventwaithandle.tryopenexisting?view=net-10.0) to signal only an existing window of the requested version. The compatibility listeners accept older launchers without requiring process enumeration, looking at window titles or closing other windows.
 
 ## Shared reply delivery
 

@@ -47,8 +47,14 @@ public partial class App : Application
         gate = new Mutex(false, instance, out var first);
         if (!first)
         {
-            using var wake = new EventWaitHandle(false, EventResetMode.AutoReset, instance + (launch.Workspace ? "-show" : "-direct"));
-            wake.Set();
+            // Do not keep the profile locked if the other instance exits during this notice.
+            gate.Dispose();
+            gate = null;
+            if (!TryWake(instance, launch.Workspace))
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                new UpgradeNotice().ShowDialog();
+            }
             Shutdown(); return;
         }
         void Listen(string suffix, Action show)
@@ -56,6 +62,9 @@ public partial class App : Application
             var signal = new EventWaitHandle(false, EventResetMode.AutoReset, instance + suffix);
             listeners.Add((signal, ThreadPool.RegisterWaitForSingleObject(signal, (_, _) => Dispatcher.InvokeAsync(show), null, Timeout.Infinite, false)));
         }
+        Listen(VersionSignal(true), ShowModelTools);
+        Listen(VersionSignal(false), ShowDirect);
+        // Older launchers still use these unversioned names.
         Listen("-show", () => ShowModelTools());
         Listen("-direct", ShowDirect);
         EventManager.RegisterClassHandler(typeof(Window), Window.LoadedEvent, new RoutedEventHandler((sender, args) =>
@@ -77,6 +86,22 @@ public partial class App : Application
 
         if (launch.Workspace) ShowModelTools(); else ShowDirect();
     }
+    internal static string Build => typeof(App).Assembly.GetName().Version!.ToString(3);
+    internal static string VersionSignal(bool tools) => "-v" + Build + (tools ? "-show" : "-direct");
+
+    internal static bool TryWake(string instance, bool tools)
+    {
+        // A second launch may race the first process's event registration.
+        // Never create a phantom event or activate an unverified older build.
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            if (attempt != 0) Thread.Sleep(50);
+            if (!EventWaitHandle.TryOpenExisting(instance + VersionSignal(tools), out var wake)) continue;
+            using (wake) return wake.Set();
+        }
+        return false;
+    }
+
     static void Bring(Window win)
     {
         if (!win.IsVisible) win.Show();

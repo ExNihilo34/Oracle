@@ -1,6 +1,8 @@
-# Oracle 4.3.8 for Windows
+# Oracle 4.3.9 for Windows
 
-Open **Oracle-Windows-v4.3.8.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Open **Oracle-Windows-v4.3.9.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+
+If an earlier version is already open, save your draft and finish any work there before closing it. Then open the new program again. Check the version beside the Oracle logo. Opening the same version twice brings your existing window forward.
 
 ## Find a reply in progress
 

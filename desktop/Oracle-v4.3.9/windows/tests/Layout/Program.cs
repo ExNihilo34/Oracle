@@ -222,6 +222,19 @@ static class Layout
             PaletteChecks.Run(output);
             ReadingChecks.Run(output);
             OrbitChecks.Run();
+            string isolated = @"Local\OracleTest-" + Guid.NewGuid().ToString("N");
+            using (var old = new EventWaitHandle(false, EventResetMode.AutoReset, isolated + "-direct"))
+            {
+                if (App.TryWake(isolated, false) || old.WaitOne(0))
+                    throw new Exception("Older app must not receive an activation.");
+                using var chatSignal = new EventWaitHandle(false, EventResetMode.AutoReset, isolated + App.VersionSignal(false));
+                using var settings = new EventWaitHandle(false, EventResetMode.AutoReset, isolated + App.VersionSignal(true));
+                if (!App.TryWake(isolated, false) || !chatSignal.WaitOne(0) || settings.WaitOne(0) ||
+                    !App.TryWake(isolated, true) || !settings.WaitOne(0) || chatSignal.WaitOne(0) || old.WaitOne(0))
+                    throw new Exception("Incorrect activation destination.");
+            }
+            SheetLayout(new UpgradeNotice(), 475, 345, "upgrade", output);
+            Console.WriteLine("Version-specific launch, profile protection and upgrade instructions passed.");
             UnifiedChecks.Run(output);
             MoveSheetChecks.Run(w, output);
             SpeedSheetChecks.Run(w, output);

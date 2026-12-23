@@ -49,9 +49,9 @@ internal class Sheet : Window
         return title;
     }
     protected void Warn(string text) { Status.Text = text; Status.Foreground = ColorOf("Warn"); }
-    protected Sheet(Window owner, string title, string action, int height = 520)
+    protected Sheet(Window? owner, string title, string action, int height = 520)
     {
-        if (owner.IsLoaded) Owner = owner;
+        if (owner?.IsLoaded == true) Owner = owner;
         Title = title + " – Oracle"; Style = (Style)FindResource("Glass");
         Width = Math.Min(580, SystemParameters.WorkArea.Width - 30); MinWidth = 475;
         Height = Math.Min(height, SystemParameters.WorkArea.Height - 30); MinHeight = 345;

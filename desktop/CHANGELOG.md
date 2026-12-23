@@ -71,3 +71,8 @@
 
 - Separate PC and model results. The + menu takes you to the tests until the loaded model and PC are ready.
 - Recheck screen access and model identity before sending. Reject inconsistent scores and explain reversed coordinates. The passing score is unchanged.
+
+## 4.3.9
+
+- If another version has your profile open, explain how to switch safely. Only a matching version receives the new launch signal. Older shortcuts can still bring this window forward.
+- The installed offline check now also confirms the screen-check shortcut and verifies an incomplete or expired tool request cannot be approved.

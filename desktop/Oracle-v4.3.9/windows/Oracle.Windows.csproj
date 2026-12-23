@@ -5,8 +5,8 @@
     <UseWPF>true</UseWPF>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
-    <Version>4.3.8</Version>
-    <AssemblyName>Oracle-Windows-v4.3.8</AssemblyName>
+    <Version>4.3.9</Version>
+    <AssemblyName>Oracle-Windows-v4.3.9</AssemblyName>
     <PublishDocumentationFiles>false</PublishDocumentationFiles>
     <RootNamespace>OracleWindows</RootNamespace>
     <Product>Oracle for Windows</Product>
