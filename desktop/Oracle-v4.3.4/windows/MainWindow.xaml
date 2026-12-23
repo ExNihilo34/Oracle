@@ -1,0 +1,470 @@
+<Window x:Class="OracleWindows.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:OracleWindows" Style="{StaticResource Glass}" Title="Home – Oracle"
+        Width="1320" Height="860" MinWidth="470" MinHeight="490" WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="Keys" Loaded="Opened" Closing="ClosingApp">
+    <Window.Resources>
+        <Style x:Key="Nav" TargetType="Button" BasedOn="{StaticResource Quiet}">
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="MinHeight" Value="37"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Padding" Value="10,6"/>
+        </Style>
+        <Style x:Key="Glyph" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+            <Setter Property="Margin" Value="0,1,11,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Width" Value="17"/>
+            <Setter Property="FontSize" Value="16"/>
+        </Style>
+        <Style x:Key="IconAction" TargetType="Button" BasedOn="{StaticResource Quiet}">
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+            <Setter Property="Padding" Value="6"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Width" Value="34"/>
+            <Setter Property="Margin" Value="1,0"/>
+        </Style>
+        <Style x:Key="Prompt" TargetType="Button" BasedOn="{StaticResource Quiet}">
+            <Setter Property="BorderBrush" Value="#2A4042"/>
+            <Setter Property="Background" Value="#DF101E21"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="MinHeight" Value="44"/>
+            <Setter Property="Margin" Value="4"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="FontSize" Value="14"/>
+        </Style>
+        <Style x:Key="SmallTool" TargetType="Button" BasedOn="{StaticResource Quiet}">
+            <Setter Property="Padding" Value="0,4"/>
+            <Setter Property="MinHeight" Value="46"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+        </Style>
+        <Style x:Key="SmallGlyph" TargetType="TextBlock" BasedOn="{StaticResource Glyph}">
+            <Setter Property="Margin" Value="0,0,0,4"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="Foreground" Value="{StaticResource Mint}"/>
+        </Style>
+    </Window.Resources>
+    <Grid x:Name="Surface" Background="{StaticResource Base}" SizeChanged="Responsive">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Border x:Name="SideBar" Width="278" BorderThickness="0,0,1,0" BorderBrush="{StaticResource Subtle}" Background="{StaticResource Pane}" Padding="15,16,15,12" Panel.ZIndex="3" HorizontalAlignment="Left">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top">
+                    <DockPanel Margin="7,0,4,16">
+                        <Button x:Name="ClosePanel" Style="{StaticResource IconAction}" DockPanel.Dock="Right" Click="Sidebar" ToolTip="Close sidebar" AutomationProperties.Name="Close sidebar" Content="&#xE711;" Visibility="Collapsed"/>
+                        <local:Orbit Width="38" Height="38" Margin="-5,0,0,0" IsHitTestVisible="False"/>
+                        <TextBlock Text="ORACLE" FontFamily="./assets/fonts/#Chakra Petch SemiBold, Segoe UI Semibold" FontSize="23" FontWeight="SemiBold" Margin="8,0,10,0" VerticalAlignment="Center"/>
+                        <Border CornerRadius="7" Background="#123029" BorderThickness="1" BorderBrush="#254D40" Padding="7,2" HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <TextBlock Foreground="{StaticResource Mint}" FontFamily="{StaticResource Mono}" FontSize="13" Text="4.3.4"/>
+                        </Border>
+                    </DockPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
+                        <Button x:Name="NewButton" Click="NewChat" Style="{StaticResource Nav}" ToolTip="New chat  ·  Ctrl+N" AutomationProperties.Name="New chat" Background="{StaticResource Lumen}" Foreground="#041F1A" Padding="13,11" BorderBrush="#79FFCC">
+                            <DockPanel>
+                                <TextBlock Style="{StaticResource Glyph}" Text="&#xE710;"/>
+                                <Border DockPanel.Dock="Right" CornerRadius="5" BorderBrush="#4011362B" BorderThickness="1" Padding="5,1" VerticalAlignment="Center"><TextBlock Text="Ctrl N" FontSize="11" FontWeight="SemiBold" Foreground="#164237"/></Border>
+                                <TextBlock Text="New chat" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </DockPanel>
+                        </Button>
+                        <Button x:Name="ChatRouteButton" Grid.Column="1" Click="ChooseChatRoute" Style="{StaticResource Quiet}" Margin="6,0,0,0"
+                                IsEnabled="{Binding IsEnabled, ElementName=NewButton}" ToolTip="Choose an Oracle or direct chat" AutomationProperties.Name="Choose an Oracle or direct chat"
+                                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Content="&#xE70D;" Background="#16332E" BorderBrush="#31645B" Foreground="{StaticResource Mint}"/>
+                    </Grid>
+                    <Grid Margin="0,10,0,18">
+                        <TextBox x:Name="Filter" MaxLength="200" TextChanged="FilterChanged" Padding="36,9,8,9" FontSize="14" Background="#75071114" BorderBrush="#26363C" AutomationProperties.Name="Search titles, messages and models"/>
+                        <TextBlock Style="{StaticResource Glyph}" Text="&#xE721;" HorizontalAlignment="Left" Margin="12,0,0,0" Foreground="{StaticResource Soft}" IsHitTestVisible="False"/>
+                        <DockPanel x:Name="FindHint" IsHitTestVisible="False" Margin="38,0,12,0" VerticalAlignment="Center">
+                            <TextBlock DockPanel.Dock="Right" Text="Ctrl K" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="SearchHint" Text="Search all chats" FontSize="14" Foreground="{StaticResource Soft}"/>
+                        </DockPanel>
+                    </Grid>
+                    <StackPanel x:Name="ProjectShelf" Margin="0,0,0,14" Visibility="Collapsed">
+                        <Button Click="Full" Tag="projects" Style="{StaticResource Nav}" MinHeight="28" Padding="10,3" ToolTip="Browse all projects" AutomationProperties.Name="View all projects">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" FontSize="12" Foreground="{StaticResource Mint}" Text="View all  ›"/>
+                                <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Soft}" Text="Projects"/>
+                            </DockPanel>
+                        </Button>
+                        <ItemsControl x:Name="RecentProjects">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Click="ProjectClick" Tag="{Binding Id}" Style="{StaticResource Nav}" MinHeight="32" ToolTip="{Binding Name}"
+                                            AutomationProperties.Name="{Binding Name}" AutomationProperties.HelpText="{Binding Chats, StringFormat='Chats in this project: {0}'}">
+                                        <DockPanel>
+                                            <TextBlock Style="{StaticResource Glyph}" FontSize="14" Foreground="{StaticResource Mint}" Text="&#xE8B7;"/>
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Chats}" FontFamily="{StaticResource Mono}" FontSize="12" Margin="8,0,0,0" Foreground="{StaticResource Soft}" VerticalAlignment="Center" ToolTip="Chats in this project"/>
+                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                                        </DockPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                    <DockPanel>
+                        <Border DockPanel.Dock="Right" Background="#122328" CornerRadius="10" MinWidth="29" Padding="5,3" VerticalAlignment="Center" Margin="8,0,4,0"><TextBlock x:Name="ChatCount" Foreground="#B4CEC9" TextAlignment="Center" FontSize="12" FontFamily="{StaticResource Mono}"/></Border>
+                        <ComboBox x:Name="Scope" MinHeight="32" FontSize="13" SelectionChanged="ScopeChanged" AutomationProperties.Name="Choose chat collection"/>
+                    </DockPanel>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Bottom">
+                    <Border BorderBrush="{StaticResource Subtle}" BorderThickness="0,1,0,0" Padding="0,7,0,0" Margin="0,8,0,0">
+                        <Grid>
+                        <UniformGrid x:Name="SmallTools" Rows="1" Columns="4" Visibility="Collapsed">
+                            <Button Click="Library" Style="{StaticResource SmallTool}" ToolTip="Local models  ·  Ctrl+M" AutomationProperties.Name="Local models" IsEnabled="{Binding IsEnabled, ElementName=LibraryButton}">
+                                <StackPanel><TextBlock Style="{StaticResource SmallGlyph}" Text="&#xE950;"/><TextBlock Text="Models"/></StackPanel>
+                            </Button>
+                            <Button Click="MonitorSession" Style="{StaticResource SmallTool}" ToolTip="Session monitor  ·  Ctrl+J" AutomationProperties.Name="Session monitor">
+                                <StackPanel><TextBlock Style="{StaticResource SmallGlyph}" Text="&#xE9D9;"/><TextBlock Text="Monitor"/></StackPanel>
+                            </Button>
+                            <Button Click="Full" Tag="delphi" Style="{StaticResource SmallTool}" ToolTip="Delphi server  ·  Ctrl+D" AutomationProperties.Name="Delphi">
+                                <StackPanel><TextBlock Style="{StaticResource SmallGlyph}" Text="&#xE772;"/><TextBlock Text="Delphi"/></StackPanel>
+                            </Button>
+                            <Button Click="Full" Tag="projects" Style="{StaticResource SmallTool}" ToolTip="Open projects" AutomationProperties.Name="Projects">
+                                <StackPanel><TextBlock Style="{StaticResource SmallGlyph}" Text="&#xE8B7;"/><TextBlock Text="Projects"/></StackPanel>
+                            </Button>
+                        </UniformGrid>
+                        <StackPanel x:Name="FullTools">
+                            <Button x:Name="LibraryButton" Click="Library" Style="{StaticResource Nav}" ToolTip="See models on this PC  ·  Ctrl+M">
+                                <DockPanel>
+                                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE950;"/>
+                                    <Border DockPanel.Dock="Right" Background="#12302B" CornerRadius="8" Padding="7,1" VerticalAlignment="Center"><TextBlock x:Name="InstalledCount" Style="{StaticResource Caption}" FontFamily="{StaticResource Mono}" Foreground="{StaticResource Mint}"/></Border>
+                                    <TextBlock Text="Local models"/>
+                                </DockPanel>
+                            </Button>
+                            <Button Style="{StaticResource Nav}" Click="MonitorSession" ToolTip="Session activity and memory  ·  Ctrl+J">
+                                <DockPanel>
+                                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE9D9;"/>
+                                    <Canvas DockPanel.Dock="Right" Width="72" Height="22" VerticalAlignment="Center">
+                                        <Polyline x:Name="LoadGraph" Stroke="{StaticResource Mint}" StrokeThickness="1.3"/>
+                                    </Canvas>
+                                    <StackPanel><TextBlock Text="Monitor"/><TextBlock x:Name="Activity" Style="{StaticResource Caption}" Text="Checking session"/></StackPanel>
+                                </DockPanel>
+                            </Button>
+                            <Button Click="Full" Tag="delphi" Style="{StaticResource Nav}" ToolTip="Delphi server  ·  Ctrl+D">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Text="&#xE772;"/><TextBlock Text="Delphi"/></StackPanel>
+                            </Button>
+                            <Button x:Name="ProjectNav" Click="Full" Tag="projects" Style="{StaticResource Nav}" ToolTip="Browse all projects" AutomationProperties.Name="Projects">
+                                <DockPanel>
+                                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE8B7;"/>
+                                    <TextBlock DockPanel.Dock="Right" Style="{StaticResource Caption}" Text="0" x:Name="ProjectCount" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Projects"/>
+                                </DockPanel>
+                            </Button>
+                        </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Button x:Name="ConnectionSettings" Click="Settings" Style="{StaticResource Nav}" Margin="0,7,0,0" Background="{StaticResource Panel}" BorderBrush="{StaticResource Subtle}" Padding="11,9"
+                            ToolTip="Connection, privacy and reading  ·  Ctrl+," ToolTipOpening="DescribeSettings"
+                            AutomationProperties.Name="Settings" AutomationProperties.AcceleratorKey="Ctrl+," AutomationProperties.HelpText="{Binding Text, ElementName=Connection}">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" Style="{StaticResource Glyph}" Text="&#xE713;" Margin="5,0,0,0"/>
+                            <Grid Width="17" Height="17" Margin="0,0,10,0"><Ellipse Fill="{Binding Fill, ElementName=Lamp}" Opacity=".14"/><Ellipse x:Name="Lamp" Width="8" Height="8" Fill="{StaticResource Soft}"/></Grid>
+                            <StackPanel>
+                                <TextBlock x:Name="Connection" Text="Connection settings" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="ConnectionCaption" Style="{StaticResource Caption}" Text="Connection settings" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock x:Name="Endpoint" Visibility="Collapsed" Text="Checking this PC"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Button>
+                </StackPanel>
+                <Grid Margin="0,5,0,0">
+                    <TextBlock x:Name="EmptyHistory" Margin="10,14,10,0" TextWrapping="Wrap" Foreground="{StaticResource Soft}" FontSize="13" LineHeight="21" Text="Opening chats…"/>
+                    <ListBox x:Name="History" Background="Transparent" Foreground="{StaticResource Ink}" BorderThickness="0" Padding="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                             VirtualizingPanel.ScrollUnit="Pixel" ScrollViewer.CanContentScroll="True"
+                             AutomationProperties.Name="Conversation history" KeyboardNavigation.TabNavigation="Continue">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Focusable" Value="False"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value></Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel>
+                                    <TextBlock x:Name="Heading" Text="{Binding Heading}" FontSize="12" Margin="10,10,0,5" Foreground="{StaticResource Soft}"/>
+                                    <Button x:Name="HistoryLink" Style="{StaticResource Nav}" MinHeight="34" Click="HistoryClick" ToolTip="{Binding Detail}" AutomationProperties.Name="{Binding Title}">
+                                        <DockPanel>
+                                            <TextBlock x:Name="PinGlyph" Style="{StaticResource Glyph}" Visibility="Collapsed" FontSize="13" Foreground="{StaticResource Mint}" Text="&#xE718;" Margin="0,0,4,0"/>
+                                            <TextBlock x:Name="DraftTag" DockPanel.Dock="Right" Visibility="Collapsed" Text="Draft" Foreground="{StaticResource Warn}" FontSize="12" Margin="5,0,0,0"/>
+                                            <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+                                        </DockPanel>
+                                    </Button>
+                                </StackPanel>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding Heading}" Value=""><Setter TargetName="Heading" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Active}" Value="True"><Setter TargetName="HistoryLink" Property="Background" Value="{StaticResource Raised}"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Pinned}" Value="True"><Setter TargetName="PinGlyph" Property="Visibility" Value="Visible"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Draft}" Value="True"><Setter TargetName="DraftTag" Property="Visibility" Value="Visible"/></DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </DockPanel>
+        </Border>
+        <Grid Grid.Column="1" x:Name="Stage" ClipToBounds="True" SizeChanged="StageChanged">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Border x:Name="WelcomeSpace" Grid.Row="4" Height="0" IsHitTestVisible="False"/>
+            <local:Rain x:Name="Rain" Grid.RowSpan="5" IsHitTestVisible="False" Opacity=".75"/>
+            <Border BorderThickness="0,0,0,1" BorderBrush="#181F25" Padding="16,12" Background="#FA090F13">
+                <DockPanel>
+                    <Button x:Name="SidebarToggle" Style="{StaticResource IconAction}" ToolTip="Toggle sidebar  ·  Ctrl+B" Click="Sidebar" AutomationProperties.Name="Toggle sidebar" Content="&#xE700;"/>
+                    <Button DockPanel.Dock="Right" x:Name="LeaveFocus" Click="ToggleFocus" Content="Exit focus  ·  Esc" Style="{StaticResource Quiet}" Foreground="{StaticResource Mint}" Visibility="Collapsed" ToolTip="Exit focus mode  ·  F11"/>
+                    <Button DockPanel.Dock="Right" x:Name="WorkspaceButton" Click="Full" Style="{StaticResource Quiet}" Content="Models &amp; tools" FontSize="13" FontWeight="SemiBold" Foreground="#B1EFE0" Background="#122725" BorderBrush="#24423F" Padding="13,6" Margin="9,0,0,0" ToolTip="Models, web and screen control  ·  Ctrl+Shift+O"/>
+                    <Button DockPanel.Dock="Right" x:Name="TempAction" Click="BeginTemporary" Style="{StaticResource Quiet}" Content="Temporary" FontSize="13" Margin="7,0,0,0" ToolTip="Chat without saving to history  ·  Ctrl+Shift+N"/>
+                    <Button DockPanel.Dock="Right" x:Name="Actions" Style="{StaticResource IconAction}" Click="ShowActions" Content="&#xE712;" AutomationProperties.Name="Chat actions and shortcuts" ToolTip="Chat actions and shortcuts  ·  Ctrl+."/>
+                    <Button DockPanel.Dock="Right" x:Name="FocusButton" Style="{StaticResource IconAction}" Click="ToggleFocus" Content="&#xE740;" ToolTip="Focus mode  ·  F11" AutomationProperties.Name="Focus mode"/>
+                    <Button DockPanel.Dock="Right" x:Name="Refresh" Click="Reload" Style="{StaticResource IconAction}" AutomationProperties.Name="Refresh models" ToolTip="Refresh models  ·  F5" Content="&#xE72C;"/>
+                    <Button DockPanel.Dock="Right" x:Name="Pin" Click="PinChat" Style="{StaticResource IconAction}" AutomationProperties.Name="Pin chat" ToolTip="Pin chat" Content="&#xE718;" Visibility="Collapsed"/>
+                    <Button DockPanel.Dock="Right" x:Name="Retry" Style="{StaticResource IconAction}" ToolTip="Retry last message" AutomationProperties.Name="Retry last message" Click="RetryReply" Content="&#xE7A7;" Visibility="Collapsed"/>
+                    <Button DockPanel.Dock="Right" x:Name="Rename" Style="{StaticResource IconAction}" ToolTip="Rename chat  ·  F2" AutomationProperties.Name="Rename chat" Click="RenameChat" Content="&#xE8AC;" Visibility="Collapsed"/>
+                    <Button DockPanel.Dock="Right" x:Name="QuickButton" Click="QuickActions" Style="{StaticResource Quiet}" MinHeight="34" Padding="8,5" Margin="3,0,5,0" ToolTip="Find an action  ·  Ctrl+Shift+P" AutomationProperties.Name="Quick actions">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE945;" Margin="0" Foreground="{StaticResource Mint}"/>
+                            <TextBlock x:Name="QuickLabel" Text="Quick actions" FontSize="13" Foreground="{StaticResource Ink}" Margin="9,0,1,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Border x:Name="HeaderDivider" Width="1" Height="17" Margin="8,0,17,0" Background="{StaticResource Edge}"/><TextBlock x:Name="ThreadTitle" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="15" Margin="0,0,8,0" Text="Home"/>
+                </DockPanel>
+            </Border>
+            <Grid x:Name="ThreadView" Grid.Row="1" Visibility="Collapsed">
+                <ScrollViewer x:Name="Reader" VerticalScrollBarVisibility="Auto" ScrollChanged="Scrolled" PanningMode="VerticalOnly">
+                    <Grid Margin="24,14,24,12"><StackPanel MaxWidth="786" x:Name="Messages"/></Grid>
+                </ScrollViewer>
+                <Button x:Name="Latest" Click="ToEnd" Content="↓  Latest" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,10"/>
+            </Grid>
+            <ScrollViewer Grid.Row="1" x:Name="Hero" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
+                <StackPanel Margin="14,8" VerticalAlignment="Center">
+                    <Grid Margin="0,0,0,7" IsHitTestVisible="False">
+                        <local:Atmosphere x:Name="Ambient" Height="530" MaxWidth="1840" Margin="0,-265" VerticalAlignment="Center"/>
+                        <local:Orbit x:Name="Symbol" Width="260" Height="201"/>
+                    </Grid>
+                    <TextBlock x:Name="Welcome" Text="How can I help?" TextAlignment="Center" HorizontalAlignment="Center" FontFamily="{StaticResource DisplayFace}" FontSize="40" FontWeight="SemiBold">
+                        <TextBlock.Foreground>
+                            <LinearGradientBrush StartPoint="0,.5" EndPoint="1,.5">
+                                <GradientStop Color="#F7FFFD" Offset="0"/>
+                                <GradientStop Color="#E8FFF7" Offset=".54"/>
+                                <GradientStop Color="#81F8CB" Offset="1"/>
+                            </LinearGradientBrush>
+                        </TextBlock.Foreground>
+                    </TextBlock>
+                    <TextBlock x:Name="Intro" TextAlignment="Center" Margin="0,11,0,0" FontSize="15" Foreground="#A9C1C0" TextWrapping="Wrap" MaxWidth="550" Text="Checking local models…"/>
+                    <StackPanel x:Name="Suggestions" Visibility="Collapsed" Margin="0,15,0,0" MaxWidth="450"/>
+                    <WrapPanel x:Name="Setup" HorizontalAlignment="Center" Margin="0,19,0,0" Visibility="Collapsed">
+                        <Button x:Name="ChooseLocal" Margin="4" Content="Local models" Click="Library" Style="{StaticResource Primary}"/>
+                        <Button Margin="4" Content="Connection settings" Click="Settings"/>
+                    </WrapPanel>
+                    <WrapPanel x:Name="Starters" HorizontalAlignment="Center" Margin="0,20,0,0" Visibility="Collapsed">
+                        <Button Style="{StaticResource Prompt}" Tag="Explain this in plain language, using an example. " Click="Starter">
+                            <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Foreground="{StaticResource Mint}" Text="&#xEA80;"/><TextBlock Text="Explain an idea"/></StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource Prompt}" Tag="Help me make a realistic plan for " Click="Starter">
+                            <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Foreground="#83D8FF" Text="&#xE9D5;"/><TextBlock Text="Make a plan"/></StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource Prompt}" Tag="Help me improve this draft while keeping my tone. " Click="Starter">
+                            <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Foreground="#BCA8FF" Text="&#xE70F;"/><TextBlock Text="Polish a draft"/></StackPanel>
+                        </Button>
+                    </WrapPanel>
+                </StackPanel>
+            </ScrollViewer>
+            <Button x:Name="ContinueHere" Grid.Row="2" Visibility="Collapsed" Style="{StaticResource Primary}" Click="BranchLast" HorizontalAlignment="Center" Content="Continue in a new chat" Margin="16"/>
+            <Grid x:Name="ComposeArea" Grid.Row="2" VerticalAlignment="Center" Margin="18,5,18,10">
+                <Border MaxWidth="824" CornerRadius="27" Background="#0A89FFCF" Margin="-4" IsHitTestVisible="False"/>
+                <Border MaxWidth="816" x:Name="Card" CornerRadius="23" BorderThickness="1" Padding="14,14,14,13" Background="{StaticResource InputSurface}">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="BorderBrush" Value="{StaticResource InputEdge}"/>
+                            <Style.Triggers>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{StaticResource FocusEdge}"/></Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <StackPanel>
+                        <Border x:Name="ApprovalBar" Visibility="Collapsed" CornerRadius="14"
+                                BorderThickness="1" BorderBrush="#916844" Padding="12,10" Margin="0,0,0,10"
+                                AutomationProperties.LiveSetting="Assertive">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,.25">
+                                    <GradientStop Color="#35281E" Offset="0"/>
+                                    <GradientStop Color="#1D2121" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <DockPanel LastChildFill="True">
+                                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                                    <!-- Follow the composer's existing compact breakpoint, including sidebar changes. -->
+                                    <StackPanel.Style>
+                                        <Style TargetType="StackPanel">
+                                            <Setter Property="Orientation" Value="Horizontal"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Visibility, ElementName=SeparateSearchLabel}" Value="Collapsed">
+                                                    <Setter Property="Orientation" Value="Vertical"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </StackPanel.Style>
+                                    <Button x:Name="ReviewRequest" MinWidth="82" MinHeight="38" Padding="12,6" Margin="3"
+                                            Content="Review" ToolTip="Review this request before deciding · Ctrl+Shift+Y"
+                                            AutomationProperties.Name="Review pending tool request" AutomationProperties.AcceleratorKey="Ctrl+Shift+Y"
+                                            Background="#493420" BorderBrush="#C7976C" Foreground="#FFE1C1"
+                                            FontSize="14" FontWeight="SemiBold" Click="ReviewWaiting"/>
+                                    <Button x:Name="StopWaiting" Click="StopWaiting_Click" Visibility="Collapsed"
+                                            MinWidth="82" MinHeight="38" Padding="12,6" Margin="3"
+                                            Content="Stop" ToolTip="Ask Oracle to stop this waiting reply · Esc"
+                                            AutomationProperties.Name="Stop waiting reply" AutomationProperties.AcceleratorKey="Esc"
+                                            AutomationProperties.HelpText="Stop this reply without approving the pending request."
+                                            Background="#342423" BorderBrush="#A96556" Foreground="#FFC1AC"
+                                            FontSize="14" FontWeight="SemiBold"/>
+                                </StackPanel>
+                                <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Foreground="{StaticResource Warn}"
+                                           FontSize="19" Text="&#xEA18;" VerticalAlignment="Center" Margin="0,0,11,0"/>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,9,0">
+                                    <TextBlock x:Name="ApprovalTitle" FontWeight="SemiBold" FontSize="15"
+                                               Foreground="#FFDEB9" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="ApprovalHint" FontSize="13" Foreground="#D0C7BA"
+                                               Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                        <DockPanel x:Name="Preview" Visibility="Collapsed" Margin="6,0,4,7">
+                            <Image x:Name="Thumbnail" Width="56" Height="49" Margin="0,0,10,0"/>
+                            <Button DockPanel.Dock="Right" Click="RemoveImage" x:Name="Remove" Content="Remove" Style="{StaticResource Quiet}"/>
+                            <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Center" TextWrapping="Wrap" x:Name="PhotoHint" Text="Photo saved with your message. Web search is off for this turn."/>
+                        </DockPanel>
+                        <Grid>
+                            <TextBox x:Name="Draft" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" MaxLength="32000" Padding="5,3,5,8" MinHeight="55" Background="Transparent" MaxHeight="125"
+                                    BorderThickness="0" FontSize="16" UndoLimit="60" TextChanged="DraftChanged" AutomationProperties.Name="Message Oracle"/>
+                            <TextBlock x:Name="Placeholder" Margin="7,3,0,0" IsHitTestVisible="False" Text="Message Oracle…" FontSize="{Binding FontSize, ElementName=Draft}" Foreground="#9BB2B5"/>
+                        </Grid>
+                        <TextBlock x:Name="DraftLength" HorizontalAlignment="Right" FontSize="12" FontFamily="{StaticResource Mono}" Foreground="{StaticResource Soft}" Margin="0,0,6,6" Visibility="Collapsed" AutomationProperties.Name="Draft characters remaining"/>
+                        <DockPanel x:Name="ComposerTools" SizeChanged="ComposerResized">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" x:Name="Send" Click="SendOrStop" Content="↑" Width="40" Height="40" Padding="0" FontSize="21" ToolTip="Enter sends. Shift+Enter adds a line.">
+                                <Button.Template><ControlTemplate TargetType="Button">
+                                    <Border CornerRadius="20" Background="{TemplateBinding Background}" x:Name="Disc" BorderBrush="Transparent" BorderThickness="1"><ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/></Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Disc" Property="Opacity" Value="0.6"/></Trigger>
+                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Disc" Property="BorderBrush" Value="White"/></Trigger>
+                                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Disc" Property="BorderBrush" Value="White"/></Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate></Button.Template>
+                            </Button>
+                            <local:ActivityWave x:Name="Working" DockPanel.Dock="Right" Width="38" Height="26" Margin="2,0,7,0" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="Working"/>
+                            <Button x:Name="SearchButton" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Height="38" Padding="9,0" Margin="4,0,6,0"
+                                    Click="Full" Tag="search" AutomationProperties.Name="Separate search" AutomationProperties.HelpText="Open Parallel search without sharing this conversation"
+                                    ToolTip="Open Parallel search in a separate window. Search terms and results stay outside this chat.">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE774;" Margin="0" Foreground="#A2CFDE"/>
+                                    <TextBlock x:Name="SeparateSearchLabel" Text="Separate search" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="13" Foreground="#CBDDE1"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="Plus" Style="{StaticResource Quiet}" Background="#17272B" BorderBrush="#31464B" Click="AttachmentMenu" ToolTip="Attachments, speed and chat tools" AutomationProperties.Name="Attachments, speed and chat tools" Padding="5,0" Width="38" Height="38" Margin="0,0,5,0">
+                                <Path Data="M0 8 H16 M8 0 V16" StrokeThickness="1.6" Stroke="{StaticResource Ink}"/>
+                            </Button>
+                            <CheckBox x:Name="Web" Content="Web" FontSize="13" IsChecked="True" VerticalAlignment="Center" Margin="8,0,12,0"
+                                      ToolTipService.ShowOnDisabled="True" AutomationProperties.HelpText="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
+                            <!-- Both connection types share the same visible readout. The actual service button
+                                 or direct model combo owns focus, hit testing and its native automation pattern. -->
+                            <Grid x:Name="ModelPicker" HorizontalAlignment="Left" VerticalAlignment="Center" Height="40" MaxWidth="368" MinWidth="118">
+                                <Button x:Name="ServiceChoice" Visibility="Collapsed" Click="Full" Style="{StaticResource Quiet}" Background="#14282B" BorderBrush="#31504E"
+                                        AutomationProperties.Name="Oracle model and tools" AutomationProperties.HelpText="{Binding ToolTip, RelativeSource={RelativeSource Self}}"
+                                        ToolTipService.ShowOnDisabled="True"/>
+                                <ComboBox x:Name="Models" AutomationProperties.Name="Direct reply model" AutomationProperties.HelpText="{Binding Text, ElementName=Connection}"
+                                          SelectionChanged="ModelChanged" ToolTipService.ShowOnDisabled="True" FontSize="14">
+                                    <ComboBox.Template>
+                                        <ControlTemplate TargetType="ComboBox">
+                                            <Grid>
+                                                <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                                    <ToggleButton.Template>
+                                                        <ControlTemplate TargetType="ToggleButton">
+                                                            <Border x:Name="Field" Background="#142329" BorderBrush="#344E59" CornerRadius="12" BorderThickness="1"/>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource Mint}"/></Trigger>
+                                                                <Trigger Property="IsChecked" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource Mint}"/></Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </ToggleButton.Template>
+                                                </ToggleButton>
+                                                <Border x:Name="FocusRing" BorderThickness="1" CornerRadius="12" IsHitTestVisible="False"/>
+                                                <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False">
+                                                    <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Edge}" BorderThickness="1" CornerRadius="12" Padding="5"
+                                                            MinWidth="260" Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+                                                        <ScrollViewer MaxHeight="290" VerticalScrollBarVisibility="Auto">
+                                                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                                        </ScrollViewer>
+                                                    </Border>
+                                                </Popup>
+                                            </Grid>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="FocusRing" Property="BorderBrush" Value="{StaticResource Ink}"/></Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </ComboBox.Template>
+                                </ComboBox>
+                                <Button x:Name="Connect" Click="Library" Style="{StaticResource Quiet}" AutomationProperties.Name="Local models"
+                                        ToolTip="Choose a local model for a direct chat" Background="#142329" BorderBrush="#344E59"/>
+                                <Grid Margin="9,1,11,1" IsHitTestVisible="False" VerticalAlignment="Center">
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border x:Name="ModeBadge" CornerRadius="6" Padding="6,3" VerticalAlignment="Center" Margin="0,0,9,0">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="Background" Value="#193846"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Visibility, ElementName=ServiceChoice}" Value="Visible">
+                                                        <Setter Property="Background" Value="#194238"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <TextBlock x:Name="ChatMode" FontFamily="{StaticResource Mono}" FontSize="14">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Text" Value="DIRECT"/>
+                                                    <Setter Property="Foreground" Value="#A1DFFF"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Visibility, ElementName=ServiceChoice}" Value="Visible">
+                                                            <Setter Property="Text" Value="ORACLE"/>
+                                                            <Setter Property="Foreground" Value="{StaticResource Mint}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Border>
+                                    <Grid x:Name="ModelTitle" Grid.Column="1" VerticalAlignment="Center">
+                                        <Grid.Resources>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="FontSize" Value="14"/>
+                                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                                <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+                                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                            </Style>
+                                        </Grid.Resources>
+                                        <TextBlock x:Name="ServiceLabel" Visibility="{Binding Visibility, ElementName=ServiceChoice}"/>
+                                        <TextBlock x:Name="DirectLabel" Visibility="{Binding Visibility, ElementName=Models}" Text="{Binding Text, ElementName=Models}"/>
+                                        <TextBlock x:Name="SelectHint" Visibility="Collapsed" Text="Select model"/>
+                                        <TextBlock Text="Local models" Visibility="{Binding Visibility, ElementName=Connect}" Foreground="{StaticResource Mint}"/>
+                                    </Grid>
+                                    <DockPanel Grid.Column="2" x:Name="DestinationGroup" VerticalAlignment="Center">
+                                        <Ellipse x:Name="RouteDivider" Fill="#76989D" Width="3" Height="3" Margin="8,0"/>
+                                        <TextBlock x:Name="ReplyDestination" Text="{Binding Text, ElementName=Connection}" FontSize="13" MaxWidth="118"
+                                                   Foreground="#BED2D7" TextTrimming="CharacterEllipsis" HorizontalAlignment="Left"/>
+                                    </DockPanel>
+                                    <Path Grid.Column="3" Grid.RowSpan="2" Data="M0 0 L4 4 L8 0" Stroke="#B7D7D4" StrokeThickness="1.4" Margin="9,0,0,0" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Grid>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+            <TextBlock Grid.Row="3" x:Name="Status" Style="{StaticResource Caption}" Margin="20,0,20,16" TextWrapping="Wrap" MaxWidth="720" TextAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+        </Grid>
+        <ContentControl x:Name="Pages" Grid.Column="1" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+        <Border x:Name="Scrim" Grid.ColumnSpan="2" Background="#88000000" Visibility="Collapsed" Panel.ZIndex="2" MouseLeftButtonDown="DismissSidebar"/>
+    </Grid>
+</Window>

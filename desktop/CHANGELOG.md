@@ -43,3 +43,9 @@
 - Reopen a waiting chat to see Review and Stop together. A new check catches replaced replies before sending Stop. The service still stops by chat, so avoid using the same chat from two devices during a task.
 - After a brief outage, Oracle hides stale decisions and checks the service up to three times. Drafts stay in place. Reopened chats now show incoming text and label unfinished replies In progress.
 - Give new permission requests their own time to respond within a one-hour ceiling. A 30-minute test covered three unanswered requests, three connection drops and no duplicate sends.
+
+## 4.3.4
+
+- Expand the activity line under a finished service reply. See which steps finished, stopped, failed or needed approval. If the service reports an unanswered request, its timeout stays visible.
+- Read timings in minutes or seconds. Show the reported generation speed only for replies with at least 32 measured tokens. Keep code, files, queries and tool output out of these summaries and saved data.
+- Keep older message controls and selections stable as a new reply arrives, even in chats with long tool histories.
