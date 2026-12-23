@@ -37,3 +37,9 @@
 - Review a verified request above the composer or with Ctrl+Shift+Y. Reopening a waiting reply restores the prompt. Read the program or exact file change and choose Allow once or Deny. Closing the review grants nothing.
 - Always allow for this reply needs a second confirmation. Only eligible local file edits can start it, and it includes later eligible folder changes, even deletions. Programs always need a new decision.
 - Check that the question still matches before answering. Stop cancels an unsent approval. A failed identity check allows a fresh review, and an uncertain submission is never automatically repeated.
+
+## 4.3.3
+
+- Reopen a waiting chat to see Review and Stop together. A new check catches replaced replies before sending Stop. The service still stops by chat, so avoid using the same chat from two devices during a task.
+- After a brief outage, Oracle hides stale decisions and checks the service up to three times. Drafts stay in place. Reopened chats now show incoming text and label unfinished replies In progress.
+- Give new permission requests their own time to respond within a one-hour ceiling. A 30-minute test covered three unanswered requests, three connection drops and no duplicate sends.
