@@ -11,3 +11,7 @@
 ## 4.2.1
 
 - Preserve project filters, scroll, pagination and keyboard focus through refreshes. Show actionable offline and missing-project states. Exercise long sessions, canceled navigation and narrow windows.
+
+## 4.2.2
+
+- Check the model, machine, helper plan and linked storage before sending. Confirm local access before changing settings or running checks. Keep emergency Stop direct and show the completed reply if permission reset fails.

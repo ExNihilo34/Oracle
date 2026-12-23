@@ -1,0 +1,219 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using OracleWindows;
+
+static partial class Tests
+{
+    static async Task ServiceToolsChecks()
+    {
+        var service = new OracleService(19874);
+        const string original = """
+            {"current":"local","models":[
+              {"id":"local","name":"Qwen 4","source":"folder","state":"unloaded","usable":true,"tools":false,
+               "contextMax":131072,"settings":{"systemPrompt":"unused"},"path":"unused"},
+              {"id":"remote","name":"Remote vision","source":"machine","machine":{"name":"Delphi"},
+               "usable":true,"state":"unloaded","quant":"Q4","vision":true},
+              {"id":"shared","name":"Local pool","source":"cache","pooled":true,"state":"unloaded","usable":true},
+              {"id":"broken","name":"Broken","source":"folder","usable":false,"state":"unloaded"}]}
+            """;
+        const string status = """
+            {"model":{"id":"local","state":"loaded","tools":true,"vision":true,"contextSize":32768},
+             "screen":{"enabled":true,"checked":true,"available":"","active":false,"model":"pass","ask":"unused"}}
+            """;
+        const string oracle = """{"app":"oracle","version":"3.5.0"}""";
+        const string access = """{"authenticated":true,"local":true,"pairingRequired":false}""";
+        string listing = original, live = status, ping = oracle, auth = access;
+        HttpStatusCode code = HttpStatusCode.OK;
+        List<string> reads = [], writes = [];
+        using var api = new ServiceToolsApi(service, new Fake(async (request, token) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            Verify(service.Local(request.RequestUri.AbsoluteUri) && request.RequestUri.Query == "" &&
+                request.Headers.GetValues("Origin").Single() == "http://127.0.0.1:19874" &&
+                request.Headers.Authorization == null && !request.Headers.Contains("Cookie"), "service-only tool request");
+            // Count attempts before any simulated refusal. Even one rejected
+            // write would mean the client crossed the trust boundary.
+            if (request.Method == HttpMethod.Get) reads.Add(path);
+            else writes.Add(path);
+            if (code != HttpStatusCode.OK) return new HttpResponseMessage(code);
+            if (request.Method == HttpMethod.Get)
+            {
+                Verify(request.Content == null, "preflight reads send no payload");
+                return Reply(path switch
+                {
+                    "/api/ping" => ping,
+                    "/api/auth" => auth,
+                    "/api/models" => listing,
+                    "/api/status" => live,
+                    "/api/web/status" => """{"enabled":true}""",
+                    _ => throw new Exception("Unexpected read route")
+                });
+            }
+            Verify(request.Method == (path == "/api/settings" ? HttpMethod.Put : HttpMethod.Post) &&
+                request.Content?.Headers.ContentType?.MediaType == "application/json", "tool JSON verb");
+            using var doc = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(token));
+            var body = doc.RootElement;
+            if (path == "/api/models/select")
+            {
+                Verify(body.EnumerateObject().Single().Value.GetString() == "remote" &&
+                    body.GetProperty("id").GetString() == "remote", "service model id only");
+                return Reply("""{"ok":true,"notice":"unused"}""");
+            }
+            if (path == "/api/settings")
+            {
+                var field = body.EnumerateObject().Single();
+                Verify(field.Name is "screenControl" or "webSearch" && !field.Value.GetBoolean(), "single tool change");
+                return Reply("""{"webSearch":false,"screenControl":false}""");
+            }
+            Verify(!body.EnumerateObject().Any(), "no test or stop payload");
+            return Reply(path switch
+            {
+                "/api/screen/stop" => """{"ok":true}""",
+                "/api/screen/check" => """{"ok":false}""",
+                "/api/screen/test" => """{"hits":6,"total":9,"verdict":"fail"}""",
+                _ => throw new Exception("Unexpected change route")
+            });
+        }));
+        var ct = CancellationToken.None;
+        var snapshot = await api.Load(ct);
+        Verify(writes.Count == 0 && snapshot is { ScreenEnabled: true, Web: true, Checked: true, CanTest: true, Active: false },
+            "service tool page is initially read-only");
+        Verify(snapshot.Current is { Name: "Qwen 4", Loaded: true, Context: 32768, Maximum: 131072, Remote: false } &&
+            snapshot.Verdict == "pass" && !snapshot.Current.ToString().Contains("unused"), "live model overrides cached metadata");
+        var remote = snapshot.Models[1];
+        Verify(remote is { Destination: "Delphi", Remote: true, Vision: true, Tools: null } &&
+            snapshot.Models[2].Remote && !snapshot.Models[3].Usable, "machine, pooled and unusable models");
+
+        async Task RefuseChanges(string reason, bool expectAuth)
+        {
+            (string Name, Func<Task> Run)[] actions =
+            [
+                ("select model", () => api.Select(remote, ct)),
+                ("check PC", () => api.CheckPc(ct)),
+                ("enable screen control", () => api.SetEnabled(true, true, ct)),
+                ("enable search", () => api.SetEnabled(false, true, ct)),
+                ("test pointing", () => api.Test(snapshot.Current!, ct))
+            ];
+            foreach (var (name, run) in actions)
+            {
+                reads.Clear();
+                await Reject<Notice>(run, $"{name}: {reason}");
+                Verify(writes.Count == 0 && reads.Contains("/api/ping") && reads.Contains("/api/auth") == expectAuth,
+                    $"{name} blocked before a write: {reason}");
+            }
+        }
+        foreach (var invalid in new[]
+        {
+            """{"app":"other","version":"3.6.1"}""",
+            """{"app":"oracle","version":"3.4.9"}""",
+            """{"app":"oracle","version":"3.5"}"""
+        })
+        {
+            ping = invalid;
+            await RefuseChanges("unrecognized service or protocol", false);
+        }
+        ping = oracle;
+        foreach (var denied in new[]
+        {
+            """{"authenticated":false,"local":true,"pairingRequired":false}""",
+            """{"authenticated":true,"local":false,"pairingRequired":false}""",
+            """{"authenticated":true,"local":true,"pairingRequired":true}""",
+            """{"authenticated":true,"local":true}"""
+        })
+        {
+            auth = denied;
+            await RefuseChanges("local access not confirmed", true);
+        }
+        auth = access;
+
+        // Keep the current model ID and label constant. A display string
+        // alone cannot tell whether the same machines will see a message.
+        string CurrentModel(Action<JsonObject> change)
+        {
+            var data = JsonNode.Parse(original)!;
+            change(data["models"]![0]!.AsObject());
+            return data.ToJsonString();
+        }
+        await api.VerifyDestination(snapshot.Current!, ct);
+        listing = CurrentModel(model =>
+        {
+            model["source"] = "cache";
+            model["pooled"] = true;
+            model["poolText"] = "Helper A";
+        });
+        var pooled = (await api.Load(ct)).Current!;
+        Verify(pooled.Remote, "helpers make an otherwise local model remote");
+        await api.VerifyDestination(pooled, ct);
+        listing = listing.Replace("Helper A", "Helper B");
+        await Reject<Notice>(() => api.VerifyDestination(pooled, ct), "helper roster changed for same model");
+
+        listing = CurrentModel(model =>
+        {
+            model["source"] = "machine";
+            model["machine"] = new JsonObject { ["id"] = "a123456789abcdef", ["name"] = "Delphi" };
+        });
+        var machine = (await api.Load(ct)).Current!;
+        Verify(machine is { Remote: true, Destination: "Delphi" }, "model runs on named machine");
+        await api.VerifyDestination(machine, ct);
+        listing = listing.Replace("a123456789abcdef", "b123456789abcdef");
+        await Reject<Notice>(() => api.VerifyDestination(machine, ct), "same machine name, different machine ID");
+
+        string linked = status.Replace("\"model\":{\"id\"", "\"sync\":{\"state\":\"linked\"},\"model\":{\"id\"");
+        listing = CurrentModel(model => model["where"] = new JsonObject { ["name"] = "Home" });
+        var unlinked = (await api.Load(ct)).Current!;
+        live = linked;
+        await Reject<Notice>(() => api.VerifyDestination(unlinked, ct), "storage link changed for unchanged inference machine");
+        listing = CurrentModel(model => model["where"] = null);
+        var linkedLocal = await api.Load(ct);
+        Verify(linkedLocal is { Linked: true, CanTest: false, Current.Remote: true } &&
+            linkedLocal.Current.Destination.StartsWith("This PC", StringComparison.Ordinal),
+            "local inference with linked storage keeps the remote warning");
+        await api.VerifyDestination(linkedLocal.Current!, ct);
+        live = status;
+        await Reject<Notice>(() => api.VerifyDestination(linkedLocal.Current!, ct), "storage link disconnected");
+        listing = original;
+        Verify(writes.Count == 0, "all destination checks are read-only");
+        await Reject<Notice>(() => api.Select(snapshot.Models[3], ct), "reject disabled models");
+        listing = original.Replace("Delphi", "Other");
+        await Reject<Notice>(() => api.Select(remote, ct), "destination changed before selection");
+        listing = original;
+        live = status.Replace("\"active\":false", "\"active\":true");
+        await Reject<Notice>(() => api.Test(snapshot.Current!, ct), "no pointing test during control");
+        Verify(writes.Count == 0, "failed preflight prevents changes");
+        reads.Clear();
+        ping = auth = "{}";
+        await api.Stop(ct);
+        Verify(reads.Count == 0 && writes.Single() == "/api/screen/stop", "direct stop while active even if identity checks are unavailable");
+        ping = oracle;
+        auth = access;
+        live = status;
+        Verify((await api.Select(remote, ct)).Contains("queued"), "explicit model switch reports queue");
+        Verify((await api.Test(snapshot.Current!, ct)).Contains("failed"), "six hits fail");
+        Verify((await api.CheckPc(ct)).Contains("failed"), "PC check reports failure");
+        await api.SetEnabled(false, false, ct);
+        await api.SetEnabled(true, false, ct);
+        Verify(writes.Count == 6, "each approved action runs once");
+        live = linked;
+        listing = original.Replace("\"source\":\"folder\"", "\"source\":\"folder\",\"where\":{\"name\":\"Home\"}");
+        Verify(await api.Load(ct) is { Linked: true, CanTest: false, Current.Destination: "Home", Verdict: "" },
+            "linked model and PC test kept separate");
+        live = status.Replace("32768", "8192");
+        listing = original;
+        Verify((await api.Load(ct)).Readiness.Contains("16,000"), "real context limit");
+        live = status.Replace("local", "stale");
+        await Reject<Notice>(() => api.Load(ct), "inconsistent model selection");
+        live = status;
+        listing = """{"current":"local","models":[],"models":[]}""";
+        await Reject<Notice>(() => api.Load(ct), "ambiguous model JSON");
+        listing = original;
+        foreach (var failure in new[] { HttpStatusCode.Redirect, HttpStatusCode.Unauthorized, HttpStatusCode.Locked })
+        {
+            reads.Clear();
+            code = failure;
+            await Reject<Notice>(() => api.SetEnabled(true, true, ct), "no retry or fallback for refused action");
+            Verify(reads.SequenceEqual(["/api/ping"]), "a refused first check ends the request without retries");
+        }
+        Verify(writes.Count == 6, "no implicit retries");
+    }
+}
