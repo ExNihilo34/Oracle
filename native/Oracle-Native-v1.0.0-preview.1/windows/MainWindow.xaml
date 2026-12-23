@@ -1,0 +1,115 @@
+<Window x:Class="OracleWindows.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:OracleWindows" Style="{StaticResource Glass}" Title="Oracle   ·   Windows preview 1.0.0"
+        Width="1280" Height="835" MinWidth="750" MinHeight="548" WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="Keys" Loaded="Opened" Closing="ClosingApp">
+    <DockPanel Background="{StaticResource Base}">
+        <Border x:Name="SideBar" DockPanel.Dock="Left" Width="266" BorderThickness="0,0,1,0" BorderBrush="{StaticResource Subtle}" Background="{StaticResource Side}" Padding="15,21,15,14">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top">
+                    <StackPanel Orientation="Horizontal" Margin="5,0,0,28">
+                        <Image Source="assets/Oracle.png" Width="34" Height="34"/>
+                        <TextBlock Text="O R A C L E" FontWeight="SemiBold" FontSize="22" Margin="11,2,0,0"/>
+                    </StackPanel>
+                    <Button Click="NewChat" ToolTip="Ctrl+N" Height="43" Foreground="{StaticResource Mint}" Background="#0C2819" BorderBrush="#216740" HorizontalContentAlignment="Left">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="M0 7 H14 M7 0 V14" StrokeThickness="1.8" Stroke="{StaticResource Mint}" VerticalAlignment="Center"/>
+                            <TextBlock Text="New chat" Margin="12,0,0,0"/>
+                        </StackPanel>
+                    </Button>
+                    <Grid Margin="0,11,0,25">
+                        <TextBox x:Name="Filter" TextChanged="FilterChanged" AutomationProperties.Name="Find in local chats" Padding="11,8,32,8"/>
+                        <TextBlock x:Name="FindHint" Text="Search chats" Margin="12,0" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{StaticResource Soft}"/>
+                        <Path Data="M12,6 A6,6 0 1 1 0,6 A6,6 0 1 1 12,6 M10,10 L15,15" StrokeThickness="1.4" Stroke="{StaticResource Soft}" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="12,0" IsHitTestVisible="False"/>
+                    </Grid>
+                    <TextBlock Text="RECENT" Style="{StaticResource Caption}" Margin="9,0,0,10"/>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Bottom">
+                    <Border Height="1" Background="{StaticResource Edge}" Margin="2,14"/>
+                    <Button Click="OpenJava" Style="{StaticResource Quiet}" HorizontalContentAlignment="Left" Margin="0,0,0,5"
+                            ToolTip="Open the running Oracle Java interface in your browser">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="M7 3H1V16H14V10 M6 11L16 1 M9 1H16V8" Stroke="{StaticResource Mint}" StrokeThickness="1.5" VerticalAlignment="Center"/>
+                            <TextBlock Text="Open Oracle Java" Margin="13,0,0,0"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Click="Machines" Style="{StaticResource Quiet}" HorizontalContentAlignment="Left" ToolTip="Oracle Java helpers  ·  Ctrl+8">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="M0 0 H16 V11 H0 Z M8 11 V15 M3 15 H13" Stroke="{StaticResource Mint}" StrokeThickness="1.5" VerticalAlignment="Center"/>
+                            <TextBlock Text="Machines" Margin="13,0,0,0"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Click="Settings" Style="{StaticResource Quiet}" Margin="0,5,0,12" HorizontalContentAlignment="Left" ToolTip="Connection, local models and reading  ·  Ctrl+,">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="M0 3 H5 M9 3 H17 M0 13 H9 M13 13 H17 M5 1 H9 V5 H5 Z M9 11 H13 V15 H9 Z" Stroke="{StaticResource Mint}" StrokeThickness="1.5" VerticalAlignment="Center"/>
+                            <TextBlock Text="Settings" Margin="12,0,0,0"/>
+                        </StackPanel>
+                    </Button>
+                    <Border CornerRadius="10" BorderBrush="{StaticResource Subtle}" BorderThickness="1" Background="{StaticResource Panel}" Padding="11">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse x:Name="Lamp" Width="7" Height="7" Fill="{StaticResource Soft}" Margin="0,0,8,0"/>
+                                <TextBlock x:Name="Connection" Text="Local server" FontWeight="SemiBold"/>
+                            </StackPanel>
+                            <TextBlock x:Name="Endpoint" Style="{StaticResource Caption}" Margin="15,2,0,0"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="History"/></ScrollViewer>
+            </DockPanel>
+        </Border>
+        <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <local:Rain x:Name="Rain" Grid.Row="1" IsHitTestVisible="False"/>
+            <DockPanel Margin="17,16">
+                <Button ToolTip="Toggle sidebar  ·  Ctrl+B" Click="Sidebar" Style="{StaticResource Quiet}" AutomationProperties.Name="Toggle sidebar" Padding="9">
+                    <Path Data="M0 0 H18 V15 H0 Z M6 0 V15" Stroke="{StaticResource Soft}" StrokeThickness="1.5"/>
+                </Button>
+                <Button DockPanel.Dock="Right" x:Name="Refresh" Click="Reload" Style="{StaticResource Quiet}" AutomationProperties.Name="Refresh models" ToolTip="Refresh models  ·  F5">
+                    <Path Data="M15 7 A7 7 0 1 1 12 2 L15 4 M15 0 V5 H10" Stroke="{StaticResource Mint}" StrokeThickness="1.6"/>
+                </Button>
+                <Button DockPanel.Dock="Right" Click="Settings" Style="{StaticResource Quiet}" Content="Connection" ToolTip="Connection and local models  ·  Ctrl+,"/>
+                <ComboBox x:Name="Models" AutomationProperties.Name="Reply model" HorizontalAlignment="Left" MinWidth="183" MaxWidth="385" Margin="10,0,2,0" SelectionChanged="ModelChanged"/>
+            </DockPanel>
+            <Grid x:Name="ThreadView" Grid.Row="1" Visibility="Collapsed">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                <DockPanel Margin="26,2,26,7" MaxWidth="845">
+                    <Button DockPanel.Dock="Right" x:Name="Delete" Content="Delete" Foreground="{StaticResource Warn}" Style="{StaticResource Quiet}" Click="DeleteChat"/>
+                    <TextBlock x:Name="ThreadTitle" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Soft}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <ScrollViewer Grid.Row="1" x:Name="Reader" VerticalScrollBarVisibility="Auto" ScrollChanged="Scrolled" PanningMode="VerticalOnly">
+                    <Grid Margin="26,10,20,12"><StackPanel MaxWidth="790" x:Name="Messages"/></Grid>
+                </ScrollViewer>
+                <Button Grid.Row="1" x:Name="Latest" Click="ToEnd" Content="↓  Latest" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,10"/>
+            </Grid>
+            <Grid x:Name="ComposeArea" Grid.Row="1" VerticalAlignment="Center" Margin="23,4,23,14">
+                <StackPanel MaxWidth="790">
+                    <StackPanel x:Name="Hero" Margin="0,0,0,26">
+                        <Image Source="assets/Oracle.png" Width="62" Height="62" Margin="0,0,0,14"/>
+                        <TextBlock Text="How can I help?" TextAlignment="Center" FontWeight="SemiBold" FontSize="34"/>
+                        <TextBlock x:Name="Intro" TextAlignment="Center" Margin="0,7,0,0" Foreground="{StaticResource Soft}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <Border x:Name="Card" CornerRadius="18" BorderBrush="#315940" BorderThickness="1" Padding="15,12,12,11" Background="{StaticResource Panel}">
+                        <StackPanel>
+                            <Grid>
+                                <TextBox x:Name="Draft" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" MaxLength="32000" Padding="3,3,5,8" MinHeight="68" MaxHeight="148"
+                                     BorderThickness="0" FontSize="17" TextChanged="DraftChanged" AutomationProperties.Name="Message Oracle"/>
+                                <TextBlock x:Name="Placeholder" Margin="4,3,0,0" IsHitTestVisible="False" Text="Message Oracle…" FontSize="17" Foreground="{StaticResource Soft}"/>
+                            </Grid>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" x:Name="Send" Click="SendOrStop" Content="Send  ↑" MinWidth="88" ToolTip="Enter sends. Shift+Enter adds a line."/>
+                                <Button x:Name="Retry" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Retry" Click="RetryReply" Margin="0,0,7,0" Visibility="Collapsed"/>
+                                <CheckBox x:Name="Web" Content="Web search" IsChecked="True" VerticalAlignment="Center" ToolTip="Review the exact public terms or send without searching"/>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+                    <WrapPanel x:Name="Starters" HorizontalAlignment="Center" Margin="0,15,0,0">
+                        <Button Margin="4" Content="Explain an idea" Tag="Explain in simple terms how " Click="Starter"/>
+                        <Button Margin="4" Content="Plan my day" Tag="Help me prioritize these tasks for today. " Click="Starter"/>
+                        <Button Margin="4" Content="Write code" Tag="Write a small working example of " Click="Starter"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Grid>
+            <TextBlock Grid.Row="3" x:Name="Status" Style="{StaticResource Caption}" Margin="22,0,22,13" TextWrapping="Wrap" MaxWidth="820" TextAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+        </Grid>
+    </DockPanel>
+</Window>
