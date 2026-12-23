@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en" translate="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#030705">
+  <meta name="format-detection" content="telephone=no">
+  <title>Oracle · Device chat</title>
+  <link rel="stylesheet" href="/device.css">
+  <script src="/device.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <h1>
+        <svg class="mark" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="head" gradientUnits="userSpaceOnUse" x1="64" y1="17" x2="64" y2="65">
+              <stop stop-color="#60ff98"/><stop offset="1" stop-color="#35ed7b"/>
+            </linearGradient>
+            <linearGradient id="body" gradientUnits="userSpaceOnUse" x1="28" y1="65" x2="100" y2="65">
+              <stop stop-color="#35ed7b"/><stop offset=".55" stop-color="#15ce66"/><stop offset="1" stop-color="#049251"/>
+            </linearGradient>
+            <linearGradient id="tail" gradientUnits="userSpaceOnUse" x1="100" y1="65" x2="100" y2="25.8">
+              <stop stop-color="#049251"/><stop offset=".7" stop-color="#03532e"/><stop offset="1" stop-color="#000000"/>
+            </linearGradient>
+            <clipPath id="coil"><path d="M44.56 23.31A46 46 0 1 0 103.84 42C98.4 32.58 89.86 26.81 79.4 25.8C95 34.75 103 47.96 103 65A39 39 0 1 1 47.52 29.65C52.38 27.38 58.62 26.15 64.61 26.64C66.32 26.81 67.4 26.52 68.56 25.54L74.84 19.75C75.75 18.95 75.58 18.06 74.45 17.78L64.35 15.54C62.65 15.16 61.06 15.38 59.12 16.19C55.41 17.75 50.39 20.59 44.56 23.31Z"/></clipPath>
+          </defs>
+          <g id="ouroboros" transform="rotate(17 64 65)" clip-path="url(#coil)">
+            <rect width="128" height="128" fill="url(#body)"/>
+            <rect width="76" height="65" fill="url(#head)"/>
+            <rect x="76" width="52" height="65" fill="url(#tail)"/>
+          </g>
+        </svg>
+        Oracle
+      </h1>
+      <span id="status" role="status">Checking</span>
+      <button id="refresh" type="button" title="Refresh connection" aria-label="Refresh connection">
+        <span class="refresh-icon" aria-hidden="true"></span>
+      </button>
+    </header>
+    <main>
+      <section id="gate" aria-labelledby="heading">
+        <div class="card">
+          <div class="signal" aria-hidden="true">
+            <svg class="mark" viewBox="0 0 128 128" focusable="false"><use href="#ouroboros"/></svg>
+          </div>
+          <p class="eyebrow">Private device chat</p>
+          <h2 id="heading">Checking your connection</h2>
+          <p id="device" dir="auto" hidden></p>
+          <p id="guide">Keep this device and the PC connected to Tailscale.</p>
+          <noscript>Turn on JavaScript to connect to Oracle on your PC.</noscript>
+          <p id="gate-error" class="warning" role="alert"></p>
+          <button id="pair" class="primary" type="button" hidden>Request approval</button>
+          <button id="withdraw" type="button" hidden>Cancel request</button>
+          <p class="hint">Only pair a device you trust. Anyone using it can access this chat while paired.</p>
+        </div>
+      </section>
+      <section id="chat" aria-label="Private device chat" hidden>
+        <div class="tools">
+          <div>
+            <h2 id="peer" dir="auto"></h2>
+            <p id="minutes"></p>
+          </div>
+          <button type="button" id="clear">Clear</button>
+          <button type="button" id="leave">Disconnect</button>
+        </div>
+        <div id="history" tabindex="0" aria-label="Conversation">
+          <div id="empty">
+            <svg class="mark" viewBox="0 0 128 128" aria-hidden="true" focusable="false"><use href="#ouroboros"/></svg>
+            <h2>Ask Oracle</h2>
+            <p>Your PC answers here. This temporary chat stays separate from your desktop chats.</p>
+            <p>Oracle uses up to 10 recent exchanges. Leave out passwords and other secrets.</p>
+          </div>
+          <div id="messages" role="log" aria-label="Messages" aria-relevant="additions"></div>
+        </div>
+        <div class="composer">
+          <p id="notice" class="warning" role="alert"></p>
+          <div id="work" role="status" hidden>
+            <span>Waiting for Oracle</span>
+            <button type="button" id="cancel">Stop reply</button>
+          </div>
+          <form id="question" autocomplete="off">
+            <textarea id="draft" rows="2" maxlength="4000" autocomplete="off" autocorrect="off"
+              spellcheck="false" aria-label="Message Oracle" aria-describedby="hint"
+              placeholder="Message Oracle…"></textarea>
+            <button id="send" type="submit" class="primary" disabled>Send</button>
+          </form>
+          <div class="foot"><span id="hint">Text only · Short memory</span><span id="count">0 / 4,000</span></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

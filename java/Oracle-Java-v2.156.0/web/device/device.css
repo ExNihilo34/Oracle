@@ -1,0 +1,193 @@
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("/assets/fonts/ChakraPetch-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("/assets/fonts/ChakraPetch-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Share Tech Mono";
+  src: url("/assets/fonts/ShareTechMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --edge: #2a4b36;
+  --accent: #56f58c;
+  --soft: #99baa4;
+  --ink: #e1f6e7;
+  font: 100%/1.5 "Chakra Petch", system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: #030705;
+}
+* { box-sizing: border-box }
+[hidden], p:empty { display: none !important }
+h1, h2, p, body { margin: 0 }
+h1, h2, strong { font-weight: 600 }
+#minutes, #count, #device, #peer, .eyebrow { font-family: "Share Tech Mono", ui-monospace, monospace; font-weight: 400 }
+body {
+  background: radial-gradient(ellipse at 50% 0%, #1041249c, transparent 68%),
+    linear-gradient(#408c5514 1px, transparent 1px) center / 42px 42px,
+    linear-gradient(90deg, #408c5514 1px, transparent 1px) center / 42px 42px;
+}
+button, textarea {
+  font: inherit;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  color: inherit;
+  background: #0b1710;
+}
+button {
+  min-height: 44px;
+  min-width: 44px;
+  font-size: .92rem;
+  font-weight: 600;
+  padding: 8px 14px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button.primary {
+  color: #031507;
+  background: linear-gradient(135deg, #92ffb8, #50e989);
+  border-color: #a9ffbf;
+}
+button:disabled { opacity: .55; cursor: default }
+button:enabled:hover { border-color: var(--accent); filter: brightness(1.12) }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
+.shell {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  max-width: 850px;
+  height: 100vh;
+  height: 100dvh;
+  margin: auto;
+  padding: env(safe-area-inset-top) max(14px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(14px, env(safe-area-inset-left));
+}
+header, h1, .tools, #work, form, .foot { display: flex; align-items: center; gap: 10px }
+header {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--edge);
+  flex-wrap: wrap;
+}
+h1 { font-size: 1.42rem; letter-spacing: .025em; margin-right: auto }
+.mark {
+  display: block;
+  width: 1.55em;
+  height: 1.55em;
+  fill: #46f58b;
+  filter: drop-shadow(0 0 6px #56f58c47);
+}
+.refresh-icon {
+  position: relative;
+  display: block;
+  width: 1.25em;
+  height: 1.25em;
+  border: .13em solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+#status { color: var(--soft); font-size: .87rem }
+#status::before, #work span::before {
+  content: "";
+  display: inline-block;
+  width: .5rem;
+  height: .5rem;
+  border-radius: 50%;
+  margin-right: 7px;
+  background: currentColor;
+}
+#status[data-state="paired"], #work { color: var(--accent) }
+#status[data-state="offline"], .warning { color: #ffcb9e }
+#refresh { padding: 0; display: grid; place-items: center }
+.refresh-icon::after {
+  content: "";
+  position: absolute;
+  right: -.16em;
+  top: -.2em;
+  width: .45em;
+  height: .45em;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+}
+main, #gate, #history, #chat { min-height: 0; overflow: auto }
+#gate {
+  display: flex;
+  min-height: 100%;
+  padding: 24px 0;
+}
+.card {
+  margin: auto;
+  padding: clamp(22px, 5vw, 40px);
+  width: min(100%, 440px);
+  border-radius: 24px;
+  background: linear-gradient(#11261b, #070f0b);
+  border: 1px solid #2a4b36;
+  box-shadow: 0 24px 80px #0005;
+  text-align: center;
+}
+.signal {
+  display: grid;
+  place-items: center;
+  margin: 0 auto 21px;
+  width: 88px;
+  height: 88px;
+  font-size: 34px;
+  border-radius: 50%;
+  border: 1px dashed #408659;
+  background: radial-gradient(circle, #29b96233 50%, transparent 51%);
+}
+.eyebrow { color: var(--accent); font-size: .86rem; text-transform: uppercase; letter-spacing: .12em }
+h2 { font-size: clamp(1.32rem, 4.8vw, 1.7rem); letter-spacing: -.01em; line-height: 1.22 }
+.card h2 { margin-top: 6px }
+.card button { width: 100%; margin-top: 20px; min-height: 49px }
+.card p:not(.eyebrow), #empty p { margin-top: 15px }
+#device { overflow-wrap: anywhere; color: var(--accent) }
+.hint, #minutes, .foot, #empty p { color: var(--soft) }
+.hint, #minutes, .foot { font-size: .83rem }
+#chat {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(104px, 1fr) auto;
+}
+.tools, .composer { padding: 12px 0 }
+.tools div { min-width: 0; margin-right: auto }
+.tools h2 { font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.tools button { padding: 7px 11px }
+#history { padding: 6px 4px; overscroll-behavior: contain; display: flex; flex-direction: column }
+#history:focus-visible { outline-offset: -3px }
+#empty { margin: auto; max-width: 380px; text-align: center; padding: 18px 0 }
+#empty .mark { margin: 0 auto 18px; font-size: 1.8rem }
+#messages { display: flex; flex-direction: column; gap: 18px }
+article { width: fit-content; max-width: 94%; padding: 12px 16px; background: #0b1710; border: 1px solid var(--edge); border-radius: 4px 17px 17px }
+article.mine { align-self: flex-end; background: #163b25; border-color: #316746; border-radius: 17px 4px 17px 17px }
+article strong { font-size: .8rem; color: var(--accent) }
+article p { margin-top: 4px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap }
+#work, .foot { justify-content: space-between; font-size: .86rem }
+#work, #notice { margin-bottom: 8px }
+form { align-items: end; padding: 6px; background: #0b1710; border: 1px solid var(--edge); border-radius: 18px }
+form:focus-within { border-color: var(--accent) }
+textarea { min-width: 0; flex: 1; border: 0; background: none; padding: 6px; resize: vertical; min-height: 44px; max-height: 30vh }
+textarea:focus-visible { outline: none }
+textarea::placeholder { color: var(--soft) }
+.foot { padding: 6px 4px 0; flex-wrap: wrap }
+@media (max-width: 440px) {
+  .tools, header { gap: 6px }
+  .tools button { font-size: .84rem; padding: 6px 9px }
+  .foot { font-size: .76rem }
+}
+@media (max-height: 580px) {
+  header, .tools, .composer { padding: 4px 0 }
+  .foot, .signal { display: none }
+  textarea { height: 44px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #status[data-state="pending"]::before, #work span::before { animation: pulse 1.5s ease-in-out infinite alternate }
+  @keyframes pulse { to { opacity: .32; box-shadow: 0 0 8px var(--accent) } }
+}
