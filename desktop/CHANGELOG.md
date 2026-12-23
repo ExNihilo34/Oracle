@@ -95,3 +95,9 @@
 ## 4.3.13
 
 - Added Wrap lines in approval previews, the original program line count and a shorter header for file edits. Wrapping preserves the exact text, the selection and the unanswered state. Scrollbars remain available for original line breaks.
+
+## 4.3.14
+
+- Fixed a service startup race where a failed GPU voice session could cause the working CPU session to be stopped during dictation. The service source is separate from the desktop ZIP. Added a check that the same worker is reused.
+- The Windows hardware test now uses a real directory junction if symbolic link creation lacks permission. It verifies the target identity and keeps all detection checks.
+- The version button opens Help and reads the program’s own version, including in the installed startup check.

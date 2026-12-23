@@ -89,6 +89,9 @@ internal static class UnifiedChecks
             Call("OpenConversation", new Conversation { ServiceId = "", Search = false });
             w.Activity.Text = "Ready";
             Capture("unified");
+            Check(w.VersionHelp.Content as string == App.Build && w.VersionHelp.Focusable &&
+                AutomationProperties.GetAcceleratorKey(w.VersionHelp) == "F1" &&
+                w.VersionHelp.ActualWidth >= 40, "Help shows the running assembly version");
             Check(w.Scope.SelectedIndex == (int)HistoryScope.Chats && w.History.Items.Count == general.Length &&
                 w.History.Items.Cast<HistoryRow>().All(row => row.Chat.ProjectId == "") &&
                 w.ChatCount.Text == "4" && w.ProjectCount.Text == "6", "default history hides all project members");

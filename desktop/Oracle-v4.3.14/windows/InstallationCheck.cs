@@ -54,6 +54,8 @@ public partial class MainWindow
         }
 
         if (!Render(1280, 720) || Draft.ActualWidth < 100 || Send.ActualWidth < 30) return 1;
+        if (VersionHelp.Content as string != App.Build || !VersionHelp.IsEnabled ||
+            VersionHelp.ActualWidth < 40 || VersionHelp.ActualHeight < 28) return 1;
         var menu = ComposerCommands();
         if (!menu.Items.OfType<System.Windows.Controls.MenuItem>().Any(i => i.Header as string == "Speed…" && i.IsEnabled))
             return 1;

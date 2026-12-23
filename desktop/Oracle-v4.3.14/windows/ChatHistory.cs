@@ -303,6 +303,7 @@ public partial class MainWindow
         Item("Help & shortcuts", Help, "F1");
         return menu;
     }
+    void ClickHelp(object sender, RoutedEventArgs args) => Help();
     void Help() => new HelpSheet(this).ShowDialog();
     void ModelSuggestions(IEnumerable<Model> choices)
     {

@@ -55,9 +55,11 @@
                         <Button x:Name="ClosePanel" Style="{StaticResource IconAction}" DockPanel.Dock="Right" Click="Sidebar" ToolTip="Close sidebar" AutomationProperties.Name="Close sidebar" Content="&#xE711;" Visibility="Collapsed"/>
                         <local:Orbit Width="38" Height="38" Margin="-5,0,0,0" IsHitTestVisible="False"/>
                         <TextBlock Text="ORACLE" FontFamily="./assets/fonts/#Chakra Petch SemiBold, Segoe UI Semibold" FontSize="23" FontWeight="SemiBold" Margin="8,0,10,0" VerticalAlignment="Center"/>
-                        <Border CornerRadius="7" Background="#123029" BorderThickness="1" BorderBrush="#254D40" Padding="7,2" HorizontalAlignment="Left" VerticalAlignment="Center">
-                            <TextBlock Foreground="{StaticResource Mint}" FontFamily="{StaticResource Mono}" FontSize="13" Text="4.3.13"/>
-                        </Border>
+                        <Button x:Name="VersionHelp" Click="ClickHelp" Content="{x:Static local:App.Build}"
+                                AutomationProperties.Name="Oracle help and shortcuts" AutomationProperties.AcceleratorKey="F1"
+                                ToolTip="Help and shortcuts  ·  F1" FontFamily="{StaticResource Mono}" FontSize="13"
+                                Background="#123029" Foreground="{StaticResource Mint}" BorderBrush="#2A5B4A"
+                                Padding="7,2" MinHeight="28" HorizontalAlignment="Left" VerticalAlignment="Center"/>
                     </DockPanel>
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>

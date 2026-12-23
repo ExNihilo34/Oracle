@@ -86,7 +86,7 @@ public partial class App : Application
 
         if (launch.Workspace) ShowModelTools(); else ShowDirect();
     }
-    internal static string Build => typeof(App).Assembly.GetName().Version!.ToString(3);
+    public static string Build => typeof(App).Assembly.GetName().Version!.ToString(3);
     internal static string VersionSignal(bool tools) => "-v" + Build + (tools ? "-show" : "-direct");
 
     internal static bool TryWake(string instance, bool tools)

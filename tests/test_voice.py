@@ -315,6 +315,9 @@ async def test_graphics_card_failure_falls_back_to_the_processor(tmp_path):
         st = v.status()
         assert st["device"] == "cpu" and "processor" in st["note"]
         assert "-ng" in " ".join(v._server.command())
+        fallback = v._server
+        assert v._server_key[-1] is False
+        assert await v._ensure_server() is fallback and fallback.alive
         # Changing the settings tries the graphics card again next time.
         v.settings_changed()
         assert "note" not in v.status()

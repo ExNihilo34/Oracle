@@ -1067,8 +1067,10 @@ class Voice(Downloads):
                     self._server = None
                     self.changed()
                     raise
-                key = (str(program), str(model), gpu)
-            self._server_key = key
+            # Warm-up and the first transcription can both be waiting on this
+            # lock. Cache the device that actually started, or the second call
+            # can stop the CPU fallback in the middle of the first request.
+            self._server_key = (str(program), str(model), server.gpu)
             self._schedule_idle_stop()
             self.changed()
             return server
