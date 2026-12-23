@@ -14,13 +14,21 @@ public partial class MainWindow
     bool uncertain;
     string pendingReply = "";
 
+    void SetReviewAvailable(bool available)
+    {
+        // The switcher must never disclose a chat title, file name or command.
+        // Keep the Oracle suffix so screen control excludes our own window.
+        Title = available ? "Review needed – Oracle" : "Home – Oracle";
+        ReviewRequest.IsEnabled = available;
+        ReviewRequest.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     void Reconnecting(int attempt)
     {
         PendingApproval = null;
         review?.Invalidate();
         sendingDecision?.Cancel();
-        ReviewRequest.IsEnabled = false;
-        ReviewRequest.Visibility = Visibility.Collapsed;
+        SetReviewAvailable(false);
         StopWaiting.Visibility = !sendingShared && pendingReply.Length != 0 ? Visibility.Visible : Visibility.Collapsed;
         ApprovalTitle.Text = "Reconnecting to this reply…";
         ApprovalHint.Text = $"Checking the connection · {attempt} of 3. Your message won’t be sent again.";
@@ -38,6 +46,7 @@ public partial class MainWindow
         sendingDecision?.Cancel();
         PendingApproval = null;
         review?.Invalidate();
+        SetReviewAvailable(false);
         ApprovalBar.Visibility = Visibility.Collapsed;
     }
 
@@ -57,8 +66,7 @@ public partial class MainWindow
         if (!snapshot.Pending || !snapshot.NeedsApproval)
         {
             ApprovalBar.Visibility = reopened ? Visibility.Visible : Visibility.Collapsed;
-            ReviewRequest.Visibility = Visibility.Collapsed;
-            ReviewRequest.IsEnabled = false;
+            SetReviewAvailable(false);
             if (reopened)
             {
                 ApprovalTitle.Text = "Reply in progress";
@@ -73,8 +81,7 @@ public partial class MainWindow
         bool announce = changed || ApprovalBar.Visibility != Visibility.Visible;
         bool submitted = next != null && answered == QuestionKey(next);
         bool replying = submitted && sendingDecision != null;
-        ReviewRequest.Visibility = next == null || submitted ? Visibility.Collapsed : Visibility.Visible;
-        ReviewRequest.IsEnabled = next != null && !submitted && sendingDecision == null;
+        SetReviewAvailable(next != null && !submitted && sendingDecision == null);
         ApprovalTitle.Text = next == null ? "Approval required on the host" :
             replying ? "Sending your decision…" :
             submitted ? uncertain ? "Decision not confirmed" : "Decision received" :
@@ -125,7 +132,7 @@ public partial class MainWindow
         sendingDecision = request;
         answered = QuestionKey(expected);
         uncertain = false;
-        ReviewRequest.IsEnabled = false;
+        SetReviewAvailable(false);
         ApprovalTitle.Text = "Sending your decision…";
         ApprovalHint.Text = "Checking the current request with the service.";
         try
@@ -155,7 +162,7 @@ public partial class MainWindow
         finally
         {
             sendingDecision = null;
-            ReviewRequest.IsEnabled = PendingApproval != null && answered != QuestionKey(PendingApproval);
+            SetReviewAvailable(PendingApproval != null && answered != QuestionKey(PendingApproval));
         }
     }
 

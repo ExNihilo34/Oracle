@@ -377,10 +377,10 @@
                                             </Style.Triggers>
                                         </Style>
                                     </StackPanel.Style>
-                                    <Button x:Name="ReviewRequest" MinWidth="82" MinHeight="38" Padding="12,6" Margin="3"
+                                    <Button x:Name="ReviewRequest" IsEnabled="False" Visibility="Collapsed" MinWidth="82" MinHeight="38" Padding="12,6" Margin="3"
                                             Content="Review" ToolTip="Review this request before deciding · Ctrl+Shift+Y"
                                             AutomationProperties.Name="Review pending tool request" AutomationProperties.AcceleratorKey="Ctrl+Shift+Y"
-                                            Background="#493420" BorderBrush="#C7976C" Foreground="#FFE1C1"
+                                            Background="#FFCB93" BorderBrush="#FFD6AA" Foreground="#271907"
                                             FontSize="14" FontWeight="SemiBold" Click="ReviewWaiting"/>
                                     <Button x:Name="StopWaiting" Click="StopWaiting_Click" Visibility="Collapsed"
                                             MinWidth="82" MinHeight="38" Padding="12,6" Margin="3"

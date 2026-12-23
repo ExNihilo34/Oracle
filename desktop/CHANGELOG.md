@@ -101,3 +101,7 @@
 - Fixed a service startup race where a failed GPU voice session could cause the working CPU session to be stopped during dictation. The service source is separate from the desktop ZIP. Added a check that the same worker is reused.
 - The Windows hardware test now uses a real directory junction if symbolic link creation lacks permission. It verifies the target identity and keeps all detection checks.
 - The version button opens Help and reads the program’s own version, including in the installed startup check.
+
+## 4.3.15
+
+- Windows now shows Review needed – Oracle while the open chat has a reviewable question. A brighter Review button helps it stand out. The title clears on disconnect, Stop, decision or completion. No command, file name or chat title appears in the notification.

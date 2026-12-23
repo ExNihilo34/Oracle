@@ -159,7 +159,7 @@ internal static class ApprovalWorkflow
         surface.UpdateLayout();
         var review = w.ReviewRequest;
         var p = review.TranslatePoint(new Point(), surface);
-        Check(!w.IsVisible && !w.IsLoaded && w.ApprovalBar.Visibility == Visibility.Visible &&
+        Check(w.Title == "Review needed – Oracle" && !w.IsVisible && !w.IsLoaded && w.ApprovalBar.Visibility == Visibility.Visible &&
             w.ApprovalHint.Text.Contains("Ctrl+Shift+Y") && w.ApprovalHint.Text.Contains("10 minutes") &&
             review.Visibility == Visibility.Visible && review.IsEnabled && review.ActualWidth >= 35 && review.ActualHeight >= 12 &&
             p.X >= 0 && p.Y >= 0 && p.X + review.ActualWidth <= width + 1 && p.Y + review.ActualHeight <= height + 1,
@@ -200,10 +200,10 @@ internal static class ApprovalWorkflow
             http.DropRead = 1;
             for (int i = 0; i < 200 && w.PendingApproval != null; i++) await Task.Delay(20);
             Check(!w.ReviewRequest.IsEnabled && w.PendingApproval == null && w.StopWaiting.Visibility == Visibility.Visible &&
-                w.ApprovalTitle.Text.Contains("Reconnecting"), "disconnect invalidates the review, keeps Stop");
+                w.Title == "Home – Oracle" && w.ApprovalTitle.Text.Contains("Reconnecting"), "disconnect invalidates the review, keeps Stop");
             await w.DecideApproval(prompt, true).WaitAsync(Timeout);
             for (int i = 0; i < 200 && w.PendingApproval == null; i++) await Task.Delay(20);
-            Check(http.Answers == 0 && w.PendingApproval == prompt && w.Draft.Text == Draft && w.ReviewRequest.IsEnabled,
+            Check(w.Title == "Review needed – Oracle" && http.Answers == 0 && w.PendingApproval == prompt && w.Draft.Text == Draft && w.ReviewRequest.IsEnabled,
                 "read-only recovery restores a current request");
             http.ReleaseAnswer.TrySetResult();
             await w.DecideApproval(prompt, false).WaitAsync(Timeout);
@@ -274,7 +274,8 @@ internal static class ApprovalWorkflow
             Set("toolsState", new ServiceToolsState(model, [model], false, false, false, false, "", true, false));
             var chat = new Conversation { ServiceId = Chat, Title = "Simple arithmetic", Search = false };
             typeof(MainWindow).GetMethod("OpenConversation", Private)!.Invoke(w, [chat]);
-            Check(w.PendingApproval == null && w.ApprovalBar.Visibility != Visibility.Visible, "initially hidden");
+            Check(w.PendingApproval == null && !w.ReviewRequest.IsEnabled && w.Title == "Home – Oracle" &&
+                w.ApprovalBar.Visibility != Visibility.Visible, "initially hidden");
             w.Draft.Text = Question;
             if (allow && !stop) http.DropRead = 1;
             var send = w.Ask(false);
@@ -330,6 +331,7 @@ internal static class ApprovalWorkflow
             var decision = w.DecideApproval(expected, allow);
             await Task.WhenAny(http.AnswerStarted.Task, decision).WaitAsync(Timeout);
             Check(http.AnswerStarted.Task.IsCompleted && !decision.IsCompleted, "answer held in flight");
+            Check(w.Title == "Home – Oracle" && !w.ReviewRequest.IsEnabled, "in-flight decision clears the task switcher");
             var duplicate = w.DecideApproval(expected, !allow);
             http.ReleaseAnswer.TrySetResult();
             await Task.WhenAll(decision, duplicate).WaitAsync(Timeout);
@@ -338,7 +340,7 @@ internal static class ApprovalWorkflow
 
             http.ReleaseReply.TrySetResult();
             await send.WaitAsync(Timeout);
-            Check(w.PendingApproval == null && w.ApprovalBar.Visibility != Visibility.Visible &&
+            Check(w.Title == "Home – Oracle" && !w.ReviewRequest.IsEnabled && w.PendingApproval == null && w.ApprovalBar.Visibility != Visibility.Visible &&
                 Operation() == null && chat.Turns.Count == 2 && !chat.Turns[^1].Partial &&
                 chat.Turns[^1].Text == http.Final && w.Draft.Text == Draft, "completion clears the request only");
             Check(expected.Kind == "code" && chat.Turns[^1].Activity is { Rate: 62.5, Tokens: 48, Steps.Length: 1 } history &&
