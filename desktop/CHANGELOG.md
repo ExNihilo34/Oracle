@@ -23,3 +23,7 @@
 ## 4.2.4
 
 - Unify model and destination labels, separate reply search from independent search and show the selected project with an explicit checkmark. Add offscreen application and library checks using an empty temporary profile. Cover small, laptop and ultrawide layouts.
+
+## 4.3.0
+
+- Choose + → Speed for Standard, Eco, Fast, Turbo or Adaptive. Compare fixed tasks with real token counts, first text, wall time and peak engine RAM. Standard remains the default. Fast and Turbo use local history-based speculative decoding. Adaptive selects a measured profile per model. Shared servers retain their own settings.

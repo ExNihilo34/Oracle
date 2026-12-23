@@ -1,0 +1,52 @@
+using OracleWindows;
+
+static partial class Tests
+{
+    static void SpeedPolicyChecks()
+    {
+        var baseline = new SpeedRow(SpeedMode.Standard, 40, 200, 2000, 2L << 30, 3);
+        var fast = baseline with { Mode = SpeedMode.Fast, TokensPerSecond = 51, TotalMs = 1630 };
+        var turbo = baseline with { Mode = SpeedMode.Turbo, TokensPerSecond = 61, TotalMs = 1400 };
+        var eco = baseline with { Mode = SpeedMode.Eco, TokensPerSecond = 34 };
+        var report = new SpeedReport([baseline, fast, turbo, eco]);
+        Verify(report.Valid && report.TurboReady && report.Winner == SpeedMode.Turbo, "qualified Turbo");
+        Verify(new SpeedChoice(SpeedMode.Adaptive, report).Effective == SpeedMode.Turbo, "choose measured fastest");
+        Verify(new SpeedChoice(SpeedMode.Adaptive).Effective == SpeedMode.Standard &&
+            new SpeedChoice(SpeedMode.Turbo).Effective == SpeedMode.Standard, "no unproven automatic acceleration");
+        Verify(new SpeedReport([baseline, fast, turbo with { FirstMs = 600 }]) is { Winner: SpeedMode.Fast, TurboReady: false },
+            "first text regression");
+        Verify(new SpeedReport([baseline, turbo with { TotalMs = 3000 }]).Winner == SpeedMode.Standard, "wall time regression");
+        Verify(new SpeedReport([baseline, turbo with { TokensPerSecond = 41 }]).Winner == SpeedMode.Standard, "ignore small gains");
+        Verify(new SpeedReport([baseline, fast, fast]).Winner == SpeedMode.Standard &&
+            !new SpeedReport([baseline, fast with { FirstMs = double.NaN }]).Valid &&
+            !new SpeedReport([baseline, fast with { Runs = 1 }]).Valid, "invalid or insufficient results");
+        var row = SpeedRow.Summarize(SpeedMode.Fast, [
+            new(50, 120, 1800, 40000, 90), new(52, 100, 1750, 42000, 91), new(2, 800, 45000, 41000, 90)]);
+        Verify(row is { Runs: 3, FirstMs: 120, TokensPerSecond: 50, TotalMs: 1800, PeakBytes: 42000 }, "robust median and peak");
+        var dir = Directory.CreateTempSubdirectory("oracle-measure-");
+        try
+        {
+            var store = new Workspace(dir.FullName);
+            string file = Path.Combine(dir.FullName, "speed-fixture.gguf");
+            File.WriteAllText(file, "fixture");
+            var key = Workspace.SpeedKey(file, file, null);
+            Verify(store.LoadSpeed(key).Effective == SpeedMode.Standard, "existing users keep default");
+            store.SaveSpeed(key, new(SpeedMode.Adaptive, report));
+            string path = dir.GetFiles("*.json").Single().FullName;
+            Verify(new Workspace(dir.FullName).LoadSpeed(key).Effective == SpeedMode.Turbo &&
+                store.History().Count == 0 && !File.ReadAllText(path).Contains("speed-fixture"), "profile round trip and separation");
+            File.AppendAllText(file, " v2");
+            Verify(store.LoadSpeed(Workspace.SpeedKey(file, file, null)).Effective == SpeedMode.Standard, "changed model resets calibration");
+            foreach (string bad in new[] { "null", "{", "{\"Preference\":4,\"Preference\":1}", "{\"Preference\":999}", "{\"Report\":{\"Rows\":[null]}}" })
+            {
+                File.WriteAllText(path, bad);
+                Verify(store.LoadSpeed(key) == new SpeedChoice(), "damage falls back to defaults");
+            }
+        }
+        finally
+        {
+            foreach (var item in dir.GetFiles()) item.Delete();
+            dir.Delete();
+        }
+    }
+}
