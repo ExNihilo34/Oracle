@@ -179,19 +179,21 @@ def test_only_what_has_the_expected_shape_is_taken_from_the_other_machine() -> N
 
 def test_what_a_machine_offers_is_sealed_and_cleaned() -> None:
     secret = b"k" * 32
-    nonce, key = c.seal_router_key(secret, "tok-9", c.REACH_KEY_INFO)
+    real = "0123456789abcdef" * 3  # (as long as reach.py makes them: of five letters, the wrong key gives five
+    #                                 other letters once in 140 times, and that looks like a token)
+    nonce, key = c.seal_router_key(secret, real, c.REACH_KEY_INFO)
     raw = {"on": True, "keyNonce": nonce, "key": key, "screen": {"on": True, "why": "the  screen\nis locked"},
            "folders": [{"id": "0123456789ab", "name": "Notes\u202e", "access": "edit"}, {"id": "../x", "name": "Bad"},
                        {"id": "abcdefabcdef", "name": "", "access": "edit"}, "x",
                        {"id": "abcdefabcdef", "name": "Photos", "access": "anything"}]}
     token, offer = c.read_reach(secret, raw)
-    assert token == "tok-9"
+    assert token == real
     assert [(f["id"], f["access"]) for f in offer["folders"]] == [("0123456789ab", "edit"), ("abcdefabcdef", "read")]
     assert "\u202e" not in offer["folders"][0]["name"]
     assert offer["screen"] == {"on": True, "why": "the screen is locked"}
     assert c.read_reach(secret, {**raw, "on": False}) == ("", {})
     assert c.read_reach(b"x" * 32, raw) == ("", {})  # (another machine's secret opens nothing)
-    hn, hk = c.seal_router_key(secret, "tok-9", c.HOME_KEY_INFO)
+    hn, hk = c.seal_router_key(secret, real, c.HOME_KEY_INFO)
     assert c.read_reach(secret, {**raw, "keyNonce": hn, "key": hk}) == ("", {})  # (nor does a chats token)
     assert c.read_reach(secret, None) == ("", {})
 
