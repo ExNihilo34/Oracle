@@ -2707,6 +2707,7 @@ NEW_ROUTES = (
     ("DELETE", "/api/projects/{p}"), ("POST", "/api/projects/{p}/files"), ("DELETE", "/api/projects/{p}/files/{f}"),
     ("GET", "/api/projects/{p}/files/{f}/text"), ("GET", "/api/projects/{p}/files/{f}/download"),
     ("GET", "/api/web/status"), ("POST", "/api/web/test"), ("POST", "/api/screen/stop"),
+    ("GET", "/api/screen/search-state"),
     ("POST", "/api/screen/check"), ("POST", "/api/screen/test"), ("DELETE", "/api/screen/shots"),
     ("POST", "/api/diagnose"), ("GET", "/api/chats/{c}/shots/abcdefabcdef/1.jpg"),
 )
@@ -3691,6 +3692,27 @@ async def test_google_is_set_up_on_the_pc_only(client, backend):
 # -- screen control and the test report -------------------------------------------------------
 
 
+async def test_screen_search_state_is_local_minimal_and_read_only_even_during_control(client, backend):
+    path = "/api/screen/search-state"
+    token, _ = await paired(client)
+    backend.screen.update(chat="private chat", ask="private action", typed="private input")
+    for web_on, enabled, active in ((True, False, False), (False, True, False), (True, True, True)):
+        backend._settings.update(webSearch=web_on, screenControl=enabled)
+        backend.locked = active
+        before = (backend._settings.copy(), backend.screen.copy(), backend.locked)
+        calls = reached(backend)
+        assert (await client.get(path, headers=bearer(token))).status == 403
+        assert reached(backend) == calls
+        response = await client.get(path, headers=local(client))
+        assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+        assert await response.json() == {"web": web_on, "enabled": enabled, "active": active}
+        assert reached(backend) == [*calls, "screen_search_state"]
+        assert before == (backend._settings, backend.screen, backend.locked)
+    # The read-only route creates no exception to the screen lock for writes.
+    assert (await client.post(path, json={"web": False}, headers=local(client))).status == 423
+    assert backend.locked and backend._settings["webSearch"] is True
+
+
 async def test_screen_routes_are_for_the_pc_except_stop(client, backend, tmp_path):
     token, _ = await paired(client)
     backend.shots_dir = tmp_path / "screens"
@@ -3842,7 +3864,7 @@ async def test_every_new_route_answers_the_pc_and_a_paired_device(client, backen
     backend.shots_dir = tmp_path / "screens"
     token, _ = await paired(client)
     pc_only = {"/api/web/test", "/api/screen/check", "/api/screen/test", "/api/screen/shots", "/api/diagnose",
-               "/api/chats/{c}/shots/abcdefabcdef/1.jpg"}
+               "/api/screen/search-state", "/api/chats/{c}/shots/abcdefabcdef/1.jpg"}
     created = {"/api/projects", "/api/projects/{p}/files"}
     for who, headers in (("pc", pc(client, **{"Sec-Fetch-Site": "same-origin"})), ("device", bearer(token, **JSON_TYPE))):
         for method, template in NEW_ROUTES:

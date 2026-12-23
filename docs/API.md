@@ -66,7 +66,7 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/folders/list` | the names of the PC's folders are shown on the PC only |
 | `POST` / `PATCH /api/chats…` with `"tools": {"screen": true}` | `Screen control can only be switched on at the PC itself.` Switching it off is fine. |
 | `POST /api/web/test` | a live query to every search service |
-| `POST /api/screen/check`, `POST /api/screen/test`, `DELETE /api/screen/shots` | everything about screen control except stopping it |
+| `GET /api/screen/search-state`, `POST /api/screen/check`, `POST /api/screen/test`, `DELETE /api/screen/shots` | local search and screen switches, checks and screenshot deletion |
 | `GET /api/chats/{id}/shots/{run}/{n}.jpg` | screenshots show whatever was on the PC's screen |
 | `POST /api/diagnose` | the test report |
 | `PUT /api/settings` changing `voiceDevice` | where voice typing runs (graphics card or processor) |
@@ -1440,6 +1440,7 @@ stays unavailable (`Status.screen.available` and the 409 sentences say why).
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/api/screen/stop` | `{}` → `{"ok":true}`, also when nothing runs. Any paired device may stop a run. Never answered 423. |
+| GET | `/api/screen/search-state` | PC only. Returns `{"web":bool,"enabled":bool,"active":bool}` for the web search switch, screen control switch and active screen session on this PC. Available during a run. This read sends no search, changes no settings and returns no chat, window or action details. |
 | POST | `/api/screen/check` | PC only. `{}` → `{"ok":bool,"problems":["..."],"message":"...","scaling":125,"at":"..."}` ("Check this PC"). 409 while a run is active. |
 | POST | `/api/screen/test` | PC only. `{}` → `{"hits":8,"total":9,"coords":"grid","habit":"","secondsPerAnswer":14.2,"tokensPerScreenshot":920,"verdict":"pass","message":"..."}` ("Test this model": `coords` `grid` or `pixels`; `habit` `""`, `pixels` or `swapped`; `verdict` `pass` or `fail`). 409 when no model is loaded, or it can't see pictures or use tools. |
 | GET | `/api/chats/{id}/shots/{run}/{n}.jpg` | PC only, **and** only with the request header `Sec-Fetch-Site: same-origin`, which a page of Oracle sends and a program that is merely handed the address (llama-server fetching a picture) does not. The screenshot the model saw after step `n` (`run`: 12 hex characters; `n`: 1 to 3 digits; `Step.shot` is `"<run>/<n>"`). 403, 404. |

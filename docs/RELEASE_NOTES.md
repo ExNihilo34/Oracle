@@ -1,4 +1,10 @@
-# Oracle v3.6.0
+# Oracle v3.6.2
+
+## Windows screen tools
+
+Oracle Native 4.0.3 can run a public search beside a screen task. In the Workspace title bar, select **Parallel search**. Only the words you approve go to Bing. Search results stay in the protected Windows panel. The controlling model cannot use these results as commands. The normal screen approval bar, stop controls and chat restrictions remain in place.
+
+The pointing test now uses the live screen sampling settings, checks that a single valid click was requested and maps coordinates the same way as real clicks. Qwen receives explicit grid and tool instructions. Choose **Settings → Tools → Test this model** to retest a loaded model without clicking your desktop. Seven of the nine targets must still be hit in a single coordinate system.
 
 **Ask for a bus or train route and get one. And if you want, Oracle can use your Gmail, Google
 Calendar and Google Drive, asking you before it sends or changes anything.**
@@ -470,20 +476,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.6.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.6.2.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.6.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.6.2-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.6.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.6.2-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.6.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.6.2-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

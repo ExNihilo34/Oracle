@@ -163,7 +163,7 @@ export function openShot(src) {
 
 const CHECK_HELP = 'Oracle moves the mouse a little, types into its own test window and takes a screenshot, to see whether screen control can work here. It takes a few seconds.';
 const SWITCH_HELP = 'Lets the model use the mouse and keyboard of this PC in chats where you switch it on.';
-const TEST_HELP = 'Shows the model a picture with nine buttons and asks it to point at each. Nothing is clicked.';
+const TEST_HELP = 'Uses live screen settings on a test picture. The model must hit at least 7 of 9 buttons. Nothing is clicked.';
 const ACTIONS = [10, 15, 20, 30];
 const MINUTES = [5, 10, 15, 20];
 const KEEP = [{ value: 0, label: 'Until the task ends' }, { value: 1, label: '1 day' }, { value: 7, label: '7 days' }];

@@ -21,7 +21,7 @@ export const T = Object.freeze({
   untested: 'Test this model first: Settings → Tools.',
   failed: 'This model points too poorly for screen control.',
   web: 'This chat has web pages in it. Start a new chat for screen control.',
-  webRow: 'Off while screen control is on',
+  webRow: 'For a separate lookup, use Parallel search in the Windows Workspace title bar.',
   controlling: 'Oracle is controlling the PC.',
   sendLocked: 'Oracle is controlling the PC. You can send again when it has finished.',
   waiting: 'Waiting for your answer on the bar at the bottom of the screen.',

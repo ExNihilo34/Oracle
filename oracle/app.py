@@ -88,6 +88,7 @@ from oracle.schema import (
     ProjectSummary,
     RemoteStatus,
     ScreenCheck,
+    ScreenSearchState,
     ScreenTest,
     Settings,
     Status,
@@ -4916,6 +4917,11 @@ class App:
         self.lesson_book.request_review()  # (the review starts within a moment; Status.lessons tells)
         return self.lesson_book.view()
 
+    def screen_search_state(self) -> ScreenSearchState:
+        """Read local switches directly, without collecting chat, window or action details."""
+        return {"web": self.config.get()["settings"].get("webSearch") is True,
+                "enabled": self.screen.enabled(), "active": bool(self.screen.active_chat())}
+
     async def web_status(self) -> WebStatus:
         return {"enabled": self.config.get()["settings"].get("webSearch") is True,
                 "providers": self.toolkit.search.health()}
@@ -4947,7 +4953,9 @@ class App:
         if caps is None or not caps.tools:
             raise UserError(MSG_TEST_NEEDS_TOOLS, 409)
         complete = _test_pointer if self.screen_testing else self._complete
-        result = await self.screen.pointing_test(complete, mid, self._screen_key(mid))
+        result = await self.screen.pointing_test(complete, mid, self._screen_key(mid),
+                                                 sampling=self.toolkit.screen_sampling(mid, caps),
+                                                 qwen=caps.family == "qwen")
         return {k: v for k, v in result.items() if k != "scores"}  # type: ignore[return-value]
 
     def screenshot_path(self, chat_id: str, run_id: str, n: int) -> Path:
