@@ -4,21 +4,23 @@
 
 <h1 align="center">Oracle</h1>
 
-## Oracle 4.1.0 for Windows
+## Oracle 4.3.15 for Windows
 
-[**Download Oracle 4.1.0 for Windows x64**](https://github.com/ExNihilo34/Oracle/raw/refs/tags/oracle-windows-v4.1.0/desktop/packages/Oracle-Windows-v4.1.0-x64.zip) · [SHA-256](desktop/packages/Oracle-Windows-v4.1.0-x64.zip.sha256) · [Windows guide](desktop/Oracle-v4.1.0/windows/README.md) · [Source and tests](desktop/Oracle-v4.1.0)
+[**Download Oracle 4.3.15 for Windows x64**](https://github.com/ExNihilo34/Oracle/raw/refs/tags/oracle-windows-v4.3.15/desktop/packages/Oracle-Windows-v4.3.15-x64.zip) · [SHA-256](desktop/packages/Oracle-Windows-v4.3.15-x64.zip.sha256) · [Windows guide](desktop/Oracle-v4.3.15/windows/README.md) · [Source and tests](desktop/Oracle-v4.3.15)
 
-![Oracle 4.1.0 with sample project conversations](desktop/Oracle-v4.1.0/examples/unified.png)
+![Oracle 4.3.15 with sample conversations](desktop/Oracle-v4.3.15/examples/unified.png)
 
-Oracle 4.1.0 is the primary Windows desktop application. Extract the unsigned ZIP, keep the files together and launch **Oracle-Windows-v4.1.0.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed.
+This Windows review build uses C# and WPF. Extract the unsigned ZIP, keep the files together and launch **Oracle-Windows-v4.3.15.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed. Save drafts and close earlier versions before switching.
 
-**All chats** brings together projects, shared conversations and earlier Windows history in one C# interface. Press **Ctrl+K** to search, **Ctrl+D** for the Delphi server panel, **Ctrl+Shift+O** for models and tools or **Ctrl+M** for models stored on your PC. The animated welcome ring follows Windows motion preferences.
+- **General chats** keeps project threads in their own folders. Press **Ctrl+K** to search across projects. Open **In progress** to find waiting replies.
+- Use **Review** above the message box or press **Ctrl+Shift+Y** to inspect a tool request. Programs require individual approval. For eligible folder changes only, you can extend permission to the rest of a reply for up to one hour. This can include deletions across eligible folders. Expand the steps below a reply to see recorded outcomes.
+- Choose **+ → Speed** for Eco, Standard, Fast, Turbo and Adaptive. Benchmark a model started by Oracle on this PC to identify repeatable gains. Paired computers keep their existing speed settings.
 
-The download includes the Windows application only. Keep the Oracle service installed for the shared library, paired computers and tool features. The [Windows service update](https://github.com/ExNihilo34/Oracle/tree/oracle-native-v4.0.3/oracle) includes the separate parallel lookup endpoint and Qwen pointing adjustments. Each model must still pass the pointing check. See the [Windows guide](desktop/Oracle-v4.1.0/windows/README.md) for setup and feature limits.
+Keep the Oracle service installed for shared history, paired computers and tools. Press **Ctrl+D** for Delphi or **Ctrl+Shift+O** for models and tools. Each model needs its own passing screen test. The download contains the Windows app only. Live screen control, remote administration and complete parity with older service features remain unverified. See the [Windows guide](desktop/Oracle-v4.3.15/windows/README.md) for details.
 
 ## Oracle workspace and other devices
 
-The 3.x workspace service, Mac and phone apps use their existing release tracks. Keep the service installed for the features below. Workspace updates and the Windows 4.1 desktop download are independent.
+The 3.x workspace service, Mac and phone apps use their existing release tracks. Keep the service installed for the features below. Workspace updates and the Windows 4.3 desktop download are independent.
 
 <p align="center">Your own private AI, running on your own computers, joined together so bigger models fit. Chat from any of them, your iPhone, or anywhere.</p>
 
