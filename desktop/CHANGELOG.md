@@ -81,3 +81,8 @@
 
 - A finished reply with missing tool records explains what the service can verify. Missed program approvals, stopped programs and programs that ran out of time have separate guidance.
 - The review bar shows its keyboard shortcut and usual expiry time. It never assumes that a reopened request has a full ten minutes left.
+
+## 4.3.11
+
+- Quick actions can find a pending review or any of the five speed modes. Expired menu items cannot open a replacement request. F1 now uses the installed version and includes help on approval, projects and speed. Corrected generic menu icons.
+- Added an optional service integration test. It exercises Windows review and answer handling with two independently read snapshots of a fixed arithmetic request and checks the isolated service’s result. There is no live transport.
