@@ -19,3 +19,7 @@
 ## 4.2.3
 
 - Choose Move to project from the chat menu to file an ordinary shared conversation or return it to General. Check the destination first and leave dedicated project threads untouched. Ctrl+N stays in the current project. Interrupted opens preserve your place and give a retry instruction.
+
+## 4.2.4
+
+- Unify model and destination labels, separate reply search from independent search and show the selected project with an explicit checkmark. Add offscreen application and library checks using an empty temporary profile. Cover small, laptop and ultrawide layouts.
