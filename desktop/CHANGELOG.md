@@ -27,3 +27,7 @@
 ## 4.3.0
 
 - Choose + → Speed for Standard, Eco, Fast, Turbo or Adaptive. Compare fixed tasks with real token counts, first text, wall time and peak engine RAM. Standard remains the default. Fast and Turbo use local history-based speculative decoding. Adaptive selects a measured profile per model. Shared servers retain their own settings.
+
+## 4.3.1
+
+- Use six scored samples per mode, with a different warm-up and a changed task order. Compare matching tasks and require a gain in both rounds. Show throughput bars, missing measurements, first text, total time and memory together. Verify the installed + menu and speed picker without showing a window.
