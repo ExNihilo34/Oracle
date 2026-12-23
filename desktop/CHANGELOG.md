@@ -1,0 +1,9 @@
+# Oracle for Windows
+
+## 4.2.0
+
+- Start typing and open local conversations while Oracle connects. Newer edits take priority over delayed refreshes.
+- See which model connection will receive a message. Direct connection settings apply only to direct chats.
+- Protect previously saved conversations if a second writer edits or deletes the same file. The history format stays unchanged.
+- Keep your place and your next draft during a long reply. Open older pages again after completion or cancellation.
+- Retained the 4.1.1 General chats view, projects, Delphi, local vision, search and screen safeguards. No existing feature was removed.
