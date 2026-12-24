@@ -1,4 +1,4 @@
-# Design decisions in Oracle 4.3.15
+# Design decisions in Oracle 4.3.16
 
 ## Independent library refresh
 
@@ -18,7 +18,7 @@ The history list uses [WPF container recycling](https://learn.microsoft.com/en-u
 
 ## Motion and control
 
-The welcome O uses WPF transforms and gradient rotation on retained drawings. Its light moves independently of its small horizontal and vertical drift. The smaller navigation mark stays still. We release [animation clocks](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/graphics-multimedia/animation-and-timing-system-overview) on a hidden or minimized surface and respect disabled Windows animation and high contrast.
+The welcome O uses WPF transforms and gradient rotation on retained drawings. The mark expands and settles over 7.2 seconds, with a 2.2% change either side of its original size. A frozen radial gradient brightens behind the mark as its two glints trace the woven edge. The clocks target 30 frames per second and change drawing properties without resizing the layout. The smaller navigation mark stays still. We release [animation clocks](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/graphics-multimedia/animation-and-timing-system-overview) on a hidden or minimized surface and respect disabled Windows animation and high contrast.
 
 Delphi telemetry refreshes only while the panel is visible. Startup management is separate from telemetry. The one-shot helper checks machine identity and local Oracle access. The Windows command fixes its executable, host syntax, helper path and operation, using [OpenSSH strict host verification and noninteractive options](https://man.openbsd.org/ssh_config). Neither the helper nor its connection details are required for the read-only dashboard.
 

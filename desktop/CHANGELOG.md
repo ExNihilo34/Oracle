@@ -105,3 +105,9 @@
 ## 4.3.15
 
 - Windows now shows Review needed – Oracle while the open chat has a reviewable question. A brighter Review button helps it stand out. The title clears on disconnect, Stop, decision or completion. No command, file name or chat title appears in the notification.
+
+## 4.3.16
+
+- The O on Home gently expands and settles every 7.2 seconds. Its glow follows the same rhythm while two soft highlights travel around the ring.
+- The sidebar icon and text stay in place. The animation pauses when the mark leaves view and follows Windows motion and contrast preferences.
+- Added checks for visible movement at three sizes, the clear centre and release of animation resources.

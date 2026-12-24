@@ -7,8 +7,7 @@ using System.Windows.Media.Imaging;
 
 namespace OracleWindows;
 
-// The sidebar and welcome view share one frozen mark. Only the welcome
-// view adds light moving along the fibres and a slight shift of the whole O.
+// Both sizes share the original artwork. Only the welcome mark has clocks.
 public sealed class Orbit : FrameworkElement
 {
     static readonly Lazy<BitmapSource> Art = new(() =>
@@ -100,10 +99,7 @@ public sealed class Orbit : FrameworkElement
         if (halo == null) { dc.DrawImage(Art.Value, box); return; }
         double scale = size / Halo.Side;
         dc.PushTransform(new MatrixTransform(scale, 0, 0, scale, box.X, box.Y));
-        dc.PushTransform(halo.Drift);
-        dc.DrawImage(Art.Value, Halo.Bounds);
-        dc.DrawDrawing(halo.Light);
-        dc.Pop();
+        halo.Draw(dc);
         dc.Pop();
     }
 
@@ -113,25 +109,70 @@ public sealed class Orbit : FrameworkElement
         internal static readonly Rect Bounds = new(0, 0, Side, Side);
         const double Center = Side / 2;
         static readonly StreamGeometry Fibres = MakeFibres();
+        static readonly DrawingGroup Radiance = MakeRadiance();
+        internal readonly ScaleTransform Breath = new(1, 1, Center, Center);
+        internal readonly RotateTransform Turn = new(0, Center, Center);
+        internal readonly RotateTransform Weave = new(0, Center, Center);
         internal readonly TranslateTransform Drift = new();
+        internal readonly DrawingGroup Aura = new();
         internal readonly DrawingGroup Light = new();
         internal readonly RotateTransform Mint = new(-55, Center, Center);
         internal readonly RotateTransform Cyan = new(128, Center, Center);
 
         internal Halo()
         {
-            // Light travels along the stationary fibres. Their shared transform
-            // drifts with the O by less than two DIPs at the largest welcome size.
+            Aura.Children.Add(Radiance);
             using (var dc = Light.Open())
             {
-                Illuminate(dc, Mint, Color.FromRgb(173, 255, 225), 194, 125, 168, 39);
-                Illuminate(dc, Cyan, Color.FromRgb(105, 226, 255), 208, 102, 138, 28);
+                Illuminate(dc, Mint, Color.FromRgb(174, 255, 223), 194, 120, 169, 49);
+                Illuminate(dc, Cyan, Color.FromRgb(111, 229, 255), 208, 106, 151, 42);
             }
-            Animate(Mint, RotateTransform.AngleProperty, -55, 305, 16);
-            Animate(Cyan, RotateTransform.AngleProperty, 128, -232, 26);
-            Animate(Light, DrawingGroup.OpacityProperty, .74, 1, 4.8, sway: true);
-            Animate(Drift, TranslateTransform.XProperty, -2.5, 2.5, 6.3, sway: true);
-            Animate(Drift, TranslateTransform.YProperty, 3.7, -3.7, 4.8, sway: true);
+            // Keep the centre fixed in layout. The glow follows the same breath
+            // while the two glints travel independently along the woven edge.
+            const double inhale = 3.6;
+            Animate(Breath, ScaleTransform.ScaleXProperty, .978, 1.022, inhale, sway: true);
+            Animate(Breath, ScaleTransform.ScaleYProperty, .978, 1.022, inhale, sway: true);
+            Animate(Aura, DrawingGroup.OpacityProperty, .42, .94, inhale, sway: true);
+            Animate(Turn, RotateTransform.AngleProperty, -3.2, 3.2, 5.3, sway: true);
+            Animate(Weave, RotateTransform.AngleProperty, 7, -7, 4.2, sway: true);
+            Animate(Mint, RotateTransform.AngleProperty, -55, 305, 12);
+            Animate(Cyan, RotateTransform.AngleProperty, 128, -232, 19);
+            Animate(Light, DrawingGroup.OpacityProperty, .69, .97, inhale, sway: true);
+            Animate(Drift, TranslateTransform.XProperty, -2.4, 2.4, 5.7, sway: true);
+            Animate(Drift, TranslateTransform.YProperty, 4.5, -4.5, inhale, sway: true);
+        }
+
+        internal void Draw(DrawingContext dc)
+        {
+            dc.PushTransform(Drift);
+            dc.PushTransform(Turn);
+            dc.PushTransform(Breath);
+            dc.DrawDrawing(Aura);
+            dc.DrawImage(Art.Value, Bounds);
+            dc.PushTransform(Weave);
+            dc.DrawDrawing(Light);
+            dc.Pop();
+            dc.Pop();
+            dc.Pop();
+            dc.Pop();
+        }
+
+        // A transparent centre keeps the counter open. Use one frozen feathered
+        // gradient instead of blurring an offscreen image on each frame.
+        static DrawingGroup MakeRadiance()
+        {
+            var glow = new RadialGradientBrush();
+            glow.GradientStops.Add(new(Color.FromArgb(0, 24, 214, 186), .29));
+            glow.GradientStops.Add(new(Color.FromArgb(29, 29, 229, 199), .46));
+            glow.GradientStops.Add(new(Color.FromArgb(89, 47, 248, 206), .62));
+            glow.GradientStops.Add(new(Color.FromArgb(43, 22, 211, 199), .75));
+            glow.GradientStops.Add(new(Color.FromArgb(9, 15, 185, 212), .89));
+            glow.GradientStops.Add(new(Color.FromArgb(0, 15, 185, 212), 1));
+            var drawing = new DrawingGroup();
+            using (var dc = drawing.Open())
+                dc.DrawEllipse(glow, null, new Point(Center, Center), Center, Center);
+            drawing.Freeze();
+            return drawing;
         }
 
         static void Animate(Animatable target, DependencyProperty property, double from, double to, double seconds, bool sway = false)
@@ -162,7 +203,7 @@ public sealed class Orbit : FrameworkElement
                 return brush;
             }
             dc.DrawRectangle(Beam(glow), null, Bounds);
-            dc.DrawGeometry(null, new Pen(Beam((byte)(glow * 5)), 1.55), Fibres);
+            dc.DrawGeometry(null, new Pen(Beam((byte)(glow * 5)), 2.05), Fibres);
         }
 
         // Sample a handful of the 112 strands in BrandAssets.DrawMark once.
@@ -196,6 +237,11 @@ public sealed class Orbit : FrameworkElement
 
         public void Dispose()
         {
+            Breath.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            Breath.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            Turn.BeginAnimation(RotateTransform.AngleProperty, null);
+            Weave.BeginAnimation(RotateTransform.AngleProperty, null);
+            Aura.BeginAnimation(DrawingGroup.OpacityProperty, null);
             Mint.BeginAnimation(RotateTransform.AngleProperty, null);
             Cyan.BeginAnimation(RotateTransform.AngleProperty, null);
             Light.BeginAnimation(DrawingGroup.OpacityProperty, null);

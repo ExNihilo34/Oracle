@@ -1,6 +1,6 @@
-# Oracle 4.3.15 for Windows
+# Oracle 4.3.16 for Windows
 
-Open **Oracle-Windows-v4.3.15.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Open **Oracle-Windows-v4.3.16.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 Click the version beside the Oracle logo or press **F1** for help with tools, projects, speed and keyboard shortcuts.
 
@@ -63,7 +63,7 @@ Oracle stores service chats in the existing local Oracle service. Local chat his
 - The switch above the message box shows whether you are using Oracle or a direct connection. Use it to start a new chat on either route. Direct connection settings do not reroute an existing project chat.
 - **Models & tools** or **Ctrl+Shift+O** shows models, destinations, web access and screen checks. Choosing a service model can affect other devices. A paired computer can receive messages, photos and tasks.
 - **Local models** or **Ctrl+M** starts an installed model on this PC. **New local chat** in the menu uses the direct connection in Settings. Verify the selected endpoint before sending sensitive information.
-- Press **Enter** to send, **Shift+Enter** for another line and **Esc** to stop. **Ctrl+F** finds a message, **F11** enters focus mode and **Ctrl+Shift+P** opens quick actions. The welcome ring follows the Windows animation and high-contrast settings.
+- Press **Enter** to send, **Shift+Enter** for another line and **Esc** to stop. **Ctrl+F** finds a message, **F11** enters focus mode and **Ctrl+Shift+P** opens quick actions. The welcome ring gently breathes while you are on Home. It pauses out of view and stays still when Windows animations are off or high contrast is on.
 
 ## Delphi
 

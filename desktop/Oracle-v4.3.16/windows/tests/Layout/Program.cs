@@ -224,7 +224,7 @@ static class Layout
             DropChecks.Run(output);
             PaletteChecks.Run(output);
             ReadingChecks.Run(output);
-            OrbitChecks.Run();
+            OrbitChecks.Run(output);
             string isolated = @"Local\OracleTest-" + Guid.NewGuid().ToString("N");
             using (var old = new EventWaitHandle(false, EventResetMode.AutoReset, isolated + "-direct"))
             {

@@ -1,4 +1,6 @@
-# Oracle 4.3.15 verification
+# Oracle 4.3.16 verification
+
+In 4.3.16, the Windows checks compare rendered frames at 94, 201 and 260 pixels. A separate offscreen window exercised the published ring through 16 intervals, scrolling, visibility changes, resizing, minimizing, restoring and unloading. The sidebar stayed still. No change to chat data, tools or service settings was needed. The live service and model checks below are from earlier builds.
 
 The Windows release build and synthetic checks passed with .NET 10. Tests covered local storage, transcript export, engine ownership, loopback access, web results, Java history, service records, project assignment, stale model selection, cancellation and chat permission cleanup.
 
