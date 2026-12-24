@@ -119,3 +119,13 @@
 - Keep partial direct answers with their reason. Show thinking time privately. Direct replies now time out on silence and support larger reply limits.
 - Settings now includes context size for local models. Long conversations keep recent exchanges and explain what was omitted.
 - Review emoji and ellipses in code and one-time Google actions. Unrecognized fields stay deny-only.
+
+## 4.4.0
+
+- The sidebar refreshes when you return and every 30 seconds while idle. It keeps your active chat, draft, selection and reading position.
+- Windows protects recovery copies of ordinary drafts, including attached photos. Temporary chats and suspected credentials are excluded. A crash report records the time, version and type of problem only.
+- Local photos now save next to each chat so a few large photos no longer fill it. Older inline photos still open. Older versions may skip a chat after you save separate photos in 4.4.0. A leftover lock from an interruption no longer blocks saving.
+- Let an accepted shared reply finish after closing, or stop and close in one step. Oracle waits for confirmation before closing with active web or screen permissions.
+- Choose local model folders in Settings. The model list reports skipped folder links and unreadable rows. An invalid active model still prevents sending.
+- Read tables, indented lists and longer sets of code examples. Review the full web address before a link opens in your browser. Unsupported service versions have clearer instructions.
+- Press F1 for Windows updates, rollback and a desktop shortcut. Updates check the official Windows release files, size and SHA-256 before installing alongside the current version. GitHub checks can be disabled in Settings.
