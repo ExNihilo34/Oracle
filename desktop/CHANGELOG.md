@@ -111,3 +111,11 @@
 - The O on Home gently expands and settles every 7.2 seconds. Its glow follows the same rhythm while two soft highlights travel around the ring.
 - The sidebar icon and text stay in place. The animation pauses when the mark leaves view and follows Windows motion and contrast preferences.
 - Added checks for visible movement at three sizes, the clear centre and release of animation resources.
+
+## 4.3.17
+
+- Fixed false alarms in normal writing and code. Hide likely credentials inside replies without throwing away the rest.
+- Restored live updates after pauses, tool steps and reopening a chat. Shared replies can stay pending beyond 12 minutes.
+- Keep partial direct answers with their reason. Show thinking time privately. Direct replies now time out on silence and support larger reply limits.
+- Settings now includes context size for local models. Long conversations keep recent exchanges and explain what was omitted.
+- Review emoji and ellipses in code and one-time Google actions. Unrecognized fields stay deny-only.

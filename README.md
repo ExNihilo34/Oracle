@@ -4,19 +4,19 @@
 
 <h1 align="center">Oracle</h1>
 
-## Oracle 4.3.16 for Windows
+## Oracle 4.3.17 for Windows
 
-[**Download Oracle 4.3.16 for Windows x64**](desktop/packages/Oracle-Windows-v4.3.16-x64.zip) · [SHA-256](desktop/packages/Oracle-Windows-v4.3.16-x64.zip.sha256) · [Windows guide](desktop/Oracle-v4.3.16/windows/README.md) · [Source and tests](desktop/Oracle-v4.3.16)
+[**Download Oracle 4.3.17 for Windows x64**](desktop/packages/Oracle-Windows-v4.3.17-x64.zip) · [SHA-256](desktop/packages/Oracle-Windows-v4.3.17-x64.zip.sha256) · [Windows guide](desktop/Oracle-v4.3.17/windows/README.md) · [Source and tests](desktop/Oracle-v4.3.17)
 
-![Oracle 4.3.16 with sample conversations](desktop/Oracle-v4.3.16/examples/unified.png)
+![Oracle 4.3.17 with sample conversations](desktop/Oracle-v4.3.17/examples/unified.png)
 
-This Windows build uses C# and WPF. The O gently breathes on Home, follows Windows motion preferences and rests during conversations. Extract the unsigned ZIP, keep the files together and launch **Oracle-Windows-v4.3.16.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed. Save drafts and close earlier versions before switching.
+This Windows build uses C# and WPF. The O gently breathes on Home, follows Windows motion preferences and rests during conversations. Extract the unsigned ZIP, keep the files together and launch **Oracle-Windows-v4.3.17.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed. Save drafts and close earlier versions before switching.
 
 - **General chats** keeps project threads in their own folders. Press **Ctrl+K** to search across projects. Open **In progress** to find waiting replies.
 - Use **Review** above the message box or press **Ctrl+Shift+Y** to inspect a tool request. Programs require individual approval. For eligible folder changes only, you can extend permission to the rest of a reply for up to one hour. This can include deletions across eligible folders. Expand the steps below a reply to see recorded outcomes.
 - Choose **+ → Speed** for Eco, Standard, Fast, Turbo and Adaptive. Benchmark a model started by Oracle on this PC to identify repeatable gains. Paired computers keep their existing speed settings.
 
-Keep the Oracle service installed for shared history, paired computers and tools. Press **Ctrl+D** for Delphi or **Ctrl+Shift+O** for models and tools. Each model needs its own passing screen test. The download contains the Windows app only. Live screen control, remote administration and complete parity with older service features remain unverified. See the [Windows guide](desktop/Oracle-v4.3.16/windows/README.md) for details.
+Keep the Oracle service installed for shared history, paired computers and tools. Press **Ctrl+D** for Delphi or **Ctrl+Shift+O** for models and tools. Each model needs its own passing screen test. The download contains the Windows app only. Live screen control, remote administration and complete parity with older service features remain unverified. See the [Windows guide](desktop/Oracle-v4.3.17/windows/README.md) for details.
 
 ## Oracle workspace and other devices
 
