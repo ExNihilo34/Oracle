@@ -26,6 +26,8 @@ static partial class Tests
         string approvals = "", kept = "", now = "ask";
         string? list = null;
         string listing = original, live = status, ping = oracle, auth = access;
+        static HttpResponseMessage Refused(string why) { var answer = Reply(why); answer.StatusCode = HttpStatusCode.BadRequest; return answer; }
+        string unloading = """{"ok":true}""";
         HttpStatusCode code = HttpStatusCode.OK;
         List<string> reads = [], writes = [];
         using var api = new ServiceToolsApi(service, new Fake(async (request, token) =>
@@ -62,6 +64,14 @@ static partial class Tests
                     body.GetProperty("id").GetString() == "remote", "service model id only");
                 return Reply("""{"ok":true,"notice":"unused"}""");
             }
+            if (path == "/api/models/context")
+            {
+                Verify(body.EnumerateObject().Count() == 2 && body.GetProperty("id").GetString() == "local", "context size of the selected model only");
+                int size = body.GetProperty("contextSize").GetInt32();
+                return size == 7 ? Refused("""{"error":"This model takes at most 4 tokens of context."}""")
+                    : size == 8 ? Refused("""{"error":["odd"]}""")
+                    : Reply("{\"model\":{\"id\":\"local\"},\"notice\":\"" + (size == 9 ? "It reloads once the reply is finished." : "") + "\"}");
+            }
             if (path == "/api/approvals")
             {
                 Verify(body.EnumerateObject().All(f => f.Name is "mode" or "alwaysAsk"), "permission choices only");
@@ -82,6 +92,7 @@ static partial class Tests
             return Reply(path switch
             {
                 "/api/screen/stop" => """{"ok":true}""",
+                "/api/models/unload" => unloading,
                 "/api/screen/check" => """{"ok":false}""",
                 "/api/screen/test" => """{"hits":6,"total":9,"verdict":"fail"}""",
                 _ => throw new Exception("Unexpected change route")
@@ -251,6 +262,45 @@ static partial class Tests
         await api.SetEnabled(false, false, ct);
         await api.SetEnabled(true, false, ct);
         Verify(writes.Count == 6, "each approved action runs once");
+
+        // Unloading and the context size. The service says so when it waits for a reply.
+        Verify((await api.Unload(ct)).Contains("loads it again"), "unload the model");
+        unloading = """{"ok":true,"notice":"Oracle unloads it once the reply is finished."}""";
+        Verify(await api.Unload(ct) == "Oracle unloads it once the reply is finished.", "unload waits for the reply");
+        Verify(snapshot.Current!.Setting == null, "a service without context sizes");
+        await Reject<Notice>(() => api.SetContext(snapshot.Current!, 8192, ct), "no size without the choice");
+        live = status.Replace("\"contextSize\":32768", "\"contextSize\":32768,\"contextSetting\":-1");
+        var sized = (await api.Load(ct)).Current!;
+        Verify(sized is { Setting: -1, Maximum: 131072 }, "the chosen size");
+        writes.Clear();
+        Verify((await api.SetContext(sized, 0, ct)).Contains("Reloading Qwen 4 with a context size of Auto") &&
+            await api.SetContext(sized, 9, ct) == "It reloads once the reply is finished.", "change the size");
+        foreach (var (wrong, reason) in new[] { (7, "at most 4 tokens"), (8, "could not complete") })
+        {
+            try { await api.SetContext(sized, wrong, ct); Verify(false, "a refused size"); }
+            catch (Notice refused) { Verify(refused.Message.Contains(reason), "why a size is refused"); }
+        }
+        Verify(writes.Count == 4, "each size is sent once");
+        await Reject<Notice>(() => api.SetContext(remote, 8192, ct), "the size of another model");
+        foreach (var odd in new[] { "\"8192\"", "-2", "1.5", "null" })
+        {
+            live = status.Replace("\"contextSize\":32768", "\"contextSetting\":" + odd);
+            Verify((await api.Load(ct)).Current!.Setting == null, "an unreadable size " + odd);
+        }
+        live = status.Replace("\"contextSize\":32768", "\"contextSetting\":0");
+        listing = CurrentModel(model => { model["source"] = "machine"; model["machine"] = new JsonObject { ["name"] = "Delphi" }; });
+        Verify((await api.Load(ct)).Current!.Setting == null, "a model on another machine has its size there");
+        Verify(writes.Count == 4, "reading changes nothing");
+        listing = original;
+        live = status;
+
+        // The same rows and words as ui/context.js and the phone apps.
+        Verify(string.Join(" ", new[] { 0, 512, 1500, 16384, 40960, 1048576, 1572864 }.Select(ContextSize.Short)) == " 512 1K 16K 40K 1M 1536K", "short sizes");
+        Verify(ContextSize.Rows(0, 0).Select(r => r.Label).SequenceEqual(["Auto", "8K", "16K", "32K", "64K", "128K", "256K", "Max"]), "every size");
+        Verify(ContextSize.Rows(40960, 131072).Select(r => r.Label).SequenceEqual(["Auto", "8K", "16K", "32K", "40K", "64K", "Max (128K)"]), "an unusual size is listed");
+        Verify(ContextSize.Rows(131072, 131072).Length == 6 && ContextSize.Checked(131072, 131072) == -1 && ContextSize.Checked(-1, 0) == -1 &&
+            ContextSize.Checked(8192, 131072) == 8192 && ContextSize.Checked(-7, 0) == 0, "the ticked row");
+        Verify(ContextSize.Changed(-1, sized with { State = "unloaded" }, "") == "Context size Max (128K). It applies when Qwen 4 loads.", "a size for later");
         live = linked;
         listing = original.Replace("\"source\":\"folder\"", "\"source\":\"folder\",\"where\":{\"name\":\"Home\"}");
         Verify(await api.Load(ct) is { Linked: true, CanTest: false, Current.Destination: "Home", Verdict: "" },
@@ -291,6 +341,6 @@ static partial class Tests
             await Reject<Notice>(() => api.SetEnabled(true, true, ct), "no retry or fallback for refused action");
             Verify(reads.SequenceEqual(["/api/ping"]), "a refused first check ends the request without retries");
         }
-        Verify(writes.Count == 6, "no implicit retries");
+        Verify(writes.Count == 4, "no implicit retries");
     }
 }

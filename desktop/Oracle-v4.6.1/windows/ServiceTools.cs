@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -21,6 +22,10 @@ internal sealed class ServiceTools : UserControl, IDisposable
     readonly WrapPanel checks = new() { Margin = new Thickness(0, 1, 0, 7) };
     readonly Button refresh, stop, check, test, parallel;
     readonly CheckBox web, screen;
+    readonly Button unload;
+    readonly StackPanel sizing = new() { Margin = new Thickness(0, 8, 0, 0) };
+    readonly ComboBox size = new() { MinHeight = 39, MaxWidth = 380, HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 4, 0, 4) };
+    bool showing;
     ServiceToolsState? snapshot;
     bool closed, busy, refreshing, stopping, pendingRefresh;
     int shown = 30;
@@ -124,6 +129,37 @@ internal sealed class ServiceTools : UserControl, IDisposable
         hero.Children.Add(headline = Note("Selected model", 27, "Ink"));
         hero.Children.Add(subtitle = Note("Open this page to check Oracle.", 15, "Mint"));
         hero.Children.Add(facts = Note(""));
+        var sizeName = Note("Context size", 14, "Ink");
+        sizing.Children.Add(sizeName);
+        AutomationProperties.SetLabeledBy(size, sizeName);
+        AutomationProperties.SetHelpText(size, ContextSize.Note);
+        size.SelectionChanged += (_, _) => { if (!showing && !size.IsDropDownOpen) ChangeSize(); };
+        size.DropDownClosed += (_, _) => ChangeSize();
+        // A new size reloads the model, so it is only taken from the open list, never from the wheel or an arrow key on the way past.
+        size.IsTextSearchEnabled = false;
+        size.PreviewMouseWheel += (_, e) =>
+        {
+            if (size.IsDropDownOpen) return;
+            e.Handled = true;
+            hero.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = MouseWheelEvent, Source = size });
+        };
+        size.PreviewKeyDown += (_, e) =>
+        {
+            if (size.IsDropDownOpen || e.Key is not (Key.Up or Key.Down or Key.Left or Key.Right or Key.Home or Key.End or Key.PageUp or Key.PageDown)) return;
+            e.Handled = true;
+            size.IsDropDownOpen = e.Key is Key.Up or Key.Down;
+        };
+        var sizeRow = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
+        sizeRow.Children.Add(size);
+        sizing.Children.Add(sizeRow);
+        sizing.Children.Add(Note(ContextSize.Note, 13));
+        hero.Children.Add(sizing);
+        unload = Command("Unload model", Unload);
+        unload.HorizontalAlignment = HorizontalAlignment.Left;
+        unload.Margin = new Thickness(0, 10, 0, 2);
+        unload.ToolTip = "Frees the memory it uses, for example before a game. Your next message loads it again.";
+        AutomationProperties.SetHelpText(unload, (string)unload.ToolTip);
+        hero.Children.Add(unload);
         body.Children.Add(Card(hero, true));
         columns.ColumnDefinitions.Add(new ColumnDefinition());
         columns.ColumnDefinitions.Add(new ColumnDefinition());
@@ -201,6 +237,7 @@ internal sealed class ServiceTools : UserControl, IDisposable
         check.IsEnabled = ready && snapshot is { Available: true, Linked: false };
         test.IsEnabled = ready && snapshot is { CanTest: true };
         parallel.IsEnabled = !closed && snapshot is { Web: true };
+        size.IsEnabled = unload.IsEnabled = ready;
     }
 
     void CheckBadge(string text, string tone)
@@ -223,6 +260,8 @@ internal sealed class ServiceTools : UserControl, IDisposable
         subtitle.Text = model == null ? "" : $"{model.Destination}   ·   {model.State}";
         facts.Text = model == null ? "The Oracle service shares its selected model across chats."
             : model.Reason.Length > 0 ? model.Reason + "\n" + model.Details : model.Details;
+        unload.Visibility = model is { Loaded: true } or { State: "loading" } ? Visibility.Visible : Visibility.Collapsed;
+        ShowSize();
         web.IsChecked = value?.Web == true;
         screen.IsChecked = value?.ScreenEnabled == true;
         checks.Children.Clear();
@@ -248,6 +287,36 @@ internal sealed class ServiceTools : UserControl, IDisposable
         stop.Background = ColorOf(value is { Active: true } ? "Raised" : "Panel");
         Populate();
         EnableControls();
+    }
+
+    // Shows what the service has. An open list is left alone; it is brought up to date when it closes.
+    void ShowSize()
+    {
+        sizing.Visibility = Current?.Setting != null ? Visibility.Visible : Visibility.Collapsed;
+        if (size.IsDropDownOpen || Current is not { Setting: int setting } model) return;
+        showing = true;
+        try
+        {
+            var choices = ContextSize.Rows(setting, model.Maximum);
+            if (size.ItemsSource is not ContextRow[] listed || !listed.SequenceEqual(choices)) size.ItemsSource = choices;
+            int now = ContextSize.Checked(setting, model.Maximum);
+            size.SelectedItem = choices.FirstOrDefault(c => c.Value == now);
+        }
+        finally { showing = false; }
+    }
+
+    void ChangeSize()
+    {
+        var chosen = (size.SelectedItem as ContextRow)?.Value;
+        var model = Current;
+        ShowSize(); // Only the service's confirmed size is displayed.
+        if (chosen is not int value || model?.Setting is not int setting || busy || closed || value == ContextSize.Checked(setting, model.Maximum)) return;
+        _ = Change("Saving the context size…", ct => api.SetContext(model, value, ct), true);
+    }
+
+    void Unload()
+    {
+        if (Current != null) _ = Change("Unloading the model…", api.Unload, true);
     }
 
     void Populate()

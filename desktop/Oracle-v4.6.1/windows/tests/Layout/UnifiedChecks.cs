@@ -4,6 +4,8 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using OracleWindows;
@@ -361,6 +363,34 @@ internal static class UnifiedChecks
             DisplayChecks(initialTools with { Checked = true }, "tools-test-needed", "Test model");
             DisplayChecks(passed with { Verdict = "fail" }, "tools-test-failed", "7 of 9");
             DisplayChecks(passed, "tools-ready", "Send with screen control");
+            // Unloading and the context size: only what the service confirmed is shown, and only the open list changes it.
+            var sizing = Field<StackPanel>(tools, "sizing");
+            var sizes = Field<ComboBox>(tools, "size");
+            var unload = Field<Button>(tools, "unload");
+            var show = typeof(ServiceTools).GetMethod("Display", Private)!;
+            show.Invoke(tools, [passed with { Current = passed.Current! with { Setting = null, State = "unloaded" } }]);
+            Check(sizing.Visibility == Visibility.Collapsed && unload.Visibility == Visibility.Collapsed, "nothing to unload, and no size for another machine's model");
+            show.Invoke(tools, [passed with { Current = passed.Current! with { Setting = 40960, Maximum = 131072, State = "loaded" } }]);
+            Capture("tools-context", 1366, 768);
+            Capture("tools-context-compact", 488, 610);
+            Check(sizing.Visibility == Visibility.Visible && unload is { Visibility: Visibility.Visible, IsEnabled: true } &&
+                sizes.Text.StartsWith("40K", StringComparison.Ordinal) && sizes.Items.Count == 7, "the chosen size, and unloading");
+            Check(sizes.ActualWidth is > 200 and <= 380, "room for the words of a size: " + sizes.ActualWidth);
+            var status = Field<TextBlock>(tools, "status");
+            string said = status.Text;
+            sizes.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120) { RoutedEvent = UIElement.PreviewMouseWheelEvent });
+            using var source = new HwndSource(0, 0, 0, 0, 0, "never shown", IntPtr.Zero);
+            foreach (var key in new[] { Key.Right, Key.End, Key.PageDown })
+                sizes.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key) { RoutedEvent = UIElement.PreviewKeyDownEvent });
+            Check(sizes.Text.StartsWith("40K", StringComparison.Ordinal) && !sizes.IsDropDownOpen && status.Text == said, "passing over the size changes nothing");
+            // (Busy: nothing is sent. A choice is shown only once the service has it.)
+            typeof(ServiceTools).GetField("busy", Private)!.SetValue(tools, true);
+            sizes.SelectedIndex = 1;
+            Check(sizes.Text.StartsWith("40K", StringComparison.Ordinal) && status.Text == said, "a choice is not shown before it is confirmed");
+            typeof(ServiceTools).GetField("busy", Private)!.SetValue(tools, false);
+            show.Invoke(tools, [passed with { Current = passed.Current! with { Setting = -1, Maximum = 131072 } }]);
+            Check(sizes.Text.StartsWith("Max (128K)", StringComparison.Ordinal) && sizes.Items.Count == 6 && status.Text == said, "a size chosen on another device");
+            show.Invoke(tools, [passed]);
             using var panel = new MachinePage(new OracleService(8484), () => action = "back", () => action = "models",
                 () => action = "chat", () => action = "server");
             var reading = new MachineSnapshot("ok", "Connected to Delphi", 21.4, "Apple M5 Pro", 63.5,

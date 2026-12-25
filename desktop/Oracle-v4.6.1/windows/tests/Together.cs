@@ -80,6 +80,9 @@ static partial class Tests
                 case "seats":
                     var council = (await chats.Chat(id, token)).Turns[^1].Council;
                     return council == null ? null : new { council.Style, council.Live, council.Label, Turns = council.Turns.Select(t => t.Title).ToArray() };
+                case "unload": return await tools.Unload(token);
+                case "context": return await tools.SetContext((await tools.Load(token)).Current!, int.Parse(id), token);
+                case "sizes": return (await tools.Load(token)).Current is { } sized ? new { sized.State, sized.Setting, sized.Context, sized.Maximum } : null;
                 case "home": return (await tools.Load(token)).Home;
                 case "sit":
                     // Another seat for this style, on the named model.

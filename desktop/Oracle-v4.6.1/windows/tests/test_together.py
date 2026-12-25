@@ -365,6 +365,60 @@ async def test_a_council_chosen_on_windows_answers_on_every_device(make_app, tmp
 
 
 @pytest.mark.parametrize("linked", [False, True])
+async def test_the_model_is_unloaded_and_its_context_size_chosen_on_windows(make_app, tmp_path, linked):
+    async with everything(make_app, tmp_path, linked=linked) as (_mac, _pc, windows, _page, phone):
+        async def model(**wanted):
+            for _ in range(400):
+                now = (await phone("GET", "/api/status"))["model"]
+                if all(now.get(k) == v for k, v in wanted.items()):
+                    return now
+                await asyncio.sleep(0.03)
+            raise AssertionError((wanted, now))
+
+        async def sizes_with(**wanted):
+            # (A PC that shows another machine's chats hears of a change a moment later.)
+            for _ in range(100):
+                now = await windows("sizes")
+                if all(now[k] == v for k, v in wanted.items()):
+                    return now
+                await asyncio.sleep(0.05)
+            raise AssertionError((wanted, now))
+
+        chat = await windows("create")
+        before = await model(state="loaded")
+        sizes = await windows("sizes")
+        assert (sizes["State"], sizes["Setting"], sizes["Context"]) == ("loaded", 0, before["contextSize"])
+
+        # A new size: said in the answer, seen by the phone, and the model is loaded again with it.
+        assert "context size of 16K" in await windows("context", "16384")
+        await model(contextSetting=16384, state="loaded")
+        await sizes_with(Setting=16384, State="loaded")
+        assert await windows("send", chat, "Hello again")
+        assert not (await windows("sent"))["Pending"]
+        assert "1,024" in (await windows.ask("context", "512"))["refused"]
+        await model(contextSetting=16384)
+
+        # Unloaded: gone for everyone, and the next message brings it back.
+        assert "loads it again" in await windows("unload")
+        await model(state="unloaded")
+        assert (await sizes_with(State="unloaded"))["Setting"] == 16384
+        assert "applies when" in await windows("context", "0")
+        await model(contextSetting=0, state="unloaded")
+        assert await windows("send", chat, "And once more")
+        done = await windows("sent")
+        assert not done["Pending"] and done["Text"]
+        await model(state="loaded")
+
+        # While a reply uses it, both wait for the end of the reply and say so.
+        assert await windows("send", chat, "mock:long Tell me a story")
+        assert "reply" in await windows("unload")
+        assert (await phone("GET", "/api/status"))["model"]["state"] == "loaded"
+        done = await windows("sent")
+        assert not done["Pending"] and done["Text"]
+        await model(state="unloaded")
+
+
+@pytest.mark.parametrize("linked", [False, True])
 async def test_a_document_a_reply_wrote_is_the_same_on_every_device(make_app, tmp_path, linked):
     async with everything(make_app, tmp_path, linked=linked) as (_mac, _pc, windows, page, phone):
         await page("PUT", "/api/settings", {"artifacts": True})

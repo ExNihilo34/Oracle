@@ -15,6 +15,10 @@ internal sealed record ServiceModel(string Id, string Name, string Destination, 
     internal ServiceRoute Route { get; init; } = new("folder", "", "", false, "");
     // Why Oracle had to unload it or couldn't load it, such as a machine that stopped lending its memory.
     internal string Reason { get; init; } = "";
+    // The chosen context size: 0 Auto, -1 Max, else tokens. null: a service without the choice, or a
+    // model of another machine, where its size is set. (While this PC shows another machine's chats,
+    // the models are that machine's, and it takes the size of its own.)
+    internal int? Setting { get; init; }
     internal bool SameDestination(ServiceModel other) =>
         Id == other.Id && Name == other.Name && Remote == other.Remote &&
         Destination == other.Destination && Route == other.Route;
@@ -114,7 +118,7 @@ internal sealed class ServiceToolsApi : IDisposable
         try
         {
             using var response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) throw new Notice(response.StatusCode switch
+            if (!response.IsSuccessStatusCode) throw new Notice(await Refusal(path, response, timeout.Token).ConfigureAwait(false) ?? response.StatusCode switch
             {
                 HttpStatusCode.Locked => "Stop screen control before changing the model or tools.",
                 HttpStatusCode.Unauthorized => "Oracle needs local sign-in on this PC.",
@@ -138,6 +142,20 @@ internal sealed class ServiceToolsApi : IDisposable
         catch (JsonException) { throw new Notice(Invalid); }
         catch (Exception e) when (e is IOException or HttpRequestException)
         { throw new Notice("Couldn’t reach Oracle on this PC. Check the local service and refresh."); }
+    }
+
+    // Why a context size can't be used is the service's to say ("This model takes at most 32,768 tokens of context.").
+    static async Task<string?> Refusal(string path, HttpResponseMessage response, CancellationToken token)
+    {
+        if (path != "api/models/context" || response.StatusCode != HttpStatusCode.BadRequest) return null;
+        try
+        {
+            var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+            if (bytes.Length > 4096) return null;
+            using var doc = JsonDocument.Parse(bytes, Strict);
+            return Label(doc.RootElement, "error", 600) is { Length: > 0 } reason ? reason : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     static JsonElement Field(JsonElement obj, string key) =>
@@ -239,6 +257,12 @@ internal sealed class ServiceToolsApi : IDisposable
         return (now, PermissionChoice.AlwaysAsk(result.RootElement));
     }
 
+    static int? ContextSetting(JsonElement live)
+    {
+        var value = Field(live, "contextSetting");
+        return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int n) && (n == ContextSize.Max || n >= 0) ? n : null;
+    }
+
     static ServiceModel ParseEntry(JsonElement entry, string id, JsonElement live, bool linked, JsonElement sync)
     {
         var name = Label(entry, "name", 256);
@@ -277,7 +301,8 @@ internal sealed class ServiceToolsApi : IDisposable
             usable, remote || pooled || linked, Label(entry, "quant", 32))
         {
             Route = new(source, Label(machine, "id", 512), helpers, linked, Label(sync, "id", 512)),
-            Reason = state is "unloaded" or "failed" ? Label(live, "message", 600) : ""
+            Reason = state is "unloaded" or "failed" ? Label(live, "message", 600) : "",
+            Setting = source == "machine" ? null : ContextSetting(live)
         };
     }
 
@@ -308,6 +333,24 @@ internal sealed class ServiceToolsApi : IDisposable
         if (!Required(result.RootElement, "ok")) throw new Notice(Invalid);
         return Field(result.RootElement, "notice").ValueKind == JsonValueKind.String
             ? "Switch queued until Oracle finishes its current work." : "Selection accepted. Loading can take a moment.";
+    }
+
+    // Both wait on the service while a reply uses the model. Its answer then says so.
+    internal async Task<string> Unload(CancellationToken token)
+    {
+        using var result = await Request("api/models/unload", token, new { }, 60).ConfigureAwait(false);
+        if (!Required(result.RootElement, "ok")) throw new Notice(Invalid);
+        return Label(result.RootElement, "notice", 600) is { Length: > 0 } later ? later : "Model unloaded. Its memory is free. Your next message loads it again.";
+    }
+
+    internal async Task<string> SetContext(ServiceModel expected, int size, CancellationToken token)
+    {
+        var now = await Load(token).ConfigureAwait(false);
+        if (now.Active || now.Current is not { Setting: not null } model || !model.SameDestination(expected))
+            throw new Notice("The selected model changed. Check it before changing its context size.");
+        using var result = await Request("api/models/context", token, new { id = model.Id, contextSize = size }, 60).ConfigureAwait(false);
+        if (Field(result.RootElement, "model").ValueKind != JsonValueKind.Object) throw new Notice(Invalid);
+        return ContextSize.Changed(size, model, Label(result.RootElement, "notice", 600));
     }
 
     internal async Task<string> SetEnabled(bool screen, bool enabled, CancellationToken token)
