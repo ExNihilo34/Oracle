@@ -18,7 +18,7 @@ a = Analysis(  # noqa: F821
     binaries=collect_dynamic_libs("sherpa_onnx"),
     hiddenimports=["pystray._darwin", "oracle.main", "oracle.app", "oracle.gateway", "oracle.remote",
                    "oracle.extract", "oracle.projects", "oracle.tools.files", "oracle.screen",
-                   "oracle.macscreen", "oracle.macsys", "oracle.speech",
+                   "oracle.macscreen", "oracle.macsys", "oracle.speech", "oracle.seal",
                    *collect_submodules("sherpa_onnx"), *collect_submodules("pypdf"),
                    *collect_submodules("truststore")],
     excludes=["tkinter", "unittest", "pydoc", "test", "lib2to3", "IPython", "numpy"],

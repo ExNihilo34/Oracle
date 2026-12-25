@@ -241,7 +241,7 @@ same answer.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/chats` | `[]ChatSummary`, newest first. A chat in a project has `projectId`. |
+| GET | `/api/chats` | `[]ChatSummary`, newest first. A chat in a project has `projectId`. `asking: true` (Oracle 3.9; absent otherwise): its reply waits for the person's answer to a question, for more than three seconds now. |
 | POST | `/api/chats` | `{"title":"","systemPrompt":""}` → `Chat`. May carry `"projectId":"<id>"` and `"tools":{"web":bool,"screen":bool}`. With a `tools` object that has no `web` the chat gets the setting `webSearchDefault`; without `tools` (apps from before 2.0, which can't show web search) web search stays off, so a 2.0 app always sends `tools`, `{}` at least. 404 `That project doesn't exist any more.` |
 | GET | `/api/chats/{id}` | `Chat` (an in-progress reply is included with `pending:true`; a reply that was cut off because the model's context filled up while it was written has `truncated:true` and no `error`: its text is a normal reply, and clients show a note under it) |
 | PATCH | `/api/chats/{id}` | any of `{"title":"...","systemPrompt":"...","starred":true,"projectId":"<id>","tools":{...},"effort":"low"}` → `Chat`. Absent keys are left as they are; `"projectId":""` takes the chat out of its project; in `tools` only the keys given change. `tools.screen: true` is for the PC only (403) and gets 409 with a plain reason when screen control can't be switched on in this chat. |
@@ -525,7 +525,7 @@ it now; `paired` / `ready`: machines this one may use, and how many a model can 
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/machines` | The Machines page: `this` (`id`, `name`, `os` `"windows"`/`"macos"`/`"linux"`, `memory` `{bytes, kind, label}`, `lending`, `lendingError`, `usedBy`, `port`, `addresses`, `cacheBytes`, `canLendMemory`, `lendMemory`, `ramBytes`), `machines` (each: `id`, `name`, `os`, `address`, `enabled`, `online`, `state` `ready`/`working`/`busy`/`installing`/`problem`/`off`/`paused`/`offline`/`waiting` with `stateText`, `rttMs`, `link` (`"quick"`/`"slow"`/`""` until measured) with `delayMs` and `linkText` (3.1: the connection check), `memory`, `installing` `{tag, progress}`, `version`, `pairedAt`, `lastSeen`, `models` (true when its models are in this machine's model list), `modelsText` (a sentence about them)), `users` (machines that may use this one: `id`, `name`, `os`, `pairedAt`, `active`), `found` (machines answering on the network, not paired yet), `pool` `{bytes, thisBytes, lentBytes, ready}`, `tag` (this machine's llama.cpp build) and, on the machine itself only, `pairing` (`open`, and while open `code` and `secondsLeft`). |
+| GET | `/api/machines` | The Machines page: `this` (`id`, `name`, `os` `"windows"`/`"macos"`/`"linux"`, `memory` `{bytes, kind, label}`, `lending`, `lendingError`, `usedBy`, `port`, `addresses`, `cacheBytes`, `canLendMemory`, `lendMemory`, `ramBytes`), `machines` (each: `id`, `name`, `os`, `address`, `enabled`, `online`, `state` `ready`/`working`/`busy`/`installing`/`problem`/`off`/`paused`/`offline`/`waiting` with `stateText`, `rttMs`, `link` (`"quick"`/`"slow"`/`""` until measured) with `delayMs` and `linkText` (3.1: the connection check), `memory`, `installing` `{tag, progress}`, `version`, `pairedAt`, `lastSeen`, `quickSeal` (3.9: what goes to and from it is sealed with AES-256-GCM; also in `this`: whether this machine can), `models` (true when its models are in this machine's model list), `modelsText` (a sentence about them)), `users` (machines that may use this one: `id`, `name`, `os`, `pairedAt`, `active`), `found` (machines answering on the network, not paired yet), `pool` `{bytes, thisBytes, lentBytes, ready}`, `tag` (this machine's llama.cpp build) and, on the machine itself only, `pairing` (`open`, and while open `code` and `secondsLeft`). |
 | POST | `/api/machines/search` | → `found` after asking the network (about 2 s). |
 | POST | `/api/machines` | `{"address":"192.168.1.20","code":"123456"}` → 201, the new machine. 409 with a plain reason when it doesn't lend itself or shows no code, 403 for a wrong code, 502 when it can't be reached. |
 | PATCH | `/api/machines/{id}` | `{"enabled":false}`: stop (or start again) using it, without forgetting it. |
@@ -573,8 +573,8 @@ in the middle; 508 when a request has passed three Oracles (machines set to show
 chats in a circle).
 
 `Status.chats`: `{"version": 12}`, changes whenever the list of chats or projects does (a chat
-added, removed, renamed, starred, moved, given a message; a reply started or ended; any project
-change). Clients ask for the lists again when it changes.
+added, removed, renamed, starred, moved, given a message; a reply started, ended, or waits for
+an answer (`ChatSummary.asking`) or no longer; any project change). Clients ask for the lists again when it changes.
 
 While linked, `Status` takes `model`, `threads`, `memory`, `lessons`, `reminders`, `workFolders`
 and `chats` from the home, and `firstRun` is false. `features` is the home's (what the chats can

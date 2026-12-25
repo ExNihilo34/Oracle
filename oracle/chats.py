@@ -52,6 +52,7 @@ from oracle import artifacts as artifacts_mod
 from oracle import claims
 from oracle import council as council_mod
 from oracle.config import write_bytes_atomic
+from oracle.engines import is_remote
 from oracle.llamasrv import ModelBroken, ModelLost
 from oracle.schema import (
     ARTIFACT_KINDS,
@@ -109,6 +110,7 @@ MAX_TITLE = 500
 MAX_SYSTEM_PROMPT = 200_000
 TITLE_CHARS = 60
 PREVIEW_CHARS = 120
+ASKING_AFTER = 3.0  # seconds a question waits before the chat lists show it (most are answered at once)
 QUEUE_RETRY_SECONDS = 1.0  # how often waiting messages check whether screen control has ended
 STALE_TEMP_SECONDS = 600  # leftover temp files from interrupted saves older than this are removed
 
@@ -168,6 +170,10 @@ SLOW_MIN_TOKENS = 32  # a reply that wrote fewer tokens says little about the sp
 SLOW_MODEL = ("{model} wrote only {speed} tokens a second. That usually means it doesn't fit in your graphics "
               "card's memory, so part of it runs on the much slower processor. A smaller model, or a smaller "
               "Context size, will be much faster.")
+# ... on another machine: it may have no graphics card (a Mac), or do something else at the same time.
+SLOW_ELSEWHERE = ("{model} wrote only {speed} tokens a second. That machine may have been busy with something else, or "
+                  "the model doesn't fit in its own memory. If it stays this slow, a smaller model, or a smaller Context "
+                  "size, will be much faster.")
 CONTEXT_FULL_IN_STEP = ("The chat reached the model's context size before the answer was finished. Start a new "
                         "chat, or raise the context size: Settings → Models → {model} → Context size.")
 
@@ -1484,6 +1490,7 @@ class ChatStore:
         self._summaries: dict[str, ChatSummary] = {}
         self._live: dict[str, _Live] = {}
         self._generating: set[str] = set()
+        self._asking: set[str] = set()  # ... of these, the ones that wait for the person's answer
         self._deleted: set[str] = set()
         self._seq = itertools.count(1)
         self._latest: dict[str, int] = {}  # newest snapshot taken, per chat
@@ -1509,6 +1516,8 @@ class ChatStore:
         for s in self._summaries.values():
             item = dict(s)
             item["generating"] = s["id"] in self._generating
+            if s["id"] in self._asking:
+                item["asking"] = True
             out.append(item)  # type: ignore[arg-type]
         out.sort(key=lambda s: (s.get("updatedAt", ""), s.get("id", "")), reverse=True)
         return out
@@ -1867,6 +1876,14 @@ class ChatStore:
             self._generating.add(chat_id)
         else:
             self._generating.discard(chat_id)
+            self._asking.discard(chat_id)
+        self._bump()
+
+    def _set_asking(self, chat_id: str, on: bool) -> None:
+        """The reply being written in this chat waits for the person's answer, or no longer."""
+        if on == (chat_id in self._asking) or (on and chat_id not in self._generating):
+            return
+        (self._asking.add if on else self._asking.discard)(chat_id)
         self._bump()
 
     def _bump(self) -> None:
@@ -2173,6 +2190,9 @@ class _Generation:
         self.active_model = ""  # the model writing the reply, once it is loaded (models_in_use)
         self._council_pushed = 0.0
         self._council_timer: Optional[asyncio.TimerHandle] = None
+        self.on_asking: Optional[Callable[[bool], None]] = None  # see _follow_question
+        self._asking = False
+        self._asking_timer: Optional[asyncio.TimerHandle] = None
         self._council_text: dict[str, list] = {}  # turn id -> [at, text not yet sent] (see council_text)
         self.choices: Optional[list[str]] = None  # the levels the model offers; None: no thinking control
         self.no_model = False  # the reply failed because no model could be loaded (waiting messages go)
@@ -2254,6 +2274,41 @@ class _Generation:
             if changed:
                 event["sources"] = copy.deepcopy(changed)
             sub.push(event)
+        self._follow_question()
+
+    def _follow_question(self) -> None:
+        """A question to the person never runs out, so a reply could wait unseen for ever: once
+        one has waited ASKING_AFTER seconds, ``on_asking(True)`` tells it, and
+        ``on_asking(False)`` when it was answered."""
+        waits = any(s.get("status") == "waiting" and s.get("ask") for s in self.message.get("steps") or ())
+        if not waits:
+            self.stop_asking_timer()
+            if self._asking:
+                self._asking = False
+                self._tell_asking()
+        elif not self._asking and self._asking_timer is None:
+            try:
+                self._asking_timer = asyncio.get_running_loop().call_later(ASKING_AFTER, self._still_asking)
+            except RuntimeError:  # (no loop: nobody to tell)
+                pass
+
+    def _still_asking(self) -> None:
+        self._asking_timer = None
+        if not self.finishing:
+            self._asking = True
+            self._tell_asking()
+
+    def _tell_asking(self) -> None:
+        if self.on_asking is not None:
+            try:
+                self.on_asking(self._asking)
+            except Exception:  # noqa: BLE001 - telling the devices must never end a reply
+                log.exception("on_asking failed for chat %s", self.chat_id)
+
+    def stop_asking_timer(self) -> None:
+        if self._asking_timer is not None:
+            self._asking_timer.cancel()
+            self._asking_timer = None
 
     def add_sources(self, sources: Iterable[Source]) -> list[Source]:
         """Add sources to the reply; one whose number the reply already has replaces the old
@@ -2412,6 +2467,7 @@ class ChatManager:
                  sealer: Optional[Callable[[Chat, Message], Awaitable[None]]] = None,
                  on_start: Optional[Callable[[str], None]] = None,
                  on_done: Optional[Callable[[str, Message, str], None]] = None,
+                 on_asking: Optional[Callable[[str, bool, bool], None]] = None,
                  on_feedback: Optional[Callable[[str, str], None]] = None,
                  council: Optional[council_mod.Desk] = None,
                  route: Optional[Callable[[str, bool], Awaitable[Optional[tuple[str, str, str]]]]] = None,
@@ -2477,6 +2533,7 @@ class ChatManager:
         self._sealer = sealer
         self._on_start = on_start
         self._on_done = on_done
+        self._on_asking = on_asking  # (chat id, waits for an answer, somebody follows the reply)
         self._council = council
         self._on_feedback = on_feedback  # (chat_id, "a thumbs down (Too long)"): the person rated a reply
         self._gens: dict[str, _Generation] = {}
@@ -3228,11 +3285,17 @@ class ChatManager:
             raise UserError(CLOSING, 503)
         self._start(chat, message, from_pc=from_pc, force=force, effort=effort, council=council)
 
+    def _reply_asks(self, gen: _Generation, on: bool) -> None:
+        self._store._set_asking(gen.chat_id, on)
+        if self._on_asking is not None:
+            self._on_asking(gen.chat_id, on, bool(gen.subscribers))
+
     def _start(self, chat: Chat, message: Message, *, from_pc: bool = False, force: str = "",
                effort: str = "auto", council: str = "off") -> None:
         gen = _Generation(chat, message, from_pc=bool(from_pc), force=force if isinstance(force, str) else "",
                           effort=effort if effort in EFFORTS else "auto",
                           council=council if council in council_mod.STYLES else "off")
+        gen.on_asking = lambda on: self._reply_asks(gen, on)
         self._gens[gen.chat_id] = gen
         self._store._set_generating(gen.chat_id, True)
         if self._on_start is not None:
@@ -3466,18 +3529,21 @@ class ChatManager:
 
     def _note_speed(self, gen: _Generation) -> None:
         """Remember the speed of the reply's model, and point out once per model and run when it
-        is so slow that the model most likely doesn't fit in the graphics card."""
+        is so slow that the model most likely doesn't fit in the graphics card. Not for a reply that
+        went to another machine because its own was busy: the person didn't choose that model, and
+        it may have borrowed memory from the busy machine."""
         msg = gen.message
         model_id = msg.get("modelId") or ""
         speed = _speed_in(msg.get("stats"))
         if not model_id or speed is None:
             return
         self._speeds[model_id] = speed
-        if speed >= SLOW_TOKENS_PER_SECOND or model_id in self._slow_told:
+        if speed >= SLOW_TOKENS_PER_SECOND or model_id in self._slow_told or gen.routed_from:
             return
         self._slow_told.add(model_id)
         notices = msg.setdefault("notices", [])
-        text = SLOW_MODEL.format(model=msg.get("modelName") or "This model", speed=f"{speed:.1f}")[:MAX_NOTICE_CHARS]
+        slow = SLOW_ELSEWHERE if is_remote(model_id) else SLOW_MODEL
+        text = slow.format(model=msg.get("modelName") or "This model", speed=f"{speed:.1f}")[:MAX_NOTICE_CHARS]
         if text not in notices and len(notices) < MAX_NOTICES:
             notices.append(text)
 
@@ -3670,6 +3736,7 @@ class ChatManager:
             gen.delib.finish(error)  # (turns still running end as stopped, as steps too)
             gen.message["council"] = gen.delib.record  # type: ignore[typeddict-unknown-key]
         gen.stop_council_timer()
+        gen.stop_asking_timer()
         gen.finishing = True
         if gen.saver is not None:
             gen.saver.cancel()

@@ -89,5 +89,7 @@ round. At most `ROUND_BYTES` are copied per round (the next round starts at once
 * Two mirrors may race on the same file: the home's `base` check makes the second one's change
   a 409, and its next round sees a both-changed file and keeps both versions.
 * Native iPhone and Android apps have neither the Monitor parts nor the settings.
-* Not tried on real machines: the tests run two Oracles with their gateways and the home gate on
-  one computer.
+* Copying chats was not tried on real machines: the tests run two Oracles with their gateways and
+  the home gate on one computer. Sending a reply to another machine was, with 3.8.0 (December 2026):
+  while a Mac mini wrote for a chat on a Windows PC, the PC's next reply was written by a MacBook's
+  copy of the same model.

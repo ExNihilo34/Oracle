@@ -239,10 +239,14 @@ struct OracleStatus: Decodable, Equatable {
     var appUpdate: AppUpdateStatus?
     /// Ask or Auto (absent before Oracle 3.7).
     var approvals: ApprovalsStatus?
+    /// Change when any device wrote in a chat or changed the list (Oracle 3.0), and when a reminder
+    /// was set, came due or was closed (Oracle 2.6). See LiveNews.
+    var chats: ChangeMark?
+    var reminders: ChangeMark?
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice, speech, appUpdate, approvals }
+    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice, speech, appUpdate, approvals, chats, reminders }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -260,6 +264,8 @@ struct OracleStatus: Decodable, Equatable {
         speech = c.maybe(.speech)
         appUpdate = c.maybe(.appUpdate)
         approvals = c.maybe(.approvals)
+        chats = c.maybe(.chats)
+        reminders = c.maybe(.reminders)
     }
 }
 
@@ -396,13 +402,15 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
     /// A reminder Oracle wrote into the chat when its time came (Oracle 2.6): the reminder's id.
     /// Such a message is no reply of a model: it can't be written again or rated.
     var reminder = ""
+    /// Documents, pages and programs this reply wrote as something to keep (Oracle 2.1).
+    var artifacts: [ArtifactLink] = []
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, images, reasoning, modelId, modelName, createdAt, stats, pending, error, truncated
         case steps, sources, notices, stepsSummary, effort, retryEffort, via, versionCount, version, reaction, spoken, council
-        case reminder
+        case reminder, artifacts
     }
 
     init(from decoder: Decoder) throws {
@@ -434,6 +442,7 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
         if role == "assistant" {
             council = c.maybe(.council)
             reminder = c.value(.reminder, default: "")
+            artifacts = Array((c.list(.artifacts) as [ArtifactLink]).filter(\.isUsable).prefix(12))
         }
     }
 
@@ -583,6 +592,8 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
     var updatedAt: Date?
     var preview = ""
     var generating = false
+    /// Its reply waits for the person's answer (Oracle 3.9).
+    var asking = false
     var messages = 0
     var starred = false
     /// The project this chat belongs to ("" = none).
@@ -623,7 +634,7 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
         )
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, updatedAt, preview, generating, messages, starred, projectId, kind, thread }
+    enum CodingKeys: String, CodingKey { case id, title, updatedAt, preview, generating, asking, messages, starred, projectId, kind, thread }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -632,6 +643,7 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
         updatedAt = c.date(.updatedAt)
         preview = c.value(.preview, default: "")
         generating = c.value(.generating, default: false)
+        asking = c.value(.asking, default: false)
         messages = c.value(.messages, default: 0)
         starred = c.value(.starred, default: false)
         projectId = c.value(.projectId, default: "")

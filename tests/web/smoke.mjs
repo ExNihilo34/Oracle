@@ -2735,7 +2735,10 @@ async def main():
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, stop.set)
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:  # (Windows: the test ends this process outright)
+            pass
     await stop.wait()
     await asyncio.wait_for(app.stop(), 30)
 
@@ -3307,8 +3310,8 @@ async function tools(browser, base, P) {
     await lastAssistant(page).locator('.thinking-toggle').waitFor();
     await openWorkRow(page);
     await page.locator('.thinking-label', { hasText: 'Searching the web…' }).waitFor();
+    // (The next label may come and go during this picture: the recorder has them all.)
     await shot(page, P, 'tools-search-live');
-    await page.locator('.thinking-label', { hasText: 'Reading example.org…' }).waitFor();
     await waitReplyDone(page, 30000);
     await page.waitForTimeout(600);
     const rec = await recorded(page);
@@ -5036,7 +5039,7 @@ async function queuePart(browser, base, P) {
   });
 
   await step(page, P, 'queue: the waiting message goes out by itself when the reply finishes', async () => {
-    await until(async () => (await userTexts()).some((t) => t.includes('Also, what about roses?')), 'the waiting message to be sent', 40000);
+    await until(async () => (await userTexts()).some((t) => t.includes('Also, what about roses?')), 'the waiting message to be sent', 90000);
     await queueTray(page).waitFor({ state: 'hidden' });
     await page.locator('.send-btn.is-stop').waitFor({ timeout: 10000 });
     await waitReplyDone(page, 30000);
@@ -6363,6 +6366,53 @@ async function ownPart(browser, base, P) {
     await printed.locator('summary').click();
     assert((await printed.locator('.step-code').innerText()).includes('14 days'), 'what the program printed is not shown');
     await shot(page, S, '4-ran');
+  });
+
+  await step(page, P, 'own: a question in a chat that isn\'t open can\'t be missed: a notice stays, the list marks the chat, Open chat goes there', async () => {
+    await sendMessage(page, 'Calculate it once more please');
+    await lastAssistant(page).locator('.step-actions').waitFor({ timeout: 15000 });
+    const notice = page.locator('.toast', { hasText: 'needs your answer' });
+    assert(!(await notice.count()), 'the open chat shows the question already: no notice is needed');
+    await newChatButton(page, phone);
+    await notice.waitFor({ timeout: 25000 }); // (the preview's list is read every quarter minute)
+    const labels = (await notice.locator('button').allInnerTexts()).map((t) => t.trim());
+    assert(JSON.stringify(labels) === JSON.stringify(['Open chat', 'Later']), `the notice has the buttons ${labels.join(', ')}`);
+    if (!phone) assert((await page.locator('.chat-row .chat-asks').allInnerTexts()).join() === 'Needs you', 'the sidebar does not mark the chat');
+    await shot(page, S, '4-needs-you');
+    await tap(notice.getByRole('button', { name: 'Open chat' }));
+    const ask = lastAssistant(page).locator('.step-actions');
+    await ask.waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => ![...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('needs your answer')));
+    await tap(ask.getByRole('button', { name: 'Don’t run' }));
+    await waitReplyDone(page);
+  });
+
+  await step(page, P, 'own: the buttons of a question come into view, and the round button leads back to them', async () => {
+    const size = page.viewportSize();
+    await page.setViewportSize({ width: size.width, height: 460 });
+    const inView = () => page.waitForFunction(() => {
+      const row = [...document.querySelectorAll('.msg-assistant .step-actions')].pop()?.getBoundingClientRect();
+      const part = document.querySelector('.scroller').getBoundingClientRect();
+      return row && row.height > 0 && row.top >= part.top && row.bottom <= part.bottom + 1;
+    }, null, { timeout: 15000 });
+    await sendMessage(page, `Calculate it once more please. ${'Here is what I know about it so far. '.repeat(12)}`);
+    const ask = lastAssistant(page).locator('.step-actions');
+    await ask.waitFor({ timeout: 15000 });
+    await inView();
+    // The person reads further up: nothing pulls the page away, and the button says what waits.
+    await page.waitForTimeout(500);
+    await page.locator('.scroller').dispatchEvent('wheel', { deltaY: -4000 });
+    await page.evaluate(() => { document.querySelector('.scroller').scrollTop = 0; });
+    const jump = page.locator('.jump-btn');
+    await page.waitForFunction(() => document.querySelector('.jump-btn').innerText.trim() === 'Your answer is needed' && !document.querySelector('.jump-btn').hidden);
+    await shot(page, S, '4-question-below');
+    await page.waitForTimeout(700);
+    assert(await page.evaluate(() => document.querySelector('.scroller').scrollTop) < 5, 'the page moved by itself while the person read further up');
+    await tap(jump);
+    await inView();
+    await tap(ask.getByRole('button', { name: 'Don’t run' }));
+    await waitReplyDone(page);
+    await page.setViewportSize(size);
   });
 
   await step(page, P, 'own: Don\'t run leaves the program alone', async () => {

@@ -140,8 +140,9 @@ _TOOLS_OWN = (
     ("run_command",
      "- run_command really runs a command on the user's computer, and with keep_running it starts a server or another "
      "program that keeps going. running_programs shows and stops those. When the user asks for work on the computer, do "
-     "it with these tools: don't only describe it. Oracle itself asks the user where that is needed, so don't ask in "
-     "the chat first. Check the result before you say that something works. If an earlier reply in this chat says that you "
+     "it with these tools: don't only describe it. Oracle itself asks the user where that is needed, with buttons, so "
+     "never ask in the chat whether you may go ahead: call the tool. When the user presses No, they were asked and have "
+     "answered: say that it wasn't run because they said no, not that you still need permission. Check the result before you say that something works. If an earlier reply in this chat says that you "
      "can't run anything, it was wrong. Put a long script in a file first when you have write_file.\n"
      "- Say how things are on a computer only from what a tool showed you, and look again when it may have changed. A "
      "check that finds nothing, fails or takes too long proves nothing: say what you tried, and look in another way before "

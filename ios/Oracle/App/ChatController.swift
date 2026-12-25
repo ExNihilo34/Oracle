@@ -96,6 +96,10 @@ final class ChatController {
     /// The next load brings a turn that started away from send(): how the screen treats it.
     @ObservationIgnored private var turnOnLoad: TurnStart? = nil
     @ObservationIgnored private var loadWhenShown = false
+    /// When the chat on screen was last changed, as the PC said it when it was loaded, and the
+    /// time in the chat list it was last loaded again for.
+    @ObservationIgnored private var shownUpdate: Date? = nil
+    @ObservationIgnored private var caughtUp: Date? = nil
     /// Loads of the chat on their way.
     @ObservationIgnored private var fetching = 0
     @ObservationIgnored private var linkCache: (key: String, allowed: Set<String>)? = nil
@@ -287,8 +291,12 @@ final class ChatController {
         effort = chat.effort
         council = chat.council
         queue = chat.queue
+        shownUpdate = chat.updatedAt
         stepGates = [:]
-        messages = chat.messages.filter { $0.role != "system" }
+        let fresh = chat.messages.filter { $0.role != "system" }
+        if fresh != messages {
+            messages = fresh
+        }
         isGenerating = chat.generating || messages.contains(where: { $0.pending })
         // A reply is being written to a message of the person's this screen didn't have yet: a
         // turn that started away from send() (or the chat was just opened while it's written).
@@ -333,6 +341,16 @@ final class ChatController {
             // out without a "done" naming it (after a screen run, or "Send now" on another
             // device). Load the chat to follow it, with its queue as it is now.
             resume()
+        } else if LiveNews.readAgain(listed: summary.updatedAt, shown: shownUpdate, caughtUp: caughtUp),
+                  !isGenerating, !isSending, !isLoading, !loadPlanned, typed == nil {
+            // Written, answered or changed on another device while this chat is open.
+            caughtUp = summary.updatedAt
+            Task {
+                await load()
+                if loadError != nil {
+                    caughtUp = nil
+                }
+            }
         }
     }
 

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ownSupported, searchable, searchPlan, whenText, remindersOf, unseenOf, noticeText, reminderLine, remindersMark,
-  MAX_NOTICES, runningPrograms,
+  MAX_NOTICES, runningPrograms, waitingChats, waitingText,
 } from '../../oracle/web/assets/ui/ownstate.js';
 import { summaryText, activeLabel, stepIcon, asksOnStep, CODE_ANSWERS, FOLDER_ANSWERS, FOLDER_WAITING } from '../../oracle/web/assets/ui/steps.js';
 import { actionsFor } from '../../oracle/web/assets/ui/msgstate.js';
@@ -147,4 +147,15 @@ test('only programs that run now are listed, and a damaged answer lists none', (
   const p = { id: 'p2', command: 'python -m http.server', folder: '/tmp', started: 1, running: true };
   assert.deepEqual(runningPrograms({ programs: [p, { ...p, id: 'p1', running: false }, { id: 3 }, null] }), [p]);
   for (const bad of [null, {}, { programs: 'x' }]) assert.deepEqual(runningPrograms(bad), []);
+});
+
+test('waitingChats: the chats that need an answer, but not the one that shows its question already', () => {
+  const list = [{ id: 'a1', asking: true }, { id: 'b2', generating: true }, { id: 'c3', asking: true }, { id: 'd4', asking: 'yes' }, null];
+  const ids = (options) => waitingChats(list, options).map((c) => c.id);
+  assert.deepEqual(ids(), ['a1', 'c3']);
+  assert.deepEqual(ids({ open: 'a1' }), ['c3']);
+  assert.deepEqual(ids({ open: 'a1', screen: 'c3' }), []);
+  assert.deepEqual(waitingChats(undefined), []);
+  assert.equal(waitingText(['Sums']), '“Sums” needs your answer: it waits until you allow or refuse its next step.');
+  assert.match(waitingText(['Sums', 'Roof']), /^2 chats need your answer/);
 });

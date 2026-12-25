@@ -210,6 +210,9 @@ MSG_MEMORY_NOT_SAVED = ("Nothing was saved: the memory is full, or its file coul
                         "deleted in Settings.")
 REMINDER_LATE = "It was due {when}. Oracle wasn't running then."
 REMINDER_TITLE = "Oracle reminder"
+ASKING_TITLE = "Oracle needs your answer"
+ASKING_TEXT = "“{title}” waits until you allow or refuse its next step."
+ASKING_NOTE_SECONDS = 60.0  # how long a question somebody may be looking at waits before the notification
 REMINDER_POLL_SECONDS = 30.0  # the longest the reminder loop sleeps (the PC's clock may have been changed)
 REMINDER_RETRY_SECONDS = 2.0  # how soon a reminder whose chat is busy is tried again
 REMINDER_GIVE_UP_SECONDS = 86_400.0  # ... and for how long
@@ -457,6 +460,7 @@ class App:
         self._losses: dict[str, list[float]] = {}  # model id -> when that happened lately
         # model id -> when it last stopped with "Compute error", and whether the reply waited for it
         self._broken: dict[str, tuple[float, bool]] = {}
+        self._load_reasons: dict[str, str] = {}  # model id -> why its last load failed (_load_reason)
         self._unload_gen = 0  # counts the user's "Unload" presses
         self._download_sent: dict[str, float] = {}  # model id -> when the router accepted the download
         self._sse_connected = False
@@ -509,6 +513,7 @@ class App:
             shots_dir=self.paths.screens_dir, on_change=self._emit, names=self._screen_names,
             ports=self._screen_ports, auto=self.autopilot)
         self._armed_seen: set[str] = set()  # chats switched on here (Status.screen.armed reads them)
+        self._ask_notes: dict[str, asyncio.TimerHandle] = {}  # chat id -> the notification of its question
         self._owed: dict[str, str] = {}  # chat id -> the notice owed to the reply of a device's message
         self.toolkit: Any = toolkit_mod.Toolkit(  # tools in chats, web search, project knowledge
             settings=lambda: self.config.get()["settings"], caps=self.caps.get, fetch_caps=self.caps.current,
@@ -524,6 +529,7 @@ class App:
             load_epoch=lambda: self.caps.epoch, effort=self._effort, sender=self._send_queued,
             blocked=lambda: bool(self.screen.active_chat()),
             sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done,
+            on_asking=self._reply_asks,
             on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text),
             council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]),
             route=self._route_reply, bring_up=self._bring_up, unloads=lambda: self._unload_gen)
@@ -1163,7 +1169,8 @@ class App:
             if state == "loading":
                 out["progress"] = round(rm.load_progress, 3)
             if rm.failed:
-                out["message"] = (
+                reason = self._load_reason(mid)
+                out["message"] = f"The model couldn't be loaded. {reason}" if reason else (
                     "The model stopped while loading. It may need more memory than your PC has free, "
                     "or the file may be damaged. Try a smaller model or see Settings → Logs.")
             loan = self._lost_loans.get(mid)
@@ -2606,6 +2613,7 @@ class App:
             if remote:
                 self._remote_mine[model_id] = time.monotonic()  # (this machine's load, not theirs)
             self._load_sent[model_id] = time.monotonic()
+            self._load_reasons.pop(model_id, None)
             self._lost_loans.pop(model_id, None)
             if gen != self._unload_gen:
                 await self._ask_unload(client, model_id)  # Unload was pressed while llama.cpp took the load
@@ -2751,7 +2759,9 @@ class App:
                         held = True
                     return  # (the router wakes a sleeping model on the request)
                 if asked and rm.failed and rm.status != "loading":
-                    raise UserError(MSG_COUNCIL_CANT_LOAD.format(model=name))
+                    reason = self._load_reason(model_id)
+                    raise UserError(f"{name} couldn't be loaded. {reason}" if reason
+                                    else MSG_COUNCIL_CANT_LOAD.format(model=name))
                 if rm.status != "loading" or not asked:
                     async with self._load_lock:
                         rm = self._router_models.get(model_id)
@@ -2815,6 +2825,9 @@ class App:
                 loan = self._lost_loans.get(mid)
                 if loan is not None:
                     raise UserError(loan.text(self._model_name(mid)))
+                reason = self._load_reason(mid)
+                if reason:
+                    raise UserError(f"{self._model_name(mid)} couldn't be loaded. {reason}")
                 where = (self._machine_name(key) or "that machine") if key else "your PC"
                 raise UserError(f"{self._model_name(mid)} couldn't be loaded. It may need more memory than "
                                 f"{where} has free. Try a smaller model, or see Settings → Logs.")
@@ -3082,6 +3095,17 @@ class App:
             return False
         here, _ = models_mod.fit_verdict(size, moe, self._hw)
         return not (here == "gpu" or (moe and here in ("partial", "cpu")))
+
+    def _load_reason(self, model_id: str) -> str:
+        """Why llama.cpp couldn't load this model just now, in words for the person ("" when it doesn't say,
+        or the model is on another machine, whose log isn't here)."""
+        if model_id not in self._load_reasons and not engines_mod.is_remote(model_id):
+            reason = llamasrv.load_failure(self.server_log.tail(2000), model_id)
+            if not reason:
+                return ""  # (its last lines may still be on their way: looked for again)
+            log.warning("%s couldn't be loaded: %s", model_id, reason)
+            self._load_reasons[model_id] = reason
+        return self._load_reasons.get(model_id, "")
 
     def _load_refusal(self, model_id: str) -> Optional[str]:
         """Why this machine won't load ``model_id`` ("" / None: it may): the model is too big for
@@ -5001,8 +5025,37 @@ class App:
         self.lesson_book.reply_started()
         self.threads.reply_started(chat_id)
 
+    def _reply_asks(self, chat_id: str, on: bool, followed: bool) -> None:
+        """A reply waits for the person's answer (or got it). Every device's chat list shows it
+        (ChatSummary.asking). When nobody has the chat open, or nobody answers for a while, a
+        Windows notification says so too: the question itself waits for as long as it takes."""
+        self._forget_question(chat_id)
+        if on and self.loop is not None:
+            self._ask_notes[chat_id] = self.loop.call_later(
+                ASKING_NOTE_SECONDS if followed else 0.0, self._notify_question, chat_id)
+
+    def _forget_question(self, chat_id: str) -> None:
+        timer = self._ask_notes.pop(chat_id, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _notify_question(self, chat_id: str) -> None:
+        self._ask_notes.pop(chat_id, None)
+        tray = self.tray
+        if tray is None or not hasattr(tray, "notify") or self.screen.active_chat() == chat_id:
+            return  # (screen control puts its own question on the screen)
+        chat = next((c for c in self.chat_store.list() if c["id"] == chat_id), None)
+        if chat is None:
+            return
+        title = chat.get("title") or "A chat"
+        try:
+            tray.notify(ASKING_TITLE, ASKING_TEXT.format(title=title))
+        except Exception:  # noqa: BLE001 - the chat and the lists still show it
+            log.debug("the question's notification failed", exc_info=True)
+
     def _reply_done(self, chat_id: str, msg: Message, error: str) -> None:
         """A reply has ended and its last event went out."""
+        self._forget_question(chat_id)
         self.threads.reply_done(chat_id, msg, error)
         self.keeper.reply_done(chat_id, msg, error)
         self.lesson_book.reply_done()

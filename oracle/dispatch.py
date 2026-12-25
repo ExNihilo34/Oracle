@@ -103,8 +103,11 @@ def pick(model_id: str, base: str, own_key: str, machines: Sequence[Machine], mo
 
 
 def notice(choice: Choice, own_name: str, chat_model_name: str) -> str:
-    """The line the reply shows when another machine wrote it."""
+    """The line the reply shows when another machine wrote it. (The name of another machine's
+    model ends with that machine: "Gemma · Mac mini". The line names both machines itself.)"""
+    chat_model_name = chat_model_name.removesuffix(f" · {own_name}")
     if choice.same:
         return f"{own_name} was busy, so {choice.machine} wrote this reply with its copy of {chat_model_name}."
-    return (f"{own_name} was busy, so {choice.machine} wrote this reply with {choice.name} "
+    return (f"{own_name} was busy, so {choice.machine} wrote this reply with "
+            f"{choice.name.removesuffix(f' · {choice.machine}')} "
             f"(Share the work: any free machine).")

@@ -40,8 +40,9 @@ ASK_RUN = "Run this command on {name}, in {folder}?"
 ASK_START = "Start this program on {name}, in {folder}, and keep it running?"
 ASK_STOP = "Stop this program on {name}, in {folder}?"
 
-MSG_DENIED = ("The user said no, so nothing was run. The user does not want it, and asking again in this reply only "
-              "gets the same no. What is left is an answer without it, or asking the user what they would like instead.")
+MSG_DENIED = ("The user was asked and said no, so nothing was run. The user does not want it, and asking again in this "
+              "reply only gets the same no. Tell the user that it wasn't run because they said no, not that you still need "
+              "permission. What is left is an answer without it, or asking the user what they would like instead.")
 STEP_DENIED = "You said no, so it wasn't run."
 STEP_NOT_STOPPED = "You said no, so it keeps running."
 MSG_OFF = "Running commands was switched off on this computer (Settings → Tools), so nothing was run."
@@ -95,7 +96,8 @@ def _state(program: commands_mod.Program) -> str:
 
 
 def _first_line(command: str) -> str:
-    return clean_name(next((line.strip() for line in command.split("\n") if line.strip()), ""), 100)
+    """A command on one line, with every character that means something in it (``>>``, quotes, brackets)."""
+    return " ".join(defang(next((line for line in command.split("\n") if line.strip()), "")).split())[:100].rstrip()
 
 
 def _flag(args: Any, name: str) -> bool:
@@ -171,7 +173,10 @@ class RunCommandTool(_ShellTool):
                          f"The user may be asked first. It must end by itself within {minutes} minutes and can't be typed "
                          "into. For a server or another program that keeps going, set keep_running."),
             parameters={"type": "object", "properties": {
-                "command": {"type": "string", "description": "The command, exactly as it would be typed."},
+                "command": {"type": "string", "description": "The command, exactly as it would be typed." + (
+                    # (A model that wraps it in one more PowerShell loses every $variable to the outer one.)
+                    " PowerShell runs it already: don't write powershell -Command around it."
+                    if kit.shell == "PowerShell" else "")},
                 "folder": {"type": "string",
                            "description": "Where to run it: a full path, or a shared folder's name. Leave it out for "
                                           "Oracle's own work folder."},

@@ -30,6 +30,15 @@ def test_a_free_machine_with_the_same_model_writes_the_reply() -> None:
         dispatch.notice(got, "Gaming PC", "Gemma")
 
 
+def test_the_notice_names_each_machine_once() -> None:
+    """A model on another machine is called "Gemma · Mac mini"; its copy on the Air isn't the Mac mini's."""
+    same = dispatch.Choice("gemma@air", "Gemma · MacBook Air", "MacBook Air", "air", True)
+    assert dispatch.notice(same, "Mac mini", "Gemma · Mac mini") == \
+        "Mac mini was busy, so MacBook Air wrote this reply with its copy of Gemma."
+    other = dispatch.Choice("qwen@air", "Qwen · MacBook Air", "MacBook Air", "air", False)
+    assert "wrote this reply with Qwen (Share" in dispatch.notice(other, "Mac mini", "Gemma · Mac mini")
+
+
 def test_nothing_moves_when_it_needn_t_or_can_t() -> None:
     assert dispatch.pick("gemma", "gemma", "", machines(pc_busy=0), "same") is None  # (the PC is free)
     assert dispatch.pick("gemma", "gemma", "", machines(), "off") is None  # (switched off)

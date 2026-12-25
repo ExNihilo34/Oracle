@@ -163,6 +163,11 @@ final class AppModel {
     /// The project file whose text is shown over the chat (a file source was tapped).
     var viewingFile: FileRef? = nil
     private(set) var toast: ToastMessage? = nil
+    /// Reminders that came due and were not closed on any device yet, the oldest first.
+    private(set) var dueReminders: [OracleReminder] = []
+
+    /// Chats that wait for an answer and were put off here with "Later" (until they got it).
+    private var laterChats: Set<String> = []
 
     @ObservationIgnored private(set) var api: APIClient? = nil
     @ObservationIgnored private var started = false
@@ -170,6 +175,9 @@ final class AppModel {
     @ObservationIgnored private var pollTask: Task<Void, Never>? = nil
     @ObservationIgnored private var toastTask: Task<Void, Never>? = nil
     @ObservationIgnored private var watchTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var newsTask: Task<Void, Never>? = nil
+    /// Closed here, while the PC may still list them.
+    @ObservationIgnored private var closedReminders: Set<String> = []
     /// The automatic switch happens once per time the PC goes out of reach.
     @ObservationIgnored private var switchedThisOutage = false
 
@@ -305,6 +313,12 @@ final class AppModel {
             pcOutSince = nil
             pcReturned()
         }
+        if LiveNews.chatsChanged(from: previous, to: decoded) {
+            refreshSoon()
+        }
+        if LiveNews.remindersChanged(from: previous, to: decoded, showing: !dueReminders.isEmpty) {
+            Task { await loadDueReminders() }
+        }
         // The PC decides which model is current. An empty id means none is chosen any more
         // (the current one was deleted on the PC), so it must clear the choice here too.
         currentModelId = decoded.model.id
@@ -313,6 +327,60 @@ final class AppModel {
             Task { await loadModels() }
         }
         return true
+    }
+
+    /// Another device wrote in a chat, or a reply started or ended: the list and the open chat are
+    /// read at once instead of at the next poll. Several changes come together (a message, then its
+    /// reply), so they are read once.
+    private func refreshSoon() {
+        guard newsTask == nil else { return }
+        newsTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.newsTask = nil
+            await self.refreshChats()
+        }
+    }
+
+    // MARK: Reminders that came due
+
+    private func loadDueReminders() async {
+        guard let api, let state = try? await api.get(RemindersState.self, "/api/reminders"), phase == .main else { return }
+        let before = dueReminders.first?.id
+        dueReminders = KnowledgeRules.due(state.shown).filter { !closedReminders.contains($0.id) }
+        if let first = dueReminders.first, first.id != before {
+            UIAccessibility.post(notification: .announcement, argument: "Reminder: \(first.message)")
+        }
+    }
+
+    /// "Got it": closes the reminder on every device.
+    func closeReminder(_ reminder: OracleReminder) {
+        guard let api else { return }
+        closedReminders.insert(reminder.id)
+        dueReminders.removeAll { $0.id == reminder.id }
+        Task {
+            do {
+                try await api.call("POST", "/api/reminders/\(reminder.id)/seen")
+            } catch {
+                // Gone on another device meanwhile, or it comes back with the next change.
+                closedReminders.remove(reminder.id)
+            }
+        }
+    }
+
+    /// Chats whose reply waits for the person's answer, apart from the one on screen.
+    var waitingChats: [ChatSummary] {
+        LiveNews.waiting(chats, open: surface == .pc ? chat.chatId : nil, later: laterChats)
+    }
+
+    /// "Later": the notice goes away; the chat list still marks these chats.
+    func putOff(_ waiting: [ChatSummary]) {
+        laterChats.formUnion(waiting.map(\.id))
+    }
+
+    /// The chat a reminder was set in can be opened: it still exists and isn't on screen already.
+    func canOpenChat(of reminder: OracleReminder) -> Bool {
+        chats.contains(where: { $0.id == reminder.chatId }) && !(surface == .pc && chat.chatId == reminder.chatId)
     }
 
     // MARK: Pairing and signing out
@@ -394,6 +462,11 @@ final class AppModel {
         showPhoneModels = false
         pollTask?.cancel()
         pollTask = nil
+        newsTask?.cancel()
+        newsTask = nil
+        dueReminders = []
+        closedReminders = []
+        laterChats = []
         chat.detach()
         api?.invalidate()
         api = nil
@@ -480,6 +553,7 @@ final class AppModel {
         do {
             let list = try await api.get([ChatSummary].self, "/api/chats")
             chats = list.filter { !projects.hidesChat($0.id) }
+            laterChats.formIntersection(chats.filter(\.asking).map(\.id))
             chatsLoaded = true
             chatsError = nil
             chat.syncSummary(from: list)

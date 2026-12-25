@@ -54,7 +54,7 @@ a = Analysis(  # noqa: F821
     # compiled module and onnxruntime DLLs live in sherpa_onnx/lib.
     hiddenimports=["pystray._win32", "oracle.main", "oracle.app", "oracle.gateway", "oracle.remote",
                    "oracle.extract", "oracle.projects", "oracle.tools.files", "oracle.screen", "oracle.winscreen",
-                   "oracle.speech", *collect_submodules("sherpa_onnx"),
+                   "oracle.speech", "oracle.seal", *collect_submodules("sherpa_onnx"),
                    # Oracle 2.6: "Oracle.exe --run-code" runs a program a model wrote, which may
                    # import any of these parts of the standard library (oracle.coderun).
                    "oracle.coderun", *STDLIB_MODULES,

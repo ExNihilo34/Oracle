@@ -2638,6 +2638,41 @@ async def test_tool_loop_runs_against_the_mock(mock_router):
     assert stats["chat_errors"] == 2 and stats["tool_results_seen"] >= 6
 
 
+def log_of(model: str, port: int, *errors: str) -> str:
+    """What llama.cpp writes when it starts a process for a model, and that process ends with ``errors``."""
+    return "\n".join((f"204.00.246.155 I srv          load: spawning server instance with name={model} on port {port}",
+                      f"[{port}] 0.00.356.009 I srv    load_model: loading model '{model}'",
+                      *(f"[{port}] 0.00.459.525 E {line}" for line in errors),
+                      f"[{port}] 0.00.554.352 E srv  server_run_i: exiting due to model loading error"))
+
+
+@pytest.mark.parametrize(("line", "said"), [
+    ("llama_model_load: error loading model: check_tensor_dims: tensor 'per_layer_token_embd.weight' not found",
+     ("doesn't fit", "\u201cper_layer_token_embd.weight\u201d", "won't help")),
+    ("mtmd_init_from_file: error: load_hparams: unknown projector type: muse-glimmer-1.5",
+     ("pictures", "\u201cmuse-glimmer-1.5\u201d", "switch Images off")),
+    ("llama_model_load: error loading model: unknown model architecture: 'gemma9'", ("\u201cgemma9\u201d", "Update it")),
+    ("llama_model_load: error loading model: tensor 'blk.3.x' data is not within the file bounds, model is "
+     "corrupted or incomplete", ("damaged or incomplete", "download it again")),
+    ("llama_model_load: error loading model: done_getting_tensors: wrong number of tensors; expected 9, got 8",
+     ("\u201cwrong number of tensors\u201d",)),
+    ("alloc_tensor_range: failed to allocate CUDA0 buffer of size 9000000000", ("memory ran out", "smaller")),
+])
+def test_why_a_model_could_not_be_loaded_is_said(line: str, said: tuple[str, ...]) -> None:
+    found = llamasrv.load_failure(log_of("a/b:Q4", 5001, line, "srv    load_model: failed to load model, 'x'"), "a/b:Q4")
+    assert all(s in found for s in said) and "{" not in found
+
+
+def test_only_the_last_load_of_that_model_counts() -> None:
+    memory, broken = "ggml: failed to allocate buffer", "llama: invalid magic characters: 'abcd', expected 'GGUF'"
+    log = "\n".join((log_of("a", 1, memory), log_of("b", 2, memory), log_of("a", 3, broken), log_of("c", 33, memory)))
+    assert "damaged" in llamasrv.load_failure(log, "a") and "memory ran out" in llamasrv.load_failure(log, "b")
+    assert llamasrv.load_failure(log, "d") == llamasrv.load_failure("", "a") == ""
+    assert llamasrv.load_failure(log_of("a", 1, "something new"), "a") == ""
+    # What a chat makes the model's process write is no reason: only its error lines count.
+    assert llamasrv.load_failure(log_of("a", 1) + "\n[1] 0.01 I slot: prompt = invalid magic", "a") == ""
+
+
 def test_compute_error_and_too_big_are_said_plainly() -> None:
     """llama.cpp's "Compute error." (out of memory partway, 2026-12-20) gets a plain explanation;
     Oracle's own "too big to run" refusal (from another machine's gate) passes through as is."""

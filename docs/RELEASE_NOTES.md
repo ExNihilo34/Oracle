@@ -1,4 +1,80 @@
-# Oracle v3.8.1
+# Oracle v3.9.0
+
+**You can't miss a permission question any more, memory from your other machines arrives faster, and the
+Windows app (4.7.0) shows what Oracle knows about you.**
+
+## A question can't be missed
+
+* **Every device shows which chat waits for your answer:** in the list of chats, as a notice over whatever
+  chat you have open, and as a notification when no window is open. One tap opens the chat. The question
+  still waits for as long as it takes.
+* **Its buttons come into view.** With a long message or a small window they could be below the visible part
+  of the page. If you are reading further up, the page stays there and a button says **Your answer is needed**.
+* **Oracle knows when you said no.** It could answer that it still needed your permission, or ask in its own
+  words whether it may go ahead.
+
+## Auto
+
+* **Auto asks about more ways to send something out.** It already asked for the usual ones, such as curl, scp
+  or an upload with git. Now it also asks when a Python program, .NET, node or a less common command would
+  send a file to another computer. Requests to this computer itself and downloads still go through.
+
+## Lending memory
+
+* **A quicker seal between your machines.** What travels between two machines is still sealed so that nobody
+  else can read or change it, now with the method their processors have built in. Machines that both run
+  3.9.0 use it by themselves. A machine with an older Oracle still lends its memory as before.
+
+## Oracle for Windows 4.7.0
+
+* **The open chat follows your other devices.** A message, a reply or a permission question from your phone
+  now appears at once in the chat you have open. Before, you had to open the chat again to see it. Your
+  draft and your place in the text stay.
+* **Open another chat while Oracle still answers.** The reply goes on, and its chat follows it again when you
+  come back. A new chat, a project and the pages open the same way.
+* **A reminder that comes due appears in the app**, over whatever is open, until you choose **Got it**.
+  That closes it on all your devices.
+* **What Oracle knows** is a new window in the **"+"** menu:
+  * **Memory:** read, change and delete what Oracle remembers, and add your own notes.
+  * **Learning:** keep, pause, reword or undo the lessons it wrote for itself.
+  * **Reminders:** see what is waiting, and delete it.
+  * **Personality:** the words every model reads first.
+  Until now this was only on Oracle's page.
+* **Documents, pages and programs that Oracle writes** appear as a card in the chat. Open one to read it,
+  look at its earlier versions, copy it or save a copy. **Documents…** in the **"+"** menu lists them all.
+* **Phones and other devices** (**Ctrl+Shift+P**): show the code for a new phone, choose how phones reach this
+  PC, and see, rename or remove the ones that have access.
+* **Running programs** (**Ctrl+Shift+P**): see what Oracle left running, such as a small web server, and stop it.
+* **Models & tools** can now **unload the model**, for example to free the graphics card before a game, and
+  set its **context size**: how much of a chat it sees at once. While a reply is being written, both wait
+  for its end.
+* **Get models** (**Models & tools**, or **Ctrl+Shift+P**): download a recommended model or any other from
+  Hugging Face, see how far it is, continue one that stopped, and delete the ones you no longer need.
+
+## Oracle for iPhone
+
+* **The open chat and the chat list follow your other devices at once.** They used to look every 20 seconds,
+  and the open chat only when you came back to the app.
+* **A reminder that comes due appears in the app** until you tap **Got it**, which closes it on all your
+  devices.
+* **Documents.** A document, page or program that Oracle writes as something to keep is a card with its
+  title. Open it to read it, go through its versions, share or copy it. **Documents…** in a chat's menu
+  lists them.
+* **Settings → What Oracle knows:** the notes Oracle keeps about you, the lessons it wrote for itself and
+  your reminders. Read, add, change and delete them from the phone.
+
+## Also
+
+* **A slow reply from another machine no longer blames a graphics card.** Oracle now says that the
+  other machine may have been busy, or that the model doesn't fit in its own memory.
+* **When a model can't be loaded, Oracle says why.** It used to blame the memory even when the file was
+  damaged, didn't fit, or was too new for llama.cpp. Now it says which it is and what helps.
+* **Oracle no longer forgets to learn from a chat** when the model is unloaded or Oracle restarts, for
+  example for an update, before it got to it. It picks up where it was.
+* **PDF files that only forbid printing or copying are read.** Oracle used to say it couldn't open them.
+  A PDF that needs a password stays closed.
+
+# What came in 3.8.1
 
 **Oracle checks before it says something, carries on by itself when a model goes away, and shows a
 permission question in words you can read. The Windows app (4.6.1) can listen and speak, has the Council,
@@ -791,20 +867,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.8.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.9.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.8.1-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.9.0-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.8.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.9.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.8.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.9.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

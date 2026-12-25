@@ -286,6 +286,9 @@ _RULES: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
                    r"\b(?:vercel|netlify|firebase|fly|flyctl|wrangler|heroku|kubectl|terraform)\s+[^\n;&|]*\b(?:deploy|apply|release|publish)\b|"
                    r"\btailscale\s+(?:funnel|serve|file)\b", re.I),
         re.compile(_AT + r"(?:ngrok|cloudflared|localtunnel|lt)" + _END, re.I),
+        re.compile(r"\bstart-bitstransfer\b[^\n;|]*\s-transfertype\s+[\"']?upload|\bopenssl\s+s_client\b|"
+                   r"\baz\b[^\n;&|]*\s(?:upload|upload-batch|import|sync)(?=\s|$)|\bgcloud\s+storage\s+(?:cp|mv|rsync)\b|"
+                   r"\baws\s+s3api\s+(?:put|copy|upload)-", re.I),
         re.compile(r"\bdiscord(?:app)?\.com/api/webhooks|\bhooks\.slack\.com|\bapi\.telegram\.org", re.I))),
     ("remote", (
         re.compile(_AT + r"(?:ssh|psexec(?:64)?|winrs|mosh|enter-pssession|new-pssession)" + _END, re.I),
@@ -308,6 +311,19 @@ _CURL_SENDS = re.compile(r"\s(?:-[a-zA-Z]*[dFT](?=[\s\"'@={]|$)|-[a-zA-Z]*X\s*[\
                          r"--(?:data|form|json|upload-file|url-query)\b|--request[ =][\"']?(?!GET\b|HEAD\b|OPTIONS\b)[A-Za-z])")
 _IWR = re.compile(r"\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b([^\n;|]*)", re.I)
 _IWR_SENDS = re.compile(r"\s-(?:method\s+[\"']?(?!get\b|head\b)\w|infile\b|body\b|form\b)", re.I)
+# The other ways to a web address that send: .NET's own, httpie (``http POST ...``, ``http ... < file``), and a
+# connection the shell opens itself.
+_NET_SENDS = re.compile(r"\.(?:upload(?:file|data|string|values)(?:async|taskasync)?|(?:post|put|patch)(?:async|asjsonasync))\(([^\n]*)", re.I)
+_HTTPIE = re.compile(_AT + r"(?:https?|xhs?)\s([^\n;|&]*)", re.I)
+_HTTPIE_SENDS = re.compile(r"(?:^|\s)(?:post|put|patch|delete)\s|<|\s[\w.-]+(?::?=|@)|(?:^|\s)@", re.I)
+_DEV_TCP = re.compile(r"/dev/(?:tcp|udp)/([^/\s\"']+)", re.I)
+# What a file holds, or a command prints, as a part of a web address: ``.../?d=$(base64 notes.txt)``.
+_IN_ADDRESS = re.compile(r"https?://([^\s\"'/]*)[^\s\"']*(?:\$\(|`)\s*(?:cat|base64|head|tail|type|gc|get-content|xxd|od|gzip|tar|jq|sed|awk|"
+                         r"grep|openssl|python[\d.]*|\[convert\]|\[io\.file\])", re.I)
+# JavaScript: ``fetch("https://...", {method: "POST", ...})``, axios, and node's own request.
+_JS_SENDS = re.compile(r"\bfetch\(\s*[\"'`](https?://[^\s\"'`]*)[\"'`][^;]{0,400}?\bmethod\s*:\s*[\"'`](?!get|head)\w|"
+                       r"\baxios\.(?:post|put|patch|delete)\(\s*[\"'`](https?://[^\s\"'`]*)|"
+                       r"\brequest\(\s*[\"'`](https?://[^\s\"'`]*)[\"'`][^;]{0,400}?\bmethod\s*:\s*[\"'`](?!get|head)\w", re.I)
 _SAVED = re.compile(r"\s(?:-o|--output|-outfile|-O)[ =]+[\"']?([^\s\"';&|]+)", re.I)
 
 _REBUILT = re.compile(r"\b(?:rm|rimraf)\s+(?:-\w+\s+)*(?:[\"']?(?:\./)?(?:node_modules|__pycache__|\.pytest_cache|\.mypy_cache|"
@@ -333,15 +349,22 @@ def _only_looks(command: str) -> bool:
     return True
 
 
-def _sends_with_curl(command: str) -> bool:
-    for pattern, sends in ((_CURL, _CURL_SENDS), (_IWR, _IWR_SENDS)):
+def _stays_here(text: str) -> bool:
+    """A request to a server on this computer goes nowhere; Oracle's own is another rule."""
+    return bool(_LOCAL.search(text)) and all(_LOCAL.match(host) for host in _URL.findall(text))
+
+
+def _js_sends(code: str) -> bool:
+    return any(not _stays_here(next(filter(None, found.groups()), "")) for found in _JS_SENDS.finditer(code))
+
+
+def _sends_to_the_web(command: str) -> bool:
+    for pattern, sends in ((_CURL, _CURL_SENDS), (_IWR, _IWR_SENDS), (_HTTPIE, _HTTPIE_SENDS), (_NET_SENDS, None)):
         for found in pattern.finditer(command):
-            if sends.search(found.group(1)):
-                hosts = _URL.findall(found.group(1))
-                # (A request to a server on this computer goes nowhere; Oracle's own is another rule.)
-                if not (_LOCAL.search(found.group(1)) and all(_LOCAL.match(host) for host in hosts)):
-                    return True
-    return False
+            if (sends is None or sends.search(found.group(1))) and not _stays_here(found.group(1)):
+                return True
+    return (any(not _LOCAL.fullmatch(found.group(1)) for found in _DEV_TCP.finditer(command)) or
+            any(not _LOCAL.match(found.group(1)) for found in _IN_ADDRESS.finditer(command)) or _js_sends(command))
 
 
 def _runs_a_download(command: str) -> bool:
@@ -368,7 +391,7 @@ def _shell(text: str) -> str:
             return risk
         if risk == "unreadable" and _COMPUTED.search(text) and _PIECES.search(text):
             return risk
-        if risk == "stops" and _sends_with_curl(text):
+        if risk == "stops" and _sends_to_the_web(text):
             return "sends"
     if _INLINE_PYTHON.search(text):
         return next((risk for risk, pattern in _PYTHON_RULES if pattern.search(text)), "")
@@ -420,8 +443,8 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
             risk = _python(found.text)
         elif ending in starts.SHELL:
             risk = _shell(found.text)
-        elif ending in starts.OTHER and _NODE_RISK.search(found.text):
-            risk = "delete"
+        elif ending in starts.OTHER:
+            risk = "delete" if _NODE_RISK.search(found.text) else "sends" if _js_sends(found.text) else ""
     if loose and (about or _ABOUT.search(text) or _ABOUT.search(here)):
         return "money"
     return "hidden" if hidden else risk
@@ -479,6 +502,59 @@ _POSTS = re.compile(r"\b(?:requests|httpx|session|client|aiohttp)\.(?:post|put|p
 _STARTS_PROGRAMS = re.compile(r"\bsubprocess\b|\bfrom\s+os\s+import\s[^\n]*\b(?:system|popen|exec\w*|spawn\w*|startfile)\b|\bos\.(?:system|popen|exec\w*|spawn\w*|startfile)\b|\bpty\.spawn\b|\bcreate_subprocess")
 
 
+# Python's own library, which every program has: urllib with something to send, http.client, a socket.
+_OWN_SENDS = re.compile(r"\burlopen\b|\bRequest\(|\.request\(|\.putrequest\(|\.sendto\(|\.connect(?:_ex)?\(|\bcreate_connection\(")
+_CHANGES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _own_library_sends(code: str) -> bool:
+    if not _OWN_SENDS.search(code):
+        return False
+    try:
+        nodes = list(ast.walk(ast.parse(code)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return bool(re.search(r"\bdata\s*=\s*(?!None\b)|\.request\(\s*[\"'](?:POST|PUT|PATCH|DELETE)|\.send(?:all|to|file)?\(", code)) \
+            and not _stays_here(code)
+    calls = [(n, n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")) for n in nodes if isinstance(n, ast.Call)]
+    # (The address may stand in a line of its own: every one the program names counts.)
+    hosts = [host for node, name in calls for host in _hosts(node, name)]
+    here = _stays_here(" ".join([code, *hosts])) and all(_LOCAL.match(host) for host in hosts)
+    web = "urllib" in code
+    talks = "socket" in code and any(isinstance(n, ast.Attribute) and n.attr in ("send", "sendall", "sendfile", "sendmsg", "makefile") for n in nodes)
+    for node, name in calls:
+        if name in ("urlopen", "Request"):
+            body = next((k.value for k in node.keywords if k.arg == "data"), node.args[1] if len(node.args) > 1 else None)
+            sends = body is not None and not (isinstance(body, ast.Constant) and body.value is None)
+            # (or what a file holds, as a part of the address)
+            sends = web and (sends or any(isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("open", "read_text", "read_bytes")
+                                          for a in node.args[:1] for n in ast.walk(a)))
+        elif name in ("request", "putrequest"):
+            first = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
+            sends = isinstance(first, str) and first.upper() in _CHANGES
+        else:  # (a database's connect is none of these)
+            sends = name == "sendto" or (talks and (name == "create_connection" or name in ("connect", "connect_ex") and _names_a_place(node)))
+        if sends and not here:
+            return True
+    return False
+
+
+def _names_a_place(node: ast.Call) -> bool:
+    """``s.connect((host, port))``, or an address from somewhere else; not ``sqlite3.connect("a.db")``."""
+    return bool(node.args) and isinstance(node.args[0], (ast.Tuple, ast.Name, ast.Attribute)) and \
+        getattr(getattr(node.func, "value", None), "id", "") not in ("sqlite3", "duckdb", "psycopg", "psycopg2", "pymysql")
+
+
+def _hosts(node: ast.Call, name: str) -> list[str]:
+    """The computers a call names without ``https://`` in front."""
+    if name in ("HTTPConnection", "HTTPSConnection"):
+        found = node.args[:1]
+    elif name in ("connect", "connect_ex", "create_connection", "sendto"):
+        found = [arg.elts[0] for arg in node.args if isinstance(arg, ast.Tuple) and len(arg.elts) == 2]
+    else:
+        return []
+    return [n.value for n in found if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+
 def _python(code: str) -> str:
     """The risk of a Python program, money aside."""
     for risk, pattern in _PYTHON_RULES:
@@ -487,6 +563,8 @@ def _python(code: str) -> str:
     for found in _POSTS.finditer(code):
         if not _LOCAL.search(found.group(1) or ""):
             return "sends"
+    if _own_library_sends(code):
+        return "sends"
     if _STARTS_PROGRAMS.search(code):
         return _shell("\n".join(starts.strings(code)))
     return ""

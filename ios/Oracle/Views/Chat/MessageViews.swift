@@ -323,7 +323,7 @@ struct AssistantMessage: View {
                 ThinkingView(message: message)
             }
             if !message.content.isEmpty {
-                MarkdownView(text: message.content, allowed: row.allowedLinks)
+                ReplyTextView(message: message, allowed: row.allowedLinks)
             }
             if message.pending {
                 WaitingIndicator(message: message, showLoading: message.content.isEmpty && message.reasoning.isEmpty && message.steps.isEmpty)

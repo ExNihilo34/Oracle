@@ -72,6 +72,24 @@ change (synchronized folders); a new target or folder outside them needs the sam
 * **Settings sheet**: server address, signed-in device name, Sign out (calls `/api/logout`,
   clears Keychain; if the PC can't be reached, the Connect screen says to remove the iPhone on
   the PC), model list with Unload, About (version).
+* **Documents** a reply wrote (`message.artifacts`, `/api/artifacts`): a card in place of the code, and a
+  view with the versions, Share, Copy, "Show as text" and Delete; "Documents…" in a chat's menu lists
+  them. Found in the text by the rules in `Networking/ArtifactModels.swift`, which
+  `tests/fixtures/artifact_cases.json` holds to the PC's. A page is shown as its code, never run. Where
+  the PC's note and the text don't agree, the code stays.
+* **Live news** (`App/LiveNews.swift`): when `Status.chats` changes, the chat list is read again within
+  a second, and the open chat when the list has a later `updatedAt` for it (never while a reply is
+  written or typed out on screen). The poll every 20 seconds stays as a net. When `Status.reminders`
+  has `unseen` ones, `GET /api/reminders` is read and the oldest is shown over the chat
+  (`Views/Main/ReminderNotice.swift`) until "Got it" (`POST /api/reminders/{id}/seen`) on any device.
+  A chat whose reply waits for an answer (`ChatSummary.asking`, Oracle 3.9) is marked in the lists
+  and, while it isn't the open one, gets a notice in the same place ("Open chat", "Later").
+* **What Oracle knows** (Settings; hidden for a PC that lists none of `memory`, `lessons`, `ownTools`):
+  the notes Oracle keeps (read, add, change, delete), its lessons (keep, pause, resume, add, delete)
+  and the reminders (see, delete). A note is read again before it is saved: what Oracle learned
+  meanwhile is never saved over. The switches and the personality are settings of the PC, which a
+  phone may not change. Rules in `Networking/KnowledgeModels.swift`, the same as in the web app and on
+  Windows.
 * **Look** (top priority: it must feel like a polished, professional App Store app, as calm and
   precise as the Claude app): use the exact design tokens and brand rules from
   docs/dev/WEB_UI.md ("Design tokens", "Brand") via a `Theme` enum of `Color(hex:)` constants;

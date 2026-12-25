@@ -457,14 +457,14 @@ async def test_files_waiting_when_oracle_stopped_are_read_at_the_next_start(tmp_
 async def test_reading_with_the_real_child_process(tmp_path):
     store = ProjectStore(tmp_path, free_bytes=lambda _p: LOTS)
     made = store.create("A")
-    for name in ("report.pdf", "deck.pptx", "aes_owner_only.pdf"):
+    for name in ("report.pdf", "deck.pptx", "rc4_password.pdf"):
         await store.add_file(made["id"], name, (FIXTURES / name).read_bytes(), added_by="pc")
     await store.wait_idle()
     files = {f["name"]: f for f in store.get(made["id"])["files"]}
     assert files["report.pdf"]["status"] == "ready" and files["report.pdf"]["pages"] == 3
     assert files["deck.pptx"]["status"] == "ready" and files["deck.pptx"]["kind"] == "pptx"
-    assert files["aes_owner_only.pdf"]["status"] == "failed"
-    assert files["aes_owner_only.pdf"]["note"] == extract.MSG_PROTECTED_PDF
+    assert files["rc4_password.pdf"]["status"] == "failed"
+    assert files["rc4_password.pdf"]["note"] == extract.MSG_PROTECTED_PDF
     await store.shutdown()
 
 

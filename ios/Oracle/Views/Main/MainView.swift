@@ -77,6 +77,7 @@ struct MainView: View {
                 Text("“\(ref.title)” will be deleted from your PC and all your devices.")
             }
         }
+        .modifier(ReminderHost())
         // Sheets show the toast themselves (they cover this screen), so it is hidden here meanwhile.
         .modifier(ToastHost(topPadding: 52, isActive: !app.sheetShown))
         .task {

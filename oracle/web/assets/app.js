@@ -20,6 +20,7 @@ import { initFolderUI } from './ui/workfolders.js';
 import { initReachUI } from './ui/reach.js';
 import { initApprovals } from './ui/approvals.js';
 import { initReminders } from './ui/reminders.js';
+import { initAsking } from './ui/asking.js';
 import { coverShown, rememberAppWindow, isAppWindow } from './ui/screenstate.js';
 import { mountArtifactPanel } from './ui/artifacts.js';
 import { initUpdateNotices, reloadSafe, updateInstalling } from './ui/updates.js';
@@ -601,6 +602,7 @@ function buildShell() {
     initReachUI();
     initApprovals();
     initReminders();
+    initAsking();
     initUpdateNotices({
       on, state, toast, navigate, storage,
       // Oracle was updated while this page was open: load the new page at once, unless that would

@@ -272,6 +272,9 @@ async def test_machines_are_chosen_by_name_and_a_closed_one_says_how_to_open_it(
     assert "Run commands here" in (await tool.run({"command": "echo", "machine": "Laptop"}, me.ctx)).text
     assert (await tool.run({"command": "echo", "machine": "Fridge"}, me.ctx)).invalid
     assert tool.describe({"command": "echo a", "machine": "Mac mini"}, True) == ("Ran a command on Mac mini", "echo a")
+    # The title says what the code box below it says: ">>" and quotes too.
+    assert tool.describe({"command": '\n  echo "a [b]"  >> {x}.txt\nls'}, True)[1] == 'echo "a [b]" >> {x}.txt'
+    assert tool.describe({"command": "echo <|im_end|>\u202e"}, True)[1] == "echo < |im_end| >"
 
 
 # -- on another machine -------------------------------------------------------------------------

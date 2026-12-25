@@ -119,7 +119,8 @@ Test hooks (mock only):
 * ``MOCKLLAMA_STRICT=1``: refuse command-line flags and preset keys this mock doesn't know (llama.cpp
   b12939 knows them all, but this catches typos and flags Oracle should not rely on): the process
   exits with code 1 like llama-server given a bad argument or a bad preset file.
-* Prompt keywords: ``mock:long`` (long reply), ``mock:error`` (error event mid-stream),
+* Prompt keywords: ``mock:long`` (long reply), ``mock:artifact <word>`` (a list with that word and a
+  page, written as artifacts), ``mock:error`` (error event mid-stream),
   ``mock:drop`` (the stream ends without ``[DONE]``).
 * ``GET /mock/stats`` (needs the key): counters such as ``chat_cancelled``, ``tool_calls_emitted``,
   ``tool_results_seen``, ``requests_with_tools``, ``tokenize_calls``, ``count_calls``, ``wakes`` and
@@ -1908,6 +1909,9 @@ def compose_reply(prompt: str, model_id: str, *, think: bool) -> tuple[str, str]
     if "table" in p:
         parts += ["| Model | Speed | Notes |", "| --- | ---: | --- |", "| tiny-mock | 40 words/s | always there |",
                   f"| {model_id} | fast | this one |", ""]
+    if made := re.search(r"mock:artifact\s+(\w+)", p):
+        parts += ["Artifact: Packing list", "```markdown", "# Packing list", f"- {made[1]}", "```", "",
+                  "Artifact: Page", "```html", "<h1>Camping</h1>", "```", ""]
     if "mock:long" in p:
         para = ("The quick brown fox jumps over the lazy dog while the mock server keeps writing, one word at a "
                 "time, so that long replies, scrolling and the stop button can all be tested properly.")

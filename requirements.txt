@@ -5,6 +5,7 @@ segno>=1.6
 pypdf>=6.0
 truststore>=0.10
 tzdata>=2024.1  # the world's time zones, for programs a model runs (Windows has no zone files of its own)
+cryptography>=42.0  # AES-256-GCM: the quick seal between two machines (without it the older one is used)
 sherpa-onnx>=1.13.8  # Oracle's voice; the lock file keeps it on 1.13.x (2.0.x lacks what the voices need)
 pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"  # Mac: menu bar icon, screen control (Quartz + AppKit)
 pyobjc-framework-ApplicationServices>=10.0; sys_platform == "darwin"  # Mac: screen control (Accessibility)

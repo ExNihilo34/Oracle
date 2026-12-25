@@ -20,6 +20,13 @@ enum Features {
     static let context = "context"
     /// Ask or Auto for what a reply asks before it does (Oracle 3.7).
     static let approvals = "approvals"
+    /// What Oracle remembers (2.1), the lessons it wrote for itself (2.7), and its own tools, which
+    /// include reminders (2.6).
+    static let memory = "memory"
+    static let lessons = "lessons"
+    static let ownTools = "ownTools"
+    /// Documents, pages and programs a reply wrote as something to keep (2.1).
+    static let artifacts = "artifacts"
 
     static func has(_ feature: String, in status: OracleStatus?) -> Bool {
         status?.features.contains(feature) ?? false

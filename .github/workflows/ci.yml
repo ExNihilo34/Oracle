@@ -334,6 +334,8 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:8690/ >/dev/null
+          # The quick seal between two machines needs its library inside the app (oracle/seal.py).
+          curl -fsS http://127.0.0.1:8690/api/machines | python -c "import json, sys; assert json.load(sys.stdin)['this']['quickSeal'] is True, 'no quick seal in this build'"
           kill "$pid"
       # The zip is what Oracle.app downloads to update itself (oracle/selfupdate.py); its top
       # folder must be Oracle.app.

@@ -281,6 +281,14 @@ def check_hardware(c: Client) -> dict:
     return {"cpu": cpu.strip(), "ramGB": round(ram / 2**30, 1), "backend": hw.get("recommendedBackend", "")}
 
 
+def check_quick_seal(c: Client) -> dict:
+    """The library behind the quick seal between two machines (oracle.seal) must be inside the
+    built app and work: without it Oracle says nothing and quietly uses the slower one."""
+    if c.ok("GET", "/api/machines")["this"].get("quickSeal") is not True:
+        raise Fail("GET /api/machines: no quick seal (AES-256-GCM) in this build")
+    return {"seal": "AES-256-GCM"}
+
+
 def _real(path: str) -> str:
     """One spelling for a path (Windows: long names, one letter case)."""
     return os.path.normcase(os.path.realpath(path))
@@ -1533,6 +1541,7 @@ def run(args: argparse.Namespace) -> dict:
         wait_until(lambda: c.ok("GET", "/api/status")["server"].get("state") == "running", 120, "llama-server")
         step("server running")
         step("hardware detected", **check_hardware(c))
+        step("quick seal between machines", **check_quick_seal(c))
         if not args.exe:  # (Oracle's own code from this source tree: the built app's is the same)
             step("rpc-server lends this PC to other machines", **check_rpc_server(home))
         step("Oracle's own update check", **check_app_update(c))

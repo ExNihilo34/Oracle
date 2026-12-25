@@ -831,6 +831,7 @@ class ChatSummary(TypedDict, total=False):
     updatedAt: str
     preview: str
     generating: bool
+    asking: bool  # the reply waits for the person's answer (Oracle 3.9; only there while it does)
     messages: int
     starred: bool
     projectId: str  # absent = no project

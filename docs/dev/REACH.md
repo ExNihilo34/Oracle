@@ -86,4 +86,6 @@ the gateway serve them to the person's other devices.
 ## Limits
 
 * The native iPhone and Android apps don't draw the screen answers or the new menu rows.
-* Not tried on real machines yet.
+* Tried on real machines with 3.8.0 (December 2026): a chat on a Windows PC ran commands on a Mac through
+  the tunnel, in Ask, Auto and Bypass. The folders and the screen of another machine: only on one
+  computer so far.

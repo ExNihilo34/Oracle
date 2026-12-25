@@ -431,6 +431,50 @@ async def test_the_model_finds_an_earlier_chat_and_saves_a_note(make_app, tmp_pa
         await watch.__aexit__(None, None, None)
 
 
+async def test_a_question_nobody_sees_is_also_told_as_a_notification(make_app, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(app_mod.chats_mod, "ASKING_AFTER", 0.05)
+    app, sent, watch = await _ready(make_app, tmp_path, codeRun=True)
+    app.tray = Tray()
+    try:
+        chat = await app.create_chat()
+        await app.chat_store.patch_async(chat["id"], lambda c: c.update(title="Sums") or True)
+
+        async def asked() -> dict:
+            for _ in range(400):
+                if [c["id"] for c in await app.chats() if c.get("asking")] == [chat["id"]]:
+                    break
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.05)
+            (step,) = [s for s in (await app.get_chat(chat["id"]))["messages"][-1]["steps"] if s["status"] == "waiting"]
+            return step
+
+        async def run() -> None:
+            await app.send_message(chat["id"], 'mock:tool run_python {"code": "print(17 * 23)"}')
+
+        await run()
+        step = await asked()
+        note = (app_mod.ASKING_TITLE, "“Sums” waits until you allow or refuse its next step.")
+        assert app.tray.told == [note], "nobody has this chat open"
+        await app.answer_step(chat["id"], step["id"], "deny", step["askId"])
+        await reply_of(app, chat["id"])
+        assert not any(c.get("asking") for c in await app.chats()) and not app._ask_notes
+
+        # Somebody has the chat open: they get a minute first, and an answer calls the note off.
+        app._reply_asks(chat["id"], True, True)
+        assert list(app._ask_notes) == [chat["id"]] and len(app.tray.told) == 1
+        app._reply_asks(chat["id"], False, True)
+        assert not app._ask_notes
+        monkeypatch.setattr(app_mod, "ASKING_NOTE_SECONDS", 0.05)
+        app._reply_asks(chat["id"], True, True)
+        await asyncio.sleep(0.2)
+        assert app.tray.told == [note, note] and not app._ask_notes
+        app._reply_asks("0" * 12, True, False)  # (a chat that was deleted meanwhile)
+        await asyncio.sleep(0.05)
+        assert len(app.tray.told) == 2
+    finally:
+        await watch.__aexit__(None, None, None)
+
+
 async def test_a_program_runs_only_after_the_person_says_yes(make_app, tmp_path) -> None:
     app, sent, watch = await _ready(make_app, tmp_path, codeRun=True)
     try:

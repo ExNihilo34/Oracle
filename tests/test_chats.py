@@ -1542,6 +1542,61 @@ async def follow(mgr: ChatManager, chat_id: str) -> asyncio.Task:
     return task
 
 
+async def test_the_chat_list_says_which_reply_waits_for_an_answer(store: ChatStore, make_tool_manager: Any,
+                                                                  monkeypatch: Any) -> None:
+    """A question never runs out, so nobody may miss it: a chat whose reply has waited a moment says so
+    in the list of chats (and the list's number changes, so every device reads it again)."""
+    monkeypatch.setattr(chats, "ASKING_AFTER", 0.05)
+    answers: list[asyncio.Future] = []
+
+    async def ask(ctx: ToolContext, **more: Any) -> None:
+        ctx.update_step(status="waiting", ask="Run this?", askId=f"q{len(answers)}", **more)
+        answers.append(asyncio.get_running_loop().create_future())
+        await answers[-1]
+        ctx.update_step(status="running", ask="", askId="")
+
+    class Asks(EchoTool):
+        async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+            await ask(ctx)
+            await ask(ctx)
+            return ToolResult(text="Done.")
+
+    told: list[tuple[str, bool, bool]] = []
+    comp = Scripted(turn(calls=[tool_call()]), turn("Finished."), turn(calls=[tool_call()]))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(Asks())),
+                            on_asking=lambda *a: told.append(a))
+    chat, other = store.create(), store.create()
+
+    def asking() -> list[str]:
+        assert all(c.get("asking") in (True, None) for c in store.list())
+        return [c["id"] for c in store.list() if c.get("asking")]
+
+    await mgr.send(chat["id"], "Go on")
+    await wait_until(lambda: len(answers) == 1)
+    assert asking() == [], "most questions are answered at once: the list doesn't flicker for them"
+    before = store.version
+    await wait_until(lambda: asking() == [chat["id"]])
+    assert store.version == before + 1 and other["id"] not in asking()
+    assert told == [(chat["id"], True, False)], "nobody has the chat open"
+    reader = await follow(mgr, chat["id"])
+
+    answers[0].set_result(None)
+    await wait_until(lambda: len(answers) == 2)
+    assert asking() == [], "it was answered; the next question has its own moment"
+    await wait_until(lambda: asking() == [chat["id"]])
+    answers[1].set_result(None)
+    await reader
+    assert asking() == [] and told[1:] == [(chat["id"], False, True), (chat["id"], True, True), (chat["id"], False, True)]
+
+    # A reply that is stopped while it asks leaves nothing behind.
+    await mgr.send(chat["id"], "Again")
+    await wait_until(lambda: len(answers) == 3)
+    await wait_until(lambda: asking() == [chat["id"]])
+    await mgr.stop(chat["id"])
+    await wait_until(lambda: chat["id"] not in mgr._gens)
+    assert asking() == [] and "asking" not in read_file(store, chat["id"])
+
+
 async def test_reply_with_a_tool_keeps_steps_sources_notices_and_summary(store: ChatStore,
                                                                         make_tool_manager: Any) -> None:
     tool = EchoTool(result=ToolResult(text="1. Router mode - example.org", summary="1 result", sources=[dict(PAGE)]),
@@ -2563,6 +2618,31 @@ async def test_slow_model_is_pointed_out_once_and_its_speed_caps_thinking(store:
     # The second reply knew the speed: its thinking was capped to fit in the time left.
     extra = comp.requests[-1]["extra"]
     assert 0 < extra["thinking_budget_tokens"] <= int(3.3 * 900 * 0.5)
+
+
+async def test_a_slow_reply_from_another_machine_does_not_blame_a_graphics_card(store: ChatStore,
+                                                                               make_tool_manager: Any) -> None:
+    """The model of a Mac was called too big for "your graphics card". And a reply that only went to a
+    free machine because its own was busy says nothing about a model the person didn't choose."""
+    away = ("gemma@e40f14880bbc", "Gemma · MacBook Air")
+    comp = Scripted(turn("Hi.", completionTokens=100, tokensPerSecond=3.1))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())), model=away)
+    chat = store.create()
+    await mgr.send(chat["id"], "One")
+    await finish(mgr, chat["id"])
+    told = store.get(chat["id"])["messages"][-1]["notices"]
+    assert told == [chats.SLOW_ELSEWHERE.format(model=away[1], speed="3.1")] and "graphics" not in told[0]
+
+    async def route(model_id: str, pictures: bool) -> tuple[str, str, str]:
+        return away[0], away[1], "The PC was busy."
+
+    comp = Scripted(turn("Hi.", completionTokens=100, tokensPerSecond=3.1))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())), route=route)
+    chat = store.create()
+    await mgr.send(chat["id"], "One")
+    await finish(mgr, chat["id"])
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["modelId"] == away[0] and last["notices"] == ["The PC was busy."]
 
 
 async def test_a_fast_model_is_left_alone(store: ChatStore, make_tool_manager: Any) -> None:

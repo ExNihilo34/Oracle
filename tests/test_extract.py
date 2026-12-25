@@ -205,9 +205,34 @@ def test_a_scanned_pdf_has_no_text():
     assert MSG_SCAN == "No text found. This PDF is probably a scan, which Oracle can't read yet."
 
 
-@pytest.mark.parametrize("name", ["aes_owner_only.pdf", "rc4_password.pdf"])
-def test_protected_pdfs_get_the_protected_sentence(name):
-    found = _read(name)
+def _aes() -> bool:
+    """pypdf opens AES with the ``cryptography`` package (Oracle 3.9 brings it for oracle.seal)."""
+    try:
+        import cryptography  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def test_a_pdf_that_only_forbids_changes_is_read(tmp_path):
+    """Many bills and contracts open without a password and only forbid printing or changing."""
+    found = _read("aes_owner_only.pdf")
+    if not _aes():
+        assert found == extract.Extracted("", 0, False, "failed", MSG_PROTECTED_PDF)
+        return
+    assert found == _read("report.pdf") and found.status == "ready"
+    from pypdf import PdfReader, PdfWriter
+
+    for algorithm in ("AES-128", "AES-256"):  # one that asks for a password when it is opened stays closed
+        writer = PdfWriter(clone_from=PdfReader(FIXTURES / "report.pdf"))
+        writer.encrypt(user_password="secret", owner_password="owner", algorithm=algorithm)
+        path = tmp_path / f"{algorithm}.pdf"
+        writer.write(path)
+        assert extract_file(path, "pdf") == extract.Extracted("", 0, False, "failed", MSG_PROTECTED_PDF)
+
+
+def test_protected_pdfs_get_the_protected_sentence():
+    found = _read("rc4_password.pdf")
     assert found == extract.Extracted("", 0, False, "failed", MSG_PROTECTED_PDF)
     assert MSG_PROTECTED_PDF == ("This PDF is protected. Open it and use Print → Save as PDF to make a copy Oracle "
                                  "can read.")

@@ -228,8 +228,8 @@ from oracle import risks  # noqa: E402
 from oracle.autopilot import MODES, Autopilot  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.8.1"
-PREVIEW_NEXT_VERSION = "3.8.2"  # the newer release the preview's update check "finds"
+VERSION = "3.9.0"
+PREVIEW_NEXT_VERSION = "3.9.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -3984,6 +3984,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
                     break
             out.append({"id": c["id"], "title": c["title"], "updatedAt": c["updatedAt"], "preview": preview,
                         "generating": c["id"] in self.tasks, "messages": len(c["messages"]), "starred": c["starred"]})
+            if any(cid == c["id"] for cid, _step in self.folder_answers):
+                out[-1]["asking"] = True  # (its reply waits for an answer)
             if c.get("projectId") in self.projects:
                 out[-1]["projectId"] = c["projectId"]
                 if c.get("kind"):  # the project's own chat, or one of its threads

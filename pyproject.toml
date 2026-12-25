@@ -1,6 +1,6 @@
 [project]
 name = "oracle-local-ai"
-version = "3.8.1"
+version = "3.9.0"
 description = "Oracle: a private, local AI app for llama.cpp on Windows and macOS that joins your computers, with an iPhone companion."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,6 +12,7 @@ dependencies = [
   "pypdf>=6.0",
   "truststore>=0.10",
   "tzdata>=2024.1",
+  "cryptography>=42.0",
   "sherpa-onnx>=1.13.8",
   'pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"',
   'pyobjc-framework-ApplicationServices>=10.0; sys_platform == "darwin"',

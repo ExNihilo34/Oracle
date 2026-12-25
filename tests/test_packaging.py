@@ -1067,6 +1067,19 @@ def test_ci_names_the_release_files_after_the_app_version():
     assert "dist/Oracle-v${{ steps.ver.outputs.version }}-portable.zip" in text
 
 
+def test_the_quick_seal_is_pinned_and_bundled():
+    """AES-256-GCM between two machines (oracle.seal): without its library in the built app Oracle
+    would quietly use the slower seal, so the build is asked whether it has it."""
+    assert {"cryptography", "cffi", "pycparser"} <= set(_locked())
+    assert any(r.startswith("cryptography>=") for r in _requirements("requirements.txt"))
+    for name in ("oracle.spec", "oracle-mac.spec"):
+        spec = (ROOT / "packaging" / name).read_text(encoding="utf-8")
+        assert '"oracle.seal"' in spec
+        assert "cryptography" not in re.search(r"excludes=\[(.*?)\]", spec, re.S).group(1)
+    assert "['this']['quickSeal'] is True" in _ci_text()  # the Mac app
+    assert "check_quick_seal(c)" in (ROOT / "tools" / "e2e_real.py").read_text(encoding="utf-8")  # Oracle.exe
+
+
 def test_oracles_voice_is_pinned_and_bundled():
     """Oracle's voice (oracle.speech) runs sherpa-onnx in "Oracle.exe --speak-worker": the
     package, its compiled module and onnxruntime's DLLs must be inside Oracle.exe, and the
