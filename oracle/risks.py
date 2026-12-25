@@ -515,26 +515,44 @@ def _own_library_sends(code: str) -> bool:
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return bool(re.search(r"\bdata\s*=\s*(?!None\b)|\.request\(\s*[\"'](?:POST|PUT|PATCH|DELETE)|\.send(?:all|to|file)?\(", code)) \
             and not _stays_here(code)
-    here = _stays_here(code)  # (the address may stand in a line of its own)
-    talks = any(isinstance(n, ast.Attribute) and n.attr in ("send", "sendall", "sendfile", "sendmsg", "makefile") for n in nodes)
-    for node in nodes:
-        if not isinstance(node, ast.Call):
-            continue
-        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-        first = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
-        body = next((k.value for k in node.keywords if k.arg == "data"), node.args[1] if len(node.args) > 1 else None)
+    calls = [(n, n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")) for n in nodes if isinstance(n, ast.Call)]
+    # (The address may stand in a line of its own: every one the program names counts.)
+    hosts = [host for node, name in calls for host in _hosts(node, name)]
+    here = _stays_here(" ".join([code, *hosts])) and all(_LOCAL.match(host) for host in hosts)
+    web = "urllib" in code
+    talks = "socket" in code and any(isinstance(n, ast.Attribute) and n.attr in ("send", "sendall", "sendfile", "sendmsg", "makefile") for n in nodes)
+    for node, name in calls:
         if name in ("urlopen", "Request"):
+            body = next((k.value for k in node.keywords if k.arg == "data"), node.args[1] if len(node.args) > 1 else None)
             sends = body is not None and not (isinstance(body, ast.Constant) and body.value is None)
             # (or what a file holds, as a part of the address)
-            sends = sends or any(isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("open", "read_text", "read_bytes")
-                                 for a in node.args[:1] for n in ast.walk(a))
+            sends = web and (sends or any(isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("open", "read_text", "read_bytes")
+                                          for a in node.args[:1] for n in ast.walk(a)))
         elif name in ("request", "putrequest"):
+            first = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
             sends = isinstance(first, str) and first.upper() in _CHANGES
-        else:
-            sends = name == "sendto" or (talks and name in ("connect", "connect_ex", "create_connection"))
+        else:  # (a database's connect is none of these)
+            sends = name == "sendto" or (talks and (name == "create_connection" or name in ("connect", "connect_ex") and _names_a_place(node)))
         if sends and not here:
             return True
     return False
+
+
+def _names_a_place(node: ast.Call) -> bool:
+    """``s.connect((host, port))``, or an address from somewhere else; not ``sqlite3.connect("a.db")``."""
+    return bool(node.args) and isinstance(node.args[0], (ast.Tuple, ast.Name, ast.Attribute)) and \
+        getattr(getattr(node.func, "value", None), "id", "") not in ("sqlite3", "duckdb", "psycopg", "psycopg2", "pymysql")
+
+
+def _hosts(node: ast.Call, name: str) -> list[str]:
+    """The computers a call names without ``https://`` in front."""
+    if name in ("HTTPConnection", "HTTPSConnection"):
+        found = node.args[:1]
+    elif name in ("connect", "connect_ex", "create_connection", "sendto"):
+        found = [arg.elts[0] for arg in node.args if isinstance(arg, ast.Tuple) and len(arg.elts) == 2]
+    else:
+        return []
+    return [n.value for n in found if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
 def _python(code: str) -> str:
