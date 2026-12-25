@@ -227,8 +227,8 @@ from oracle import persona as persona_mod  # noqa: E402
 from oracle.autopilot import Autopilot  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.7.0"
-PREVIEW_NEXT_VERSION = "3.7.1"  # the newer release the preview's update check "finds"
+VERSION = "3.7.1"
+PREVIEW_NEXT_VERSION = "3.7.2"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.

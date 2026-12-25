@@ -1,4 +1,15 @@
-# Oracle v3.7.0
+# Oracle v3.7.1
+
+**Two small repairs, found while 3.7.0 was installed on real machines.**
+
+* **Mac: ending Oracle from outside no longer leaves its engine running.** When another program or a
+  `kill` in the Terminal ended Oracle, llama.cpp stayed behind with the model still in memory, and the
+  next Oracle had to use another port. Now that closes Oracle the way **Quit** does. (Force Quit still
+  ends it at once.)
+* **Windows: an update leaves your "Oracle" shortcuts alone** when they open the native Windows app.
+  Installing 3.7.0 pointed the one in the Start menu back at the service.
+
+# What came in 3.7.0
 
 **Let Oracle do small things without asking, see that it is working, and read replies that write
 themselves out letter by letter. The Mac, the iPhone and the new Windows app (4.5.0) now do all of it
@@ -672,20 +683,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.7.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.7.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.7.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.7.1-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.7.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.7.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.7.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.7.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →
