@@ -24,6 +24,10 @@ and manages a project's files.**
   can't answer. Oracle says which machine it was, unloads the model and loads it again when the machine is
   back.
 
+* **A model that ran out of memory once no longer stays broken.** It looked loaded but answered every
+  message with "Compute error" until you loaded it again. Now Oracle does that by itself and finishes the
+  reply. If the memory runs out again right away, it says so instead of trying forever.
+
 ## Permission questions you can read
 
 * **A question is always shown.** Some requests came up as "cannot be shown safely", with nothing to decide

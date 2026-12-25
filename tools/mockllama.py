@@ -127,6 +127,8 @@ Test hooks (mock only):
 * ``POST /mock/sleep`` ``{"model": id}``: put a loaded model to sleep now.
 * ``POST /mock/no-count`` (``{"on": false}`` to undo): ``/v1/chat/completions/input_tokens`` answers
   404, like an llama.cpp that is too old to have it.
+* ``MockModel.out_of_memory = <n>``: the next request fails with "Compute error.", and so does every
+  one after it until the model is loaded again; so it goes ``n`` times.
 * ``MOCKLLAMA_ENFORCE_CONTEXT=1``: a chat request whose prompt is larger than the model's context
   size is refused with llama.cpp's ``exceed_context_size_error``.
 * ``MockModel.template`` ("gemma", "qwen", "qwen-new", "plain", "qwen-levels" or a whole template
@@ -433,6 +435,8 @@ class MockModel:
     cached: bool = False  # its files are in the download cache (survives losing its preset section)
     stopping: bool = False  # asked to unload; still "running" until its process has exited
     gone: asyncio.Event | None = None  # set when the process of a stopping model has exited
+    out_of_memory: int = 0  # so many times yet, the memory runs out in the middle of its next request
+    broken: bool = False  # it ran out: every request fails now, until the model is loaded again (as on a Mac)
     busy: int = 0  # requests it is answering right now (a busy model is never unloaded to make room)
     template: str = ""  # "gemma" | "qwen" | "qwen-new" | "plain" | "qwen-levels" | a template text; "": by the id
     special_tokens: list[str] = field(default_factory=list)  # control strings besides the template's
@@ -544,7 +548,7 @@ class MockRouter:
         self.stats: dict[str, int] = {k: 0 for k in (
             "chat_started", "chat_completed", "chat_cancelled", "chat_errors", "loads", "unloads",
             "downloads", "tool_calls_emitted", "tool_results_seen", "requests_with_tools", "tokenize_calls",
-            "count_calls", "wakes", "prefills", "budget_cuts", "council_turns")}
+            "count_calls", "wakes", "prefills", "budget_cuts", "council_turns", "compute_errors")}
         self.last_request: dict[str, Any] | None = None  # the body of the newest chat request
         self.no_count = False  # POST /mock/no-count: the input_tokens route answers 404
         self.enforce_context = os.environ.get("MOCKLLAMA_ENFORCE_CONTEXT", "").strip().lower() in ("1", "true", "yes")
@@ -786,7 +790,7 @@ class MockRouter:
                     self.notify_status(m, "loading", progress={"stages": stages, "current": stage, "value": i / steps})
                     if i < steps:
                         await asyncio.sleep(step_delay)
-            m.status = "loaded"
+            m.status, m.broken = "loaded", False
             m.last_used = time.monotonic()
             log_line(f"srv  load: model '{m.id}' loaded")
             self.notify_status(m, "loaded", info={"architecture": {
@@ -1193,6 +1197,11 @@ class MockRouter:
             raise ApiError(400, f"request ({prompt_n} tokens) exceeds the available context size "
                                 f"({m.context_length} tokens), try increasing it", "exceed_context_size_error")
         await self.ensure_loaded(m)
+        if m.out_of_memory and not m.broken:
+            m.out_of_memory, m.broken = m.out_of_memory - 1, True
+        if m.broken:
+            self.stats["compute_errors"] += 1
+            raise ApiError(500, "Compute error.")
         m.busy += 1  # (a model that is answering is never unloaded to make room for another)
         try:
             return await self._chat(request, m, body, all_text, last_user, prompt_n)

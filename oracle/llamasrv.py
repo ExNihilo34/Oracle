@@ -1762,6 +1762,12 @@ class ModelLost(UserError):
     (Oracle 3.8.1, ``oracle.chats.ChatManager._come_back``)."""
 
 
+class ModelBroken(ModelLost):
+    """llama.cpp stopped with "Compute error". The model is still listed as loaded, but on a Mac each
+    later request to it fails the same way ("backend is in error state from a previous command
+    buffer failure") until it is loaded again."""
+
+
 class ModelLimitReached(UserError):
     """llama.cpp refused to load a model because others are still running (see RouterClient.load)."""
 
@@ -1802,7 +1808,7 @@ def _special_error(msg: str, kind: str) -> UserError | None:
     if re.search(r"model name=.* failed to load", msg):
         return UserError(MSG_LOAD_FAILED, 502)
     if low.rstrip(".") == "compute error":
-        return UserError(MSG_COMPUTE_ERROR, 502)
+        return ModelBroken(MSG_COMPUTE_ERROR, 502)
     if TOO_BIG_MARK in low:
         return UserError(msg, 409)
     return None
@@ -2204,7 +2210,7 @@ class RouterClient:
                     raise _stream_error({"message": msg, "type": kind})
                 error = _http_error(resp.status, msg, kind, "write a reply")
                 if type(error) is UserError and (resp.status in (502, 503, 504) or _NOT_LOADED.search(msg)) \
-                        and error.message not in (MSG_LOAD_FAILED, MSG_COMPUTE_ERROR):
+                        and error.message != MSG_LOAD_FAILED:
                     raise ModelLost(error.message, error.status)
                 raise error
             if "text/event-stream" not in resp.headers.get("Content-Type", ""):

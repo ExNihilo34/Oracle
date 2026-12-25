@@ -52,7 +52,7 @@ from oracle import artifacts as artifacts_mod
 from oracle import claims
 from oracle import council as council_mod
 from oracle.config import write_bytes_atomic
-from oracle.llamasrv import ModelLost
+from oracle.llamasrv import ModelBroken, ModelLost
 from oracle.schema import (
     ARTIFACT_KINDS,
     CHAT_KINDS,
@@ -151,6 +151,8 @@ MODEL_CHANGED = "The model was changed while this reply was being written. Send 
 MODEL_AWAY = "The model went away while this reply was being written. Oracle is waiting for it and goes on by itself."
 MODEL_CAME_BACK = ("The model went away while this reply was being written (a restart or a lost connection). Oracle "
                    "waited for it and went on by itself.")
+MODEL_LOADED_AGAIN = ("The model stopped with an error while this reply was being written, most likely because the "
+                      "memory ran out. Oracle loaded it again and went on by itself.")
 MAX_LOSSES = 3
 AWAY_SECONDS = 300.0
 AWAY_POLL = (1.0, 5.0)  # seconds between two looks: the first, and the most
@@ -3586,7 +3588,8 @@ class ChatManager:
                     back = True
                     break
             finally:
-                gen.notice(MODEL_CAME_BACK if back else "", instead=MODEL_AWAY)
+                came_back = MODEL_LOADED_AGAIN if isinstance(lost, ModelBroken) else MODEL_CAME_BACK
+                gen.notice(came_back if back else "", instead=MODEL_AWAY)
             return back
 
         return come_back

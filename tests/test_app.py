@@ -19,6 +19,7 @@ import pytest
 from aiohttp import web
 
 from oracle import app as app_mod
+from oracle import chats as chats_mod
 from oracle import cluster as cluster_mod
 from oracle import engine as engine_mod
 from oracle import llamasrv
@@ -3242,11 +3243,11 @@ async def test_a_reply_whose_memory_went_away_can_carry_on(lent, monkeypatch) ->
         raise UserError("Compute error.")
 
     async def fails(*_args: Any, **_kw: Any) -> Any:
-        raise UserError("Compute error.")
+        raise UserError("Something else.")
 
     client = type(lent.app._router_client())
     monkeypatch.setattr(client, "chat_stream", fails)
-    with pytest.raises(UserError, match="Compute error") as plain:
+    with pytest.raises(UserError, match="Something else") as plain:
         await lent.app._complete(CACHE, [{"role": "user", "content": "Hi"}], lambda c, r: None)
     assert not isinstance(plain.value, llamasrv.ModelLost)
     monkeypatch.setattr(client, "chat_stream", breaks)
@@ -3260,3 +3261,68 @@ async def test_a_loss_that_no_model_uses_changes_nothing(lent, monkeypatch) -> N
     lent.app._lender_lost(lent.lender.helper)
     await asyncio.sleep(0.1)
     assert lent.router.models[CACHE].status == "loaded" and not lent.app._lost_loans
+
+
+# ---------------------------------------------------------------------------
+# A model that ran out of memory answers nothing any more until it is loaded again (Oracle 3.8.1)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def working(make_app, monkeypatch) -> SimpleNamespace:
+    """A model that is loaded and answers."""
+    monkeypatch.setattr(chats_mod, "AWAY_POLL", (0.02, 0.05))
+    ns = await make_app(router=True)
+    await ns.app.select_model(CACHE)
+    await loaded(ns)
+    return ns
+
+
+async def said(ns: Any, chat_id: str, text: str = "Hello there") -> dict:
+    """The reply to this message, once it has ended."""
+    await ns.app.send_message(chat_id, text)
+    await reply_of(ns.app, chat_id)
+    return (await ns.app.get_chat(chat_id))["messages"][-1]
+
+
+async def test_a_reply_goes_on_after_the_model_ran_out_of_memory(working, monkeypatch) -> None:
+    asked = loads(working, monkeypatch)
+    model, stats = working.router.models[CACHE], working.router.stats
+    model.out_of_memory = 1
+    chat = await working.app.create_chat()
+    reply = await said(working, chat["id"])
+    assert reply["content"] and not reply.get("error"), reply
+    assert reply["notices"] == [chats_mod.MODEL_LOADED_AGAIN]
+    assert asked == [CACHE] and stats["compute_errors"] == 1 and model.status == "loaded" and not model.broken
+    assert (await said(working, chat["id"], "And again"))["content"] and asked == [CACHE]
+
+
+async def test_a_model_that_keeps_running_out_of_memory_is_not_loaded_for_ever(working, monkeypatch) -> None:
+    asked = loads(working, monkeypatch)
+    model, stats = working.router.models[CACHE], working.router.stats
+    model.out_of_memory = 2
+    chat = await working.app.create_chat()
+    reply = await said(working, chat["id"])
+    assert "ran out of memory" in reply["error"] and "loads again with your next message" in reply["error"]
+    assert asked == [CACHE] and stats["compute_errors"] == 2
+    # It isn't left behind in a state in which nothing works: the next message loads it.
+    await wait_for(lambda: model.status == "unloaded", what="the unload")
+    assert working.app.status()["model"]["state"] == "unloaded"
+    reply = await said(working, chat["id"], "Try again")
+    assert reply["content"] and not reply.get("error") and asked == [CACHE, CACHE]
+    # Long afterwards it is a new event: Oracle helps itself again.
+    monkeypatch.setattr(app_mod, "BROKEN_SECONDS", 0.0)
+    model.out_of_memory = 1
+    assert (await said(working, chat["id"], "Once more"))["notices"] == [chats_mod.MODEL_LOADED_AGAIN]
+
+
+async def test_replies_that_break_together_count_once(working, monkeypatch) -> None:
+    asked = loads(working, monkeypatch)
+    model = working.router.models[CACHE]
+    model.out_of_memory = 1
+    question = [{"role": "user", "content": "Hi"}]
+    ended = await asyncio.gather(*(working.app._complete(CACHE, question, lambda c, r: None) for _ in range(3)),
+                                 return_exceptions=True)
+    assert [type(e) for e in ended] == [llamasrv.ModelBroken] * 3
+    await asyncio.wait_for(working.app._ensure_loaded(), 8)
+    assert asked == [CACHE] and (await working.app._complete(CACHE, question, lambda c, r: None))["content"]

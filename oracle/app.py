@@ -160,11 +160,15 @@ LENDER_WAIT_SECONDS = (45.0, 180.0)
 LENDER_BACK_SECONDS = 30 * 60
 LENDER_LOOK_SECONDS = 3.0
 LOSSES_MAX, LOSSES_SECONDS = 3, 20 * 60
+# Oracle 3.8.1: a model that stopped with "Compute error" is loaded again under the reply that was
+# waiting for it, at most once in this time (when the memory really is short, that would never end).
+BROKEN_SECONDS = 20 * 60
 # How often something that waits for the council to let go of a model looks again (it is also
 # woken as soon as a model is let go).
 HOLD_POLL_SECONDS = 2.0
 MSG_PC_ONLY_FOLDER_EDIT = ("For your security, Oracle can only be allowed to change files on the PC itself. You can "
                            "make a folder read-only here.")
+MSG_LOADS_AGAIN = "Oracle unloaded the model; it loads again with your next message."
 MSG_COUNCIL_UNLOADED = "The model was unloaded before the council could use it."
 MSG_COUNCIL_CANT_LOAD = ("{model} couldn't be loaded. It may need more memory than this computer has free. Try a "
                          "smaller model for this seat, or see Settings → Logs.")
@@ -451,6 +455,8 @@ class App:
         # Oracle 3.8.1: models whose lender went away, until they are loaded again (see _lender_lost).
         self._lost_loans: dict[str, _LostLoan] = {}
         self._losses: dict[str, list[float]] = {}  # model id -> when that happened lately
+        # model id -> when it last stopped with "Compute error", and whether the reply waited for it
+        self._broken: dict[str, tuple[float, bool]] = {}
         self._unload_gen = 0  # counts the user's "Unload" presses
         self._download_sent: dict[str, float] = {}  # model id -> when the router accepted the download
         self._sse_connected = False
@@ -2847,17 +2853,39 @@ class App:
 
             try:
                 result = await client.chat_stream(model_id, messages, options=options, on_delta=counted)
-            except llamasrv.ModelLost:
-                self._poll_wake.set()  # (the list may still say "loaded": look now, not in 15 seconds)
-                raise
             except UserError as e:
+                if isinstance(e, llamasrv.ModelLost) and not isinstance(e, llamasrv.ModelBroken):
+                    self._poll_wake.set()  # (the list may still say "loaded": look now, not in 15 seconds)
+                    raise
                 loan = self._lost_loans.get(model_id)
                 if loan is None or loan.at < began:
+                    if isinstance(e, llamasrv.ModelBroken) and not await self._load_afresh(model_id, began):
+                        raise UserError(f"{e.message} {MSG_LOADS_AGAIN}", e.status) from e
                     raise
                 # ("Compute error", for example: the memory went away in the middle of it.)
                 raise llamasrv.ModelLost(loan.text(self._model_name(model_id)), 503) from e
             done(result.get("stats") if isinstance(result, dict) else None)
             return result
+
+    async def _load_afresh(self, model_id: str, began: float) -> bool:
+        """The model stopped a request that ``began`` then with "Compute error". It is listed as loaded
+        but may answer nothing any more (llamasrv.ModelBroken; on Delphi eight messages in a row
+        got only that error, 2026-12-20). So it is unloaded, and the next one who needs it loads it.
+        False: that was tried a moment ago already, so the reply shouldn't wait for it again."""
+        at, again = self._broken.get(model_id, (-math.inf, True))
+        if at >= began:
+            return again  # (several replies were using it, and another one was here first)
+        now = time.monotonic()
+        again = now - at > BROKEN_SECONDS
+        self._broken[model_id] = (now, again)
+        log.warning("%s stopped with a compute error: unloading it%s", model_id, "" if again else ", again")
+        rm = self._router_models.get(model_id)
+        if rm is not None and rm.status in _RUNNING:
+            rm.status, rm.load_progress = "unloaded", 0.0  # (at once: the next message must not go to it)
+        client = self._router_client()
+        if client is not None:
+            await self._ask_unload(client, model_id)
+        return again
 
     async def set_model_settings(self, model_id: str, settings: ModelSettings) -> Model:
         if not isinstance(settings, dict):
