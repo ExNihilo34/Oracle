@@ -1929,6 +1929,118 @@ async def test_another_model_in_the_middle_of_a_reply_ends_it(store: ChatStore, 
     assert last["steps"][0]["status"] == "done"
 
 
+def lost() -> Any:
+    from oracle.llamasrv import MSG_LOST, ModelLost
+    return ModelLost(MSG_LOST, 502)
+
+
+class Flaky(FakeCompleter):
+    """Breaks off before the second piece the first ``times`` times."""
+
+    def __init__(self, times: int, **kw: Any) -> None:
+        super().__init__(fail_at=1, exc=lost(), **kw)
+        self.times = times
+
+    async def __call__(self, model_id: str, messages: list[dict], on_delta: Any) -> dict:
+        self.fail_at = 1 if len(self.calls) < self.times else None
+        return await super().__call__(model_id, messages, on_delta)
+
+
+@pytest.fixture
+def quick_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chats, "AWAY_POLL", (0.0, 0.0))
+
+
+async def test_a_reply_goes_on_by_itself_when_its_model_went_away(store: ChatStore, make_manager: Any,
+                                                                   quick_waits: None) -> None:
+    waits = iter([None, lost(), lost(), None])  # (before the reply; its machine isn't back yet, twice; it is)
+
+    async def ensure_loaded() -> None:
+        problem = next(waits)
+        if problem is not None:
+            raise problem
+
+    comp = Flaky(1, reasoning=["Hm. "])
+    mgr = make_manager(store, comp, ensure_loaded=ensure_loaded)
+    chat = store.create()
+    _msg, _err = await mgr.send(chat["id"], "Hi")
+    events = await collect(mgr.stream(chat["id"]))
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["content"] == "Hello there, friend." and last["reasoning"] == "Hm. " and "error" not in last
+    assert last["notices"] == [chats.MODEL_CAME_BACK] and len(comp.calls) == 2 and next(waits, "all used") == "all used"
+    waiting = [e["message"] for e in events if e["type"] == "snapshot" and e["message"].get("notices")]
+    assert waiting and waiting[0]["notices"] == [chats.MODEL_AWAY]  # (the reader is told while it waits)
+
+
+async def test_a_reply_ends_when_its_model_goes_away_too_often(store: ChatStore, make_manager: Any,
+                                                               quick_waits: None) -> None:
+    comp = Flaky(99)
+    mgr = make_manager(store, comp)
+    chat = store.create()
+    await mgr.send(chat["id"], "Hi")
+    await collect(mgr.stream(chat["id"]))
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["error"] == lost().message and last["content"] == "Hello" and len(comp.calls) == chats.MAX_LOSSES + 1
+
+
+async def test_a_model_the_person_unloaded_is_not_loaded_again(store: ChatStore, quick_waits: None) -> None:
+    loads, unloads = [0], [0]
+
+    async def ensure_loaded() -> None:
+        loads[0] += 1
+
+    comp = FakeCompleter(pause_at=1, fail_at=1, exc=lost())
+    mgr = ChatManager(store, comp, lambda: MODEL, ensure_loaded, unloads=lambda: unloads[0])
+    chat = store.create()
+    await mgr.send(chat["id"], "Hi")
+    await asyncio.wait_for(comp.paused.wait(), 5)
+    unloads[0] += 1
+    comp.resume.set()
+    await collect(mgr.stream(chat["id"]))
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["error"] == lost().message and last["content"] == "Hello" and "notices" not in last and loads == [1]
+    await mgr.shutdown()
+
+
+async def test_stop_works_while_a_reply_waits_for_its_model(store: ChatStore, make_manager: Any,
+                                                            quick_waits: None) -> None:
+    waiting = asyncio.Event()
+
+    async def ensure_loaded() -> None:
+        if comp.calls:
+            waiting.set()
+            await asyncio.Event().wait()
+
+    comp = Flaky(1)
+    mgr = make_manager(store, comp, ensure_loaded=ensure_loaded)
+    chat = store.create()
+    await mgr.send(chat["id"], "Hi")
+    await asyncio.wait_for(waiting.wait(), 5)
+    await mgr.stop(chat["id"])
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["error"] == chats.STOPPED and last["content"] == "Hello" and "notices" not in last
+
+
+async def test_a_reply_another_machine_writes_can_use_tools(store: ChatStore, make_tool_manager: Any) -> None:
+    """Oracle 3.5 sent such a reply to a free machine, and its second step ended with "The model was changed"."""
+    ready: list[str] = []
+
+    async def route(model_id: str, pictures: bool) -> tuple[str, str, str]:
+        return "other@0123456789ab", "Other", "Another machine wrote this reply."
+
+    async def bring_up(model_id: str) -> None:
+        ready.append(model_id)
+
+    comp = Scripted(turn(calls=[tool_call()]), turn("Done there."))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())), route=route, bring_up=bring_up)
+    chat = store.create()
+    await mgr.send(chat["id"], "Look it up")
+    await finish(mgr, chat["id"])
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["content"] == "Done there." and "error" not in last and last["modelId"] == "other@0123456789ab"
+    assert ready == ["other@0123456789ab"]
+
+
 async def test_reload_between_steps_refreshes_the_context_size(store: ChatStore, make_tool_manager: Any) -> None:
     epoch = [1]
     loads: list[int] = []

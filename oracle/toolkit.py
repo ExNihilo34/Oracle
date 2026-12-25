@@ -86,6 +86,9 @@ NOTICE_FOLDERS_NO_ROOM = ("Your folders weren't used: there isn't enough context
                           "chat, or load {model} with a larger context size.")
 OWN_PER_TOOL = {**OWN_TOOL_LIMITS, **SHELL_PER_TOOL}
 FOLDER_MAX_ROUNDS = 24  # tool steps of a reply that works in folders (reading, then changing, takes many)
+# Oracle 3.8.1: work (commands, changes in folders) goes on by itself past those limits while its steps get
+# somewhere: this many times more, within the reply's time (RunPlan.shares). Stop ends it at any moment.
+WORK_SHARES = 9
 ANOTHER_DEVICE = "another device"
 # Oracle's own tools (Oracle 2.6, oracle.tools.own): searching earlier chats, the memory, running
 # a program, reminders. They are offered in every ordinary chat, so they must cost a long chat
@@ -768,11 +771,11 @@ class Toolkit:
             if folders_on:
                 plan.per_tool.update(FOLDER_PER_TOOL)
                 if not force_tool:
-                    plan.max_rounds = max(plan.max_rounds, FOLDER_MAX_ROUNDS)
+                    plan.max_rounds, plan.shares = max(plan.max_rounds, FOLDER_MAX_ROUNDS), WORK_SHARES
             if own_offered:
                 plan.per_tool.update(OWN_PER_TOOL)
                 if not force_tool and any(t.spec.name == "run_command" for t in tools):  # (work takes many steps)
-                    plan.max_rounds = max(plan.max_rounds, FOLDER_MAX_ROUNDS)
+                    plan.max_rounds, plan.shares = max(plan.max_rounds, FOLDER_MAX_ROUNDS), WORK_SHARES
                     plan.max_seconds = max(plan.max_seconds, OWN_MAX_SECONDS)
             if live_names:
                 plan.per_tool.update({name: LIVE_PER_TOOL[name] for name in live_names})

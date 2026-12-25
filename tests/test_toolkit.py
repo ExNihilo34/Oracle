@@ -919,6 +919,25 @@ async def test_a_reply_that_can_run_commands_is_held_to_what_it_says_it_saw() ->
     assert plan.check("A server answers requests.", []) == []
 
 
+@pytest.mark.oracle26
+async def test_work_with_commands_is_sent_back_to_look_and_goes_on_past_the_limit() -> None:
+    class RunCommand:
+        spec = ToolSpec(name="run_command", description="Run a command.", kind="run", parameters={
+            "type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]})
+
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768))
+    kit.own = lambda chat: [RunCommand()]
+    plan = await kit.plan(_chat("Is the server running?", web=False), from_pc=True, model_id=MODEL)
+    assert "run_command" in names(plan) and plan.shares == toolkit_mod.WORK_SHARES
+    assert plan.max_rounds == toolkit_mod.FOLDER_MAX_ROUNDS and plan.max_seconds == toolkit_mod.OWN_MAX_SECONDS
+    assert plan.insist is not None
+    assert plan.insist("Let me check the server now. Found it.", False).again is True
+    assert plan.insist("The server is a program that answers requests.", False) is None
+    kit.own = None
+    plan = await kit.plan(_chat("Is the server running?", web=True), from_pc=True, model_id=MODEL)
+    assert "run_command" not in names(plan) and plan.shares == 0 and plan.insist is None
+
+
 async def test_a_project_chat_gets_the_promise_and_the_check_of_its_threads() -> None:
     def project_chat(text: str = "Plan it.") -> dict:
         return {**_chat(text, web=False), "kind": "project-chat"}

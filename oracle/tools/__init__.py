@@ -160,6 +160,9 @@ class RunPlan:
     max_rounds: int = 8  # model calls that end in a tool call
     max_actions: int | None = None  # screen runs: carried-out actions (the number the user sees)
     max_seconds: float = 900.0
+    # Oracle 3.8.1: how many times the reply may start over with its limits (max_rounds, per_tool, tool_tokens)
+    # while its steps get somewhere: a long job goes on by itself. Old results are shortened for it.
+    shares: int = 0
     per_tool: dict[str, int] = field(default_factory=dict)  # tool name -> calls allowed per reply
     step_max_tokens: int | None = None  # None: min(8192, what is free) per step; screen runs: 2048
     step_extra: dict = field(default_factory=dict)  # sent with every step, e.g. {"presence_penalty": 0}
@@ -207,8 +210,9 @@ class StepSink(Protocol):
 
     def notice(self, text: str) -> None: ...
 
-    def take_back(self, chars: int) -> None:
-        """The last ``chars`` characters of the answer's text are gone (``Insist.again``)."""
+    def take_back(self, chars: int, thinking: int = 0) -> None:
+        """The last ``chars`` characters of the answer's text are gone (``Insist.again``), and the
+        last ``thinking`` characters of the thinking (a turn that is written again)."""
         ...
 
 

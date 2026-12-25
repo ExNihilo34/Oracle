@@ -39,7 +39,9 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
    having looked is made to look, and what it had made up disappears (`claims.unchecked`, `RunPlan.insist`).
    Every app shows those notices and why a reply ended early. In `oracle/commands.py`, `oracle/tools/shell.py`,
    `oracle/reach.py`, `oracle/claims.py`, `desktop/*/windows/src/Approval.cs`. Tests:
-   `tests/test_commands.py`, `test_a_command_is_read_and_allowed_on_windows`.
+   `tests/test_commands.py`, `test_a_command_is_read_and_allowed_on_windows`. It also carries on by itself:
+   a model that went away is waited for and asked again, and a long job goes past the step limit. Tests:
+   `test_a_reply_goes_on_by_itself_when_its_model_went_away`, `test_a_long_job_goes_on_past_its_share_of_steps`.
 
 A lending machine that is joined by a cable (Thunderbolt) is used over the cable: `take_quicker_way` in
 `oracle/cluster.py`, test `test_a_cable_is_taken_when_it_is_quicker_than_wifi_and_the_machine_proves_itself`.

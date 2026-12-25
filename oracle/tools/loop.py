@@ -33,7 +33,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from oracle.llamasrv import EFFORT_BUDGET_MESSAGE, EFFORT_FIELDS, ModelOutputError
+from oracle.llamasrv import EFFORT_BUDGET_MESSAGE, EFFORT_FIELDS, ModelLost, ModelOutputError
 from oracle.schema import MAX_STEP_DETAIL
 from oracle.tools import Promise, RunPlan, StepSink, Tool, ToolContext, ToolResult, clean_name
 from oracle.tools import prompt as texts
@@ -55,6 +55,7 @@ STEP_HEADROOM = 256  # tokens left free beside max_tokens
 FORCED_MAX_TOKENS = 512  # a forced first call: Qwen's grammar allows text before it ...
 CHASE_MAX_TOKENS = 1024  # the call a reply promised but did not make (RunPlan.promises): room for its task
 MAX_INSISTS = 2  # times a reply is sent back for a look or a deed it only wrote about (RunPlan.insist)
+KEEP_RESULTS = 3  # the newest tool results stay whole when a reply gets a new share of steps (RunPlan.shares)
 MAX_CHASED = 8  # such calls per reply, whatever the promises allow
 FORCED_THINK_BUDGET = 256  # ... and thinking: a model that thinks gets this budget, and the room
 ANSWER_ROOM = 1024  # beside a thinking budget: room for the call or the answer after it
@@ -87,6 +88,11 @@ _CANCEL_GRACE = 5.0  # how long a cancelled step gets to end before the loop mov
 Complete = Callable[..., Awaitable[dict]]
 """``complete(model_id, messages, on_delta, extra=<request fields>) -> result`` like
 ``RouterClient.chat_stream`` (see ``oracle.chats.Completer``)."""
+
+
+ComeBack = Callable[[ModelLost, bool], Awaitable[bool]]
+"""``come_back(error, wrote) -> bool``: wait until a model that went away can answer again
+(``wrote``: it had begun this turn). False: it doesn't, and the reply ends with the error."""
 
 
 class _TimeUp(Exception):
@@ -210,7 +216,7 @@ def _gap(text: str) -> str:
 async def run_loop(*, complete: Complete, model_id: str, history: list[dict], plan: RunPlan, sink: StepSink,
                    make_context: Callable[[int, bool], ToolContext],
                    before_step: Callable[[], Awaitable[bool]],
-                   clock: Callable[[], float] = time.monotonic) -> dict:
+                   clock: Callable[[], float] = time.monotonic, come_back: ComeBack | None = None) -> dict:
     """Write one reply with the tools of ``plan``.
 
     ``complete(model_id, messages, on_delta, extra=...)`` writes one model turn (see
@@ -233,10 +239,11 @@ async def run_loop(*, complete: Complete, model_id: str, history: list[dict], pl
     ran out, and the last short request wrote no answer either).
 
     Raises what ``complete`` and ``before_step`` raise (a full context, an unreachable
-    llama-server, a changed model: none of these is retried), ``asyncio.TimeoutError`` when the
+    llama-server, a changed model: only a model that went away is asked again, when ``come_back`` says that it
+    is there), ``asyncio.TimeoutError`` when the
     time ran out and even the last short request wrote nothing, and ``CancelledError`` when the
     reply is stopped (whatever was awaited is cancelled first)."""
-    return await _Run(complete, model_id, history, plan, sink, make_context, before_step, clock).go()
+    return await _Run(complete, model_id, history, plan, sink, make_context, before_step, clock, come_back).go()
 
 
 class _Run:
@@ -244,8 +251,9 @@ class _Run:
 
     def __init__(self, complete: Complete, model_id: str, history: list[dict], plan: RunPlan, sink: StepSink,
                  make_context: Callable[[int, bool], ToolContext], before_step: Callable[[], Awaitable[bool]],
-                 clock: Callable[[], float]):
+                 clock: Callable[[], float], come_back: ComeBack | None = None):
         self.complete = complete
+        self.come_back = come_back
         self.model_id = model_id
         self.history = list(history)
         self.plan = plan
@@ -267,6 +275,12 @@ class _Run:
         self.rounds = self.actions = self.bad = self.refused = self.failures = self.repeats = 0
         self.last_call: tuple[str, str] | None = None
         self.used: Counter[str] = Counter()  # runs per tool
+        # The share of steps the reply is in (RunPlan.shares): what was used up before it, and what it brought.
+        self.shares = 0
+        self.rounds_before = 0
+        self.used_before: Counter[str] = Counter()
+        self.done: set[tuple[str, str]] = set()  # the calls that worked (name, arguments)
+        self.new_done = 0  # ... for the first time, in this share
         self.worked: Counter[str] = Counter()  # runs per tool that ended well
         self.chasing: Promise | None = None  # the reply said it used this tool and did not: the call is asked for
         self.chased = 0  # calls made while chasing
@@ -330,6 +344,13 @@ class _Run:
                 if self._stumbled():
                     return self._result("stop")
                 continue
+            except ModelLost as exc:
+                self._end_turn()
+                if self.chasing is not None:
+                    return self._result("stop")  # (the answer is written)
+                if not await self._came_back(exc):
+                    raise
+                continue
             self._end_turn()
             raw = raw if isinstance(raw, dict) else {}
             self._add_stats(raw)
@@ -376,11 +397,72 @@ class _Run:
             if await self._call(calls[0]):  # further calls of the same turn are dropped
                 return await self._time_up(False)
 
+    # -- going on by itself (Oracle 3.8.1) -------------------------------------------------
+
+    async def _came_back(self, lost: ModelLost) -> bool:
+        """The model went away while this turn was asked for: wait for it. True: it is there again
+        and the turn can be asked for once more. What the turn had written is taken back."""
+        if self.come_back is None or self.screen:  # (what is on the screen went on without us)
+            return False
+        wrote = bool(self.turn_content or self.turn_reasoning)
+        self.timer.pause()
+        try:
+            if not await self.come_back(lost, wrote):
+                return False
+        finally:
+            self.timer.resume()
+        # (with the blank line that led into the turn)
+        text, thinking = self.turn_content and self.content[:-len(self.turn_content)].rstrip(), \
+            self.turn_reasoning and self.reasoning[:-len(self.turn_reasoning)].rstrip()
+        cut = (len(self.content) - len(text) if self.turn_content else 0,
+               len(self.reasoning) - len(thinking) if self.turn_reasoning else 0)
+        if any(cut):
+            self.sink.take_back(*cut)
+            self.content = text if self.turn_content else self.content
+            self.reasoning = thinking if self.turn_reasoning else self.reasoning
+        self.real_prompt = None  # (another prompt cache, perhaps another context size)
+        return True
+
+    def _rounds_up(self) -> bool:
+        """The model turns with a call are used up, those of this share."""
+        return self.rounds - self.rounds_before >= max(1, self.plan.max_rounds)
+
+    def _next_share(self) -> bool:
+        """A limit is reached. True: the reply goes on with a new share of steps, because what it
+        did in this one got somewhere (at least every fourth step was new and worked) and there
+        is room once the older results are shortened."""
+        steps = self.rounds - self.rounds_before
+        if self.screen or self.chasing is not None or self.shares >= self.plan.shares or self.choice != "auto" \
+                or self.new_done < max(1, steps // 4) or self.timer.left() <= 0:
+            return False
+        self._shorten_results()
+        room = self.plan.n_ctx - self._prompt() - self.plan.reserve
+        if room < max(2 * texts.TOOL_RUN_MIN_TOKENS, self.plan.tool_tokens // 3):
+            return False
+        self.shares += 1
+        self.rounds_before, self.used_before = self.rounds, Counter(self.used)
+        self.used_tokens = self.new_done = 0
+        return True
+
+    def _shorten_results(self) -> None:
+        """Keep the beginning and the end of the older tool results, and drop the thinking of their
+        steps: the newest KEEP_RESULTS stay as they are."""
+        results = [i for i, m in enumerate(self.run) if m.get("role") == "tool" and isinstance(m.get("content"), str)]
+        old = results[:-KEEP_RESULTS]
+        for index in old:
+            short = texts.shortened(self.run[index]["content"])
+            if short:
+                self._replace(index, {**self.run[index], "content": short})
+        for index in range(old[-1] if old else 0):
+            message = self.run[index]
+            if message.get("role") == "assistant" and "reasoning_content" in message:
+                self._replace(index, {k: v for k, v in message.items() if k != "reasoning_content"})
+
     # -- a call the reply says it made (RunPlan.promise) -----------------------------------
 
     def _owes(self) -> Promise | None:
         """The next promise the reply's text makes and no call kept."""
-        if self.screen or self.choice == "none" or self.rounds >= max(1, self.plan.max_rounds):
+        if self.screen or self.choice == "none" or self._rounds_up():
             return None
         for promise in self.plan.promises:
             if promise.tool not in self.tools or promise.tool in self.asked or self.worked[promise.tool]:
@@ -397,7 +479,7 @@ class _Run:
         True when the model was sent back to do it (at most MAX_INSISTS times in a reply)."""
         ask = self.plan.insist
         if ask is None or self.screen or self.choice != "auto" or self.insisted >= MAX_INSISTS \
-                or self.rounds >= max(1, self.plan.max_rounds) or self.timer.left() <= 0:
+                or self._rounds_up() or self.timer.left() <= 0:
             return False
         try:
             what = ask(self.turn_content, self.step_n > 0)
@@ -676,7 +758,6 @@ class _Run:
     async def _call(self, call: dict) -> bool:
         """Carry out the model's call and put it and its result into the run. True: the reply's
         time ran out while the tool ran."""
-        plan = self.plan
         self.rounds += 1
         self.choice = "auto"  # a forced first call is forced once
         if self.turn_tokens is not None:  # what the model just wrote is part of the next prompt
@@ -699,13 +780,14 @@ class _Run:
 
         step = self._new_step(tool, name, stored_name, args)
         time_up = skipped = False
+        went_on = valid and not repeated and self._calls_up(name) and self._next_share()
         if tool is None:
             result = ToolResult(texts.unknown_tool(name, self.specs), ok=False, invalid=True,
                                 error=texts.STEP_UNKNOWN_TOOL)
         elif args is None:
             result = ToolResult(texts.unreadable_input(tool.spec), ok=False, invalid=True,
                                 error=texts.STEP_UNREADABLE)
-        elif self.used[name] >= plan.per_tool.get(name, math.inf):
+        elif self._calls_up(name):
             result = ToolResult(texts.PER_TOOL_LIMIT.format(name=name), ok=False, error=texts.STEP_LIMIT)
             skipped = True
             self.choice = "none"
@@ -717,11 +799,14 @@ class _Run:
                 self.choice = "none"
                 self._notice(texts.NOTICE_TROUBLE)
         else:
-            left = min(plan.tool_tokens - self.used_tokens, plan.n_ctx - self._prompt() - plan.reserve)
+            left = self._room()
+            if not self.screen and left < texts.TOOL_RUN_MIN_TOKENS and self._next_share():
+                went_on, left = True, self._room()
             if not self.screen and left < texts.TOOL_RUN_MIN_TOKENS:
                 result = ToolResult(texts.NO_ROOM, ok=False, error=texts.STEP_NO_ROOM)
                 skipped = True
                 self.choice = "none"
+                self._notice(texts.NOTICE_NO_STEP_ROOM)
             else:
                 result, time_up = await self._run_tool(tool, args, step, left)
 
@@ -729,6 +814,9 @@ class _Run:
             self.actions += 1
         if result.ok and tool is not None:
             self.worked[name] += 1
+            if key not in self.done:
+                self.done.add(key)
+                self.new_done += 1
         if self.chasing is not None:
             self.chased += 1
         self.bad = self.bad + 1 if result.invalid else 0
@@ -741,7 +829,7 @@ class _Run:
         elif result.last:
             self.choice = "none"
         elif self.choice != "none" and not time_up:
-            told = self._limit_reached()
+            told = self._limit_reached() or (texts.GO_ON if went_on else "")
 
         text = await self._verify(result.text if isinstance(result.text, str) else str(result.text or ""))
         images = [u for u in result.images or () if isinstance(u, str) and u]
@@ -775,9 +863,19 @@ class _Run:
         self.used_tokens += texts.est_tokens(text)
         return time_up
 
+    def _calls_up(self, name: str) -> bool:
+        """This tool was called as often as one share of the reply allows."""
+        return self.used[name] - self.used_before[name] >= self.plan.per_tool.get(name, math.inf)
+
+    def _room(self) -> int:
+        """How many tokens the next tool result may have."""
+        plan = self.plan
+        return min(plan.tool_tokens - self.used_tokens, plan.n_ctx - self._prompt() - plan.reserve)
+
     def _limit_reached(self) -> str:
         """Check the counters after a call. When one is at its limit: the next request only
-        answers, the user gets the notice, and the sentence for the model is returned."""
+        answers, the user gets the notice, and the sentence for the model is returned. (Or the
+        reply goes on with a new share of steps, and the model is told that.)"""
         plan = self.plan
         if self.screen:
             if plan.max_actions is not None and self.actions >= plan.max_actions:
@@ -792,7 +890,9 @@ class _Run:
             return texts.LIMIT_REACHED
         if self.bad >= MAX_BAD_CALLS:
             self._notice(texts.NOTICE_TROUBLE)
-        elif self.rounds >= max(1, plan.max_rounds):
+        elif self._rounds_up():
+            if self._next_share():
+                return texts.GO_ON
             self._notice(texts.NOTICE_STEP_LIMIT.format(n=self.rounds))
         else:
             return ""

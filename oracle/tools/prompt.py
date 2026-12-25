@@ -26,16 +26,22 @@ from oracle.tools import Source, Step, ToolSpec, defang, est_tokens
 # What the loop says to the model in place of a tool result
 # ---------------------------------------------------------------------------
 
-LIMIT_REACHED = "You have used all the tool calls for this reply. Answer the user now with what you have."
+LIMIT_REACHED = ("You have used all the tool calls for this reply. Answer the user now with what you have. "
+                 "If the task is not finished, say what is done and what is left.")
 PER_TOOL_LIMIT = "You can't use {name} again in this reply. Answer the user with what you have."
 REPEATED_CALL = "You already made this exact call. Use the result above, or answer the user."
-NO_ROOM = "There is no room left to read more in this reply. Answer the user with what you have."
+NO_ROOM = ("There is no room left to read more in this reply. Answer the user with what you have. "
+           "If the task is not finished, say what is done and what is left.")
 TOOK_TOO_LONG = "That took too long. Answer the user with what you have."
 UNKNOWN_TOOL = 'There is no tool called "{name}". The tools are: {names}.'
 UNREADABLE_INPUT = "The input for {name} could not be read. Send it again as JSON, for example {example}."
 TOOL_CRASHED = "That didn't work. Try something else or answer the user."
 NOT_PASSABLE = "This text can't be passed on: it contains control codes for the model."
 SCREENSHOT_REMOVED = "[Screenshot removed.]"
+# Oracle 3.8.1: a long job goes on past its share of steps (RunPlan.shares).
+RESULT_SHORTENED = "[Oracle shortened this result to make room. Look again if you need the rest.]"
+GO_ON = ("There is room for more steps now. Go on until the task is finished, then answer. "
+         "The user does not have to say \"continue\".")
 
 # ---------------------------------------------------------------------------
 # What the user is told: quiet lines under a reply (Message.notices) and step errors
@@ -55,6 +61,8 @@ NOTICE_LIVE_FAILED_PART = "{what} didn't work this time."  # (something else in 
 NOTICE_LIVE_FAILED_TOO = "{what} didn't work either."  # (after NOTICE_SEARCH_FAILED, which says the rest)
 NOTICE_LIVE_SEVERAL = "Some live lookups"
 NOTICE_STEP_LIMIT = "The model reached the limit of {n} tool steps and answered with what it had."
+NOTICE_NO_STEP_ROOM = ("The model had no room left in its context size for more steps, so it answered with what it "
+                       "had.")
 NOTICE_TIME_LIMIT = "This reply took longer than {minutes} minutes and was stopped."
 NOTICE_TROUBLE = "The model had trouble finishing this answer. It may be incomplete."
 NOTICE_SCREEN_ENDED = "Screen control stopped: {reason}."
@@ -335,6 +343,7 @@ def tools_section(*, today: date, web: bool, screen: bool, coords: str = "grid",
 
 BUDGET_CTX = 32_768  # replies with tools or project text budget against at most this many tokens
 TOOLS_MIN_TOKENS = 1_500  # web and file tools are not offered when their results would get less
+SHORT_RESULT_CHARS = (320, 240)  # what is left of an old tool result once a reply needs its room (beginning, end)
 TOOL_RUN_MIN_TOKENS = 500  # inside a reply: under this much room no tool runs any more
 PICTURE_TOKENS = 1_100  # what one picture is counted as until the model's real figure is known
 TOOL_DEF_TOKENS = 150  # a small tool's definition, as the template writes it
@@ -403,6 +412,14 @@ def budgets(n_ctx: int, *, fixed: int, user: int, tools_on: bool, plain: bool,
     if room >= 0:
         assert reserve + f + u + tool_tokens + history <= b <= n, (n, f, u, tools_on, plain)
     return Budgets(b, reserve, tool_tokens, history, part_chars(b), fit)
+
+
+def shortened(text: str) -> str:
+    """An old tool result with its beginning and end only ("" when that would save nothing)."""
+    head, tail = SHORT_RESULT_CHARS
+    if len(text) <= head + tail + len(RESULT_SHORTENED) + 40 or RESULT_SHORTENED in text:
+        return ""
+    return f"{text[:head].rstrip()}\n{RESULT_SHORTENED}\n{text[-tail:].lstrip()}"
 
 
 def est_content_tokens(content: Any, picture_tokens: int = PICTURE_TOKENS) -> int:

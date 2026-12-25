@@ -27,7 +27,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from oracle.llamasrv import RouterClient, RouterEvent, RouterModel
+from oracle.llamasrv import ModelLost, RouterClient, RouterEvent, RouterModel
 from oracle.schema import UserError
 
 log = logging.getLogger(__name__)
@@ -107,12 +107,12 @@ class MultiClient:
         inner, key = split_id(model_id)
         if not key:
             if self.local is None:
-                raise UserError("llama.cpp isn't running. Try Settings → llama.cpp → Restart.", 503)
+                raise ModelLost("llama.cpp isn't running. Try Settings → llama.cpp → Restart.", 503)
             return self.local, model_id
         remote = self._remotes().get(key)
         if remote is None:
             name = self._names(key) or "That machine"
-            raise UserError(MSG_MACHINE_AWAY.format(name=name), 503)
+            raise ModelLost(MSG_MACHINE_AWAY.format(name=name), 503)
         return remote.client, inner
 
     def _try_pick(self, model_id: str) -> Optional[tuple[RouterClient, str]]:

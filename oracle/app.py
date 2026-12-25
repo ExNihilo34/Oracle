@@ -508,7 +508,7 @@ class App:
             sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done,
             on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text),
             council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]),
-            route=self._route_reply)
+            route=self._route_reply, bring_up=self._bring_up, unloads=lambda: self._unload_gen)
         # Oracle 2.1: project threads (chats of a project that work by themselves, one at a
         # time) and the keeper that updates the memory after a reply, when the PC is quiet.
         self.threads = threads_mod.ThreadRunner(
@@ -2687,7 +2687,7 @@ class App:
                     await self._refresh_router_models(reload=not engines_mod.is_remote(model_id))
                     rm = self._router_models.get(model_id)
                     if rm is None and engines_mod.is_remote(model_id):
-                        raise UserError(self._machine_away(model_id), 503)
+                        raise llamasrv.ModelLost(self._machine_away(model_id), 503)
                     if rm is None:
                         raise UserError(MSG_COUNCIL_GONE.format(model=name))
                 if rm.status in ("loaded", "sleeping"):
@@ -2766,7 +2766,7 @@ class App:
                     await self._refresh_router_models(reload=not engines_mod.is_remote(mid))
                     rm = self._router_models.get(mid)
                     if rm is None and engines_mod.is_remote(mid):
-                        raise UserError(self._machine_away(mid), 503)
+                        raise llamasrv.ModelLost(self._machine_away(mid), 503)
                     if rm is None:
                         raise UserError("The selected model can't be found any more. Pick another model.")
                 if rm.status not in ("loading", "loaded", "sleeping"):
@@ -2809,7 +2809,7 @@ class App:
         max_tokens, presence_penalty, ...) goes over the model's sampling settings."""
         client = self._router_client()
         if client is None:
-            raise UserError("llama.cpp isn't running. Try Settings → llama.cpp → Restart.")
+            raise llamasrv.ModelLost("llama.cpp isn't running. Try Settings → llama.cpp → Restart.", 503)
         options = self._request_options(model_id)
         if extra:
             options.update(extra)
@@ -2820,7 +2820,11 @@ class App:
                 if on_delta is not None:
                     on_delta(content, reasoning)
 
-            result = await client.chat_stream(model_id, messages, options=options, on_delta=counted)
+            try:
+                result = await client.chat_stream(model_id, messages, options=options, on_delta=counted)
+            except llamasrv.ModelLost:
+                self._poll_wake.set()  # (the list may still say "loaded": look now, not in 15 seconds)
+                raise
             done(result.get("stats") if isinstance(result, dict) else None)
             return result
 

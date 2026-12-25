@@ -52,6 +52,7 @@ from oracle import artifacts as artifacts_mod
 from oracle import claims
 from oracle import council as council_mod
 from oracle.config import write_bytes_atomic
+from oracle.llamasrv import ModelLost
 from oracle.schema import (
     ARTIFACT_KINDS,
     CHAT_KINDS,
@@ -145,6 +146,14 @@ CONNECTION_ERROR = "Oracle lost the connection to llama.cpp while writing this r
 GENERIC_ERROR = "Something went wrong while writing this reply. Details are in Oracle's log."
 CLOSING = "Oracle is shutting down, so it can't write a reply right now."
 MODEL_CHANGED = "The model was changed while this reply was being written. Send your message again."
+# Oracle 3.8.1: the model went away while it wrote (a restart, a lost connection). Oracle waits for it and
+# goes on by itself, at most this often in one reply and for this long each time.
+MODEL_AWAY = "The model went away while this reply was being written. Oracle is waiting for it and goes on by itself."
+MODEL_CAME_BACK = ("The model went away while this reply was being written (a restart or a lost connection). Oracle "
+                   "waited for it and went on by itself.")
+MAX_LOSSES = 3
+AWAY_SECONDS = 300.0
+AWAY_POLL = (1.0, 5.0)  # seconds between two looks: the first, and the most
 CALL_UNREADABLE = ("The model tried to use a tool but wrote the request in a way Oracle couldn't read. "
                    "Try again.")
 # Oracle 2.7.1: the reply's time ran out while the model was still thinking (a slow model).
@@ -2328,9 +2337,17 @@ class _Generation:
             self._council_timer.cancel()
             self._council_timer = None
 
-    def notice(self, text: str) -> None:
-        """Add a quiet line that is shown under the reply (at most MAX_NOTICES, each once)."""
-        if self.finishing or not isinstance(text, str) or not text.strip():
+    def notice(self, text: str, instead: str = "") -> None:
+        """Add a quiet line that is shown under the reply (at most MAX_NOTICES, each once).
+        ``instead``: a line that goes away for it (with an empty ``text``: just goes away)."""
+        if self.finishing or not isinstance(text, str):
+            return
+        if instead and instead in self.message.get("notices", ()):
+            self.message["notices"].remove(instead)
+            self.dirty = True
+            if not self.message["notices"]:
+                del self.message["notices"]
+        if not text.strip():
             return
         text = _one_line(text)[:MAX_NOTICE_CHARS]
         notices = self.message.setdefault("notices", [])
@@ -2338,15 +2355,21 @@ class _Generation:
             notices.append(text)
             self.dirty = True
 
-
-    def take_back(self, chars: int) -> None:
-        """The last ``chars`` characters of the answer were made up and are gone (``oracle.tools.Insist``).
-        The readers get the reply as it is now: a snapshot replaces what they show."""
-        text = self.message.get("content", "")
-        if self.finishing or chars <= 0 or not text:
+    def take_back(self, chars: int, thinking: int = 0) -> None:
+        """The last ``chars`` characters of the answer are gone (they were made up, see
+        ``oracle.tools.Insist``, or are written again after the model went away), and the last
+        ``thinking`` characters of the thinking. The readers get the reply as it is now."""
+        cuts = [(key, cut) for key, cut in (("content", chars), ("reasoning", thinking))
+                if cut > 0 and self.message.get(key)]
+        if self.finishing or not cuts:
             return
-        self.message["content"] = text[:-chars] if chars < len(text) else ""
+        for key, cut in cuts:
+            self.message[key] = self.message[key][:-cut]  # type: ignore[literal-required]
         self.dirty = True
+        self.show()
+
+    def show(self) -> None:
+        """Send the readers the reply as it is now: a snapshot replaces what they show."""
         for sub in list(self.subscribers):
             sub.push(_snapshot(self.message, self.chat))
 
@@ -2389,7 +2412,9 @@ class ChatManager:
                  on_done: Optional[Callable[[str, Message, str], None]] = None,
                  on_feedback: Optional[Callable[[str, str], None]] = None,
                  council: Optional[council_mod.Desk] = None,
-                 route: Optional[Callable[[str, bool], Awaitable[Optional[tuple[str, str, str]]]]] = None):
+                 route: Optional[Callable[[str, bool], Awaitable[Optional[tuple[str, str, str]]]]] = None,
+                 bring_up: Optional[Callable[[str], Awaitable[None]]] = None,
+                 unloads: Optional[Callable[[], int]] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
         hears that it can't read them); pictures from earlier in the chat are left out.
@@ -2428,7 +2453,13 @@ class ChatManager:
         ``route(model_id, pictures)`` (Oracle 3.5, oracle.dispatch): asked once an ordinary reply's
         model is loaded; returns ``(model id, model name, notice)`` when another machine should
         write the reply because the chat's model's machine is busy, or None to keep the chat's
-        model. ``pictures``: the newest message has pictures (the other model must read them)."""
+        model. ``pictures``: the newest message has pictures (the other model must read them).
+
+        ``bring_up(model_id)`` (Oracle 3.8.1): make sure that model is loaded, wherever it is (for a
+        reply another machine writes). ``unloads()``: a number that changes whenever the person
+        unloads the model themselves: then a reply doesn't load it again to go on."""
+        self._bring_up = bring_up
+        self._unloads = unloads
         self._store = store
         self._route = route
         self._complete = complete
@@ -3269,10 +3300,7 @@ class ChatManager:
                     raise UserError(NOTHING_TO_ANSWER)
                 gen.t_start = time.monotonic()
                 if not plan.tools:
-                    if plan.step_extra:
-                        raw = await self._complete(model_id, history, gen.on_delta, extra=dict(plan.step_extra))
-                    else:
-                        raw = await self._complete(model_id, history, gen.on_delta)
+                    raw = await self._write_plain(gen, model_id, history, plan)
                 elif plan.session is not None:
                     async with plan.session:  # (a screen run: held from the first step to the last)
                         raw = await self._run_tools(gen, model_id, history, plan, upto)
@@ -3510,6 +3538,71 @@ class ChatManager:
         for line in lines or ():
             gen.notice(line)
 
+    async def _write_plain(self, gen: _Generation, model_id: str, history: list[dict], plan: RunPlan) -> dict:
+        """Write a reply without tools. When the model goes away meanwhile, Oracle waits for it and
+        writes the reply again from its beginning."""
+        come_back = self._come_back(gen, model_id)
+        msg = gen.message
+        before = len(msg.get("content") or ""), len(msg.get("reasoning") or "")
+        while True:
+            try:
+                if plan.step_extra:
+                    return await self._complete(model_id, history, gen.on_delta, extra=dict(plan.step_extra))
+                return await self._complete(model_id, history, gen.on_delta)
+            except ModelLost as exc:
+                wrote = len(msg.get("content") or "") - before[0], len(msg.get("reasoning") or "") - before[1]
+                if not await come_back(exc, any(wrote)):
+                    raise
+                gen.take_back(*wrote)
+
+    def _come_back(self, gen: _Generation, model_id: str) -> Callable[[ModelLost, bool], Awaitable[bool]]:
+        """For one reply: ``come_back(error, wrote)`` waits until the model that went away is there
+        again (``oracle.tools.loop.ComeBack``). False when the reply should end with the error: it
+        happened too often or took too long, or the person unloaded the model."""
+        losses, since, pause = 0, 0.0, AWAY_POLL[0]
+        unloads = self._unloads() if self._unloads is not None else 0
+
+        async def come_back(lost: ModelLost, wrote: bool) -> bool:
+            nonlocal losses, since, pause
+            now = time.monotonic()
+            if wrote or not losses:  # (it had answered: a new loss, not the same one still going on)
+                losses, since, pause = losses + 1, now, AWAY_POLL[0]
+            if losses > MAX_LOSSES:
+                return False
+            log.info("The model went away during a reply in chat %s; waiting for it", gen.chat_id)
+            gen.notice(MODEL_AWAY)
+            gen.show()
+            back = False
+            try:
+                while time.monotonic() - since < AWAY_SECONDS:
+                    await asyncio.sleep(pause)
+                    pause = min(pause * 1.5, AWAY_POLL[1])
+                    if self._unloads is not None and self._unloads() != unloads:
+                        break
+                    try:
+                        await self._ready(gen, model_id)
+                    except ModelLost:  # (its machine isn't back yet)
+                        continue
+                    back = True
+                    break
+            finally:
+                gen.notice(MODEL_CAME_BACK if back else "", instead=MODEL_AWAY)
+            return back
+
+        return come_back
+
+    async def _ready(self, gen: _Generation, model_id: str) -> None:
+        """Wait until the model that writes this reply is loaded. Raises UserError when it can't be
+        loaded, or when another one was chosen meanwhile."""
+        if gen.fixed_model and self._council is not None:
+            await self._council.hooks.ensure(gen.fixed_model)  # (held by this reply: it stays)
+        elif gen.routed_from and self._bring_up is not None:  # (a free machine's model, not the chat's own)
+            await self._bring_up(model_id)
+        else:
+            await self._ensure_loaded()
+            if not gen.routed_from and self._model()[0] != model_id:
+                raise UserError(MODEL_CHANGED)
+
     async def _run_tools(self, gen: _Generation, model_id: str, history: list[dict], plan: RunPlan,
                          upto: int) -> dict:
         """Write the reply with the tools of ``plan`` (``oracle.tools.loop.run_loop``)."""
@@ -3517,6 +3610,7 @@ class ChatManager:
         earlier = gen.chat["messages"][:upto]
         epoch = self._epoch()
         first = True
+        come_back = self._come_back(gen, model_id)
 
         async def before_step() -> bool:
             """Wait for the model if it is being loaded again; True when it was. Another model
@@ -3533,14 +3627,13 @@ class ChatManager:
 
             handle = asyncio.get_running_loop().call_soon(mark)  # runs only if we have to wait
             try:
-                if gen.fixed_model and self._council is not None:
-                    await self._council.hooks.ensure(gen.fixed_model)  # (held by this reply: it stays)
-                else:
-                    await self._ensure_loaded()
+                try:
+                    await self._ready(gen, model_id)
+                except ModelLost as exc:  # (its machine went away while a tool ran)
+                    if not await come_back(exc, False):
+                        raise
             finally:
                 handle.cancel()
-            if not gen.fixed_model and self._model()[0] != model_id:
-                raise UserError(MODEL_CHANGED)
             now = self._epoch()
             reloaded = now != epoch if self._load_epoch is not None else waited
             epoch = now
@@ -3558,7 +3651,7 @@ class ChatManager:
                 next_n=gen.next_n, update_step=lambda **_fields: None)
 
         return await run_loop(complete=self._complete, model_id=model_id, history=history, plan=plan, sink=gen,
-                              make_context=make_context, before_step=before_step)
+                              make_context=make_context, before_step=before_step, come_back=come_back)
 
     def _epoch(self) -> int:
         if self._load_epoch is None:
