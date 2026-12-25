@@ -95,6 +95,19 @@
                         <Trigger Property="Tag" Value="">
                             <Setter TargetName="Symbol" Property="Text" Value="&#xE8BD;"/>
                         </Trigger>
+                        <Trigger Property="Tag" Value="ask">
+                            <Setter TargetName="Symbol" Property="Text" Value="&#xE8BD;"/>
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="GroupName" Value="Permissions"/>
+                                <Condition Property="Tag" Value="auto"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Symbol" Property="Text" Value="&#xEA18;"/>
+                        </MultiTrigger>
+                        <Trigger Property="Tag" Value="bypass">
+                            <Setter TargetName="Symbol" Property="Text" Value="&#xE785;"/>
+                        </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Mark" Property="Visibility" Value="Collapsed"/>
                             <Setter TargetName="Tile" Property="Opacity" Value="0.65"/>
