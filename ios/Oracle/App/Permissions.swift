@@ -49,7 +49,7 @@ enum Permissions {
                     + "Changes in shared folders can be undone for 7 days. This applies to all your devices."
             case .bypass:
                 return "Oracle does everything without asking. It can delete files for good, send emails and change the computer, "
-                    + "and a web page or an email can mislead it into that. It still asks about trading and money, and about your "
+                    + "and a web page or an email can mislead it into that. It still asks about trading and money, programs it can't look into, and your "
                     + "“Always ask about” list. This applies to all your devices until you turn it off."
             }
         }
