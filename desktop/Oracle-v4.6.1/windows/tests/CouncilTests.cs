@@ -90,6 +90,80 @@ static partial class Tests
         Verify(writes.Count == 3, "nothing unknown is sent");
         var setup = await api.CouncilSettings(default);
         Verify(setup is { On: false, Default: "merge" } && setup.Seats.Single().Value == "Analyst, Skeptic", "who sits where");
+        await SeatTests();
         Console.WriteLine("Council passed.");
+    }
+
+    // Who sits on a council: what is read, changed and saved, and what another device did meanwhile.
+    static async Task SeatTests()
+    {
+        const string merge = """{"seats":[{"id":"merge-analyst","name":"Analyst","role":"analyst","model":"","instructions":""},{"id":"merge-skeptic","name":"Doubter","role":"skeptic","model":"m2","instructions":"Be brief.\nBe kind."}],"chair":"m1"}""";
+        const string tri = """{"seats":[{"id":"a","name":"Builder","role":"builder","model":"m1","instructions":""},{"id":"b","name":"Reviewer","role":"reviewer","model":"m1","instructions":""},{"id":"c","name":"Optimizer","role":"optimizer","model":"m2","instructions":""}],"fixRounds":3,"deltaRounds":9}""";
+        const string magi = """{"seats":[{"id":"a","name":"Melchior","role":"scientist","model":"","instructions":""},{"id":"b","name":"Balthasar","role":"protector","model":"","instructions":""},{"id":"c","name":"Casper","role":"intuitive","model":"","instructions":""}],"chair":"","amend":false}""";
+        string Settings(string first, string length = "normal") =>
+            """{"council":true,"councilDefault":"off","councilSideBySide":false,"councilModelsAtOnce":2,"councilLength":""" + JsonSerializer.Serialize(length) +
+            ",\"councilLineups\":{\"merge\":" + first + ",\"triumvirate\":" + tri + ",\"magi\":" + magi + "}}";
+        static CouncilSetup Setup(string json) { using var doc = JsonDocument.Parse(json); return OracleChats.ReadCouncilSetup(doc.RootElement); }
+
+        var setup = Setup(Settings(merge));
+        Verify(setup.Lineups.Count == 3 && setup.Pace == new CouncilPace("normal", false, 2), "what can be changed");
+        var now = setup.Lineups["merge"];
+        Verify(now.Seats[1] == new CouncilSeat("merge-skeptic", "Doubter", "skeptic", "m2", "Be brief.\nBe kind.") && now.Chair == "m1" && now.Options.Count == 0, "a seat as it is stored");
+        Verify(setup.Lineups["triumvirate"].Options is { Count: 2 } rounds && rounds["fixRounds"] == 3 && rounds["deltaRounds"] == 3 && setup.Lineups["magi"].Options["amend"] == 0, "a style's own settings");
+        Verify(now == Setup(Settings(merge)).Lineups["merge"] && now != Setup(Settings(merge.Replace("brief", "short"))).Lineups["merge"], "the same council is equal");
+        foreach (string odd in new[] { "5", "{}", """{"seats":[]}""", """{"seats":[5]}""", merge.Replace("\"skeptic\"", "\"later\""), merge.Replace("\"m2\"", "5"),
+            merge.Replace("merge-skeptic", "merge-analyst"), merge.Replace("Doubter", new string('x', 41)), merge.Replace("Be brief.", new string('x', 601)),
+            merge.Replace("\"chair\"", "\"rounds\":2,\"chair\""), merge.Replace("\"role\":\"skeptic\"", "\"role\":\"skeptic\",\"tools\":true") })
+            Verify(!Setup(Settings(odd)).Lineups.ContainsKey("merge"), "never shown in part and saved over: " + odd[..Math.Min(60, odd.Length)]);
+        Verify(!Setup(Settings(merge).Replace("\"protector\"", "\"analyst\"")).Lineups.ContainsKey("magi"), "a judge keeps its role");
+
+        var third = CouncilSeats.Another(now.Seats);
+        Verify(third is { Role: "creative", Name: "Creative", Model: "", Instructions: "" } && third.Id.Length == 13, "the first role nobody has");
+        Verify(CouncilSeats.Another([.. CouncilSeats.Roles.Select(r => new CouncilSeat(r, r, r, "", ""))]) is { Role: "analyst", Name: "Analyst 2" }, "a free name");
+        Verify(CouncilSeats.Renamed("Analyst 2", "analyst", "skeptic", ["skeptic"]) == "Skeptic 2" && CouncilSeats.Renamed("Ada", "analyst", "skeptic", []) == "Ada", "a name of its own stays");
+        CouncilModel[] models = [new("m1", "One", true), new("m2", "Two", false), new("m3", "Three", false)];
+        Verify(CouncilSeats.Models(models, "m2").Select(c => c.Label).SequenceEqual(["The chat’s model", "One", "Two (can’t be used)"]) &&
+            CouncilSeats.Models(models, "gone")[^1] is { Value: "gone", Label: "gone (not on this computer)" }, "a model that can't be used is still named");
+        Verify(CouncilSeats.ModelProblem(models, "", "merge") == "" && CouncilSeats.ModelProblem(models, "m1", "merge") == "" &&
+            CouncilSeats.ModelProblem(models, "m2", "merge").StartsWith("llama.cpp") && CouncilSeats.ModelProblem(models, "gone", "magi").Contains("takes this seat") &&
+            CouncilSeats.ModelProblem(models, "gone", "merge", true).Contains("chairs"), "and what happens then");
+        Verify(CouncilSeats.SameModel(setup.Lineups["triumvirate"]).StartsWith("Builder and Reviewer use the same model.") && CouncilSeats.SameModel(now) == "", "one model in two roles");
+
+        var writes = new List<string>();
+        string stored = Settings(merge);
+        string? answer = null;
+        using var api = new OracleChats(new OracleService(19486), new Fake(async (request, token) =>
+        {
+            string route = request.RequestUri!.PathAndQuery;
+            if (request.Method != HttpMethod.Get) { writes.Add(request.Method + " " + route + " " + await request.Content!.ReadAsStringAsync(token)); var reply = Reply(answer ?? "{\"error\":\"A Merge council has 1 to 8 seats.\"}"); if (answer == null) reply.StatusCode = HttpStatusCode.BadRequest; return reply; }
+            return Reply(route switch
+            {
+                "/api/ping" => """{"app":"oracle","version":"3.8.1"}""",
+                "/api/auth" => """{"authenticated":true,"local":true,"pairingRequired":false}""",
+                _ => stored
+            });
+        }));
+        Verify(await api.SaveCouncilSeats(setup, now, setup.Pace, default) == setup && writes.Count == 0, "nothing changed, nothing sent");
+        var changed = now with { Seats = [now.Seats[0] with { Model = "m2" }], Chair = "" };
+        await Reject<Notice>(() => api.SaveCouncilSeats(setup, changed with { Seats = [now.Seats[0] with { Role = "custom", Instructions = " " }] }, setup.Pace, default), "a custom seat needs words");
+        await Reject<Notice>(() => api.SaveCouncilSeats(setup, changed with { Seats = [now.Seats[0] with { Instructions = "password = hunter2hunter2" }] }, setup.Pace, default), "no credentials");
+        Verify(writes.Count == 0, "refused before anything is sent");
+        try { await api.SaveCouncilSeats(setup, changed, setup.Pace, default); Verify(false, "refused"); }
+        catch (Notice refused) { Verify(refused.Message == "A Merge council has 1 to 8 seats.", "the service's own words: " + refused.Message); }
+        answer = Settings("""{"seats":[{"id":"merge-analyst","name":"Analyst","role":"analyst","model":"m2","instructions":""}],"chair":""}""");
+        var saved = await api.SaveCouncilSeats(setup, changed, setup.Pace, default);
+        Verify(saved.Lineups["merge"] == changed && saved.Seats["merge"] == "Analyst", "saved");
+        Verify(writes[^1] == """PUT /api/settings {"councilLineups":{"merge":{"seats":[{"id":"merge-analyst","name":"Analyst","role":"analyst","model":"m2","instructions":""}],"chair":""}}}""", "only this council is sent: " + writes[^1]);
+        answer = Settings(merge, "long");
+        await api.SaveCouncilSeats(setup, now, setup.Pace with { Length = "long" }, default);
+        Verify(writes[^1] == """PUT /api/settings {"councilLength":"long"}""", "only the length is sent");
+        await Reject<Notice>(() => api.SaveCouncilSeats(setup, changed, setup.Pace, default), "kept differently");
+        int count = writes.Count;
+        stored = Settings(merge.Replace("Doubter", "Critic"));
+        try { await api.SaveCouncilSeats(setup, changed, setup.Pace, default); Verify(false, "a change from another device"); }
+        catch (Notice refused) { Verify(refused.Message == CouncilSeats.ChangedElsewhere && writes.Count == count, "is never written over"); }
+        var switched = setup.Lineups["magi"] with { Options = new Dictionary<string, int> { ["amend"] = 1 } };
+        Verify(JsonSerializer.Serialize(CouncilSeats.Body(switched)).EndsWith("\"chair\":\"\",\"amend\":true}") &&
+            JsonSerializer.Serialize(CouncilSeats.Body(setup.Lineups["triumvirate"])).EndsWith("\"fixRounds\":3,\"deltaRounds\":3}"), "switches and numbers");
     }
 }

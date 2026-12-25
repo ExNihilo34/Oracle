@@ -80,6 +80,14 @@ static partial class Tests
                 case "seats":
                     var council = (await chats.Chat(id, token)).Turns[^1].Council;
                     return council == null ? null : new { council.Style, council.Live, council.Label, Turns = council.Turns.Select(t => t.Title).ToArray() };
+                case "home": return (await tools.Load(token)).Home;
+                case "sit":
+                    // Another seat for this style, on the named model.
+                    var setup = await chats.CouncilSettings(token);
+                    var lineup = setup.Lineups[id];
+                    var seat = CouncilSeats.Another(lineup.Seats) with { Model = line[2], Instructions = line[3] };
+                    var kept = await chats.SaveCouncilSeats(setup, lineup with { Seats = [.. lineup.Seats, seat] }, setup.Pace, token);
+                    return kept.Lineups[id].Seats;
                 case "new-project": return (await chats.CreateProject(id, token)).Id;
                 case "project": return await chats.ProjectDetails(id, token);
                 case "add-file": return await chats.AddProjectFile(id, line[2], token);

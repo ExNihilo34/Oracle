@@ -80,7 +80,7 @@ internal sealed partial class OracleChats : IDisposable
     }, transient: code is 502 or 503 or 504);
 
     async Task<T> Request<T>(HttpMethod method, string path, object? body, Func<JsonElement, T> read,
-        CancellationToken token, int maxBytes = 4 << 20, int seconds = 15, bool explained = false)
+        CancellationToken token, int maxBytes = 4 << 20, int seconds = 15, bool explained = false, string? late = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, closing);
         deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
@@ -105,9 +105,9 @@ internal sealed partial class OracleChats : IDisposable
             return result;
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && !closing.IsCancellationRequested)
-        { throw new Notice(explained ? "Oracle took too long. Open the project again to see what was done." : "Oracle took too long. Check the chat before sending again.", transient: true); }
+        { throw new Notice(late ?? (explained ? "Oracle took too long. Open the project again to see what was done." : "Oracle took too long. Check the chat before sending again."), transient: true); }
         catch (Exception error) when (error is HttpRequestException or IOException)
-        { throw new Notice(explained ? "Oracle disconnected. Open the project again to see what was done." : "Oracle disconnected. Check the chat before sending again.", transient: true); }
+        { throw new Notice(late?.Replace("took too long", "disconnected") ?? (explained ? "Oracle disconnected. Open the project again to see what was done." : "Oracle disconnected. Check the chat before sending again."), transient: true); }
         catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
         { throw new Notice("Oracle returned an unreadable response. Refresh to check the current state."); }
     }

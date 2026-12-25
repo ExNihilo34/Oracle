@@ -105,6 +105,8 @@ The first time, Oracle asks before it downloads what it needs. Speech is underst
 
 **+ → Council…** lets several answers be weighed against each other in this chat. Choose a style there, or **Off**. While they work, you see who is writing. Expand the council below the reply to read what each one wrote and how the answer came about. It takes longer than one answer.
 
+**Seats and models…** in that window chooses who sits on the selected council: add or remove seats, name them, give each a role, a model or your own words, and choose the chair. The Triumvirate and the Magi keep their three roles. This holds for every chat with that council, on all your devices. While the chats of another machine are shown, that machine answers with its own seats, so you choose them there.
+
 ## Project files and instructions
 
 Open a project and choose **Files and instructions…**. Change its name, description and instructions, and add files with the button or by dropping them on the window. The window shows how much of the files the model reads. Choose a file to read it, save a copy or remove it. If another device changed a text meanwhile, Oracle keeps that one and tells you.

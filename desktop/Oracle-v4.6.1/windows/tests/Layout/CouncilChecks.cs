@@ -82,9 +82,102 @@ internal static class CouncilChecks
         }
     }
 
+    static CouncilSetup Seated()
+    {
+        CouncilSeat Seat(string role, string name = "", string model = "", string words = "") => new("seat-" + role, name.Length > 0 ? name : CouncilSeats.Role(role).Label, role, model, words);
+        CouncilLineup Of(string style, params CouncilSeat[] seats) => new(style, seats, "", CouncilSeats.Options(style).ToDictionary(o => o.Key, o => o.Usual));
+        var lineups = new[]
+        {
+            Of("merge", Seat("analyst"), Seat("creative", model: "m2"), Seat("custom", "Family doctor", "gone", "Answer as a careful family doctor.")),
+            Of("triumvirate", Seat("builder", model: "m1"), Seat("reviewer", model: "m2"), Seat("optimizer", model: "m2")),
+            Of("magi", Seat("scientist", "Melchior"), Seat("protector", "Balthasar"), Seat("intuitive", "Casper"))
+        };
+        return new CouncilSetup(true, "off", lineups.ToDictionary(l => l.Style, l => string.Join(", ", l.Seats.Select(s => s.Name)))) { Lineups = lineups.ToDictionary(l => l.Style) };
+    }
+
+    static void Seats(MainWindow owner, string? output)
+    {
+        var setup = Seated();
+        CouncilModel[] models = [new("m1", "Example 12B", true), new("m2", "Second example with a much longer name 27B Q4_K_M", true), new("m3", "Broken", false)];
+        CouncilSeatsSheet Open(string style) => new(owner, setup, style, models, (_, _, _) => throw new InvalidOperationException("Nothing is saved here"));
+        foreach (string style in setup.Lineups.Keys)
+            foreach (int width in new[] { 475, 660 })
+            {
+                var sheet = Open(style);
+                var root = (FrameworkElement)sheet.Content;
+                Arrange(root, width, 1900);
+                Check(!sheet.IsVisible && !sheet.IsLoaded, "the seats stay offscreen");
+                Check(sheet.Lineup == setup.Lineups[style] && sheet.Pace == setup.Pace && !sheet.Unsaved, "shown exactly as stored: " + style);
+                var shown = Children<FrameworkElement>(root).Where(e => e is TextBlock or TextBox or ComboBox or Button or CheckBox && Seen(e) && e.ActualWidth > 0).ToArray();
+                foreach (var part in shown)
+                {
+                    var p = part.TranslatePoint(new Point(), root);
+                    Check(p.X >= -1 && p.X + part.ActualWidth <= width + 1, $"{style} fits in {width}: {part}");
+                }
+                foreach (var control in shown.OfType<Control>().Where(c => c.Focusable))
+                    Check(AutomationProperties.GetName(control).Length > 0 || (control as ContentControl)?.Content is string { Length: > 2 }, $"{style}: a name for a screen reader: {control}");
+                Check(shown.OfType<TextBox>().Count() == (style == "merge" ? 4 : 3), "own words only where there are some");
+                Check(shown.OfType<ComboBox>().Count() == (style == "merge" ? 9 : style == "magi" ? 6 : 7), $"{style}: roles, models, chair and rounds: {shown.OfType<ComboBox>().Count()}");
+                Layout.Save(root, width, 1900, "council-seats-" + style, output);
+            }
+        Check(Shown(Rendered(Open("merge")), "The seat sits out until you choose another one."), "a missing model says what happens");
+        Check(Shown(Rendered(Open("triumvirate")), "Reviewer and Optimizer use the same model."), "two roles on one model");
+
+        // Another seat, another role, and a seat less.
+        var edited = Open("merge");
+        var view = Rendered(edited);
+        Button Command(string text) => Children<Button>(view).Single(b => b.Content as string == text && Seen(b) || AutomationProperties.GetName(b) == text && Seen(b));
+        Press(Command("Add a seat"));
+        Arrange(view, 660, 2400);
+        Check(edited.Unsaved && edited.Lineup.Seats is { Length: 4 } four && four[3] is { Role: "skeptic", Name: "Skeptic", Model: "" }, "one more seat");
+        var role = Children<ComboBox>(view).Single(c => AutomationProperties.GetName(c) == "Role of Skeptic");
+        role.SelectedItem = role.Items.Cast<CouncilChoice>().Single(c => c.Value == "teacher");
+        Check(edited.Lineup.Seats[3] is { Role: "teacher", Name: "Teacher" }, "a seat is called after its new role");
+        role.SelectedItem = role.Items.Cast<CouncilChoice>().Single(c => c.Value == "custom");
+        Arrange(view, 660, 2400);
+        Check(Shown(view, CouncilSeats.NeedsWords) && CouncilSeats.Problem(edited.Lineup).Length > 0, "a role of its own needs words");
+        Children<TextBox>(view).Single(t => AutomationProperties.GetName(t) == "Own words for Custom").Text = "Be brief.";
+        Check(!Shown(view, CouncilSeats.NeedsWords) && CouncilSeats.Problem(edited.Lineup) == "", "and has them");
+        foreach (string name in new[] { "Remove Custom", "Remove Family doctor", "Remove Creative" }) { Press(Command(name)); Arrange(view, 660, 2400); }
+        Check(edited.Lineup.Seats is [{ Role: "analyst" }] && !Children<Button>(view).Any(b => Seen(b) && AutomationProperties.GetName(b).StartsWith("Remove")), "the last seat stays");
+        for (int i = 1; i < CouncilSeats.Most; i++) Press(Command("Add a seat"));
+        Check(edited.Lineup.Seats.Length == 8 && !Command("Add a seat").IsEnabled && edited.Lineup.Seats.Select(s => s.Name).Distinct().Count() == 8, "eight at most, each with its own name");
+
+        // From the choice of a council: open its seats and see the change there.
+        string asked = "";
+        var choice = new CouncilSheet(owner, setup, "off", (_, known, style) =>
+        {
+            asked = style;
+            return known with { Seats = new Dictionary<string, string>(known.Seats) { [style] = "Somebody new" } };
+        });
+        view = (FrameworkElement)choice.Content;
+        Arrange(view, 640, 900);
+        Check(!Command("Seats and models…").IsEnabled && Command("Seats and models…").ToolTip as string == "Choose a council first", "one model has no seats");
+        Children<RadioButton>(view).Single(o => o.Tag as string == "debate").IsChecked = true;
+        Check(!Command("Seats and models…").IsEnabled && Command("Seats and models…").ToolTip as string == CouncilSeats.Newer, "a council this app can't store whole says why");
+        Children<RadioButton>(view).Single(o => o.Tag as string == "magi").IsChecked = true;
+        Press(Command("Seats and models…"));
+        Arrange(view, 640, 900);
+        Check(asked == "magi" && Shown(view, "Seats: Somebody new") && choice.Chosen == "magi" && Children<RadioButton>(view).Single(o => o.IsChecked == true).Tag as string == "magi", "the choice stays");
+        Layout.Save(view, 640, 900, "council-choice-seats", output);
+
+        // Another machine's chats: that machine answers with its own seats, so these aren't shown or offered.
+        view = (FrameworkElement)new CouncilSheet(owner, setup, "merge", (_, known, _) => known, "Studio Mac").Content;
+        Arrange(view, 640, 900);
+        Check(Shown(view, CouncilSeats.Elsewhere("Studio Mac")) && !Children<Button>(view).Any(b => b.Content as string == "Seats and models…") &&
+            !Children<TextBlock>(view).Any(t => t.Text.StartsWith("Seats:")), "the seats of the machine that answers are chosen there");
+    }
+    static FrameworkElement Rendered(Window sheet)
+    {
+        var root = (FrameworkElement)sheet.Content;
+        Arrange(root, 660, 2400);
+        return root;
+    }
+
     internal static void Run(MainWindow owner, string? output)
     {
         Choice(owner, output);
+        Seats(owner, output);
         foreach (int width in new[] { 330, 755 })
         {
             string id = "reply" + width;

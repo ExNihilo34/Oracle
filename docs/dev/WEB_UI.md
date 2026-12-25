@@ -880,7 +880,9 @@ button) isn't off. Contract: docs/API.md, "The council". Words, rules and the ca
   combines`, `Contract, build, review, fix, optimize`, `Three judges vote on the reply`…), a check
   at the chosen one; under them who sits in the chosen style's seats (`3 seats: Analyst, Creative
   and Skeptic.`), the footnote `For this chat. A council takes longer than one model: each seat
-  writes first.` and the link `Seats and models` (Settings → Council at the chosen style). The
+  writes first.` and the link `Seats and models` (Settings → Council at the chosen style). While
+  another machine's chats are shown (`Status.sync`, "linked"), that machine answers with its own
+  seats: the menu and Settings → Council say so (`T.elsewhere`) in place of the seats kept here. The
   whole menu fits on the new-chat screen without scrolling; no help line is cut off.
 * **Whose style**: the open chat's (`PATCH` `{"council":…}`, changed at once and put back with a
   toast when the PC refuses). On the new-chat screen it waits in `state.draftCouncil` (until then

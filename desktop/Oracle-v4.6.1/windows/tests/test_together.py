@@ -349,5 +349,15 @@ async def test_a_council_chosen_on_windows_answers_on_every_device(make_app, tmp
         seats = await windows("seats", chat)
         assert seats["Style"] == "merge" and not seats["Live"] and len(seats["Turns"]) >= 2, seats
         assert (await last_message(phone, chat))["council"]["phase"] == "done"
+        # The machine that keeps the chats answers with its own seats, so the app offers its seats only there.
+        assert bool(await windows("home")) == linked
+        if not linked:
+            before = (await phone("GET", "/api/settings"))["councilLineups"]
+            added = await windows("sit", "merge", "", "Answer as a careful gardener.")
+            after = (await phone("GET", "/api/settings"))["councilLineups"]
+            assert len(added) == len(before["merge"]["seats"]) + 1
+            assert after["merge"]["seats"][:-1] == before["merge"]["seats"]
+            assert after["merge"]["seats"][-1]["instructions"] == "Answer as a careful gardener."
+            assert {k: v for k, v in after.items() if k != "merge"} == {k: v for k, v in before.items() if k != "merge"}
         assert await windows("council", chat, "off") == "off"
         assert "council" not in await phone("GET", f"/api/chats/{chat}")

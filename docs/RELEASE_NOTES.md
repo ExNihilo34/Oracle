@@ -33,6 +33,8 @@ and manages a project's files.**
 ## Your machines together
 
 * **A chat can use a folder of another machine.** The switch was there since 3.3.0, but Oracle refused it.
+* **The Council says whose seats answer.** When a machine shows another machine's chats, that machine answers
+  with its own seats. Oracle now says so, and where to choose them.
 * **File names keep their letters** when an older Windows program prints them (é, ü, ß).
 
 ## Oracle for Windows 4.6.1
@@ -40,7 +42,8 @@ and manages a project's files.**
 * **Voice.** Speak instead of typing (**Ctrl+Shift+D**), talk with Oracle (**Ctrl+Shift+T**), and let it
   read a reply aloud with its own voice. What you say stays on your PC, and no recording is kept.
 * **Council.** Let several answers be weighed against each other: **"+" → Council**. You see who is writing,
-  and can open what each of them wrote.
+  and can open what each of them wrote. **Seats and models…** there chooses who sits on each council: names,
+  roles, models and your own words.
 * **Project files and instructions.** Open a project and choose **Files and instructions**. Drop files
   there, read what the model reads, save a copy or remove them, and change the project's instructions.
 

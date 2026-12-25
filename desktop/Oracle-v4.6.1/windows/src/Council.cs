@@ -32,7 +32,9 @@ internal static class CouncilStyles
 // Who sits on each style's council, from the service's settings: names and models, for the choice.
 internal sealed record CouncilSetup(bool On, string Default, IReadOnlyDictionary<string, string> Seats)
 {
-    internal static readonly CouncilSetup Unknown = new(true, "off", new Dictionary<string, string>());
+    // Those this app can change (CouncilSeats.cs).
+    internal IReadOnlyDictionary<string, CouncilLineup> Lineups { get; init; } = new Dictionary<string, CouncilLineup>();
+    internal CouncilPace Pace { get; init; } = new("normal", false, 1);
 }
 
 internal sealed record CouncilTurn(string Id, string Title, string Detail, string Status, string Text)
@@ -205,13 +207,22 @@ internal sealed partial class OracleChats
     internal static CouncilSetup ReadCouncilSetup(JsonElement root)
     {
         var seats = new Dictionary<string, string>();
+        var known = new Dictionary<string, CouncilLineup>();
         if (root.TryGetProperty("councilLineups", out var lineups) && lineups.ValueKind == JsonValueKind.Object)
             foreach (var lineup in lineups.EnumerateObject())
                 if (CouncilStyles.All.Contains(lineup.Name) && lineup.Value.ValueKind == JsonValueKind.Object &&
                     lineup.Value.TryGetProperty("seats", out var list) && list.ValueKind == JsonValueKind.Array)
-                    seats[lineup.Name] = string.Join(", ", list.EnumerateArray().Take(8).Select(seat => Label(seat, "name", 60)).Where(n => n.Length > 0));
-        string fresh = Text(root, "councilDefault");
+                {
+                    seats[lineup.Name] = string.Join(", ", list.EnumerateArray().Take(8).Where(seat => seat.ValueKind == JsonValueKind.Object).Select(seat => Label(seat, "name", 60)).Where(n => n.Length > 0));
+                    if (CouncilSeats.Read(lineup.Name, lineup.Value) is { } readable) known[lineup.Name] = readable;
+                }
+        string fresh = Text(root, "councilDefault"), length = Text(root, "councilLength");
+        int together = root.TryGetProperty("councilModelsAtOnce", out var number) && number.ValueKind == JsonValueKind.Number &&
+            number.TryGetInt32(out int n) ? Math.Clamp(n, 1, 3) : 1;
         return new(!root.TryGetProperty("council", out var on) || on.ValueKind != JsonValueKind.False,
-            CouncilStyles.All.Contains(fresh) ? fresh : "off", seats);
+            CouncilStyles.All.Contains(fresh) ? fresh : "off", seats)
+        {
+            Lineups = known, Pace = new(CouncilSeats.Lengths.Any(l => l.Value == length) ? length : "normal", Flag(root, "councilSideBySide"), together)
+        };
     }
 }

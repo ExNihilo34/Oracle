@@ -335,6 +335,8 @@ test('the menu’s line about the seats of a style', () => {
   assert.equal(lineupLine(settings, 'route'), '1 seat: Teacher.');
   assert.equal(lineupLine(settings, 'off'), '');
   assert.equal(lineupLine(settings, 'magi'), ''); // (no lineup in the settings yet)
+  // While another machine's chats are shown, its seats answer: the words say which machine.
+  assert.equal(T.elsewhere('Mac mini'), 'The chats shown here live on Mac mini, which answers with its own seats. Choose them in Oracle on Mac mini.');
 });
 
 test('a style’s options stay within their range', () => {

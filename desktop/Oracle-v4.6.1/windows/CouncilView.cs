@@ -9,16 +9,43 @@ namespace OracleWindows;
 internal sealed class CouncilSheet : Sheet
 {
     internal string Chosen { get; private set; }
+    readonly Button? seating;
+    readonly string home;
+    CouncilSetup setup;
 
-    internal CouncilSheet(Window owner, CouncilSetup setup, string now) : base(owner, "Council", "Use this council", 640)
+    // edit: opens who sits on the chosen council, and gives back what was saved.
+    // home: the machine whose chats are shown here. It answers with its own seats, not with those of this PC.
+    internal CouncilSheet(Window owner, CouncilSetup setup, string now, Func<Window, CouncilSetup, string, CouncilSetup>? edit = null, string home = "") : base(owner, "Council", "Use this council", 680)
     {
-        Chosen = now;
+        Chosen = now; this.setup = setup; this.home = home;
+        if (edit != null && home.Length == 0)
+        {
+            seating = ActionButton("Seats and models…", (_, _) => { this.setup = edit(this, this.setup, Chosen); Fill(); });
+            seating.Style = (Style)FindResource("Quiet");
+            seating.Foreground = ColorOf("Mint");
+            ToolTipService.SetShowOnDisabled(seating, true);
+            Actions.Children.Insert(0, seating);
+        }
+        Fill();
+    }
+
+    void Offer()
+    {
+        if (seating == null) return;
+        seating.IsEnabled = setup.Lineups.ContainsKey(Chosen);
+        seating.ToolTip = seating.IsEnabled ? "Who sits on this council, and which model each one uses"
+            : Chosen == "off" ? "Choose a council first" : CouncilSeats.Newer;
+    }
+
+    void Fill()
+    {
+        Body.Children.Clear();
         Body.Children.Add(Note("Several models work on a reply together before Oracle writes it.", 14, "Ink"));
         if (!setup.On) Body.Children.Add(Note(CouncilStyles.Off, 14, "Warn"));
         foreach (string style in CouncilStyles.All)
         {
             var (label, help) = CouncilStyles.Words(style);
-            string seats = setup.Seats.GetValueOrDefault(style, "");
+            string seats = home.Length > 0 ? "" : setup.Seats.GetValueOrDefault(style, "");
             var text = new StackPanel();
             foreach (var line in new[] { Note(label, 15, "Ink"), Note(help, 13), seats.Length > 0 ? Note("Seats: " + seats, 13, "Mint") : null })
             {
@@ -28,14 +55,16 @@ internal sealed class CouncilSheet : Sheet
             }
             var option = new RadioButton
             {
-                Style = (Style)FindResource("DestinationChoice"), GroupName = "Council", Tag = style, Content = text, IsChecked = style == now,
+                Style = (Style)FindResource("DestinationChoice"), GroupName = "Council", Tag = style, Content = text, IsChecked = style == Chosen,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 6, 0, 2)
             };
             AutomationProperties.SetName(option, label + ". " + help + (seats.Length > 0 ? ". Seats: " + seats : ""));
-            option.Checked += (_, _) => Chosen = style;
+            option.Checked += (_, _) => { Chosen = style; Offer(); };
             Body.Children.Add(option);
         }
         Body.Children.Add(Note(CouncilStyles.Footnote, 13));
+        if (home.Length > 0) Body.Children.Add(Note(CouncilSeats.Elsewhere(home), 13));
+        Offer();
     }
 }
 
@@ -58,7 +87,13 @@ public partial class MainWindow
         SetStatus("Choose who answers in this chat.");
         // A chat that isn't on the service yet starts with the service's choice for new chats.
         string now = chat.Council != "" ? chat.Council : setup.On ? setup.Default : "off";
-        var sheet = new CouncilSheet(this, setup, now);
+        var models = (toolsState?.Models ?? []).Select(m => new CouncilModel(m.Id, m.Name, m.Usable)).ToArray();
+        var sheet = new CouncilSheet(this, setup, now, (owner, known, style) =>
+        {
+            var seats = new CouncilSeatsSheet(owner, known, style, models, (lineup, pace, token) => chats.SaveCouncilSeats(known, lineup, pace, token));
+            seats.ShowDialog();
+            return seats.Result;
+        }, toolsState?.Home ?? "");
         if (sheet.ShowDialog() != true || exiting || chat != current || sheet.Chosen == now) return;
         await SaveCouncil(chat, sheet.Chosen);
     }

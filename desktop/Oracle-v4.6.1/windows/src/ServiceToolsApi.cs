@@ -44,6 +44,8 @@ internal sealed record ServiceToolsState(ServiceModel? Current, IReadOnlyList<Se
     internal string[]? Levels { get; init; }
     // Several models can work on a reply together (a service since 2.3).
     internal bool Council { get; init; }
+    // The machine whose chats are shown here, or "". Its settings count when a reply is written.
+    internal string Home { get; init; } = "";
     internal VoiceStatus Voice { get; init; } = VoiceStatus.None;
     public bool CanTest => !Active && !Linked && Current is { Loaded: true, Usable: true, Vision: true, Tools: true };
     public bool ReadyForScreen => CanTest && Available && Checked && ScreenEnabled &&
@@ -214,7 +216,8 @@ internal sealed class ServiceToolsApi : IDisposable
             AlwaysAsk = PermissionChoice.AlwaysAsk(Field(status, "approvals")),
             Voice = VoiceStatus.Read(status),
             Levels = Has("effort") ? ThinkingLevels.Offered(selected) : null,
-            Council = Has("council")
+            Council = Has("council"),
+            Home = Label(sync, "state") != "linked" ? "" : Label(sync, "name", 120) is { Length: > 0 } name ? name : "another machine"
         };
     }
 

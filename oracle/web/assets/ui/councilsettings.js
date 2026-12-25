@@ -10,6 +10,7 @@
 // settingSwitch), as for the screen control section.
 import { h, icon, segmented, keepFocus, isPhone } from './dom.js';
 import { state } from './store.js';
+import { linkedHome } from './livestate.js';
 import { refreshModels, sortedModels } from './modelpicker.js';
 import {
   T, STORED_STYLES, FLEX_STYLES, FIXED_STYLES, CHAIR_STYLES, ROLES, ROLE_KEYS, CHAIR_WORDS, OPTIONS,
@@ -80,12 +81,21 @@ export function councilPage(ctx, sub, kit) {
   // ---- the parts of the page ---------------------------------------------------------------
 
   const general = h('div');
+  const elsewhereText = h('span');
+  const elsewhere = h('p', { class: 'council-warn', role: 'status' }, icon('warning', 14), elsewhereText);
   const stylePickHome = h('div', { class: 'council-style-pick' });
   const styleHelp = h('p', { class: 'council-style-help' });
   const seatsHome = h('div');
   const chairHome = h('div');
   const optionsHome = h('div');
   const runHome = h('div');
+
+  /** Another machine's chats are shown here: that machine answers with its own seats. */
+  function renderHome() {
+    const home = linkedHome(state.status);
+    elsewhere.hidden = !home;
+    elsewhereText.textContent = home ? T.elsewhere(home) : '';
+  }
 
   function renderGeneral() {
     const s = state.settings || {};
@@ -304,6 +314,7 @@ export function councilPage(ctx, sub, kit) {
 
   function render() {
     shown = councilJSON(state.settings);
+    renderHome();
     renderGeneral();
     renderStyle();
     renderRun();
@@ -314,7 +325,7 @@ export function councilPage(ctx, sub, kit) {
     return !!a && page.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA');
   };
 
-  const page = h('div', { class: 'council-settings' }, pageHead('Council'), h('p', { class: 'page-intro' }, T.intro), general,
+  const page = h('div', { class: 'council-settings' }, pageHead('Council'), h('p', { class: 'page-intro' }, T.intro), elsewhere, general,
     h('section', { class: 'group council-style-group' }, h('div', { class: 'group-label' }, h('span', {}, 'Styles')), stylePickHome, styleHelp),
     seatsHome, chairHome, optionsHome, runHome);
   render();
@@ -328,6 +339,7 @@ export function councilPage(ctx, sub, kit) {
     stale = false;
     keepFocus(page, render);
   });
+  ctx.watch('status', renderHome);
   ctx.watch('models', () => { if (!typing()) keepFocus(page, renderStyle); });
   page.addEventListener('focusout', () => {
     requestAnimationFrame(() => {

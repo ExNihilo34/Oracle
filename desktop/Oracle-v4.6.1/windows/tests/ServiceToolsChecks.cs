@@ -203,6 +203,14 @@ static partial class Tests
         listing = CurrentModel(model => model["where"] = new JsonObject { ["name"] = "Home" });
         var unlinked = (await api.Load(ct)).Current!;
         var (keptList, keptLive) = (listing, live);
+        Verify((await api.Load(ct)).Home == "", "this PC's own chats");
+        live = linked;
+        Verify((await api.Load(ct)).Home == "another machine", "shared chats without a name");
+        live = linked.Replace("\"state\":\"linked\"", "\"state\":\"linked\",\"name\":\"Studio Mac\"");
+        Verify((await api.Load(ct)).Home == "Studio Mac", "the machine that keeps the chats");
+        live = linked.Replace("\"state\":\"linked\"", "\"state\":\"offline\",\"name\":\"Studio Mac\"");
+        Verify((await api.Load(ct)).Home == "", "out of reach: this PC's own chats and seats");
+        live = keptLive;
         const string gone = "MacBook Air stopped lending its memory to Qwen 4, so the model was unloaded. " +
             "It loads again when MacBook Air is back or with your next message.";
         listing = original;

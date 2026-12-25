@@ -2972,6 +2972,7 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 .council-add .icon { width: 14px; height: 14px; }
 .council-warn { display: flex; align-items: flex-start; gap: 6px; color: var(--text-secondary); }
 .council-warn[hidden] { display: none; }
+.council-settings > .council-warn { margin: 0 0 var(--s4); font-size: var(--fs-13); line-height: 1.45; }
 .council-warn .icon { width: 14px; height: 14px; flex: none; margin-top: 3px; color: var(--warning); }
 .council-model-btn { max-width: 100%; }
 @media (max-width: 899px) {
