@@ -56,6 +56,7 @@ internal static class KnowledgeChecks
                 foreach (string text in expect) Check(texts.Any(t => t.Text == text), $"{part} shows “{text}”");
                 foreach (string text in buttons) Check(Children<Button>(view).Any(b => b.Content as string == text), $"{part} offers “{text}”");
                 var tabs = Children<Button>(view).Where(b => b.Tag is string).ToArray();
+                Check(KnowledgeSheet.Buttons(view).Count(b => b.Content as string != "Close") >= buttons.Length + parts.Length, "the keyboard finds its button again");
                 Check(tabs.Select(t => (string)t.Tag).SequenceEqual(parts) && tabs.Single(t => AutomationProperties.GetItemStatus(t) == "Shown").Tag as string == part, "which page is shown");
                 foreach (var button in Children<Button>(view)) Check((AutomationProperties.GetName(button) is { Length: > 0 } name ? name : button.Content as string ?? "") is { Length: > 1 }, part + ": every button has a name");
                 foreach (var element in Children<FrameworkElement>(view).Where(e => e is TextBlock or Button or ComboBox && e.ActualWidth > 0))

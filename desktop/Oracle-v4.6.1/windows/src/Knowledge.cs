@@ -88,7 +88,7 @@ internal static partial class Knowledge
                 OneLine(Text(n, "name"), MaxName) is { Length: > 0 } name ? name : Text(n, "id"), Number(n, "facts")))],
             [.. List(root, "recent", 100).Select(c => (Verb: Text(c, "action") switch { "remember" => "Remembered", "forget" => "Forgot", "tidy" => "Tidied", _ => "" }, c))
                 .Where(c => c.Verb.Length > 0).Take(12)
-                .Select(c => new MemoryChange(c.Verb, OneLine(Text(c.c, "subject"), 100), c.Verb == "Tidied" ? "" : OneLine(Text(c.c, "fact"), MaxFact), OneLine(Text(c.c, "chatTitle"), 120)))]);
+                .Select(c => new MemoryChange(c.Verb, OneLine(Text(c.c, "subject"), 100), c.Verb == "Tidied" ? "" : OneLine(Privacy.Mask(Text(c.c, "fact")), MaxFact), OneLine(Text(c.c, "chatTitle"), 120)))]);
     }
     internal static OracleLessons ReadLessons(JsonElement root)
     {
@@ -103,7 +103,7 @@ internal static partial class Knowledge
                     "learned" => "Learned", "proposed" => "Suggested", "dropped" => "Dropped", "kept" => "Kept", "turned down" => "Turned down", "added" => "You added",
                     "edited" => "Edited", "paused" => "Paused", "resumed" => "Resumed", "deleted" => "Deleted", "undone" => "Undone", _ => ""
                 }, c)).Where(c => c.Verb.Length > 0 && ShortId(Text(c.c, "id"))).Take(12)
-                .Select(c => new LessonChange(Text(c.c, "id"), c.Verb, OneLine(Text(c.c, "text"), MaxLesson), OneLine(Text(c.c, "why"), 300), Yes(c.c, "undoable")))],
+                .Select(c => new LessonChange(Text(c.c, "id"), c.Verb, OneLine(Privacy.Mask(Text(c.c, "text")), MaxLesson), OneLine(Privacy.Mask(Text(c.c, "why")), 300), Yes(c.c, "undoable")))],
             Yes(root, "reviewing"), Number(root, "max") is > 0 and int most ? most : 15, OneLine(Text(Field(root, "lastReview"), "summary"), 300));
     }
     internal static OracleReminder[] ReadReminders(JsonElement root)
@@ -112,7 +112,7 @@ internal static partial class Knowledge
         OracleReminder[] Of(string key, bool shown) =>
         [
             .. List(root, key, 500).Where(r => ShortId(Text(r, "id")) && Text(r, "message").Trim().Length > 0 && Field(r, "at") is { ValueKind: JsonValueKind.String } at && at.TryGetDateTimeOffset(out _))
-                .Select(r => new OracleReminder(Text(r, "id"), OneLine(Text(r, "message"), 500), Field(r, "at").GetDateTimeOffset(), OneLine(Text(r, "chatTitle"), 120), shown, Yes(r, "late")))
+                .Select(r => new OracleReminder(Text(r, "id"), OneLine(Privacy.Mask(Text(r, "message")), 500), Field(r, "at").GetDateTimeOffset(), OneLine(Text(r, "chatTitle"), 120), shown, Yes(r, "late")))
         ];
         return [.. Of("waiting", false), .. Of("shown", true)];
     }

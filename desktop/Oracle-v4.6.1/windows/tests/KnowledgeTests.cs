@@ -16,6 +16,7 @@ static partial class Tests
         var memory = Read(memoryJson, Knowledge.ReadMemory);
         Verify(memory is { On: true, Auto: false, Notes: [{ Id: "the-garden", Name: "The garden", Facts: 2 }, { Id: "empty", Name: "empty", Facts: 0 }] }, "notes, without what can't be opened");
         Verify(memory.Recent is [{ Verb: "Remembered", Fact: "The beds face south.", From: "Tomatoes" }, { Verb: "Tidied", Fact: "" }], "what was learned lately");
+        Verify(!Read("""{"notes":[],"recent":[{"action":"remember","subject":"Shed","fact":"The password = hunter2hunter2"}]}""", Knowledge.ReadMemory).Recent[0].Fact.Contains("hunter2"), "a password that was learned isn't shown in the list");
         Verify(Knowledge.Facts(0) == "Empty" && Knowledge.Facts(1) == "1 fact" && Knowledge.Facts(12) == "12 facts", "how many facts");
         Verify(Knowledge.Shown("- The beds face south.\n* Water early.\n\n- Ends - here ") == "The beds face south.\nWater early.\n\nEnds - here", "one fact per line");
         Verify(Knowledge.Stored("The beds face south.\r\n\r\n  - Water early. \r\n") == "- The beds face south.\n- Water early.", "stored as Oracle stores it");

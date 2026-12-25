@@ -119,6 +119,8 @@ internal sealed class KnowledgeSheet : Sheet
     async void Change(string done, Func<CancellationToken, Task> work)
     {
         bool worked = false;
+        // The rows are drawn anew. The keyboard stays on the button with the same name, if it is still there.
+        string focused = Keyboard() is Button { IsVisible: true } button && page.IsAncestorOf(button) ? NameOf(button) : "";
         await Run(async token =>
         {
             Say("Saving…");
@@ -128,8 +130,12 @@ internal sealed class KnowledgeSheet : Sheet
         if (closed) return;
         string problem = worked ? "" : Status.Text;
         await Run(async token => { await Load(token); if (closed) return; if (worked) Say(done); else if (problem.Length > 0) Warn(problem); });
-        if (!closed && Keyboard() is not { IsVisible: true }) Dismiss.Focus();
+        if (closed || Keyboard() is { IsVisible: true }) return;
+        if (focused.Length == 0 || Buttons(page).FirstOrDefault(b => NameOf(b) == focused)?.Focus() != true) Dismiss.Focus();
     }
+    static string NameOf(Button button) => AutomationProperties.GetName(button) is { Length: > 0 } name ? name : button.Content as string ?? "";
+    internal static IEnumerable<Button> Buttons(DependencyObject root) => LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>()
+        .SelectMany(child => child is Button button ? [button] : Buttons(child));
     static UIElement? Keyboard() => System.Windows.Input.Keyboard.FocusedElement as UIElement;
 
     TextBlock Heading(string text)
