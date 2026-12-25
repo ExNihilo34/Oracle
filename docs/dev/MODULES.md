@@ -723,6 +723,9 @@ llama-server connects to. `RpcServer`: llama.cpp's `rpc-server` on 127.0.0.1. Pu
 `tunnel_sealers`, `model_memory`, `parse_address`, `code_digits`, `seal_router_key` /
 `open_router_key`. Pairings are kept in `<data>/machines.json`. Each link also keeps a second
 relay (`router_port`, `router_key`) to the other machine's llama-server (the "router" service, 2.9).
+3.9: `oracle/seal.py` holds the quick seal of a tunnel, `QuickSealer` (AES-256-GCM, the
+`cryptography` package), used when both machines have it: `available()` (checked once against a
+published test vector), `names()` (for the signed status), `offered(info)`.
 3.0: `live` (set by App: this machine's monitor reading) answers signed `/cluster/live`;
 `live_all()` asks every paired machine at once (`HelperLink.live()`, kept 1 s; states ok, offline,
 paused, old, failed).

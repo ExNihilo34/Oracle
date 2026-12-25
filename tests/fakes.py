@@ -234,7 +234,8 @@ class FakeBackend:
             "this": {"id": "a" * 32, "name": "Mock PC", "os": "windows",
                      "memory": {"bytes": 8 << 30, "kind": "gpu", "label": "Mock GPU", "ramBytes": 32 << 30},
                      "lendingError": "", "usedBy": [], "port": 8486, "addresses": ["192.168.1.10"],
-                     "cacheBytes": 3 << 30, "canLendMemory": True, "lendMemory": False, "ramBytes": 32 << 30},
+                     "cacheBytes": 3 << 30, "canLendMemory": True, "lendMemory": False, "ramBytes": 32 << 30,
+                     "quickSeal": True},
             "machines": [], "users": [], "found": [], "tag": "b12939", "models": [],
             "pairing": {"open": False}}
         self.web_providers: list[dict[str, Any]] = [
@@ -1664,7 +1665,7 @@ class FakeBackend:
              "delayMs": 0.4 if state != "offline" else None,
              "linkText": "Quick connection (0.4 ms there and back)." if state != "offline" else "",
              "memory": {"bytes": gb << 30, "kind": "apple", "label": "Apple M5 Pro", "ramBytes": 64 << 30},
-             "installing": None, "version": "0.2.0", "pairedAt": _now(), "lastSeen": 0.0}
+             "installing": None, "version": "0.2.0", "pairedAt": _now(), "lastSeen": 0.0, "quickSeal": True}
         self.machines_view["machines"].append(m)
         self.publish()
         return m

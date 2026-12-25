@@ -221,6 +221,21 @@ def test_hardware_check_fails_when_detection_found_nothing(hardware, said):
         e2e.check_hardware(_Answers(hardware))
 
 
+def test_the_quick_seal_check_wants_it_in_the_build():
+    class Machines:
+        def __init__(self, this: dict[str, Any]):
+            self.this = this
+
+        def ok(self, method: str, path: str) -> Any:
+            assert (method, path) == ("GET", "/api/machines")
+            return {"this": self.this}
+
+    assert e2e.check_quick_seal(Machines({"quickSeal": True})) == {"seal": "AES-256-GCM"}
+    for this in ({"quickSeal": False}, {}):
+        with pytest.raises(e2e.Fail, match="no quick seal"):
+            e2e.check_quick_seal(Machines(this))
+
+
 def test_engine_stopped_check_passes_when_nothing_from_the_data_folder_runs(tmp_path):
     home = tmp_path / "home"
     (home / "engine").mkdir(parents=True)

@@ -82,6 +82,23 @@ are used: no extra library. Each direction ends with `Sealer.end()`, a signed em
 `Sealer.read` raises if a stream stops without it, so a connection cut on the way can't pass
 for a finished answer.
 
+**The quick seal (3.9, `oracle/seal.py`).** One core seals about 180 MB/s that way, which was
+the limit of a loan over Thunderbolt or 10-gigabit Ethernet (a real one, December 2026: 178 MB/s).
+`QuickSealer` is AES-256-GCM from the `cryptography` package: 4 bytes length (signed too), the
+encrypted text, 16 bytes tag; the nonce is the chunk's number, and each direction of each tunnel
+has a key of its own from HKDF under a label only this seal uses, so no nonce meets a key twice.
+How two machines agree on it:
+
+* The helper names it in its signed status (`"seals": ["aes256gcm"]`), so nobody on the way can
+  hide it. The user's `HelperLink._quick()` is true when it is there and this machine has it as well.
+* The user's hello then says `"seal": "aes256gcm"`, and both put `aes256gcm|` in front of the data
+  the proofs cover. Taken out, put in or changed on the way, the proofs don't match and the tunnel
+  doesn't open. (Nonces are hex, so the older data can't begin like that.)
+* A machine before 3.9, or one where `seal.available()` finds that the library is missing or gives
+  wrong results, is used with `Sealer` as before. `quickSeal` in `/api/machines` says which it is.
+
+`Sealer` stays: the two seals are the same to `relay()`.
+
 For rpc, a helper serves one user at a time (`_tunnel_refusal` → "busy", also while its cache
 is being emptied). `rpc-server` is stopped after `RPC_IDLE_SECONDS` (600) without a tunnel,
 and only if it is still idle when the timer fires (`RpcServer.stop_if`). Router tunnels have

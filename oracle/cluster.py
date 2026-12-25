@@ -47,12 +47,12 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import aiohttp
 from aiohttp import web
 
-from oracle import procutil
+from oracle import procutil, seal
 from oracle.config import write_bytes_atomic
 from oracle.schema import Hardware, UserError
 
@@ -885,9 +885,15 @@ class Sealer:
         return data
 
 
-def tunnel_sealers(secret: bytes, data: bytes) -> tuple[Sealer, Sealer]:
+AnySealer = Union[Sealer, seal.QuickSealer]
+
+
+def tunnel_sealers(secret: bytes, data: bytes, quick: bool = False) -> tuple[AnySealer, AnySealer]:
     """(user → lending machine, lending machine → user) for one tunnel; ``data`` holds both
-    machines' fresh nonces, so every tunnel has its own keys."""
+    machines' fresh nonces, so every tunnel has its own keys. ``quick``: oracle.seal."""
+    if quick:
+        k = hkdf(secret, seal.KEY_LABEL, data, 64)
+        return seal.QuickSealer(k[:32], RELAY_CHUNK), seal.QuickSealer(k[32:], RELAY_CHUNK)
     k = hkdf(secret, b"oracle-tunnel-v1", data, 128)
     return Sealer(k[0:32], k[32:64]), Sealer(k[64:96], k[96:128])
 
@@ -966,7 +972,7 @@ class _Ending:
                 self._lost()
 
 
-async def _seal_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sealer: Sealer,
+async def _seal_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sealer: AnySealer,
                      ending: _Ending) -> bool:
     try:
         while True:
@@ -988,7 +994,7 @@ async def _seal_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
     return True
 
 
-async def _open_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, opener: Sealer,
+async def _open_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, opener: AnySealer,
                      ending: _Ending) -> bool:
     """False if the other machine's data was tampered with (then everything is closed at once)."""
     try:
@@ -1014,7 +1020,7 @@ async def _open_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
 
 
 async def relay(plain: tuple[asyncio.StreamReader, asyncio.StreamWriter],
-                sealed: tuple[asyncio.StreamReader, asyncio.StreamWriter], send: Sealer, recv: Sealer,
+                sealed: tuple[asyncio.StreamReader, asyncio.StreamWriter], send: AnySealer, recv: AnySealer,
                 lost: Optional[Callable[[], None]] = None) -> None:
     """Pass bytes both ways, sealing what goes to the other machine and checking what comes from
     it, until either side is done; then close both. ``lost`` is called at once, at most once, when it
@@ -1040,13 +1046,14 @@ async def relay(plain: tuple[asyncio.StreamReader, asyncio.StreamWriter],
 
 
 async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = TUNNEL_HANDSHAKE_SECONDS,
-                      service: str = "rpc", only: str = "") -> tuple[asyncio.StreamReader, asyncio.StreamWriter,
-                                                                    Sealer, Sealer]:
+                      service: str = "rpc", only: str = "", quick: bool = False) -> tuple[
+                          asyncio.StreamReader, asyncio.StreamWriter, AnySealer, AnySealer]:
     """Connect to ``helper``'s tunnel and prove who we are: (reader, writer, sealer for what we
     send, sealer for what we get). ``service``: "rpc" (its rpc-server: its memory for a model
     that runs here) or "router" (its llama-server: the models on that machine, Oracle 2.9).
     ``only`` = "gpu" (service "rpc", Oracle 3.1): its graphics memory alone, not its ordinary
     memory; only for a machine whose status says it has that choice (``memory.gpuOnly``).
+    ``quick``: seal with AES-256-GCM; only for a machine whose status names it (``seal.offered``).
     Raises PeerError (``code``: offline, busy, installing, off, unknown, unsigned, rpc, engine)."""
     try:
         reader, writer = await asyncio.wait_for(
@@ -1062,6 +1069,8 @@ async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = 
             hello["service"] = service  # (a machine before 2.9 offers only rpc and ignores this)
         elif only:
             hello["only"] = only
+        if quick:
+            hello["seal"] = seal.NAME
         writer.write(TUNNEL_MAGIC + frame(hello))
         await writer.drain()
         first = await asyncio.wait_for(read_frame(reader), 10.0)
@@ -1077,6 +1086,8 @@ async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = 
             data += f"|{tag}".encode("ascii")  # (... or the llama.cpp build the memory is lent with)
             if only:
                 data += f"|{only}".encode("ascii")  # (... or which of its memory)
+        if quick:
+            data = seal.NAME.encode("ascii") + b"|" + data  # (... or how it is sealed; no nonce looks like it)
         writer.write(frame({"proof": proof(helper.secret, "tunnel-user", data)}))
         await writer.drain()
         second = await asyncio.wait_for(read_frame(reader), timeout)
@@ -1084,7 +1095,7 @@ async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = 
             raise PeerError(str(second.get("error")), code=str(second.get("code") or ""))
         if not proof_ok(helper.secret, "tunnel-helper", data, second.get("proof")):
             raise PeerError(f"Something else answered at {helper.address}.", code="unsigned")
-        send, recv = tunnel_sealers(helper.secret, data)
+        send, recv = tunnel_sealers(helper.secret, data, quick)
         return reader, writer, send, recv
     except PeerError:
         writer.close()
@@ -1511,13 +1522,18 @@ class HelperLink:
             gpu_endpoint=f"127.0.0.1:{self.gpu_port}" if gpu_only and gpu and ram and self.gpu_port else "",
             gpu_bytes=gpu, ram_bytes=ram, ram_first=bool(ram_first and ram), slow_link=self.link == "slow")
 
+    def _quick(self) -> bool:
+        """Oracle 3.9: both machines have the quick seal (its status is signed)."""
+        return seal.offered(self.info)
+
     async def _gpu_relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         await self._relay(reader, writer, only="gpu")
 
     async def _relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, only: str = "") -> None:
         _nodelay(writer)
         try:
-            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(), only=only)
+            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(), only=only,
+                                                 quick=self._quick())
         except PeerError as e:
             self.tunnel_error = e.message
             log.warning("RPC tunnel to %s: %s", self.helper.name, e.message)
@@ -1546,7 +1562,7 @@ class HelperLink:
         _nodelay(writer)
         try:
             r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(),
-                                                 timeout=15.0, service="router")
+                                                 timeout=15.0, service="router", quick=self._quick())
         except PeerError as e:
             if e.message != self.router_error:
                 self.router_error = e.message
@@ -1570,7 +1586,7 @@ class HelperLink:
         _nodelay(writer)
         try:
             r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(),
-                                                 timeout=15.0, service="home")
+                                                 timeout=15.0, service="home", quick=self._quick())
         except PeerError as e:
             if e.message != self.home_error:
                 self.home_error = e.message
@@ -1593,7 +1609,7 @@ class HelperLink:
         _nodelay(writer)
         try:
             r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(),
-                                                 timeout=15.0, service="reach")
+                                                 timeout=15.0, service="reach", quick=self._quick())
         except PeerError as e:
             if e.message != self.reach_error:
                 self.reach_error = e.message
@@ -1684,6 +1700,8 @@ class HelperLink:
             "modelsText": self._models_text(),
             # Oracle 3.0: that machine shares its chats with this one (Settings → Machines)
             "chats": bool(self.home_token),
+            # Oracle 3.9: what goes to and from it is sealed with AES-256-GCM (oracle.seal)
+            "quickSeal": self._quick(),
         }
 
     def _models_text(self) -> str:
@@ -2107,7 +2125,7 @@ class Cluster:
         busy_id = next((uid for uid, n in self._active.items() if n > 0 and uid != user.id), "")
         busy = {"id": busy_id, "name": self.store.users[busy_id].name} if busy_id in self.store.users else None
         out = {"id": self.store.id, "name": self.name(), "os": os_key(), "version": self.version,
-               "lend": self.lending(), "memory": mem, "busy": busy,
+               "lend": self.lending(), "memory": mem, "busy": busy, "seals": seal.names(),
                "engine": {"tag": self.engine.tag(), "backend": self.engine.backend(), "readyTag": ready,
                           "installing": self.engine.installing(), "problem": problem}}
         router = self.engine.router() if self.lending() else None
@@ -2228,6 +2246,10 @@ class Cluster:
                 data += f"|{tag}".encode("ascii")  # (a tag that isn't ASCII ends here: ValueError)
                 if only:
                     data += b"|gpu" if only == "gpu" else b"|?"
+            quick = "seal" in hello
+            if quick:  # (one this machine doesn't have gives other data, so the proof below fails)
+                known = hello["seal"] == seal.NAME and seal.available()
+                data = (seal.NAME.encode("ascii") if known else b"?") + b"|" + data
             second = await asyncio.wait_for(read_frame(reader), 10.0)
             if not proof_ok(user.secret, "tunnel-user", data, second.get("proof")):
                 writer.write(frame({"error": "This machine doesn't know you.", "code": "unknown"}))
@@ -2235,13 +2257,13 @@ class Cluster:
                 writer.close()
                 return
             if service == "router":
-                await self._router_tunnel(user, data, reader, writer)
+                await self._router_tunnel(user, data, quick, reader, writer)
                 return
             if service == "home":
-                await self._home_tunnel(user, data, reader, writer)
+                await self._home_tunnel(user, data, quick, reader, writer)
                 return
             if service == "reach":
-                await self._reach_tunnel(user, data, reader, writer)
+                await self._reach_tunnel(user, data, quick, reader, writer)
                 return
             if service != "rpc" or only not in ("", "gpu"):
                 writer.write(frame({"error": "Update Oracle on this machine.", "code": "unknown"}))
@@ -2284,14 +2306,14 @@ class Cluster:
                 _nodelay(target[1])
                 writer.write(frame({"ok": True, "proof": proof(user.secret, "tunnel-helper", data)}))
                 await writer.drain()
-                from_user, to_user = tunnel_sealers(user.secret, data)
+                from_user, to_user = tunnel_sealers(user.secret, data, quick)
                 await relay(target, (reader, writer), to_user, from_user)
             finally:
                 self._tunnel_closed(uid, writer)
         except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             writer.close()
 
-    async def _router_tunnel(self, user: User, data: bytes, reader: asyncio.StreamReader,
+    async def _router_tunnel(self, user: User, data: bytes, quick: bool, reader: asyncio.StreamReader,
                              writer: asyncio.StreamWriter) -> None:
         """A paired machine uses the models on this one (Oracle 2.9): its requests go to the gate
         in front of this machine's own llama-server (oracle.gateway.routergate; both only listen
@@ -2324,12 +2346,12 @@ class Cluster:
         try:
             writer.write(frame({"ok": True, "proof": proof(user.secret, "tunnel-helper", data)}))
             await writer.drain()
-            from_user, to_user = tunnel_sealers(user.secret, data)
+            from_user, to_user = tunnel_sealers(user.secret, data, quick)
             await relay(target, (reader, writer), to_user, from_user)
         finally:
             self._router_writers.get(user.id, set()).discard(writer)
 
-    async def _home_tunnel(self, user: User, data: bytes, reader: asyncio.StreamReader,
+    async def _home_tunnel(self, user: User, data: bytes, quick: bool, reader: asyncio.StreamReader,
                            writer: asyncio.StreamWriter) -> None:
         """A paired machine's Oracle shows the chats and projects of this one (Oracle 3.0): its
         requests go to the gate in front of this Oracle's own API (oracle.gateway.homegate), which
@@ -2359,12 +2381,12 @@ class Cluster:
         try:
             writer.write(frame({"ok": True, "proof": proof(user.secret, "tunnel-helper", data)}))
             await writer.drain()
-            from_user, to_user = tunnel_sealers(user.secret, data)
+            from_user, to_user = tunnel_sealers(user.secret, data, quick)
             await relay(target, (reader, writer), to_user, from_user)
         finally:
             self._router_writers.get(user.id, set()).discard(writer)
 
-    async def _reach_tunnel(self, user: User, data: bytes, reader: asyncio.StreamReader,
+    async def _reach_tunnel(self, user: User, data: bytes, quick: bool, reader: asyncio.StreamReader,
                             writer: asyncio.StreamWriter) -> None:
         """A paired machine's Oracle works in the folders, or uses the screen, of this one (Oracle
         3.3): its requests go to this Oracle's gate for that (oracle.reach.ReachGate, on 127.0.0.1
@@ -2394,7 +2416,7 @@ class Cluster:
         try:
             writer.write(frame({"ok": True, "proof": proof(user.secret, "tunnel-helper", data)}))
             await writer.drain()
-            from_user, to_user = tunnel_sealers(user.secret, data)
+            from_user, to_user = tunnel_sealers(user.secret, data, quick)
             await relay(target, (reader, writer), to_user, from_user)
         finally:
             self._router_writers.get(user.id, set()).discard(writer)
@@ -2699,7 +2721,8 @@ class Cluster:
                      "port": self.port, "addresses": [],
                      "cacheBytes": self.cache_bytes(), "canLendMemory": self.nvidia_cards() > 0,
                      "lendMemory": bool(self.rpc_devices()),
-                     "ramBytes": int((self.hardware() or {}).get("ramBytes") or 0)},
+                     "ramBytes": int((self.hardware() or {}).get("ramBytes") or 0),
+                     "quickSeal": seal.available()},
             "machines": machines,
             "users": users,
             "found": self.found_view(),
