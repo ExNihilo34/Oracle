@@ -390,8 +390,8 @@ async def forward(request: web.Request, backend: Backend, *, rewrite: bool) -> w
             resp = web.StreamResponse(status=upstream.status, reason=upstream.reason or None)
             for k, v in response_headers(upstream):
                 resp.headers.add(k, v)
-            await resp.prepare(request)
             try:
+                await resp.prepare(request)  # (the other side may be gone by now, too)
                 if await _copy_body(upstream, resp, still_allowed):
                     await resp.write_eof()
                     complete = True

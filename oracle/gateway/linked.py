@@ -151,8 +151,8 @@ class Forwarder:
                 if k.lower() not in _DROPPED_RESPONSE_HEADERS:
                     resp.headers.add(k, v)
             request[FORWARDED] = {k: upstream.headers[k] for k in KEPT_HEADERS if k in upstream.headers}
-            await resp.prepare(request)
             try:
+                await resp.prepare(request)  # (the other side may be gone by now, too)
                 async for chunk in upstream.content.iter_any():
                     await resp.write(chunk)
                 await resp.write_eof()

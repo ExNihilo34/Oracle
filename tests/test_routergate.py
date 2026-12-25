@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from typing import Any, Optional
 
 import aiohttp
@@ -21,6 +23,8 @@ async def upstream():
 
     async def handle(request: web.Request) -> web.StreamResponse:
         seen.append((request.method, request.path_qs, request.headers.get("Authorization", "")))
+        if request.query.get("model") == "slow":
+            await asyncio.sleep(0.4)
         if request.path == "/v1/chat/completions":
             resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
             await resp.prepare(request)
@@ -121,6 +125,20 @@ async def test_while_llama_cpp_is_down_the_gate_says_so(gate) -> None:
     target["now"] = None
     assert (await call(s, g, "GET", "/models"))[0] == 503
     assert not seen
+
+
+async def test_a_machine_that_hangs_up_before_the_answer_begins_is_no_error(gate, caplog) -> None:
+    """(While a model is loaded, llama-server answers late; each question given up on by the other
+    machine left a page of "Error handling request" in the log.)"""
+    g, s, seen, _ = gate
+    caplog.set_level(logging.WARNING)
+    with pytest.raises(asyncio.TimeoutError):
+        async with s.get(f"http://127.0.0.1:{g.port}/props?model=slow", headers={"Authorization": f"Bearer {KEY}"},
+                         timeout=aiohttp.ClientTimeout(total=0.1)):
+            pass
+    await asyncio.sleep(0.6)
+    assert len(seen) == 1 and not caplog.records
+    assert (await call(s, g, "GET", "/props"))[0] == 200
 
 
 async def test_the_gate_listens_on_this_machine_only(gate) -> None:
