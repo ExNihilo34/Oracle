@@ -935,12 +935,13 @@ Shown only when `Status.features` has `"ownTools"` (`ownSupported` in `ui/ownsta
 pure part of all of this, tested in `tests/web/ownstate.test.mjs`).
 
 **Settings → Tools → In every chat.** Four switches: **Date and time**, **Search earlier
-chats**, **Reminders**, **Run programs**. Run programs is off until switched on. On other
+chats**, **Reminders**, **Run programs and commands**. The last is off until switched on. On other
 devices it shows On or Off as text and the group's note is the muted PC-only line (`pcOnlyNote`:
-"You can change “Run programs” on the PC running Oracle."), like every PC-only setting.
-Switching it on opens a confirm dialog first ("Let models run programs on this PC?" with one
+"You can change “Run programs and commands” on the PC running Oracle."), like every PC-only setting.
+Switching it on opens a confirm dialog first ("Let models run programs and commands on this PC?" with one
 plain paragraph on what a program can do; the button says **Switch on**). Words that are also
-read on a phone say "the PC", not "this PC". Under the switches, the reminders: the ones that
+read on a phone say "the PC", not "this PC". Under the switches, the programs a model left running,
+each with **Stop** (3.7, `ui/programs.js`; hidden while there are none), then the reminders: the ones that
 wait (when, message, a delete button named after its reminder: "Delete the reminder “…”"),
 then **Shown in the last week**; a line under an empty list gives an example of how to ask.
 `ui/reminders.js` draws both lists (inside `keepFocus`, so the keyboard keeps its place after a

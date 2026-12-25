@@ -20,7 +20,7 @@ export const PC_ONLY_SETTINGS = Object.freeze([
   'googleMail', 'googleCalendar', 'googleDrive',
   'lendMachine', 'machineName', 'lendMemory',
   'chatsHome', 'shareChats',
-  'shareFolders', 'shareScreen',
+  'shareFolders', 'shareScreen', 'shareCommands',
   'shareWork', 'sharedFolder', 'sharedFolderPath',
 ]);
 

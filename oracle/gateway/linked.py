@@ -36,7 +36,7 @@ MAX_BODY = 66 * 1024 * 1024
 
 # Paths whose requests the home answers (all methods), by their beginning.
 _SHARED_PREFIXES = ("/api/chats", "/api/projects", "/api/artifacts", "/api/lessons", "/api/memory",
-                    "/api/reminders", "/api/workfolders", "/api/jobs", "/api/approvals")
+                    "/api/reminders", "/api/workfolders", "/api/jobs", "/api/approvals", "/api/programs")
 # Of the models: the list and what changes the model that answers (the home's). Finding,
 # downloading and rescanning models stay here: they are this machine's files (the home sees this
 # machine's models through the machine link when this machine lends itself to it).

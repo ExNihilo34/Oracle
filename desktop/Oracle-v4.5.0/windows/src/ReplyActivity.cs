@@ -68,7 +68,10 @@ internal sealed record ReplyActivity(ActivityStep[] Steps, int Omitted, int Toke
         string kind = Text(step, "kind");
         string label = kind switch
         {
-            "code" => "Program", "search" => "Web search", "page" => "Web page",
+            "code" => Text(step, "tool") switch
+            {
+                "run_command" => "Command", "running_programs" => "Running programs", _ => "Program"
+            }, "search" => "Web search", "page" => "Web page",
             "files" => "Project files", "folder" => "Folder", "screen" => "Screen control",
             "thread" or "thread-info" => "Project thread", "memory" => "Memory", "checklist" => "Checklist",
             "council" => "Council", "chats" => "Chat history", "reminder" => "Reminder",
@@ -85,7 +88,7 @@ internal sealed record ReplyActivity(ActivityStep[] Steps, int Omitted, int Toke
             "refused" => Refusal(Text(step, "error")),
             "skipped" => "Skipped",
             "error" when kind == "code" && Regex.IsMatch(Text(step, "error"),
-                @"\AThe program ran longer than [1-9][0-9]{0,3} minutes and was stopped\.\z",
+                @"\A(?:The program|It) ran longer than [1-9][0-9]{0,3} minutes and was stopped\.\z",
                 RegexOptions.CultureInvariant) => "Timed out",
             "error" => "Failed",
             "done" when kind == "code" && Field(step, "problem") is { ValueKind: JsonValueKind.String } problem &&
@@ -110,6 +113,8 @@ internal sealed record ReplyActivity(ActivityStep[] Steps, int Omitted, int Toke
         "No answer within 10 minutes, so nothing was changed." or
         "No answer within 10 minutes, so nothing was changed or sent." => "Approval timed out",
         "You said no, so the program wasn't run." or
+        "You said no, so it wasn't run." or
+        "You said no, so it keeps running." or
         "You said no, so nothing was changed." or
         "You said no, so nothing was changed or sent." => "Declined",
         _ => "Skipped"

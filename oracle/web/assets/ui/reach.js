@@ -78,6 +78,9 @@ const ST = Object.freeze({
   foldersHelp: 'A chat on another of your machines can read the files in the folders below and, where you allow it, change them. Oracle asks in the chat before it changes or deletes a file, and every change can be undone for 7 days.',
   screen: 'Use this screen',
   screenHelp: 'A chat on another of your machines can use the mouse and keyboard here. Oracle asks in that chat before every action. A bar on this screen shows what is happening, and Esc stops it.',
+  commands: 'Run commands here',
+  commandsHelp: 'A chat on another of your machines can run terminal commands here and start programs that keep running. Oracle asks in that chat before every command, and Auto never answers for you.',
+  commandsOff: 'Also switch on “Run programs and commands” under Settings → Tools on this machine.',
   none: 'No folders yet. Add the folders your other machines may use.',
   add: 'Add a folder',
   read: 'Read only', edit: 'Read and edit',
@@ -175,6 +178,10 @@ export function shareGroup({ row, group, selectControl, saveSettings }, pc) {
         add.addEventListener('click', addFolder);
         rows.push(h('div', { class: 'row' }, h('div', { class: 'row-text' }), h('div', { class: 'row-control' }, add)));
       }
+    }
+    if ('shareCommands' in view) {
+      rows.push(row({ label: ST.commands, desc: ST.commandsHelp, control: pc ? switchControl(!!view.shareCommands, save('shareCommands'), ST.commands) : value(view.shareCommands) }));
+      if (view.shareCommands && !view.codeRun) rows.push(h('div', { class: 'row' }, h('div', { class: 'row-text' }, h('div', { class: 'row-desc' }, ST.commandsOff))));
     }
     const screen = view.screen || {};
     if (screen.has) {

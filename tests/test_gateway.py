@@ -2700,7 +2700,7 @@ OWN_READER_UA = "Mozilla/5.0 (compatible; OracleLocalAI/2.0; a local AI assistan
 NEW_PC_ONLY = (("webSearch", False), ("webSearchDefault", True), ("searxngUrl", "http://192.168.1.5:8080"),
                ("screenControl", True), ("screenConfirm", "auto"), ("screenMaxActions", 20),
                ("screenMaxMinutes", 5), ("screenKeepDays", 7), ("engineAutoUpdate", False),
-               ("shareFolders", True), ("shareScreen", True))  # (Oracle 3.3: what other machines may use of this one)
+               ("shareFolders", True), ("shareScreen", True), ("shareCommands", True))  # (Oracle 3.3: what other machines may use of this one)
 # Every route that Oracle 2.0 adds: (method, path with {p}, {f} and {c} for a project, file and chat id).
 NEW_ROUTES = (
     ("GET", "/api/projects"), ("POST", "/api/projects"), ("GET", "/api/projects/{p}"), ("PATCH", "/api/projects/{p}"),
@@ -2830,7 +2830,7 @@ async def test_status_lists_what_this_oracle_can_do(client, backend):
     st = await (await client.get("/api/status", headers=local(client))).json()
     assert st["features"] == ["tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads",
                               "appUpdate", "voice", "talk", "messages", "council", "context", "folders", "ownTools",
-                              "lessons", "live", "google", "approvals"]
+                              "lessons", "live", "google", "approvals", "commands"]
     assert st["screen"]["enabled"] is False and st["screen"]["active"] is False
     backend.features = []
     assert (await (await client.get("/api/status", headers=local(client))).json())["features"] == []

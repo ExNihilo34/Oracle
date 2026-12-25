@@ -12,6 +12,8 @@ namespace OracleWindows;
 internal sealed class ToolReviewSheet : Sheet
 {
     const string OnceWarning = "This action runs on the computer hosting the Oracle service. A program there can read or change files and access the network.";
+    const string CommandWarning = "This runs on the computer named above, with your access to its files and the network. Check the whole command before allowing it.";
+    const string StopWarning = "This stops the program on the computer named above. Work it hasn’t saved may be lost.";
     const string ReplyWarning = "Allow changes across all eligible folders, including deletions? Access ends with this reply or after one hour, whichever comes first. Stop ends the reply.";
     readonly Button deny;
     readonly Button? scope;
@@ -37,6 +39,7 @@ internal sealed class ToolReviewSheet : Sheet
         bool pathOnly = request.Kind == "folder" && request.Tool is "move_file" or "delete_file";
         canAllow = request.CanAllow && !sensitive && (pathOnly || !string.IsNullOrWhiteSpace(source));
         warning = request.Kind == "google" ? "This changes your Google account. Check the full request before allowing this one action." :
+            request.Tool == "run_command" ? CommandWarning : request.Tool == "running_programs" ? StopWarning :
             request.Kind != "folder" ? OnceWarning : request.Tool == "delete_file"
             ? "This deletes a file or folder on the computer hosting the Oracle service. You may not be able to undo it."
             : "This changes files on the computer hosting the Oracle service. Check the paths before allowing it.";
@@ -59,6 +62,7 @@ internal sealed class ToolReviewSheet : Sheet
             {
                 "edit_file" => "Edit text", "write_file" => "Replace text",
                 "move_file" => "Move", "delete_file" => "Delete",
+                "run_command" => "Terminal command", "running_programs" => "Stop a program",
                 "run_python" => "Python program", "create_event" or "change_event" => "Google Calendar",
                 "write_email" or "organize_email" => "Gmail", "save_to_drive" => "Google Drive", _ => ""
             };

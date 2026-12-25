@@ -71,6 +71,8 @@ PING_SECONDS = 30.0  # how often it is measured
 PING_TRIES = 3  # connections per measurement: the quickest counts (the others met a busy moment)
 PING_KEEP = 8  # measurements kept: their median is "the delay"
 PING_MIN = 3  # measurements before a connection is called slow
+BETTER_SECONDS = 120.0  # between two looks for a quicker way to a machine (a cable plugged in while Wi-Fi is in use)
+BETTER_FROM_MS = 1.0  # ... and only for a connection slower than this: a cable is quicker already
 # A cable between two machines at home answers in well under a millisecond; Wi-Fi rarely under
 # two, and unevenly. Between the two marks a connection keeps the class it had.
 SLOW_MS = 2.5
@@ -914,7 +916,8 @@ def read_reach(secret: bytes, raw: Any) -> tuple[str, dict[str, Any]]:
             folders.append({"id": fid, "name": name, "access": "edit" if f.get("access") == "edit" else "read"})
     screen = raw.get("screen") if isinstance(raw.get("screen"), dict) else {}
     why = screen.get("why") if isinstance(screen.get("why"), str) else ""
-    return token, {"folders": folders, "screen": {"on": screen.get("on") is True, "why": " ".join(why.split())[:200]}}
+    return token, {"folders": folders, "screen": {"on": screen.get("on") is True, "why": " ".join(why.split())[:200]},
+                   "commands": raw.get("commands") is True}
 
 
 def _end(writer: asyncio.StreamWriter) -> None:
@@ -1249,6 +1252,7 @@ class HelperLink:
         self.delay_ms: Optional[float] = None
         self.link = ""
         self._pinged = -1e9
+        self._looked = -1e9  # when a quicker way to that machine was last looked for
         self._ping_task: Optional[asyncio.Task] = None
         self.last_seen = 0.0
         self.tunnels = 0  # open connections through the relay
@@ -1419,6 +1423,12 @@ class HelperLink:
                 if "slow" in (was, kind):  # (quick <-> slow changes the order machines are used in)
                     self.cluster.changed()
             self.cluster.notify()
+            if (len(self.pings) >= PING_MIN and self.delay_ms >= BETTER_FROM_MS
+                    and time.monotonic() - self._looked >= BETTER_SECONDS):
+                self._looked = time.monotonic()
+                if await self.cluster.take_quicker_way(self.helper, self.delay_ms):
+                    self.pings, self._pinged = [], -1e9  # (measured afresh, over the new way)
+                    self.poke()
         finally:
             self._ping_task = None
 
@@ -1653,8 +1663,8 @@ class EngineHooks:
     home_forget: Callable[[User], None] = lambda user: None
     # Oracle 3.3: this machine's folders and screen, for a paired machine's Oracle
     # (oracle.reach). Given that machine: {"port": the gate's port on 127.0.0.1, "token": that
-    # machine's token there, "folders": [{"id", "name", "access"}], "screen": {"on", "why"}}, or
-    # None while this machine lets its other machines use neither.
+    # machine's token there, "folders": [{"id", "name", "access"}], "screen": {"on", "why"},
+    # "commands": bool}, or None while this machine lets its other machines use none of it.
     reach: Optional[Callable[[User], Optional[dict[str, Any]]]] = None
     reach_forget: Callable[[User], None] = lambda user: None
 
@@ -2039,7 +2049,8 @@ class Cluster:
         reach = self._reach_for(user)
         out["reach"] = {"on": reach is not None}
         if reach is not None:
-            out["reach"].update(folders=reach.get("folders") or [], screen=reach.get("screen") or {})
+            out["reach"].update(folders=reach.get("folders") or [], screen=reach.get("screen") or {},
+                                commands=reach.get("commands") is True)
             out["reach"]["keyNonce"], out["reach"]["key"] = seal_router_key(user.secret, str(reach["token"]),
                                                                            REACH_KEY_INFO)
         return self._signed(user, nonce, out)
@@ -2515,6 +2526,27 @@ class Cluster:
                 helper.address, helper.port = address, port
                 self.save()
                 return True
+        return False
+
+    async def take_quicker_way(self, helper: Helper, delay_ms: float) -> bool:
+        """Oracle 3.7: a machine that is reached over Wi-Fi may also be reached by a cable, such
+        as a Thunderbolt cable between two Macs. Take the address that answers clearly quicker
+        (at least twice as quick), once the machine has proven itself there. True if it moved."""
+        here = (helper.address, helper.port)
+        for answer in await discover(self.discover_port, seconds=1.0):
+            if answer["id"] != helper.id:
+                continue
+            ways = []
+            for address, port in answer.get("candidates") or []:
+                took = None if (address, port) == here else await asyncio.to_thread(connect_ms, address, port)
+                if took is not None and took * 2 <= delay_ms and delay_ms - took >= 0.5:
+                    ways.append((took, address, port))
+            for _took, address, port in sorted(ways):
+                if await self._proven_at(helper, address, port) and (helper.address, helper.port) == here:
+                    log.info("a quicker connection to %s was found", helper.name)
+                    helper.address, helper.port = address, port
+                    self.save()
+                    return True
         return False
 
     async def _proven_at(self, helper: Helper, address: str, port: int) -> bool:

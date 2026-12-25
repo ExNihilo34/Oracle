@@ -96,7 +96,12 @@ public partial class MainWindow
             submitted ? uncertain ? "Decision not confirmed" : "Decision received" :
             next.Kind switch
             {
-                "code" => "Review a program before it runs",
+                "code" => next.Tool switch
+                {
+                    "run_command" => "Review a command before it runs",
+                    "running_programs" => "Review before a program is stopped",
+                    _ => "Review a program before it runs"
+                },
                 "folder" => "Review a requested change",
                 _ => "A tool is waiting for your decision"
             };

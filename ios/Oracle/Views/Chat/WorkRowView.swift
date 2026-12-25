@@ -258,17 +258,19 @@ private struct StepLine: View {
         let problem = step.problem.trimmingCharacters(in: .whitespacesAndNewlines)
         if status == "waiting" {
             if !code.isEmpty {
-                CodeTextView(text: step.code, label: "The program")
+                CodeTextView(text: step.code, label: step.codeName)
                     .padding(.leading, 26)
             }
-            Text(verbatim: StepMerge.codeCaution)
-                .font(.footnote)
-                .foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 26)
+            if step.tool != "running_programs" {
+                Text(verbatim: StepMerge.codeCaution)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 26)
+            }
         } else {
             if !code.isEmpty {
-                codeFold("The program", step.code)
+                codeFold(step.codeName, step.code)
             }
             if !output.isEmpty {
                 codeFold("What it printed", step.output)

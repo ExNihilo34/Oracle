@@ -22,6 +22,24 @@ the same way.**
 * **A late "yes" is checked.** If the file, folder or window changed while the question waited, Oracle
   does nothing and looks again.
 
+## Oracle can run commands and servers
+
+* **Commands in the terminal.** Switch on "Run programs and commands" under Settings → Tools, on the
+  computer itself. A model can then make a backup, run a script or start a server for you.
+* **You are asked every time.** You see the whole command, the computer and the folder first. Auto never
+  answers for you here, and there is no "Allow all".
+* **Servers keep running** until you stop them under Settings → Tools or Oracle closes. A command may
+  take ten minutes.
+* **On your other machines too,** if you switch on "Run commands here" on that machine.
+* **No more pretending.** A model without these tools is told that it can't run anything, and a reply
+  that says it started a server or made a backup when nobody did gets a notice.
+* **A Python program that starts another one** no longer opens a second Oracle.
+
+## The cable between two machines is used
+
+* **Oracle moves to a quicker connection by itself.** With a Thunderbolt cable between two Macs, Oracle
+  used to stay on Wi-Fi when it had found that first.
+
 ## You see that it is working
 
 * **A small ring blinks and the words change** while Oracle works, with the time so far. When it uses a
@@ -31,6 +49,8 @@ the same way.**
 
 ## Honest limits
 
+* **A command runs as you.** It can change or delete anything you can, and Oracle can't undo it. Read it
+  before you allow it.
 * **Auto can misjudge an action.** Its rules are careful, but they are rules. Keep "Ask" for folders
   where a wrong change would hurt.
 * **A question is lost if Oracle closes** on the computer that writes the reply. Ask again then.

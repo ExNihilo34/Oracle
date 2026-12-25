@@ -46,7 +46,7 @@ export const ONCE_ANSWERS = Object.freeze([
 ]);
 /** What the person reads above those buttons. */
 // ("the PC", not "this PC": the question is also answered from a phone)
-export const CODE_CAUTION = 'A program can read, change and delete files on the PC and use the internet. Run it only if you trust what this reply is doing.';
+export const CODE_CAUTION = 'A program or a command can read, change and delete files on the computer it runs on and use the internet. Run it only if you trust what this reply is doing.';
 const GOOGLE_KINDS = ['mail', 'calendar', 'drive'];
 /** Does this step ask with buttons on the step itself (a folder change, a program to run)? */
 export const asksOnStep = (step) => step?.kind === 'folder' || step?.kind === 'code';
@@ -140,6 +140,7 @@ const WORK_PHRASES = [
   ['search_chats', 'Searched earlier chats'],
   ['recall', 'Looked in memory'],
   ['run_python', 'Ran a program'],
+  ['run_command', 'Ran a command'],
   ['set_reminder', 'Set a reminder'],
   ['cancel_reminder', 'Cancelled a reminder'],
   // The live tools (Oracle 3.4)
@@ -553,13 +554,14 @@ function codeBlock(text, label) {
 function codeParts(step, status) {
   const code = str(step.code);
   const out = [];
+  const name = step.tool === 'run_command' ? 'The command' : 'The program';
   if (status === 'waiting') {
-    if (code.trim()) out.push(codeBlock(code, 'The program'));
-    out.push(el('div', { class: 'step-caution' }, CODE_CAUTION));
+    if (code.trim()) out.push(codeBlock(code, name));
+    if (step.tool !== 'running_programs') out.push(el('div', { class: 'step-caution' }, CODE_CAUTION));
     out.push(folderAsk(step, CODE_ANSWERS));
     return out;
   }
-  if (code.trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'The program'), codeBlock(code, 'The program')));
+  if (code.trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, name), codeBlock(code, name)));
   if (str(step.output).trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'What it printed'), codeBlock(step.output, 'What the program printed')));
   if (str(step.problem).trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'The error'), codeBlock(step.problem, 'The error the program ended with')));
   return out;

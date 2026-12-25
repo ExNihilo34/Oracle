@@ -74,7 +74,7 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/workfolders` | folders the model may work in are added on the PC only |
 | `PATCH /api/workfolders/{id}` with `"access": "edit"` | `For your security, Oracle can only be allowed to change files on the PC itself. …` Lowering to `read`, renaming and `DELETE` are fine. |
 | `PUT /api/settings` changing `folderAsk` | when Oracle asks before it changes a file |
-| `PUT /api/settings` changing `codeRun` | whether a model may run programs on the PC (2.6) |
+| `PUT /api/settings` changing `codeRun` | whether a model may run programs (2.6) and commands (3.7) on the PC |
 | `PUT /api/settings` changing `liveInfo`, `location` or `locationPlace` | what is asked on the internet, and where the user is (3.4). `units` may be changed by any device. |
 | `POST /api/live/locate` | `Your location can only be looked up from the PC itself.` (3.4) |
 | `PUT /api/settings` changing `lendMachine`, `machineName` or `lendMemory` | what this machine lends to the user's other machines |
@@ -605,13 +605,14 @@ doesn't follow it (`loop`).
 
 How it works: [docs/dev/REACH.md](dev/REACH.md). `features` has `"reach"`. Settings:
 `shareFolders` and `shareScreen` (bool, default false, PC-only): the machines paired with this one
-may work in its folders / use its screen.
+may work in its folders / use its screen. `shareCommands` (3.7, the same) lets them run commands here,
+while `codeRun` is on too.
 
 `Status.reach` (from the home while this machine shows another one's chats):
 
 ```json
 "reach": { "machines": [{"id": "<machine id>", "name": "Gaming PC", "online": true, "shares": true,
-                         "folders": 1, "screen": true, "screenWhy": ""}],
+                         "folders": 1, "screen": true, "screenWhy": "", "commands": false}],
            "screens": {"<chat id>": "<machine id>"}, "running": {"<chat id>": "Gaming PC"} }
 ```
 
@@ -626,7 +627,7 @@ their own machine. `Status.workFolders.version` changes when they do.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/reach` | What *this* machine lets its other machines use (always this machine, also while it shows another one's chats): `{"shareFolders", "shareScreen", "lending", "folders": [WorkFolder], "users": [names], "usedBy": [names of machines using its screen now], "screen": {"has", "enabled", "checked", "available", "checkMessage"}}`. |
+| GET | `/api/reach` | What *this* machine lets its other machines use (always this machine, also while it shows another one's chats): `{"shareFolders", "shareScreen", "shareCommands", "codeRun", "lending", "folders": [WorkFolder], "users": [names], "usedBy": [names of machines using its screen now], "screen": {"has", "enabled", "checked", "available", "checkMessage"}}`. |
 | POST / PATCH / DELETE | `/api/reach/folders`, `/api/reach/folders/{id}` | The same as `/api/workfolders…`, for this machine's own list (always this machine). |
 | POST | `/api/chats/{id}/screen-machine` | `{"machine": "<machine id>"}` switches the chat on for that machine's screen, `{"machine": ""}` off → `{"machine"}`. Any paired device may. `409` with the reason when that machine isn't paired, doesn't answer, doesn't share its screen, or the loaded model can't run a screen. |
 
@@ -1099,11 +1100,21 @@ tokens of context gets these tools without any switch in the chat. Each group ha
 | `chatSearch` | `true` | `search_chats` | Looks for words in the person's earlier chats. A chat outside a project searches the chats outside projects; a chat in a project searches that project's chats. |
 | `memory` (2.1) | `true` | `remember`, `recall` | Saves a lasting line in Oracle's memory the moment the person asks, and looks up what is saved. In a project chat `remember` can save to the project's memory. |
 | `reminders` | `true` | `set_reminder`, `list_reminders`, `cancel_reminder` | See Reminders below. |
-| `codeRun` | `false`, PC only | `run_python` | Runs a short Python program on the PC (standard library only, 2 minutes at most) and returns what it printed. The person is asked before **every** run. |
+| `codeRun` | `false`, PC only | `run_python`, `run_command`, `running_programs` | Runs a short Python program on the PC (standard library only, 2 minutes at most) and returns what it printed. Since 3.7 also a command in its terminal (10 minutes at most), or a program that keeps running, such as a server. The person is asked before **every** run, and before a program is stopped. |
 | `tellTime` | `true` | none | Each message of the user in the request to the model begins with a line like `[Thursday, 10 December 2026, 9:23 PM]` (the PC's local time). The chat itself is stored and returned without it. |
 
 A reply that only has these tools is an ordinary reply: no `notices`, the model's own sampling,
 the whole context. Its steps have `kind` `"chats"`, `"memory"`, `"code"` or `"reminder"`.
+
+**Commands (3.7).** `features` has `"commands"`. A `run_command` step is a code step too: `code` is the
+command (at most 6,000 characters and 150 lines) and `ask` names the computer and the folder: `Run this
+command on <name>, in <folder>?`, `Start this program on <name>, in <folder>, and keep it running?`; for
+`running_programs`: `Stop this program on <name>, in <folder>?`. Auto never answers them.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/programs` | The programs a model started with a yes and left running: `{"programs": [{"id", "command", "folder", "started", "running", ...}]}`, the newest first. |
+| POST | `/api/programs/{id}/stop` | Stops one, with everything it started. Any paired device may. The new list; `404` when it is gone. |
 
 **Code steps.** A `run_python` step is `"waiting"` with `ask` (the question), `code` (the whole
 program, at most 10,000 characters and 300 lines), `"askOnce": true` and `askId` before it runs.

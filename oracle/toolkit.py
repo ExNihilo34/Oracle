@@ -66,7 +66,8 @@ from oracle.tools.folders import make_folder_tools
 from oracle.tools.live import CORE_TOOLS as LIVE_CORE_TOOLS
 from oracle.tools.google import PER_TOOL as GOOGLE_PER_TOOL
 from oracle.tools.live import PER_TOOL as LIVE_PER_TOOL
-from oracle.tools.own import PER_TOOL as OWN_PER_TOOL
+from oracle.tools.own import PER_TOOL as OWN_TOOL_LIMITS
+from oracle.tools.shell import PER_TOOL as SHELL_PER_TOOL
 from oracle.tools.web import PageError, PageReader, PageText, ReadPageTool, WebSearchTool
 
 log = logging.getLogger(__name__)
@@ -82,6 +83,7 @@ NOTICE_WEB_SWITCHED = "Web search was switched on from {device}."
 NOTICE_FOLDERS_NO_TOOLS = "Your folders weren't used: this model can't use tools."
 NOTICE_FOLDERS_NO_ROOM = ("Your folders weren't used: there isn't enough context size left in this chat. Start a new "
                           "chat, or load {model} with a larger context size.")
+OWN_PER_TOOL = {**OWN_TOOL_LIMITS, **SHELL_PER_TOOL}
 FOLDER_MAX_ROUNDS = 24  # tool steps of a reply that works in folders (reading, then changing, takes many)
 ANOTHER_DEVICE = "another device"
 # Oracle's own tools (Oracle 2.6, oracle.tools.own): searching earlier chats, the memory, running
@@ -708,7 +710,8 @@ class Toolkit:
                 break
             only = not tools  # nothing but Oracle's own and the live tools: an ordinary reply that may use them
             trial_house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock,
-                                      remember_tool=any(t.spec.name == "remember" for t in extra), away=away)
+                                      remember_tool=any(t.spec.name == "remember" for t in extra), away=away,
+                                      runs=any(t.spec.name == "run_python" for t in extra))
             names = [t.spec.name for t in extra]
             section = texts.tools_section(today=self._today(), web=web, screen=False, folders=folders_on,
                                           own=[n for n in names if n in OWN_PER_TOOL],
@@ -766,6 +769,9 @@ class Toolkit:
                     plan.max_rounds = max(plan.max_rounds, FOLDER_MAX_ROUNDS)
             if own_offered:
                 plan.per_tool.update(OWN_PER_TOOL)
+                if not force_tool and any(t.spec.name == "run_command" for t in tools):  # (work takes many steps)
+                    plan.max_rounds = max(plan.max_rounds, FOLDER_MAX_ROUNDS)
+                    plan.max_seconds = max(plan.max_seconds, OWN_MAX_SECONDS)
             if live_names:
                 plan.per_tool.update({name: LIVE_PER_TOOL[name] for name in live_names})
             if google_names:
@@ -864,7 +870,7 @@ class Toolkit:
             recent = claims_mod.recent_tools(messages)
             newest = _newest_user(chat)
             attached = bool(newest and (newest.get("images") or newest.get("files") or newest.get("attachments")))
-            watch = {"reminder", "reminder-cancel", "memory", "web", "program", "screen"}
+            watch = {"reminder", "reminder-cancel", "memory", "web", "program", "server", "backup", "screen"}
             if kind == "project-chat":
                 watch.add("thread-message")
             if folders:
@@ -908,7 +914,7 @@ class Toolkit:
             return role_text
 
     def _house(self, chat: Chat, *, n_ctx: int, newest_text: str, role_text: str = "", clock: bool = False,
-               remember_tool: bool = False, away: bool = False) -> str:
+               remember_tool: bool = False, away: bool = False, runs: bool = False) -> str:
         """Oracle's own words for the system message of an ordinary reply (``RunPlan.house_text``):
         what the chat is when it is a project chat or a thread, that the user's messages say
         when they were sent (``clock``, Oracle 2.6), where the user is (Oracle 3.4; ``away``: the
@@ -924,6 +930,8 @@ class Toolkit:
             parts.append(where)
         if self._setting("artifacts") is True and artifacts_mod.GUIDE:
             parts.append(artifacts_mod.GUIDE)
+        if not runs and not chat.get("kind"):  # (Oracle 3.7: said plainly, or a model makes it up)
+            parts.append(texts.NO_RUN_NOTE)
         store = self.memory
         if store is not None and self._setting("memory") is True:
             room = memory_chars(n_ctx)

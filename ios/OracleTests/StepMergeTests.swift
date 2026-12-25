@@ -268,6 +268,17 @@ final class StepMergeTests: XCTestCase {
 
     // MARK: Oracle's own tools (Oracle 2.6)
 
+    func testACommandNamesItsComputerAndFolderAndIsCalledACommand() throws {
+        let json = #"""
+        {"id": "s1", "kind": "code", "tool": "run_command", "status": "waiting", "title": "Running a command",
+         "ask": "Run this command on Mac mini, in /Users/alex/Notes?", "askOnce": true, "askId": "0123456789abcdef", "code": "ls"}
+        """#
+        let step = try JSONDecoder().decode(ToolStep.self, from: Data(json.utf8))
+        XCTAssertEqual(step.codeName, "The command")
+        XCTAssertEqual(step.ask, "Run this command on Mac mini, in /Users/alex/Notes?")
+        XCTAssertEqual(StepMerge.answers(for: step).map(\.answer), ["allow", "deny"])
+    }
+
     func testACodeStepAsksWithTwoButtonsAndKeepsItsProgram() throws {
         let json = #"""
         {"id": "s1", "kind": "code", "tool": "run_python", "status": "waiting", "title": "Running a program",

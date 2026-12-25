@@ -274,6 +274,8 @@ def default_settings() -> dict[str, Any]:
         # whether they may use its screen. Off until the person switches them on, on this machine.
         "shareFolders": False,
         "shareScreen": False,
+        # Oracle 3.7: whether they may run commands here (codeRun must be on too; each is asked about).
+        "shareCommands": False,
         # Oracle 3.5 (oracle.dispatch): when the machine of a chat's model is busy, a free machine
         # writes the reply: "off", "same" (only its copy of the same model) or "any" (any model
         # loaded there). And one shared folder on every machine (oracle.sharedfolder): on or off,

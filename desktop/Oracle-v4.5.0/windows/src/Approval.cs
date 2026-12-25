@@ -34,7 +34,7 @@ internal sealed partial class OracleChats
         "waiting" => "Waiting for your decision.",
         "running" => Field(step, "kind") switch
         {
-            "code" => "Running a program…",
+            "code" => Field(step, "tool") == "run_command" ? "Running a command…" : "Running a program…",
             "search" => "Searching the web…",
             "page" => "Reading a web page…",
             "screen" => "Using screen control…",
@@ -196,6 +196,17 @@ internal sealed partial class OracleChats
         };
     }
 
+    // The service's three questions about commands (oracle/tools/shell.py). Each names the computer and the folder.
+    static bool CommandQuestion(string tool, string question) => tool switch
+    {
+        "run_command" => Regex.IsMatch(question,
+            @"\A(?:Run this command on [^\n]{1,64}, in [^\n]{1,190}|Start this program on [^\n]{1,64}, in [^\n]{1,190}, and keep it running)\?\z",
+            RegexOptions.CultureInvariant),
+        "running_programs" => Regex.IsMatch(question, @"\AStop this program on [^\n]{1,64}, in [^\n]{1,190}\?\z",
+            RegexOptions.CultureInvariant),
+        _ => false
+    };
+
     static ToolApproval Review(string chat, string message, JsonElement step, JsonElement root)
     {
         string kind = Field(step, "kind"), tool = Field(step, "tool"), ask = Field(step, "ask"),
@@ -222,6 +233,9 @@ internal sealed partial class OracleChats
         bool program = readable && kind == "code" && tool == "run_python" && once.ValueKind == JsonValueKind.True &&
             ask == "Run this program on the PC?" && !step.TryGetProperty("diff", out _) &&
             !string.IsNullOrWhiteSpace(code) && Visible(code, 10000, 300, literal: true);
+        // Service 3.7: a command in the terminal of the computer that the question names.
+        program |= readable && kind == "code" && once.ValueKind == JsonValueKind.True && CommandQuestion(tool, ask) &&
+            !step.TryGetProperty("diff", out _) && !string.IsNullOrWhiteSpace(code) && Visible(code, 10000, 300, literal: true);
         bool local = root.TryGetProperty("folders", out var folders) && folders.ValueKind == JsonValueKind.Array &&
             folders.GetArrayLength() > 0 && folders.EnumerateArray().All(f => f.ValueKind == JsonValueKind.String &&
                 f.GetString() is { Length: 12 } id && id.All(char.IsAsciiHexDigitLower));

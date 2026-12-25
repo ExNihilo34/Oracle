@@ -905,6 +905,9 @@ chat's system message.
   change. Reading never waits for the disk (the list has its own short lock); every change
   writes the file, so the app calls those in a worker thread. Minutes are counted on the real
   clock (right across a change to or from summer time).
+* `commands.py` (3.7): `Commands.run(command, folder)` → `CommandResult`; `start` → `Program` for one
+  that stays, `programs`, `get`, `stop`, `close`. `tools/shell.py`: `ShellKit` and the tools
+  `run_command` and `running_programs`; the Windows app knows their three questions word for word.
 * `coderun.py`: `run_code(code, workdir=, temp_dir=, timeout=)` → `CodeResult(output, error,
   timed_out, failed, files, truncated)`. The parent writes the program to a temp file and starts
   `child_command()` (`Oracle.exe --run-code`, or `python -m oracle --run-code` from source);

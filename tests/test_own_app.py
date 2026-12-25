@@ -52,7 +52,7 @@ async def test_the_settings_decide_which_of_oracles_own_tools_a_chat_gets(make_a
     _set(app, codeRun=True)
     assert "run_python" in _names(app._own_tools(chat))
     _set(app, chatSearch=False, memory=False, reminders=False)
-    assert _names(app._own_tools(chat)) == ["run_python"]
+    assert _names(app._own_tools(chat)) == ["run_python", "run_command", "running_programs"]
     _set(app, codeRun=False)
     assert app._own_tools(chat) == []
     assert app.toolkit.own == app._own_tools

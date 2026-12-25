@@ -106,7 +106,7 @@ class RemoteStatus(TypedDict, total=False):
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
 FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk",
-            "messages", "council", "context", "folders", "ownTools", "lessons", "live", "google", "approvals")
+            "messages", "council", "context", "folders", "ownTools", "lessons", "live", "google", "approvals", "commands")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -1078,6 +1078,7 @@ class Settings(TypedDict, total=False):
     # Oracle 3.3 (oracle.reach): the machines paired with this one may work in its folders / use its screen.
     shareFolders: bool
     shareScreen: bool
+    shareCommands: bool  # Oracle 3.7: ... may run commands here, each after a yes
     # Oracle 3.5: a free machine writes a reply when the chat's model's machine is busy ("off",
     # "same": only a copy of the same model, "any": any model loaded there; oracle.dispatch), and
     # the shared folder (oracle.sharedfolder): on or off, and its place here ("" = ~/Oracle Shared).
@@ -1388,6 +1389,12 @@ class Backend(Protocol):
     async def set_approvals(self, mode: str) -> dict:
         """Who answers those questions (Oracle 3.7): "ask" (the person) or "auto" (Oracle says yes
         where little can go wrong). Returns {"mode"}, as Status.approvals."""
+    # Oracle 3.7 (oracle.commands): the programs a model started and left running.
+    async def programs(self) -> dict:
+        """{"programs": [{"id", "command", "folder", "chatId", "running", "started", "ended", "code",
+        "stopped"}]}, the newest first."""
+    async def stop_program(self, program_id: str) -> dict:
+        """Stop one, with everything it started. Returns ``programs()``; NotFound when it is gone."""
     async def undo_change(self, change_id: str) -> dict:
         """Undo a change the model made in a folder. Returns {"id", "kind", "shown", "undone",
         "chatId"}; NotFound when it is gone, UserError 409 when it can't be undone."""

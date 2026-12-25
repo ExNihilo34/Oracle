@@ -113,6 +113,9 @@ struct ToolStep: Decodable, Equatable, Identifiable {
     /// A step that asks with buttons on the step itself: a change in a folder, a program to run.
     var asksOnStep: Bool { kind == "folder" || kind == "code" }
 
+    /// What a code step holds: a terminal command (Oracle 3.7) or a program.
+    var codeName: String { tool == "run_command" ? "The command" : "The program" }
+
     /// The SF Symbol for the step's kind; an unknown kind gets the generic one.
     var symbol: String {
         switch kind {

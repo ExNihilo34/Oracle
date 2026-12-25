@@ -211,6 +211,26 @@ static partial class Tests
             await Decide(Document(asked), true);
             asked["autoWhy"] = "hidden \u202E text"; await Block(Document(asked));
             asked["autoWhy"] = 7; await Block(Document(asked));
+            // Service 3.7: commands. The question names the computer and the folder.
+            JsonObject Command(string question, string tool = "run_command")
+            {
+                var step = Code();
+                step["tool"] = tool; step["ask"] = question; step["title"] = "Running a command";
+                return step;
+            }
+            foreach (var question in new[] { @"Run this command on my-pc, in C:\Work\Notes?",
+                "Start this program on Mac mini, in /Users/alex/Notes, and keep it running?" })
+                await Decide(Document(Command(question)), true);
+            await Decide(Document(Command("Stop this program on Mac mini, in /Users/alex/Notes?", "running_programs")), false);
+            foreach (var step in new[]
+            {
+                Command("Run this command?"), Command("Run this command on my-pc?"),
+                Command("Stop this program on my-pc, in C:\\Work?"), Command("Run this command on my-pc, in C:\\Work?", "running_programs"),
+                Command("Run this command on my-pc, in C:\\Work?", "run_python"), Command("Run this command on my-pc, in C:\\Work?\nReally")
+            }) await Block(Document(step));
+            var unseen = Command("Run this command on my-pc, in C:\\Work?"); unseen["code"] = "echo a\u202Eb";
+            await Block(Document(unseen));
+            unseen["code"] = "echo a"; unseen["askOnce"] = false; await Block(Document(unseen));
             await Decide(Document(Edit()), true, true);
             var write = Edit();
             write["tool"] = "write_file"; write["ask"] = $"Replace all the text of {file}?"; write["askOnce"] = false;

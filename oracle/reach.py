@@ -11,7 +11,8 @@ switched this on there. Two machines take part, joined by the Machines pairing (
   (``oracle.screen``) for the other machine, so every rule of this machine holds: only the folders
   in its own list, read-only stays read-only, the old version of a changed file is kept here (for
   Undo), the screen rules decide every action, the bar shows and Esc stops. Nothing is offered
-  until the person switches it on, on this machine itself: ``shareFolders``, ``shareScreen``.
+  until the person switches it on, on this machine itself: ``shareFolders``, ``shareScreen`` and
+  (Oracle 3.7) ``shareCommands``, for commands in this machine's terminal, each of them asked about.
 * **The machine the chat runs on** has a ``Reach``: it lists what the paired machines offer, hands
   a tool call for a folder over there to that machine and brings the answer back, and passes the
   questions a call asks ("Change Notes/todo.txt?", "Click here?") to the chat, where the person
@@ -45,13 +46,17 @@ from typing import Any, Optional
 import aiohttp
 from aiohttp import web
 
+from oracle import commands as commands_mod
 from oracle import screen as screen_mod
 from oracle import workfolders as wf
-from oracle.autopilot import Autopilot
+from oracle.autopilot import WHY_COMMAND, Autopilot
 from oracle.config import write_json_atomic
 from oracle.schema import NotFound, UserError
 from oracle.tools import ToolContext, ToolResult, clean_name
 from oracle.tools.folders import FolderKit, make_folder_tools
+from oracle.tools.own import STEP_OUTPUT_CHARS
+from oracle.tools.shell import TOOL_NAMES as COMMAND_TOOLS
+from oracle.tools.shell import ShellKit, make_shell_tools
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +72,7 @@ REMOTE_ARM_SECONDS = screen_mod.ARM_SECONDS
 CHANGE_KEEP_DAYS = wf.KEEP_DAYS
 FOLDER_TOOLS = ("list_folder", "find_in_folder", "open_file", "write_file", "edit_file", "move_file", "delete_file")
 # What a step of the other machine may change in the step here.
-STEP_KEYS = ("status", "ask", "askId", "askKind", "diff", "detail", "typed")
+STEP_KEYS = ("status", "ask", "askId", "askKind", "diff", "detail", "typed", "code")
 RESULT_TEXT = 400_000
 MAX_IMAGE = 3 * 1024 * 1024  # characters of one screenshot's data: address
 
@@ -83,6 +88,8 @@ _CHANGE_RE = re.compile(r"^[a-f0-9]{12}$")
 
 MSG_UNKNOWN = "This machine doesn't know you."
 MSG_FOLDERS_OFF = "{name} doesn't let its other machines use its folders any more. The user can switch that on there."
+MSG_COMMANDS_OFF = ("{name} doesn't let its other machines run commands on it. The user can switch that on there: "
+                    "Settings → Machines → “Run commands here”.")
 MSG_SCREEN_OFF = "{name} doesn't let its other machines use its screen."
 MSG_JOB_GONE = "That work isn't running here any more."
 MSG_UNREACHABLE = "Oracle couldn't reach {name}. Tell the user: it may be off, asleep, or Oracle isn't running there."
@@ -142,8 +149,9 @@ def result_in(obj: Any) -> ToolResult:
     images = [i for i in (obj.get("images") if isinstance(obj.get("images"), list) else [])[:2]
               if isinstance(i, str) and i.startswith("data:image/jpeg;base64,") and len(i) <= MAX_IMAGE]
     step = {k: v for k, v in (obj.get("step") if isinstance(obj.get("step"), dict) else {}).items()
-            if k in ("detail", "change", "diff", "shot", "typed") and isinstance(v, (str, int)) and not isinstance(v, bool)}
-    for key, limit in (("detail", 200), ("diff", wf.MAX_DIFF_CHARS + 200), ("shot", 40), ("change", 12)):
+            if k in ("detail", "change", "diff", "shot", "typed", "code", "output", "problem") and isinstance(v, (str, int)) and not isinstance(v, bool)}
+    for key, limit in (("detail", 200), ("diff", wf.MAX_DIFF_CHARS + 200), ("shot", 40), ("change", 12),
+                       ("code", commands_mod.MAX_COMMAND_CHARS), ("output", STEP_OUTPUT_CHARS + 100), ("problem", 1_000)):
         if isinstance(step.get(key), str):
             step[key] = step[key][:limit]
     if "change" in step and not (isinstance(step["change"], str) and _CHANGE_RE.match(step["change"])):
@@ -166,6 +174,11 @@ def step_in(obj: Any) -> dict[str, Any]:
     for key, limit in (("ask", 2000), ("diff", wf.MAX_DIFF_CHARS + 200), ("detail", 200)):
         if isinstance(obj.get(key), str):
             out[key] = obj[key][:limit]
+    code = obj.get("code")
+    if isinstance(code, str):
+        if len(code) > commands_mod.MAX_COMMAND_CHARS:  # (never ask about a part of a command)
+            return {}
+        out["code"] = code
     if isinstance(obj.get("askId"), str) and _ASK_RE.match(obj["askId"]):
         out["askId"] = obj["askId"]
     if obj.get("askKind") in ("screen", "pause"):
@@ -235,7 +248,11 @@ class ReachGate:
                  folder_kit: Callable[[list[dict]], FolderKit], asks: wf.Asks,
                  undo: Callable[[str], Awaitable[dict]], screen: Any = None,
                  screen_on: Callable[[], bool] = lambda: False, on_change: Callable[[], None] = lambda: None,
-                 name: Callable[[], str] = lambda: "This machine", clock: Callable[[], float] = time.monotonic) -> None:
+                 name: Callable[[], str] = lambda: "This machine", clock: Callable[[], float] = time.monotonic,
+                 commands_on: Callable[[], bool] = lambda: False,
+                 shell_kit: Optional[Callable[[str], ShellKit]] = None) -> None:
+        self._commands_on = commands_on
+        self._shell_kit = shell_kit  # (the machine's id) -> this machine's ShellKit for it (Oracle 3.7)
         self._folders_on = folders_on
         self._folder_list = folder_list
         self._folder_kit = folder_kit
@@ -263,6 +280,7 @@ class ReachGate:
         app = web.Application(client_max_size=MAX_BODY, middlewares=[self._errors])
         r = app.router
         r.add_post("/folders/run", self._h_folders_run)
+        r.add_post("/commands/run", self._h_commands_run)
         r.add_post("/changes/{change}/undo", self._h_undo)
         r.add_post("/screen/open", self._h_screen_open)
         r.add_post("/screen/step", self._h_screen_step)
@@ -318,7 +336,8 @@ class ReachGate:
         """What this machine lets the paired machine ``user`` use (``cluster.EngineHooks.reach``):
         the gate's port, that machine's token, the folders and whether the screen may be used."""
         folders_on, screen_on = self._folders_on(), self._screen_on() and self.screen is not None
-        if not self.port or not (folders_on or screen_on):
+        commands_on = self._commands_on() and self._shell_kit is not None
+        if not self.port or not (folders_on or screen_on or commands_on):
             return None
         token = self._by_user.get(user.id)
         if token is None:
@@ -333,7 +352,7 @@ class ReachGate:
             except Exception:  # noqa: BLE001
                 log.exception("Listing this machine's folders for another machine failed")
         return {"port": self.port, "token": token, "folders": folders,
-                "screen": {"on": screen_on, "why": self._screen_why() if screen_on else ""}}
+                "screen": {"on": screen_on, "why": self._screen_why() if screen_on else ""}, "commands": commands_on}
 
     def forget(self, user: Any) -> None:
         """That machine was removed here: its token goes, and what it was doing stops."""
@@ -515,6 +534,26 @@ class ReachGate:
         self._start(job, work)
         return web.json_response({"job": job.id})
 
+    # -- commands (Oracle 3.7) ------------------------------------------------------------------
+
+    async def _h_commands_run(self, request: web.Request) -> web.Response:
+        """Run one of the two terminal tools here. This machine makes the question from the command
+        it was sent, and runs exactly that command only after its answer."""
+        user, _name = self._who(request)
+        if not self._commands_on() or self._shell_kit is None:
+            raise UserError(MSG_COMMANDS_OFF.format(name=self._name()), 403)
+        body = await self._body(request)
+        chat, step, run_id = self._ids(body)
+        name, args = body.get("tool"), body.get("args")
+        if name not in COMMAND_TOOLS or not isinstance(args, dict):
+            raise UserError(MSG_BAD, 400)
+        args = {k: v for k, v in args.items() if k not in ("machine", "computer", "host")}  # (never passed on)
+        tool = next(t for t in make_shell_tools(self._shell_kit(user)) if t.spec.name == name)
+        job = self._new_job(user, "commands", chat, step)
+        ctx = self._context(job, run_id, body, from_pc=False)
+        self._start(job, lambda: tool.run(args, ctx))
+        return web.json_response({"job": job.id})
+
     async def _h_undo(self, request: web.Request) -> web.Response:
         self._who(request)
         if not self._folders_on():
@@ -691,7 +730,8 @@ class Reach:
             screen = offer.get("screen") if isinstance(offer.get("screen"), dict) else {}
             out.append({"id": link.helper.id, "name": link.helper.name, "online": bool(link.online),
                         "shares": ok, "folders": len(offer.get("folders") or []),
-                        "screen": screen.get("on") is True, "screenWhy": str(screen.get("why") or "")})
+                        "screen": screen.get("on") is True, "screenWhy": str(screen.get("why") or ""),
+                        "commands": offer.get("commands") is True})
         return out
 
     def version(self) -> str:
@@ -809,11 +849,15 @@ class Reach:
 
     async def _ask(self, link: Any, job: str, fields: dict[str, Any], ctx: ToolContext, *, screen: bool,
                    tool: str = "", args: Optional[dict] = None) -> None:
-        """A question of the other machine's, asked in the chat here. A screen question is asked
-        every time; "Allow all in this reply" for a folder holds on both machines. Auto (Oracle
+        """A question of the other machine's, asked in the chat here. A question about the screen or
+        a command is asked every time, and Auto never answers it; "Allow all in this reply" for a folder holds on both machines. Auto (Oracle
         3.7) answers here too, by this machine's setting and only for this one question."""
         ask_id = fields["askId"]
         verdict = None
+        if tool in COMMAND_TOOLS:
+            screen = True  # (asked each time: no "allow all", no Auto)
+            if self.auto is not None and self.auto.on:
+                fields = {**fields, "autoWhy": WHY_COMMAND}
         if not screen and self.auto is not None and self.auto.on:
             question = str(fields.get("ask") or "")
             verdict = self.auto.folder(run_id=ctx.run_id, tool=tool, question=question, diff=str(fields.get("diff") or ""),
@@ -875,6 +919,50 @@ class Reach:
             return result
 
         return run
+
+    # -- commands (Oracle 3.7) ------------------------------------------------------------------
+
+    def command_machines(self, own: str = "") -> tuple[dict[str, str], list[str]]:
+        """({name: id} of the machines that let this one run commands now, the names of those that
+        don't). ``own``: this machine's name, which no other may take."""
+        taken, yes, no = {own.lower()}, {}, []
+        for m in self.machines():
+            name = clean_name(m["name"], 60) or "Another machine"
+            base, n = name, 2
+            while name.lower() in taken:
+                name, n = f"{base} {n}", n + 1
+            taken.add(name.lower())
+            if m["commands"]:
+                yes[name] = m["id"]
+            else:
+                no.append(name)
+        return yes, no
+
+    async def run_command_tool(self, machine: str, tool: str, args: dict, ctx: ToolContext) -> ToolResult:
+        """``ShellKit.remote``: one of the terminal tools, run by the other machine."""
+        link = self._link(machine)
+        if link is None:
+            return ToolResult(MSG_UNREACHABLE.format(name="that computer"), ok=False,
+                              error=STEP_UNREACHABLE.format(name="That computer"))
+        name = clean_name(link.helper.name, 60)
+        folder = args.get("folder")
+        if isinstance(folder, str):  # (a folder's name here, "Notes on Mac mini", is "Notes" over there)
+            first, slash, rest = folder.replace("\\", "/").partition("/")
+            there = next((f["there"] for f in self.folders() if f["remote"] == machine
+                          and f["name"].lower() == first.lower()), "")
+            if there:
+                args = {**args, "folder": there + slash + rest}
+        try:
+            started = await self._call(link, "POST", "/commands/run", {
+                "tool": tool, "args": args, "chat": ctx.chat_id, "step": ctx.step_id or "", "run": ctx.run_id,
+                "budget": ctx.budget_chars, "more": ctx.more_room})
+            job = started.get("job")
+            if not (isinstance(job, str) and _JOB_RE.match(job)):
+                raise ReachError(MSG_UNREACHABLE.format(name=name))
+            return await self._follow(link, job, ctx, screen=False, tool=tool, args=args)
+        except ReachError as exc:
+            return ToolResult(exc.message, ok=False, error=exc.message if exc.status else
+                              STEP_UNREACHABLE.format(name=name))
 
     def _load_changes(self) -> dict[str, dict[str, Any]]:
         if self._changes is None:

@@ -1,6 +1,6 @@
 # What every Oracle version keeps
 
-The owner asked for these six things and asked that no later version lets go of them. They hold
+The owner asked for these seven things and asked that no later version lets go of them. They hold
 for the Windows app (`desktop/`), the service with its web and Mac app (`oracle/`) and the iPhone
 app (`ios/`). A release that drops one is not finished. When a part moves, update this page.
 
@@ -25,3 +25,12 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
    `oracle/workfolders.py` (`Asks`), `oracle/tools/folders.py` and `oracle/screen.py`. Tests:
    `test_a_question_waits_for_as_long_as_it_takes`, `test_a_late_yes_does_not_reach_what_changed_meanwhile`,
    `test_a_question_waits_past_answers_that_do_not_count`.
+7. **Oracle really runs things, and says so when it can't.** Programs, terminal commands and servers, on
+   this computer and on the person's other machines, each only after a yes that names the computer, the
+   folder and the whole command. Never "Allow all", never Auto. A reply that can run nothing is told so,
+   and one that claims a deed nobody did gets a notice. In `oracle/commands.py`, `oracle/tools/shell.py`,
+   `oracle/reach.py`, `oracle/claims.py`, `desktop/*/windows/src/Approval.cs`. Tests:
+   `tests/test_commands.py`, `test_a_command_is_read_and_allowed_on_windows`.
+
+A lending machine that is joined by a cable (Thunderbolt) is used over the cable: `take_quicker_way` in
+`oracle/cluster.py`, test `test_a_cable_is_taken_when_it_is_quicker_than_wifi_and_the_machine_proves_itself`.

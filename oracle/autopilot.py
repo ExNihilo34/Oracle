@@ -52,6 +52,7 @@ WHY_UNKNOWN = "Auto doesn't know this action"
 WHY_MANY = f"Auto has already allowed {MAX_PER_REPLY} actions in this reply"
 WHY_PROGRAM = "the program does more than a plain calculation"
 WHY_PROGRAM_LONG = "the program is long"
+WHY_COMMAND = "Auto never runs commands by itself"
 
 # The tools a reply may have used before a folder change that Auto answers: they bring in nothing
 # but the person's own shared folders, or facts without free text. (A tool that isn't here, a new

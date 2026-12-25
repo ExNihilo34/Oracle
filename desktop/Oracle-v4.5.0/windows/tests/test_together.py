@@ -180,6 +180,33 @@ async def test_a_question_waits_on_every_device_and_any_of_them_answers(make_app
 
 
 @pytest.mark.parametrize("linked", [False, True])
+async def test_a_command_is_read_and_allowed_on_windows(make_app, tmp_path, linked):
+    async with everything(make_app, tmp_path, linked=linked) as (mac, _pc, windows, _page, phone):
+        chat = await windows("create")
+        assert await windows("auto", "on") == "auto"  # (Auto never answers for a command)
+        for answer in ("deny", "allow"):
+            await phone("POST", f"/api/chats/{chat}/send", {"content": 'mock:tool run_command {"command": "echo 42"}'})
+            asked = await windows("wait", chat)
+            assert asked["Can"] and not asked["All"] and asked["Why"], asked
+            assert asked["Question"] == f"Run this command on {mac.cluster.name()}, in {mac.commands.folder}?"
+            assert await windows("answer", chat, answer)
+            assert not (await windows("wait", chat))["NeedsApproval"]
+            step = (await last_message(phone, chat))["steps"][0]
+            assert (step["status"], step.get("output")) == (("done", "42") if answer == "allow" else ("refused", None))
+        # A server stays, is listed on every device, and ends when the person stops it.
+        serve = "mock:tool run_command " + json.dumps({"command": "sleep 90", "keep_running": True})
+        await phone("POST", f"/api/chats/{chat}/send", {"content": serve})
+        assert (await windows("wait", chat))["Question"].endswith(", and keep it running?")
+        assert await windows("answer", chat, "allow")
+        await windows("wait", chat)
+        running = (await phone("GET", "/api/programs"))["programs"]
+        assert [(p["command"], p["running"]) for p in running] == [("sleep 90", True)]
+        left = (await phone("POST", f"/api/programs/{running[0]['id']}/stop", {}))["programs"]
+        assert not any(p["running"] for p in left)
+        await mac.commands.close()
+
+
+@pytest.mark.parametrize("linked", [False, True])
 async def test_the_next_message_waits_its_turn(make_app, tmp_path, linked):
     async with everything(make_app, tmp_path, linked=linked) as (mac, _pc, windows, page, phone):
         chat = await windows("create")

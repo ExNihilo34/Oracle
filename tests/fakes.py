@@ -162,6 +162,7 @@ class FakeBackend:
                  settings: Optional[dict[str, Any]] = None, word_delay: float = 0.005):
         self.upstream_value = upstream
         self.work_folder_list: list[dict[str, Any]] = []  # Oracle 2.4
+        self.program_list: list[dict[str, Any]] = []  # Oracle 3.7
         self.waiting_steps: set[tuple[str, str]] = set()
         self.changes: dict[str, dict[str, Any]] = {}
         self.search_hits: list[dict[str, Any]] = []  # what GET /api/chats/search answers (Oracle 2.6)
@@ -1222,8 +1223,22 @@ class FakeBackend:
         self._call("reach_view")
         return {"shareFolders": self._settings.get("shareFolders") is True,
                 "shareScreen": self._settings.get("shareScreen") is True, "lending": False,
+                "shareCommands": self._settings.get("shareCommands") is True, "codeRun": self._settings.get("codeRun") is True,
                 "folders": [dict(f) for f in self.work_folder_list], "users": [], "usedBy": [],
                 "screen": {"has": False, "enabled": False, "checked": False, "available": "", "checkMessage": ""}}
+
+    async def programs(self) -> dict[str, Any]:
+        self._call("programs")
+        return {"programs": [dict(p) for p in self.program_list]}
+
+    async def stop_program(self, program_id: str) -> dict[str, Any]:
+        self._call("stop_program", program_id)
+        if not any(p["id"] == program_id for p in self.program_list):
+            raise NotFound("That program isn't running any more.")
+        for p in self.program_list:
+            if p["id"] == program_id:
+                p.update(running=False, stopped=True)
+        return {"programs": [dict(p) for p in self.program_list]}
 
     async def set_screen_machine(self, chat_id: str, machine_id: str) -> dict[str, Any]:
         self._call("set_screen_machine", chat_id, machine_id)

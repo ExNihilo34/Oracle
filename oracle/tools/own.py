@@ -115,6 +115,7 @@ class OwnKit:
     now: Callable[[], datetime] = datetime.now
     code_seconds: float = coderun.CODE_SECONDS
     code_folder: str = ""
+    shell: Sequence[Tool] = ()  # Oracle 3.7: the terminal tools (oracle.tools.shell), beside run_code
 
 
 # ---------------------------------------------------------------------------
@@ -584,6 +585,7 @@ def make_own_tools(kit: OwnKit) -> list[Tool]:
         tools.append(RecallTool(kit))
     if kit.run_code is not None and kit.asks is not None:
         tools.append(RunPythonTool(kit))
+    tools += kit.shell
     if kit.reminders is not None:
         tools += [SetReminderTool(kit), ListRemindersTool(kit), CancelReminderTool(kit)]
     return tools

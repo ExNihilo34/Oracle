@@ -31,7 +31,7 @@ enum StepMerge {
         ("allow", "Allow"), ("deny", "Don’t allow"),
     ]
     /// What the person reads above those two buttons (the web app's words).
-    static let codeCaution = "A program can read, change and delete files on the PC and use the internet. "
+    static let codeCaution = "A program or a command can read, change and delete files on the computer it runs on and use the internet. "
         + "Run it only if you trust what this reply is doing."
 
     /// What an email, an event or a file is about, without the space the PC puts before each line.

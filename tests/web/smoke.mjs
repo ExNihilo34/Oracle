@@ -6297,7 +6297,7 @@ async function ownPart(browser, base, P) {
       for (const label of ['Date and time', 'Search earlier chats', 'Reminders']) {
         assert(await ownGroup().locator(`.switch[aria-label="${label}"]`).getAttribute('aria-checked') === 'true', `“${label}” is not on`);
       }
-      const run = ownGroup().locator('.switch[aria-label="Run programs"]');
+      const run = ownGroup().locator('.switch[aria-label="Run programs and commands"]');
       assert(await run.getAttribute('aria-checked') === 'false', '“Run programs” is on before anyone switched it on');
       await ownGroup().scrollIntoViewIfNeeded();
       await shot(page, S, '1-settings');
@@ -6317,7 +6317,7 @@ async function ownPart(browser, base, P) {
   } else {
     await step(page, P, 'own: a paired device sees “Run programs” in words and can\'t switch it on', async () => {
       await toTools();
-      assert(!(await ownGroup().locator('.switch[aria-label="Run programs"]').count()), 'a paired device has the “Run programs” switch');
+      assert(!(await ownGroup().locator('.switch[aria-label="Run programs and commands"]').count()), 'a paired device has the “Run programs” switch');
       assert(await ownGroup().locator('.switch[aria-label="Reminders"]').count() === 1, 'a paired device has no “Reminders” switch');
       await ownGroup().scrollIntoViewIfNeeded();
       await shot(page, S, '1-settings-device');

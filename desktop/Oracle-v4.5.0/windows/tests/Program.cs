@@ -257,7 +257,8 @@ static partial class Tests
             var sent = JsonNode.Parse(await req.Content!.ReadAsStringAsync(token))!;
             Verify(sent["stream"]!.GetValue<bool>() && sent["model"]!.ToString() == "small", "streaming model");
             Verify(sent["oracle_helpers"] == null, "never send helper flags directly");
-            Verify(sent["messages"]![0]!["content"]!.ToString() == turns[0].Text, "user text");
+            Verify(sent["messages"]![0]!["role"]!.ToString() == "system" && sent["messages"]![0]!["content"]!.ToString() == Gateway.NoTools &&
+                sent["messages"]![1]!["content"]!.ToString() == turns[0].Text, "user text, and that nothing can be run here");
             return Reply(": keep-alive\r\n\r\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"internal\"}}]}\n\n" +
                 "data: {\"choices\":[{\"delta\":{\"content\":\"First \"}}]}\r\n\r\n" +
                 "data: {\"choices\":[{\"delta\":{\"content\":\"Ω\"}}]}\n\ndata: [DONE]\n\n", "text/event-stream");
@@ -270,7 +271,7 @@ static partial class Tests
         using var vision = ModelGateway(async (req, token) =>
         {
             var sent = JsonNode.Parse(await req.Content!.ReadAsStringAsync(token))!;
-            var content = sent["messages"]![0]!["content"]!;
+            var content = sent["messages"]![1]!["content"]!;
             if (++sentCount == 1)
             {
                 Verify(content[0]!["type"]!.ToString() == "text" && content[0]!["text"]!.ToString() == photoTurn.Text, "vision prompt");

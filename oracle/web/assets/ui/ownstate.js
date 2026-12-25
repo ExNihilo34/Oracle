@@ -115,3 +115,9 @@ export function reminderLine(r, now = new Date()) {
   const chat = str(r?.chatTitle).trim();
   return [when, chat ? `From “${chat}”` : ''].filter(Boolean).join(' · ');
 }
+
+/** The programs that run now, from the answer of GET /api/programs (anything else is left out). */
+export function runningPrograms(data) {
+  const list = Array.isArray(data?.programs) ? data.programs : [];
+  return list.filter((p) => p && typeof p.id === 'string' && typeof p.command === 'string' && p.running === true);
+}

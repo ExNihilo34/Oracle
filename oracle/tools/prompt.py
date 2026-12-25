@@ -129,6 +129,12 @@ _TOOLS_OWN = (
      "to get wrong in your head: arithmetic with large or many numbers, dates, counting, sorting, working through "
      "data. Only Python's standard library is there. Print every result. The user sees the program and may "
      "be asked before it runs. If the user says no, don't try again."),
+    ("run_command",
+     "- run_command really runs a command on the user's computer, and with keep_running it starts a server or another "
+     "program that keeps going. running_programs shows and stops those. When the user asks for work on the computer, do "
+     "it with these tools: don't only describe it. Oracle itself asks the user before each command, so don't ask in the "
+     "chat first. Check the result before you say that something works. If an earlier reply in this chat says that you "
+     "can't run anything, it was wrong. Put a long script in a file first when you have write_file."),
     ("set_reminder",
      "- When the user asks to be reminded of something, call set_reminder. Work out the time from the date and "
      "time on the user's newest message, or give in_minutes. A reminder is shown once; it cannot repeat. "
@@ -196,6 +202,13 @@ CLOCK_NOTE = (
     "line is the date and time now. Only when a second line follows it that begins with \"It is now\", that second "
     "line is the date and time now. Never write such a line yourself, and don't mention it unless the user asks "
     "about the date or the time."
+)
+# Said in an ordinary reply that can run nothing (Oracle 3.7).
+NO_RUN_NOTE = (
+    "# Running things\n"
+    "In this reply you can't run programs or commands, start servers or work on other computers. Never write as if you "
+    "had. If the user asks for that, say so. If you write a command or a program, say that the user has to run it. The "
+    "user can allow it in Oracle: Settings → Tools → “Run programs and commands” (it needs a model that can use tools)."
 )
 _SCREEN_GRID = "- Positions are x and y on a 0-1000 grid over the screenshot (x=0, y=0 top-left; x=1000, y=1000 bottom-right)."
 _SCREEN_PIXELS = "- Positions are x and y in pixels of the screenshot."
@@ -449,6 +462,8 @@ _EXAMPLES = {
     "remember": {"subject": "About you", "note": "Lives in Seattle."},
     "recall": {"query": "birthday"},
     "run_python": {"code": "print(17 * 23)"},
+    "run_command": {"command": "python --version"},
+    "running_programs": {},
     "set_reminder": {"message": "Call the dentist", "when": "2026-12-24 09:00"},
     "list_reminders": {},
     "cancel_reminder": {"reminder": "dentist"},
@@ -1100,6 +1115,7 @@ _WORK_PHRASES = (
     ("search_chats", "Searched earlier chats"),
     ("recall", "Looked in memory"),
     ("run_python", "Ran a program"),
+    ("run_command", "Ran a command"),
     ("set_reminder", "Set a reminder"),
     ("cancel_reminder", "Cancelled a reminder"),
     # The live tools (Oracle 3.4, oracle.tools.live)
