@@ -28,8 +28,10 @@ Open the "+" menu and choose **Permissions**. In the Windows app it is the butto
 
 * **Bypass can do real damage.** A model makes mistakes, and a web page or an email can contain text that
   misleads it. In Bypass nothing stops it from deleting files for good or sending an email.
-* **Oracle recognizes trading and money by names and words,** in a command and in the files it starts. A
-  program that hides what it does can still get past that. That is what the list is for.
+* **Oracle doesn't catch every trade.** It recognizes trading and money by names and words, in a command and
+  in the files it starts. A program that hides what it does, or one that is started in an unusual way, can
+  still get past that. So put the names and folders of programs that handle your money on your list, and
+  use Ask when Oracle works near them.
 * **Bypass asks a little more often than about money alone.** Some programs show nothing about what they do,
   and one of those could be trading. So Oracle also asks before it starts an unreadable program (some .exe
   and .jar files), a broken shortcut, a file it can't find, a scheduled task, a service or a Docker
