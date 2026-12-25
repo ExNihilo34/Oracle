@@ -261,6 +261,24 @@ async def test_a_long_note_is_tidied(make: Any, monkeypatch: pytest.MonkeyPatch)
     assert k.memory.read(APP, "home")["text"] == before + "\n- Has a garden."
 
 
+async def test_the_keeper_goes_on_when_the_last_waiting_chat_is_deleted_during_its_pause(tmp_path: Path) -> None:
+    """Oracle up to 3.8.0: this ended the keeper, and nothing was remembered until the next start."""
+    k = Keeper(tmp_path, answer="REMEMBER Home: Has a garden.")
+    k.keeper._delay = 0.1
+    k.keeper.start()
+    try:
+        gone = k.chat(["Hello."])
+        k.keeper.reply_done(gone, {}, "")
+        await asyncio.sleep(0.03)  # (it waits for a quiet moment now)
+        k.keeper.chat_deleted(gone)
+        await asyncio.sleep(0.2)
+        assert not k.keeper._task.done() and not k.asked
+        await k.run(k.chat(["We have a garden behind the house."]))
+        assert [n["name"] for n in k.memory.notes(APP)] == ["Home"]
+    finally:
+        await k.keeper.close()
+
+
 def test_parse_answer_and_new_messages() -> None:
     parse = mk.parse_answer
     assert parse("REMEMBER About you: Is Alex.", project=False) == [("remember", "About you", "Is Alex.")]

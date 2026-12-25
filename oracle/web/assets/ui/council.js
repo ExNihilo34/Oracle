@@ -34,6 +34,7 @@ export const T = Object.freeze({
   tip: 'Let several models answer together',
   footnote: 'For this chat. A council takes longer than one model: each seat writes first.',
   seatsLink: 'Seats and models',
+  elsewhere: (home) => `The chats shown here live on ${home}, which answers with its own seats. Choose them in Oracle on ${home}.`,
   chatModel: 'The chat’s model',
   chatModelHelp: 'Whichever model the chat uses when you send',
   notInstalled: 'not on this computer',

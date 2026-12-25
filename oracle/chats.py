@@ -33,6 +33,7 @@ import base64
 import contextlib
 import contextvars
 import copy
+import hashlib
 import itertools
 import json
 import math
@@ -48,8 +49,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from oracle import artifacts as artifacts_mod
+from oracle import claims
 from oracle import council as council_mod
 from oracle.config import write_bytes_atomic
+from oracle.llamasrv import ModelBroken, ModelLost
 from oracle.schema import (
     ARTIFACT_KINDS,
     CHAT_KINDS,
@@ -143,6 +146,16 @@ CONNECTION_ERROR = "Oracle lost the connection to llama.cpp while writing this r
 GENERIC_ERROR = "Something went wrong while writing this reply. Details are in Oracle's log."
 CLOSING = "Oracle is shutting down, so it can't write a reply right now."
 MODEL_CHANGED = "The model was changed while this reply was being written. Send your message again."
+# Oracle 3.8.1: the model went away while it wrote (a restart, a lost connection). Oracle waits for it and
+# goes on by itself, at most this often in one reply and for this long each time.
+MODEL_AWAY = "The model went away while this reply was being written. Oracle is waiting for it and goes on by itself."
+MODEL_CAME_BACK = ("The model went away while this reply was being written (a restart or a lost connection). Oracle "
+                   "waited for it and went on by itself.")
+MODEL_LOADED_AGAIN = ("The model stopped with an error while this reply was being written, most likely because the "
+                      "memory ran out. Oracle loaded it again and went on by itself.")
+MAX_LOSSES = 3
+AWAY_SECONDS = 300.0
+AWAY_POLL = (1.0, 5.0)  # seconds between two looks: the first, and the most
 CALL_UNREADABLE = ("The model tried to use a tool but wrote the request in a way Oracle couldn't read. "
                    "Try again.")
 # Oracle 2.7.1: the reply's time ran out while the model was still thinking (a slow model).
@@ -1106,10 +1119,80 @@ def _stamp(msg: Message, now: Optional[datetime]) -> str:
     return line
 
 
+EARLIER_CALLS = 6  # at most this many calls of an earlier reply are sent again, its last ones
+EARLIER_CALLS_CHARS = 3_000  # ... and this much text of theirs
+EARLIER_CODE_CHARS = 700
+EARLIER_OUTPUT_CHARS = 500
+_EARLIER_CODE = {"run_command": "command", "run_python": "code"}  # (a search is told by the sources line)
+
+
+def _short(text: str, limit: int) -> str:
+    """``text`` in at most about ``limit`` characters: its beginning and its end."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    head = limit * 2 // 3
+    return f"{text[:head].rstrip()}\n[... {len(text) - limit:,} characters left out ...]\n{text[-(limit - head):].lstrip()}"
+
+
+def _earlier_calls(msg: Message, tools: Collection[str], tags: Collection[str]) -> list[dict]:
+    """The commands and programs an earlier reply really ran, as the request's own
+    call and result messages, shortened. Always the same for the same reply, so the model's
+    cache of an earlier turn stays good. Only calls of tools the new reply has too."""
+    steps = msg.get("steps")
+    if not isinstance(steps, list) or not tools:
+        return []
+    found: list[list[dict]] = []
+    room = EARLIER_CALLS_CHARS
+    for step in reversed(steps):
+        name = step.get("tool") if isinstance(step, dict) else None
+        if name not in _EARLIER_CODE or name not in tools or step.get("status") not in ("done", "error", "refused"):
+            continue
+        given = step.get("code")
+        if not isinstance(given, str) or not given.strip():
+            continue
+        args = json.dumps({_EARLIER_CODE[name]: defang(_short(given, EARLIER_CODE_CHARS), tags)}, ensure_ascii=False)
+        told = [str(step[k]) for k in ("error", "problem", "result") if isinstance(step.get(k), str) and step[k].strip()]
+        text = ". ".join(dict.fromkeys(t.strip().rstrip(".") for t in told)) or \
+            {"done": "It ended well", "refused": "The user said no"}.get(str(step.get("status")), "It did not work")
+        output = step.get("output")
+        if isinstance(output, str) and output.strip():
+            text = f"{text}. What it printed:\n{_short(output, EARLIER_OUTPUT_CHARS)}"
+        elif step.get("status") == "done":
+            text = f"{text}. It printed nothing."
+        text = f"{defang(text, tags)}\n(Shortened, from an earlier reply. Things may have changed since: look again when it matters.)"
+        room -= len(args) + len(text)
+        if room < 0 and found:
+            break
+        # (nine letters and digits: some templates take no other id)
+        call_id = hashlib.sha256(f"{msg.get('id')}/{step.get('id')}".encode()).hexdigest()[:9]
+        found.append([
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": call_id, "type": "function", "function": {"name": name, "arguments": args}}]},
+            {"role": "tool", "tool_call_id": call_id, "name": name, "content": text}])
+        if len(found) >= EARLIER_CALLS or room < 0:
+            break
+    return [message for pair in reversed(found) for message in pair]
+
+
+def _call_chars(message: dict) -> int:
+    return len(message.get("content") or "") + sum(len(c["function"]["arguments"]) for c in message.get("tool_calls") or ())
+
+
+def _untrue_note(msg: Message, asked: str) -> str:
+    """What the model is told, with the person's next message, about its reply ``msg`` when that
+    said it did or checked something and did not: the line the person saw under it."""
+    lines = [n for n in msg.get("notices") or () if isinstance(n, str) and n in claims.NOTICES]
+    if not lines and not claims.any_steps(msg) and claims.unchecked(msg.get("content"), asked):
+        lines = [claims.UNCHECKED]  # (a reply from before Oracle looked for this)
+    return f"(Oracle's note on your reply above: {' '.join(lines)})" if lines else ""
+
+
 def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[int] = None, *,
                   old_pictures: bool = True, system_extra: str = "", user_prefix: str = "",
                   tags: Collection[str] = (), can_read_pages: bool = False,
-                  stamps: bool = False, now: Optional[datetime] = None, persona: str = "") -> list[dict]:
+                  stamps: bool = False, now: Optional[datetime] = None, persona: str = "",
+                  tools: Collection[str] = ()) -> list[dict]:
     """The OpenAI ``messages`` for a reply to ``chat["messages"][:upto]``.
 
     * ``persona`` (Oracle 2.8): the personality, at the very top of the system message.
@@ -1132,8 +1215,13 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
       so it goes through ``defang`` (``tags``: the control tags of the answering model's own
       template). One with web sources gets one more last line that lists them and says that
       the page text is gone (``oracle.tools.prompt.sources_line``; ``can_read_pages``: the
-      reply being written has the ``read_page`` tool). What the tools returned is never sent
-      again.
+      reply being written has the ``read_page`` tool).
+    * ``tools`` (Oracle 3.8.1): the names of the tools the reply being written has. The commands
+      and programs of an earlier reply stand before its text as the calls they were,
+      with a short form of what came back (``_earlier_calls``). A model that sees only "Let me
+      check: ... Found it." learns to write that instead of looking; and it can't tell what was
+      really tried. Nothing else that tools returned is sent again. A reply that says it
+      checked something and did not is followed by the note that nothing was (``_untrue_note``).
     * An artifact in an earlier reply that a later reply wrote again (the same title) is
       replaced by one line that says so; the newest version of every artifact stays whole.
     * Pending replies and assistant messages without text (e.g. failed or
@@ -1158,7 +1246,8 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     newest_user = next((m for m in reversed(messages) if isinstance(m, dict) and not m.get("pending")
                         and m.get("role") == "user"), None)
     shorter = _old_artifacts_shortened(messages)
-    turns: list[tuple[str, list[str], list[str]]] = []
+    turns: list[tuple[str, list[str], list[str], list[dict]]] = []
+    asked = ""  # the person's message before the reply that is looked at
     feedback = ""  # the person's thumbs up or down on the reply before: told with their next message
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("pending"):
@@ -1171,7 +1260,9 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         if role == "user" and feedback and (has_text or msg.get("images")):
             text = f"{feedback}\n\n{text}" if has_text else feedback
             has_text, feedback = True, ""
+        calls: list[dict] = []
         if role == "user":
+            asked = msg["content"] if isinstance(msg.get("content"), str) else ""
             images = [u for u in (msg.get("images") or []) if isinstance(u, str)]
             if not has_text and not images:
                 continue
@@ -1190,7 +1281,11 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         elif role == "assistant":
             said = reaction_text(msg.get("reaction"))
             feedback = f"(About your reply above, I gave {said}.)" if said else ""
-            if not has_text:
+            note = _untrue_note(msg, asked)
+            if note:
+                feedback = f"{note}\n{feedback}" if feedback else note
+            calls = _earlier_calls(msg, tools, tags)
+            if not has_text and not calls:
                 continue
             if msg.get("sources") or msg.get("steps") or msg.get("reminder"):
                 text = defang(text, tags)
@@ -1204,8 +1299,9 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
             if has_text:
                 turns[-1][1].append(text)
             turns[-1][2].extend(images)
+            turns[-1][3].extend(calls)
         else:
-            turns.append((role, [text] if has_text else [], images))
+            turns.append((role, [text] if has_text else [], images, calls))
     while turns and turns[0][0] != "user":
         turns.pop(0)
 
@@ -1216,7 +1312,7 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     if isinstance(retry_note, str) and retry_note.strip():
         note = RETRY_GUIDE.format(feedback=retry_note.strip())
         system = f"{system}\n\n{note}" if system else note
-    sizes = [sum(len(t) for t in parts) for _, parts, _ in turns]
+    sizes = [sum(len(t) for t in parts) + sum(_call_chars(c) for c in calls) for _, parts, _, calls in turns]
     total = len(system) + sum(sizes)
     users = [i for i, t in enumerate(turns) if t[0] == "user"]
     last_user = users[-1] if users else len(turns)
@@ -1232,8 +1328,11 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     out: list[dict] = []
     if system:
         out.append({"role": "system", "content": system})
-    for role, pieces, images in turns:
+    for role, pieces, images, calls in turns:
         text = "\n\n".join(pieces)
+        out.extend(calls)
+        if calls and not text:
+            continue  # (stopped before it had an answer: what it did still happened)
         if role == "user" and images:
             parts: list[dict] = [{"type": "text", "text": text}] if text else []
             parts.extend({"type": "image_url", "image_url": {"url": u}} for u in images)
@@ -1304,6 +1403,7 @@ async def fit_history(chat: Chat, upto: Optional[int], plan: RunPlan, *, old_pic
     extra = "\n\n".join(part for part in (plan.system_text, plan.house_text) if isinstance(part, str) and part.strip())
     build = {"old_pictures": old_pictures, "system_extra": extra, "user_prefix": plan.user_prefix,
              "tags": tags, "can_read_pages": any(spec.name == "read_page" for spec in specs),
+             "tools": frozenset(spec.name for spec in specs),
              "stamps": plan.stamps is True, "now": plan.now if isinstance(plan.now, datetime) else None,
              "persona": plan.persona if isinstance(plan.persona, str) else ""}
     if plan.history_tokens is None:
@@ -2239,15 +2339,41 @@ class _Generation:
             self._council_timer.cancel()
             self._council_timer = None
 
-    def notice(self, text: str) -> None:
-        """Add a quiet line that is shown under the reply (at most MAX_NOTICES, each once)."""
-        if self.finishing or not isinstance(text, str) or not text.strip():
+    def notice(self, text: str, instead: str = "") -> None:
+        """Add a quiet line that is shown under the reply (at most MAX_NOTICES, each once).
+        ``instead``: a line that goes away for it (with an empty ``text``: just goes away)."""
+        if self.finishing or not isinstance(text, str):
+            return
+        if instead and instead in self.message.get("notices", ()):
+            self.message["notices"].remove(instead)
+            self.dirty = True
+            if not self.message["notices"]:
+                del self.message["notices"]
+        if not text.strip():
             return
         text = _one_line(text)[:MAX_NOTICE_CHARS]
         notices = self.message.setdefault("notices", [])
         if text not in notices and len(notices) < MAX_NOTICES:
             notices.append(text)
             self.dirty = True
+
+    def take_back(self, chars: int, thinking: int = 0) -> None:
+        """The last ``chars`` characters of the answer are gone (they were made up, see
+        ``oracle.tools.Insist``, or are written again after the model went away), and the last
+        ``thinking`` characters of the thinking. The readers get the reply as it is now."""
+        cuts = [(key, cut) for key, cut in (("content", chars), ("reasoning", thinking))
+                if cut > 0 and self.message.get(key)]
+        if self.finishing or not cuts:
+            return
+        for key, cut in cuts:
+            self.message[key] = self.message[key][:-cut]  # type: ignore[literal-required]
+        self.dirty = True
+        self.show()
+
+    def show(self) -> None:
+        """Send the readers the reply as it is now: a snapshot replaces what they show."""
+        for sub in list(self.subscribers):
+            sub.push(_snapshot(self.message, self.chat))
 
 
 def _snapshot(message: Message, chat: Optional[Chat] = None) -> StreamEvent:
@@ -2288,7 +2414,9 @@ class ChatManager:
                  on_done: Optional[Callable[[str, Message, str], None]] = None,
                  on_feedback: Optional[Callable[[str, str], None]] = None,
                  council: Optional[council_mod.Desk] = None,
-                 route: Optional[Callable[[str, bool], Awaitable[Optional[tuple[str, str, str]]]]] = None):
+                 route: Optional[Callable[[str, bool], Awaitable[Optional[tuple[str, str, str]]]]] = None,
+                 bring_up: Optional[Callable[[str], Awaitable[None]]] = None,
+                 unloads: Optional[Callable[[], int]] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
         hears that it can't read them); pictures from earlier in the chat are left out.
@@ -2327,7 +2455,13 @@ class ChatManager:
         ``route(model_id, pictures)`` (Oracle 3.5, oracle.dispatch): asked once an ordinary reply's
         model is loaded; returns ``(model id, model name, notice)`` when another machine should
         write the reply because the chat's model's machine is busy, or None to keep the chat's
-        model. ``pictures``: the newest message has pictures (the other model must read them)."""
+        model. ``pictures``: the newest message has pictures (the other model must read them).
+
+        ``bring_up(model_id)`` (Oracle 3.8.1): make sure that model is loaded, wherever it is (for a
+        reply another machine writes). ``unloads()``: a number that changes whenever the person
+        unloads the model themselves: then a reply doesn't load it again to go on."""
+        self._bring_up = bring_up
+        self._unloads = unloads
         self._store = store
         self._route = route
         self._complete = complete
@@ -3168,10 +3302,7 @@ class ChatManager:
                     raise UserError(NOTHING_TO_ANSWER)
                 gen.t_start = time.monotonic()
                 if not plan.tools:
-                    if plan.step_extra:
-                        raw = await self._complete(model_id, history, gen.on_delta, extra=dict(plan.step_extra))
-                    else:
-                        raw = await self._complete(model_id, history, gen.on_delta)
+                    raw = await self._write_plain(gen, model_id, history, plan)
                 elif plan.session is not None:
                     async with plan.session:  # (a screen run: held from the first step to the last)
                         raw = await self._run_tools(gen, model_id, history, plan, upto)
@@ -3409,6 +3540,72 @@ class ChatManager:
         for line in lines or ():
             gen.notice(line)
 
+    async def _write_plain(self, gen: _Generation, model_id: str, history: list[dict], plan: RunPlan) -> dict:
+        """Write a reply without tools. When the model goes away meanwhile, Oracle waits for it and
+        writes the reply again from its beginning."""
+        come_back = self._come_back(gen, model_id)
+        msg = gen.message
+        before = len(msg.get("content") or ""), len(msg.get("reasoning") or "")
+        while True:
+            try:
+                if plan.step_extra:
+                    return await self._complete(model_id, history, gen.on_delta, extra=dict(plan.step_extra))
+                return await self._complete(model_id, history, gen.on_delta)
+            except ModelLost as exc:
+                wrote = len(msg.get("content") or "") - before[0], len(msg.get("reasoning") or "") - before[1]
+                if not await come_back(exc, any(wrote)):
+                    raise
+                gen.take_back(*wrote)
+
+    def _come_back(self, gen: _Generation, model_id: str) -> Callable[[ModelLost, bool], Awaitable[bool]]:
+        """For one reply: ``come_back(error, wrote)`` waits until the model that went away is there
+        again (``oracle.tools.loop.ComeBack``). False when the reply should end with the error: it
+        happened too often or took too long, or the person unloaded the model."""
+        losses, since, pause = 0, 0.0, AWAY_POLL[0]
+        unloads = self._unloads() if self._unloads is not None else 0
+
+        async def come_back(lost: ModelLost, wrote: bool) -> bool:
+            nonlocal losses, since, pause
+            now = time.monotonic()
+            if wrote or not losses:  # (it had answered: a new loss, not the same one still going on)
+                losses, since, pause = losses + 1, now, AWAY_POLL[0]
+            if losses > MAX_LOSSES:
+                return False
+            log.info("The model went away during a reply in chat %s; waiting for it", gen.chat_id)
+            gen.notice(MODEL_AWAY)
+            gen.show()
+            back = False
+            try:
+                while time.monotonic() - since < AWAY_SECONDS:
+                    await asyncio.sleep(pause)
+                    pause = min(pause * 1.5, AWAY_POLL[1])
+                    if self._unloads is not None and self._unloads() != unloads:
+                        break
+                    try:
+                        await self._ready(gen, model_id)
+                    except ModelLost:  # (its machine isn't back yet)
+                        continue
+                    back = True
+                    break
+            finally:
+                came_back = MODEL_LOADED_AGAIN if isinstance(lost, ModelBroken) else MODEL_CAME_BACK
+                gen.notice(came_back if back else "", instead=MODEL_AWAY)
+            return back
+
+        return come_back
+
+    async def _ready(self, gen: _Generation, model_id: str) -> None:
+        """Wait until the model that writes this reply is loaded. Raises UserError when it can't be
+        loaded, or when another one was chosen meanwhile."""
+        if gen.fixed_model and self._council is not None:
+            await self._council.hooks.ensure(gen.fixed_model)  # (held by this reply: it stays)
+        elif gen.routed_from and self._bring_up is not None:  # (a free machine's model, not the chat's own)
+            await self._bring_up(model_id)
+        else:
+            await self._ensure_loaded()
+            if not gen.routed_from and self._model()[0] != model_id:
+                raise UserError(MODEL_CHANGED)
+
     async def _run_tools(self, gen: _Generation, model_id: str, history: list[dict], plan: RunPlan,
                          upto: int) -> dict:
         """Write the reply with the tools of ``plan`` (``oracle.tools.loop.run_loop``)."""
@@ -3416,6 +3613,7 @@ class ChatManager:
         earlier = gen.chat["messages"][:upto]
         epoch = self._epoch()
         first = True
+        come_back = self._come_back(gen, model_id)
 
         async def before_step() -> bool:
             """Wait for the model if it is being loaded again; True when it was. Another model
@@ -3432,14 +3630,13 @@ class ChatManager:
 
             handle = asyncio.get_running_loop().call_soon(mark)  # runs only if we have to wait
             try:
-                if gen.fixed_model and self._council is not None:
-                    await self._council.hooks.ensure(gen.fixed_model)  # (held by this reply: it stays)
-                else:
-                    await self._ensure_loaded()
+                try:
+                    await self._ready(gen, model_id)
+                except ModelLost as exc:  # (its machine went away while a tool ran)
+                    if not await come_back(exc, False):
+                        raise
             finally:
                 handle.cancel()
-            if not gen.fixed_model and self._model()[0] != model_id:
-                raise UserError(MODEL_CHANGED)
             now = self._epoch()
             reloaded = now != epoch if self._load_epoch is not None else waited
             epoch = now
@@ -3457,7 +3654,7 @@ class ChatManager:
                 next_n=gen.next_n, update_step=lambda **_fields: None)
 
         return await run_loop(complete=self._complete, model_id=model_id, history=history, plan=plan, sink=gen,
-                              make_context=make_context, before_step=before_step)
+                              make_context=make_context, before_step=before_step, come_back=come_back)
 
     def _epoch(self) -> int:
         if self._load_epoch is None:

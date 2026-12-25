@@ -2643,6 +2643,8 @@ def test_compute_error_and_too_big_are_said_plainly() -> None:
     Oracle's own "too big to run" refusal (from another machine's gate) passes through as is."""
     e = llamasrv._stream_error({"code": 500, "message": "Compute error.", "type": "server_error"})
     assert e.message == llamasrv.MSG_COMPUTE_ERROR and "memory" in e.message
+    assert isinstance(e, llamasrv.ModelBroken) and isinstance(e, llamasrv.ModelLost)
+    assert isinstance(llamasrv._http_error(500, "Compute error.", "server_error", "x"), llamasrv.ModelBroken)
     msg = "GPT-OSS 120B is too big to run on this Mac: it needs about 70 GB of memory for models."
     e = llamasrv._http_error(409, msg, "", "load x")
     assert e.message == msg and e.status == 409

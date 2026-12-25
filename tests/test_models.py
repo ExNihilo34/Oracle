@@ -763,6 +763,10 @@ def test_fit_with_ram_unknown_but_fits_gpu() -> None:
     (131072, None, 8192),
     (-1, CPU16, 8192),
     (131072, GPU24, 16384),  # RAM-based even with a GPU (only used for CPU runs)
+    (131072, gpu_hw(17.8, 24, vendor="apple"), 16384),  # a Mac: room for Oracle's tools (toolkit.OWN_MIN_CTX)
+    (131072, gpu_hw(11.8, 16, vendor="apple"), 16384),
+    (131072, gpu_hw(5.3, 8, vendor="apple"), 8192),
+    (131072, gpu_hw(8, 24, vendor="nvidia"), 8192),
 ])
 def test_auto_context(cmax: int, hw: Any, expected: int) -> None:
     assert auto_context(cmax, hw) == expected

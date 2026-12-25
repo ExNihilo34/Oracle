@@ -448,3 +448,8 @@ uvx ruff check .
 python "C:/Program Files (x86)/App/tool.py"
 python "$HOME/My Tools (new)/tool.py" --all
 node "C:/Program Files/App/index.js"
+python tools/pick.py
+sh tools/copy.sh
+bash -c "tools/copy.sh a b"
+python "notes (1).py"
+python "(old).py"

@@ -150,3 +150,11 @@
 - Permissions: Ask, Auto or Bypass. The button below the message box and Ctrl+Shift+A open the choices, each with what it means. Auto now asks only about the riskiest actions. Bypass asks about nothing except trading and money and your own list. The button is orange while Bypass is on. Bypass needs service 3.8.
 - Always ask about: a list of programs, folders and words that Oracle asks about in every mode. Passwords and keys are refused there.
 - Steps nobody was asked about say "Went ahead without asking".
+
+## 4.6.1
+
+- Voice: speak instead of typing (Ctrl+Shift+D), talk with Oracle and hear it answer (Ctrl+Shift+T), and Read aloud in Oracle's own voice. Speech is understood and spoken on this PC and no recording is kept. Speaking never answers a permission request.
+- Council: choose a style for a chat from the + menu, follow who is writing, and open what each seat wrote.
+- Project files and instructions: add files by dropping them, see how much the model reads, read, save or remove a file, and change the name, description and instructions. A text that another device changed meanwhile is never overwritten.
+- A tool request is always shown so that you can decide on it. Characters that could hide something are marked instead of the whole request being refused.
+- A model that a paired machine helped to carry says when that machine went away, and loads again when it is back.

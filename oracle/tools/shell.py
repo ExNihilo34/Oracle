@@ -252,7 +252,8 @@ class RunCommandTool(_ShellTool):
         error = ""
         if result.timed_out:
             error = f"It ran longer than {round(kit.commands.seconds / 60)} minutes and was stopped."
-            parts.append(error + " A program that is meant to go on is started with keep_running.")
+            parts.append(error + " That says nothing about what you were looking for: try a narrower command that ends by "
+                         "itself. A program that is meant to go on is started with keep_running.")
         elif result.code:
             step["problem"] = f"It ended with exit code {result.code}."
             parts.append(f"The command ran on {kit.name} and ended with exit code {result.code}, which usually means "

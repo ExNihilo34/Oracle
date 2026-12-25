@@ -11,7 +11,8 @@
 //               that machine's, and this one's llama.cpp doesn't answer.
 //   'starting'  llama.cpp is starting (again)
 //   'waiting'   the same, but it takes long: a Mac holds it until a question on its screen is answered
-//   'unloaded'  the model isn't in memory: it loads when a message is sent ("Load now" loads it at once)
+//   'unloaded'  the model isn't in memory: it loads when a message is sent ("Load now" loads it at once).
+//               With a message when Oracle had to unload it (a machine stopped lending its memory).
 //   'idle'      llama.cpp unloaded it because it wasn't used for a while ("Free GPU memory when idle"):
 //               it loads again by itself with the next message
 
@@ -42,7 +43,7 @@ export function modelLine(status) {
   if (m.state === 'sleeping') return { kind: 'idle' };
   // ("stopped" without a problem is the moment before llama.cpp starts, or Oracle quitting: the
   // model isn't said to be unloaded then, since a start that loads it is usually on its way.)
-  if (m.state === 'unloaded' && server.state !== 'stopped') return { kind: 'unloaded' };
+  if (m.state === 'unloaded' && server.state !== 'stopped') return m.message ? { kind: 'unloaded', message: String(m.message) } : { kind: 'unloaded' };
   return { kind: '' };
 }
 

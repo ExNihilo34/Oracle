@@ -692,13 +692,16 @@ def _lesson_id(request: web.Request, key: str = "lesson") -> str:
     return value
 
 
+FOLDER_ID_MAX = 45  # a folder on another machine (oracle.reach): the machine's id (32), a dot, the folder's (12)
+
+
 def _folders_arg(body: dict[str, Any]) -> dict[str, Any]:
     """``{"folders": [...]}`` for the backend when the body has "folders" (Oracle 2.4), else {}."""
     if "folders" not in body:
         return {}
     value = body["folders"]
     if not isinstance(value, list) or len(value) > 50 or not all(
-            isinstance(v, str) and 0 < len(v) <= 32 and not _CONTROL_RE.search(v) for v in value):
+            isinstance(v, str) and 0 < len(v) <= FOLDER_ID_MAX and not _CONTROL_RE.search(v) for v in value):
         raise UserError("“folders” must be a list of folder ids.", 400)
     return {"folders": value}
 

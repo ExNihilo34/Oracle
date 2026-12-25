@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from oracle import claims
 from oracle import toolkit as toolkit_mod
 from oracle.config import ToolState
 from oracle.llamasrv import ModelCaps
@@ -22,7 +23,7 @@ from oracle.toolkit import (
     MSG_NO_TOOLS, MSG_UPDATE_LLAMA, MSG_WEB_MASTER_OFF, NOTICE_WEB_SWITCHED, CapsCache, Toolkit, canned_web,
     in_test_mode, make_test_tools,
 )
-from tests.fakes_tools import FakePages, FakeSearch, tool_context
+from tests.fakes_tools import FakePages, FakeSearch, FakeTool, tool_context
 
 TODAY = date(2026, 12, 5)
 MODEL = "qwen3.6-test"
@@ -182,6 +183,30 @@ async def test_an_unknown_context_size_is_taken_as_8192_for_tools() -> None:
     assert plan.history_tokens is not None
     plain = await make_toolkit(ModelCaps(tools=True, n_ctx=0)).plan(_chat(web=False), from_pc=True, model_id=MODEL)
     assert plain.history_tokens is None
+
+
+@pytest.mark.oracle26
+async def test_a_model_without_room_for_oracles_tools_is_told_why() -> None:
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=8_192), settings={"codeRun": True})
+    kit.own = lambda chat: [FakeTool("run_python")]
+    kit.no_room = lambda mid, n: f"{mid} has {n} tokens. Choose 16K."
+    why = f"{MODEL} has 8192 tokens. Choose 16K."
+    plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert plan.tools == [] and texts.NO_ROOM_NOTE.format(why=why) in plan.house_text
+    assert texts.NO_RUN_NOTE not in plan.house_text  # (that one sends the person to a switch that is on)
+    assert plan.notices == [f"Oracle can't run commands or use its other tools in this chat. {why}"]
+    again = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert again.notices == [] and why in again.house_text  # told once, known always
+    # Switched off, or a model that can't use tools: the size is not the reason.
+    for caps, on in ((ModelCaps(tools=True, n_ctx=8_192), False), (ModelCaps(tools=False, n_ctx=8_192), True)):
+        kit = make_toolkit(caps, settings={"codeRun": on})
+        plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
+        assert plan.notices == [] and texts.NO_RUN_NOTE in plan.house_text
+    # With room, the tool is there and nothing is said.
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=16_384), settings={"codeRun": True})
+    kit.own = lambda chat: [FakeTool("run_python")]
+    plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert names(plan) == ["run_python"] and plan.notices == [] and "# Running things" not in plan.house_text
 
 
 async def test_tools_are_dropped_with_their_notice_when_the_context_is_too_small() -> None:
@@ -906,6 +931,35 @@ class _Threads:
 
     def reply_check(self, chat: dict) -> Any:
         return lambda text, steps: ["checked"]
+
+
+async def test_a_reply_that_can_run_commands_is_held_to_what_it_says_it_saw() -> None:
+    made_up = "Let me check the server now. Found it."
+    kit = make_toolkit(ModelCaps(tools=False, n_ctx=32_768))
+    plan = await kit.plan(_chat("Is the server running?", web=False), from_pc=True, model_id=MODEL)
+    assert plan.insist is None and plan.check(made_up, []) == [claims.UNCHECKED]
+    assert plan.check(made_up, [{"tool": "run_command", "status": "error"}]) == []
+    assert plan.check("Two run. Let me check the logs:", [{"tool": "run_command", "status": "done"}]) == [claims.UNFINISHED]
+    assert plan.check("A server answers requests.", []) == []
+
+
+@pytest.mark.oracle26
+async def test_work_with_commands_is_sent_back_to_look_and_goes_on_past_the_limit() -> None:
+    class RunCommand:
+        spec = ToolSpec(name="run_command", description="Run a command.", kind="run", parameters={
+            "type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]})
+
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768))
+    kit.own = lambda chat: [RunCommand()]
+    plan = await kit.plan(_chat("Is the server running?", web=False), from_pc=True, model_id=MODEL)
+    assert "run_command" in names(plan) and plan.shares == toolkit_mod.WORK_SHARES
+    assert plan.max_rounds == toolkit_mod.FOLDER_MAX_ROUNDS and plan.max_seconds == toolkit_mod.OWN_MAX_SECONDS
+    assert plan.insist is not None
+    assert plan.insist("Let me check the server now. Found it.", False).again is True
+    assert plan.insist("The server is a program that answers requests.", False) is None
+    kit.own = None
+    plan = await kit.plan(_chat("Is the server running?", web=True), from_pc=True, model_id=MODEL)
+    assert "run_command" not in names(plan) and plan.shares == 0 and plan.insist is None
 
 
 async def test_a_project_chat_gets_the_promise_and_the_check_of_its_threads() -> None:

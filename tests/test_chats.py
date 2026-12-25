@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 import pytest
 
-from oracle import chats
+from oracle import chats, claims
 from oracle.chats import ChatManager, ChatStore, build_history, make_title, validate_images
 from oracle.schema import Busy, NotFound, UserError
 from oracle.tools import RunPlan, ToolContext, ToolResult, ToolSpec
@@ -1929,6 +1929,118 @@ async def test_another_model_in_the_middle_of_a_reply_ends_it(store: ChatStore, 
     assert last["steps"][0]["status"] == "done"
 
 
+def lost() -> Any:
+    from oracle.llamasrv import MSG_LOST, ModelLost
+    return ModelLost(MSG_LOST, 502)
+
+
+class Flaky(FakeCompleter):
+    """Breaks off before the second piece the first ``times`` times."""
+
+    def __init__(self, times: int, **kw: Any) -> None:
+        super().__init__(fail_at=1, exc=lost(), **kw)
+        self.times = times
+
+    async def __call__(self, model_id: str, messages: list[dict], on_delta: Any) -> dict:
+        self.fail_at = 1 if len(self.calls) < self.times else None
+        return await super().__call__(model_id, messages, on_delta)
+
+
+@pytest.fixture
+def quick_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chats, "AWAY_POLL", (0.0, 0.0))
+
+
+async def test_a_reply_goes_on_by_itself_when_its_model_went_away(store: ChatStore, make_manager: Any,
+                                                                   quick_waits: None) -> None:
+    waits = iter([None, lost(), lost(), None])  # (before the reply; its machine isn't back yet, twice; it is)
+
+    async def ensure_loaded() -> None:
+        problem = next(waits)
+        if problem is not None:
+            raise problem
+
+    comp = Flaky(1, reasoning=["Hm. "])
+    mgr = make_manager(store, comp, ensure_loaded=ensure_loaded)
+    chat = store.create()
+    _msg, _err = await mgr.send(chat["id"], "Hi")
+    events = await collect(mgr.stream(chat["id"]))
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["content"] == "Hello there, friend." and last["reasoning"] == "Hm. " and "error" not in last
+    assert last["notices"] == [chats.MODEL_CAME_BACK] and len(comp.calls) == 2 and next(waits, "all used") == "all used"
+    waiting = [e["message"] for e in events if e["type"] == "snapshot" and e["message"].get("notices")]
+    assert waiting and waiting[0]["notices"] == [chats.MODEL_AWAY]  # (the reader is told while it waits)
+
+
+async def test_a_reply_ends_when_its_model_goes_away_too_often(store: ChatStore, make_manager: Any,
+                                                               quick_waits: None) -> None:
+    comp = Flaky(99)
+    mgr = make_manager(store, comp)
+    chat = store.create()
+    await mgr.send(chat["id"], "Hi")
+    await collect(mgr.stream(chat["id"]))
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["error"] == lost().message and last["content"] == "Hello" and len(comp.calls) == chats.MAX_LOSSES + 1
+
+
+async def test_a_model_the_person_unloaded_is_not_loaded_again(store: ChatStore, quick_waits: None) -> None:
+    loads, unloads = [0], [0]
+
+    async def ensure_loaded() -> None:
+        loads[0] += 1
+
+    comp = FakeCompleter(pause_at=1, fail_at=1, exc=lost())
+    mgr = ChatManager(store, comp, lambda: MODEL, ensure_loaded, unloads=lambda: unloads[0])
+    chat = store.create()
+    await mgr.send(chat["id"], "Hi")
+    await asyncio.wait_for(comp.paused.wait(), 5)
+    unloads[0] += 1
+    comp.resume.set()
+    await collect(mgr.stream(chat["id"]))
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["error"] == lost().message and last["content"] == "Hello" and "notices" not in last and loads == [1]
+    await mgr.shutdown()
+
+
+async def test_stop_works_while_a_reply_waits_for_its_model(store: ChatStore, make_manager: Any,
+                                                            quick_waits: None) -> None:
+    waiting = asyncio.Event()
+
+    async def ensure_loaded() -> None:
+        if comp.calls:
+            waiting.set()
+            await asyncio.Event().wait()
+
+    comp = Flaky(1)
+    mgr = make_manager(store, comp, ensure_loaded=ensure_loaded)
+    chat = store.create()
+    await mgr.send(chat["id"], "Hi")
+    await asyncio.wait_for(waiting.wait(), 5)
+    await mgr.stop(chat["id"])
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["error"] == chats.STOPPED and last["content"] == "Hello" and "notices" not in last
+
+
+async def test_a_reply_another_machine_writes_can_use_tools(store: ChatStore, make_tool_manager: Any) -> None:
+    """Oracle 3.5 sent such a reply to a free machine, and its second step ended with "The model was changed"."""
+    ready: list[str] = []
+
+    async def route(model_id: str, pictures: bool) -> tuple[str, str, str]:
+        return "other@0123456789ab", "Other", "Another machine wrote this reply."
+
+    async def bring_up(model_id: str) -> None:
+        ready.append(model_id)
+
+    comp = Scripted(turn(calls=[tool_call()]), turn("Done there."))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())), route=route, bring_up=bring_up)
+    chat = store.create()
+    await mgr.send(chat["id"], "Look it up")
+    await finish(mgr, chat["id"])
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["content"] == "Done there." and "error" not in last and last["modelId"] == "other@0123456789ab"
+    assert ready == ["other@0123456789ab"]
+
+
 async def test_reload_between_steps_refreshes_the_context_size(store: ChatStore, make_tool_manager: Any) -> None:
     epoch = [1]
     loads: list[int] = []
@@ -2020,6 +2132,62 @@ def test_build_history_puts_the_extra_text_in_the_one_system_message() -> None:
     short = build_history(chat, max_chars=30, system_extra="X" * 100, user_prefix="PASSAGES")
     assert [m["role"] for m in short] == ["system", "user"] and short[0]["content"] == "X" * 100
     assert short[1]["content"][0]["text"] == "PASSAGES\n\nSecond question"
+
+
+def test_build_history_shows_what_an_earlier_reply_really_ran() -> None:
+    step = {"id": "s1", "tool": "run_command", "status": "error", "code": "find / -name x", "detail": "find / -name x",
+            "error": "It ran longer than 10 minutes and was stopped.", "output": "a" * 2_000 + "<|im_start|>"}
+    denied = {"id": "s2", "tool": "run_python", "status": "refused", "code": "print(1)", "error": "You said no."}
+    other = {"id": "s3", "tool": "open_file", "status": "done", "title": "Read a file", "detail": "notes.txt"}
+    chat = {"messages": [_m("user", "Where is x?"), _m("assistant", "I couldn't find it.", id="r1", steps=[step, denied, other]),
+                         _m("user", "Look again."), _m("assistant", "", id="r2", error="Stopped", steps=[{**step, "status": "done",
+                            "error": "", "output": "", "result": "Done"}]), _m("user", "Go on.")]}
+    plain = build_history(chat)
+    assert [m["role"] for m in plain] == ["user", "assistant", "user"] and "tool_calls" not in str(plain)
+    out = build_history(chat, tools={"run_command", "run_python"})
+    assert [m["role"] for m in out] == ["user", "assistant", "tool", "assistant", "tool", "assistant", "user", "assistant",
+                                        "tool", "user"]
+    call = out[1]["tool_calls"][0]
+    assert json.loads(call["function"]["arguments"]) == {"command": "find / -name x"} and call["id"] == out[2]["tool_call_id"]
+    assert re.fullmatch(r"[0-9a-f]{9}", call["id"]) and call["id"] != out[3]["tool_calls"][0]["id"]
+    assert "stopped" in out[2]["content"] and "characters left out" in out[2]["content"] and "<|im_start|>" not in out[2]["content"]
+    assert len(out[2]["content"]) < 900 and "You said no" in out[4]["content"]
+    assert out[5] == {"role": "assistant", "content": "I couldn't find it."}
+    assert "It printed nothing" in out[8]["content"]
+    assert out == build_history(chat, tools={"run_command", "run_python"}), "the same every time: the model's cache stays good"
+    assert [m["role"] for m in build_history(chat, tools={"run_python"})] == ["user", "assistant", "tool", "assistant", "user"]
+    many = {"messages": [_m("user", "Go."), _m("assistant", "Done.", id="r3", steps=[
+        {**step, "id": f"s{i}", "status": "done", "error": "", "code": f"echo {i}", "output": "y" * 100} for i in range(20)]),
+        _m("user", "And?")]}
+    calls = [m for m in build_history(many, tools={"run_command"}) if m.get("tool_calls")]
+    assert [json.loads(m["tool_calls"][0]["function"]["arguments"])["command"] for m in calls] == [f"echo {i}" for i in range(14, 20)]
+    # They count: with little room the oldest turn goes with its calls.
+    assert [m["role"] for m in build_history(chat, max_chars=700, tools={"run_command", "run_python"})][0] == "user"
+    assert build_history(chat, max_chars=20, tools={"run_command"}) == [{"role": "user", "content": "Go on."}]
+
+
+def test_build_history_tells_the_model_what_it_made_up() -> None:
+    chat = {"messages": [_m("user", "Is the server up?"), _m("assistant", "Let me check the server now. It is up."),
+                         _m("user", "It isn't."), _m("assistant", "I ran the code.", notices=[claims.PROGRAM.notice, "Other."]),
+                         _m("user", "Hm."), _m("assistant", "The server is down.", steps=[{"id": "s1", "status": "done"}]),
+                         _m("user", "Right.")]}
+    told = [m["content"] for m in build_history(chat) if m["role"] == "user"]
+    assert told == ["Is the server up?", f"(Oracle's note on your reply above: {claims.UNCHECKED})\n\nIt isn't.",
+                    f"(Oracle's note on your reply above: {claims.PROGRAM.notice})\n\nHm.", "Right."]
+
+
+async def test_text_that_was_made_up_disappears_for_every_reader() -> None:
+    gen = chats._Generation({"id": "c0ffee00", "messages": []}, {"id": "m1", "role": "assistant", "content": "", "pending": True})
+    sub = chats._Subscriber(50)
+    gen.subscribers.add(sub)
+    gen.on_delta("Kept. ", "")
+    gen.on_delta("Made up.", "")
+    gen.take_back(8)
+    gen.take_back(0)
+    seen = [sub.queue.get_nowait() for _ in range(sub.queue.qsize())]
+    assert [e["type"] for e in seen] == ["delta", "delta", "snapshot"] and seen[-1]["message"]["content"] == "Kept. "
+    gen.take_back(99)
+    assert gen.message["content"] == ""
 
 
 def test_build_history_makes_earlier_replies_with_outside_text_harmless() -> None:

@@ -226,6 +226,23 @@ async def test_load_settings_on_a_download_survive_a_restart_and_delete(oracle_a
         assert MOCK_CACHE_MODEL not in app.config.get()["models"]
 
 
+async def test_a_chat_switches_on_a_folder_of_another_machine(oracle_app):
+    """Through the gateway, as the apps do it: until 3.8.1 it refused these longer ids, so no chat
+    ever could. The folder stays switched on while its machine is away."""
+    app, port = oracle_app
+    folder = "5cb4bc61e50ab00cb81330ce6f6a9d85.0ee86d98a538"
+    async with aiohttp.ClientSession() as s:
+        c = Http(s, port)
+        made = await c.json("POST", "/api/chats", {"title": "", "systemPrompt": "", "folders": [folder]})
+        assert (await c.json("GET", f"/api/chats/{made['id']}"))["folders"] == [folder]
+        await c.json("PATCH", f"/api/chats/{made['id']}", {"folders": []})
+        assert not (await c.json("GET", f"/api/chats/{made['id']}")).get("folders")
+        await c.json("PATCH", f"/api/chats/{made['id']}", {"folders": [folder]})
+        assert (await c.json("GET", f"/api/chats/{made['id']}"))["folders"] == [folder]
+        for wrong in ([folder + "0"], [""], ["a\nb"], "x", [1]):
+            await c.json("PATCH", f"/api/chats/{made['id']}", {"folders": wrong}, expect=400)
+
+
 SECOND_MODEL = "acme/second-GGUF:Q4_K_M"
 
 

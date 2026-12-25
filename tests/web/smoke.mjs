@@ -6056,11 +6056,11 @@ async function councilPart(browser, base, P) {
     const roles = await page.locator('.council-role-name').allInnerTexts();
     assert(roles.join('|') === 'Builder|Reviewer|Optimizer', `the roles are ${roles.join('|')}`);
     assert(await page.locator('.council-add').count() === 0 && await page.locator('.council-seat-remove').count() === 0, 'fixed roles can be added or removed');
-    assert(/All three roles use the same model/.test(await page.locator('.council-warn').innerText()), 'no warning about one model in every role');
+    assert(/All three roles use the same model/.test(await page.locator('.council-warn.group-note').innerText()), 'no warning about one model in every role');
     await tap(seats.nth(1).locator('.council-model-btn'));
     await tap(page.locator('.popover, .sheet').last().getByRole('menuitemradio', { name: 'Llama 3.3 8B Instruct' }));
     await until(async () => (await settingsLineup('triumvirate')).seats[1].model === LLAMA, 'the PC to keep the Reviewer\'s model');
-    await until(async () => /Builder and Optimizer use the same model/.test(await page.locator('.council-warn').innerText()), 'the warning to name the two roles');
+    await until(async () => /Builder and Optimizer use the same model/.test(await page.locator('.council-warn.group-note').innerText()), 'the warning to name the two roles');
     if (phone) {
       const h = await seats.first().locator('.council-model-btn').evaluate((e) => e.getBoundingClientRect().height);
       assert(h >= 44, `a model dropdown is ${h} px high on a phone`);

@@ -12,6 +12,8 @@ What is done about one is decided by its kind:
 * ``chase`` names a tool: the deed is harmless to do now and can be worked out from the reply
   (a reminder, a note in memory, a message to a thread, a thread). The tool loop asks the
   model once more with that call forced (``oracle.tools.Promise``).
+* A look that never happened ("Let me check: ... Found it.") is told apart below (``unchecked``,
+  ``announced``): the model is made to look, and what it had made up is taken back.
 * Every other claim, and a chased one that still was not carried out, gets ``notice``: a
   quiet line under the reply that says plainly that it did not happen. Changing or deleting
   files, cancelling a reminder and everything a reply only *looked up* (the web, files, a
@@ -188,13 +190,141 @@ ARTIFACT = Claim(
         r"built|updated|prepared)\b"),
     notice="No artifact was made, although the reply says so. Ask again.")
 
+# -- a look that never happened (Oracle 3.8.1) ---------------------------------------------------
+#
+# "Let me check: ... Found it. It listens on port 5000." from a reply that called nothing. No
+# first person claims a deed there, so the kinds above don't see it, and it is the worst of all:
+# the person acts on what was made up. ``unchecked`` finds such a sentence, ``announced`` one at
+# the very end that says what comes next, where nothing came. With tools the loop then has the
+# model really look (``oracle.tools.RunPlan.insist``); without them the reply gets UNCHECKED.
+
+UNCHECKED = "Nothing was checked for this reply, although it reads that way. What it says may be the model's own guess."
+UNFINISHED = "This reply ended before Oracle did what it says at the end. Write “go on” to have it done."
+REDO_NUDGE = ("Oracle: you called no tool, so nothing was checked or run for what you just wrote, and the user no longer sees "
+              "it. Look now with the right tool (run_command for anything on a computer) and answer from what it really "
+              "shows. If this needs no looking, answer again without saying that you checked, ran or found something.")
+GO_ON_NUDGE = ("Oracle: your reply ends with what you are about to do, but you called no tool, so it did not happen. Do it "
+               "now with the right tool, then finish your answer. If no tool can do it, tell the user so.")
+
+_THING = (r"\b(?:process(?:es)?|services?|servers?|ports?|logs?|files?|folders?|director(?:y|ies)|paths?|config(?:uration)?|"
+          r"settings?|versions?|status|apps?|applications?|programs?|scripts?|commands?|terminal|shell|powershell|registry|"
+          r"tasks?|system|pc|computers?|machines?|mac(?:book)?|disks?|drives?|network|wi-?fi|connections?|ip|address(?:es)?|"
+          r"firewall|drivers?|gpu|cpu|memory|ram|windows?|browser|repo(?:sitory)?|branch|packages?|containers?|docker|"
+          r"database|api|endpoint|models?|web|online|internet|site|page|weather|news|e-?mails?|calendar|"
+          r"[\w-]+\.(?:exe|py|ps1|bat|sh|json|ya?ml|log|txt|md|toml|ini|cfg|gguf))\b")
+_LEAD = (r"^\W*(?:(?:ok(?:ay)?|sure|right|alright|all\s+right|great|good|got\s+it|understood|yes|hmm|sorry|thanks)\b\W*)*"
+         r"(?:(?:now|first|next|so|and|then)\b\W*)?")
+_VERB = (r"(?:(?:double-|re-?)?check(?:ing)?|verif(?:y|ying)|look(?:ing)?|test(?:ing)?|(?:re)?run(?:ning)?|scan(?:ning)?|"
+         r"search(?:ing)?|inspect(?:ing)?|query(?:ing)?|ping(?:ing)?|(?:re)?start(?:ing)?|stop(?:ping)?|launch(?:ing)?|"
+         r"install(?:ing)?|open(?:ing)?|find(?:ing)?|see(?:ing)?|pull(?:ing)?\s+up|read(?:ing)?|list(?:ing)?|"
+         r"examin(?:e|ing)|diagnos(?:e|ing)|investigat(?:e|ing)|confirm(?:ing)?|connect(?:ing)?|try(?:ing)?)")
+_SOON = (r"(?:let\s+me|i['’]ll|i\s+will|i['’]m(?:\s+going\s+to)?|i\s+am(?:\s+going\s+to)?|we['’]ll)\s+"
+         r"(?:(?:now|just|quickly|first|also|then|go\s+ahead\s+and)\s+)*")
+_BARE = r"(?:\s+(?:it|that|this|these|those|again|now|for\s+you|first|quickly|right\s+away|for\s+sure))*\s*(?:[:…—–.!]+\s*)?$"
+# "Let me check:", "I'll look at the logs now.", "Starting the server now..."
+_ANNOUNCE = _rx(
+    _LEAD + _SOON + _VERB + _BARE,
+    _LEAD + _SOON + _VERB + r"\b" + _GAP + r"{0,80}?" + _THING,
+    _LEAD + _SOON + r"(?:look|check|dig)\s+into\s+(?:it|that|this)" + _BARE,
+    _LEAD + r"(?:checking|verifying|looking|testing|running|scanning|searching|inspecting|querying|pinging|(?:re)?starting|"
+    r"stopping|launching|installing|opening|connecting|trying|reading)\b" + _GAP + r"{0,80}?(?:\bnow\b|…|\.\.\.|:\s*$)")
+# Talk about the answer itself, or something that waits for the person: nothing was announced.
+_NO_ANNOUNCE = re.compile(
+    r"\b(?:start(?:ing)?\s+(?:with|by|from|off|at)|run(?:ning)?\s+through|look(?:ing)?\s+(?:forward|like)|"
+    r"open(?:ing)?\s+with|read(?:ing)?\s+between|test(?:ing)?\s+(?:your|you)\b|if\s+you|once\s+you|when\s+you|after\s+you|"
+    r"as\s+soon\s+as|would\s+you|should\s+i|you\s+can|step\s+by\s+step|an?\s+example|understand(?:ing)?|let\s+me\s+know|"
+    r"try(?:ing)?\s+to\s+(?:explain|answer|describe|summari[sz]e|keep|be|help))\b", re.IGNORECASE)
+# "Found it." and "Checked:" speak of this very moment.
+_JUST_NOW = _rx(_LEAD + r"(?:i\s+)?found\s+it\b", _LEAD + r"(?:checked|verified)\s*(?:[:—–.!-]|$)")
+_HERE = r"(?:(?:on|in)\s+(?:the|your|this)\s+(?:\w+\s+)?(?:system|pc|computer|mac(?:book)?|machine|network)|anywhere)\b"
+_RESULT = _rx(
+    r"\b(?:is|are|was|were)(?:n['’]t|\s+not)\s+(?:\w+\s+){0,2}?(?:found|installed|present|running|listening|available|"
+    r"reachable|there)\b" + _GAP + r"{0,40}?\b" + _HERE,
+    r"\b(?:couldn['’]t|could\s+not|can['’]t|cannot|didn['’]t|did\s+not)\s+find\b" + _GAP + r"{0,60}?\b" + _HERE,
+    r"\b(?:there(?:['’]s|\s+is|\s+are)|i\s+(?:see|found))\s+no\b" + _GAP + r"{0,60}?\b" + _HERE,
+    r"\bthe\s+(?:\w+\s+)?(?:command|check|scan|search|query|request|program|script|connection|test)s?\s+(?:has\s+|have\s+)?"
+    r"(?:timed\s+out|returned|came\s+back|exited|succeeded|failed|completed|finished|showed|printed|reported|found|"
+    r"confirmed)\b",
+    r"\bpid\W{0,3}\d{2,}\b",
+    r"\b(?:is|are)\s+(?:now|currently)\s+(?:not\s+)?(?:running|listening|installed|stopped|active|connected|online|offline|"
+    r"up|down)\b")
+_NO_RESULT = re.compile(
+    r"\b(?:if|when|whenever|whether|unless|should|would|could\s+(?:be|mean|have)|may|might|typically|usually|normally|"
+    r"by\s+default|for\s+example|e\.g|once|until|earlier|before|you\s+(?:said|say|mentioned|wrote|told|see|saw|get|got)|"
+    r"means?\s+that)\b", re.IGNORECASE)
+# What the person asked for: work with a computer or a look at something, not a text to write.
+_ASKS = re.compile(_THING + r"|\b(?:start|stop|run|install|launch|open|close|check|look|find|search|connect|turn|fix|restart|"
+                   r"is\s+it|are\s+you|does\s+it|try|continue|go\s+on|go\s+ahead|do\s+it|again|still|where|why)\b", re.IGNORECASE)
+_WRITING = re.compile(r"\b(?:story|stories|poem|song|lyrics|novel|essay|scene|dialog(?:ue)?|role-?play|pretend|translat\w*|"
+                      r"proofread|rewrite|paraphrase|fiction\w*|character|script\s+for\s+a\s+(?:play|film|movie|video))\b",
+                      re.IGNORECASE)
+_QUOTE_LINE_RE = re.compile(r"(?m)^[ \t]*>.*$")
+_CODE_RE = re.compile(r"`[^`\n]*`")
+MAX_CHECKED_TEXT = 6_000  # (a long answer is an explanation: writing it twice helps nobody)
+MAX_ASKED = 1_500  # a longer message brought its own material, which the reply may speak of
+
+
+def _spoken(text: Any) -> list[str]:
+    """The sentences of a reply in its own voice: no code blocks, no quoted lines."""
+    if not isinstance(text, str) or not text.strip():
+        return []
+    prose = MARKUP_RE.sub("", _QUOTE_LINE_RE.sub("", _FENCE_RE.sub("\n", text[:MAX_TEXT])))
+    return [s for s in (m.group(0).strip() for m in SENTENCE_RE.finditer(prose)) if s and not s.startswith(('"', "“", "‘"))]
+
+
+def _announces(sentence: str) -> bool:
+    return not sentence.endswith("?") and not _NO_ANNOUNCE.search(sentence) and any(rx.search(sentence) for rx in _ANNOUNCE)
+
+
+def announced(text: Any) -> str:
+    """The last sentence of ``text`` when it says what comes next ("Let me check the logs:")."""
+    said = _spoken(text)
+    ends_in_code = isinstance(text, str) and text.rstrip().endswith(("```", "~~~"))
+    return said[-1] if said and not ends_in_code and _announces(said[-1]) else ""
+
+
+def unchecked(text: Any, asked: Any = "", *, recent: bool = False) -> str:
+    """The first sentence of a reply without a single step that tells what a look at the
+    computer (or the web, ...) showed, or "". ``asked``: what the person wrote, which the reply
+    may repeat. ``recent``: one of the last replies did use tools, so a plain result may be
+    theirs; "Let me check: ..." and "Found it." never are."""
+    if not isinstance(text, str) or len(text) > MAX_CHECKED_TEXT:
+        return ""
+    asked = asked if isinstance(asked, str) else ""
+    if len(asked) > MAX_ASKED or "```" in asked or _WRITING.search(asked) or (asked.strip() and not _ASKS.search(asked)):
+        return ""
+    said, known = _spoken(text), " ".join(asked.lower().split())
+    for at, sentence in enumerate(said):
+        if at < len(said) - 1 and _announces(sentence):
+            return sentence
+        if any(rx.search(sentence) for rx in _JUST_NOW):
+            return sentence
+        if recent or sentence.endswith("?") or _NO_RESULT.search(sentence):
+            continue
+        for rx in _RESULT:
+            hit = rx.search(sentence)
+            if hit and " ".join(hit.group(0).lower().split()) not in known:
+                return sentence
+    return ""
+
+
+def any_steps(message: Any) -> bool:
+    """Did this reply use a tool at all, however it went?"""
+    steps = message.get("steps") if isinstance(message, dict) else message
+    return any(isinstance(s, dict) and s.get("status") in ("done", "error", "refused", "running", "waiting", "stopped")
+               for s in steps or ()) if isinstance(steps, (list, tuple)) else False
+
+
 ALL = (REMINDER, REMINDER_CANCEL, MEMORY, THREAD_MESSAGE, FILE_CHANGE, FILE_LOOK, WEB, PROGRAM, SERVER, BACKUP,
        SCREEN, ARTIFACT)
 BY_KEY = {claim.key: claim for claim in ALL}
 
 # One sentence for the system message of a reply with tools.
 HONESTY = ("Only say that you did something (searched, read a file, ran a program or a command, started a server, saved "
-           "or changed a file, set a reminder, saved to memory) when you called the tool for it in this reply. When you can't do it, say so.")
+           "or changed a file, set a reminder, saved to memory) when you called the tool for it in this reply. When you can't do it, say so. "
+           "Never write \"let me check\" and then a result: call the tool, and write what it showed.")
+# What the notices above mean for the model: the note in its next request (oracle.chats.build_history).
+NOTICES = frozenset([UNCHECKED, *(claim.notice for claim in ALL)])
 
 
 def sentences(text: Any) -> list[str]:

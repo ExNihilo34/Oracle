@@ -15,9 +15,9 @@ from typing import Any
 
 import pytest
 
-from oracle.llamasrv import MSG_CONTEXT_FULL, ModelOutputError
+from oracle.llamasrv import MSG_CONTEXT_FULL, MSG_LOST, ModelLost, ModelOutputError
 from oracle.schema import UserError
-from oracle.tools import Promise, RunPlan, ToolContext, ToolResult, ToolSpec
+from oracle.tools import Insist, Promise, RunPlan, ToolContext, ToolResult, ToolSpec
 from oracle.tools import loop as loop_mod
 from oracle.tools import prompt as texts
 from oracle.tools.loop import run_loop
@@ -161,6 +161,11 @@ class Sink:
         if text not in self.notices:
             self.notices.append(text)
 
+    def take_back(self, chars: int, thinking: int = 0) -> None:
+        assert 0 <= chars <= len(self.content) and 0 <= thinking <= len(self.reasoning) and chars + thinking > 0
+        self.content = self.content[:len(self.content) - chars]
+        self.reasoning = self.reasoning[:len(self.reasoning) - thinking]
+
     def statuses(self) -> list[str]:
         return [s["status"] for s in self.steps.values()]
 
@@ -188,7 +193,8 @@ def make_plan(*tools: Any, **fields: Any) -> RunPlan:
 
 async def run(script: Script, plan: RunPlan, *, sink: Sink | None = None, history: list[dict] | None = None,
               before_step: Callable[[], Any] | None = None, clock: Callable[[], float] | None = None,
-              check: bool = True, reply_sources: Callable[[], list[dict]] | None = None) -> tuple[dict, Sink]:
+              check: bool = True, reply_sources: Callable[[], list[dict]] | None = None,
+              come_back: Any = None) -> tuple[dict, Sink]:
     sink = sink or Sink()
 
     def make_context(budget_chars: int, more_room: bool) -> ToolContext:
@@ -203,7 +209,8 @@ async def run(script: Script, plan: RunPlan, *, sink: Sink | None = None, histor
     kwargs: dict[str, Any] = {"clock": clock} if clock is not None else {}
     try:
         result = await run_loop(complete=script, model_id=MODEL, history=history or HISTORY, plan=plan, sink=sink,
-                                make_context=make_context, before_step=before_step or nothing, **kwargs)
+                                make_context=make_context, before_step=before_step or nothing,
+                                come_back=come_back, **kwargs)
     finally:
         if check:
             check_requests(script, plan, sink)
@@ -886,6 +893,93 @@ async def test_other_errors_are_never_retried(error: Exception) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Going on by itself (Oracle 3.8.1): a model that went away, a job longer than the limits
+# ---------------------------------------------------------------------------
+
+
+class Breaking(Script):
+    """Like Script; an entry ``(text, thinking)`` is written and then the connection breaks."""
+
+    async def __call__(self, model_id: str, messages: list[dict], on_delta: Any, extra: dict | None = None) -> dict:
+        entry = self.entries[min(len(self.requests) + 1, len(self.entries)) - 1]
+        if isinstance(entry, tuple):
+            self.requests.append({"model": model_id, "messages": copy.deepcopy(messages), "extra": copy.deepcopy(extra)})
+            on_delta("", entry[1])
+            on_delta(entry[0], "")
+            raise ModelLost(MSG_LOST, 502)
+        return await super().__call__(model_id, messages, on_delta, extra)
+
+
+async def test_a_model_that_went_away_is_asked_again_and_nothing_stands_twice() -> None:
+    waits: list[tuple[str, bool]] = []
+
+    async def come_back(lost: ModelLost, wrote: bool) -> bool:
+        waits.append((lost.message, wrote))
+        return True
+
+    tool = Tool()
+    script = Breaking(said("First I look.", reasoning="Look.", calls=[call("web_search", {"query": "a"})]),
+                      ("The answer is for", "Hm"), ("", ""), said("The answer is 42.", reasoning="Hmm."))
+    result, sink = await run(script, make_plan(tool), come_back=come_back)
+    assert result["content"] == sink.content == "First I look.\n\nThe answer is 42."
+    assert result["reasoning"] == sink.reasoning == "Look.\n\nHmm."
+    assert waits == [(MSG_LOST, True), (MSG_LOST, False)] and len(tool.calls) == 1  # (what was done is not done again)
+    assert script.messages(1) == script.messages(2) == script.messages(3)
+
+
+async def test_a_model_that_stays_away_ends_the_reply_and_keeps_its_text() -> None:
+    async def stays_away(lost: ModelLost, wrote: bool) -> bool:
+        return False
+
+    sink = Sink()
+    with pytest.raises(ModelLost):
+        await run(Breaking(("Half an ans", "")), make_plan(), sink=sink, come_back=stays_away)
+    assert sink.content == "Half an ans"
+
+
+def _work(shares: int, **fields: Any) -> tuple[Tool, RunPlan]:
+    tool = Tool("run_command", lambda args, ctx: ToolResult("begin " + "x" * 1_500 + " end"), kind="run")
+    return tool, make_plan(tool, max_rounds=3, shares=shares, **fields)
+
+
+async def test_a_long_job_goes_on_past_its_share_of_steps() -> None:
+    tool, plan = _work(2)
+    script = Script(*[said(calls=[call("run_command", {"query": str(n)})], reasoning="Next.") for n in range(8)], said("All done."))
+    result, sink = await run(script, plan)
+    assert result["content"] == "All done." and len(tool.calls) == 8 and sink.notices == []
+    results = [m["content"] for m in script.messages() if m.get("role") == "tool"]
+    assert texts.GO_ON in results[-3] or texts.GO_ON in results[5]
+    assert texts.RESULT_SHORTENED in results[0] and results[0].startswith("begin") and results[0].endswith("end")
+    assert texts.RESULT_SHORTENED not in results[-1]  # (the newest stay whole)
+
+
+async def test_a_long_job_ends_when_its_shares_are_used_up() -> None:
+    tool, plan = _work(1)
+    script = Script(*[said(calls=[call("run_command", {"query": str(n)})]) for n in range(6)], said("This much is done."))
+    result, sink = await run(script, plan)
+    assert len(tool.calls) == 6 and result["content"] == "This much is done."
+    assert sink.notices == [texts.NOTICE_STEP_LIMIT.format(n=6)]
+    assert "say what is done and what is left" in script.messages()[-1]["content"]
+
+
+async def test_a_job_that_gets_nowhere_does_not_go_on() -> None:
+    tool = Tool("run_command", ToolResult("no", ok=False), kind="run")
+    script = Script(*[said(calls=[call("run_command", {"query": str(n)})]) for n in range(3)], said("It does not work."))
+    result, sink = await run(script, make_plan(tool, max_rounds=3, shares=9))
+    assert len(tool.calls) == 3 and result["content"] == "It does not work."
+    assert sink.notices == [texts.NOTICE_STEP_LIMIT.format(n=3)]
+
+
+async def test_a_full_share_of_room_or_of_one_tool_is_renewed_too() -> None:
+    for fields in ({"per_tool": {"run_command": 2}, "max_rounds": 50}, {"tool_tokens": 1_600, "max_rounds": 50}):
+        tool = Tool("run_command", lambda args, ctx: ToolResult("begin " + "x" * 1_500 + " end"), kind="run")
+        script = Script(*[said(calls=[call("run_command", {"query": str(n)})]) for n in range(7)], said("Done."))
+        result, sink = await run(script, make_plan(tool, shares=9, **fields))
+        assert len(tool.calls) == 7 and result["content"] == "Done." and sink.notices == [], fields
+        assert set(sink.statuses()) == {"done"}, fields
+
+
+# ---------------------------------------------------------------------------
 # The model is loaded again, or changed
 # ---------------------------------------------------------------------------
 
@@ -1234,6 +1328,52 @@ async def test_no_promised_call_is_asked_for_when_it_was_made_or_not_said() -> N
         result, sink = await run(script, make_plan(tool, promises=[_promise()]))
         assert result["content"] == "I have started the thread." and tool.calls == [] and len(script.requests) == 2
         assert "problem" not in result
+
+
+def _insisting(**fields: Any) -> RunPlan:
+    def insist(text: str, acted: bool) -> Insist | None:
+        if not acted and "Found it" in text:
+            return Insist("Look first.", again=True)
+        return Insist("Do it now.") if text.endswith(":") else None
+
+    return make_plan(Tool("run_command", "It is not running.", kind="code"), insist=insist, **fields)
+
+
+async def test_a_made_up_look_is_taken_back_and_the_model_really_looks() -> None:
+    script = Script(said("Let me check. Found it, it runs.", completion=9),
+                    said("I looked.", calls=[call("run_command", {"command": "ps"})]), said("It is not running."))
+    result, sink = await run(script, _insisting())
+    assert result["content"] == sink.content == "I looked.\n\nIt is not running."
+    assert sink.statuses() == ["done"] and len(script.requests) == 3
+    assert script.requests[1]["messages"][-2:] == [{"role": "assistant", "content": "Let me check. Found it, it runs."},
+                                                   {"role": "user", "content": "Look first."}]
+    assert script.requests[1]["extra"]["tool_choice"] == "auto"
+
+
+async def test_a_reply_that_ends_with_what_comes_next_goes_on() -> None:
+    script = Script(said(calls=[call("run_command", {"command": "ps"})]), said("Two things run. Now the log:"),
+                    said(calls=[call("run_command", {"command": "tail log"})]), said("All is well."))
+    result, sink = await run(script, _insisting())
+    assert result["content"] == sink.content == "Two things run. Now the log:\n\nAll is well."
+    assert sink.statuses() == ["done", "done"]
+
+
+async def test_a_model_that_will_not_look_keeps_its_text_and_is_not_asked_for_ever() -> None:
+    # It makes it up three times: it is sent back twice, then the reply ends with what it wrote last.
+    script = Script(said("Found it, A."), said("Found it, B."), said("Found it, C."))
+    result, sink = await run(script, _insisting())
+    assert result["content"] == sink.content == "Found it, C." and len(script.requests) == 3
+    # It writes nothing any more: what was taken back is shown again (the check of the reply marks it).
+    script = Script(said("Found it, A."), *[said("") for _ in range(4)])
+    result, sink = await run(script, _insisting())
+    assert result["content"] == sink.content == "Found it, A."
+    # Not at the last step, and a plan that breaks ends the reply as it is.
+    script = Script(said(calls=[call("run_command", {"command": "ps"})]), said("Now the log:"))
+    result, _ = await run(script, _insisting(max_rounds=1))
+    assert result["content"] == "Now the log:" and len(script.requests) == 2
+    plan = make_plan(insist=lambda text, acted: 1 / 0)
+    result, _ = await run(Script(said("Found it.")), plan)
+    assert result["content"] == "Found it."
 
 
 async def test_several_promises_are_asked_for_one_after_another() -> None:

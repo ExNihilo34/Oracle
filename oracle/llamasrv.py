@@ -1756,6 +1756,18 @@ class ModelOutputError(UserError):
     parse failed with "... does not match the expected ... format". The tool loop tries again."""
 
 
+class ModelLost(UserError):
+    """The model can't be reached, or went away while it was writing: llama.cpp or the machine it
+    is on restarted, or the connection broke. That passes: a reply waits and asks again
+    (Oracle 3.8.1, ``oracle.chats.ChatManager._come_back``)."""
+
+
+class ModelBroken(ModelLost):
+    """llama.cpp stopped with "Compute error". The model is still listed as loaded, but on a Mac each
+    later request to it fails the same way ("backend is in error state from a previous command
+    buffer failure") until it is loaded again."""
+
+
 class ModelLimitReached(UserError):
     """llama.cpp refused to load a model because others are still running (see RouterClient.load)."""
 
@@ -1796,7 +1808,7 @@ def _special_error(msg: str, kind: str) -> UserError | None:
     if re.search(r"model name=.* failed to load", msg):
         return UserError(MSG_LOAD_FAILED, 502)
     if low.rstrip(".") == "compute error":
-        return UserError(MSG_COMPUTE_ERROR, 502)
+        return ModelBroken(MSG_COMPUTE_ERROR, 502)
     if TOO_BIG_MARK in low:
         return UserError(msg, 409)
     return None
@@ -1948,11 +1960,11 @@ class RouterClient:
 
     def _sess(self, keyless: bool = False) -> aiohttp.ClientSession:
         if self._closed or (self.suspended and not keyless):
-            raise UserError(MSG_UNREACHABLE, 503)
+            raise ModelLost(MSG_UNREACHABLE, 503)
         if self._session is None:
             self._session = aiohttp.ClientSession()
         if self._session.closed:
-            raise UserError(MSG_UNREACHABLE, 503)
+            raise ModelLost(MSG_UNREACHABLE, 503)
         return self._session
 
     def _headers(self) -> dict[str, str]:
@@ -2187,16 +2199,20 @@ class RouterClient:
                 headers={**self._headers(), "Accept": "text/event-stream"},
                 timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=None))
         except asyncio.TimeoutError as e:
-            raise UserError(MSG_UNREACHABLE, 503) from e
+            raise ModelLost(MSG_UNREACHABLE, 503) from e
         except (aiohttp.ClientError, OSError) as e:
-            raise UserError(MSG_UNREACHABLE, 503) from e
+            raise ModelLost(MSG_UNREACHABLE, 503) from e
         done = False
         try:
             if resp.status != 200:
                 msg, kind = _error_details(await _read_limited(resp, 256 * 1024))
                 if _OUTPUT_MISMATCH in msg.lower():
                     raise _stream_error({"message": msg, "type": kind})
-                raise _http_error(resp.status, msg, kind, "write a reply")
+                error = _http_error(resp.status, msg, kind, "write a reply")
+                if type(error) is UserError and (resp.status in (502, 503, 504) or _NOT_LOADED.search(msg)) \
+                        and error.message != MSG_LOAD_FAILED:
+                    raise ModelLost(error.message, error.status)
+                raise error
             if "text/event-stream" not in resp.headers.get("Content-Type", ""):
                 # Not streamed (e.g. an older proxy): take the whole answer at once.
                 try:
@@ -2216,7 +2232,7 @@ class RouterClient:
                         except StopAsyncIteration:
                             break
                         except (aiohttp.ClientError, OSError, asyncio.IncompleteReadError) as e:
-                            raise UserError(MSG_LOST, 502) from e
+                            raise ModelLost(MSG_LOST, 502) from e
                         if payload.strip() == "[DONE]":
                             done = True
                             break
@@ -2231,7 +2247,7 @@ class RouterClient:
                             raise _stream_error(obj["error"])
                         state.feed(obj, on_delta, loop.time())
                 if not done and not state.finish:
-                    raise UserError(MSG_LOST, 502)
+                    raise ModelLost(MSG_LOST, 502)
         finally:
             if done:
                 resp.release()
@@ -2241,6 +2257,8 @@ class RouterClient:
 
 
 _OUTPUT_MISMATCH = "does not match the expected"
+# llama.cpp's router about a model whose process has gone (it restarted, or the model was unloaded).
+_NOT_LOADED = re.compile(r"model is not (?:loaded|running)|proxy error|could not establish connection", re.I)
 
 
 def _stream_error(err: Any) -> UserError:

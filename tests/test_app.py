@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import hashlib
 import json
 import sys
@@ -18,6 +19,8 @@ import pytest
 from aiohttp import web
 
 from oracle import app as app_mod
+from oracle import chats as chats_mod
+from oracle import cluster as cluster_mod
 from oracle import engine as engine_mod
 from oracle import llamasrv
 from oracle import models as models_mod
@@ -2796,6 +2799,45 @@ async def with_mac(pc: SimpleNamespace, mac: SimpleNamespace, name: str = "Mac m
     return key
 
 
+async def test_the_most_a_downloaded_model_takes_comes_from_its_file(make_app, tmp_path, monkeypatch) -> None:
+    """Up to Oracle 3.8.0 the size a request gets now counted as the most the model takes: on a Mac
+    that was 8,192, so nobody could choose the 16K Oracle's tools need, and no command ran."""
+    from oracle import engines
+    from tests.test_gguf import model_kvs, write_gguf
+
+    monkeypatch.setenv("LLAMA_CACHE", str(tmp_path / "hub"))
+    write_gguf(fake_download(tmp_path / "hub", CACHE), model_kvs(context=131_072))
+    ns = await make_app(router=True)
+    app = ns.app
+    ns.router.models[CACHE].context_length = 8192
+    async with watching(app):
+        await app.select_model(CACHE)
+        await loaded_in_oracle_and_llama(ns, CACHE)
+        # (both come in the background: the most from the file, today's size from the model itself)
+        await wait_for(lambda: {"contextMax", "contextSize"} <= app.status()["model"].keys(), what="both context sizes")
+        st = app.status()["model"]
+        assert st["contextMax"] == 131_072 and st["contextSize"] == 8192
+        assert next(m for m in await app.models() if m["id"] == CACHE)["contextMax"] == 131_072
+        assert "Choose 16K or more with the Context button" in app._no_room(CACHE, 8192)
+        with pytest.raises(UserError, match="at most 131,072 tokens"):
+            await app.set_model_context(CACHE, 262_144)
+        res = await app.set_model_context(CACHE, 16_384)
+        assert res["model"]["settings"]["contextSize"] == 16_384 and read_presets(app)[CACHE].get("c") == "16384"
+
+    # A file that can't be read: not known, so nothing is refused, and llama.cpp's number isn't taken for it.
+    app._trained.clear()
+    monkeypatch.setattr(models_mod, "hf_cache_context", lambda mid, cache_dir=None: 0)
+    assert not next(m for m in await app.models() if m["id"] == CACHE)["contextMax"] and app._context_max(CACHE) == 0
+    assert (await app.set_model_context(CACHE, 32_768))["model"]["settings"]["contextSize"] == 32_768
+    # A model on another machine: that machine knows, this one doesn't.
+    pc = await make_app(router=True)
+    await with_mac(pc, ns)
+    remote = engines.remote_id(CACHE, MAC_ID)
+    entry = next(m for m in await pc.app.models() if m["id"] == remote)
+    assert "contextMax" not in entry and pc.app._context_max(remote) == 0
+    assert "Choose 16K or more for it on Mac mini (Settings → Models)." in pc.app._no_room(remote, 8192)
+
+
 async def test_the_models_on_another_machine_are_listed_with_its_name(make_app) -> None:
     from oracle import engines
 
@@ -3095,3 +3137,231 @@ async def test_presets_give_each_model_only_the_machines_it_needs(make_app, monk
     app.config.update(lambda c: c["settings"].update(smartSplit=False))
     got = sections()
     assert got[big.id]["rpc"] == "127.0.0.1:1" and "fit-target" not in got[big.id]
+
+
+# ---------------------------------------------------------------------------
+# A machine that lent its memory goes away (Oracle 3.8.1)
+# ---------------------------------------------------------------------------
+
+
+class Lender(cluster_mod.HelperLink):
+    """The link to a machine that lends its memory, without the machine."""
+
+    def __init__(self, cluster: Any) -> None:
+        super().__init__(cluster, cluster_mod.Helper(id="air", name="MacBook Air", address="192.0.2.1", port=8486, secret="x"))
+        self.pokes = 0
+        self.comes(0)
+
+    def ready(self, tag: str) -> bool:
+        return self.online
+
+    def poke(self) -> None:
+        self.pokes += 1
+
+    def goes(self) -> None:
+        self.online = False
+
+    def comes(self, ahead: float = 1) -> None:
+        self.online, self.last_seen = True, time.time() + ahead
+
+
+@pytest.fixture
+async def lent(make_app, monkeypatch) -> SimpleNamespace:
+    """A model that is loaded here and uses the memory of a MacBook."""
+    monkeypatch.setattr(app_mod, "LENDER_LOOK_SECONDS", 0.03)
+    monkeypatch.setattr(app_mod, "LENDER_WAIT_SECONDS", (0.3, 0.6))
+    ns = await make_app(router=True)
+    app, lender = ns.app, Lender(ns.app.cluster)
+    plan = app_mod.split_mod.Plan(rpc="127.0.0.1:1", uses=(app_mod.split_mod.Use("air", "MacBook Air", "all"),))
+    monkeypatch.setattr(app, "_write_presets", lambda: False)  # (the plans stay as they are)
+    app._plans = {CACHE: plan}
+    app.cluster.links["air"] = lender
+    monkeypatch.setattr(app.cluster, "endpoints", lambda *_a, **_k: [])
+    await app.select_model(CACHE)
+    await loaded(ns)
+    yield SimpleNamespace(app=app, router=ns.router, lender=lender)
+    app.cluster.links.pop("air", None)
+
+
+async def loaded(ns: Any) -> None:
+    await wait_for(lambda: ns.router.models[CACHE].status == "loaded", what="the model")
+    await ns.app._refresh_router_models()
+    assert ns.app._router_models[CACHE].status == "loaded"
+
+
+def loads(ns: Any, monkeypatch) -> list[str]:
+    """Every load that llama.cpp is asked for from now on."""
+    out: list[str] = []
+    client = ns.app.supervisor.client
+    load = client.load
+
+    async def counted(mid: str, *args: Any, **kw: Any) -> Any:
+        out.append(mid)
+        return await load(mid, *args, **kw)
+
+    monkeypatch.setattr(client, "load", counted)
+    return out
+
+
+async def test_a_model_whose_lender_went_away_is_unloaded_and_says_so(lent, monkeypatch) -> None:
+    asked = loads(lent, monkeypatch)
+    lent.lender.goes()
+    lent.app._lender_lost(lent.lender.helper)
+    for _ in range(5):
+        lent.app._lender_lost(lent.lender.helper)  # (one model has several tunnels: they all end)
+    await wait_for(lambda: lent.router.models[CACHE].status == "unloaded", what="the unload")
+    model = lent.app.status()["model"]
+    assert model["state"] == "unloaded"
+    assert "MacBook Air stopped lending its memory" in model["message"] and "loads again when" in model["message"]
+    await asyncio.sleep(0.3)
+    assert asked == [] and len(lent.app._losses[CACHE]) == 1
+
+
+async def test_it_loads_again_by_itself_once_the_lender_is_back(lent, monkeypatch) -> None:
+    asked = loads(lent, monkeypatch)
+    lent.lender.goes()
+    lent.app._lender_lost(lent.lender.helper)
+    await wait_for(lambda: lent.router.models[CACHE].status == "unloaded", what="the unload")
+    lent.lender.online = True  # (what was heard before the loss doesn't count as being back)
+    await asyncio.sleep(0.2)
+    assert asked == []
+    lent.lender.comes()
+    await loaded(lent)
+    assert asked == [CACHE] and not lent.app.status()["model"].get("message")
+
+
+async def test_it_stays_unloaded_when_the_person_unloads_it_or_takes_another(lent, monkeypatch) -> None:
+    asked = loads(lent, monkeypatch)
+    lent.lender.goes()
+    lent.app._lender_lost(lent.lender.helper)
+    await wait_for(lambda: lent.router.models[CACHE].status == "unloaded", what="the unload")
+    await lent.app.unload_model()
+    assert not lent.app.status()["model"].get("message")
+    lent.lender.comes()
+    await asyncio.sleep(0.3)
+    assert asked == []
+
+
+async def test_a_message_waits_a_moment_for_the_lender_and_then_loads_without_it(lent, monkeypatch) -> None:
+    asked = loads(lent, monkeypatch)
+    lent.lender.goes()
+    lent.app._lender_lost(lent.lender.helper)
+    began = time.monotonic()
+    await asyncio.wait_for(lent.app._ensure_loaded(), 8)
+    assert asked == [CACHE] and time.monotonic() - began >= 0.3 and lent.lender.pokes
+    assert not lent.app._lost_loans
+
+
+async def test_a_message_long_after_the_loss_does_not_wait_for_the_lender(lent, monkeypatch) -> None:
+    monkeypatch.setattr(app_mod, "LENDER_LOOK_SECONDS", 5.0)
+    lent.lender.goes()
+    lent.app._lender_lost(lent.lender.helper)
+    loan = lent.app._lost_loans[CACHE]
+    lent.app._lost_loans[CACHE] = dataclasses.replace(loan, at=loan.at - 60)
+    await asyncio.wait_for(lent.app._ensure_loaded(), 4)
+    assert lent.router.models[CACHE].status == "loaded"
+
+
+async def test_a_loan_that_keeps_breaking_is_not_taken_up_for_ever(lent, monkeypatch) -> None:
+    asked = loads(lent, monkeypatch)
+    for n in range(app_mod.LOSSES_MAX):
+        lent.lender.goes()
+        lent.app._lender_lost(lent.lender.helper)
+        await wait_for(lambda: lent.router.models[CACHE].status == "unloaded", what="the unload")
+        lent.lender.comes()
+        if n < app_mod.LOSSES_MAX - 1:
+            await loaded(lent)
+    await asyncio.sleep(0.3)
+    assert len(asked) == app_mod.LOSSES_MAX - 1
+    assert "several times" in lent.app.status()["model"]["message"]
+
+
+async def test_a_reply_whose_memory_went_away_can_carry_on(lent, monkeypatch) -> None:
+    async def breaks(*_args: Any, **_kw: Any) -> Any:
+        lent.app._lender_lost(lent.lender.helper)
+        raise UserError("Compute error.")
+
+    async def fails(*_args: Any, **_kw: Any) -> Any:
+        raise UserError("Something else.")
+
+    client = type(lent.app._router_client())
+    monkeypatch.setattr(client, "chat_stream", fails)
+    with pytest.raises(UserError, match="Something else") as plain:
+        await lent.app._complete(CACHE, [{"role": "user", "content": "Hi"}], lambda c, r: None)
+    assert not isinstance(plain.value, llamasrv.ModelLost)
+    monkeypatch.setattr(client, "chat_stream", breaks)
+    with pytest.raises(llamasrv.ModelLost, match="MacBook Air stopped lending"):
+        await lent.app._complete(CACHE, [{"role": "user", "content": "Hi"}], lambda c, r: None)
+
+
+async def test_a_loss_that_no_model_uses_changes_nothing(lent, monkeypatch) -> None:
+    lent.app._lender_lost(SimpleNamespace(id="other", name="Old PC", enabled=True))
+    lent.app._plans = {}
+    lent.app._lender_lost(lent.lender.helper)
+    await asyncio.sleep(0.1)
+    assert lent.router.models[CACHE].status == "loaded" and not lent.app._lost_loans
+
+
+# ---------------------------------------------------------------------------
+# A model that ran out of memory answers nothing any more until it is loaded again (Oracle 3.8.1)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def working(make_app, monkeypatch) -> SimpleNamespace:
+    """A model that is loaded and answers."""
+    monkeypatch.setattr(chats_mod, "AWAY_POLL", (0.02, 0.05))
+    ns = await make_app(router=True)
+    await ns.app.select_model(CACHE)
+    await loaded(ns)
+    return ns
+
+
+async def said(ns: Any, chat_id: str, text: str = "Hello there") -> dict:
+    """The reply to this message, once it has ended."""
+    await ns.app.send_message(chat_id, text)
+    await reply_of(ns.app, chat_id)
+    return (await ns.app.get_chat(chat_id))["messages"][-1]
+
+
+async def test_a_reply_goes_on_after_the_model_ran_out_of_memory(working, monkeypatch) -> None:
+    asked = loads(working, monkeypatch)
+    model, stats = working.router.models[CACHE], working.router.stats
+    model.out_of_memory = 1
+    chat = await working.app.create_chat()
+    reply = await said(working, chat["id"])
+    assert reply["content"] and not reply.get("error"), reply
+    assert reply["notices"] == [chats_mod.MODEL_LOADED_AGAIN]
+    assert asked == [CACHE] and stats["compute_errors"] == 1 and model.status == "loaded" and not model.broken
+    assert (await said(working, chat["id"], "And again"))["content"] and asked == [CACHE]
+
+
+async def test_a_model_that_keeps_running_out_of_memory_is_not_loaded_for_ever(working, monkeypatch) -> None:
+    asked = loads(working, monkeypatch)
+    model, stats = working.router.models[CACHE], working.router.stats
+    model.out_of_memory = 2
+    chat = await working.app.create_chat()
+    reply = await said(working, chat["id"])
+    assert "ran out of memory" in reply["error"] and "loads again with your next message" in reply["error"]
+    assert asked == [CACHE] and stats["compute_errors"] == 2
+    # It isn't left behind in a state in which nothing works: the next message loads it.
+    await wait_for(lambda: model.status == "unloaded", what="the unload")
+    assert working.app.status()["model"]["state"] == "unloaded"
+    reply = await said(working, chat["id"], "Try again")
+    assert reply["content"] and not reply.get("error") and asked == [CACHE, CACHE]
+    # Long afterwards it is a new event: Oracle helps itself again.
+    monkeypatch.setattr(app_mod, "BROKEN_SECONDS", 0.0)
+    model.out_of_memory = 1
+    assert (await said(working, chat["id"], "Once more"))["notices"] == [chats_mod.MODEL_LOADED_AGAIN]
+
+
+async def test_replies_that_break_together_count_once(working, monkeypatch) -> None:
+    asked = loads(working, monkeypatch)
+    model = working.router.models[CACHE]
+    model.out_of_memory = 1
+    question = [{"role": "user", "content": "Hi"}]
+    ended = await asyncio.gather(*(working.app._complete(CACHE, question, lambda c, r: None) for _ in range(3)),
+                                 return_exceptions=True)
+    assert [type(e) for e in ended] == [llamasrv.ModelBroken] * 3
+    await asyncio.wait_for(working.app._ensure_loaded(), 8)
+    assert asked == [CACHE] and (await working.app._complete(CACHE, question, lambda c, r: None))["content"]

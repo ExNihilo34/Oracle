@@ -111,6 +111,17 @@ class Promise:
     limit: int = 1
 
 
+@dataclass
+class Insist:
+    """Oracle 3.8.1: what the loop does about a turn that ended without a call although its text
+    needs one (``RunPlan.insist``; see ``oracle.claims.unchecked``). The model gets its own text and
+    ``nudge`` and goes on as usual, free to call any tool or none. ``again``: what it wrote in this
+    turn was made up. It is taken back, and what comes next stands in its place."""
+
+    nudge: str
+    again: bool = False
+
+
 class Tool(Protocol):
     spec: ToolSpec
 
@@ -149,6 +160,9 @@ class RunPlan:
     max_rounds: int = 8  # model calls that end in a tool call
     max_actions: int | None = None  # screen runs: carried-out actions (the number the user sees)
     max_seconds: float = 900.0
+    # Oracle 3.8.1: how many times the reply may start over with its limits (max_rounds, per_tool, tool_tokens)
+    # while its steps get somewhere: a long job goes on by itself. Old results are shortened for it.
+    shares: int = 0
     per_tool: dict[str, int] = field(default_factory=dict)  # tool name -> calls allowed per reply
     step_max_tokens: int | None = None  # None: min(8192, what is free) per step; screen runs: 2048
     step_extra: dict = field(default_factory=dict)  # sent with every step, e.g. {"presence_penalty": 0}
@@ -175,6 +189,8 @@ class RunPlan:
     # or without tools: the quiet lines it returns are shown under the reply.
     promises: list[Promise] = field(default_factory=list)
     check: Callable[[str, Sequence[dict]], Sequence[str]] | None = None
+    # Oracle 3.8.1: asked with a turn's text when it ended without a call, and whether the reply has used a tool.
+    insist: Callable[[str, bool], Insist | None] | None = None
 
 
 class ToolProvider(Protocol):
@@ -193,6 +209,11 @@ class StepSink(Protocol):
         ...
 
     def notice(self, text: str) -> None: ...
+
+    def take_back(self, chars: int, thinking: int = 0) -> None:
+        """The last ``chars`` characters of the answer's text are gone (``Insist.again``), and the
+        last ``thinking`` characters of the thinking (a turn that is written again)."""
+        ...
 
 
 # ---------------------------------------------------------------------------

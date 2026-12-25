@@ -764,6 +764,29 @@ def _nodelay(writer: asyncio.StreamWriter) -> None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
 
+KEEPALIVE = (20, 10, 3)  # seconds of silence before the first question, between two, and how many go unanswered
+
+
+def _notice_silence(writer: asyncio.StreamWriter) -> None:
+    """End a tunnel whose other machine is gone without a word (asleep, unplugged, crashed) after
+    about a minute. Nothing travels through it while a model is loaded and nobody asks it anything,
+    so nobody would notice: the model stayed "ready" and the next message waited for nothing."""
+    sock = writer.get_extra_info("socket")
+    if sock is None:
+        return
+    idle, between, tries = KEEPALIVE
+    with contextlib.suppress(OSError):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    for option, value in (("TCP_KEEPIDLE", idle), ("TCP_KEEPALIVE", idle), ("TCP_KEEPINTVL", between),
+                          ("TCP_KEEPCNT", tries)):
+        if hasattr(socket, option):  # (macOS calls the first one TCP_KEEPALIVE)
+            with contextlib.suppress(OSError):
+                sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, option), value)
+    if sys.platform == "darwin":  # and when something is on its way: TCP_RXT_CONNDROPTIME
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_TCP, 0x80, idle + between * tries)
+
+
 def connect_ms(address: str, port: int, tries: int = PING_TRIES, timeout: float = 2.0) -> Optional[float]:
     """Milliseconds until ``address``:``port`` accepts a TCP connection: the quickest of ``tries``
     (blocking: call it in a thread). None if it never did."""
@@ -926,47 +949,80 @@ def _end(writer: asyncio.StreamWriter) -> None:
             writer.write_eof()
 
 
-async def _seal_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sealer: Sealer) -> bool:
+class _Ending:
+    """Which side ended a tunnel first: the program on this machine, or the other machine."""
+
+    def __init__(self, lost: Optional[Callable[[], None]]):
+        self._lost: Optional[Callable[[], None]] = lost
+        self._over = False
+
+    def here(self) -> None:
+        self._over = True
+
+    def there(self) -> None:
+        if not self._over:
+            self._over = True
+            if self._lost is not None:
+                self._lost()
+
+
+async def _seal_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sealer: Sealer,
+                     ending: _Ending) -> bool:
     try:
         while True:
-            data = await reader.read(RELAY_CHUNK)
+            try:
+                data = await reader.read(RELAY_CHUNK)
+            except (ConnectionError, OSError):
+                ending.here()
+                raise
             if not data:
+                ending.here()
                 break
             writer.write(sealer.seal(data))
             await writer.drain()
         writer.write(sealer.end())  # (only a real end: after a broken connection the other side sees it cut)
         await writer.drain()
     except (ConnectionError, OSError, asyncio.IncompleteReadError):
-        pass
+        ending.there()
     _end(writer)
     return True
 
 
-async def _open_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, opener: Sealer) -> bool:
+async def _open_pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, opener: Sealer,
+                     ending: _Ending) -> bool:
     """False if the other machine's data was tampered with (then everything is closed at once)."""
     try:
         while True:
             data = await opener.read(reader)
             if not data:
+                ending.there()
                 break
-            writer.write(data)
-            await writer.drain()
+            try:
+                writer.write(data)
+                await writer.drain()
+            except (ConnectionError, OSError):
+                ending.here()
+                raise
     except ValueError as e:
         log.warning("Tunnel: what came from the other machine was cut short or changed on the way (%s); closed", e)
+        ending.there()
         return False
     except (ConnectionError, OSError, asyncio.IncompleteReadError):
-        pass
+        ending.there()
     _end(writer)
     return True
 
 
 async def relay(plain: tuple[asyncio.StreamReader, asyncio.StreamWriter],
-                sealed: tuple[asyncio.StreamReader, asyncio.StreamWriter], send: Sealer, recv: Sealer) -> None:
+                sealed: tuple[asyncio.StreamReader, asyncio.StreamWriter], send: Sealer, recv: Sealer,
+                lost: Optional[Callable[[], None]] = None) -> None:
     """Pass bytes both ways, sealing what goes to the other machine and checking what comes from
-    it, until either side is done; then close both."""
+    it, until either side is done; then close both. ``lost`` is called at once, at most once, when it
+    was the other machine that ended it (or the way to it broke), not the program on this one."""
+    ending = _Ending(lost)
     try:
-        tasks = [asyncio.ensure_future(_seal_pipe(plain[0], sealed[1], send)),
-                 asyncio.ensure_future(_open_pipe(sealed[0], plain[1], recv))]
+        tasks = [asyncio.ensure_future(_seal_pipe(plain[0], sealed[1], send, ending)),
+                 asyncio.ensure_future(_open_pipe(sealed[0], plain[1], recv, ending))]
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         # One direction ended: give the other a moment to deliver what is in flight (not after tampering).
         if pending and all(t.result() for t in done):
@@ -998,6 +1054,7 @@ async def tunnel_open(helper: Helper, my_id: str, tag: str, *, timeout: float = 
     except (OSError, asyncio.TimeoutError) as e:
         raise PeerError(f"{helper.name} doesn't answer.", code="offline") from e
     _nodelay(writer)
+    _notice_silence(writer)
     try:
         mine = secrets.token_hex(16)
         hello: dict[str, Any] = {"id": my_id, "nonce": mine, "tag": tag}
@@ -1471,10 +1528,18 @@ class HelperLink:
         self.tunnels += 1
         self.cluster.notify()
         try:
-            await relay((reader, writer), (r, w), send, recv)
+            await relay((reader, writer), (r, w), send, recv, self._lost)
         finally:
             self.tunnels -= 1
             self.cluster.notify()
+
+    def _lost(self) -> None:
+        """The memory lent to a model that runs here is gone: that machine stopped lending, its
+        rpc-server or its Oracle ended, it went to sleep, or the way to it broke."""
+        if self.cluster.links.get(self.helper.id) is self:  # (not while this Oracle itself ends)
+            log.warning("%s ended its loan of memory to a model that runs here", self.helper.name)
+            self.poke()
+        self.cluster.lender_lost(self.helper)
 
     async def _router_relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """A request of this machine's to the llama-server on that one (Oracle 2.9)."""
@@ -1687,6 +1752,8 @@ class Cluster:
         self.on_change = on_change
         self.on_status = on_status
         self.on_reach: Callable[[], None] = lambda: None  # Oracle 3.3: what a paired machine shares changed
+        # Oracle 3.8.1: a machine that lent its memory to a model that runs here is gone.
+        self.on_lost: Callable[[Helper], None] = lambda helper: None
         self.port = port
         self.host = host
         self.discover_port = discover_port if discover_port is not None else port
@@ -1828,6 +1895,13 @@ class Cluster:
     def reach_changed(self) -> None:
         with contextlib.suppress(Exception):
             self.on_reach()
+
+    def lender_lost(self, helper: Helper) -> None:
+        if self._started:
+            try:
+                self.on_lost(helper)
+            except Exception:  # noqa: BLE001 - the tunnel must close all the same
+                log.exception("handling the loss of %s failed", helper.name)
 
     async def apply_settings(self) -> None:
         """Start or stop lending after the setting changed (also at start). One change at a time;
@@ -2125,6 +2199,7 @@ class Cluster:
 
     async def _h_tunnel(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         _nodelay(writer)
+        _notice_silence(writer)  # (a machine that went to sleep must not keep this one busy for the others)
         uid = ""
         try:
             magic = await asyncio.wait_for(reader.readexactly(len(TUNNEL_MAGIC)), 10.0)

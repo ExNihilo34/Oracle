@@ -148,8 +148,8 @@ class RouterGate:
             resp = web.StreamResponse(status=upstream.status, reason=upstream.reason or None)
             for k, v in response_headers(upstream):
                 resp.headers.add(k, v)
-            await resp.prepare(request)
             try:
+                await resp.prepare(request)  # (the other side may be gone by now, too)
                 async for chunk in upstream.content.iter_any():
                     await resp.write(chunk)
                 await resp.write_eof()

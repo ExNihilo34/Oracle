@@ -21,6 +21,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -152,11 +153,22 @@ SWITCH_WAIT_SECONDS = 45.0
 _RUNNING = ("loaded", "loading", "sleeping")
 # How long stop() waits for cancelled background tasks to end (each time it waits).
 STOP_TASKS_SECONDS = 5.0
+# Oracle 3.8.1: a machine that lent its memory to a model here is gone. How long a load waits for it to
+# come back (when the model fits without it; when it doesn't), how long the model loads again by itself
+# once it is back, and how often in how long (a loan that keeps breaking must not load forever).
+LENDER_WAIT_SECONDS = (45.0, 180.0)
+LENDER_BACK_SECONDS = 30 * 60
+LENDER_LOOK_SECONDS = 3.0
+LOSSES_MAX, LOSSES_SECONDS = 3, 20 * 60
+# Oracle 3.8.1: a model that stopped with "Compute error" is loaded again under the reply that was
+# waiting for it, at most once in this time (when the memory really is short, that would never end).
+BROKEN_SECONDS = 20 * 60
 # How often something that waits for the council to let go of a model looks again (it is also
 # woken as soon as a model is let go).
 HOLD_POLL_SECONDS = 2.0
 MSG_PC_ONLY_FOLDER_EDIT = ("For your security, Oracle can only be allowed to change files on the PC itself. You can "
                            "make a folder read-only here.")
+MSG_LOADS_AGAIN = "Oracle unloaded the model; it loads again with your next message."
 MSG_COUNCIL_UNLOADED = "The model was unloaded before the council could use it."
 MSG_COUNCIL_CANT_LOAD = ("{model} couldn't be loaded. It may need more memory than this computer has free. Try a "
                          "smaller model for this seat, or see Settings → Logs.")
@@ -440,6 +452,11 @@ class App:
         # switch unloads a held model, and a load that needs its room waits until it is let go.
         self._holds: dict[str, int] = {}
         self._loading_target = ""  # the model a switch is bringing up; shown as loading meanwhile
+        # Oracle 3.8.1: models whose lender went away, until they are loaded again (see _lender_lost).
+        self._lost_loans: dict[str, _LostLoan] = {}
+        self._losses: dict[str, list[float]] = {}  # model id -> when that happened lately
+        # model id -> when it last stopped with "Compute error", and whether the reply waited for it
+        self._broken: dict[str, tuple[float, bool]] = {}
         self._unload_gen = 0  # counts the user's "Unload" presses
         self._download_sent: dict[str, float] = {}  # model id -> when the router accepted the download
         self._sse_connected = False
@@ -450,6 +467,7 @@ class App:
         self._remote_applying = 0
         self._remote_listen_error = ""  # home network mode: the gateway couldn't listen on 0.0.0.0
         self._sizes: dict[str, tuple[float, int]] = {}  # downloaded model id -> (checked at, bytes)
+        self._trained: dict[str, tuple[float, int]] = {}  # ... -> (read at, the most context it takes; 0 unknown)
         # Settings revisions: GET /api/settings includes "revision"; a PUT that carries an older one
         # applies only the fields that client changed (see update_settings).
         self._settings_rev = int(time.time() * 1000)
@@ -508,7 +526,7 @@ class App:
             sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done,
             on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text),
             council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]),
-            route=self._route_reply)
+            route=self._route_reply, bring_up=self._bring_up, unloads=lambda: self._unload_gen)
         # Oracle 2.1: project threads (chats of a project that work by themselves, one at a
         # time) and the keeper that updates the memory after a reply, when the PC is quiet.
         self.threads = threads_mod.ThreadRunner(
@@ -522,6 +540,7 @@ class App:
             and self.config.get()["settings"].get("webSearchDefault") is True,
             blocked=lambda: bool(self.screen.active_chat()) or self._diagnosing, changed=self._emit)
         self.toolkit.threads = self.threads
+        self.toolkit.no_room = self._no_room
         # Oracle 2.4: folders on this PC the model may work in, the old versions of what it
         # changed there, and the questions it asks before changing a file.
         self.folder_store = folders_mod.FolderStore(self.paths.folders_file, protected=self._own_folders(),
@@ -627,6 +646,7 @@ class App:
                                            reach=self._reach_gate.offer, reach_forget=self._reach_gate.forget),
             settings=lambda: self.config.get()["settings"], on_change=self._pool_changed, on_status=self._emit)
         self.cluster.on_reach = self._reach_changed
+        self.cluster.on_lost = self._lender_lost
         # Oracle 3.0: the live monitor (oracle/monitor.py), measured only while someone looks.
         self.activity = monitor_mod.Activity()
         self.sampler = monitor_mod.Sampler(lambda: self._hw)
@@ -1146,6 +1166,9 @@ class App:
                 out["message"] = (
                     "The model stopped while loading. It may need more memory than your PC has free, "
                     "or the file may be damaged. Try a smaller model or see Settings → Logs.")
+            loan = self._lost_loans.get(mid)
+            if loan is not None and state != "loaded":
+                out["message"] = loan.text(out["name"], loading=state == "loading")
         out["state"] = state
         out["vision"] = self._model_vision(mid)
         caps = self.caps.get(mid) if state in ("loaded", "sleeping") else None
@@ -2016,6 +2039,8 @@ class App:
         self._router_models = {rm.id: rm for rm in rms}
         self._reconcile_downloads(asked)
         self._remember_downloads()
+        if self._untold_contexts():
+            self._spawn(self._read_contexts())
         self._model_changed.set()
         self._emit()
         return True
@@ -2238,7 +2263,7 @@ class App:
                     "id": mid, "name": self._model_name(mid), "quant": quant,
                     "sizeBytes": int(cat.get("sizeBytes", 0)) if cat else 0, "source": "machine",
                     "path": "", "current": mid == current, "settings": cfg["models"].get(mid, {}),
-                    "fit": "unknown", "fitText": "", "usable": True, "contextMax": rm.context_length,
+                    "fit": "unknown", "fitText": "", "usable": True,
                     "machine": {"id": key, "name": self._machine_name(key)},
                 }
                 if cat and cat.get("params"):
@@ -2258,7 +2283,7 @@ class App:
                     "id": mid, "name": name, "quant": quant, "sizeBytes": size, "source": "cache",
                     "path": rm.path, "current": mid == current, "settings": cfg["models"].get(mid, {}),
                     "fit": fit, "fitText": fit_text, "usable": True,
-                    "contextMax": rm.context_length,
+                    "contextMax": await self._trained_context(mid),
                 }
                 if cat and cat.get("params"):
                     entry["params"] = cat["params"]
@@ -2267,8 +2292,6 @@ class App:
             if entry["state"] == "loading":
                 entry["progress"] = round(rm.load_progress, 3)
             entry["vision"] = self._model_vision(mid)
-            if rm.context_length and not entry.get("contextMax"):
-                entry["contextMax"] = rm.context_length
         for mid, entry in out.items():
             entry["pooled"] = mid in self._pooled  # type: ignore[typeddict-unknown-key]
             plan = self._plans.get(mid)
@@ -2306,6 +2329,32 @@ class App:
             size = int(cat.get("sizeBytes", 0)) if cat else 0
         self._sizes[mid] = (time.monotonic(), size)
         return size
+
+    async def _trained_context(self, mid: str) -> int:
+        """The most context a downloaded model takes, read from its file once; 0 if unknown.
+        (RouterModel.context_length is what it has now, with the settings of the moment.)"""
+        hit = self._trained.get(mid)
+        if hit is not None and (hit[1] or time.monotonic() - hit[0] < 60):
+            return hit[1]
+        try:
+            size = await asyncio.to_thread(models_mod.hf_cache_context, mid)
+        except Exception:  # noqa: BLE001
+            log.debug("reading the context size of %s failed", mid, exc_info=True)
+            size = 0
+        self._trained[mid] = (time.monotonic(), size)
+        return size
+
+    def _untold_contexts(self) -> list[str]:
+        now = time.monotonic()
+        return [mid for mid, rm in self._router_models.items()
+                if _is_download_id(mid) and rm.status not in ("downloading", "incomplete")
+                and (mid not in self._trained or not self._trained[mid][1] and now - self._trained[mid][0] >= 60)]
+
+    async def _read_contexts(self) -> None:
+        """For Status.model.contextMax, which can't wait for a file."""
+        found = [await self._trained_context(mid) for mid in self._untold_contexts()]
+        if any(found):
+            self._emit()
 
     async def _known_model(self, mid: str) -> bool:
         if any(m.id == mid and m.usable for m in self._local):
@@ -2525,6 +2574,10 @@ class App:
             # The other machines may have come or gone since presets.ini was written (it is not
             # rewritten while a model runs: llama.cpp would unload it). Nothing runs now here;
             # a model on another machine leaves this one's alone.
+            if not remote:
+                await self._wait_for_lender(model_id, wanted)
+                if not wanted():
+                    return False, None
             if not remote and await asyncio.to_thread(self._write_presets):
                 await self._refresh_router_models(reload=True)
             refusal = self._load_refusal(model_id)
@@ -2553,6 +2606,7 @@ class App:
             if remote:
                 self._remote_mine[model_id] = time.monotonic()  # (this machine's load, not theirs)
             self._load_sent[model_id] = time.monotonic()
+            self._lost_loans.pop(model_id, None)
             if gen != self._unload_gen:
                 await self._ask_unload(client, model_id)  # Unload was pressed while llama.cpp took the load
             return True, None
@@ -2566,6 +2620,7 @@ class App:
         self._deferred.pop("model", None)
         self._unload_gen += 1  # (also stops a model switch that is under way, see _load)
         self._loading_target = ""
+        self._lost_loans.clear()  # (it doesn't load again by itself now, so nothing may say so)
         client = self._router_client()
         if client is None:
             return ""
@@ -2687,7 +2742,7 @@ class App:
                     await self._refresh_router_models(reload=not engines_mod.is_remote(model_id))
                     rm = self._router_models.get(model_id)
                     if rm is None and engines_mod.is_remote(model_id):
-                        raise UserError(self._machine_away(model_id), 503)
+                        raise llamasrv.ModelLost(self._machine_away(model_id), 503)
                     if rm is None:
                         raise UserError(MSG_COUNCIL_GONE.format(model=name))
                 if rm.status in ("loaded", "sleeping"):
@@ -2757,6 +2812,9 @@ class App:
             n = kicks.get(mid, 0)
             if rm and rm.failed and n and rm.status not in ("loading", "loaded"):
                 key = engines_mod.split_id(mid)[1]
+                loan = self._lost_loans.get(mid)
+                if loan is not None:
+                    raise UserError(loan.text(self._model_name(mid)))
                 where = (self._machine_name(key) or "that machine") if key else "your PC"
                 raise UserError(f"{self._model_name(mid)} couldn't be loaded. It may need more memory than "
                                 f"{where} has free. Try a smaller model, or see Settings → Logs.")
@@ -2766,7 +2824,7 @@ class App:
                     await self._refresh_router_models(reload=not engines_mod.is_remote(mid))
                     rm = self._router_models.get(mid)
                     if rm is None and engines_mod.is_remote(mid):
-                        raise UserError(self._machine_away(mid), 503)
+                        raise llamasrv.ModelLost(self._machine_away(mid), 503)
                     if rm is None:
                         raise UserError("The selected model can't be found any more. Pick another model.")
                 if rm.status not in ("loading", "loaded", "sleeping"):
@@ -2809,20 +2867,53 @@ class App:
         max_tokens, presence_penalty, ...) goes over the model's sampling settings."""
         client = self._router_client()
         if client is None:
-            raise UserError("llama.cpp isn't running. Try Settings → llama.cpp → Restart.")
+            raise llamasrv.ModelLost("llama.cpp isn't running. Try Settings → llama.cpp → Restart.", 503)
         options = self._request_options(model_id)
         if extra:
             options.update(extra)
         # (counted for the live monitor: one streamed piece is about one token)
+        began = time.monotonic()
         with monitor_mod.tracking(model_id, self.activity) as (tick, done):
             def counted(content: str, reasoning: str) -> None:
                 tick()
                 if on_delta is not None:
                     on_delta(content, reasoning)
 
-            result = await client.chat_stream(model_id, messages, options=options, on_delta=counted)
+            try:
+                result = await client.chat_stream(model_id, messages, options=options, on_delta=counted)
+            except UserError as e:
+                if isinstance(e, llamasrv.ModelLost) and not isinstance(e, llamasrv.ModelBroken):
+                    self._poll_wake.set()  # (the list may still say "loaded": look now, not in 15 seconds)
+                    raise
+                loan = self._lost_loans.get(model_id)
+                if loan is None or loan.at < began:
+                    if isinstance(e, llamasrv.ModelBroken) and not await self._load_afresh(model_id, began):
+                        raise UserError(f"{e.message} {MSG_LOADS_AGAIN}", e.status) from e
+                    raise
+                # ("Compute error", for example: the memory went away in the middle of it.)
+                raise llamasrv.ModelLost(loan.text(self._model_name(model_id)), 503) from e
             done(result.get("stats") if isinstance(result, dict) else None)
             return result
+
+    async def _load_afresh(self, model_id: str, began: float) -> bool:
+        """The model stopped a request that ``began`` then with "Compute error". It is listed as loaded
+        but may answer nothing any more (llamasrv.ModelBroken; on Delphi eight messages in a row
+        got only that error, 2026-12-20). So it is unloaded, and the next one who needs it loads it.
+        False: that was tried a moment ago already, so the reply shouldn't wait for it again."""
+        at, again = self._broken.get(model_id, (-math.inf, True))
+        if at >= began:
+            return again  # (several replies were using it, and another one was here first)
+        now = time.monotonic()
+        again = now - at > BROKEN_SECONDS
+        self._broken[model_id] = (now, again)
+        log.warning("%s stopped with a compute error: unloading it%s", model_id, "" if again else ", again")
+        rm = self._router_models.get(model_id)
+        if rm is not None and rm.status in _RUNNING:
+            rm.status, rm.load_progress = "unloaded", 0.0  # (at once: the next message must not go to it)
+        client = self._router_client()
+        if client is not None:
+            await self._ask_unload(client, model_id)
+        return again
 
     async def set_model_settings(self, model_id: str, settings: ModelSettings) -> Model:
         if not isinstance(settings, dict):
@@ -2859,6 +2950,8 @@ class App:
             raise UserError(f"The context size must be Auto, Max or a number of tokens from {MIN_CONTEXT:,}.")
         if not await self._known_model(model_id):
             raise NotFound("That model isn't on this PC any more.")
+        if _is_download_id(model_id):
+            await self._trained_context(model_id)
         cmax = self._context_max(model_id)
         if cmax > 0 and size > cmax:
             raise UserError(f"This model takes at most {cmax:,} tokens of context.")
@@ -2880,8 +2973,23 @@ class App:
         for m in self._local:
             if m.id == model_id and m.context_max > 0:
                 return int(m.context_max)
-        rm = self._router_models.get(model_id)
-        return int(rm.context_length) if rm is not None and rm.context_length > 0 else 0
+        return self._trained.get(model_id, (0.0, 0))[1]
+
+    def _no_room(self, model_id: str, n_ctx: int) -> str:
+        """Why this model gets none of Oracle's own tools, and what helps (Toolkit.no_room)."""
+        name, need = self._model_name(model_id), toolkit_mod.OWN_MIN_CTX
+        if n_ctx >= need:
+            return (f"There isn't enough context size left in this chat. Start a new chat, or give {name} a larger "
+                    "context size.")
+        why = f"{name} runs with a context size of {n_ctx:,} tokens, and Oracle's tools need at least {need:,}."
+        cmax = self._context_max(model_id)
+        if 0 < cmax < need:
+            return f"{why} That is more than this model takes, so choose another model for it."
+        size = "Max" if 0 < cmax < 16384 else "16K or more"
+        key = engines_mod.split_id(model_id)[1]
+        if key:
+            return f"{why} Choose {size} for it on {self._machine_name(key) or 'that machine'} (Settings → Models)."
+        return f"{why} Choose {size} with the Context button of the message box."
 
     async def _apply_model_settings(self, model_id: str) -> None:
         """Let llama.cpp read the model list again after the settings of ``model_id`` changed."""
@@ -3020,6 +3128,79 @@ class App:
         if not self._stopping:
             self._spawn(self._apply_pool())
             self._spawn(self._sync_remotes())
+
+    def _lender_lost(self, helper: cluster_mod.Helper) -> None:
+        """A machine ended its loan (HelperLink._lost). A model here that was using it can't answer
+        any more, though llama.cpp lists it as loaded until the next message fails. So it is
+        unloaded now, the person is told why, and it is loaded again once that machine is back."""
+        now = time.monotonic()
+        hit = [mid for mid, rm in self._router_models.items()
+               if rm.status in _RUNNING and not engines_mod.is_remote(mid) and mid in self._plans
+               and mid not in self._oracle_unloads  # (one model has several tunnels: they all end)
+               and any(use.id == helper.id for use in self._plans[mid].uses)]
+        if not hit or self._stopping:
+            return  # (llama.cpp only asked what is there)
+        for mid in hit:
+            log.warning("%s used the memory of %s, which is gone: unloading it", mid, helper.name)
+            lately = [t for t in self._losses.get(mid, ()) if now - t < LOSSES_SECONDS] + [now]
+            self._losses[mid] = lately
+            self._lost_loans[mid] = _LostLoan(helper.id, helper.name, now, time.time(), len(lately) >= LOSSES_MAX)
+            self._oracle_unloads[mid] = now  # (from now on its end is no crash of the model's own)
+            rm = self._router_models[mid]
+            rm.status, rm.load_progress = "unloaded", 0.0  # (at once: the next message must not go to it)
+        self._model_changed.set()
+        self._spawn(self._after_loss(hit, self._unload_gen))
+
+    async def _after_loss(self, models: list[str], gen: int) -> None:
+        client = self._router_client()
+        for mid in models:
+            if client is not None:
+                await self._ask_unload(client, mid)
+            else:
+                self._oracle_unloads.pop(mid, None)  # (llama.cpp is restarting: nothing runs)
+        self._emit()
+        mid = self.config.get()["lastModelId"]
+        if mid not in models:
+            return
+        loan = self._lost_loans.get(mid)
+        ready = 0
+        while loan is not None and not loan.often and time.monotonic() - loan.at < LENDER_BACK_SECONDS:
+            await asyncio.sleep(LENDER_LOOK_SECONDS)
+            # Not when the person unloaded it or chose another model, and not when a message loads it already.
+            if self._stopping or gen != self._unload_gen or self.config.get()["lastModelId"] != mid \
+                    or self._lost_loans.get(mid) is not loan \
+                    or any(rm.status in _RUNNING and not engines_mod.is_remote(other)
+                           for other, rm in self._router_models.items()):
+                return
+            # (Twice in a row: a Mac that wakes up for a moment in its sleep isn't back.)
+            ready = ready + 1 if self._lender_back(loan) else 0
+            if ready >= 2:
+                log.info("%s lends its memory again: loading %s", loan.name, mid)
+                self._begin_load(mid)
+                return
+
+    def _lender_back(self, loan: _LostLoan) -> bool:
+        """Has that machine said since the loss that a model here can use its memory?"""
+        link = self.cluster.links.get(loan.machine)
+        return link is not None and link.last_seen > loan.wall and link.ready(self._engine_tag())
+
+    async def _wait_for_lender(self, model_id: str, wanted: Callable[[], bool]) -> None:
+        """Before a model whose lender went away is loaded again: give that machine a moment to
+        come back (its Oracle updates itself in about half a minute). Longer when the model
+        doesn't fit without it; both count from the loss. Afterwards it is loaded with what there is."""
+        loan = self._lost_loans.get(model_id)
+        if loan is None:
+            return
+        while wanted() and not self._lender_back(loan):
+            link = self.cluster.links.get(loan.machine)
+            if link is None or not link.helper.enabled:
+                return  # (removed or switched off here: it won't come back)
+            alone = link.last_seen > loan.wall or not link.online  # (only then is what it lends known again)
+            fits = alone and self._load_refusal(model_id) is None
+            if time.monotonic() - loan.at > LENDER_WAIT_SECONDS[0 if fits else 1]:
+                return
+            link.poke()
+            await asyncio.sleep(min(1.0, LENDER_LOOK_SECONDS))
 
     async def _apply_pool(self) -> None:
         if any(rm.status in _RUNNING for rm in self._router_models.values()):
@@ -3713,6 +3894,7 @@ class App:
                 if isinstance(e, Exception):
                     log.info("deleting %s ended with an error, but the model is gone: %s", model_id, e)
                     self._sizes.pop(model_id, None)
+                    self._trained.pop(model_id, None)
                     self._forget_model_counts(model_id)
                     return
                 raise
@@ -3728,6 +3910,7 @@ class App:
             log.exception("deleting %s failed", model_id)
             raise UserError("Oracle couldn't delete this model. Try again in a moment.", 503) from e
         self._sizes.pop(model_id, None)
+        self._trained.pop(model_id, None)
         self._forget_model_counts(model_id)
         await self._refresh_router_models(reload=True)
 
@@ -5563,6 +5746,26 @@ def _cache_load_args(s: ModelSettings, backend: str, has_gpu: bool, auto_ctx: in
         for key in auto:
             args.pop(key, None)
     return args
+
+
+@dataclass(frozen=True)
+class _LostLoan:
+    """A model here used the memory of another machine, and that machine went away."""
+
+    machine: str
+    name: str
+    at: float  # (time.monotonic)
+    wall: float  # (time.time, as HelperLink.last_seen)
+    often: bool  # it happened several times lately: Oracle doesn't load the model again by itself
+
+    def text(self, model: str, loading: bool = False) -> str:
+        why = f"{self.name} stopped lending its memory to {model}"
+        if loading:
+            return f"{why}. Oracle is loading the model again."
+        if self.often:
+            return (f"{why} several times. Check that {self.name} stays awake and connected (a cable helps). "
+                    "The model loads with your next message.")
+        return f"{why}, so the model was unloaded. It loads again when {self.name} is back or with your next message."
 
 
 def _router_state(rm: llamasrv.RouterModel) -> str:

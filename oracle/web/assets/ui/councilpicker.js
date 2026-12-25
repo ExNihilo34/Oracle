@@ -6,6 +6,7 @@ import { h, icon, keepFocus, isPhone, coarsePointer } from './dom.js';
 import { state, on, navigate } from './store.js';
 import { openPopover, closePopover, menuKeys } from './overlay.js';
 import { toast } from './toasts.js';
+import { linkedHome } from './livestate.js';
 import { T, STYLES, councilShown, styleWords, chatStyle, setStyle, lineupLine } from './council.js';
 
 /** The button for the composer bar. Returns {el, update()}. */
@@ -70,7 +71,9 @@ export function openCouncilMenu(anchor) {
       rows.push(row);
       if (style === 'off') rows.push(h('div', { class: 'menu-sep', role: 'separator' }));
     }
-    const seats = lineupLine(state.settings, current);
+    // Another machine's chats: that machine answers with its own seats, not with the ones here.
+    const home = linkedHome(state.status);
+    const seats = home ? (current === 'off' ? '' : T.elsewhere(home)) : lineupLine(state.settings, current);
     rows.push(h('div', { class: 'council-foot' }, seats ? h('p', { class: 'council-seats' }, seats) : null,
       h('p', { class: 'council-note' }, T.footnote), asSheet ? link : null));
     list.replaceChildren(...rows);

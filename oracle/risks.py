@@ -123,6 +123,26 @@ def is_money(text: str) -> bool:
     return bool(_MONEY.search(text)) or _names_a_broker(text)
 
 
+# Words that a command or a setting has when it is about money, but a program also without: a window's
+# ``root.withdraw()``, ``DRY_RUN="false"`` in a script that copies files.
+_LOOSE = re.compile(r"withdraws?|(?:dry[_ -]?run|simulat).*", re.I | re.S)
+_ABOUT = re.compile(
+    r"(?<![a-z])(?:bots?|banks?|pay(?:ments?|outs?|ee|ing)?|wallets?|balances?|brokers?|prices?|"
+    r"orders|order[_ -]?(?:ids?|types?|sizes?|books?|status|qty)|positions|(?:open|close|max)[_ -]?position|position[_ -]?(?:ids?|sizes?)|"  # (a list has an order, a window a position)
+    r"usdt?|usdc|eur|dollars?|btc|eth|coins?|crypto|stocks?|tickers?|portfolios?|profits?|loss(?:es)?|buy|sell|bids?|"
+    r"funds?|money|cash|deposits?|exchanges?|markets?|strateg(?:y|ies)|equity|bets?|stakes?|amounts?)(?![a-z])", re.I)
+
+
+def _money_in_program(text: str) -> tuple[bool, bool]:
+    """Is a program about money? (for sure, by a word that others have, too)"""
+    loose = False
+    for found in _MONEY.finditer(text):
+        if not _LOOSE.fullmatch(found.group()):
+            return True, True
+        loose = True
+    return _names_a_broker(text), loose
+
+
 # ---------------------------------------------------------------------------
 # Folder changes
 # ---------------------------------------------------------------------------
@@ -374,11 +394,13 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
     that one imports, settings, and what lies with a program that can't be read, only for money and
     the person's list (nearly every program deletes a file)."""
     risk, hidden, here = "", False, os.path.abspath(folder_ or ".")
+    loose = about = False  # (a word that needs another one: the two may stand in different files)
     for found in starts.walk(text, folder_, python=python, names=_BROKERS):
         if found.hidden:
             hidden = True
             continue
         name = found.path.name
+        about = about or bool(_ABOUT.search(found.text) or _ABOUT.search(name))
         if found.near:  # (it is only in the same project: a word in it proves nothing, a broker does)
             if _names_a_broker(found.text) or _names_a_broker(name):
                 return "money"
@@ -387,7 +409,9 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
         where = os.path.relpath(found.path, here) if found.path.is_relative_to(here) else str(found.path)
         if is_listed([where, found.text] if found.path.suffix.lower() in starts.LINKS else [where], listed):
             return "listed"
-        if is_money(found.text) or is_money(where) or is_money(where.replace("_", " ")):
+        sure, maybe = _money_in_program(found.text)
+        loose = loose or maybe
+        if sure or is_money(where) or is_money(where.replace("_", " ")):
             return "money"
         if not found.full or risk:
             continue
@@ -398,6 +422,8 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
             risk = _shell(found.text)
         elif ending in starts.OTHER and _NODE_RISK.search(found.text):
             risk = "delete"
+    if loose and (about or _ABOUT.search(text) or _ABOUT.search(here)):
+        return "money"
     return "hidden" if hidden else risk
 
 

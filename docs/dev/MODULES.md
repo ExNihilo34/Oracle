@@ -268,12 +268,12 @@ MAX_SECONDS = 900.0;  STEP_MAX_TOKENS = 8192;  SCREEN_STEP_MAX_TOKENS = 2048
 async def run_loop(*, complete, model_id, history, plan: RunPlan, sink: StepSink,
                    make_context: Callable[[int, bool], ToolContext],     # (budget_chars, more_room)
                    before_step: Callable[[], Awaitable[bool]],           # waits for the model; True: it was reloaded
-                   clock=time.monotonic) -> dict
+                   clock=time.monotonic, come_back=None) -> dict
     # {"content", "reasoning", "finishReason", "stats", "toolCalls": []} like one completion, plus
     # "problem": "call-unreadable" | "cut-in-call" when the reply has no text because of a call.
 ```
 It knows no tool by name; tools, limits and budgets come in the `RunPlan`, and it imports nothing
-of Oracle but `oracle.schema`, `oracle.tools` and the error type `llamasrv.ModelOutputError`.
+of Oracle but `oracle.schema`, `oracle.tools` and the error types `llamasrv.ModelOutputError` and `ModelLost`.
 `complete(model_id, messages, on_delta, extra=...)` is the chat engine's completer.
 
 * **Requests.** Every request carries the same `tools` array, `parallel_tool_calls: false`,
@@ -295,6 +295,15 @@ of Oracle but `oracle.schema`, `oracle.tools` and the error type `llamasrv.Model
   counted). The last call the limits allow is still run and its result ends with `LIMIT_REACHED`;
   a call beyond a limit is not run and is told why. After either, the next request has
   `tool_choice: "none"`. Each limit adds one notice.
+* **Long jobs (3.8.1).** With `plan.shares` (replies that run commands or work in folders) a limit of
+  rounds, of one tool or of room starts a new share instead: older results keep only their beginning and
+  end, the model is told `GO_ON`, and the counters start over. Only while at least every fourth step was
+  new and worked, while there is room, and within `plan.max_seconds`.
+* **A model that went away (3.8.1).** `ModelLost` from `complete` (llama.cpp or the machine it is on
+  restarted, the connection broke): `come_back(error, wrote)` waits until it is loaded again, what the turn
+  had written is taken back (`sink.take_back`) and the turn is asked for again; finished steps are not done
+  again. `ChatManager._come_back` decides how often (3 times a reply) and how long (5 minutes), and gives
+  up when the person unloaded the model themselves. Replies without tools do the same (`_write_plain`).
 * **Slow models (2.7.1).** `plan.speed` is the model's recent tokens a second (`ChatManager`
   remembers it per model, else reads it from the chat). While it is known, a step that may think
   gets `thinking_budget_tokens` = speed × half the time left (at least 256), when that is less
@@ -679,6 +688,14 @@ forced, with its text hidden) and `RunPlan.check` (the chat manager adds the not
 finished reply). New claims go into the table; a deed that could do harm on a misreading (files,
 cancelling, deleting) must never get `chase`.
 
+Oracle 3.8.1: `unchecked(text, asked, recent=)` finds the result of a look nobody took ("Let me check: ...
+Found it.", "The command timed out.") in a reply without a single step, `announced(text)` a last sentence
+that says what comes next. `Toolkit._hold_to_its_word` hands both to the loop as `RunPlan.insist`: the model
+gets its text back with a nudge, at most twice, and made-up text is taken back (`StepSink.take_back`, a
+`snapshot` for the readers). A reply that can't run anything gets the notice `UNCHECKED` instead. In the
+next request `chats.build_history` tells the model about such a notice, and shows the commands and
+programs earlier replies really ran as calls with short results.
+
 ## oracle/threads.py  (2.1)
 
 The tools of the project chat (`start_thread`, `list_threads`, `read_thread`, `message_thread`,
@@ -709,6 +726,11 @@ relay (`router_port`, `router_key`) to the other machine's llama-server (the "ro
 3.0: `live` (set by App: this machine's monitor reading) answers signed `/cluster/live`;
 `live_all()` asks every paired machine at once (`HelperLink.live()`, kept 1 s; states ok, offline,
 paused, old, failed).
+3.8.1: a lender that goes away: `relay(..., lost)` tells the end of a tunnel by the other machine from one
+by this machine's own program, `_notice_silence` (TCP keepalive, about 50 s) finds one that went without a
+word, `HelperLink._lost` -> `Cluster.on_lost(helper)` -> `App._lender_lost`: unload what used it, say why
+(`Status.model.message`), load it again when `_lender_back` twice in a row, at most `LOSSES_MAX` times in
+`LOSSES_SECONDS`. A load of it waits `LENDER_WAIT_SECONDS` for that machine first.
 3.1: `lenders()` (each ready helper as a `split.Lender`, from `HelperLink.lender()`), a second
 relay per link (`gpu_port`: the helper's graphics cards alone, `tunnel_open(only="gpu")`,
 `Cluster.rpc_gpu` / `rpc_gpu_devices()` there), and the connection check (`connect_ms`,
@@ -1736,6 +1758,7 @@ reported as loading throughout.
 ```python
 class ModelOutputError(UserError)     # llama.cpp could not read what the model wrote ("... does not match
                                       # the expected ... format"): the tool loop tries again
+class ModelLost(UserError)            # 3.8.1: the model can't be reached or went away while writing: a reply waits
 MSG_CONTEXT_FULL                      # the sentence for llama.cpp's "exceeds the available context size"
 @dataclass(frozen=True) class ModelCaps:
     tools: bool = False; system_role: bool = True; n_ctx: int = 0; effort_levels: tuple[str, ...] = ()

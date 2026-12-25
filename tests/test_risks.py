@@ -353,7 +353,8 @@ def test_anything_else_is_no_calculation(code):
 
 def test_no_module_of_a_calculation_leads_to_one_that_is_not():
     """Every module object that plain attribute names reach from the allowed modules."""
-    harmless = {"json.decoder", "json.encoder", "json.scanner", "time", "collections.abc", "_collections_abc"}
+    harmless = {"json.decoder", "json.encoder", "json.scanner", "time", "collections.abc", "_collections_abc",
+                "math.integer"}  # (new in Python 3.15: gcd, factorial and four more, nothing else)
     todo = [importlib.import_module(name) for name in sorted(r.MODULES)]
     seen = set()
     while todo:
@@ -624,7 +625,10 @@ GARDEN = {
     "VERSION": "1\n", "requirements.txt": "requests\n", "garden/app.py": "import json\nprint(json.load(open('config.json')))\n",
     "garden/config.json": '{"a": 1}', "garden/build.sh": '#!/bin/sh\nset -e\ncd "$(dirname "$0")"\npython app.py\n',
     "garden/build.ps1": "Push-Location $PSScriptRoot\npython app.py\nPop-Location\n", "scripts/run.sh": "#!/bin/sh\npython hello.py\n",
-    "scripts/build.ps1": "python hello.py\n"}
+    "scripts/build.ps1": "python hello.py\n",
+    # Words that a program about money has, too: a hidden window, and a script that can also only say what it would do.
+    "tools/pick.py": "import tkinter\nfrom tkinter import filedialog\nroot = tkinter.Tk()  # in order to pick, at any position\nroot.withdraw()\nprint(filedialog.askopenfilename())\n",
+    "tools/copy.sh": '#!/bin/sh\nDRY_RUN="false"\n[ "$1" = -n ] && DRY_RUN="true"\n[ "$DRY_RUN" = "false" ] && cp "$1" "$2"\n'}
 # They run whatever the project has, or its tests: with a trading program in it, that is asked about.
 WHOLE_PROJECT = re.compile(r"pytest|(?:cargo|dotnet|go) (?:run|test)|docker (?:run|compose up)|^java|build.app\.exe|vite|electron|uvicorn|flask|streamlit|gradlew")
 
@@ -652,6 +656,20 @@ def test_everyday_commands_are_not_asked_about_in_bypass(tmp_path: Path):
     assert {line for line in lines if r.command(line, plain) in r.ALWAYS} == unknown
     # Next to a trading program, too, unless the line runs the whole project.
     assert {line for line in lines if r.command(line, mixed) in r.ALWAYS and not WHOLE_PROJECT.search(line)} == unknown
+
+
+@pytest.mark.parametrize("files", [
+    {"go.py": "dry_run = False\nprint('price', 3)\n"},
+    {"go.py": "import engine\nengine.main(dry_run=False)\n", "engine.py": "def main(dry_run):\n    post('/v1/orders', {'amount': 5})\n"},
+    {"go.py": "import engine\nengine.main()\n", "engine.py": "import wire\nsimulated = False\n", "wire.py": "BALANCE = '/v2/balance'\n"},
+    {"go.py": "client.withdraw(address, 5)\nwallet = 1\n"},
+    {"go.py": "from bot import run\nrun(dry_run=False)\n", "bot.py": "def run(dry_run):\n    pass\n"},
+    {"go.py": "paper_mode = False\n"},
+])
+def test_a_word_that_others_have_too_counts_next_to_one_about_money(tmp_path: Path, files):
+    here = str(put(tmp_path, files))
+    assert r.command("python go.py", here) == "money"
+    assert r.command("python tool.py --dry-run=false", here) == "money"  # (in the line itself it always does)
 
 
 @pytest.mark.parametrize("code", r'''

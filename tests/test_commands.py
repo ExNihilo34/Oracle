@@ -108,6 +108,23 @@ async def test_only_so_many_programs_run_and_closing_ends_them(tmp_path, monkeyp
     assert not any(p.running for p in started[:2])
 
 
+def test_letters_survive_whatever_set_a_windows_program_writes_in() -> None:
+    old, new = "Émile ü.txt".encode("cp1252"), "Émile ü.txt".encode()
+    for data in (old, new, new + b"\r\n" + old):
+        for step in (1, 3, 100):  # (however the pieces are cut)
+            reads = cm.decoder("win32")
+            text = "".join(reads.decode(data[i:i + step]) for i in range(0, len(data), step)) + reads.decode(b"", True)
+            assert text == "\r\n".join(["Émile ü.txt"] * (1 + (b"\r" in data)))
+    assert cm.decoder("darwin").decode(old, True) == "\ufffdmile \ufffd.txt"  # (no such second set there)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows programs")
+async def test_a_file_name_that_an_older_windows_program_prints_is_whole(commands, tmp_path) -> None:  # noqa: F811
+    (tmp_path / "caf\u00e9.txt").write_text("x", encoding="utf-8")
+    done = await commands.run("attrib caf*.txt; Get-ChildItem -Name caf*.txt", str(tmp_path))
+    assert done.output.count("caf\u00e9.txt") == 2
+
+
 def test_long_output_keeps_its_beginning_and_end_and_loses_colour_codes() -> None:
     out = cm.Output(head=10, tail=10)
     out.add("0123456789" + "x" * 100)
