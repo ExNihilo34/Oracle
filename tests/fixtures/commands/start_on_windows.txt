@@ -1,0 +1,55 @@
+cmd /c "if not exist x.txt run"
+cmd /c "run,"
+cmd /c "=run"
+cmd /c ",run"
+cmd /crun
+cmd/c run
+cmd /c "set a=ru& call %^a%n"
+cmd /v:on /c "set a=run&!a!"
+powershell -Command ".{.\go.ps1}"
+powershell -Command "$x=.\go.ps1"
+powershell -Command "$null=.\go.ps1"
+powershell -Command "if(1){.\go.ps1}"
+powershell -Command "if($true){.\go.ps1}else{1}"
+powershell -Command "try{.\go.ps1}catch{}"
+powershell -Command "do{.\go.ps1}while(0)"
+powershell -Command "icm{.\go.ps1}"
+powershell -Command "[scriptblock]::Create('.\go.ps1').Invoke()"
+$x=.\go.ps1
+$null=.\go.ps1
+ls *.bat|%{&$_}
+iex(gc go.ps1 -raw)
+wt cmd /c run
+winpty cmd /c run
+$env:PATH += ';.\sub'; late
+$env:PATH = "$PWD\sub;$env:PATH"; late
+$b=.\run
+$x,$y=.\go.ps1
+[int]$x=.\go.ps1
+$x.y=.\go.ps1
+$x[0]=.\go.ps1
+$script:x=.\go.ps1
+Set-Alias z .\go.ps1; z
+cmd /c "for /r %i in (*.bat) do %i"
+cmd /c "if defined PATH run"
+cmd /c "if errorlevel 0 run"
+cmd /c "if not 1==2 run"
+cmd /c "if 1 equ 1 run"
+cmd /c "<nul run"
+cmd /c ">nul run"
+cmd /c "2>nul run"
+cmd /c >nul run
+cmd /s/c run
+cmd /U/C RUN
+CMD/C RUN
+CMD.EXE/C RUN
+C:\Windows\System32\cmd.exe /c run
+C:\Windows\System32\cmd.exe/c run
+"C:\Windows\System32\cmd.exe" /c run
+%SystemRoot%\System32\cmd.exe /c run
+%ComSpec%/c run
+timeout 5 cmd /c run
+cmd /c "del /q *.log & run"
+cmd /c "dir /b *.txt && run"
+cmd /c "copy /y *.txt sub\ & run"
+cmd /c "cmd /c "run""

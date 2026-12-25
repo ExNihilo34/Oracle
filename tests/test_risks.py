@@ -785,6 +785,44 @@ def test_windows_starts_a_program_by_its_bare_name(tmp_path: Path):
         assert r.command(line, here) == "", line
 
 
+@pytest.mark.skipif(os.name != "nt", reason="how Windows finds programs")
+def test_other_ways_to_write_a_start_on_windows(tmp_path: Path):
+    """Without the spaces, with the whole path of the shell, after a condition, a kept result, a star in the line."""
+    here = str(put(tmp_path / "p", {**STAND_IN, "run.bat": "@python larkbot.py\n", "go.ps1": "python larkbot.py\n", "sub/late.bat": "@python ..\\larkbot.py\n",
+                                    "notes.txt": "hello"}))
+    lines = commands("start_on_windows.txt")
+    assert len(lines) > 50
+    assert [line for line in lines if r.command(line, here) not in r.ALWAYS] == []
+    # The same shapes around something harmless.
+    plain = str(put(tmp_path / "plain", {"run.bat": "@echo hello\n", "go.ps1": "Write-Output 1\n", "sub/late.bat": "@echo hello\n", "notes.txt": "hello"}))
+    assert [line for line in lines if r.command(line, plain) in r.ALWAYS] == []
+    for line in ('cmd /c "dir /b *.txt"', 'git commit -m "fix(ui): keep a/b*.txt {x}"', "timeout 5", "timeout /t 5 >nul", "$x=5", "$x=.5", "$path=.\\notes.txt",
+                 'findstr /s /c:"if (a) run" *.txt', 'cmd /c "if exist notes.txt type notes.txt"', "echo !important!"):
+        assert r.command(line, here) not in r.ALWAYS, line
+
+
+@pytest.mark.skipif(os.name != "nt", reason="how Windows finds programs")
+def test_a_program_that_may_lie_in_a_network_folder_of_the_path_is_asked_about(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    here, before = str(put(tmp_path / "p", GARDEN)), os.environ["PATH"]
+    starts_it = ("larktool", "larktool --go", 'cmd /c "larktool"', "Start-Process larktool")
+    others = ("git status", "ls", "Get-Date", "npm test", "node -v", "python hello.py", "if ($a) { ls }")
+    for line in starts_it + others:
+        assert r.command(line, here) == "", line
+    monkeypatch.setenv("PATH", "\\\\server\\tools" + os.pathsep + before)
+    assert [r.command(line, here) for line in starts_it] == ["hidden"] * len(starts_it)
+    assert [line for line in others if r.command(line, here)] == []
+    monkeypatch.setenv("PATH", before)
+    assert r.command("$env:PATH += ';\\\\server\\tools'; larktool", here) == "hidden"
+
+
+def test_a_long_odd_line_is_read_quickly(tmp_path: Path):
+    begun = time.monotonic()
+    for text in ("cmd /c " * 5000, "\\a" * 9000, "$a[1]" * 5000, "cmd /c " + ">a " * 5000, "timeout " + "-a " * 5000, "PATH=" * 5000):
+        for name in ("_SHELL_PATH", "_REDIRECT_FIRST", "_TIMED", "_PATH_SET", "_CMD_GLUED", "_CMD_SPACES", "_CMD_QUOTED", "_CMD_IF", "_KEEPS"):
+            getattr(starts, name).sub("", text)
+    assert time.monotonic() - begun < 5
+
+
 def test_what_a_command_writes_to_a_file_is_read_before_it_runs(tmp_path: Path):
     here = str(put(tmp_path / "p", {**GARDEN, **STAND_IN}))
     for line, risk in (("cat > a.py <<'EOF'\nprint(1)\nEOF\npython a.py", ""), ("cat > a.py <<'EOF'\nimport larkbot\nEOF\npython a.py", "money"),

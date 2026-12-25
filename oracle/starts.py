@@ -92,7 +92,13 @@ _MODULES = _QUIET_MODULES | {
 _BEFORE = frozenset({"start", "call", "cmd", "cmd.exe", "start-process", "saps", "invoke-item", "ii", "nohup", "time", "exec", "sudo",
                      "open", "xdg-open", "explorer", "explorer.exe", "command", "env", "&", ".", "source", "then", "do", "else", "if", "while",
                      "invoke-command", "icm", "invoke-expression", "iex", "start-job", "wscript", "cscript", "conhost", "eval", "@echo",
-                     "powershell", "powershell.exe", "pwsh", "pwsh.exe", "wsl", "wsl.exe"})
+                     "powershell", "powershell.exe", "pwsh", "pwsh.exe", "wsl", "wsl.exe", "wt", "wt.exe", "winpty", "not", "try", "finally"})
+# Words of the shells themselves, no programs.
+_WORDS = frozenset({
+    "if", "then", "else", "elif", "elseif", "fi", "for", "foreach", "while", "until", "do", "done", "case", "esac", "in", "function", "return",
+    "break", "continue", "try", "catch", "finally", "throw", "param", "begin", "process", "end", "switch", "local", "shift", "trap", "wait", "read",
+    "setlocal", "endlocal", "goto", "rem", "title", "color", "cls", "clear", "pause", "chcp", "assoc", "ftype", "path", "prompt", "popd", "pushd",
+    "vol", "verify", "not", "exist", "history", "jobs", "fg", "bg", "umask", "ulimit", "measure", "using", "class", "enum", "man", "help"})
 # Programs that everybody has: what lies beside them says nothing about what they do.
 _TOOLS = re.compile(r"^(?:python[\d.]*w?|py|pyw|pip[\d.]*|uv|uvx|node|npm|npx|yarn|pnpm|deno|bun|git|gh|bash|sh|zsh|cmd|powershell|pwsh|conda|"
                     r"java|javaw|dotnet|cargo|rustc|go|make|cmake|ninja|docker(?:-compose)?|ffmpeg|ffprobe|curl|wget|tar|7z|7za|code|pytest|ruff|"
@@ -128,7 +134,7 @@ _FED = re.compile(r"\|\s*(?:&\s*)?(?:sudo\s+)?[\"']?(?:[^\s\"'|;&]*[/\\])?(?:" +
 _CODE_OF = re.compile(_RUNS + r"[^\n;|&\"']*\s-\w*(?:c|e|command|eval)\s+(?:\(|[\"']?(?:\$\(|`|(?:\$\{?\w+\}?|%\w+%)[\"']?\s*(?:$|[\n;|&])))|"
                       r"\b(?:python[\d.]*|py|node|deno|bun|ruby|perl|php)\s(?:[^\n;|&\"']*\s)?-\w*[cer]\s+\"[^\"\n]*(?:\$\(|`)", re.I)
 _VALUE = re.compile(
-    r"(?:^|[\n;|&({])\s*(?:(?:&|\.|call|start|iex|invoke-expression|eval|source|exec|start-process|saps|invoke-item|ii|nohup|sudo|time)\s+(?:-\w+\s+)*"
+    r"(?:^|[\n;|&({])\s*(?:(?:&\s*|(?:iex|invoke-expression)(?=\()|(?:\.|call|start|iex|invoke-expression|eval|source|exec|start-process|saps|invoke-item|ii|nohup|sudo|time)\s+(?:-\w+\s+)*)"
     r"[\"']?(?:\$(?!\(\s*(?:pwd|(?:[\w./~-]*/)?(?:brew|ssh-agent|pyenv|rbenv|nodenv|fnm|direnv|starship|zoxide|conda|mise|kubectl|dircolors|oh-my-posh)\b))|%\w+%|!\w+!|`|<?\()|[\"']?(?:\$\{?\w+\}?|%\w+%)[\"']?\s+(?:(?!in\b)[\w./\\]+(?![\w./\\]|\s*=)|-(?:m|c|u|e|file)\s)|[\"']?[./\\]*(?:\$\(|`)|%\w+%\s*(?:$|[\n;&|]))", re.I)
 _STARTS_IN_CODE = re.compile(r"child_process|spawn|(?<!\.)\bexec|\bsystem\b|popen|\b(?:require|import)(?:_relative)?\s*\(?\s*(?:[\"'`][./]|[^\"'`\s(])|"
                              r"\bfork\b|\bshell\b|\bload\b|do script|`|\.run\b", re.I)
@@ -140,6 +146,22 @@ _CARRIERS = {
     **dict.fromkeys(("sed", "vim", "less", "more", "set", "export", "alias", "echo", "printf", "write-output", "write-host", "write", "tee",
                      "set-content", "add-content", "out-file", "new-item", "tee-object", "set-alias", "set-variable", "ln", "mklink"))}
 _REDIRECT = re.compile(r"(?<![\w])[\d*]?(?:>>?|<(?![<(]))\s*(?:&\d|\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|<>()]+)")
+# A shell with its whole path is that shell; and what a line reads or writes may stand before its program (``<nul run``).
+_SHELL_PATH = re.compile(r"(\"?)(?:%\w+%|\$env:\w+|[a-z]:)?[\\/](?:[\w.]{1,40}[\\/]{1,2}){1,8}(cmd|powershell|pwsh)(?:\.exe)?\1(?=[\s/]|$)", re.I)
+_REDIRECT_FIRST = re.compile(r"((?:^|[\n;&|(\"']|(?<![\w.-])cmd(?:\.exe)?\s[^\n\"']{0,40}?/[ckr]\s)\s*)(?:\d?(?:>>?|<(?![<(]))\s*[^\s;&|<>()\"']+\s+)+(?=[\w.\"'(@])", re.I)
+_TIMED = re.compile(r"(?<![\w.-])g?timeout\s+(?:-{1,2}\w[\w=-]*\s+)*[\d.]+[smhd]?\s+(?=[\w.\"'])", re.I)
+# The folders that a line adds to those where programs are looked for.
+_PATH_SET = re.compile(r"(?<![\w-])(?:\$env:)?PATH\s*\+?=\s*(?:\"([^\"\n]*)\"|'([^'\n]*)'|([^\s;&|\"'][^\n&|\"']*))|(?<![\w-])path\s+([^\s=&|\"'][^\n&|\"']*)", re.I)
+# cmd needs no space before or after /c, and reads , ; = as one: ``cmd/crun``, ``cmd /c ",run"``.
+_CMD_GLUED = re.compile(r"(?<![\w.-])(cmd(?:\.exe)?|%comspec%)[\"']?\s*((?:/{1,2}(?:[adqsu]|[efv]:\w+)\s*)*)/{1,2}([ckr])(?![a-z]?:?[/\\])(?=[^/])", re.I)
+_CMD_SPACES = re.compile(r"((?<![\w.-])cmd(?:\.exe)?\s[^\n\"']{0,60}?/[ckr]\s+[\"']?)[,;=\s]{1,20}(?=[\w.])|((?<![\w.-])cmd(?:\.exe)?\s[^\n\"']{0,60}?/[ckr]\s+[\"']?[\w.\\/]{1,200})[,;=]+(?=[\"'\s]|$)", re.I)
+# It takes away the first quote and the last one, and runs what is between: ``cmd /c "cmd /c "run""``.
+_CMD_QUOTED = re.compile(r"(?<![\w.-])cmd(?:\.exe)?\s[^\n\"']{0,60}?/[ckr]\s+\"([^\n]{1,2000})\"[ \t]*(?=$|\n)", re.I)
+# What stands after the condition is a command: ``if not exist a.txt run``.
+_CMD_IF = re.compile(r"(?<![\w.$-])if\s+(?:/i\s+)?(?:not\s+)?(?:exist\s+(?:\"[^\"\n]*\"|[^\s\"]+)|defined\s+\w+|errorlevel\s+\d+|"
+                     r"[^\s=(]+\s*(?:==|\s(?:equ|neq|lss|leq|gtr|geq)\s)\s*[^\s=(]+)\s+(?=[^\s=])", re.I)
+# PowerShell runs what a variable is set to: ``$x=.\\go.ps1``.
+_KEEPS = re.compile(r"(?:(?<=^)|(?<=[\n;&|{(\"'\s]))(?:\[[\w.\[\]]+\]\s*)?\$[\w:.]+(?:\[[^\]\n]{0,60}\])?(?:\s*,\s*\$[\w:.]+)*\s*\+?=\s*(?=(?:\.{1,2}[\\/]|[A-Za-z]:[\\/])[^\s\"';|&]+)")
 _SPLIT = re.compile(r"(?<=\w)(?:\^|\"\"|'')(?=[\w.])")  # (other ways to write the same word)
 _ASSIGNED = re.compile(r"(?<![\w-])([A-Za-z_]\w*)=(?:\"([^\"\n]+)\"|'([^'\n]+)'|([^\s;&|\"']+))")
 _ESCAPED = re.compile(r"(?<=[\s=({;,:\[])(\\+)\"([^\"\n]*?)\1\"")
@@ -513,6 +535,8 @@ class _Walk:
         self.todo: deque[tuple[Path, str, bool, tuple[Path, ...]]] = deque()  # (path, its kind, full, where its modules are)
         self.trees: dict[Path, bool] = {}  # projects to look through -> must there be source in it?
         self.programs: dict[str, str | None] = {}  # installed programs by name
+        self.path: list[Path] = []  # folders that the line adds to the PATH
+        self.far = any(_on_network(folder.strip(' "')) for folder in os.environ.get("PATH", "").split(os.pathsep))
         self.lists: dict[Path, set[str]] = {}  # what lies in a folder, in small letters
         self.made = False  # a command of the line may make the file that a later one runs
         self.written: set[str] = set()  # names of files whose text stands in the line: it was looked at there
@@ -616,8 +640,18 @@ class _Walk:
         text, written = _without_files("\n".join(row for row in text.split("\n") if row and not row.isspace()))
         for name, body in written:
             self.body(name, body, bases, full, depth, sure)
+        text = _TIMED.sub("", _REDIRECT_FIRST.sub(r"\1", _SHELL_PATH.sub(r"\2", text)))
+        text = _CMD_IF.sub("; ", _CMD_GLUED.sub(r"\1 \2 /\3 ", text))
+        text = _KEEPS.sub("& ", _CMD_SPACES.sub(lambda m: (m.group(1) or m.group(2)) + " ", text))
         text = _SPLIT.sub("", _ESCAPED.sub(r"'\2'", MESSAGE.sub(r"\1''", text)))
         text = re.sub(r"\"([^\"\s$`]{1,300})\"(?=[/\\])", r"\1", _filled(text, bases[0]))  # ("$HERE"/bot.py)
+        for groups in _PATH_SET.findall(text):
+            for name in re.split(r";|(?<!\b[A-Za-z]):", "".join(groups)):
+                with contextlib.suppress(OSError, ValueError, RuntimeError):
+                    if _on_network(name.strip()):
+                        self.far = True
+                    elif re.match(r"^[^%$\s]", name) and (target := place(bases[-1], name.strip())) is not None:
+                        self.path.append(target)
         bases = list(bases)
         for groups in _CD.findall(text):
             with contextlib.suppress(OSError, ValueError, RuntimeError):
@@ -643,7 +677,7 @@ class _Walk:
                 self.flat(a or b or c, bases)
         for given in _KEPT.findall(text):
             self.flat(given, bases)
-        for inner in _within(text):
+        for inner in [*_within(text), *(given for given in _CMD_QUOTED.findall(text) if '"' in given)]:
             self.line(inner, bases, full, depth=depth + 1, sure=sure)
         self.elsewhere(text, bases, full, depth)
         if _ENCODED.search(text):
@@ -735,6 +769,8 @@ class _Walk:
             if head in _CARRIERS and (told := _RUN.search(raw)) and ((when := _CARRIERS[head]) is None or when.search(raw)):
                 self.line(raw[told.start():].split("`")[0], bases, full, depth=depth + 1, sure=sure)
                 self.flat(raw, bases)
+            if head in ("set-alias", "new-alias", "alias"):
+                self.add([path for word in plain[1:] if _ending(word) in SCRIPTS | OPAQUE for path in _all(bases, word)], full, bases)
             if head in _PLACES:
                 named = [path for word in plain for path in _all(bases, word)]
                 self.copied += [path for path in named if _kind(path) in OPAQUE]
@@ -790,7 +826,10 @@ class _Walk:
             return True
         if (named or first) and re.search(r"[*?]", word):
             with contextlib.suppress(OSError, ValueError, NotImplementedError):
-                return self.add([path for path in sorted(bases[-1].glob(word.replace("\\", "/")))[:50] if path.is_file()], full)
+                if self.add([path for path in sorted(bases[-1].glob(word.replace("\\", "/")))[:50] if path.is_file()], full):
+                    return True
+            if not (quoted and re.search(r"\s", word)):  # (``"del /q *.log & run"`` is a line, no name)
+                return False
         if named:
             found = _all(bases, word) if ending != ".app" else [path for base in bases for path in _mac_app(base, word)]
             if self.add(found, full, bases, kind=".exe" if ending == ".dll" else ""):
@@ -799,7 +838,7 @@ class _Walk:
                 self.missing = True  # (it is made by the same line, or it can't be seen from here)
                 self.tree(bases[-1], source=True)
                 return True
-        if quoted and re.search(r"[\s&|;<>]|^(?:/c)?[({].*[)}]$", word) and depth < _DEPTH:  # (also "(run)" and "&{.\\go.ps1}")
+        if quoted and re.search(r"[\s&|;<>{}]|\(.*\)", word) and depth < _DEPTH:  # (also "(run)" and "if(1){.\\go.ps1}")
             return self.line(word, bases, full, depth=depth + 1, sure=sure and not re.match(r"^(?:[A-Za-z]:|[/\\.~%$])", word))
         return self.program_named(word, bases, full, sure) if first else False
 
@@ -810,6 +849,7 @@ class _Walk:
             return False
         if os.name == "nt":
             endings = [end.lower() for end in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS;.JS").split(";") if end]
+            bases = [*bases, *self.path] if bare else bases
             near = {path for base in bases for path in self.listed(base)} if bare else set()
             for end in dict.fromkeys([*endings, ".ps1", ".lnk"]):
                 if (not bare or (name + end).lower() in near) and self.add(_all(bases, name + end), full, bases):
@@ -818,6 +858,8 @@ class _Walk:
             return self.add(_all(bases, name), full, bases)
         where = self.installed(name) if sure and bare and " " not in name else None
         if where is None:
+            if sure and bare and self.far and re.match(r"^[A-Za-z_][\w.-]*$", name) and name.lower() not in _WORDS:
+                self.hidden.append(Path(name))  # (it may lie in a folder of the PATH on another computer, where nobody looks)
             return False
         if module := _launcher(Path(where)):
             known, files = _package(module, [Path(where).parent.parent, Path(where).resolve().parent.parent, *bases])
@@ -1120,6 +1162,7 @@ def _without_files(text: str) -> tuple[str, list[tuple[str, str]]]:
 
 def _filled(text: str, here: Path) -> str:
     """The line with the values it sets itself, the computer's own, and "the folder I am in" put in."""
+    text = re.sub(r"!(\w{1,60})!|%\^(?=\w)", lambda m: f"%{m.group(1)}%" if m.group(1) else "%", text)  # (``cmd /v``, ``call %^a%``)
     if "$" not in text and "%" not in text:
         return text
     where = str(here).replace("\\", "/")
