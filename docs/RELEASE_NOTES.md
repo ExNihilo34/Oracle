@@ -1,4 +1,34 @@
-# Oracle v3.9.0
+# Oracle v3.9.1
+
+**Oracle asks before many more ways of starting a trading program, and a Mac runs a model close to its limit
+by itself, which is much faster.**
+
+## Trading programs
+
+* **Auto and Bypass ask about more ways to start one.** Oracle already asked about the usual ways. Some less
+  usual ones, on Windows and on the Mac, went through without a question. Oracle now looks at every program of
+  the folder that a command is given, whatever the command is, and reads what is in it.
+* **Copying or moving a script no longer asks** when nothing starts it. Neither does a command that first reads
+  your own shell settings, such as `source ~/.zshrc`.
+* **Know its limits.** A program written to hide what it starts can still do so, and a few rare spellings are
+  open. When every command should wait for your yes, choose **Ask**.
+
+## Models
+
+* **A Mac runs a model close to its limit alone.** Gemma 4 E4B on a MacBook Air with 24 GB borrowed memory from
+  another machine for want of a little spare room, and wrote about three times slower for it. A large context
+  size that you set yourself, and **All machines**, still borrow.
+* **The note about a slow reply names the real reason** when the model uses memory of your other machines.
+* **A big download borrows memory right after Oracle starts, too.** Until the list of models had been opened,
+  Oracle could try to load it on one machine alone.
+* **A click in the list of models isn't lost any more** when news of the computer arrives at the same moment.
+
+## Oracle for Windows 4.7.1
+
+* **Screen readers read the names of projects and chats** in the lists. They used to hear the program's
+  internal text.
+
+# What came in 3.9.0
 
 **You can't miss a permission question any more, memory from your other machines arrives faster, and the
 Windows app (4.7.0) shows what Oracle knows about you.**
@@ -867,20 +897,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.9.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.9.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.9.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.9.1-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.9.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.9.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.9.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.9.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

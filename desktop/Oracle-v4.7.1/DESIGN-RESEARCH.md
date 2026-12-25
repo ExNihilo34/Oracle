@@ -1,4 +1,4 @@
-# Design decisions in Oracle 4.7.0
+# Design decisions in Oracle 4.7.1
 
 ## Windows updates and local inference
 

@@ -4,8 +4,8 @@ A Mac mini (its Oracle, a mock model and the gate for the chats) and a PC that s
 mini's chats. The Windows app's own client talks to the PC's service; a paired phone and the Mac's
 page talk to the Mac mini's. Nothing leaves this computer. Run from the repository root:
 
-    dotnet build -c Release desktop/Oracle-v4.7.0/windows/tests/CoreTests.csproj
-    python -m pytest -p tests.conftest -q desktop/Oracle-v4.7.0/windows/tests/test_together.py
+    dotnet build -c Release desktop/Oracle-v4.7.1/windows/tests/CoreTests.csproj
+    python -m pytest -p tests.conftest -q desktop/Oracle-v4.7.1/windows/tests/test_together.py
 """
 
 import asyncio

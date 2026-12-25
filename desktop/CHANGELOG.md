@@ -167,3 +167,7 @@
 - Documents, pages and programs that Oracle writes are cards in the chat, with earlier versions, copy and save. Documents lists them all.
 - Phones and other devices, and Running programs, with Ctrl+Shift+P.
 - Models & tools unloads the model and sets its context size. Get models downloads, continues and deletes models.
+
+## 4.7.1
+
+- Screen readers read the names of projects and chats in the lists, not the program's internal text.
