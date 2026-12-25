@@ -681,7 +681,7 @@ class _Walk:
                 name = next(group for group in groups if group)
                 self.made = self.made or bool(_ODD.search(name))
                 if re.search(r"[*?\[]", name):
-                    bases += [path for path in sorted(bases[-1].glob(name.replace("\\", "/")))[:10] if path.is_dir()]
+                    bases += [path for path in sorted(bases[-1].glob(name.replace("\\", "/").replace("**", "*")))[:10] if path.is_dir()]
                 elif (target := place(bases[-1], name)) is not None:
                     bases.append(target)
         if depth > _DEPTH or time.monotonic() > self.ends:
@@ -865,7 +865,7 @@ class _Walk:
                     continue
                 if re.search(r"[*?\[]", word):
                     with contextlib.suppress(OSError, ValueError, NotImplementedError):
-                        paths = [path for path in sorted(bases[-1].glob(word.replace("\\", "/")))[:50] if path.is_file() and _ending(path) in SCRIPTS | OPAQUE]
+                        paths = [path for path in sorted(bases[-1].glob(word.replace("\\", "/").replace("**", "*")))[:50] if path.is_file() and _ending(path) in SCRIPTS | OPAQUE]
                         found = (not bare and self.add(paths, full, bases)) or found
                     continue
                 names = [word, word.rstrip(". ")] + ([re.sub(r"\\(?=\w)", "", word)] if "/" in word and "\\" in word else [])
@@ -1150,7 +1150,7 @@ class _Walk:
 def _plain_signs(text: str) -> str:
     """The same line without the signs that change nothing: PowerShell's comments and curly quotes, and quotes or
     a backtick in the middle of a path."""
-    text = re.sub(r"<#.{0,2000}?#>", " ", text, flags=re.S)
+    text = re.sub(r"<#|#>", " ", text)  # (what stands in the comment is still looked at)
     text = re.sub("[\u2018\u2019\u201a\u201b]", "'", re.sub("[\u201c\u201d\u201e]", '"', text))
     text = re.sub("(?<=\\s)[\u2013\u2014\u2015](?=\\w)", "-", re.sub(r"\s--%(?=\s)", "", text))
     text = re.sub(r"(?<![\w.-])(cmd(?:\.exe)?\s+)\"(/[ckr][^\"\n]*)\"", r"\1\2", text, flags=re.I)
