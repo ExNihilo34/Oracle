@@ -72,6 +72,11 @@ change (synchronized folders); a new target or folder outside them needs the sam
 * **Settings sheet**: server address, signed-in device name, Sign out (calls `/api/logout`,
   clears Keychain; if the PC can't be reached, the Connect screen says to remove the iPhone on
   the PC), model list with Unload, About (version).
+* **Documents** a reply wrote (`message.artifacts`, `/api/artifacts`): a card in place of the code, and a
+  view with the versions, Share, Copy, "Show as text" and Delete; "Documents…" in a chat's menu lists
+  them. Found in the text by the rules in `Networking/ArtifactModels.swift`, which
+  `tests/fixtures/artifact_cases.json` holds to the PC's. A page is shown as its code, never run. Where
+  the PC's note and the text don't agree, the code stays.
 * **What Oracle knows** (Settings; hidden for a PC that lists none of `memory`, `lessons`, `ownTools`):
   the notes Oracle keeps (read, add, change, delete), its lessons (keep, pause, resume, add, delete)
   and the reminders (see, delete). A note is read again before it is saved: what Oracle learned

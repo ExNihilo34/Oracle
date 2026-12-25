@@ -389,6 +389,11 @@ async def test_a_document_a_reply_wrote_is_the_same_on_every_device(make_app, tm
         assert [a["id"] for a in (await phone("GET", f"/api/artifacts?chat={chat}"))["artifacts"]] == [other["Id"]]
         assert "ok" not in await windows.ask("document", listed["Id"])
         assert "- stove" in (await last_message(phone, chat))["content"]
+        # The iPhone app opens and deletes them too (ios/Oracle/Views/Chat/ArtifactViews.swift).
+        opened = await phone("GET", f"/api/artifacts/{other['Id']}")
+        assert opened["title"] == "Page" and [v["n"] for v in opened["history"]] == [1]
+        await phone("DELETE", f"/api/artifacts/{other['Id']}", {})
+        assert await windows("documents", "", "") == []
 
 
 @pytest.mark.parametrize("linked", [False, True])

@@ -97,6 +97,7 @@ struct ChatScreen: View {
 private struct ChatTitleView: View {
     @Environment(AppModel.self) private var app
     let controller: ChatController
+    @State private var showDocuments = false
 
     /// The project of the chat on screen, when the PC knows it ("Project / Chat" in the title).
     private var projectName: String? {
@@ -138,6 +139,9 @@ private struct ChatTitleView: View {
         }
         // The navigation bar has a fixed height: stop growing before it overflows.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .sheet(isPresented: $showDocuments) {
+            ArtifactListView(chatId: controller.chatId ?? "")
+        }
     }
 
     private var statusPill: some View {
@@ -230,6 +234,13 @@ private struct ChatTitleView: View {
             app.showModelPicker = true
         } label: {
             Label("Choose model", systemImage: "cpu")
+        }
+        if Features.has(Features.artifacts, in: app.status) {
+            Button {
+                showDocuments = true
+            } label: {
+                Label("Documents\u{2026}", systemImage: "doc.text")
+            }
         }
         if app.hasProjects {
             Button {

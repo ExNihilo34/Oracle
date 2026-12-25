@@ -396,13 +396,15 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
     /// A reminder Oracle wrote into the chat when its time came (Oracle 2.6): the reminder's id.
     /// Such a message is no reply of a model: it can't be written again or rated.
     var reminder = ""
+    /// Documents, pages and programs this reply wrote as something to keep (Oracle 2.1).
+    var artifacts: [ArtifactLink] = []
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, images, reasoning, modelId, modelName, createdAt, stats, pending, error, truncated
         case steps, sources, notices, stepsSummary, effort, retryEffort, via, versionCount, version, reaction, spoken, council
-        case reminder
+        case reminder, artifacts
     }
 
     init(from decoder: Decoder) throws {
@@ -434,6 +436,7 @@ struct ChatMessage: Decodable, Equatable, Identifiable {
         if role == "assistant" {
             council = c.maybe(.council)
             reminder = c.value(.reminder, default: "")
+            artifacts = Array((c.list(.artifacts) as [ArtifactLink]).filter(\.isUsable).prefix(12))
         }
     }
 

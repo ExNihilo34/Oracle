@@ -25,6 +25,8 @@ enum Features {
     static let memory = "memory"
     static let lessons = "lessons"
     static let ownTools = "ownTools"
+    /// Documents, pages and programs a reply wrote as something to keep (2.1).
+    static let artifacts = "artifacts"
 
     static func has(_ feature: String, in status: OracleStatus?) -> Bool {
         status?.features.contains(feature) ?? false
