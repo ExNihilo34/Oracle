@@ -27,6 +27,8 @@ from urllib.parse import urlsplit
 
 from oracle import APP_NAME, __version__
 from oracle import artifacts as artifacts_mod
+from oracle import autopilot as autopilot_mod
+from oracle.autopilot import Autopilot
 from oracle import chats as chats_mod
 from oracle import chatsearch as chatsearch_mod
 from oracle import coderun as coderun_mod
@@ -88,6 +90,7 @@ from oracle.schema import (
     ProjectSummary,
     RemoteStatus,
     ScreenCheck,
+    ScreenSearchState,
     ScreenTest,
     Settings,
     Status,
@@ -226,6 +229,7 @@ _SETTING_LABELS = {
     "councilDefault": "The council style of new chats", "councilLength": "How long a seat's answer may be",
     "councilSideBySide": "Run seats at the same time", "councilModelsAtOnce": "Models loaded at once",
     "folderAsk": "What Oracle asks about before changing files",
+    "approvalMode": "How actions are approved",
     "personality": "Oracle's personality", "personalityOn": "Oracle's personality",
     "lendMachine": "Let my other machines use this one", "machineName": "This machine's name",
     "chatsHome": "Show the chats of", "shareChats": "Share this machine's chats",
@@ -517,6 +521,8 @@ class App:
                                                     on_change=self._emit)
         self.folder_history = folders_mod.History(self.paths.folder_history_dir)
         self.folder_asks = folders_mod.Asks()
+        # Oracle 3.7: Auto, which answers the low-risk ones of those questions by itself.
+        self.autopilot = Autopilot(mode=lambda: str(self.config.get()["settings"].get("approvalMode") or "ask"))
         self._folder_texts = TextCache()
         self.toolkit.folders = self._folder_kit
         # Oracle 3.3 (oracle.reach): what replies here can use on the person's other machines (their
@@ -526,7 +532,7 @@ class App:
         self.reach = reach_mod.Reach(
             links=lambda: list(self.cluster.links.values()), asks=self.folder_asks,
             changes_path=self.paths.data_dir / "remote-changes.json", shots_dir=self.screen.shots_dir,
-            on_change=self._emit)
+            on_change=self._emit, auto=self.autopilot)
         self._reach_gate = reach_mod.ReachGate(
             folders_on=lambda: self.config.get()["settings"].get("shareFolders") is True,
             folder_list=self.folder_store.list, folder_kit=self._kit_for_machine, asks=self.folder_asks,
@@ -903,6 +909,7 @@ class App:
             "reach": {"machines": self.reach.machines(), "screens": self.reach.armed_all(),
                       "running": self.reach.active()},
             "reminders": {"version": self.reminder_store.version, "unseen": len(self.reminder_store.unseen())},
+            "approvals": {"mode": "auto" if self.autopilot.on else "ask"},
             "threads": self.threads.status(),
             "voice": self.voice.status(),
             "speech": self.speech.status(),
@@ -924,7 +931,7 @@ class App:
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
-            "context", "folders", "ownTools", "lessons", "monitor", "reach", "live", "google"]
+            "context", "folders", "ownTools", "lessons", "monitor", "reach", "live", "google", "approvals"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -4090,9 +4097,15 @@ class App:
         if not folders and not elsewhere:
             return None
         kit = self._kit_for_machine(folders + elsewhere)
+        kit.auto = self._auto_for(chat)
         if elsewhere:
             kit.remote = self.reach.runner(elsewhere)
         return kit
+
+    def _auto_for(self, chat: Chat) -> Optional[Autopilot]:
+        """Who may answer this chat's questions (Oracle 3.7). A project's own chat and its threads
+        work on what a model wrote, not the person, so there the person is always asked."""
+        return None if chat.get("kind") else self.autopilot
 
     def _kit_for_machine(self, folders: list[dict]) -> FolderKit:
         """This machine's kit for a reply with these folders (its own reply's, or a paired
@@ -4141,6 +4154,7 @@ class App:
         if settings.get("codeRun") is True:
             kit.run_code = self._run_code
             kit.asks = self.folder_asks
+            kit.auto = self._auto_for(chat)
             kit.code_folder = str(self.paths.code_dir)
         if settings.get("reminders") is True:
             kit.reminders = self.reminder_store
@@ -4518,6 +4532,14 @@ class App:
             raise UserError("“answer” must be “allow”, “allow-all” or “deny”.", 400)
         if not self.folder_asks.answer(chat_id, step_id, answer, ask_id):
             raise UserError("This question isn't waiting for an answer any more.", 409)
+
+    async def set_approvals(self, mode: str) -> dict:
+        """Ask or Auto (Oracle 3.7). Holds from the next action on: a question that is waiting
+        already still waits for the person."""
+        if mode not in autopilot_mod.MODES:
+            raise UserError("“mode” must be “ask” or “auto”.", 400)
+        await self.update_settings({"approvalMode": mode})
+        return {"mode": "auto" if self.autopilot.on else "ask"}
 
     async def _undo_here(self, change_id: str) -> dict:
         """Put back what a change in one of this machine's folders replaced."""
@@ -4916,6 +4938,11 @@ class App:
         self.lesson_book.request_review()  # (the review starts within a moment; Status.lessons tells)
         return self.lesson_book.view()
 
+    def screen_search_state(self) -> ScreenSearchState:
+        """Read local switches directly, without collecting chat, window or action details."""
+        return {"web": self.config.get()["settings"].get("webSearch") is True,
+                "enabled": self.screen.enabled(), "active": bool(self.screen.active_chat())}
+
     async def web_status(self) -> WebStatus:
         return {"enabled": self.config.get()["settings"].get("webSearch") is True,
                 "providers": self.toolkit.search.health()}
@@ -4947,7 +4974,9 @@ class App:
         if caps is None or not caps.tools:
             raise UserError(MSG_TEST_NEEDS_TOOLS, 409)
         complete = _test_pointer if self.screen_testing else self._complete
-        result = await self.screen.pointing_test(complete, mid, self._screen_key(mid))
+        result = await self.screen.pointing_test(complete, mid, self._screen_key(mid),
+                                                 sampling=self.toolkit.screen_sampling(mid, caps),
+                                                 qwen=caps.family == "qwen")
         return {k: v for k, v in result.items() if k != "scores"}  # type: ignore[return-value]
 
     def screenshot_path(self, chat_id: str, run_id: str, n: int) -> Path:

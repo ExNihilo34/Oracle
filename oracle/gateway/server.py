@@ -2188,6 +2188,10 @@ class _Api:
         await self.backend.stop_screen()  # anyone who may use Oracle may stop it; never locked
         return _ok()
 
+    async def screen_search_state(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SCREEN)
+        return json_response(self.backend.screen_search_state())
+
     async def screen_check(self, request: web.Request) -> web.Response:
         _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_SCREEN)
         return json_response(await self.backend.screen_check())
@@ -2281,6 +2285,13 @@ class _Api:
             raise UserError("This question isn't waiting for an answer any more.", 409)
         await self.backend.answer_step(chat_id, step_id, answer, ask_id)
         return _ok()
+
+    async def set_approvals(self, request: web.Request) -> web.Response:
+        """Ask or Auto (Oracle 3.7). Any paired device may choose, as any may answer the questions."""
+        mode = (await read_json_object(request, MAX_JSON_BODY)).get("mode")
+        if mode not in ("ask", "auto"):
+            raise UserError("“mode” must be “ask” or “auto”.", 400)
+        return json_response(await self.backend.set_approvals(mode))
 
     async def undo_change(self, request: web.Request) -> web.Response:
         change_id = request.match_info.get("change", "")
@@ -2484,6 +2495,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_delete("/api/reach/folders/{folder}", api.remove_own_folder)
     r.add_post("/api/chats/{id}/screen-machine", api.screen_machine)
     r.add_post("/api/chats/{id}/steps/{step}/answer", api.answer_step)
+    r.add_put("/api/approvals", api.set_approvals)
     r.add_get("/api/reminders", api.reminders)
     r.add_delete("/api/reminders/{reminder}", api.delete_reminder)
     r.add_post("/api/reminders/{reminder}/seen", api.reminder_seen)
@@ -2499,6 +2511,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_post("/api/google/maps", api.google_maps_key)
 
     r.add_post("/api/screen/stop", api.stop_screen, name=ROUTE_SCREEN_STOP)
+    r.add_get("/api/screen/search-state", api.screen_search_state)
     r.add_post("/api/screen/check", api.screen_check)
     r.add_post("/api/screen/test", api.screen_test)
     r.add_delete("/api/screen/shots", api.delete_screenshots)

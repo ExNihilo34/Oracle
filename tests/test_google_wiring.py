@@ -109,7 +109,8 @@ async def test_the_apps_google_status_and_setup(make_app, caplog) -> None:
         assert (await app.google_maps_key(KEY))["mapsKey"] is True and app.google_maps.ready("places")
         waiting = await app.google_signin()
     assert waiting["waiting"] and waiting["url"].startswith("https://accounts.google.com/")
-    assert "shh" not in json.dumps(waiting) + caplog.text and KEY not in json.dumps(waiting) + caplog.text
+    said = json.dumps(waiting) + caplog.text  # (random letters are in it as well, now and then even "shh")
+    assert "shh-client" not in said and KEY not in said
     assert (await app.google_signout())["signedIn"] is False
     assert app.google.path == app.paths.google_file
 

@@ -1012,6 +1012,26 @@ ul, ol { margin: 0; padding: 0; }
 .msg-stats { margin-left: var(--s2); font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-tertiary); font-feature-settings: "tnum"; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 .msg-pending-dots { height: 26px; display: flex; align-items: center; }
+.msg-pending-dots:has(.think-glyph) { gap: var(--s2); font-size: var(--fs-14); }
+/* The sign that Oracle is working (ui/thinkingline.js): its own ring, blinking. */
+.think-glyph {
+  flex: none; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--accent); position: relative;
+  animation: think-ring 1.2s ease-in-out infinite;
+}
+.think-glyph::after {
+  content: ""; position: absolute; inset: 2px; border-radius: 50%; background: var(--accent);
+  animation: think-core 1.2s ease-in-out infinite;
+}
+.think-glyph[hidden], .think-time[hidden] { display: none; }
+/* (Waiting for the person: it stands still.) */
+.think-glyph.is-waiting, .think-glyph.is-waiting::after { animation: none; }
+.think-glyph.is-waiting { border-color: var(--warning); }
+.think-glyph.is-waiting::after { background: var(--warning); }
+@keyframes think-ring { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.82); } }
+@keyframes think-core { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
+.think-time { flex: none; font-size: var(--fs-12); color: var(--text-tertiary); white-space: nowrap; }
+.thinking-toggle > .think-glyph { align-self: flex-start; margin: 4.5px 1px 0; }
+.thinking-toggle > .think-time { align-self: flex-start; line-height: 20px; }
 
 .stream-dot {
   display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%;
@@ -2013,7 +2033,7 @@ ul, ol { margin: 0; padding: 0; }
     transition-duration: 1ms !important; scroll-behavior: auto !important;
   }
   .thinking-label.is-live { animation: none; color: var(--text-secondary); background: none; }
-  .stream-dot, .dot.pulse { animation: none; }
+  .stream-dot, .dot.pulse, .think-glyph, .think-glyph::after { animation: none; }
 }
 
 /* Model picker ------------------------------------------------------------------------------ */
@@ -2162,6 +2182,9 @@ ul, ol { margin: 0; padding: 0; }
 .step-error, .step-ask { padding: 0 0 var(--s1) calc(16px + var(--s2)); font-size: var(--fs-13); line-height: 1.45; }
 .step-error { color: var(--warning); }
 .step-ask { color: var(--text-secondary); }
+.step-auto { display: flex; align-items: center; gap: var(--s1); padding: 0 0 var(--s1) calc(16px + var(--s2)); font-size: var(--fs-12); color: var(--text-tertiary); }
+.step-auto .icon { width: 14px; height: 14px; color: var(--accent); flex: none; }
+.step-why { color: var(--text); }
 .step-diff-box, .step-diff, .step-actions, .step-undo, .step-undone { margin-left: calc(16px + var(--s2)); }
 .step-diff-box { margin-bottom: var(--s1); font-size: var(--fs-13); color: var(--text-secondary); }
 .step-diff-box > summary { cursor: pointer; min-height: 28px; display: flex; align-items: center; width: max-content; border-radius: var(--r-sm); }

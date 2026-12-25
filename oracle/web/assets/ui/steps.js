@@ -200,6 +200,8 @@ export function summaryText(steps, thinkingMs = 0) {
   parts.push(...folderPhrases(list));
   const actions = list.filter((s) => s.kind === 'screen' && s.acted === true).length;
   if (actions) parts.push(actions === 1 ? '1 screen action' : `${actions} screen actions`);
+  const allowed = list.filter((s) => s.auto === true).length;
+  if (allowed) parts.push(allowed === 1 ? 'Auto allowed 1 action' : `Auto allowed ${allowed} actions`);
   const used = (tool) => list.filter((s) => s.tool === tool && statusOf(s) === 'done').length;
   const started = used('start_thread');
   if (started) parts.push(started === 1 ? 'Started a thread' : `Started ${started} threads`);
@@ -268,12 +270,13 @@ export function activeLabel(step) {
 /**
  * What the work row says. live: the reply is still being written (or typed out). steps: the steps
  * on screen. writing: answer text has come after the last of them. Returns {text, live, failed}:
- * live labels shimmer; a finished reply has the PC's summary.
+ * live labels shimmer; a finished reply has the PC's summary. thinking: no step is running, so the
+ * changing words of ui/thinkingline.js may stand here; waiting: Oracle waits for the person.
  */
 export function workLabel(m, { live, steps, writing, thinkingMs = 0 }) {
   const last = steps[steps.length - 1];
-  if (live && last && isActive(last)) return { text: activeLabel(last), live: true };
-  if (live && !writing) return { text: 'Thinking…', live: true };
+  if (live && last && isActive(last)) return { text: activeLabel(last), live: true, waiting: last.status === 'waiting' };
+  if (live && !writing) return { text: 'Thinking…', live: true, thinking: true };
   const summary = (!live && str(m?.stepsSummary).trim()) || summaryText(steps, thinkingMs);
   if (summary) return { text: summary, live: false };
   return { text: str(last?.title).trim() || 'Used a tool', live: false };
@@ -590,9 +593,12 @@ export function stepLine(step) {
     result ? el('span', { class: 'step-result' }, result) : null,
     step.kind === 'screen' && step.shot ? shotThumb(step) : null);
   const kids = [head];
+  // (Oracle 3.7: nobody was asked about this one, or why Auto left it to the person.)
+  if (step.auto === true) kids.push(el('div', { class: 'step-auto' }, svg('shieldCheck', 14), el('span', {}, 'Allowed by Auto')));
   if (failed && str(step.error).trim()) kids.push(el('div', { class: 'step-error' }, step.error));
   // (Another device gets the same words for the detail and the question of a typing step: once is enough.)
   if (status === 'waiting' && str(step.ask).trim() && str(step.ask).trim() !== str(step.detail).trim()) kids.push(el('div', { class: 'step-ask' }, step.ask));
+  if (status === 'waiting' && str(step.autoWhy).trim()) kids.push(el('div', { class: 'step-ask step-why' }, `Auto is asking because ${step.autoWhy.trim()}.`));
   if (status === 'waiting' && step.kind === 'screen') {
     // On another machine's screen (Oracle 3.3) the person answers here, in the chat; the bar on
     // that machine's own screen works too.

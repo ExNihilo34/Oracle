@@ -47,6 +47,7 @@ from aiohttp import web
 
 from oracle import screen as screen_mod
 from oracle import workfolders as wf
+from oracle.autopilot import Autopilot
 from oracle.config import write_json_atomic
 from oracle.schema import NotFound, UserError
 from oracle.tools import ToolContext, ToolResult, clean_name
@@ -170,6 +171,18 @@ def step_in(obj: Any) -> dict[str, Any]:
     if obj.get("askKind") in ("screen", "pause"):
         out["askKind"] = obj["askKind"]
     return out
+
+
+def paths_asked(tool: str, question: str, args: dict) -> list[str]:
+    """The paths a question of the other machine names, for Auto ([]: not certain, so it asks)."""
+    for start, name in (("Change ", "edit_file"), ("Replace all the text of ", "write_file")):
+        if tool == name and question.startswith(start) and question.endswith("?"):
+            return [question[len(start):-1]]
+    if tool == "move_file":
+        src, dst = args.get("path"), args.get("to")
+        if isinstance(src, str) and isinstance(dst, str) and question == f"Move {src} to {dst}?":
+            return [src, dst]
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -641,7 +654,8 @@ class Reach:
 
     def __init__(self, *, links: Callable[[], Iterable[Any]], asks: wf.Asks, changes_path: Path,
                  shots_dir: Optional[Path] = None, on_change: Callable[[], None] = lambda: None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, auto: Optional[Autopilot] = None) -> None:
+        self.auto = auto  # Oracle 3.7: who answers low-risk folder questions when the person chose Auto
         self._links = links
         self._asks = asks
         self._changes_path = Path(changes_path)
@@ -752,7 +766,8 @@ class Reach:
             link.poke()
             raise ReachError(MSG_UNREACHABLE.format(name=name)) from exc
 
-    async def _follow(self, link: Any, job: str, ctx: ToolContext, *, screen: bool) -> ToolResult:
+    async def _follow(self, link: Any, job: str, ctx: ToolContext, *, screen: bool, tool: str = "",
+                      args: Optional[dict] = None) -> ToolResult:
         """Follow a job on the other machine to its result: its step changes go to the step
         here, its questions to the chat here, the answers back."""
         asking: Optional[asyncio.Task] = None
@@ -779,7 +794,8 @@ class Reach:
                         continue
                     stop_asking()
                     if fields.get("status") == "waiting" and fields.get("askId"):
-                        asking = asyncio.ensure_future(self._ask(link, job, fields, ctx, screen=screen))
+                        asking = asyncio.ensure_future(self._ask(link, job, fields, ctx, screen=screen, tool=tool,
+                                                                 args=args))
                     else:
                         fields.pop("askId", None)
                         fields.pop("askKind", None)
@@ -791,13 +807,27 @@ class Reach:
         finally:
             stop_asking()
 
-    async def _ask(self, link: Any, job: str, fields: dict[str, Any], ctx: ToolContext, *, screen: bool) -> None:
+    async def _ask(self, link: Any, job: str, fields: dict[str, Any], ctx: ToolContext, *, screen: bool,
+                   tool: str = "", args: Optional[dict] = None) -> None:
         """A question of the other machine's, asked in the chat here. A screen question is asked
-        every time; "Allow all in this reply" for a folder holds on both machines."""
+        every time; "Allow all in this reply" for a folder holds on both machines. Auto (Oracle
+        3.7) answers here too, by this machine's setting and only for this one question."""
         ask_id = fields["askId"]
+        verdict = None
+        if not screen and self.auto is not None and self.auto.on:
+            question = str(fields.get("ask") or "")
+            verdict = self.auto.folder(run_id=ctx.run_id, tool=tool, question=question, diff=str(fields.get("diff") or ""),
+                                       paths=paths_asked(tool, question, args or {}), said=ctx.user_texts,
+                                       earlier=ctx.earlier_tools)
         if not screen and self._asks.allowed_all(ctx.run_id):
             answer = "allow-all"
+        elif verdict is not None and verdict.allow:
+            kept = {key: fields[key] for key in ("diff", "detail") if key in fields}
+            ctx.update_step(status="running", auto=True, **kept)
+            answer = "allow"
         else:
+            if verdict is not None:
+                fields = {**fields, "autoWhy": verdict.why}
             if screen:
                 fields = {**fields, "askOnce": True}
             ctx.update_step(**fields)
@@ -805,6 +835,8 @@ class Reach:
                 answer = await self._asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, once=screen, ask_id=ask_id)
             finally:
                 ctx.update_step(status="running")
+            if self.auto is not None:
+                self.auto.answered(ctx.run_id)
             if answer == "timeout":
                 return  # (the other machine stops waiting by itself)
             if answer == "allow" and not screen and self._asks.allowed_all(ctx.run_id):
@@ -835,7 +867,7 @@ class Reach:
                 job = started.get("job")
                 if not (isinstance(job, str) and _JOB_RE.match(job)):
                     raise ReachError(MSG_UNREACHABLE.format(name=name))
-                result = await self._follow(link, job, ctx, screen=False)
+                result = await self._follow(link, job, ctx, screen=False, tool=tool, args=args)
             except ReachError as exc:
                 return ToolResult(exc.message, ok=False, error=exc.message if exc.status else
                                   STEP_UNREACHABLE.format(name=name))

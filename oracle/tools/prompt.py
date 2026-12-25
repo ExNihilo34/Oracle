@@ -127,8 +127,8 @@ _TOOLS_OWN = (
     ("run_python",
      "- run_python runs a short Python program on the user's PC. Use it when an answer must be exact and is easy "
      "to get wrong in your head: arithmetic with large or many numbers, dates, counting, sorting, working through "
-     "data. Only Python's standard library is there. Print every result. The user sees the program and is asked "
-     "before each run. If the user says no, don't try again."),
+     "data. Only Python's standard library is there. Print every result. The user sees the program and may "
+     "be asked before it runs. If the user says no, don't try again."),
     ("set_reminder",
      "- When the user asks to be reminded of something, call set_reminder. Work out the time from the date and "
      "time on the user's newest message, or give in_minutes. A reminder is shown once; it cannot repeat. "
@@ -1208,6 +1208,9 @@ def steps_summary(steps: Sequence[Step], thinking_ms: int) -> str:
     actions = sum(1 for s in steps if s.get("kind") == "screen" and s.get("acted") is True)
     if actions:
         parts.append("1 screen action" if actions == 1 else f"{actions} screen actions")
+    allowed = sum(1 for s in steps if s.get("auto") is True)
+    if allowed:  # (Oracle 3.7: nobody was asked about these)
+        parts.append("Auto allowed 1 action" if allowed == 1 else f"Auto allowed {allowed} actions")
 
     def used(tool: str) -> int:
         return sum(1 for s in steps if s.get("tool") == tool and s.get("status") == "done")

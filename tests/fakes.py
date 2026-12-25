@@ -1237,6 +1237,10 @@ class FakeBackend:
             raise UserError("This question isn't waiting for an answer any more.", 409)
         self.waiting_steps.discard((chat_id, step_id))
 
+    async def set_approvals(self, mode: str) -> dict[str, Any]:
+        self._call("set_approvals", mode)
+        return {"mode": mode}
+
     async def undo_change(self, change_id: str) -> dict[str, Any]:
         self._call("undo_change", change_id)
         if change_id not in self.changes:
@@ -1328,6 +1332,12 @@ class FakeBackend:
         self.locked = False
         self.screen.update(active=False, state="", phase="", ask="")
         self.publish()
+
+    def screen_search_state(self) -> dict[str, bool]:
+        self._call("screen_search_state")
+        return {"web": self._settings.get("webSearch") is True,
+                "enabled": self._settings.get("screenControl") is True,
+                "active": self.locked or bool(self.screen.get("active"))}
 
     async def screen_check(self) -> dict[str, Any]:
         self._call("screen_check")

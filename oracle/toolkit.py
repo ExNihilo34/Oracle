@@ -1062,9 +1062,7 @@ class Toolkit:
         def stop(notice: str) -> None:
             self._screen_stop(chat_id, notice)
 
-        step_extra: dict[str, Any] = {"presence_penalty": 0}
-        if caps.family == "qwen" and not self._changed_sampling(model_id):
-            step_extra.update(SCREEN_QWEN_SAMPLING)  # the vendor's "precise" values (design 2.4)
+        step_extra = self.screen_sampling(model_id, caps)
         plan = RunPlan(tools=[tool], system_text=system_text, persona=persona, notices=notices, n_ctx=n_ctx,
                        budget_ctx=budget.budget_ctx, reserve=budget.reserve, tool_tokens=0,
                        history_tokens=min(budget.history_tokens, screen_mod.HISTORY_TOKENS),
@@ -1079,6 +1077,13 @@ class Toolkit:
         plan.verify = self._verifier(model_id)
         plan.refresh = self._refresher(model_id, n_ctx)
         return plan
+
+    def screen_sampling(self, model_id: str, caps: ModelCaps) -> dict[str, Any]:
+        """Request overrides shared by the pointing test and each live computer step."""
+        extra: dict[str, Any] = {"presence_penalty": 0}
+        if caps.family == "qwen" and not self._changed_sampling(model_id):
+            extra.update(SCREEN_QWEN_SAMPLING)
+        return extra
 
     def _changed_sampling(self, model_id: str) -> bool:
         try:

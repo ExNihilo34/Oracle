@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import itertools
 import json
 import os
+import random
 import socket
 import stat
 import sys
@@ -48,8 +50,6 @@ def _pi_times_2_to(bits: int) -> int:
 
 
 def _probably_prime(n: int, rounds: int) -> bool:
-    import random
-
     d, r = n - 1, 0
     while d % 2 == 0:
         d //= 2
@@ -471,17 +471,19 @@ def fake_rpc_folder(tmp_path: Path) -> Path:
     return folder
 
 
+_PORTS = itertools.count(random.randrange(20_000, 30_000, 2), 2)
+
+
 def two_free_ports() -> int:
-    """A port p where p (the machines API) and p + 1 (the tunnel) are both free."""
-    for _ in range(100):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        if port >= 65535:
-            continue
+    """A port p where p (the machines API) and p + 1 (the tunnel) are both free. Not asked from
+    the system: Windows hands out its ports in order, so the one after p was the very next that
+    any program got, and sometimes that was before the test opened it. These are below the range
+    that Windows, macOS and Linux hand out by themselves, and no two tests get the same."""
+    for port in itertools.islice(_PORTS, 1000):
         try:
-            with socket.socket() as s:
-                s.bind(("127.0.0.1", port + 1))
+            for one in (port, port + 1):
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", one))
         except OSError:
             continue
         return port

@@ -945,6 +945,7 @@ def _seal_reply(chat: Chat, msg: Message, outside: bool) -> None:
                 step["status"] = "stopped"
                 step.pop("ask", None)
                 step.pop("askId", None)
+                step.pop("autoWhy", None)
 
 
 def _recover_pending(chat: Chat) -> bool:

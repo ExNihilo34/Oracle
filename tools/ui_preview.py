@@ -224,10 +224,11 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
     from oracle.gateway.auth import add_security_headers
 
 from oracle import persona as persona_mod  # noqa: E402
+from oracle.autopilot import Autopilot  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.6.0"
-PREVIEW_NEXT_VERSION = "3.6.1"  # the newer release the preview's update check "finds"
+VERSION = "3.6.3"
+PREVIEW_NEXT_VERSION = "3.6.4"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -2428,7 +2429,11 @@ class FolderFake:
         if on[0]["access"] == "edit":
             base = {"id": "s3", "tool": "edit_file", "title": "Changing a file", "detail": where}
             step({**base, "status": "running"})
-            if self.settings.get("folderAsk", "changes") == "changes":
+            if self.autopilot.on:
+                verdict = self.autopilot.folder(run_id=msg["id"], tool="edit_file", question=f"Change {where}?",
+                                                paths=[where], diff=FOLDER_DIFF)
+                base["auto" if verdict.allow else "autoWhy"] = True if verdict.allow else verdict.why
+            if not base.get("auto") and self.settings.get("folderAsk", "changes") == "changes":
                 fut = asyncio.get_running_loop().create_future()
                 fut.ask_id = uuid.uuid4().hex[:16]
                 self.folder_answers[(cid, "s3")] = fut
@@ -2440,6 +2445,7 @@ class FolderFake:
                 finally:
                     self.folder_answers.pop((cid, "s3"), None)
                 allowed = answer in ("allow", "allow-all")
+                base.pop("autoWhy", None)
             if allowed:
                 change = uuid.uuid4().hex[:12]
                 self.folder_changes[change] = {"chatId": cid, "kind": "change", "shown": where}
@@ -2563,6 +2569,15 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
                 if st.get("change") == request.match_info["change"]:
                     st["undone"] = True
         return web.json_response({"ok": True, "change": info})
+
+    @routes.put("/api/approvals")
+    async def set_approvals(request):
+        mode = (await body(request)).get("mode")
+        if mode not in ("ask", "auto"):
+            return err("“mode” must be “ask” or “auto”.")
+        fake.approvals = mode
+        fake.emit()
+        return web.json_response({"mode": mode})
 
     @routes.post("/api/chats/{id}/steps/{step}/answer")
     async def answer_step(request):
@@ -2696,17 +2711,24 @@ class OwnFake:
         if wants_code:
             base = {"id": "s1", "kind": "code", "tool": "run_python", "title": "Running a program",
                     "detail": OWN_CODE.split("\n", 1)[0], "code": OWN_CODE, "askOnce": True}
-            fut = asyncio.get_running_loop().create_future()
-            fut.ask_id = uuid.uuid4().hex[:16]
-            fut.once = True
-            self.folder_answers[(cid, "s1")] = fut
-            step({**base, "status": "waiting", "ask": "Run this program on the PC?", "askId": fut.ask_id})
-            try:
-                answer = await asyncio.wait_for(fut, 600)
-            except asyncio.TimeoutError:
-                answer = "timeout"
-            finally:
-                self.folder_answers.pop((cid, "s1"), None)
+            verdict = self.autopilot.program(run_id=msg["id"], code=OWN_CODE, said=[prompt]) if self.autopilot.on else None
+            if verdict is not None and verdict.allow:
+                base["auto"] = True
+                await asyncio.sleep(0.3)
+                answer = "allow"
+            else:
+                fut = asyncio.get_running_loop().create_future()
+                fut.ask_id = uuid.uuid4().hex[:16]
+                fut.once = True
+                self.folder_answers[(cid, "s1")] = fut
+                step({**base, "status": "waiting", "ask": "Run this program on the PC?", "askId": fut.ask_id,
+                      **({"autoWhy": verdict.why} if verdict is not None else {})})
+                try:
+                    answer = await asyncio.wait_for(fut, 600)
+                except asyncio.TimeoutError:
+                    answer = "timeout"
+                finally:
+                    self.folder_answers.pop((cid, "s1"), None)
             if answer in ("allow", "allow-all"):
                 step({**base, "status": "running"})
                 await asyncio.sleep(0.3)
@@ -3058,7 +3080,10 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.upload_lock = asyncio.Lock()  # one upload at a time for the whole PC, as in the gateway
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
                          "talk", "messages", "council", "context", "folders", "ownTools", "lessons",
-                         "monitor", "reach", "live", "google"]  # see /__preview/features
+                         "monitor", "reach", "live", "google", "approvals"]  # see /__preview/features
+        # Oracle 3.7: Ask or Auto, with the real rules (oracle.autopilot).
+        self.approvals = "ask"
+        self.autopilot = Autopilot(mode=lambda: self.approvals)
         # Oracle 3.3 (oracle.reach): what the paired machines let this one use (/__preview/reach),
         # and the chats switched on for another machine's screen.
         self.reach_shared = False
@@ -3651,6 +3676,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             **({"speech": self.speech_status()} if "talk" in self.features else {}),
             **({"appUpdate": {**self.app_update, "mode": self.settings.get("appUpdates", "auto")}}
                if "appUpdate" in self.features else {}),
+            **({"approvals": {"mode": self.approvals}} if "approvals" in self.features else {}),
             "machines": self.machines_summary(),
             "sync": self.sync_status(),
             **({"reach": self.reach_status()} if "reach" in self.features else {}),
@@ -5804,7 +5830,7 @@ def create_app(fake: Fake) -> web.Application:
     async def features(request):
         """Status.features from now on (an older Oracle: ?list=tools, or ?list= for none)."""
         known = ("tools", "projects", "effort", "screen", "queue", "artifacts", "memory", "threads", "council", "folders",
-                 "ownTools", "lessons", "monitor", "reach", "live", "google")
+                 "ownTools", "lessons", "monitor", "reach", "live", "google", "approvals")
         fake.features = [f for f in request.query.get("list", "").split(",") if f in known]
         fake.emit()
         return web.json_response({"features": fake.features})

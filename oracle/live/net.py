@@ -95,8 +95,8 @@ SERVICES: dict[str, Service] = {s.id: s for s in (
     Service("wikipedia", "Wikipedia", pace=0.2, hourly=240),  # (what a name stands for, and where that is)
     Service("osrm", "OpenStreetMap routing", pace=1.1, hourly=120),
     Service("osrm-demo", "OSRM", pace=1.1, hourly=60),
-    # Buses, trains and ferries. (Its rules ask a program that needs more than 720 a day to get in
-    # touch first: 25 an hour can't come to that.)
+    # Buses, trains and ferries, and the way on foot or by bike that takes no ferry. (Its rules ask
+    # a program that needs more than 720 a day to get in touch first: 25 an hour can't come to that.)
     Service("transitous", "Transitous", pace=1.0, hourly=25),
     # Google Maps, only with the owner's own key (oracle.live.gmaps; it also counts by the month)
     Service("google-maps", "Google Maps", pace=0.1, hourly=120, rest=5 * 60.0),

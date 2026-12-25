@@ -6,6 +6,7 @@ in the chat, because it touches nothing outside Oracle, or asks first.
   ``recall`` looks up what is saved (``oracle.memory``).
 * ``run_python`` runs a short Python program on the PC (``oracle.coderun``). The person sees the
   program and is asked before every run; there is no "always".
+  With Auto on (Oracle 3.7, ``oracle.autopilot``) a plain calculation runs without the question.
 * ``set_reminder``, ``list_reminders`` and ``cancel_reminder`` keep reminders
   (``oracle.reminders``).
 
@@ -35,6 +36,7 @@ from typing import Any
 
 from oracle import chatsearch, coderun, reminders
 from oracle import workfolders as wf
+from oracle.autopilot import Autopilot
 from oracle.schema import UserError
 from oracle.tools import Tool, ToolContext, ToolResult, ToolSpec, clean_name, defang, wrap_untrusted
 
@@ -111,6 +113,7 @@ class OwnKit:
     recall: Callable[[str, int, str], Awaitable[str]] | None = None
     run_code: Callable[[str], Awaitable[coderun.CodeResult]] | None = None
     asks: wf.Asks | None = None
+    auto: Autopilot | None = None  # Oracle 3.7: answers for a plain calculation when the person chose Auto
     reminders: reminders.ReminderStore | None = None
     now: Callable[[], datetime] = datetime.now
     code_seconds: float = coderun.CODE_SECONDS
@@ -324,8 +327,8 @@ class RunPythonTool:
     spec = ToolSpec(
         name="run_python",
         description=("Run a short Python program on the user's PC and get what it prints. Use it for exact "
-                     "calculations, dates, counting, sorting and working through data. The user is asked before "
-                     "every run. Only Python's standard library is there. What another program prints is seen "
+                     "calculations, dates, counting, sorting and working through data. The user may be asked "
+                     "before it runs. Only Python's standard library is there. What another program prints is seen "
                      "only when you capture it (subprocess.run(..., capture_output=True)) and print it."),
         parameters={"type": "object", "properties": {
             "code": {"type": "string",
@@ -358,12 +361,22 @@ class RunPythonTool:
         if hidden:  # (the person must be able to read exactly what they allow)
             return _failed(MSG_CODE_HIDDEN.format(char=hidden), invalid=True, step=STEP_CODE_HIDDEN)
         shown = code[:STEP_CODE_CHARS]
-        ask_id = wf.new_ask_id()
-        ctx.update_step(status="waiting", ask=ASK_CODE, code=shown, askOnce=True, askId=ask_id)
-        try:
-            answer = await kit.asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, once=True, ask_id=ask_id)
-        finally:
-            ctx.update_step(status="running")
+        verdict = None
+        if kit.auto is not None and kit.auto.on:  # (Oracle 3.7: a plain calculation, see oracle.autopilot)
+            verdict = kit.auto.program(run_id=ctx.run_id, code=code, said=ctx.user_texts)
+        if verdict is not None and verdict.allow:
+            ctx.update_step(code=shown, auto=True)
+            answer = "allow"
+        else:
+            ask_id = wf.new_ask_id()
+            why = {"autoWhy": verdict.why} if verdict is not None else {}
+            ctx.update_step(status="waiting", ask=ASK_CODE, code=shown, askOnce=True, askId=ask_id, **why)
+            try:
+                answer = await kit.asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, once=True, ask_id=ask_id)
+            finally:
+                ctx.update_step(status="running")
+            if kit.auto is not None:
+                kit.auto.answered(ctx.run_id)
         if answer == "timeout":
             return ToolResult(text=MSG_CODE_NO_ANSWER, ok=False, refused=True, error=STEP_CODE_NO_ANSWER,
                               step={"code": shown})

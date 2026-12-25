@@ -12,7 +12,8 @@ does. The rules every tool keeps:
   of the change carries ``change`` (its id) and ``diff`` (what changed in a text file).
 * Before an existing file is changed, moved or deleted the person is asked, in the chat, on any
   device (``Asks``), unless the setting ``folderAsk`` is "deletes" (then only deletes ask) or
-  they said "Allow all" in this reply. A delete always asks. No answer in ten minutes is "no".
+  they said "Allow all" in this reply, or Auto may answer (Oracle 3.7, ``oracle.autopilot``). A
+  delete always asks. No answer in ten minutes is "no".
 * What comes out of a file, and every file name, is outside text: it reaches the model only
   inside ``wrap_untrusted("file content", ...)``.
 * File work runs in a worker thread; a document (PDF, Word, Excel, PowerPoint, EPUB) is read
@@ -40,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from oracle import workfolders as wf
+from oracle.autopilot import Autopilot
 from oracle.schema import MAX_STEP_DETAIL
 from oracle.tools import ToolContext, ToolResult, ToolSpec, clean_name, wrap_untrusted
 from oracle.tools.prompt import part_chars
@@ -163,6 +165,9 @@ class FolderKit:
     extract: Callable[[Path, str], Awaitable[Any]] | None = None  # oracle.extract.extract_in_child
     cache: TextCache = field(default_factory=TextCache)
     remote: Callable[[str, str, dict, ToolContext], Awaitable[ToolResult]] | None = None
+    # Oracle 3.7: who answers low-risk questions when the person chose Auto. None for work done for
+    # another of the person's machines: its questions are answered where the chat is.
+    auto: Autopilot | None = None
 
     @property
     def here(self) -> list[dict]:
@@ -261,9 +266,12 @@ class _Routed:
                           summary="; ".join(found) if found else "Nothing found")
 
 
-async def _confirm(kit: FolderKit, ctx: ToolContext, question: str, *, delete: bool = False,
+async def _confirm(kit: FolderKit, ctx: ToolContext, question: str, *, tool: str, paths: Sequence[str],
                    diff: str = "") -> ToolResult | None:
-    """Ask the person (see the module's text). None: go ahead; else the result to return."""
+    """Ask the person (see the module's text), unless Auto may answer (Oracle 3.7,
+    ``oracle.autopilot``). ``paths``: as the person sees them. None: go ahead; else the result
+    to return."""
+    delete = tool == "delete_file"
     if not delete and kit.ask_mode == "deletes":
         return None
     if kit.asks.allowed_all(ctx.run_id):
@@ -272,11 +280,20 @@ async def _confirm(kit: FolderKit, ctx: ToolContext, question: str, *, delete: b
     fields: dict[str, Any] = {"status": "waiting", "ask": question, "askId": ask_id}
     if diff:
         fields["diff"] = diff
+    if kit.auto is not None and kit.auto.on:
+        verdict = kit.auto.folder(run_id=ctx.run_id, tool=tool, question=question, paths=paths, diff=diff,
+                                  said=ctx.user_texts, earlier=ctx.earlier_tools)
+        if verdict.allow:
+            ctx.update_step(auto=True)
+            return None
+        fields["autoWhy"] = verdict.why
     ctx.update_step(**fields)
     try:
         answer = await kit.asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, ask_id=ask_id)
     finally:
         ctx.update_step(status="running")
+    if kit.auto is not None:
+        kit.auto.answered(ctx.run_id)
     if answer == "allow":
         return None
     if answer == "timeout":
@@ -700,7 +717,8 @@ class WriteFileTool(_Routed):
             if not diff:
                 return ToolResult(text=f"{place.shown} already has exactly this text. Nothing was changed.",
                                   summary="No change", step={"detail": _detail(place.shown)})
-            refused = await _confirm(kit, ctx, f"Replace all the text of {place.shown}?", diff=diff)
+            refused = await _confirm(kit, ctx, f"Replace all the text of {place.shown}?", tool="write_file", paths=[place.shown],
+                                     diff=diff)
             if refused is not None:
                 return refused
         return await _apply(kit, ctx, place, text, old, diff, "change" if old is not None else "create")
@@ -792,7 +810,7 @@ class EditFileTool(_Routed):
         if not diff:
             return ToolResult(text="old_text and new_text are the same. Nothing was changed.", summary="No change",
                               step={"detail": _detail(place.shown)})
-        refused = await _confirm(kit, ctx, f"Change {place.shown}?", diff=diff)
+        refused = await _confirm(kit, ctx, f"Change {place.shown}?", tool="edit_file", paths=[place.shown], diff=diff)
         if refused is not None:
             return refused
         result = await _apply(kit, ctx, place, text, old, diff, "change")
@@ -856,7 +874,8 @@ class MoveFileTool(_Routed):
         except wf.FolderError as exc:
             return _failed(exc.message, invalid=exc.invalid)
         what = "the folder " if await asyncio.to_thread(os.path.isdir, src.path) else ""
-        refused = await _confirm(kit, ctx, f"Move {what}{src.shown} to {dst.shown}?")
+        refused = await _confirm(kit, ctx, f"Move {what}{src.shown} to {dst.shown}?", tool="move_file",
+                                 paths=[src.shown, dst.shown])
         if refused is not None:
             return refused
         try:
@@ -923,7 +942,7 @@ class DeleteFileTool(_Routed):
             place, question = await asyncio.to_thread(_delete_check, kit, raw)
         except wf.FolderError as exc:
             return _failed(exc.message, invalid=exc.invalid)
-        refused = await _confirm(kit, ctx, question, delete=True)
+        refused = await _confirm(kit, ctx, question, tool="delete_file", paths=[place.shown])
         if refused is not None:
             return refused
         try:

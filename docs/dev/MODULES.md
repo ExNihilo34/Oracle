@@ -947,11 +947,14 @@ class Fetcher:
     async def get_json(self, service_id, url, **kwargs) -> Any
     def resting(self, service_id) -> bool; def last(self, service_id) -> str; def forget(self) -> None
 # oracle/live/geo.py
-Place(name, lat, lon, locality, region, country, country_code, timezone, kind, postcode, detail, source, instead_of)
+Place(name, lat, lon, locality, region, country, country_code, timezone, kind, postcode, detail, source, instead_of,
+      not_in, others)            # the last two belong to one answer and are not saved; an airport has the kind
+                                 # "airport" and in ``detail`` the terminal that was named with it
 whole(place) -> str              # "region" | "country" | "": what a largest city or capital answers for
 with_article(name) -> str        # "The United States", "Japan"
 class Geo:
     async def geocode(self, text, *, near: Place | None = None, country: str = "") -> Place
+    async def namesakes(self, text, place, near) -> list[Place]    # other towns of the name, nearer to ``near``
     async def reverse(self, lat, lon, *, fallback=False) -> Place
     async def locate_ip(self) -> Place
     async def timezone_of(self, place) -> str
@@ -962,11 +965,25 @@ class Locator:
     def kick(self) -> None                     # look in the background when what is known is old
     async def settle(self, timeout=8.0) -> Place | None
     async def refresh(self, *, force=False) -> dict
+# oracle/live/airports.py (3.6.3; no network) and oracle/live/words.py
+read(words) -> Said | None       # .code of an airport, or the .town whose airport is meant; .rest, .nearest, .terminal...
+coded(words) -> (code, words)    # "Economy Parking, O'Hare Airport (ORD)": "ORD", and the words without it
+at_one(words, lat, lon) -> bool  # a place whose name has an airport's in it, and that stands there: "Hyatt Regency O'Hare"
+around(lat, lon, reach=150.0) -> list[tuple[Airport, float]]   # with the distance; the one most people use first
+listed() -> dict[str, Airport]; drawn(airport, km) -> float
+norm(text) -> str                # words as every table compares them: small letters, no accents, no signs
+# oracle/live/terminals.py (3.6.3; no network)
+told(words) -> Iterator[(before, name, after, clear)]    # the ways to read a terminal out of what was typed, surest first
+pick(spots, airport, town="", wanted="") -> list[Spot]    # the ones passengers go in by; the one that is meant first
+is_terminal(name, wanted) -> bool                 # "Terminal 2E" is part of "Terminal 2", and not of "Terminal 1"
 # oracle/live/weather.py, maps.py, money.py, sports.py, news.py
 WeatherService.weather(place, *, days=5) -> Weather       # now, hours, days, air, alerts
 Maps.nearby(what, centre, *, limit=8) -> Nearby           # spots (nearest first), radius_km, picked, exact, sample, far
-Maps.route(origin, destination, mode="drive") -> Route    # metres, seconds, steps, summary; mode in MODES
+Maps.terminals(airport) -> list[Spot]                     # terminals.pick on what the map has within 6 km
+Maps.route(origin, destination, mode="drive") -> Route    # metres, seconds, steps, via, start_off, end_off; mode in MODES
+Maps.on_land(route, origin, destination) -> Route         # a way with a ferry against one without: Route.other
 plan_of(what) -> Plan | None                              # a kind, a kind narrowed by a word, or a name
+one_of(words) -> tuple[str, str] | None                   # "a bank near Union Station": ("bank", "Union Station")
 Money.rate(base, quote) -> Rate; Money.quote(text) -> Quote; currency_code(words) -> str
 Sports.scores(league, *, day=None) -> Board; Sports.team(words, *, league=None) -> TeamReport
 Sports.standings(league) -> Table; league_for(words) -> League | None
@@ -988,8 +1005,8 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   identifies the PC. `ORACLE_NO_LIVE_INFO` (set to anything) keeps the real network unasked;
   Oracle's own tests set it and give a `Fetcher` a made-up `fetch` (`tests/fakes_live.py`).
 * **Words to a place** (`Geo.geocode`): Open-Meteo's geocoder first (it tells the time zone),
-  then Nominatim, then Photon; "Paris, Texas" and "Austin TX" are read, and a place of the same
-  name near the user wins over a far one of similar size. A postal code of digits gets its town
+  then Nominatim, then Photon; "Paris, Texas" and "Austin TX" are read, and of several towns of a
+  name one near the user can go before a larger one (below). A postal code of digits gets its town
   and time zone from Open-Meteo (which puts every code at its town's centre) and its own point
   from Nominatim's structured search; that point is believed when it lies in the same town or
   within 5 km of its centre, else Zippopotam is asked, else the town's centre stands. The user's
@@ -997,11 +1014,12 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   (Nominatim has a 99999 in Ohio), and a point under the town's own name is believed as far out
   as a town of that size reaches (`_town_reach`). A state, province or UK nation named alone is
   answered by its largest city from a built-in table (75 entries), with `Place.instead_of`
-  naming what was asked; a town of the same name near the user, or a country of that name seen
-  from abroad, wins. A country named alone (a GeoNames `PCL…` row, or one of
+  naming what was asked; a town of the same name in the user's own area, or a country of that
+  name seen from abroad, wins. A country named alone (a GeoNames `PCL…` row, or one of
   `_COUNTRY_ALIASES` such as "USA") is answered by its capital from `_CAPITALS` (235 entries;
   the row marked `PPLC` in that country), again with `instead_of`; a town of 20,000 people or
-  more with the country's name near the user wins (Holland, Michigan). A country without an
+  more with the country's name in the user's own area wins (within 300 km for one of the other
+  names: Holland, Michigan). A country without an
   entry, or whose capital is not found, is the country's own row with `kind="country"`.
   `whole(place)` tells a caller which of these it holds. Open-Meteo sends some fifty lands
   (Aruba, Bermuda, Hong Kong) with two letters and no name; `_UNNAMED` has the names, for the
@@ -1021,6 +1039,79 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   that knows the time zone. Before any of this, `_NICKNAMES` turns "LA", "DC", "Vegas" and a
   few more into names the services know, and `_largest_first` puts an island, a country or a
   part of a big city before a smaller town of exactly the same name.
+* **Several towns of one name** (3.6.3): the rules weigh how strongly a town draws people from
+  where the user is (`_pull`): its people per kilometre of the way, twice that for one in the
+  user's own state, and twice for one in their own country beside a town abroad. `_pick_row`
+  goes by Open-Meteo's order (30 rows, `NAMESAKES`), and `_drawn` puts a near town before the one
+  that leads: the town the user is in; one in their own area that isn't tiny beside it; or one
+  as far out as a town of its size is meant (`_reach`, 100 to 300 km) that draws them more than
+  each of the others (`_outdraws`: seven times as much beside a far larger one or a capital). So
+  "Columbus" is Ohio's from Cincinnati, though Indiana's is nearer. A near pick is taken without
+  asking anybody, unless a sizeable town abroad has the name and draws them nearly as much
+  (`_doubtful`: from Raleigh "Oxford" is not the one in North Carolina).
+* **Which of them a name means** (`Geo._between`, 3.6.3): asked where other towns can be meant just
+  as well (`_rivals`). Wikipedia says which one the name stands for (`_about`); one at home that is
+  about as large goes before it all the same (`_stands_for`). When it stands for none of them,
+  `_at_home_first` puts one in the user's own country before one abroad: a big town in any case, a
+  smaller one when the other isn't seven times as large, or draws them less. (A capital of a million
+  people gives way only to one at least a seventh as large.) Of several at home, the one that is much
+  nearer for its size is meant (`_nearer`: twice as strong a draw, `MUCH_NEARER`). If it is still one
+  abroad, Nominatim's `importance` says whether another is better known (`_best_known`: the Queenstown
+  of New Zealand beside the larger one in South Africa). The towns that are worth a word
+  (`_worth_naming`, `_close_by`) are in `Place.others`, at most three, and `tools.live._place_note`
+  writes the line about them; the seat of a state or region counts twice there (`_weight`: Toledo in
+  Spain beside the larger one in Brazil). So is a town of 20,000 people or more at home when the name
+  stands for something far away abroad (Troy). What the map finds around the user is left out when it
+  is a town that was weighed before and is less well known than the one at home (`_not_outshone`: from
+  Chicago "Bangor" is Maine's, and not the one in Michigan).
+  `tests/test_live_shared_names.py` holds 90 questions of this kind ("Columbus", asked in
+  Cincinnati) about 60 names, with the towns from GeoNames.
+* **One name, two spellings** (3.6.3): Open-Meteo has "St. Petersburg" in Florida and "St Petersburg" in
+  Russia, and neither under the other's spelling, so both are asked (`_rows_named`); "Mt." and
+  "Ft." are written out before anybody is asked (`_in_full`).
+* **Airports** (`Geo._airport`, 3.6.3): no service can say which airport "Chicago airport" or "the
+  airport" means, and to Open-Meteo "Austin airport" is an airstrip in Nevada. So the 750 that
+  airlines fly to are listed by hand in `oracle/live/airports.py`: code, middle of the airfield,
+  millions of passengers a year (roughly), name, and the towns they are the airports of. `read`
+  tells an airport's name from other words ("O'Hare", "JFK Terminal 4", "Heathrow departures"; not
+  "Airport Road" or "Newark"). A town is looked up like any other and its airport chosen from
+  those around it (`_which_airport`): the town's own that draws most people (`drawn`: passengers over
+  the square of the distance), with the others in `Place.others` that draw at least a tenth as many
+  (`WORTH_NAMING`). "The airport" is chosen the same way around the user; a country stands for its
+  largest. An airport that isn't in the list is looked for on the map, near the town (`_on_map`).
+  The point, state and time zone come from Open-Meteo by the code, else from Nominatim, else the
+  list's own point stands (`_airport_place`). To change the list: one line per airport, and
+  `tests/test_live_airports.py` checks every one of them.
+* **What stands at an airport is not the airport** (3.6.3). "Parking at O'Hare airport" and
+  "TWA Hotel, JFK Airport" are looked up as they stand (`_AT_ONE`). "Hilton Austin Airport" can be a
+  hotel's name, and "Disneyland airport" can't (`Said.thing`): so the words without "airport" are
+  looked up first, and when that is a place with "airport" in its name, or the map has one of the
+  whole name, it is meant and not the airport.
+* **An address behind an airport's name** (`airports._in_address`, 3.6.3). It can say the town once
+  more ("Austin airport, Austin, TX") or the one next to it where the airport stands ("Dallas
+  airport, Irving, TX"). Streets, numbers and postal codes are passed over (`words.without_codes`).
+  Words right behind "airport" have to fit by themselves (`_right_behind`): in "O'Hare airport
+  parking, Chicago" the town doesn't make the car park an airport.
+* **A famous airport's name with another state behind it** (3.6.3) is another airport: "Logan airport,
+  Logan, UT". `airports._by_name` leaves the town in `Said` next to the code when the address
+  doesn't settle it. `geo._fits` compares the rest with the airport's towns, state and country (its
+  country alone is not enough when another state is named). If it doesn't fit, `Geo._airport` looks
+  for the airport of that town. Words that are no state and no country (`_says_a_state`) don't take the
+  name away from the famous one: "Athens International Airport, Athens, Attiki". The town is looked
+  up without its postal code, because an airport's own need not be one of its town's.
+* **Two letters are an American state before a country** (`_in_the_state`, 3.6.3): CA is California and
+  Canada, IN Indiana and India. Of the rows that fit, those in the country are dropped. Not for
+  somebody who is there, and for people outside the United States not when the town is more than a
+  hundred times smaller than the one abroad (`TINY_BESIDE`: "London, CA" asked in London). WA is
+  Washington only to Americans, because Western Australia is written so too. "Ontario, CA" is looked
+  for as a town in California before it is taken for the province (`_by_open_meteo`). Several words
+  between two commas may each fit by themselves (`_each`): "Paris, TX 75460 USA".
+* **Three letters** (`Geo._by_letters`, 3.6.3): Open-Meteo finds a city by any code among its
+  other names ("LAX" is Los Angeles, "Goa" Genoa). So three letters that are not simply the
+  pick's name are asked of Wikipedia in capitals and as a name, then of Nominatim (the
+  best-known thing with the letters as its name, short name or `iata` code, where an airport gives way
+  only to something clearly better known: `_lettered`), and last the airport in Open-Meteo's own list
+  next to the city counts. Nine codes that people say for the city itself are in `_NICKNAMES`.
 * **Postal codes of the territories** (`_territory`): a code of Puerto Rico, the US Virgin
   Islands, Guam, American Samoa or the Northern Mariana Islands is a code of the United States
   to Nominatim, and filed under the territory by Open-Meteo and Zippopotam ("pr/00601"). A
@@ -1050,6 +1141,48 @@ def make_live_tools(kit) -> list[Tool]; def units_for(setting, country) -> Units
   joins the one before; a ferry or car train is a step of its own with its own length; runs of
   turns along ways without a name (sidewalks on foot) fold into one line; a long way keeps its
   first and last 3 turns, every crossing and its longest stretches, at most 20 lines.
+* **The ends of a way** (3.6.3): OSRM moves both places to the nearest road, however far that is, and
+  says how far in its `waypoints` (`Route.start_off`, `.end_off`). An end moved by more than 50 km
+  (`OFF_ROAD_M`), or both together by more than half the way (`_joins`), is no way at all: a drive
+  from Dallas to Paris began in Portugal. An end moved by more than 1 km by car, or 400 m on foot
+  or by bike, gets a line in the reply (`SHORT_OF_M`, `_ends_notes`).
+* **To an airport's terminal** (`Maps.terminals`, 3.6.3): the airport's own point is the middle of its
+  airfield, and the nearest road to that can be one behind the runways. The way leads to the
+  terminal that was named, else to the largest one (`Spot.size`, from the box that Nominatim and
+  Photon give around a building), and to one for flights abroad only when there is no other. The
+  reply says which it is, and names the others. Without one on the map the way leads to the
+  airport's point, and the reply says that too.
+* **Which buildings are terminals** (`terminals.pick`, 3.6.3): `aeroway=terminal` within 6 km is also
+  on concourses behind the security check, on buildings for cargo and private planes, and on a
+  terminal and its parts at once. `_said` gives a building the short name people say ("Terminal 5"
+  for "Heathrow Terminal 5", "Terminals 1 and 2" for "Orly 1 et 2", "" for one that is only called
+  like its airport) or drops it. Buildings with the same marks are one terminal, and the one
+  with the plainest name is its main building. 5B and 5C are left out when there is a 5, unless
+  they were asked for. `tests/test_live_terminals.py` holds the real names and points of 15
+  airports; a name that comes out wrong belongs there first.
+* **Which terminal was typed** (`terminals.told`, 3.6.3): "T4", "Terminal 2 West", "international
+  terminal", "the McNamara Terminal at DTW" and "Heathrow departures" can each be taken apart in more
+  than one way. `told` gives the ways one after the other, and `airports.read` takes the one whose
+  rest is an airport and that leaves the fewest words over. So "Delta terminal at LaGuardia" is one,
+  and "Santa Fe bus terminal" isn't. Where it isn't clear at which word the terminal's name begins
+  (`clear`), a single word is no airport: Green is the one of Providence, and "Green Bay terminal" not
+  its Bay Terminal.
+* **To the nearest of many** (`maps.one_of`, `GetDirectionsTool._nearest`, 3.6.3): "the nearest gas
+  station", "a pharmacy near Union Station" and some 300 names of chains (`_CHAINS`) don't go to a
+  geocoder. `Maps.nearby` finds them around the start, or around the place that was named with them,
+  and the way leads to the nearest one. The reply names the next two.
+* **A ferry on the way** (`Maps.on_land`, 3.6.3): the community's router for walkers weighs a boat
+  like a street, and its public profiles don't take `exclude=ferry`. On foot and by bike
+  Transitous is asked for the way without a timetable (`directModes`, an empty `transitModes`), which never
+  takes a boat; by car the same router is asked once more with `alternatives=3`. The way over
+  land is told when it takes at most 20 minutes longer, on foot and by bike also up to an hour
+  longer when it is not more than 2.5 times as long; the other way is in `Route.other`, and the
+  reply has a line about it. Transitous also steps in on foot and by bike when the router doesn't
+  answer. It sends the pieces the map is drawn in, without turns: `read_direct` puts the pieces of
+  a street together and reads the turns off their lines.
+* **No way there** (`tools.live.GetDirectionsTool._to_namesake`, 3.6.3): when no way leads to the
+  place a name stands for, other towns of the name are tried (`Geo.namesakes`, the nearest pair
+  of ends first, two at the most), and the reply says so.
 * **The tools** (`oracle/tools/live.py`) keep the rules of its module text: forgiving input,
   the user's place for a call without one (never a guessed one), everything a service sent
   inside one `wrap_untrusted` block with one closing line of Oracle's own, a source with an

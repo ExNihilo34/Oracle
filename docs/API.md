@@ -66,7 +66,7 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/folders/list` | the names of the PC's folders are shown on the PC only |
 | `POST` / `PATCH /api/chats…` with `"tools": {"screen": true}` | `Screen control can only be switched on at the PC itself.` Switching it off is fine. |
 | `POST /api/web/test` | a live query to every search service |
-| `POST /api/screen/check`, `POST /api/screen/test`, `DELETE /api/screen/shots` | everything about screen control except stopping it |
+| `GET /api/screen/search-state`, `POST /api/screen/check`, `POST /api/screen/test`, `DELETE /api/screen/shots` | local search and screen switches, checks and screenshot deletion |
 | `GET /api/chats/{id}/shots/{run}/{n}.jpg` | screenshots show whatever was on the PC's screen |
 | `POST /api/diagnose` | the test report |
 | `PUT /api/settings` changing `voiceDevice` | where voice typing runs (graphics card or processor) |
@@ -1157,10 +1157,10 @@ definitions take room). The user guide, with every service and what it is sent, 
 | Tool | Step `kind` | What it looks up | Asked of |
 |---|---|---|---|
 | `get_weather` | `"weather"` | The weather now, the next hours and up to 10 days, air quality, and official warnings in the United States. | Open-Meteo, the US National Weather Service |
-| `find_places` | `"places"` | Up to 8 places of a kind ("pharmacy"), of a kind narrowed down ("sushi restaurant") or by name ("Trader Joe's") around a point, nearest first. Of the places found by a name, the ones called exactly that come before the ones that only have the words in their name. | OpenStreetMap's search (Nominatim), Photon |
+| `find_places` | `"places"` | Up to 8 places of a kind ("pharmacy"), of a kind narrowed down ("sushi restaurant") or by name ("Trader Joe's") around a point, nearest first. Of the places found by a name, the ones called exactly that come before the ones that only have the words in their name. "Airports" are the ones with airline flights (3.6.3). | OpenStreetMap's search (Nominatim), Photon; Oracle's own list for airports |
 | `get_news` | `"news"` | Up to 8 headlines about a topic, or the top stories of the user's country or of a section. | Bing News, Google News |
 | `get_time` | `"clock"` | The date and time in a place or a time zone, and the difference to the user's. | Worked out on the PC; the place search for a place |
-| `get_directions` | `"route"` | By public transit (3.6, `mode` `"transit"`, with `depart_at` or `arrive_by`): up to 4 connections with lines, stops and times. Otherwise distance, time and the turns by car, by bike or on foot. A ferry or a car train is told as such; turns along ways without a name are folded into one line; of a long way the start, the end, every crossing and the longest stretches are told. | OSRM (the routers of OpenStreetMap Germany; OSRM's own for a car); Transitous for public transit |
+| `get_directions` | `"route"` | By public transit (3.6, `mode` `"transit"`, with `depart_at` or `arrive_by`): up to 4 connections with lines, stops and times. Otherwise distance, time and the turns by car, by bike or on foot. A ferry or a car train is told as such; turns along ways without a name are folded into one line; of a long way the start, the end, every crossing and the longest stretches are told. The way to an airport ends at its terminal, "the nearest gas station" is the nearest one on the map, and a way that stops short of the place says so (3.6.3). | OSRM (the routers of OpenStreetMap Germany; OSRM's own for a car); Transitous for public transit, and on foot or by bike when OSRM doesn't answer or takes a ferry; Nominatim and Photon for terminals and the nearest of a kind |
 | `convert_currency` | `"money"` | An amount in another currency, cryptocurrencies included. | Frankfurter, ExchangeRate-API, Coinbase, CoinGecko |
 | `get_quote` | `"money"` | The price of a share, fund, index, commodity or cryptocurrency, with the day's change and range. | Yahoo Finance, Coinbase |
 | `get_scores` | `"scores"` | Scores, schedules and standings of a league or a team. | ESPN |
@@ -1440,6 +1440,7 @@ stays unavailable (`Status.screen.available` and the 409 sentences say why).
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/api/screen/stop` | `{}` → `{"ok":true}`, also when nothing runs. Any paired device may stop a run. Never answered 423. |
+| GET | `/api/screen/search-state` | PC only. Returns `{"web":bool,"enabled":bool,"active":bool}` for the web search switch, screen control switch and active screen session on this PC. Available during a run. This read sends no search, changes no settings and returns no chat, window or action details. |
 | POST | `/api/screen/check` | PC only. `{}` → `{"ok":bool,"problems":["..."],"message":"...","scaling":125,"at":"..."}` ("Check this PC"). 409 while a run is active. |
 | POST | `/api/screen/test` | PC only. `{}` → `{"hits":8,"total":9,"coords":"grid","habit":"","secondsPerAnswer":14.2,"tokensPerScreenshot":920,"verdict":"pass","message":"..."}` ("Test this model": `coords` `grid` or `pixels`; `habit` `""`, `pixels` or `swapped`; `verdict` `pass` or `fail`). 409 when no model is loaded, or it can't see pictures or use tools. |
 | GET | `/api/chats/{id}/shots/{run}/{n}.jpg` | PC only, **and** only with the request header `Sec-Fetch-Site: same-origin`, which a page of Oracle sends and a program that is merely handed the address (llama-server fetching a picture) does not. The screenshot the model saw after step `n` (`run`: 12 hex characters; `n`: 1 to 3 digits; `Step.shot` is `"<run>/<n>"`). 403, 404. |

@@ -661,7 +661,7 @@ class Sports:
         trimmed = " ".join(_FILLER.sub(" ", full).split())
         # The words as they are first ("Los Angeles FC"); then without the words that name no
         # team ("the Bears game" is "bears").
-        readings = [_TEAM_ALIASES.get(reading, reading) for reading in dict.fromkeys((full, trimmed)) if reading]
+        readings = [_norm(_TEAM_ALIASES.get(reading, reading)) for reading in dict.fromkeys((full, trimmed)) if reading]
         if not readings:
             return []
         if league is not None:

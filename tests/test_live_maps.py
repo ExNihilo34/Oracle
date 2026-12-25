@@ -5,6 +5,8 @@ in the shape the two map services really send.
 
 from __future__ import annotations
 
+import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -13,7 +15,18 @@ from oracle.live import maps
 from oracle.live.geo import Place
 from oracle.live.maps import Maps, Nearby, Plan, Route, Spot, Step, plan_of
 from oracle.live.net import LiveError
-from tests.fakes_live import FakeNet, fetcher, offline, osm_poi, osrm_route, osrm_step, photon_poi
+from oracle.live.transit import PLAN_URL
+from tests.fakes_live import (
+    FakeNet,
+    direct_way,
+    fetcher,
+    offline,
+    osm_poi,
+    osrm_route,
+    osrm_step,
+    photon_poi,
+    polyline,
+)
 
 HERE = Place(name="Chicago", lat=41.8781, lon=-87.6298, country_code="US")
 WRIGLEY = Place(name="Wrigley Field", lat=41.94841, lon=-87.65533, kind="poi")
@@ -665,6 +678,155 @@ def test_an_address_without_a_street_names_the_part_of_town_and_never_a_bare_num
 
 
 # ---------------------------------------------------------------------------
+# One of many
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("words", "what", "near"), [
+    # The nearest one of a kind, in so many words.
+    ("the nearest gas station", "gas station", ""), ("closest gas station to me", "gas station", ""),
+    ("gas station near me", "gas station", ""), ("bank near me", "bank", ""), ("gas station nearby", "gas station", ""),
+    ("nearest vet", "vet", ""), ("nearest Portillo's", "Portillo's", ""), ("the nearest park", "park", ""),
+    ("gas station near my hotel, please", "gas station", "my hotel, please"),
+    # A kind by itself, or with "a" or "the" before a word that could be a name as well.
+    ("gas station", "gas station", ""), ("Gas Station.", "Gas Station", ""), ("a gas station", "gas station", ""),
+    ("hospital", "hospital", ""), ("the hospital", "hospital", ""), ("the bank", "bank", ""), ("a bar", "bar", ""),
+    ("an ATM", "ATM", ""), ("the station", "station", ""), ("train station", "train station", ""), ("the zoo", "zoo", ""),
+    ("the beach", "beach", ""), ("city hall", "city hall", ""), ("post office", "post office", ""),
+    ("24 hour pharmacy", "24 hour pharmacy", ""), ("a sushi place", "sushi place", ""), ("coffee shop", "coffee shop", ""),
+    ("vegan restaurant", "vegan restaurant", ""), ("urgent care", "urgent care", ""), ("the ER", "ER", ""),
+    ("a pizza", "pizza", ""), ("24/7 bar", "24/7 bar", ""),
+    ("emergency room", "emergency room", ""), ("ev charging station", "ev charging station", ""),
+    # A name that stands on many doors.
+    ("Costco", "Costco", ""), ("costco", "costco", ""), ("Trader Joes", "Trader Joes", ""),
+    ("the closest Starbucks", "Starbucks", ""), ("The Home Depot", "Home Depot", ""), ("7-Eleven", "7-Eleven", ""),
+    ("H-E-B", "H-E-B", ""), ("H&M", "H&M", ""), ("Lowe's", "Lowe's", ""), ("the UPS Store", "UPS Store", ""),
+    ("Walmart Supercenter", "Walmart Supercenter", ""), ("Target store", "Target store", ""),
+    ("Shell gas station", "Shell gas station", ""), ("nearest Costco gas station", "Costco gas station", ""),
+    ("Courtyard by Marriott", "Courtyard by Marriott", ""), ("Tesco", "Tesco", ""),
+    ("the Apple Store", "Apple Store", ""),
+    # Near a place that was named with it.
+    ("gas station near O'Hare", "gas station", "O'Hare"), ("nearest pharmacy to Union Station", "pharmacy", "Union Station"),
+    ("a coffee shop near Wrigley Field", "coffee shop", "Wrigley Field"), ("hotel in Paris", "hotel", "Paris"),
+    ("Costco, Naperville, IL", "Costco", "Naperville, IL"), ("an ATM close to the Eiffel Tower", "ATM", "the Eiffel Tower"),
+    ("Starbucks, 500 W Madison St, Chicago", "Starbucks", "500 W Madison St, Chicago"),
+])
+def test_words_that_ask_for_one_of_many(words: str, what: str, near: str) -> None:
+    assert maps.one_of(words) == (what, near)
+
+
+@pytest.mark.parametrize("words", [
+    # A place with a name of its own, whatever kind of place the name says it is.
+    "Union Station", "Penn Station", "Central Park", "the Field Museum", "Shedd Aquarium", "Lincoln Park Zoo",
+    "The Art Institute of Chicago", "Harvard University", "Boston College", "Library of Congress", "The British Museum",
+    "Hospital for Special Surgery", "Westminster Abbey", "Pier 39", "Mall of America", "Bank of America Tower",
+    # Towns that are called after a kind of place, or like a business.
+    "Bar", "Bath", "Temple", "Temple, Texas", "Park City", "Park Ridge", "Park City, Utah", "Food City", "College Station",
+    "Bar Harbor", "Long Beach", "Golf, Illinois", "Coffeyville", "Marathon", "Burlington", "Enterprise", "La Quinta",
+    "Subway", "Gap", "Bank", "Station", "Beach", "Parks", "New Market", "Big Bar",
+    # Something in a name that stands for something else elsewhere: "nearest pharmacy to Union Station".
+    "Coffee to Go",
+    # Nobody here knows which one is theirs.
+    "my gym", "my hotel", "work",
+    "Chicago", "the Loop", "downtown", "1060 W Addison St, Chicago", "60601", "", "   ", "near me", "- near me",
+])
+def test_a_name_is_no_one_of_many(words: str) -> None:
+    assert maps.one_of(words) is None
+
+
+def test_the_chains_are_written_the_way_they_are_compared() -> None:
+    assert len(maps._CHAINS) > 300 and "" not in maps._CHAINS
+    assert all(name == maps._squeezed(name) for name in maps._CHAINS)
+    assert maps._squeezed("Wendy's") == maps._squeezed("WENDYS") == "wendys"
+
+
+# ---------------------------------------------------------------------------
+# The terminals of an airport
+# ---------------------------------------------------------------------------
+
+FIELD = Place(name="O'Hare International Airport (ORD)", lat=41.98, lon=-87.9, locality="Chicago", kind="airport")
+
+
+def around(km: float, box: tuple[float, float]) -> tuple[float, float, float, float]:
+    """South, north, west and east of a building this far north of the airfield's middle that is
+    so many kilometres long (from north to south) and wide."""
+    lat, high, wide = FIELD.lat + km / 111.2, box[0] / 222.4, box[1] / 222.4 / 0.743
+    return lat - high, lat + high, FIELD.lon - wide, FIELD.lon + wide
+
+
+def hall(name: str, km: float, ref: int, *, box: tuple[float, float] = (0.0, 0.0), **more: Any) -> dict[str, Any]:
+    """A terminal this far north of the airfield's middle, as OpenStreetMap's own search has it."""
+    row = osm_poi(name, FIELD.lat + km / 111.2, FIELD.lon, category="aeroway", sort="terminal", ref=ref, **more)
+    return {**row, "boundingbox": [f"{side:.7f}" for side in around(km, box)]}
+
+
+def photon_hall(name: str, km: float, ref: int, *, box: tuple[float, float] | None = None) -> dict[str, Any]:
+    feature = photon_poi(name, FIELD.lat + km / 111.2, FIELD.lon, key="aeroway", value="terminal", ref=ref)
+    if box is not None:
+        south, north, west, east = around(km, box)
+        feature["properties"]["extent"] = [west, north, east, south]
+    return feature
+
+
+async def halls(web: FakeNet, wanted: str = "") -> list[str]:
+    return [spot.name for spot in await Maps(fetcher(web)).terminals(replace(FIELD, detail=wanted))]
+
+
+async def test_the_terminals_of_an_airport_come_the_largest_first() -> None:
+    web = world(osm=[hall("Terminal 1", 1.3, 1, box=(0.4, 0.2)), hall("Terminal 2", 0.9, 2, box=(0.3, 0.2))],
+                around=[photon_hall("Terminal 5", 1.6, 5, box=(0.5, 0.2)), photon_hall("Terminal 2", 0.92, 22),
+                        photon_hall("Terminal 3", 1.1, 3)])
+    assert await halls(web) == ["Terminal 5", "Terminal 1", "Terminal 2", "Terminal 3"]
+    (osm,), (photon,) = web.to("nominatim.openstreetmap.org"), web.to("photon.komoot.io")
+    assert osm["query"]["q"] == "[aeroway=terminal] 41.980,-87.900"
+    assert {key: photon["query"][key] for key in ("lat", "lon", "radius", "osm_tag")} \
+        == {"lat": "41.98", "lon": "-87.9", "radius": "6", "osm_tag": "aeroway:terminal"}
+
+
+async def test_the_terminal_that_was_named_comes_first() -> None:
+    web = world(osm=[hall("Terminal 2", 0.9, 2, box=(0.4, 0.4)), hall("Terminal 1", 1.3, 1, box=(0.1, 0.1))])
+    assert await halls(web) == ["Terminal 2", "Terminal 1"]
+    assert await halls(web, "Terminal 1") == ["Terminal 1", "Terminal 2"]
+
+
+async def test_a_terminal_of_another_airport_is_left_out() -> None:
+    web = world(osm=[hall("Terminal 1", 5.9, 1), hall("Terminal 2", 6.1, 2)], around=[photon_hall("Terminal 3", 6.2, 3)])
+    assert await halls(web) == ["Terminal 1"]
+
+
+async def test_a_terminal_that_repeats_the_airports_name_or_its_towns() -> None:
+    web = world(osm=[hall("O'Hare International Airport", 0.4, 1)])
+    assert await halls(web) == [""]
+    assert await halls(world(osm=[hall("O'Hare 3", 0.4, 1)])) == ["Terminal 3"]  # (as "Orly 3")
+    assert await halls(world(osm=[hall("Chicago 2", 0.4, 1)])) == ["Terminal 2"]
+    assert await halls(world(osm=[hall("Elsewhere 2", 0.4, 1)])) == []
+
+
+async def test_both_services_tell_how_large_a_building_is() -> None:
+    web = world(osm=[hall("Terminal 1", 0.4, 1, box=(0.5, 0.2))], around=[photon_hall("Terminal 2", 1.4, 2, box=(0.1, 0.4))])
+    first, second = await Maps(fetcher(web)).terminals(FIELD)
+    assert (first.name, second.name) == ("Terminal 1", "Terminal 2")
+    assert (first.size, second.size) == (pytest.approx(10.0, abs=0.1), pytest.approx(4.0, abs=0.1))
+
+
+async def test_the_terminals_when_a_service_does_not_answer() -> None:
+    assert await halls(world(osm=offline, around=[photon_hall("Terminal 3", 1.1, 3)])) == ["Terminal 3"]
+    assert await halls(world(osm=[hall("Terminal 2", 0.9, 2)], around=offline)) == ["Terminal 2"]
+    assert await halls(world(osm=offline, around=offline)) == []
+
+
+@pytest.mark.parametrize(("box", "hectares"), [
+    (["41.98", "41.99", "-87.91", "-87.90"], 92.0), (["41.99", "41.98", "-87.90", "-87.91"], 92.0), ([41.98, 41.98, -87.9, -87.9], 0.0),
+    (None, 0.0), ([], 0.0), (["41.98", "41.99", "-87.91"], 0.0), (["41.98", "41.99", "-87.91", "east"], 0.0),
+    (["41.98", "141.99", "-87.91", "-87.90"], 0.0), (["41.98", "41.99", "-87.91", "-287.90"], 0.0), ("4123", 0.0),
+    (["141.98", "41.99", "-87.91", "-87.90"], 0.0), (["41.98", "41.99", "-287.91", "-87.90"], 0.0),
+    (["nan", "41.99", "-87.91", "-87.90"], 0.0), ([1e999, 41.99, -87.91, -87.9], 0.0),
+])
+def test_the_size_of_a_place(box: object, hectares: float) -> None:
+    assert maps._hectares(box) == pytest.approx(hectares, abs=0.5)
+
+
+# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
@@ -729,12 +891,134 @@ async def test_a_second_router_is_asked_for_a_car_when_the_first_is_down() -> No
     web.on("https://router.project-osrm.org/route/v1/driving/", osrm_route([]))
     route = await Maps(fetcher(web)).route(HERE, WRIGLEY)
     assert (route.service, route.steps) == ("osrm-demo", [])
-    with pytest.raises(LiveError) as caught:  # on foot there is no second one
-        await Maps(fetcher(FakeNet().on("https://routing.openstreetmap.de/", (503, "")))).route(HERE, WRIGLEY, "walk")
+    with pytest.raises(LiveError) as caught:  # (nobody else knows ways by car)
+        await Maps(fetcher(FakeNet().on("https://rout", (503, "")).on(PLAN_URL, direct_way(TO_THE_PARK)))).route(HERE, WRIGLEY)
     assert caught.value.kind == "failed"
     with pytest.raises(LiveError) as caught:
         await Maps(fetcher(FakeNet().on("https://", offline))).route(HERE, WRIGLEY)
     assert caught.value.kind == "offline"
+
+
+def moved(start: Any, end: Any, answer: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The router's answer when it moved the two places this many metres, to the nearest road."""
+    answer = answer or osrm_route([osrm_step("depart", name="Example Road", bearing_after=90)], metres=1_776_600.0)
+    first, last = answer["waypoints"]
+    return {**answer, "waypoints": [{**first, "distance": start}, {**last, "distance": end}]}
+
+
+async def test_a_way_that_begins_on_another_continent_is_none() -> None:
+    """Asked for the way from Dallas to Paris, the router answers "Ok" and a drive from the coast
+    of Portugal, 7,900 km from Dallas. Only the points it moved the two places to tell it."""
+    dallas = Place(name="Dallas", lat=32.7831, lon=-96.8067, country_code="US")
+    paris = Place(name="Paris", lat=48.8534, lon=2.3488, country_code="FR")
+    for start, end, there, back in ((dallas, paris, 7_922_395.1, 38.8), (paris, dallas, 38.8, 7_922_395.1)):
+        web = FakeNet().on("https://routing.openstreetmap.de/routed-car/", moved(there, back))
+        web.on("https://router.project-osrm.org/", osrm_route([]))
+        with pytest.raises(LiveError) as caught:
+            await Maps(fetcher(web)).route(start, end)
+        assert (caught.value.kind, caught.value.service) == ("notfound", "osrm")
+        assert web.hosts() == ["routing.openstreetmap.de"]  # (the second one has the same way of answering)
+    # On foot and by bike nobody else is asked either.
+    web = FakeNet().on("https://routing.openstreetmap.de/", moved(7_922_395.1, 38.8)).on(PLAN_URL, direct_way(TO_THE_PARK))
+    with pytest.raises(LiveError) as caught:
+        await Maps(fetcher(web)).route(dallas, paris, "walk")
+    assert caught.value.kind == "notfound" and web.hosts() == ["routing.openstreetmap.de"]
+
+
+@pytest.mark.parametrize(("start", "end", "leads_there"), [
+    (2.0, 4.0, True), (0.0, 50_000.0, True), (50_000.0, 0.0, True), (0.0, 50_001.0, False), (50_001.0, 0.0, False),
+    (30_000.0, 30_000.0, True),  # (two places in the wild, each a way off the road)
+])
+async def test_how_far_from_a_road_a_place_can_be(start: float, end: float, leads_there: bool) -> None:
+    far = Place(name="Example Peak", lat=45.0, lon=-100.0, country_code="US")
+    web = FakeNet().on("https://routing.openstreetmap.de/", moved(start, end))
+    maps_ = Maps(fetcher(web))
+    if not leads_there:
+        with pytest.raises(LiveError, match="notfound"):
+            await maps_.route(HERE, far)
+        return
+    route = await maps_.route(HERE, far)
+    assert (route.start_off, route.end_off) == (start, end)
+
+
+@pytest.mark.parametrize(("start", "end", "leads_there"), [
+    # (The two places are 8.1 km apart.)
+    (0.0, 2_000.0, True), (1_000.0, 1_000.0, True), (0.0, 4_000.0, True), (2_000.0, 2_000.0, True),
+    (0.0, 4_100.0, False), (2_100.0, 2_000.0, False), (4_100.0, 0.0, False),
+])
+async def test_a_short_way_that_is_mostly_missing_is_none(start: float, end: float, leads_there: bool) -> None:
+    """From an island in the bay to the pier: a hundred metres along the shore are not the way."""
+    web = FakeNet().on("https://routing.openstreetmap.de/", moved(start, end))
+    maps_ = Maps(fetcher(web))
+    if leads_there:
+        assert (await maps_.route(HERE, WRIGLEY)).end_off == end
+    else:
+        with pytest.raises(LiveError, match="notfound"):
+            await maps_.route(HERE, WRIGLEY)
+
+
+@pytest.mark.parametrize(("moved_by", "leads_there"), [(1_000.0, True), (1_001.0, False)])
+async def test_two_places_next_to_each_other_can_both_be_off_the_road(moved_by: float, leads_there: bool) -> None:
+    """From one side of a big park to the other: two kilometres are never too much."""
+    close = Place(name="Next door", lat=HERE.lat + 0.004, lon=HERE.lon)
+    web = FakeNet().on("https://routing.openstreetmap.de/", moved(moved_by, 1_000.0))
+    if leads_there:
+        assert (await Maps(fetcher(web)).route(HERE, close)).start_off == moved_by
+    else:
+        with pytest.raises(LiveError, match="notfound"):
+            await Maps(fetcher(web)).route(HERE, close)
+
+
+@pytest.mark.parametrize("points", [
+    None, "x", {}, [], [{"distance": 7_922_395.1}], [None, None], [{"distance": "far"}, {"distance": None}],
+    [{"distance": -9_000_000}, {"distance": float("nan")}], [{"distance": 1e12}, {"distance": float("inf")}], [{}, 7],
+    {"first": {"distance": 9_000_000}, "last": {"distance": 9_000_000}}])
+async def test_a_router_that_does_not_say_where_the_way_starts_is_believed(points: Any) -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", {**osrm_route([]), "waypoints": points})
+    route = await Maps(fetcher(web)).route(HERE, WRIGLEY)
+    assert (route.start_off, route.end_off, route.metres) == (0.0, 0.0, 9_100.0)
+
+
+def test_the_other_ways_of_an_answer_have_the_same_ends() -> None:
+    answer = moved(120.0, 900.0, osrm_route([], metres=5_000.0))
+    answer["routes"].append({**answer["routes"][0], "distance": 7_000.0})
+    assert [(way.metres, way.start_off, way.end_off) for way in maps.read_routes(answer, "drive")] == [
+        (5_000.0, 120.0, 900.0), (7_000.0, 120.0, 900.0)]
+    # (Points on the way are not its ends.)
+    answer["waypoints"].insert(1, {"distance": 80_000.0})
+    route = maps.read_route(answer, "drive")
+    assert route is not None and (route.start_off, route.end_off) == (120.0, 900.0)
+
+
+TO_THE_PARK = [("South Canal Street", 400.0, 0.0), ("West Example Street", 900.0, 90.0), ("", 300.0, 0.0)]
+
+
+@pytest.mark.parametrize(("mode", "word"), [("walk", "WALK"), ("bike", "BIKE")])
+async def test_the_way_on_foot_or_by_bike_comes_from_transitous_when_the_router_is_down(mode: str, word: str) -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", (503, ""))
+    web.on(PLAN_URL, direct_way(TO_THE_PARK, mode=word, seconds=1_300))
+    route = await Maps(fetcher(web)).route(HERE, WRIGLEY, mode)
+    assert (route.service, route.mode, route.metres, route.seconds, route.other) == ("transitous", mode, 1_600.0, 1_300.0,
+                                                                                     None)
+    assert route.steps == [Step("Head N on South Canal Street", 400.0), Step("Turn right onto West Example Street", 900.0),
+                           Step("", 300.0, kind="paths", turns=1)]
+    (request,) = web.to("api.transitous.org")
+    assert request["query"] == {"fromPlace": "41.87810,-87.62980", "toPlace": "41.94841,-87.65533", "directModes": word,
+                                "transitModes": "", "maxDirectTime": "21600", "numItineraries": "1"}
+    assert request["timeout"] == 12.0
+    # When it has none either, it is the router's trouble that is told.
+    web.on(PLAN_URL, {"direct": [], "itineraries": []})
+    with pytest.raises(LiveError) as caught:
+        await Maps(fetcher(web)).route(HERE, WRIGLEY, mode)
+    assert (caught.value.kind, caught.value.service) == ("failed", "osrm")
+
+
+@pytest.mark.parametrize(("answer", "kind"), [((400, {"code": "NoRoute"}), "notfound"), (offline, "offline")])
+async def test_transitous_is_not_asked_where_it_could_not_help(answer: Any, kind: str) -> None:
+    web = FakeNet().on(PLAN_URL, direct_way(TO_THE_PARK)).on("https://routing.openstreetmap.de/", answer)
+    with pytest.raises(LiveError) as caught:
+        await Maps(fetcher(web)).route(HERE, WRIGLEY, "walk")
+    assert caught.value.kind == kind and web.to("api.transitous.org") == []
 
 
 async def test_no_way_between_two_places_is_said_as_such() -> None:
@@ -955,9 +1239,23 @@ def test_steps_are_put_into_plain_words() -> None:
     None, [], "Ok", {"code": "Ok"}, {"code": "Ok", "routes": []}, {"code": "Ok", "routes": ["fast"]},
     {"code": "Ok", "routes": [{"distance": "far", "duration": 10}]},
     {"code": "Ok", "routes": [{"distance": -5, "duration": 10}]}, {"code": "NoRoute", "routes": [{}]},
+    {"code": "Ok", "routes": [{"distance": 5, "duration": -10}]}, {"code": "Ok", "routes": [{"distance": 5}]},
+    {"code": "Ok", "routes": [{"distance": 4.2e7, "duration": 10}]},  # (more than once around the earth)
+    {"code": "Ok", "routes": [{"distance": 5, "duration": 1.1e7}]},
 ])
 def test_an_answer_without_a_route_is_none(answer: object) -> None:
     assert maps.read_route(answer, "drive") is None
+
+
+def test_a_step_without_a_length_adds_none() -> None:
+    """(Two lengths of a hundred digits and more add up to infinity, which no reply can write.)"""
+    steps = [osrm_step("depart", name="First Street", metres=100.0)]
+    for far in (-50.0, None, 1e308, 1e308, "far", float("nan")):
+        steps += [{**osrm_step("continue", "straight", "First Street"), "distance": far},
+                  {**osrm_step("notification", "straight", "Bay Ferry", mode="ferry"), "distance": far, "duration": far}]
+    route = maps.read_route(osrm_route(steps, metres=100.0, seconds=60.0), "walk")
+    assert route is not None and route.crossings and (route.crossing_metres, route.crossing_seconds) == (0.0, 0.0)
+    assert sum(step.metres for step in route.steps) == 100.0
 
 
 def test_a_route_without_steps_still_has_its_length() -> None:
@@ -966,3 +1264,273 @@ def test_a_route_without_steps_still_has_its_length() -> None:
                                                                 {"steps": ["junk", {"maneuver": {"type": "arrive"}}]}]}]},
                             "walk")
     assert route == Route(mode="walk", metres=7903.9, seconds=697.5)
+
+
+# -- a way without a timetable from Transitous ------------------------------------
+
+def told(pieces: list[tuple[str, float, float]]) -> list[Step]:
+    """The steps of a direct way made of these pieces: (street, metres, direction in degrees)."""
+    route = maps.read_direct(direct_way(pieces), "walk")
+    assert route is not None and sum(step.metres for step in route.steps) == pytest.approx(route.metres)
+    return route.steps
+
+
+def test_a_direct_way_is_told_street_by_street() -> None:
+    """Transitous sends the way in the pieces the map is drawn in, without a word about turns."""
+    route = maps.read_direct(direct_way([
+        ("", 47.0, 0.0),  # (from the door to the street)
+        ("South Canal Street", 60.0, 2.0), ("South Canal Street", 90.0, 358.0),
+        ("West Monroe Street", 152.0, 90.0), ("", 6.0, 0.0), ("South Side Street", 12.0, 0.0), ("", 9.0, 90.0),
+        ("West Monroe Street", 800.0, 91.0),
+        ("East Monroe Drive", 600.0, 88.0),
+        ("Lakefront Trail", 500.0, 20.0), ("Flyover", 240.0, 60.0), ("East Grand Avenue", 280.0, 200.0),
+    ], mode="BIKE", seconds=968), "bike")
+    assert route == Route(mode="bike", metres=2_796.0, seconds=968.0, service="transitous",
+                          via="West Monroe Street, East Monroe Drive, Lakefront Trail", steps=[
+                              Step("Head N on South Canal Street", 197.0),
+                              Step("Turn right onto West Monroe Street", 979.0),
+                              Step("Continue onto East Monroe Drive", 600.0),
+                              Step("Turn left onto Lakefront Trail", 500.0),
+                              Step("Turn slightly right onto Flyover", 240.0),
+                              Step("Turn sharp right onto East Grand Avenue", 280.0)])
+
+
+@pytest.mark.parametrize(("way", "words"), [
+    (0.0, "Continue onto"), (29.0, "Continue onto"), (331.0, "Continue onto"), (31.0, "Turn slightly right onto"),
+    (329.0, "Turn slightly left onto"), (61.0, "Turn right onto"), (299.0, "Turn left onto"), (134.0, "Turn right onto"),
+    (226.0, "Turn left onto"), (136.0, "Turn sharp right onto"), (224.0, "Turn sharp left onto"),
+])
+@pytest.mark.parametrize("before", [0.0, 90.0, 200.0, 350.0])
+def test_the_turns_are_read_off_the_lines(way: float, words: str, before: float) -> None:
+    assert told([("First Street", 300.0, before), ("Second Street", 300.0, (before + way) % 360)])[1] == \
+        Step(f"{words} Second Street", 300.0)
+
+
+def test_paths_without_a_name_are_one_line_with_their_corners() -> None:
+    assert told([("", 30.0, 90.0), ("", 90.0, 91.0), ("", 200.0, 0.0), ("", 200.0, 270.0), ("", 200.0, 280.0),
+                 ("Riverwalk", 127.0, 270.0), ("", 60.0, 180.0), ("", 45.0, 90.0),
+                 ("Riverwalk", 136.0, 90.0), ("", 400.0, 90.0)]) == [
+        Step("Head E", 0.0), Step("", 720.0, kind="paths", turns=2),
+        Step("Continue onto Riverwalk", 127.0), Step("", 105.0, kind="paths", turns=1),
+        Step("Continue onto Riverwalk", 136.0), Step("", 400.0, kind="paths", turns=1)]
+
+
+def test_paths_that_a_street_crosses_are_still_one_line() -> None:
+    """The turn at the end is told from where the last path leads, and the crossing counts as one."""
+    pieces = [("", 100.0, 0.0), ("Example Street", 10.0, 0.0), ("", 200.0, 90.0), ("Second Street", 300.0, 180.0)]
+    assert told(pieces) == [Step("Head N", 0.0), Step("", 310.0, kind="paths", turns=2),
+                            Step("Turn right onto Second Street", 300.0)]
+    route = maps.read_direct(direct_way([*pieces, ("", 90.0, 0.0)]), "walk")
+    assert route is not None and route.unnamed_metres == pytest.approx(400.0)
+
+
+def test_a_kink_at_the_corner_is_not_the_way_a_street_leads() -> None:
+    answer = direct_way([("First Street", 300.0, 0.0), ("Second Street", 300.0, 90.0)])
+    lat, lon = 41.90, -87.63
+    answer["direct"][0]["legs"][0]["steps"][1]["polyline"] = polyline(
+        [(lat, lon), (lat + 0.00005, lon), (lat + 0.00005, lon + 0.0036)])  # (six metres straight on, then east)
+    route = maps.read_direct(answer, "walk")
+    assert route is not None and route.steps[1].text == "Turn right onto Second Street"
+
+
+def test_a_very_long_way_is_read_in_no_time() -> None:
+    """(The line of a street grows with every piece of it: looking back along it must not take
+    longer for that.)"""
+    answer = direct_way([("Example Trail", 25.0, 10.0)] * 12_000, mode="BIKE")
+    began = time.process_time()
+    route = maps.read_direct(answer, "bike")
+    assert route is not None and route.steps == [Step("Head N on Example Trail", pytest.approx(300_000.0))]
+    assert time.process_time() - began < 5.0  # (a quarter of a second, when it does not)
+
+
+def test_what_is_only_crossed_is_not_followed() -> None:
+    """A walk along Southwark Street crosses a side street every hundred metres: on the map each
+    crossing is a few metres without a name, and sometimes a few of the other street."""
+    assert told([("Southwark Street", 152.0, 270.0), ("", 10.0, 270.0), ("Southwark Street", 55.0, 270.0),
+                 ("", 7.0, 270.0), ("Bridge Road", 2.0, 0.0), ("", 17.0, 270.0), ("Bridge Road", 3.0, 0.0),
+                 ("Southwark Street", 56.0, 270.0)]) == [Step("Head W on Southwark Street", 302.0)]
+    # Followed for longer, it is a street of the way (and a longer path is a path).
+    assert [step.text for step in told([("Southwark Street", 152.0, 270.0), ("Bridge Road", 40.0, 0.0),
+                                        ("Southwark Street", 55.0, 270.0), ("", 50.0, 270.0)])] == [
+        "Head W on Southwark Street", "Turn right onto Bridge Road", "Turn left onto Southwark Street", ""]
+
+
+def test_the_names_of_streets_as_the_map_writes_them() -> None:
+    assert [step.text for step in told([("US 31;BL I 196", 300.0, 0.0), ("5;7", 300.0, 0.0),  # (two platforms)
+                                        ("Straße des 17. Juni", 300.0, 90.0), ("13", 300.0, 90.0)])] == [
+        "Head N on US 31 / BL I 196", "", "Turn right onto Straße des 17. Juni", ""]
+
+
+def test_a_long_direct_way_is_summed_up_like_any_other() -> None:
+    route = maps.read_direct(direct_way([(f"Street {at}", 100.0 + at, 90.0 * (at % 2)) for at in range(60)]), "walk")
+    assert route is not None and len(route.steps) <= maps.MAX_LINES and route.more_steps > 30
+    assert [step.text for step in route.steps[:2]] == ["Head N on Street 0", "Turn right onto Street 1"]
+    assert route.via == "" and sum(step.metres for step in route.steps) == pytest.approx(route.metres)
+
+
+def test_a_line_is_read_as_far_as_it_can_be() -> None:
+    known = [(38.5, -120.2), (40.7, -120.95), (43.252, -126.453)]  # (the example in Google's own guide)
+    assert maps._line_of({"points": "_p~iF~ps|U_ulLnnqC_mqNvxq`@", "precision": 5}) == known
+    assert maps._line_of(polyline(known, 7)) == known
+    assert maps._line_of({"points": "_p~iF~ps|U_ulLnnqC_mqNvx", "precision": 5}) == known[:2]  # (cut off)
+    assert maps._line_of({"points": "_p~iF~ps|U_ulL\n", "precision": 5}) == known[:1]
+    assert maps._line_of({"points": "_p~iF~ps|U" + "~" * 500, "precision": 5}) == known[:1]
+    assert maps._line_of(polyline([(10.0, 10.0), (95.0, 10.0), (11.0, 11.0)])) == [(10.0, 10.0)]  # (off the globe)
+    for nothing in (None, "x", {}, {"points": 5, "precision": 6}, {"points": "_p~iF~ps|U"},
+                    {"points": "_p~iF~ps|U", "precision": "5"}, {"points": "", "precision": 6}):
+        assert maps._line_of(nothing) == []
+
+
+@pytest.mark.parametrize("line", [None, 5, {"points": "~~~~", "precision": 6}, polyline([(41.0, -87.0)]),
+                                  polyline([(41.0, -87.0), (41.0, -87.0)])])
+def test_a_way_whose_lines_cannot_be_read_still_has_its_streets(line: object) -> None:
+    answer = direct_way([("First Street", 300.0, 0.0), ("Second Street", 200.0, 90.0), ("", 90.0, 0.0), ("", 20.0, 90.0)])
+    for step in answer["direct"][0]["legs"][0]["steps"]:
+        step["polyline"] = line
+    route = maps.read_direct(answer, "walk")
+    assert route is not None and route.steps == [
+        Step("Start on First Street", 300.0), Step("Continue onto Second Street", 200.0),
+        Step("", 110.0, kind="paths", turns=1)]
+
+
+def test_a_piece_without_a_length_adds_none() -> None:
+    answer = direct_way([("First Street", 300.0, 0.0), *[("First Street", 50.0, 0.0)] * 4, ("Second Street", 200.0, 90.0)])
+    pieces = answer["direct"][0]["legs"][0]["steps"]
+    for piece, far in zip(pieces[1:5], (-50.0, None, 1e308, float("nan")), strict=True):
+        piece["distance"] = far
+    route = maps.read_direct(answer, "walk")
+    assert route is not None and route.steps == [
+        Step("Head N on First Street", 300.0), Step("Turn right onto Second Street", 200.0)]
+
+
+@pytest.mark.parametrize("answer", [
+    None, [], "x", {}, {"direct": None}, {"direct": []}, {"direct": ["walk"]}, {"direct": [{}]},
+    {"direct": [{"duration": 60, "legs": []}]}, {"direct": [{"duration": 60, "legs": "WALK"}]},
+    {"direct": [{"duration": "long", "legs": [{"mode": "WALK", "distance": 100.0, "steps": []}]}]},
+    {"direct": [{"duration": 0, "legs": [{"mode": "WALK", "distance": 100.0, "steps": []}]}]},
+    {"direct": [{"duration": 60, "legs": [{"mode": "WALK", "distance": -100.0, "steps": []}]}]},
+    {"direct": [{"duration": 60, "legs": [{"mode": "WALK", "distance": 1e300, "steps": []}]}]},
+    {"direct": [{"duration": 60, "legs": [{"mode": "CAR", "distance": 100.0, "steps": []}]}]},
+])
+def test_an_answer_without_a_direct_way_is_none(answer: object) -> None:
+    assert maps.read_direct(answer, "walk") is None
+
+
+def test_a_direct_way_without_steps_still_has_its_length() -> None:
+    bare = {"direct": [{"duration": 60, "legs": [{"mode": "WALK", "distance": 100.0, "steps": "none"}, "junk"]}]}
+    assert maps.read_direct(bare, "walk") == Route(mode="walk", metres=100.0, seconds=60.0, service="transitous")
+
+
+# -- a way that takes a ferry, and the one that takes none --------------------------
+
+RIVER_TAXI = "Michigan Avenue - Ogilvie/Union"
+
+
+def by_boat(seconds: float, *, mode: str = "walk", name: str = RIVER_TAXI) -> dict[str, Any]:
+    """The router's answer for a way of 4.5 km, a part of it on a boat."""
+    return osrm_route([osrm_step("depart", name="South Canal Street", bearing_after=0),
+                       osrm_step("notification", "straight", name, 1_642.0, mode="ferry", duration=1_314.0),
+                       osrm_step("turn", "left", "East Grand Avenue", 2_720.0), osrm_step("arrive", metres=0.0)],
+                      metres=4_462.0, seconds=seconds, summary="")
+
+
+async def test_a_walk_goes_on_land_when_that_takes_no_longer_than_the_boat() -> None:
+    """The router for walkers takes a boat as lightly as a street. From Union Station in Chicago to
+    Navy Pier it put people on a river taxi: 60 minutes, where the walk takes 54."""
+    web = FakeNet().on("https://routing.openstreetmap.de/", by_boat(3_570.0))
+    web.on(PLAN_URL, direct_way([("South Canal Street", 900.0, 0.0), ("East Grand Avenue", 2_992.0, 90.0)], seconds=3_251))
+    service = Maps(fetcher(web))
+    boat = await service.route(HERE, WRIGLEY, "walk")
+    assert [step.text for step in boat.crossings] == [RIVER_TAXI] and boat.other is None
+    walk = await service.on_land(boat, HERE, WRIGLEY)
+    assert (walk.service, walk.metres, walk.seconds, walk.crossings) == ("transitous", 3_892.0, 3_251.0, [])
+    assert walk.other == boat and [step.text for step in walk.steps] == [
+        "Head N on South Canal Street", "Turn right onto East Grand Avenue"]
+    (request,) = web.to("api.transitous.org")
+    assert request["query"]["directModes"] == "WALK" and request["query"]["fromPlace"] == "41.87810,-87.62980"
+
+
+@pytest.mark.parametrize(("mode", "boat", "land", "on_land"), [
+    # Up to twenty minutes longer is no longer than waiting for the boat.
+    ("walk", 600.0, 1_800, True), ("bike", 600.0, 1_800, True), ("walk", 600.0, 1_801, False),
+    # Up to an hour longer, when it is not two and a half times as long: walking is what was asked for.
+    ("walk", 1_500.0, 3_750, True), ("walk", 1_500.0, 3_751, False), ("bike", 3_000.0, 6_600, True),
+    ("walk", 3_000.0, 6_601, False),
+    # Amsterdam: five minutes across the water, three hours around it.
+    ("walk", 900.0, 10_611, False),
+])
+async def test_which_of_the_two_ways_is_told(mode: str, boat: float, land: int, on_land: bool) -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", by_boat(boat))
+    web.on(PLAN_URL, direct_way([("Example Road", 5_000.0, 0.0)], mode=mode.upper(), seconds=land))
+    service = Maps(fetcher(web))
+    first = await service.route(HERE, WRIGLEY, mode)
+    route = await service.on_land(first, HERE, WRIGLEY)
+    assert route.other is not None and bool(route.crossings) != on_land and bool(route.other.crossings) == on_land
+    assert {route.seconds, route.other.seconds} == {boat, float(land)}
+
+
+@pytest.mark.parametrize("answer", [{"direct": [], "itineraries": []}, (503, ""), (429, ""), "no JSON", offline])
+async def test_a_way_with_a_ferry_stays_when_nobody_knows_another(answer: Any) -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", by_boat(1_500.0)).on(PLAN_URL, answer)
+    service = Maps(fetcher(web))
+    boat = await service.route(HERE, WRIGLEY, "walk")
+    assert await service.on_land(boat, HERE, WRIGLEY) is boat and boat.other is None
+
+
+async def test_a_way_without_a_ferry_asks_nobody_for_another() -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", osrm_route([osrm_step("depart", name="A")]))
+    service = Maps(fetcher(web))
+    for mode in ("walk", "drive"):
+        route = await service.route(HERE, WRIGLEY, mode)
+        assert await service.on_land(route, HERE, WRIGLEY) is route
+    assert len(web.requests) == 2
+
+
+def with_others(*ways: dict[str, Any]) -> dict[str, Any]:
+    """The router's answer when it was asked for other ways too."""
+    return {"code": "Ok", "routes": [way["routes"][0] for way in ways]}
+
+
+async def test_by_car_the_same_router_is_asked_for_its_other_ways() -> None:
+    around = osrm_route([osrm_step("depart", name="Shore Road")], metres=90_000.0, seconds=5_900.0)
+    longer = osrm_route([osrm_step("depart", name="Hill Road")], metres=99_000.0, seconds=6_900.0)
+    ferry = by_boat(4_600.0, name="Bay Ferry")
+    web = FakeNet().on("https://routing.openstreetmap.de/", ferry)
+    web.on("https://routing.openstreetmap.de/", with_others(ferry, by_boat(5_000.0, name="Night Ferry"), longer, around),
+           alternatives="3")
+    service = Maps(fetcher(web))
+    boat = await service.route(HERE, WRIGLEY)
+    route = await service.on_land(boat, HERE, WRIGLEY)
+    # 22 minutes longer by road: the way with the ferry stays, and the quickest one without goes with it.
+    assert (route.seconds, route.service) == (4_600.0, "osrm") and [step.text for step in route.crossings] == ["Bay Ferry"]
+    assert route.other is not None and (route.other.seconds, route.other.service) == (5_900.0, "osrm")
+    assert web.to("api.transitous.org") == [] and [r["query"].get("alternatives") for r in web.requests] == [None, "3"]
+    # A quarter of an hour longer: nobody wants to wait for a boat for that.
+    web.on("https://routing.openstreetmap.de/", with_others(ferry, osrm_route([osrm_step("depart", name="Shore Road")],
+                                                                              seconds=5_500.0)), alternatives="3")
+    route = await Maps(fetcher(web)).on_land(boat, HERE, WRIGLEY)
+    assert (route.seconds, route.crossings, route.other) == (5_500.0, [], boat)
+
+
+@pytest.mark.parametrize("answer", [
+    (400, {"code": "InvalidOptions", "message": "x"}), (503, ""), {"code": "Ok", "routes": "none"},
+    {"code": "Ok", "routes": ["fast", {}, None]},
+])
+async def test_by_car_the_ferry_stays_when_the_router_gives_no_other_way(answer: Any) -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", by_boat(4_600.0))
+    web.on("https://routing.openstreetmap.de/", answer, alternatives="3")
+    service = Maps(fetcher(web))
+    boat = await service.route(HERE, WRIGLEY)
+    assert await service.on_land(boat, HERE, WRIGLEY) is boat
+    only = FakeNet().on("https://routing.openstreetmap.de/", by_boat(4_600.0))  # (every way takes the ferry)
+    assert await Maps(fetcher(only)).on_land(boat, HERE, WRIGLEY) is boat
+
+
+async def test_the_router_that_answered_is_the_one_that_is_asked_again() -> None:
+    web = FakeNet().on("https://routing.openstreetmap.de/", (503, ""))
+    web.on("https://router.project-osrm.org/", by_boat(4_600.0))
+    web.on("https://router.project-osrm.org/", with_others(osrm_route([osrm_step("depart", name="Shore Road")],
+                                                                      seconds=4_700.0)), alternatives="3")
+    service = Maps(fetcher(web))
+    route = await service.on_land(await service.route(HERE, WRIGLEY), HERE, WRIGLEY)
+    assert (route.service, route.seconds) == ("osrm-demo", 4_700.0) and len(web.requests) == 3

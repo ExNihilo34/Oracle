@@ -221,6 +221,10 @@ def default_settings() -> dict[str, Any]:
         # Folders (Oracle 2.4): what Oracle asks about before the model changes files: "changes"
         # (changing, moving or deleting a file that exists) or "deletes" (only deleting). Only the PC.
         "folderAsk": "changes",
+        # Who answers when a reply asks before a folder change or a program (Oracle 3.7): "ask" (always
+        # the person) or "auto" (oracle.autopilot says yes where little can go wrong, and asks about
+        # the rest). Any paired device may change it, as any may answer the questions themselves.
+        "approvalMode": "ask",
         # Oracle's own tools (Oracle 2.6, oracle.tools.own): every ordinary chat has them.
         "tellTime": True,  # each message tells the model the date and time it was sent
         "chatSearch": True,  # the model can search earlier chats
@@ -311,6 +315,7 @@ CHOICES = _CHOICES = {
     "engineBackend": ("auto", "cuda", "vulkan", "cpu", "hip", "sycl", "custom"),
     "screenConfirm": ("each",),
     "folderAsk": ("changes", "deletes"),
+    "approvalMode": ("ask", "auto"),
     "rainStrength": ("quiet", "full"),
     "voiceQuality": VOICE_QUALITIES,
     "voiceLanguage": VOICE_LANGUAGES,

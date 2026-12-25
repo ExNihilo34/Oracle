@@ -728,6 +728,7 @@ class _Run:
             step["acted"] = True
         step.pop("ask", None)
         step.pop("askId", None)
+        step.pop("autoWhy", None)
         for field, value in (result.step or {}).items():
             if field not in ("id", "status"):
                 step[field] = value
@@ -842,6 +843,7 @@ class _Run:
             self.timer.resume()
             step.pop("ask", None)
             step.pop("askId", None)
+            step.pop("autoWhy", None)
         self.sink.step(dict(step))
 
     async def _verify(self, text: str) -> str:

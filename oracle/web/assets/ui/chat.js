@@ -11,6 +11,7 @@ import { state, set, on, notify, navigate } from './store.js';
 import { openMenu, openPopover, confirmDialog } from './overlay.js';
 import { toast } from './toasts.js';
 import { createComposer, modelInfo } from './composer.js';
+import { thinkingLine } from './thinkingline.js';
 import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workLabel, summaryParts, stepLine, sourceList,
   sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon, asksOnStep } from './steps.js';
 import { webState, newChatTools, resetDraftTools } from './toolsmenu.js';
@@ -767,7 +768,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const modelEl = h('div', { class: 'msg-model', hidden: true });
     const thinkLabel = h('span', { class: 'thinking-label' });
     const thinkIcon = h('span', { class: 'thinking-icon', hidden: true });
-    const thinkToggle = h('button', { type: 'button', class: 'thinking-toggle', 'aria-expanded': 'false' }, thinkIcon, thinkLabel, icon('chevronRight', 14, 'chev'));
+    // While it is live: the blinking ring, the changing words and the time (ui/thinkingline.js).
+    const readout = thinkingLine({ text: thinkLabel, still: reducedMotion });
+    const thinkToggle = h('button', { type: 'button', class: 'thinking-toggle', 'aria-expanded': 'false' }, readout.glyph, thinkIcon, thinkLabel, readout.time, icon('chevronRight', 14, 'chev'));
     const thinkBody = h('div', { class: 'thinking-body md', hidden: true });
     // A reply that used tools: the same row, opened to one timeline (thinking, step, thinking, ...).
     const workBody = h('div', { class: 'work-body', hidden: true });
@@ -792,7 +795,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const council = councilCard();
     const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, council.el, thinking, body, sources, notes, notice, actions);
     const node = {
-      el, role: 'assistant', modelEl, council, thinking, thinkToggle, thinkIcon, thinkLabel, thinkBody, workBody, body, dot, sources, notes, notice, actions,
+      el, role: 'assistant', modelEl, council, thinking, thinkToggle, thinkIcon, thinkLabel, readout, thinkBody, workBody, body, dot, sources, notes, notice, actions,
       versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, time, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
     };
     thinkToggle.addEventListener('click', () => {
@@ -918,7 +921,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const thinkMs = (m) => m.stats?.thinkingMs || (m._thinkStart && m._thinkEnd ? m._thinkEnd - m._thinkStart : 0);
 
   function thinkingText(m) {
-    if (m.pending && !m.content) return { text: 'Thinking…', live: true };
+    if (m.pending && !m.content) return { text: 'Thinking…', live: true, thinking: true };
     const ms = thinkMs(m);
     if (ms) return { text: `Thought for ${Math.max(1, Math.round(ms / 1000))} s`, live: false };
     return { text: 'Thought for a few seconds', live: false };
@@ -973,7 +976,15 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         i ? h('span', { class: 'sep', 'aria-hidden': 'true' }, ' ·') : null,
         i ? ' ' : null,
         h('span', { class: p.failed ? 'phrase is-failed' : 'phrase' }, p.text)]).filter(Boolean));
-    } else node.thinkLabel.textContent = label.text;
+    } else if (!label.live) node.thinkLabel.textContent = label.text;
+    if (label.live) {
+      node.readout.start(node.msg);
+      node.readout.show(label.thinking ? '' : label.text, { timed: !label.waiting });
+      node.thinkToggle.setAttribute('aria-label', label.text); // (not every letter of every word)
+    } else {
+      node.readout.stop();
+      node.thinkToggle.removeAttribute('aria-label');
+    }
     // A reply without tools keeps the Thinking row as it was (no icon in front).
     node.thinkIcon.hidden = !tools;
     if (tools) {
@@ -1127,8 +1138,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         node.md = null;
         const loading = modelInfo().state === 'loading';
         node.body.classList.remove('is-plain');
-        node.body.replaceChildren(h('div', { class: 'msg-pending-dots' }, h('span', { class: 'stream-dot' }),
-          loading && !hasThinking ? h('span', { class: 'msg-waiting' }, `Waiting for ${modelInfo().name} to finish loading…`) : null));
+        const line = loading && !hasThinking ? null : thinkingLine({ text: h('span', { class: 'thinking-label is-live', 'aria-hidden': 'true' }), still: reducedMotion });
+        node.body.replaceChildren(h('div', { class: 'msg-pending-dots' }, line ? [line.glyph, line.text, line.time, h('span', { class: 'sr-only' }, 'Thinking…')]
+          : [h('span', { class: 'stream-dot' }), h('span', { class: 'msg-waiting' }, `Waiting for ${modelInfo().name} to finish loading…`)]));
+        if (line) {
+          line.start(m);
+          line.show('');
+        }
         node.body.hidden = hasThinking || tools || deliberating;
       }
     } else if (L.wait || L.body !== content || L.live !== live) {
