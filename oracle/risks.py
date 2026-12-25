@@ -14,8 +14,8 @@ These are rules about text, not a sandbox. They catch what a well-meaning model 
 the common ways a bad instruction in a web page would try to use one. A command that is written to
 get past them can; that is why "Ask" stays the setting a new Oracle starts with.
 
-``command`` also reads the scripts a command starts (``python bot.py``): what ``bot.py`` does counts
-as much as the line that starts it. Nothing here logs a command, a path or a file's text.
+``command`` also reads what a command starts (``oracle.starts``): what ``bot.py`` does counts as much
+as the line that starts it. Nothing here logs a command, a path or a file's text.
 """
 
 from __future__ import annotations
@@ -26,7 +26,8 @@ import os
 import re
 import sys
 from collections.abc import Iterable, Sequence
-from pathlib import Path
+
+from oracle import starts
 
 # The risk -> how the question explains itself ("Oracle is asking because ..."). The word travels
 # between two machines (``oracle.reach``); a machine that doesn't know a word asks.
@@ -325,99 +326,38 @@ def _shell(text: str) -> str:
 
 # -- the scripts a command starts -------------------------------------------------------------
 
-_SHELL_SCRIPTS = frozenset({".bat", ".cmd", ".ps1", ".psm1", ".sh", ".bash", ".zsh", ".command"})
-_PYTHON = frozenset({".py", ".pyw"})
-_OTHER_SCRIPTS = frozenset({".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php", ".lua", ".vbs"})
-_SETTINGS = frozenset({".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".conf"})
-MAX_FILES = 24
-MAX_FILE_BYTES = 256 * 1024
-_NAMED = re.compile(r"\"([^\"\n]{1,300})\"|'([^'\n]{1,300})'|([^\s\"'|;&<>()]{1,300})")
-_CD = re.compile(r"\b(?:cd|chdir|pushd|set-location|sl)\s+(?:/d\s+)?(?:\"([^\"\n]+)\"|'([^'\n]+)'|([^\s\"'|;&<>()]+))", re.I)
-_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import|import[ \t]+([\w., \t]+))", re.M)
+# A program inside the line: ``python -c "..."``, ``python - <<EOF ...`` and ``@'...'@ | python -``.
+_PY = r"\b(?:python[\d.]*w?|py|pyw)(?:\.exe)?\b"
+_INLINE = re.compile(_PY + r"[\"']?(?:\s+-[A-Za-bd-z]\w*)*\s+-\w*c\s+(?:\"((?:[^\"\\]|\\.)*)\"|'([^']*)')", re.I)
+_HEREDOC = re.compile(_PY + r"[^\n<]*<<-?\s*[\"']?(\w+)[\"']?[^\n]*\n(.*?)\n\s*\1\b", re.I | re.S)
+_HERE_STRING = re.compile(r"@([\"'])\n(.*?)\n\1@\s*\|\s*(?:&\s*)?[\"']?[^\n|]*?" + _PY, re.I | re.S)
 
 
-def _read(path: Path) -> str:
-    try:
-        with path.open("rb") as f:
-            data = f.read(MAX_FILE_BYTES)
-    except OSError:
-        return ""
-    text = data.decode("utf-16", "replace") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else data.decode("utf-8", "replace")
-    return "\n".join(line[:2_000] for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+def _inline(text: str) -> list[str]:
+    return [a.replace('\\"', '"') or b for a, b in _INLINE.findall(text)] + \
+        [code for pattern in (_HEREDOC, _HERE_STRING) for _mark, code in pattern.findall(text)]
 
 
-def _place(base: Path, name: str) -> Path | None:
-    """The path a command line means. (Never one on the network: looking there tells that machine
-    who is looking, before the person was asked.)"""
-    name = os.path.expandvars(os.path.expanduser(name)).replace("\\", "/")
-    return None if name.startswith("//") else base / name
-
-
-def _file(base: Path, name: str) -> Path | None:
-    try:
-        path = _place(base, name)
-        return path if path is not None and path.is_file() else None
-    except (OSError, ValueError, RuntimeError):
-        return None
-
-
-def _named_files(text: str, bases: Sequence[Path]) -> list[Path]:
-    """The scripts and settings files that a command line names and that are there."""
-    names = [a or b or c for a, b, c in _NAMED.findall(text)]
-    names += [f"{m.replace('.', '/')}{end}" for m in re.findall(r"\s-m\s+([\w.]+)", text) for end in (".py", "/__main__.py")]
-    if re.search(r"\b(?:npm|yarn|pnpm|bun)\b", text):
-        names.append("package.json")
-    if re.search(r"\bmake\b", text):
-        names.append("Makefile")
-    found = []
-    for name in names:
-        ending = os.path.splitext(name)[1].lower()
-        if ending in _SHELL_SCRIPTS | _PYTHON | _OTHER_SCRIPTS | _SETTINGS or name == "Makefile":
-            found += [path for base in bases if (path := _file(base, name.lstrip("&@"))) is not None]
-    return found
-
-
-def _imports(text: str, folder_: Path) -> list[Path]:
-    found = []
-    for source, plain in _IMPORT.findall(text):
-        for name in [source] if source else [part.split()[0] for part in plain.split(",") if part.split()]:
-            stem = name.lstrip(".").replace(".", "/")
-            if stem:
-                found += [path for end in (".py", "/__init__.py") if (path := _file(folder_, stem + end)) is not None]
-    return found
-
-
-def _scripts(text: str, folder_: str, listed: Sequence[str]) -> str:
-    """The risk of what the scripts do that ``text`` starts. A script it names counts in full; what
-    that one imports, and settings files, only for money (nearly every program deletes a file)."""
-    if folder_.replace("\\", "/").startswith("//"):
-        return ""
-    bases = [Path(folder_ or ".")]
-    for a, b, c in _CD.findall(text):
-        target = _place(bases[-1], a or b or c)
-        if target is not None:
-            bases.append(target)
-    todo = [(path, True) for path in _named_files(text, bases)]
-    seen: set[str] = set()
+def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = False) -> str:
+    """The risk of what ``text`` starts (``oracle.starts``). A script it names counts in full; what
+    that one imports, settings, and what lies with a program that can't be read, only for money and
+    the person's list (nearly every program deletes a file)."""
     risk = ""
-    while todo and len(seen) < MAX_FILES:
-        path, full = todo.pop(0)
-        if str(path) in seen:
-            continue
-        seen.add(str(path))
-        body, ending = _read(path), path.suffix.lower()
-        if is_listed([path.name], listed):
+    for found in starts.walk(text, folder_, python=python):
+        name = found.path.name
+        if is_listed([name if found.full else str(found.path)], listed):
             return "listed"
-        if is_money(body) or is_money(path.name):
+        if is_money(found.text) or is_money(name) or is_money(name.replace("_", " ")):
             return "money"
-        if ending in _PYTHON:
-            risk = risk or (_python(body) if full else "")
-            todo += [(p, False) for p in _imports(body, path.parent)]
-        elif ending in _SHELL_SCRIPTS:
-            risk = risk or (_shell(body) if full else "")
-            todo += [(p, full) for p in _named_files(body, [path.parent, bases[0]])]
-        elif ending in _OTHER_SCRIPTS and full and _NODE_RISK.search(body):
-            risk = risk or "delete"
+        if not found.full or risk:
+            continue
+        ending = found.path.suffix.lower()
+        if ending in starts.PYTHON:
+            risk = _python(found.text)
+        elif ending in starts.SHELL:
+            risk = _shell(found.text)
+        elif ending in starts.OTHER and _NODE_RISK.search(found.text):
+            risk = "delete"
     return risk
 
 
@@ -430,7 +370,12 @@ def command(text: str, folder_: str = "", *, listed: Sequence[str] = (), read: b
         return "listed"
     if is_money(text) or is_money(folder_):
         return "money"
-    inside = _scripts(text, folder_, listed) if read else ""
+    inside = ""
+    for code in _inline(text):
+        inside = inside or program(code, folder_, listed=listed, read=read)
+    if read and inside not in ALWAYS:
+        started = _scripts(text, folder_, listed)
+        inside = started if started in ALWAYS else inside or started
     return inside if inside in ALWAYS else _shell(text) or inside
 
 
@@ -482,16 +427,16 @@ def _strings(code: str) -> list[str]:
     return out
 
 
-def program(code: str, folder_: str = "", *, listed: Sequence[str] = ()) -> str:
+def program(code: str, folder_: str = "", *, listed: Sequence[str] = (), read: bool = True) -> str:
     """A program for ``run_python``. A plain calculation is ordinary whatever it is about: it
-    touches nothing."""
+    touches nothing. ``read``: as for ``command``."""
     if is_calculation(code):
         return ""
     if is_listed([code], listed):
         return "listed"
     if is_money(code):
         return "money"
-    inside = _scripts("\n".join(_strings(code)), folder_, listed) if _STARTS_PROGRAMS.search(code) else ""
+    inside = _scripts(code, folder_, listed, python=True) if read else ""
     return inside if inside in ALWAYS else _python(code) or inside
 
 
