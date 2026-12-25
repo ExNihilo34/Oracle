@@ -313,7 +313,7 @@ public partial class MainWindow
                     if (follow && spoken == null) Draft.Focus();
                     // Stay with the chat: the next message goes out by itself, and a reply that
                     // waits for an answer is still there after the connection comes back.
-                    if (chat.ServiceId is { Length: > 0 } id && (completedSafely && nextExpected && !run.IsCancellationRequested || lost))
+                    if (chat.ServiceId is { Length: > 0 } id && (completedSafely && (nextExpected || chat.Turns.LastOrDefault() is { InProgress: true }) && !run.IsCancellationRequested || lost))
                         FollowNext(chat, id);
                 }
                 await RefreshIndex(quiet: true);

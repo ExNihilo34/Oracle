@@ -615,6 +615,25 @@ static partial class Tests
             await api.Stop(chat, default);
             Verify(requests.Last() == ("POST", path + "/stop", "{}"), "stop exact conversation");
         }
+        // A message waited, so another reply has begun when this one is complete.
+        bool sentOne = false;
+        using (var api = Client((verb, route, _) => (verb, route) switch
+        {
+            ("GET", path) => Reply(!sentOne ? Empty() : Json(new
+            {
+                id = chat, generating = true, messages = new object[] {
+                    new { role = "user", id = "user01", content = "Question" }, new { role = "assistant", id = "reply01", content = "Done" },
+                    new { role = "user", id = "user02", content = "From the phone" }, new { role = "assistant", id = "reply02", content = "", pending = true } }
+            })),
+            ("POST", path + "/send") => (sentOne = true) ? Reply(ack) : throw new Exception("Unplanned"),
+            _ => throw new Exception("Unplanned route")
+        }))
+        {
+            var changes = new List<OracleChat>();
+            var result = await api.Send(chat, "Question", false, false, changes.Add, default);
+            Verify(changes[0].Reply == null && !result.Pending && result.Reply is { Text: "Done" } && result.Turns.Last() is { InProgress: true, Text: "" }, "the reply to this message, not the one that has begun after it");
+            Verify((await api.Chat(chat, default)).Reply is { InProgress: true }, "a chat that is only shown: its last reply");
+        }
         foreach (bool screen in new[] { true, false })
         {
             int sends = 0, patches = 0;

@@ -32,6 +32,9 @@ internal static class VoiceWorkflow
         internal int Opened, Installs, Stops;
         internal string Text = "";
         internal bool Pending, Asks, Spoken;
+        // Another device's message: its reply starts the moment the one before it ends.
+        internal string? Phone;
+        internal bool PhonePending;
         internal string State = "ready";
         static HttpResponseMessage Json(object payload) => new(HttpStatusCode.OK) { Content = JsonContent.Create(payload) };
         internal static object Part(string state) => new { enabled = state != "off", state = state == "off" ? "ready" : state, progress = .4, downloadMB = 334, message = "" };
@@ -52,7 +55,13 @@ internal static class VoiceWorkflow
                 messages.Add(new { id = "a" + i, role = "assistant", content = last ? Text : "Earlier.", pending = last && Pending,
                     steps = last && Asks ? new[] { new { kind = "code", status = "waiting" } } : null });
             }
-            return new { id = Chat, title = "Tides", projectId = "", generating = Pending, messages, tools = new { screen = false, web = false } };
+            bool next = Phone != null && !Pending;
+            if (next)
+            {
+                messages.Add(new { id = "u99", role = "user", content = "From the phone" });
+                messages.Add(new { id = "a99", role = "assistant", content = Phone, pending = PhonePending });
+            }
+            return new { id = Chat, title = "Tides", projectId = "", generating = Pending || next && PhonePending, messages, tools = new { screen = false, web = false } };
         }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
@@ -240,6 +249,23 @@ internal static class VoiceWorkflow
             sound.Hold.TrySetResult(); sound.Hold = null;
             await Until(() => talk.Now == Talk.Phase.Listening, "it listens again");
             Check(sound.Played.SequenceEqual(["High tide is at noon.", "Low tide is at six.", "Enjoy."]), "every sentence once, no code: " + string.Join(" | ", sound.Played));
+
+            // A message from the phone waited. Its reply has started, still empty, when this one is complete.
+            sound.Played.Clear();
+            await Until(() => !Get<bool>("sharedPending") && Get<object?>("operation") == null, "ready for the next turn");
+            await microphone.Hear(true, .8);
+            await microphone.Hear(false, 1.6);
+            await Until(() => http.Sent.Count == 2, "the next turn is sent");
+            http.Phone = ""; http.PhonePending = true;
+            http.Text = "The next low tide is tomorrow. Take your boots.";
+            http.Pending = false;
+            await Until(() => sound.Played.Count >= 2, "the whole answer is spoken, also when another reply has begun");
+            await Until(() => talk.Now == Talk.Phase.Listening, "and it listens again after that");
+            Check(sound.Played.SequenceEqual(["The next low tide is tomorrow.", "Take your boots."]), "the answer to what was said: " + string.Join(" | ", sound.Played));
+            await Until(() => Get<bool>("sharedPending"), "the phone's reply is followed");
+            http.Phone = "Hello, phone. This one is for you. Goodbye."; http.PhonePending = false;
+            await Until(() => !Get<bool>("sharedPending"), "and shown to its end");
+            Check(sound.Played.Count == 2, "but not read aloud here");
             Check((bool)Call("VoiceKey", Key.Escape, ModifierKeys.None, false)! && microphone.Closed && Get<Talk?>("talk") == null &&
                 w.VoiceBar.Visibility == Visibility.Collapsed && w.TalkButton.IsEnabled, "Esc ends it and closes the microphone");
 

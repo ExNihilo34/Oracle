@@ -53,7 +53,7 @@ static partial class Tests
                     return true;
                 case "sent":
                     var done = await sending!;
-                    return new { done.Turns[^1].Text, done.Pending, done.Status, Previews = previews.Count };
+                    return new { done.Reply!.Text, done.Pending, done.Status, Previews = previews.Count };
                 case "wait": // until something needs the person, or the reply is complete
                     while (true)
                     {

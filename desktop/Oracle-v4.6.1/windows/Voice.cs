@@ -314,7 +314,7 @@ public partial class MainWindow : ITalkChat
     // The reply on the screen, also for a conversation.
     void HearReply(OracleChat snapshot)
     {
-        if (talk == null || talkChatOf != current || current.Turns.LastOrDefault() is not { Role: "assistant" } reply) return;
+        if (talk == null || talkChatOf != current || snapshot.Reply is not { } reply) return;
         talk.Reply(reply.Text, !snapshot.Pending, reply.Reason);
     }
 

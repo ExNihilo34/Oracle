@@ -24,6 +24,9 @@ internal sealed record OracleChat(string Id, string Title, string ProjectId, Tur
     public int Folders { get; init; }
     public string Effort { get; init; } = "auto";
     public string Council { get; init; } = "off";
+    // The reply to the message this app sent. Another reply may already have begun after it.
+    public Turn? Answer { get; init; }
+    internal Turn? Reply => Answer ?? (Turns.LastOrDefault() is { Role: "assistant" } last ? last : null);
 }
 
 internal sealed partial class OracleChats : IDisposable
@@ -377,6 +380,7 @@ internal sealed partial class OracleChats : IDisposable
         var turns = new List<Turn>();
         bool pending = Flag(root, "generating"), matched = false;
         string status = "", priorUser = "";
+        Turn? asked = null;
         foreach (var row in Rows(root.GetProperty("messages"), 20000))
         {
             string role = Text(row, "role");
@@ -388,7 +392,7 @@ internal sealed partial class OracleChats : IDisposable
             if (answer != null && !target) continue;
             matched = true;
             bool writing = Flag(row, "pending");
-            if (target) pending = writing;
+            if (target) { pending = writing; asked = turns[^1]; }
             else pending |= writing;
             status = Text(row, "error") switch
             {
@@ -405,6 +409,7 @@ internal sealed partial class OracleChats : IDisposable
         var chat = new OracleChat(id, Label(root, "title", 500, "New chat"), ProjectId(root), turns.ToArray(),
             tools && Flag(settings, "web"), tools && Flag(settings, "screen"), pending, status)
         {
+            Answer = asked,
             Waiting = WaitingIn(root),
             Effort = ThinkingLevels.Read(root),
             Council = CouncilStyles.Read(root),

@@ -242,7 +242,8 @@ async def test_the_next_message_waits_its_turn(make_app, tmp_path, linked):
         assert [m["Text"] for m in await windows("take-back", chat)] == ["Second next"]
         assert await windows("answer", chat, "allow")
         done = await windows("sent")
-        assert done["Text"] and not done["Status"]
+        # This message's own reply, also when the next one has already begun.
+        assert "391" in done["Text"] and not done["Status"], done
         for _ in range(200):
             read = await windows("read", chat)
             if len(read["Texts"]) == 4 and not read["Pending"]:
