@@ -33,6 +33,7 @@ from oracle import starts
 # between two machines (``oracle.reach``); a machine that doesn't know a word asks.
 WHY = {
     "money": "it may affect trading, real money or live mode",
+    "hidden": "it can't rule out that this starts a trading program",
     "listed": "it touches something on your “Always ask about” list",
     "secret": "it may reach passwords or keys",
     "fetched": "it runs something straight from the internet",
@@ -49,7 +50,8 @@ WHY = {
 }
 UNKNOWN = "Oracle can't tell what it does"
 # Asked about in every mode, also when the person chose not to be asked: only they decide these.
-ALWAYS = frozenset({"money", "listed"})
+# ("hidden": a program is started that nobody can look into, so it could be a trading one.)
+ALWAYS = frozenset({"money", "listed", "hidden"})
 
 MAX_LISTED = 40
 MAX_LIST_CHARS = 1_000
@@ -100,10 +102,20 @@ _MONEY = re.compile(
 _MONEY_WINDOW = re.compile(
     r"(?<![a-z])(?:bank(?:ing)?|pay(?:ment|ments|ing)?|checkout|check out|brokers?|invest(?:ing|ments?)?|wallet|portfolio|"
     r"place (?:your )?order|buy now|cart|billing)(?![a-z])", re.I)
+# Names that hardly any program has in it that doesn't trade: brokers and exchanges, the libraries for
+# them, orders. For what lies near a program, and for the inside of one that can't be read.
+_BROKERS = (
+    "robin_stocks", "robinhood", "ccxt", "alpaca_trade_api", "alpaca-py", "alpaca.trading", "alpaca.markets", "ib_insync", "ib_async",
+    "ibapi", "interactivebrokers", "kalshi", "polymarket", "py_clob_client", "coinbase", "binance", "krakenex", "api.kraken.com", "bybit",
+    "kucoin", "bitstamp", "bitfinex", "okx.com", "api.gemini.com", "hyperliquid", "schwab", "tdameritrade", "webull", "tastytrade",
+    "tradestation", "tradier", "metatrader", "oanda", "etrade", "questrade", "kiteconnect", "freqtrade", "hummingbot", "lumibot",
+    "place_order", "placeorder", "submit_order", "submitorder", "create_order", "createorder", "live_trading", "livetrading",
+    "paper_trading", "papertrading", "sk_live_")
+_NEAR = re.compile(r"(?<![a-z])(?:" + "|".join(re.escape(name) for name in _BROKERS) + r")", re.I)
 
 
 def is_money(text: str) -> bool:
-    return bool(_MONEY.search(text))
+    return bool(_MONEY.search(text) or _NEAR.search(text))
 
 
 # ---------------------------------------------------------------------------
@@ -277,14 +289,8 @@ _MESSAGE = re.compile(r"(\bgit\b[^\n;&|]*?\s(?:-\w*m|--message)[ =])(?:\"[^\"$`]
 _REBUILT = re.compile(r"\b(?:rm|rimraf)\s+(?:-\w+\s+)*(?:[\"']?(?:\./)?(?:node_modules|__pycache__|\.pytest_cache|\.mypy_cache|"
                       r"\.ruff_cache|\.next)/?[\"']?(?:\s+|(?=[;&|\n]|$)))+(?=[;&|\n]|$)", re.I)
 
-# Commands that only show something. A line of nothing but these is ordinary wherever it runs.
-_LOOKS = frozenset({
-    "ls", "dir", "cat", "type", "head", "tail", "more", "less", "grep", "egrep", "rg", "findstr", "pwd", "cd", "echo", "where",
-    "which", "tree", "stat", "file", "wc", "sort", "uniq", "cut", "du", "df", "ps", "tasklist", "hostname", "whoami", "date",
-    "uname", "sw_vers", "ver", "systeminfo", "uptime", "get-content", "gc", "get-childitem", "gci", "select-string", "sls",
-    "select-object", "select", "sort-object", "measure-object", "format-table", "ft", "format-list", "fl", "out-string", "get-item",
-    "get-process", "get-date", "get-location", "test-path", "get-service", "get-computerinfo", "get-filehash", "certutil",
-    "shasum", "sha256sum", "md5sum", "nvidia-smi", "ipconfig", "ifconfig", "ping", "netstat", "write-host", "write-output", "printf"})
+# Commands of git that only show something, as those in ``starts.LOOKS`` do. A line of nothing but these is
+# ordinary wherever it runs.
 _GIT_LOOKS = frozenset({"status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog"})
 
 
@@ -298,7 +304,7 @@ def _only_looks(command: str) -> bool:
         name = re.sub(r"\.exe$", "", words[0].strip("\"'").lower())
         if name == "git" and len(words) > 1 and words[1].lower() in _GIT_LOOKS and "--output" not in part:
             continue
-        if name not in _LOOKS or (name == "sort" and re.search(r"\s-\w*o", part)):
+        if name not in starts.LOOKS or (name == "sort" and re.search(r"\s-\w*o", part)):
             return False
     return True
 
@@ -363,12 +369,21 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
     """The risk of what ``text`` starts (``oracle.starts``). A script it names counts in full; what
     that one imports, settings, and what lies with a program that can't be read, only for money and
     the person's list (nearly every program deletes a file)."""
-    risk = ""
-    for found in starts.walk(text, folder_, python=python):
+    risk, hidden, here = "", False, os.path.abspath(folder_ or ".")
+    for found in starts.walk(text, folder_, python=python, names=_BROKERS):
+        if found.hidden:
+            hidden = True
+            continue
         name = found.path.name
-        if is_listed([name if found.full else str(found.path)], listed):
+        if found.near:  # (it is only in the same project: a word in it proves nothing, a broker does)
+            if _NEAR.search(found.text) or _NEAR.search(name):
+                return "money"
+            continue
+        # (Where the line itself is started was looked at already: ``command``.)
+        where = os.path.relpath(found.path, here) if found.path.is_relative_to(here) else str(found.path)
+        if is_listed([where, found.text] if found.path.suffix.lower() in starts.LINKS else [where], listed):
             return "listed"
-        if is_money(found.text) or is_money(name) or is_money(name.replace("_", " ")):
+        if is_money(found.text) or is_money(where) or is_money(where.replace("_", " ")):
             return "money"
         if not found.full or risk:
             continue
@@ -379,12 +394,12 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
             risk = _shell(found.text)
         elif ending in starts.OTHER and _NODE_RISK.search(found.text):
             risk = "delete"
-    return risk
+    return "hidden" if hidden else risk
 
 
 def command(text: str, folder_: str = "", *, listed: Sequence[str] = (), read: bool = True) -> str:
-    """A command in the terminal. ``folder_``: where it runs. ``read``: look into the scripts it
-    starts (only on the machine that runs it)."""
+    """A command in the terminal. ``folder_``: where it runs. ``read``: look into what it starts, which
+    only the machine that runs it can."""
     if _only_looks(text):
         return "secret" if any(p.search(text) for p in _RULES[0][1]) else ""
     if is_listed([text, folder_], listed):
@@ -398,6 +413,19 @@ def command(text: str, folder_: str = "", *, listed: Sequence[str] = (), read: b
         started = _scripts(text, folder_, listed)
         inside = started if started in ALWAYS else inside or started
     return inside if inside in ALWAYS else _shell(text) or inside
+
+
+def opening(path: str, *, listed: Sequence[str] = ()) -> str:
+    """A program opened by its name, from the Start menu or the Applications folder. It is installed:
+    that nobody can look into it is nothing odd there."""
+    risk = _scripts(f'"{path}"', "", listed) if path else ""
+    return risk if risk in ("money", "listed") else ""
+
+
+def command_elsewhere(text: str) -> str:
+    """A command for a machine that doesn't say itself what is risky about it (an Oracle before 3.8):
+    what it starts there can't be seen from here."""
+    return command(text, read=False) or ("" if _only_looks(text) else "hidden")
 
 
 # ---------------------------------------------------------------------------
@@ -430,23 +458,8 @@ def _python(code: str) -> str:
         if not _LOCAL.search(found.group(1) or ""):
             return "sends"
     if _STARTS_PROGRAMS.search(code):
-        return _shell("\n".join(_strings(code)))
+        return _shell("\n".join(starts.strings(code)))
     return ""
-
-
-def _strings(code: str) -> list[str]:
-    """The texts in a program, and its lists of texts as one line each (``["rm", "-rf", "x"]``)."""
-    try:
-        tree = ast.parse(code)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return [code]
-    out = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            out.append(node.value)
-        elif isinstance(node, (ast.List, ast.Tuple)):
-            out.append(" ".join(e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else "_" for e in node.elts))
-    return out
 
 
 def program(code: str, folder_: str = "", *, listed: Sequence[str] = (), read: bool = True) -> str:

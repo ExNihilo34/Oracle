@@ -3,8 +3,8 @@
 ``run_python`` (``oracle.coderun``) is for sums and data. This module is for work on the computer
 itself: making a zipped backup, starting a build, looking at what is installed, starting a small
 server. A command runs in the shell the computer comes with: PowerShell on Windows, zsh on a Mac.
-The person sees the whole command, on which computer and in which folder it would run, and is asked
-every time (``oracle.tools.shell``). Auto never answers for them.
+The person sees the whole command, on which computer and in which folder it runs. Whether they are
+asked first depends on the mode they chose (``oracle.tools.shell``, ``oracle.autopilot``).
 
 ``Commands`` runs them, in two ways:
 
@@ -17,7 +17,7 @@ Nothing is ever left behind: on Windows each command is in a job that ends with 
 it has a process group of its own, which is ended.
 
 An honest limit, as with programs: this is not a sandbox. A command can do whatever the person who
-runs Oracle can do. That is why every one is shown and asked about.
+runs Oracle can do. That is why every one is shown, and why the risky ones are asked about.
 """
 
 from __future__ import annotations

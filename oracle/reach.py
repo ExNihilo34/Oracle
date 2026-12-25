@@ -898,7 +898,7 @@ class Reach:
         if screen:
             return risks.screen(program_="", title=ask) or "unknown"
         if tool in COMMAND_TOOLS:
-            return risks.command(code, read=False) if tool == "run_command" else ""
+            return risks.command_elsewhere(code) if tool == "run_command" else ""
         return risks.folder(tool, paths_asked(tool, ask, args), changed=diff,
                             whole_folder=ask.startswith("Delete the folder "))
 

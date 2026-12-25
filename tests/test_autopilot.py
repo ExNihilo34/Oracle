@@ -30,7 +30,7 @@ def test_bypass_asks_only_about_money_and_the_persons_own_list():
     free = pilot("bypass")
     assert free.on
     for risk in ("", *risks.WHY, "unknown"):
-        assert free.judge(risk).allow is (risk not in ("money", "listed")), risk
+        assert free.judge(risk).allow is (risk not in ("money", "listed", "hidden")), risk
     assert free.judge("", ["don't change anything"]).allow
 
 
