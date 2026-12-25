@@ -104,7 +104,7 @@ public partial class MainWindow
             if (api.Java && !UsingService)
                 Add("Java machines", "\uE772", "paired helpers devices network", () => Machines(null, null), Key.D8);
             Page("Projects", "\uE8B7", "projects", "folders");
-            Page("Delphi server", "\uE772", "delphi", "mac mini machines paired devices ctrl+8", Key.D);
+            Page("Machines", "\uE772", "machines", "delphi mac mini macbook pc paired devices add pair server ctrl+8", Key.D);
         }
         Page("Parallel search", "\uE774", "search", "web internet");
         Add("Help and shortcuts", "\uE897", "keyboard guide tips support", Help, Key.F1);

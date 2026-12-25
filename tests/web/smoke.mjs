@@ -6372,7 +6372,7 @@ async function ownPart(browser, base, P) {
 
   await step(page, P, 'own: Auto is switched on in the "+" menu after it says what it does, and shows as a pill', async () => {
     await tap(page.locator('.composer .attach-btn'));
-    const autoRow = page.locator('.tools-menu .tool-row', { hasText: 'Allow low-risk actions without asking' });
+    const autoRow = page.locator('.tools-menu .tool-row', { hasText: 'Low-risk actions without asking' });
     await autoRow.waitFor();
     assert(await autoRow.getAttribute('aria-checked') === 'false', 'Auto is on before anyone switched it on');
     await shot(page, S, '4b-auto-row');

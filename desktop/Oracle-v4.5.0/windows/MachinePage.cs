@@ -7,25 +7,36 @@ using System.Windows.Threading;
 
 namespace OracleWindows;
 
-internal sealed class DelphiPage : UserControl, IDisposable
+internal sealed class MachinePage : UserControl, IDisposable
 {
-    readonly DelphiMonitor monitor;
+    readonly MachineMonitor monitor;
     readonly DispatcherTimer timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(3) };
     readonly StackPanel page = new() { MaxWidth = 1090 };
     readonly StackPanel catalog = new();
-    readonly TextBlock status = Text("Checking…", 13), machine = Text("Mac mini   ·   macOS", 14);
+    readonly TextBlock status = Text("Checking…", 13), machine = Text("", 14);
     readonly TextBlock detail = Text("", 13), timestamp = Text("", 12);
-    readonly TextBlock running = Text("Checking Delphi…", 20, "Ink"), activity = Text("", 13);
+    readonly TextBlock running = Text("Checking…", 20, "Ink"), activity = Text("", 13);
     readonly TextBlock speed = Text("—", 22, "Ink"), speedLabel = Text("Reply speed", 12);
-    readonly TextBlock heading = Text("Models on Delphi", 19, "Ink");
+    readonly TextBlock heading = Text("Models", 19, "Ink");
     readonly TextBlock empty = Text("Checking which models are available…", 14);
-    readonly TextBlock title = Text("Delphi", 46, "Ink");
+    readonly TextBlock title = Text("Machines", 46, "Ink");
     readonly Border lamp = new() { Width = 7, Height = 7, CornerRadius = new(4), Margin = new(0, 1, 7, 0) };
     readonly DeviceArt art = new() { Width = 332, Height = 166, HorizontalAlignment = HorizontalAlignment.Right, IsHitTestVisible = false };
     readonly Meter cpu = new("CPU", Color.FromRgb(99, 255, 189));
     readonly Meter gpu = new("GPU", Color.FromRgb(102, 220, 244));
     readonly Meter ram = new("Memory", Color.FromRgb(166, 182, 255));
-    readonly Button refresh, more;
+    readonly MachineLinks links;
+    readonly OracleService service;
+    readonly WrapPanel machines = new() { Margin = new(-4, 0, -4, 12) };
+    readonly Button refresh, more, admin, pause, remove;
+    readonly DockPanel listTitle = new() { Margin = new(2, 17, 0, 8) };
+    readonly WrapPanel manage = new() { Margin = new(-4, 12, -4, 0) };
+    readonly TextBlock pauseLabel;
+    PairedMachine? selected;
+    IReadOnlyList<PairedMachine> paired = [];
+    bool changing;
+    // The last chosen machine, for as long as the app runs.
+    static string chosen = "";
     readonly StackPanel performance = new();
     readonly Border banner;
     readonly Grid serving = new();
@@ -35,7 +46,7 @@ internal sealed class DelphiPage : UserControl, IDisposable
     Window? host;
     bool resumed, disposed;
     int visibleModels = 6;
-    IReadOnlyList<DelphiModel> inventory = [];
+    IReadOnlyList<MachineModel> inventory = [];
 
     static Brush B(string name) => (Brush)Application.Current.FindResource(name);
     static TextBlock Text(string value, double size, string color = "Soft") => new()
@@ -74,9 +85,11 @@ internal sealed class DelphiPage : UserControl, IDisposable
         row.Children.Add(item);
     }
 
-    internal DelphiPage(OracleService service, Action back, Action models, Action chat, Action serverSettings)
+    internal MachinePage(OracleService service, Action back, Action models, Action chat, Action serverSettings)
     {
-        monitor = new DelphiMonitor(service);
+        this.service = service;
+        monitor = new MachineMonitor(service);
+        links = new MachineLinks(service);
         Background = B("Base");
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
@@ -87,8 +100,12 @@ internal sealed class DelphiPage : UserControl, IDisposable
         var strip = new Border { Child = nav, BorderBrush = B("Subtle"), BorderThickness = new(0, 0, 0, 1) };
         DockPanel.SetDock(strip, Dock.Top);
         layout.Children.Add(strip);
-        Right(nav, Command("Server mode", "\uE713", serverSettings, "Primary"));
-        refresh = Command("Refresh Delphi", "\uE72C", Refresh, iconOnly: true);
+        Right(nav, Command("Add a machine", "\uE710", AddMachine, "Primary"));
+        admin = Command("Server mode", "\uE713", serverSettings);
+        admin.Visibility = Visibility.Collapsed;
+        admin.Margin = new(6, 0, 6, 0);
+        Right(nav, admin);
+        refresh = Command("Refresh machines", "\uE72C", Refresh, iconOnly: true);
         refresh.Margin = new(6, 0, 10, 0);
         Right(nav, refresh);
         var backButton = Command("Back", "\uE72B", back);
@@ -103,6 +120,8 @@ internal sealed class DelphiPage : UserControl, IDisposable
             PanningMode = PanningMode.VerticalOnly
         };
         layout.Children.Add(viewport);
+        AutomationProperties.SetName(machines, "Your machines");
+        page.Children.Add(machines);
         var header = new Grid { ClipToBounds = true };
         banner = Tile(header, new(0));
         banner.Background = B("InputSurface");
@@ -147,7 +166,6 @@ internal sealed class DelphiPage : UserControl, IDisposable
         var work = Tile(serving, new(18, 13, 18, 14));
         work.Margin = new(0, 12, 0, 0);
         page.Children.Add(work);
-        var listTitle = new DockPanel { Margin = new(2, 17, 0, 8) };
         Right(listTitle, Command("Models", "\uE950", models));
         Right(listTitle, Command("New chat", "\uE8BD", chat));
         listTitle.Children.Add(heading);
@@ -161,6 +179,14 @@ internal sealed class DelphiPage : UserControl, IDisposable
         more.HorizontalAlignment = HorizontalAlignment.Center;
         rows.Children.Add(more);
         page.Children.Add(Tile(rows, new(16, 2, 16, 2)));
+        pause = Command("Stop using for now", "\uE769", TogglePause);
+        pauseLabel = (TextBlock)((StackPanel)pause.Content).Children[1];
+        remove = Command("Remove…", "\uE74D", Remove);
+        manage.Children.Add(pause);
+        manage.Children.Add(remove);
+        manage.Children.Add(Command("Let another machine use this PC", "\uE72D", Share));
+        page.Children.Add(manage);
+        ShowMachines([], null);
 
         void Resize(double width)
         {
@@ -189,18 +215,24 @@ internal sealed class DelphiPage : UserControl, IDisposable
         IsVisibleChanged += OnVisibility;
     }
 
-    internal void ShowSnapshot(DelphiSnapshot snapshot)
+    internal void ShowSnapshot(MachineSnapshot snapshot)
     {
         if (disposed) return;
         var s = snapshot;
+        // A failed reading says nothing about which machines are paired: keep the ones shown.
+        if (s.State != "unavailable" || s.Machines.Count > 0) ShowMachines(s.Machines, s.Machine);
+        string name = selected?.Name ?? "Your machines";
         lamp.Background = status.Foreground = B(s.Online ? "Mint" : "Warn");
         status.Text = s.State switch
         {
             "ok" => "Online", "paused" => "Paused", "offline" => "Offline", "old" => "Update needed",
-            "missing" => "Not found", "ambiguous" => "Check pairing", _ => "Unavailable"
+            "missing" => "None yet", "ambiguous" => "Check pairing", _ => "Unavailable"
         };
         timestamp.Text = "Checked  " + DateTime.Now.ToString("T");
-        machine.Text = "Mac mini   ·   macOS" + (s.Version == "" ? "" : "   ·   Oracle " + s.Version);
+        machine.Text = (selected?.Kind ?? "Connect a Mac or PC") + (s.Version == "" ? "" : "   ·   Oracle " + s.Version);
+        title.Text = name;
+        heading.Text = selected == null ? "Models" : "Models on " + name;
+        art.Show(selected);
         art.Opacity = s.Online ? 1 : .54;
         detail.Text = s.Online ? "" : s.Message;
         detail.Foreground = B("Warn");
@@ -209,7 +241,7 @@ internal sealed class DelphiPage : UserControl, IDisposable
         gpu.Update(s.Gpu, s.GpuName == "" ? "Graphics" : s.GpuName);
         const double gib = 1073741824d;
         ram.Update(s.RamTotal > 0 ? 100d * s.RamUsed / s.RamTotal : null,
-            s.RamUsed.HasValue && s.RamTotal > 0 ? $"{s.RamUsed / gib:0.#} / {s.RamTotal / gib:0.#} GiB" : "Unified memory");
+            s.RamUsed.HasValue && s.RamTotal > 0 ? $"{s.RamUsed / gib:0.#} / {s.RamTotal / gib:0.#} GiB" : selected?.Os == "macos" ? "Unified memory" : "Memory in use");
         running.Text = !s.Online ? "—" : s.LoadedName != "" ? s.LoadedName :
             s.Progress is double part ? $"Loading  {part:P0}" : "No model loaded";
         var notes = new List<string>();
@@ -223,13 +255,102 @@ internal sealed class DelphiPage : UserControl, IDisposable
         speedLabel.Text = s.LiveRate.HasValue ? "Live reply" : s.LastRate.HasValue ? "Last reply" : "Reply speed";
         speed.Text = (s.LiveRate ?? s.LastRate) is double rate ? $"{rate:0.#} tokens/s" : "—";
         speed.Foreground = B(s.LiveRate.HasValue ? "Mint" : "Ink");
-        empty.Text = s.Online ? s.Message : "Models will appear when Delphi is connected.";
+        empty.Text = s.Online ? s.Message : selected == null ? "The models on your other machines will appear here." : $"Models will appear when {name} is connected.";
         empty.Visibility = s.Models.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (!inventory.SequenceEqual(s.Models))
         {
             inventory = s.Models;
             DrawModels();
         }
+    }
+
+    void ShowMachines(IReadOnlyList<PairedMachine> all, PairedMachine? current)
+    {
+        selected = current;
+        if (current != null) chosen = current.Key;
+        // Server mode uses an SSH helper that is installed on the Mac mini only.
+        admin.Visibility = current is { Name: "Delphi", Os: "macos" } ? Visibility.Visible : Visibility.Collapsed;
+        pause.Visibility = remove.Visibility = current == null ? Visibility.Collapsed : Visibility.Visible;
+        pauseLabel.Text = current?.State == "paused" ? "Use again" : "Stop using for now";
+        AutomationProperties.SetName(pause, pauseLabel.Text);
+        pause.IsEnabled = remove.IsEnabled = !changing;
+        if (paired.SequenceEqual(all) && machines.Children.Count == all.Count &&
+            machines.Children.OfType<Button>().All(b => (b.Tag as string == current?.Key) == (AutomationProperties.GetItemStatus(b) == "Shown"))) return;
+        paired = all;
+        bool focused = machines.IsKeyboardFocusWithin;
+        machines.Children.Clear();
+        foreach (var m in all)
+        {
+            bool shown = m.Key == current?.Key;
+            var line = new StackPanel { Orientation = Orientation.Horizontal };
+            line.Children.Add(new Border
+            {
+                Width = 7, Height = 7, CornerRadius = new(4), Margin = new(0, 1, 8, 0),
+                Background = B(m.State == "ok" ? "Mint" : "Warn")
+            });
+            line.Children.Add(new TextBlock { Text = m.Name, MaxWidth = 230, TextTrimming = TextTrimming.CharacterEllipsis });
+            var chip = new Button
+            {
+                Content = line, Tag = m.Key, MinHeight = 36, FontSize = 14, Margin = new(4), Padding = new(13, 6, 13, 6),
+                BorderBrush = B(shown ? "Mint" : "Edge"), ToolTip = m.Kind
+            };
+            AutomationProperties.SetName(chip, $"{m.Name}, {(m.State == "ok" ? "online" : m.State)}");
+            AutomationProperties.SetItemStatus(chip, shown ? "Shown" : "");
+            chip.Click += (_, _) => Choose(m.Key);
+            machines.Children.Add(chip);
+            if (focused && shown) chip.Focus();
+        }
+        machines.Visibility = all.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+    void Choose(string key)
+    {
+        chosen = key;
+        visibleModels = 6;
+        Stop();
+        Refresh();
+    }
+
+    void AddMachine()
+    {
+        if (disposed || host == null) return;
+        var sheet = new AddMachineSheet(host, links);
+        if (sheet.ShowDialog() == true) Choose(sheet.Added == "" ? chosen : sheet.Added);
+    }
+    void Share()
+    {
+        if (!disposed && host != null) new ShareMachineSheet(host, links).ShowDialog();
+    }
+    void TogglePause()
+    {
+        if (selected is { } m) Change(token => links.Use(m.Key, m.State == "paused", token));
+    }
+    void Remove()
+    {
+        if (selected is not { } m || host == null || !Sheet.Confirm(host, $"Remove {m.Name}?",
+            $"This PC stops using {m.Name} and its models. Nothing on {m.Name} is deleted. To use it again, add it with a new code.", "Remove")) return;
+        Change(token => links.Remove(m.Key, token));
+    }
+    async void Change(Func<CancellationToken, Task> work)
+    {
+        if (disposed || changing) return;
+        changing = true;
+        pause.IsEnabled = remove.IsEnabled = false;
+        Stop();
+        try { await work(CancellationToken.None); }
+        catch (Notice reason)
+        {
+            detail.Text = reason.Message;
+            detail.Visibility = Visibility.Visible;
+            detail.Foreground = B("Warn");
+            // Leave the reason on screen until the next reading.
+            changing = false;
+            pause.IsEnabled = remove.IsEnabled = true;
+            if (CanPoll) timer.Start();
+            return;
+        }
+        catch (ObjectDisposedException) { return; }
+        changing = false;
+        Refresh();
     }
 
     void DrawModels()
@@ -312,7 +433,7 @@ internal sealed class DelphiPage : UserControl, IDisposable
         refresh.IsEnabled = false;
         try
         {
-            var reading = await monitor.Read(run.Token);
+            var reading = await monitor.Read(chosen, run.Token);
             if (request == run && !run.IsCancellationRequested && CanPoll) ShowSnapshot(reading);
         }
         catch (OperationCanceledException) when (run.IsCancellationRequested) { }
@@ -336,6 +457,7 @@ internal sealed class DelphiPage : UserControl, IDisposable
         IsVisibleChanged -= OnVisibility;
         timer.Tick -= OnTick;
         monitor.Dispose();
+        links.Dispose();
     }
 
     sealed class Meter
@@ -429,8 +551,17 @@ internal sealed class DelphiPage : UserControl, IDisposable
     // The device is all vector artwork. No bitmap fetch, animation or sample data.
     sealed class DeviceArt : FrameworkElement
     {
-        static readonly DrawingGroup Artwork = Create();
-        static DrawingGroup Create()
+        static readonly DrawingGroup Mini = Create("mini"), Laptop = Create("laptop"), Tower = Create("tower");
+        DrawingGroup artwork = Mini;
+        internal void Show(PairedMachine? machine)
+        {
+            var next = machine == null || machine.Os == "macos"
+                ? machine?.Name.Contains("book", StringComparison.OrdinalIgnoreCase) == true ? Laptop : Mini : Tower;
+            if (next == artwork) return;
+            artwork = next;
+            InvalidateVisual();
+        }
+        static DrawingGroup Create(string kind)
         {
             static Color Tone(string hex) => (Color)ColorConverter.ConvertFromString(hex);
             static SolidColorBrush Paint(string hex) => new(Tone(hex));
@@ -451,20 +582,47 @@ internal sealed class DelphiPage : UserControl, IDisposable
                     dc.DrawEllipse(null, new Pen(Paint("#364CC6AD"), .7), floor, r, 18 + i * 5);
                 }
                 dc.DrawEllipse(Paint("#A4040C0D"), null, floor, 94, 16);
-                dc.DrawRoundedRectangle(Paint("#090E13"), null, new Rect(91, 110, 166, 19), 10, 10);
-                var side = Alloy(0, ("#607A80", 0), ("#D3E5E7", .035), ("#9AB1BB", .09),
-                    ("#8498A7", .63), ("#7F94A1", .91), ("#B2C5C8", .97), ("#486068", 1));
-                dc.DrawGeometry(side, null, Geometry.Parse("M70 73 V110 Q70 123 89 123 H259 Q278 123 278 110 V73 Z"));
-                var top = Alloy(102, ("#F1FCFD", 0), ("#D5E0E5", .18), ("#C4D2D9", .6), ("#A8BEC7", 1));
-                dc.DrawGeometry(top, new Pen(Paint("#CCEDF9FB"), .8), Geometry.Parse(
-                    "M71 69 L104 31 Q109 25 121 25 H227 Q239 25 244 31 L277 69 Q283 81 260 81 H88 Q65 81 71 69 Z"));
-                dc.DrawEllipse(null, new Pen(Paint("#596F79"), 3.3), new Point(174, 50), 14, 5.8);
-                dc.DrawLine(new Pen(Paint("#82CFFFEA"), .9), new Point(89, 122), new Point(259, 122));
-                foreach (int x in new[] { 101, 122 })
-                    dc.DrawRoundedRectangle(Paint("#12232F"), new Pen(Paint("#DDDFDF"), .6), new Rect(x, 101, 11, 4), 2, 2);
-                dc.DrawEllipse(Paint("#0D1D25"), new Pen(Paint("#CAE0E6"), .7), new Point(242, 103), 3.2, 3.2);
-                dc.DrawEllipse(new RadialGradientBrush(Tone("#CCB3FFEA"), Tone("#003EFFBC")), null, new Point(228, 103), 8, 8);
-                dc.DrawEllipse(Paint("#F1FFFC"), null, new Point(228, 103), 1.65, 1.65);
+                if (kind == "laptop")
+                {
+                    var lid = Alloy(90, ("#DCE8EC", 0), ("#9FB4BD", 1));
+                    dc.DrawRoundedRectangle(lid, new Pen(Paint("#CCEDF9FB"), .8), new Rect(103, 22, 142, 91), 8, 8);
+                    dc.DrawRoundedRectangle(Paint("#0B161B"), null, new Rect(108, 27, 132, 82), 4, 4);
+                    dc.DrawRoundedRectangle(Alloy(60, ("#1C4B47", 0), ("#0C2230", 1)), null, new Rect(112, 31, 124, 74), 2, 2);
+                    foreach (var (y, w) in new[] { (45, 58), (55, 84), (65, 71) })
+                        dc.DrawRoundedRectangle(Paint("#7763FFBD"), null, new Rect(122, y, w, 3), 1.5, 1.5);
+                    dc.DrawGeometry(Alloy(90, ("#E4EEF1", 0), ("#8DA3AD", 1)), new Pen(Paint("#CCEDF9FB"), .6),
+                        Geometry.Parse("M82 113 H266 L276 121 Q276 125 270 125 H78 Q72 125 72 121 Z"));
+                    dc.DrawRoundedRectangle(Paint("#6E858F"), null, new Rect(157, 113, 34, 3), 1.5, 1.5);
+                }
+                else if (kind == "tower")
+                {
+                    dc.DrawRoundedRectangle(Alloy(0, ("#27343B", 0), ("#3C4C55", .2), ("#1A252B", 1)),
+                        new Pen(Paint("#88CFE4EA"), .8), new Rect(132, 14, 84, 110), 7, 7);
+                    dc.DrawRoundedRectangle(Paint("#0B1418"), null, new Rect(141, 24, 66, 78), 4, 4);
+                    foreach (int y in new[] { 45, 80 })
+                    {
+                        dc.DrawEllipse(null, new Pen(Paint("#9963FFBD"), 1.6), new Point(174, y), 15, 15);
+                        dc.DrawEllipse(Paint("#5563FFBD"), null, new Point(174, y), 4, 4);
+                    }
+                    dc.DrawEllipse(Paint("#F1FFFC"), null, new Point(174, 113), 2.2, 2.2);
+                }
+                else
+                {
+                    dc.DrawRoundedRectangle(Paint("#090E13"), null, new Rect(91, 110, 166, 19), 10, 10);
+                    var side = Alloy(0, ("#607A80", 0), ("#D3E5E7", .035), ("#9AB1BB", .09),
+                        ("#8498A7", .63), ("#7F94A1", .91), ("#B2C5C8", .97), ("#486068", 1));
+                    dc.DrawGeometry(side, null, Geometry.Parse("M70 73 V110 Q70 123 89 123 H259 Q278 123 278 110 V73 Z"));
+                    var top = Alloy(102, ("#F1FCFD", 0), ("#D5E0E5", .18), ("#C4D2D9", .6), ("#A8BEC7", 1));
+                    dc.DrawGeometry(top, new Pen(Paint("#CCEDF9FB"), .8), Geometry.Parse(
+                        "M71 69 L104 31 Q109 25 121 25 H227 Q239 25 244 31 L277 69 Q283 81 260 81 H88 Q65 81 71 69 Z"));
+                    dc.DrawEllipse(null, new Pen(Paint("#596F79"), 3.3), new Point(174, 50), 14, 5.8);
+                    dc.DrawLine(new Pen(Paint("#82CFFFEA"), .9), new Point(89, 122), new Point(259, 122));
+                    foreach (int x in new[] { 101, 122 })
+                        dc.DrawRoundedRectangle(Paint("#12232F"), new Pen(Paint("#DDDFDF"), .6), new Rect(x, 101, 11, 4), 2, 2);
+                    dc.DrawEllipse(Paint("#0D1D25"), new Pen(Paint("#CAE0E6"), .7), new Point(242, 103), 3.2, 3.2);
+                    dc.DrawEllipse(new RadialGradientBrush(Tone("#CCB3FFEA"), Tone("#003EFFBC")), null, new Point(228, 103), 8, 8);
+                    dc.DrawEllipse(Paint("#F1FFFC"), null, new Point(228, 103), 1.65, 1.65);
+                }
             }
             group.Freeze();
             return group;
@@ -474,7 +632,7 @@ internal sealed class DelphiPage : UserControl, IDisposable
             double scale = Math.Min(ActualWidth / 348, ActualHeight / 166);
             if (scale <= 0) return;
             dc.PushTransform(new MatrixTransform(scale, 0, 0, scale, (ActualWidth - 348 * scale) * .5, (ActualHeight - 166 * scale) * .5));
-            dc.DrawDrawing(Artwork);
+            dc.DrawDrawing(artwork);
             dc.Pop();
         }
     }

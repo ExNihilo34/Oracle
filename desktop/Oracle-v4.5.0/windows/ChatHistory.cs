@@ -262,7 +262,7 @@ public partial class MainWindow
                 "Delete permanently…" => "\uE74D", "Temporary chat" => "\uE72E", "Local models" => "\uE950",
                 "Move to project…" => "\uE8DE", "Open project" => "\uE8B7",
                 "Review tool request…" => "\uEA18", "Clear chat permissions" => "\uE72E",
-                "Stop pending reply…" => "\uE71A", "Delphi server" => "\uE772",
+                "Stop pending reply…" => "\uE71A", "Machines" => "\uE772",
                 "Parallel search" => "\uE774", "New Oracle chat" => "\uE8BD", "New direct chat" => "\uE896",
                 "Quick actions" => "\uE945", "Focus mode" or "Exit focus" => "\uE740",
                 "Session monitor" => "\uE9D9", "Models & tools" => "\uE8A7", "Settings" => "\uE713", _ => "\uE897"
@@ -309,7 +309,7 @@ public partial class MainWindow
         if (!current.Temporary) Item("Temporary chat", () => BeginTemporary(null, null), "Ctrl+Shift+N", !Busy);
         Item("Local models", () => Library(null, null), "Ctrl+M", !Busy);
         Item("Session monitor", () => MonitorSession(null, null), "Ctrl+J");
-        Item("Delphi server", () => Navigate("delphi"), "Ctrl+D", !Busy);
+        Item("Machines", () => Navigate("machines"), "Ctrl+D", !Busy);
         Item("Parallel search", ParallelSearch);
         Item("New Oracle chat", () => Navigate("service"), "", !Busy);
         Item("New direct chat", () => Navigate("local"), "", !Busy);
@@ -552,7 +552,7 @@ internal sealed class HelpSheet : Sheet
         }
         Tip("When a tool needs permission", "Choose Review above the message box or press Ctrl+Shift+Y. Reopen a waiting chat from In progress. Expand the steps below a reply to see what ran.");
         Tip("Find a chat", "Project conversations stay in Projects. Search across chats with Ctrl+K from General chats, or choose All chats for a combined list.");
-        Tip("Choose a model and speed", "Choose a model below your message. For a model opened with Ctrl+M on this PC, choose + → Speed to compare modes. Ctrl+D opens Delphi.");
+        Tip("Choose a model and speed", "Choose a model below your message. For a model opened with Ctrl+M on this PC, choose + → Speed to compare modes. Ctrl+D opens your machines.");
         Body.Children.Add(Note("Keyboard shortcuts", 18, "Mint"));
         foreach (var (key, action) in new[]{("Ctrl+N","New chat"),("Ctrl+K","Find a conversation"),("Ctrl+B","Show or hide the sidebar"),
             ("Ctrl+1","Focus the message box"),("Ctrl+F","Find a message in this chat"),("Ctrl+Shift+N","Temporary chat"),

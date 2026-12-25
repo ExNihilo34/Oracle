@@ -181,8 +181,8 @@
                             <Button Click="MonitorSession" Style="{StaticResource SmallTool}" ToolTip="Session monitor  ·  Ctrl+J" AutomationProperties.Name="Session monitor">
                                 <StackPanel><TextBlock Style="{StaticResource SmallGlyph}" Text="&#xE9D9;"/><TextBlock Text="Monitor"/></StackPanel>
                             </Button>
-                            <Button Click="Full" Tag="delphi" Style="{StaticResource SmallTool}" ToolTip="Delphi server  ·  Ctrl+D" AutomationProperties.Name="Delphi">
-                                <StackPanel><TextBlock Style="{StaticResource SmallGlyph}" Text="&#xE772;"/><TextBlock Text="Delphi"/></StackPanel>
+                            <Button Click="Full" Tag="machines" Style="{StaticResource SmallTool}" ToolTip="Your Macs and PCs  ·  Ctrl+D" AutomationProperties.Name="Machines">
+                                <StackPanel><TextBlock Style="{StaticResource SmallGlyph}" Text="&#xE772;"/><TextBlock Text="Machines"/></StackPanel>
                             </Button>
                             <Button Click="Full" Tag="projects" Style="{StaticResource SmallTool}" ToolTip="Open projects" AutomationProperties.Name="Projects">
                                 <StackPanel><TextBlock Style="{StaticResource SmallGlyph}" Text="&#xE8B7;"/><TextBlock Text="Projects"/></StackPanel>
@@ -205,8 +205,8 @@
                                     <StackPanel><TextBlock Text="Monitor"/><TextBlock x:Name="Activity" Style="{StaticResource Caption}" Text="Checking session"/></StackPanel>
                                 </DockPanel>
                             </Button>
-                            <Button Click="Full" Tag="delphi" Style="{StaticResource Nav}" ToolTip="Delphi server  ·  Ctrl+D">
-                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Text="&#xE772;"/><TextBlock Text="Delphi"/></StackPanel>
+                            <Button Click="Full" Tag="machines" Style="{StaticResource Nav}" ToolTip="Your Macs and PCs  ·  Ctrl+D">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Text="&#xE772;"/><TextBlock Text="Machines"/></StackPanel>
                             </Button>
                             <Button x:Name="ProjectNav" Click="Full" Tag="projects" Style="{StaticResource Nav}" ToolTip="Browse all projects" AutomationProperties.Name="Projects">
                                 <DockPanel>

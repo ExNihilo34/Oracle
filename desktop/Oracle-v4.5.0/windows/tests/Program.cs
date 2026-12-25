@@ -213,7 +213,8 @@ static partial class Tests
         await CoordinatorChecks();
         await ParallelLookupChecks();
         JavaHistoryChecks();
-        await DelphiMonitorTests();
+        await MachineMonitorTests();
+        await MachineLinksTests();
         await ServiceToolsChecks();
         ReplyActivityChecks();
         await OracleChatsChecks();

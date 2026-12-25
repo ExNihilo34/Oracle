@@ -269,7 +269,7 @@ public partial class MainWindow
             session != null ? sessionVision ? "Text and photos   ·   Offline engine" : "Text only   ·   Offline engine" :
             api.Java && options.AllowHelpers ? "Paired helper routing allowed" : "Server managed separately");
         var monitor = new SessionSheet(this, Snapshot);
-        if (monitor.ShowDialog() == true) Navigate("delphi");
+        if (monitor.ShowDialog() == true) Navigate("machines");
     }
     void Sample(object? sender, EventArgs e)
     {
@@ -294,7 +294,7 @@ public partial class MainWindow
     async void Machines(object? sender, RoutedEventArgs? e)
     {
         if (!loaded || Busy) { SetStatus("Finish the current operation before opening Machines."); return; }
-        if (!api.Java || UsingService) { Navigate("delphi"); return; }
+        if (!api.Java || UsingService) { Navigate("machines"); return; }
         var sheet = new MachinesSheet(this, api); sheet.ShowDialog();
         if (sheet.Changed) await ReadModels();
     }

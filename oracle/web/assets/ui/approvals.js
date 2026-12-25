@@ -15,7 +15,7 @@ import { addToolRow, addToolPill, toolRow } from './toolsmenu.js';
 // (The iPhone app and the Windows app have the same words.)
 export const T = Object.freeze({
   row: 'Auto',
-  help: 'Allow low-risk actions without asking',
+  help: 'Low-risk actions without asking',
   title: 'Turn on Auto?',
   message: 'Oracle will make small changes in folders you shared and run plain calculations without asking first. '
     + 'It still asks before it deletes, sends or runs anything else, and about anything that looks like trading or money. '

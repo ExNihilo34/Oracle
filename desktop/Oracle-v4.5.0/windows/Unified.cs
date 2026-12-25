@@ -212,9 +212,9 @@ public partial class MainWindow
         if (!loaded) { deferredPage = page; return; }
         if (page == "search") { ParallelSearch(); return; }
         if (Busy) { SetStatus("Wait for the reply or stop it before switching pages."); return; }
-        if (page == "delphi")
+        if (page == "machines")
         {
-            var panel = new DelphiPage(service, Back, () => Navigate("tools"), () => NewChat(null, null), () =>
+            var panel = new MachinePage(service, Back, () => Navigate("tools"), () => NewChat(null, null), () =>
             {
                 if (workspacePort == OracleService.DefaultPort) new DelphiAdmin(this).ShowDialog();
                 else MessageBox.Show(this, "Server mode is available in the main Oracle profile.", "Delphi – Oracle");
@@ -231,7 +231,7 @@ public partial class MainWindow
         }
         else
         {
-            var tools = new ServiceTools(service, Back, () => Navigate("delphi"), ParallelSearch, () => _ = RefreshIndex());
+            var tools = new ServiceTools(service, Back, () => Navigate("machines"), ParallelSearch, () => _ = RefreshIndex());
             ShowContent(tools); tools.Resume();
         }
     }

@@ -4,7 +4,7 @@ using OracleWindows;
 
 static partial class Tests
 {
-    static async Task DelphiMonitorTests()
+    static async Task MachineMonitorTests()
     {
         const string fullId = "0123456789abcdef0123456789abcdef";
         const string mac = """
@@ -36,7 +36,7 @@ static partial class Tests
         string catalog = Models(model, second,
             """{"id":"local","source":"folder","name":"do not copy"}""",
             """{"id":"other@0123456789ab","source":"machine","machine":{"id":"0123456789ab","name":"Elsewhere"},"name":"do not copy"}""");
-        using var reader = new DelphiMonitor(service, new Fake((request, _) =>
+        using var reader = new MachineMonitor(service, new Fake((request, _) =>
         {
             var uri = request.RequestUri!;
             Verify(service.Local(uri.AbsoluteUri) && request.Method == HttpMethod.Get && request.Content == null &&
@@ -50,13 +50,13 @@ static partial class Tests
                 _ => throw new Exception("Unexpected monitor request")
             });
         }));
-        var live = await reader.Read(default);
+        var live = await reader.Read("", default);
         Verify(paths.SequenceEqual(["/api/monitor", "/api/models"]), "Delphi uses only monitor and models");
         Verify(live is { Online: true, Cpu: 23.5, GpuName: "Apple M5 Pro", Gpu: 54, RamUsed: 3456, RamTotal: 7890,
-            Version: "3.6.0", LoadedName: "Gemma 4", Replies: 1, ForOthers: 2, Phase: "writing", ReplyTokens: 80,
+            Version: "3.6.0", LoadedName: "Gemma 4", Replies: 1, Machine: { Name: "Delphi", Kind: "Mac   ·   macOS" }, ForOthers: 2, Phase: "writing", ReplyTokens: 80,
             ReplySeconds: 4, LiveRate: 20, LastRate: 21.7, Progress: .61 }, "Delphi live readings and local reply");
-        Verify(live.Models.Count == 2 && live.Models[0] == new DelphiModel("Gemma 4", "Q4_K_M", true, false, 8192, true, true, null) &&
-            live.Models[1] == new DelphiModel("Qwen 3", "", null, null, null, false, false, .61),
+        Verify(live.Models.Count == 2 && live.Models[0] == new MachineModel("Gemma 4", "Q4_K_M", true, false, 8192, true, true, null) &&
+            live.Models[1] == new MachineModel("Qwen 3", "", null, null, null, false, false, .61),
             "Delphi model capabilities and actual residency override cached catalog state");
         var projection = JsonSerializer.Serialize(live);
         Verify(!projection.Contains("do not copy") && !projection.Contains(fullId[..12]), "no machine IDs, settings or unrelated fields");
@@ -74,25 +74,24 @@ static partial class Tests
         })
         {
             catalog = Models(bad);
-            Verify((await reader.Read(default)).Models.Count == 0, "Delphi rejects mismatched or unsafe catalog metadata");
+            Verify((await reader.Read("", default)).Models.Count == 0, "Delphi rejects mismatched or unsafe catalog metadata");
         }
         catalog = Models(model, model);
-        Verify((await reader.Read(default)).Models.Count == 0, "duplicate model IDs hidden");
+        Verify((await reader.Read("", default)).Models.Count == 0, "duplicate model IDs hidden");
         catalog = "{";
-        Verify(await reader.Read(default) is { Online: true, Cpu: 23.5, Models.Count: 0 }, "catalog failure preserves live readings");
+        Verify(await reader.Read("", default) is { Online: true, Cpu: 23.5, Models.Count: 0 }, "catalog failure preserves live readings");
         monitor = Machines(mac.Replace("23.5", "123.5").Replace("3456,", "9999,").Replace("0.61", "-1"));
-        Verify(await reader.Read(default) is { Online: true, Cpu: null, RamUsed: null, Progress: null },
+        Verify(await reader.Read("", default) is { Online: true, Cpu: null, RamUsed: null, Progress: null },
             "impossible telemetry shown as unknown");
 
         foreach (var (body, state) in new[]
         {
             (Machines(), "missing"),
-            (Machines(mac.Replace("\"macos\"", "\"windows\"")), "missing"),
             (Machines(mac.Replace("\"state\":\"ok\"", "\"self\":true,\"state\":\"ok\"")), "missing"),
             (Machines(mac, mac), "ambiguous"),
             (Machines(mac, """{"name":"Other","id":"0123456789abaaaaaaaaaaaaaaaaaaaa"}"""), "ambiguous"),
-            (Machines(mac.Replace(fullId, "cccccccccccccccccccccccccccccccc")), "ambiguous"),
-            (Machines(mac.Replace(fullId, fullId[..12])), "failed"),
+            (Machines(mac.Replace(fullId, fullId[..12])), "ambiguous"),
+            (Machines(mac.Replace("\"os\":\"macos\",\"version\"", "\"os\":\"windows\",\"version\"")), "unavailable"),
             (Machines(mac.Replace("\"ok\"", "\"paused\"")), "paused"),
             (Machines(mac.Replace("\"ok\"", "\"offline\"")), "offline"),
             (Machines(mac.Replace("\"ok\"", "\"old\"")), "old"),
@@ -103,15 +102,40 @@ static partial class Tests
         {
             monitor = body;
             paths.Clear();
-            var snapshot = await reader.Read(default);
+            var snapshot = await reader.Read("", default);
             Verify(!snapshot.Online && snapshot.State == state && snapshot.Cpu == null && snapshot.Models.Count == 0 &&
                 paths.SequenceEqual(["/api/monitor"]), "no stale data or catalog lookup for " + state);
         }
-        using var denied = new DelphiMonitor(service, new Fake((_, _) =>
+        // A MacBook and a PC beside the Mac mini. Any of them can be shown.
+        const string bookId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", pcId = "cccccccccccccccccccccccccccccccc";
+        string book = mac.Replace(fullId, bookId).Replace("Delphi", "Travel MacBook Air").Replace("23.5", "11.5");
+        string pc = mac.Replace(fullId, pcId).Replace("Delphi", "Studio PC").Replace("\"macos\"", "\"windows\"")
+            .Replace("{\"name\":\"Apple M5 Pro\",\"vendor\":\"apple\"", "{\"name\":\"RTX 4060\",\"vendor\":\"nvidia\"");
+        monitor = Machines(mac.Replace("\"ok\"", "\"offline\""), book, pc);
+        catalog = Models(model, model.Replace("0123456789ab", bookId[..12]).Replace("Delphi", "Travel MacBook Air"));
+        var first = await reader.Read("", default);
+        Verify(first is { Online: true, Cpu: 11.5, Machine: { Name: "Travel MacBook Air", Kind: "MacBook   ·   macOS" } } &&
+            first.Machines.Count == 3 && first.Machine!.Key == bookId, "without a choice, the first machine that answers");
+        Verify(first.Models.Count == 1 && first.Models[0].Name == "Gemma 4", "only the shown machine's models, without its name");
+        var offline = await reader.Read(fullId, default);
+        Verify(offline is { Online: false, State: "offline", Message: "Delphi is unreachable or sharing is off." } &&
+            offline.Machines.Count == 3 && offline.Machine!.Key == fullId, "a chosen machine stays chosen while it is offline");
+        var studio = await reader.Read(pcId, default);
+        Verify(studio is { Online: true, GpuName: "RTX 4060", Machine: { Name: "Studio PC", Kind: "Windows PC" } } &&
+            studio.Models.Count == 0, "a paired PC");
+        Verify((await reader.Read("dddddddddddddddddddddddddddddddd", default)).Machine!.Key == bookId, "a removed machine is replaced by one that answers");
+        monitor = Machines(book, book.Replace(bookId, pcId));
+        var twins = await reader.Read(pcId, default);
+        Verify(twins.Machines.Count == 2 && twins.Machine!.Key == pcId, "two machines may have the same name");
+        projection = JsonSerializer.Serialize(twins);
+        Verify(!projection.Contains(pcId[..12]) && !projection.Contains(bookId[..12]), "machine keys stay out of anything serialized");
+        Verify(MachineMonitor.MachineName(" Alex’s\u202e MacBook\n ") == "Alex’s MacBook" && MachineMonitor.MachineName("\u200b") == "Unnamed machine" &&
+            MachineMonitor.MachineName(new string('x', 90)).Length == 61, "readable machine names");
+        using var denied = new MachineMonitor(service, new Fake((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden))));
-        Verify((await denied.Read(default)).State == "unavailable", "denied monitor access");
+        Verify((await denied.Read("", default)).State == "unavailable", "denied monitor access");
         using var canceled = new CancellationTokenSource();
         canceled.Cancel();
-        await Reject<OperationCanceledException>(() => reader.Read(canceled.Token), "Delphi honors cancellation");
+        await Reject<OperationCanceledException>(() => reader.Read("", canceled.Token), "Delphi honors cancellation");
     }
 }

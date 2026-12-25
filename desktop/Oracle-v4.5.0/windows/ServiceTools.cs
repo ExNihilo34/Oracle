@@ -83,7 +83,7 @@ internal sealed class ServiceTools : UserControl, IDisposable
         Margin = new Thickness(0, 0, 0, 14), Child = content
     };
 
-    public ServiceTools(OracleService service, Action back, Action delphi, Action parallelSearch, Action updated)
+    public ServiceTools(OracleService service, Action back, Action machinesPage, Action parallelSearch, Action updated)
     {
         api = new ServiceToolsApi(service);
         this.updated = updated;
@@ -151,8 +151,8 @@ internal sealed class ServiceTools : UserControl, IDisposable
         controls.Children.Add(Card(screenPanel));
         var machines = new StackPanel();
         machines.Children.Add(Note("Machines", 17, "Ink"));
-        machines.Children.Add(Note("Check Delphi’s connection and activity before sending work to another machine."));
-        var machine = Command("View Delphi", delphi);
+        machines.Children.Add(Note("See each machine’s connection and activity before sending work to it, or add another Mac or PC."));
+        var machine = Command("Your machines", machinesPage);
         machine.HorizontalAlignment = HorizontalAlignment.Left;
         machines.Children.Add(machine);
         controls.Children.Add(Card(machines));

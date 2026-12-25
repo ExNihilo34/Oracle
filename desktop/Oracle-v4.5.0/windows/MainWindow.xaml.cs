@@ -203,7 +203,7 @@ public partial class MainWindow : Window
             else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.B) Sidebar(null, null);
             else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.N) NewChatShortcut(e.IsRepeat);
             else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.K) { SetPanel(true); Filter.Focus(); Filter.SelectAll(); }
-            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.D) Navigate("delphi");
+            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.D) Navigate("machines");
             else if (Filter.IsKeyboardFocused && e.Key == Key.Enter) OpenFirstMatch();
             else return;
             e.Handled = true; return;
@@ -233,7 +233,7 @@ public partial class MainWindow : Window
                 case Key.K: SetPanel(true); Filter.Focus(); Filter.SelectAll(); break;
                 case Key.OemPeriod: ShowActions(null, null); break;
                 case Key.OemComma: Settings(null, null); break;
-                case Key.D: Navigate("delphi"); break;
+                case Key.D: Navigate("machines"); break;
                 case Key.D8: Machines(null, null); break;
                 case Key.D1:
                     if (compact) SetPanel(false);

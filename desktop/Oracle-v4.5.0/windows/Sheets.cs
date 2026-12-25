@@ -62,7 +62,7 @@ internal class Sheet : Window
         var glyph = new TextBlock
         {
             Text = title switch {
-                "Settings" => "\uE713", "Session monitor" => "\uE9D9", "Machines" => "\uE772",
+                "Settings" => "\uE713", "Session monitor" => "\uE9D9", "Machines" or "Add a machine" or "Let another machine use this PC" => "\uE772",
                 "Review web search" => "\uE774", "Review file text" => "\uE8A5", "Rename chat" => "\uE8AC",
                 "Local models" => "\uE950", "Find in this chat" => "\uE721", _ => "\uE946"
             },

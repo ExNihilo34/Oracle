@@ -56,7 +56,7 @@ internal sealed class SessionSheet : Sheet
         };
     }
 
-    internal SessionSheet(Window owner, Func<SessionInfo> snapshot) : base(owner, "Session monitor", "Delphi server", 630)
+    internal SessionSheet(Window owner, Func<SessionInfo> snapshot) : base(owner, "Session monitor", "Machines", 630)
     {
         this.snapshot = snapshot;
         Dismiss.Content = "Close";

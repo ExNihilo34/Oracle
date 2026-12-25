@@ -30,7 +30,7 @@ static partial class Tests
         var token = timeout.Token;
         var service = new OracleService(8484);
         using var library = new OracleChats(service, new ReadOnlyLibrary(service));
-        using var monitor = new DelphiMonitor(service, new ReadOnlyLibrary(service));
+        using var monitor = new MachineMonitor(service, new ReadOnlyLibrary(service));
         using var tools = new ServiceToolsApi(service, new ReadOnlyLibrary(service));
         string stage = "local service";
         try
@@ -93,8 +93,8 @@ static partial class Tests
                 "Oracle-Java-v1"));
             Console.WriteLine($"Java chats {java.Chats.Count} · skipped {java.Skipped}");
             stage = "machine status";
-            var machine = await monitor.Read(token);
-            Console.WriteLine($"Delphi online {machine.Online} · models {machine.Models.Count}");
+            var machine = await monitor.Read("", token);
+            Console.WriteLine($"Machines {machine.Machines.Count} · shown online {machine.Online} · models {machine.Models.Count}");
             stage = "service tools";
             var state = await tools.Load(token);
             if (state.Current is { Usable: true } model && !state.Active)

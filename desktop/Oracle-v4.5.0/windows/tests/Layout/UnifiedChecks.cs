@@ -58,6 +58,21 @@ internal static class UnifiedChecks
                 using var file = File.Create(Path.Combine(output, name + ".png"));
                 encoder.Save(file);
             }
+            void Sheet(Window sheet, string name, int width, int height)
+            {
+                var visual = (FrameworkElement)sheet.Content;
+                visual.Measure(new Size(width, height));
+                visual.Arrange(new Rect(0, 0, width, height));
+                visual.UpdateLayout();
+                Check(!sheet.IsVisible && !sheet.IsLoaded, "offscreen " + name);
+                if (output == null) return;
+                var image = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                image.Render(visual);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(image));
+                using var file = File.Create(Path.Combine(output, name + ".png"));
+                encoder.Save(file);
+            }
             var now = DateTimeOffset.Now;
             OracleProject Project(int index, string name, string description, int files) =>
                 new(index.ToString("x16"), name, description, files, 2, now.AddHours(-index), index <= 2);
@@ -333,9 +348,9 @@ internal static class UnifiedChecks
             DisplayChecks(initialTools with { Checked = true }, "tools-test-needed", "Test model");
             DisplayChecks(passed with { Verdict = "fail" }, "tools-test-failed", "7 of 9");
             DisplayChecks(passed, "tools-ready", "Send with screen control");
-            using var panel = new DelphiPage(new OracleService(8484), () => action = "back", () => action = "models",
+            using var panel = new MachinePage(new OracleService(8484), () => action = "back", () => action = "models",
                 () => action = "chat", () => action = "server");
-            var reading = new DelphiSnapshot("ok", "Connected to Delphi", 21.4, "Apple M5 Pro", 63.5,
+            var reading = new MachineSnapshot("ok", "Connected to Delphi", 21.4, "Apple M5 Pro", 63.5,
                 31L << 30, 64L << 30, "Gemma 4", 1, 1, 32.4, 31, null,
                 [
                     new("Gemma 4", "Q4_K_M", true, true, 32768, true, true, null),
@@ -343,9 +358,13 @@ internal static class UnifiedChecks
                     new("Mistral Small", "Q4_K_M", false, true, 32768, false, false, null)
                 ])
             { Version = "3.6.0", Phase = "writing", ReplyTokens = 324, ReplySeconds = 10 };
+            PairedMachine[] three = [
+                new("Delphi", "macos", "ok") { Key = new('a', 32) }, new("Travel MacBook Air", "macos", "ok") { Key = new('b', 32) },
+                new("Studio PC", "windows", "offline") { Key = new('c', 32) }];
+            reading = reading with { Machine = three[0], Machines = three };
             panel.ShowSnapshot(reading);
             Call("ShowContent", panel);
-            Capture("delphi");
+            Capture("machines");
             Check(Field<TextBlock>(panel, "running").Text == "Gemma 4" &&
                 Field<StackPanel>(panel, "catalog").Children.Count == 3, "paired Mac readings");
             foreach (var (label, expected) in new[] { ("Models", "models"), ("New chat", "chat"), ("Server mode", "server"), ("Back", "back") })
@@ -353,7 +372,41 @@ internal static class UnifiedChecks
                 Click(Children<Button>(panel).Single(b => AutomationProperties.GetName(b) == label));
                 Check(action == expected, "Delphi " + label);
             }
-            Capture("delphi-compact", 488, 610);
+            Capture("machines-compact", 488, 610);
+            var chips = Field<WrapPanel>(panel, "machines");
+            Check(chips.Children.Count == 3 && Field<TextBlock>(panel, "title").Text == "Delphi" &&
+                Field<Button>(panel, "admin").Visibility == Visibility.Visible, "every paired machine is offered");
+            panel.ShowSnapshot(reading with { Machine = three[1], Version = "3.7.0" });
+            Capture("machines-macbook");
+            Check(Field<TextBlock>(panel, "title").Text == "Travel MacBook Air" &&
+                Field<TextBlock>(panel, "machine").Text.StartsWith("MacBook") &&
+                Field<TextBlock>(panel, "heading").Text == "Models on Travel MacBook Air" &&
+                Field<Button>(panel, "admin").Visibility == Visibility.Collapsed &&
+                chips.Children.OfType<Button>().Count(b => AutomationProperties.GetItemStatus(b) == "Shown") == 1, "MacBook beside the Mac mini");
+            panel.ShowSnapshot(new("unavailable", "No answer.", null, "", null, null, null, "", null, null, null, null, null, []));
+            Check(chips.Children.Count == 3 && Field<TextBlock>(panel, "title").Text == "Travel MacBook Air", "a failed reading keeps the list");
+            panel.ShowSnapshot(new("paused", "Paused.", null, "", null, null, null, "", null, null, null, null, null, [])
+                { Machine = three[2] with { State = "paused" }, Machines = three });
+            Capture("machines-pc");
+            Check(AutomationProperties.GetName(Field<Button>(panel, "pause")) == "Use again", "a paused machine can be used again");
+            panel.ShowSnapshot(new("missing", "No other machine is connected yet. Choose Add a machine.", null, "", null, null, null, "", null, null, null, null, null, []));
+            Capture("machines-none");
+            Check(chips.Children.Count == 0 && Field<Button>(panel, "remove").Visibility == Visibility.Collapsed &&
+                Children<Button>(panel).Any(b => AutomationProperties.GetName(b) == "Add a machine"), "adding the first machine");
+            using (var links = new MachineLinks(new OracleService(8484)))
+            {
+                var adding = new AddMachineSheet(w, links);
+                adding.Present([new("Travel MacBook Air", "macos", "192.168.1.21", true), new("Studio PC", "windows", "192.168.1.22", false)]);
+                Sheet(adding, "machine-add", 580, 690);
+                Click(Children<Button>((DependencyObject)adding.Content).Single(b => AutomationProperties.GetName(b) == "Choose Travel MacBook Air"));
+                Check(Field<TextBox>(adding, "address").Text == "192.168.1.21" && !adding.IsVisible, "choose a found machine");
+                var sharing = new ShareMachineSheet(w, links);
+                sharing.Present(new("My PC", true, "", "123456", 590, ["Travel MacBook Air"]));
+                Sheet(sharing, "machine-share", 580, 470);
+                Check(Field<TextBlock>(sharing, "number").Text == "123 456", "readable pairing code");
+                sharing.Present(new("My PC", true, "", "", 0, []));
+                Check(Field<TextBlock>(sharing, "number").Text == "", "an expired code leaves the screen");
+            }
             panel.ShowSnapshot(new("offline", "Delphi is offline.", null, "", null, null, null, "", null, null, null, null, null, []));
             Check(Field<TextBlock>(panel, "running").Text == "—" && Field<StackPanel>(panel, "catalog").Children.Count == 0 &&
                 !Field<bool>(panel, "resumed"), "no stale models or live polling");
@@ -416,7 +469,7 @@ internal static class UnifiedChecks
                     w.SearchButton.TranslatePoint(new Point(), w.ComposerTools).X + 1,
                 "long names fit beside search and send in the smallest composer");
             Check(!directory.EnumerateFileSystemInfos().Any(), "fixture stayed in memory");
-            Console.WriteLine("Unified home, project library and Delphi desktop views passed offscreen checks.");
+            Console.WriteLine("Unified home, project library and machine views passed offscreen checks.");
         }
         finally { directory.Delete(); }
     }
