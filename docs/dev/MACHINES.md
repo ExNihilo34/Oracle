@@ -100,7 +100,8 @@ How two machines agree on it:
   `HelperLink._open` then asks for its status again and goes by what that says. The refusal alone
   never leads to the older seal: anyone on the way could send one.
 
-`Sealer` stays: the two seals are the same to `relay()`.
+`Sealer` stays: the two seals are the same to `relay()`. `tools/seal_speed.py` measures both between two
+machines, with made-up data, and says whether every byte arrived as it was sent.
 
 For rpc, a helper serves one user at a time (`_tunnel_refusal` → "busy", also while its cache
 is being emptied). `rpc-server` is stopped after `RPC_IDLE_SECONDS` (600) without a tunnel,

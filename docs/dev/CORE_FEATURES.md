@@ -31,7 +31,9 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
    `test_a_question_waits_for_as_long_as_it_takes`, `test_a_late_yes_does_not_reach_what_changed_meanwhile`,
    `test_a_question_waits_past_answers_that_do_not_count`. The same for macOS's own questions: llama.cpp's
    start waits for them (`Supervisor.WAITS_FOR_OWNER` in `oracle/llamasrv.py`). Test:
-   `test_on_a_mac_a_start_waits_until_the_question_on_the_screen_is_answered`.
+   `test_on_a_mac_a_start_waits_until_the_question_on_the_screen_is_answered`. Every app says which chat
+   waits (`asking` in the chat list, 3.9), also over another open chat, and the buttons come into view.
+   Test: `test_the_chat_list_says_which_reply_waits_for_an_answer`.
 7. **Oracle really runs things, and says so when it can't.** Programs, terminal commands and servers, on
    this computer and on the person's other machines, and the question, when there is one (item 1), names the
    computer, the folder and the whole command. Never "Allow all". A reply that can run nothing is told so,
