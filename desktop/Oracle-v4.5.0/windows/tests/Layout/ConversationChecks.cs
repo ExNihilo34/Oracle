@@ -87,8 +87,10 @@ internal static class ConversationChecks
             if (!Available || body.GetProperty("model").GetString() != ModelId || body.TryGetProperty("oracle_helpers", out _))
                 return FailClosed("unavailable or unapproved model");
             var messages = body.GetProperty("messages").EnumerateArray().ToArray();
-            if (messages.Any(m => m.GetProperty("role").GetString() == "system")) return FailClosed("unexpected search context");
-            LastMessages = messages.Select(m => m.GetProperty("content").GetString()!).ToArray();
+            // Only the fixed words about what a direct chat can't do, first. Never search context.
+            if (messages[0].GetProperty("role").GetString() != "system" || messages[0].GetProperty("content").GetString() != Gateway.NoTools ||
+                messages.Count(m => m.GetProperty("role").GetString() == "system") != 1) return FailClosed("unexpected search context");
+            LastMessages = messages.Skip(1).Select(m => m.GetProperty("content").GetString()!).ToArray();
             if (LastMessages.Contains(Draft)) return FailClosed("unsent draft in request");
             if (Fail) return new(HttpStatusCode.BadGateway);
             if (Stream != null)
