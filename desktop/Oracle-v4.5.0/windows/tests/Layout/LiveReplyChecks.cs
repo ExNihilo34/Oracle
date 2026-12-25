@@ -20,6 +20,7 @@ internal static class LiveReplyChecks
 
     static string Plain(DependencyObject node)
     {
+        if (node is UIElement { Visibility: not Visibility.Visible }) return "";
         string own = node switch
         {
             TextBox box => box.Text,
@@ -90,7 +91,9 @@ internal static class LiveReplyChecks
         var again = new MainWindow.LiveReply(w);
         again.Show("First draft.\n\nOld ending");
         again.Show("Second draft.");
-        Check(Letters(Plain(again)) == "Seconddraft." , "replaced text");
+        Check(Letters(Plain(again)) == "Seconddraft.", "replaced text: " + Plain(again));
+        again.Show("Another text.");
+        Check(Letters(Plain(again)) == "Anothertext.", "replaced by text of the same length: " + Plain(again));
     }
 
     static async Task Moving(MainWindow w)

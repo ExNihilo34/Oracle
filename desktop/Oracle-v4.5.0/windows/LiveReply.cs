@@ -92,18 +92,23 @@ public partial class MainWindow
         internal void Show(string text)
         {
             if (finishing || text == flow.Target) return;
-            flow.Aim(text);
-            if (formatted > flow.Shown) Restart();
+            Aim(text);
             if (!Moves) flow.Skip();
             Step();
+        }
+        void Aim(string text)
+        {
+            // Replaced text can have the length of the text on screen, so ask for a new drawing.
+            if (!text.StartsWith(flow.Target, StringComparison.Ordinal)) drawn = -1;
+            flow.Aim(text);
+            if (formatted > flow.Shown) Restart();
         }
         // The reply is complete. Let the last letters appear (a quarter of a second at most).
         internal Task Finish(string text)
         {
             if (!finishing)
             {
-                flow.Aim(text);
-                if (formatted > flow.Shown) Restart();
+                Aim(text);
                 flow.End();
                 finishing = true;
                 if (!Moves || !IsLoaded) flow.Skip();
