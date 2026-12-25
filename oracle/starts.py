@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -102,13 +103,16 @@ _BUILDS = re.compile(r"(?:^|\s)(?:build|install|lint|check|--?version|--?help|-v
 _BUILD_AND_RUN = re.compile(r"\b(?:dotnet|cargo|swift|go|gradlew?|mvnw?)(?:\.(?:exe|bat|cmd))?\b[^\n;&|]*\s(?:run|watch|bootrun|exec|test)\b", re.I)
 _COMPOSE = re.compile(r"\bdocker(?:-compose)?\b[^\n;&|]*\s(?:up|run)\b|\bdocker(?:-compose|\s+compose)\b[^\n;&|]*\s(?:start|restart|exec)\b", re.I)
 _COMPOSE_FILES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "Dockerfile")
+# A name follows, also behind ``> nul`` (and not only that: ``net start`` alone is a list).
+NAMED = r"[ \t]+(?:\d?>{1,2}[ \t]*&?[^\s;&|]+[ \t]+)*(?!\d?>)[^\s|;&]"
 # What starts something by a name that says nothing about it.
 _BY_NAME = re.compile(
     r"\bschtasks\b[^\n;&|]*\s/run\b|\bstart-scheduledtask\b|\blaunchctl\s+(?:start|kickstart|load|bootstrap|submit)\b|"
-    r"\b(?:start|restart|resume)-service\b|\bsc(?:\.exe)?\s+start\b|\bnet(?:\.exe)?\s+start[ \t]+[^\s|;&>]|"
+    r"\b(?:start|restart|resume)-service\b|\bsc(?:\.exe)?\s+start\b|\bnet(?:\.exe)?\s+start" + NAMED + r"|\bxargs\b[^\n;&|]*\bnet\s+start\b|"
     r"\bsystemctl\s+(?:--\S+\s+)*(?:start|restart)\b|\bpm2\s+(?:start|restart|reload|resurrect)\b|"
     r"\bdocker\s+(?:container\s+)?(?:start|restart)\s+\S|\bshell:appsfolder\b|\bshortcuts\s+run\b", re.I)
 
+_QUOTED_WORD = re.compile(r"(?<=\s)([\"'])([\w./-]{1,60})\1(?=\s|$)")
 _TOKEN = re.compile(r"\"([^\"\n]{0,500})\"|'([^'\n]{0,500})'|([\n;|&(){}])|([^\s\"'|;&<>(){},]{1,500})")
 _CD = re.compile(r"\b(?:cd|chdir|pushd|set-location|sl)\s+(?:/d\s+)?(?:\"([^\"\n]+)\"|'([^'\n]+)'|([^\s\"'|;&<>()]+))"
                  r"|\s(?:-C|--prefix|--directory|--project|--cwd|-workingdirectory)[ =](?:\"([^\"\n]+)\"|'([^'\n]+)'|([^\s\"'|;&<>()]+))"
@@ -456,6 +460,7 @@ class _Walk:
         self.copied: list[Path] = []  # programs that are only copied or moved
         self.missing = False  # a program is started that isn't there yet
         self.ours: list[Path] = []  # folders among the libraries that were made on this computer
+        self.lines: set[tuple[str, Path, bool]] = set()  # the commands in a line that were looked at
         self.ends = time.monotonic() + SECONDS
 
     def add(self, paths: Iterable[Path], full: bool, roots: Sequence[Path] = (), *, kind: str = "") -> bool:
@@ -539,7 +544,11 @@ class _Walk:
                 if (target := place(bases[-1], next(group for group in groups if group))) is not None:
                     bases.append(target)
         found = False
-        if by_name := _BY_NAME.search(text):
+        for inner, runs in _substituted(text) if depth < _DEPTH else ():
+            if (key := (inner, bases[-1], full)) not in self.lines:
+                self.lines.add(key)
+                found = self.line(inner, bases, full, depth=depth + 1, sure=sure and runs) or found
+        if by_name := _BY_NAME.search(_QUOTED_WORD.sub(r"\2", text)):
             agents = [path for word in re.findall(r"[\w.-]+", text[by_name.start():]) if "launchctl" in by_name.group().lower()
                       for path in _all([Path.home() / "Library/LaunchAgents"], word + ".plist")]
             if not self.add(agents, full) and not re.search(r"launchctl[^\n;&|]*\.plist|pm2\s+start\s+\S+\.\w", text, re.I):
@@ -846,6 +855,21 @@ def _value(found: re.Match[str], values: dict[str, str]) -> str:
     if value is None and name.upper() in ("USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMDATA", "SYSTEMROOT", "TEMP"):
         value = os.environ.get(name.upper()) or (str(Path.home()) if name.upper() in ("HOME", "USERPROFILE") else None)
     return found.group() if value is None or found.group() in value else value
+
+
+def _substituted(text: str) -> Iterator[tuple[str, bool]]:
+    """The commands whose output a line puts into itself, which run in quotes too: ``"$(python a.py)"``
+    and backticks. (The command, surely one? A backtick is also PowerShell's and Markdown's.)"""
+    for begin in itertools.islice(re.finditer(r"\$\(", text), MAX_STRINGS):
+        open_, inner = 1, text[begin.end():begin.end() + 4_000]
+        for at, char in enumerate(inner):
+            open_ += (char == "(") - (char == ")")
+            if not open_:
+                inner = inner[:at]
+                break
+        yield inner, True
+    for inner in text.split("`")[1:-1][:MAX_STRINGS]:  # (all between two of them: which open and which close isn't sure)
+        yield inner, False
 
 
 def _parts(text: str) -> list[list[tuple[str, bool]]]:
