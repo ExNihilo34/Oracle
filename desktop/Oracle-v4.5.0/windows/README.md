@@ -92,7 +92,7 @@ The mode holds for all your devices and lives in the Oracle service, version 3.7
 - **+ → Folders** chooses the folders this chat may work in. **Add a folder on this PC** shares a new one, as **Read only** or **Read and edit**. If your chats live on another machine, adding a folder here lets your paired machines work in the folders you add on this PC. The window says so first. Folders and screen control are not used in the same chat.
 - **+ → Thinking** chooses how much the model thinks in this chat. More can help with hard questions and takes longer.
 - **Keep typing while Oracle replies.** Press **Enter** and your message waits above the message box, then goes out by itself. **Edit** or **Remove** it there or on another device. After **Stop** it stays until you choose **Send now**. Answer a permission request first. Messages that need web or screen access can’t wait.
-- **Retry** below the last reply asks for a new answer. The service keeps the earlier one as a version.
+- **Retry** below the last reply asks for a new answer. The earlier one is kept. **‹ 1 / 2 ›** below a message switches between versions, including those made on another device.
 
 ## Machines
 

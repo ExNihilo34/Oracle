@@ -142,5 +142,5 @@
 - Folder requests name the full place, so moves, deletions and changes with a short path can be allowed here instead of only denied.
 - Keep typing while Oracle replies. The message waits, shows on every device and goes out when the reply ends.
 - After a lost connection Oracle keeps checking by itself instead of asking you to press F5. When a reply fails, it shows the service's own reason.
-- Retry works for Oracle chats, and each chat has its own thinking level.
+- Retry works for Oracle chats and keeps the earlier reply: ‹ 1 / 2 › below a message switches between versions. Also, each chat has its own thinking level.
 - Every photo of a message from a phone or Mac is shown. The last letters of live text no longer wait for the next update, and clearing web or screen access has time to reach another machine.

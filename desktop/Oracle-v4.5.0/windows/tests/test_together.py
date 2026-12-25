@@ -247,3 +247,8 @@ async def test_folders_chosen_on_windows_and_a_reply_asked_for_again(make_app, t
         await windows("wait", chat)
         messages = (await phone("GET", f"/api/chats/{chat}"))["messages"]
         assert len(messages) == 2 and messages[-1]["id"] != first and messages[-1]["content"]
+        # The earlier one is still there, and going back to it shows on the phone too.
+        back = await windows("version", chat, "0")
+        assert (back["Count"], back["Was"], back["Now"]) == (2, 1, 0)
+        assert (await last_message(phone, chat))["id"] == first
+        assert "refused" in await windows.ask("version", chat, "2")

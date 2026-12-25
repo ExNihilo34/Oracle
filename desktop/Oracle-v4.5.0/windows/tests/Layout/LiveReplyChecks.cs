@@ -178,13 +178,15 @@ internal static class LiveReplyChecks
     }
 
     // Messages that wait for the reply to end, and what can be done with them.
-    static IEnumerable<Image> Pictures(DependencyObject root)
+    static IEnumerable<Image> Pictures(DependencyObject root) => Inside<Image>(root);
+    static IEnumerable<Button> Buttons(DependencyObject root) => Inside<Button>(root);
+    static IEnumerable<T> Inside<T>(DependencyObject root) where T : DependencyObject
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
         {
             var child = VisualTreeHelper.GetChild(root, i);
-            if (child is Image image) yield return image;
-            foreach (var nested in Pictures(child)) yield return nested;
+            if (child is T item) yield return item;
+            foreach (var nested in Inside<T>(child)) yield return nested;
         }
     }
 
@@ -198,7 +200,7 @@ internal static class LiveReplyChecks
         string picture = Privacy.ImagePrefix + Convert.ToBase64String(bytes.ToArray());
         var chat = new Conversation { Title = "Holiday photos", Turns =
             [new Turn("user", "Which one is the lighthouse?", Image: picture) { MorePhotos = [picture, picture, picture, "broken"] },
-             new Turn("assistant", "The second one.")] };
+             new Turn("assistant", "The second one.") { Version = new("a0000001", 0, 2) }] };
         typeof(MainWindow).GetMethod("OpenConversation", Private)!.Invoke(w, [chat]);
         foreach (int width in new[] { 478, 1280 })
         {
@@ -207,6 +209,8 @@ internal static class LiveReplyChecks
             w.Surface.UpdateLayout();
             var small = Pictures(w.Messages).Where(i => System.Windows.Automation.AutomationProperties.GetName(i).StartsWith("Attached picture ")).ToArray();
             Check(small.Length == 3 && small.All(i => i.ActualWidth is > 40 and <= 90), "the other photos are small, at " + width);
+            var switches = Buttons(w.Messages).Where(b => b.Content is "Older version" or "Newer version").ToArray();
+            Check(switches is [{ IsEnabled: false }, { IsEnabled: true }], "two versions, the older one shown, at " + width);
             Layout.Save(w.Surface, width, 800, "message-photos", output);
         }
     }

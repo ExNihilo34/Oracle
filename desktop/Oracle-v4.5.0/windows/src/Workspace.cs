@@ -41,11 +41,15 @@ internal sealed record Turn(string Role, string Text, string Model = "", bool Pa
         init { inline = value; Photo = null; }
     }
     [System.Text.Json.Serialization.JsonIgnore] internal Workspace.SavedPhoto? Photo { get; init; }
+    // A reply written again, or a message edited on another device: which of the kept versions this is.
+    [System.Text.Json.Serialization.JsonIgnore] internal MessageVersion? Version { get; init; }
     // Other pictures of a message from a phone or Mac. Only shown; a message from here has one.
     [System.Text.Json.Serialization.JsonIgnore] internal string[] MorePhotos { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore] internal bool InProgress { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] internal ReplyActivity? Activity { get; init; }
 }
+// Index counts from 0, the oldest.
+internal sealed record MessageVersion(string MessageId, int Index, int Count);
 internal sealed class Conversation
 {
     // Fingerprint the exact bytes we opened. Historical files need no migration.

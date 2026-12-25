@@ -468,7 +468,7 @@ public partial class MainWindow
         var style = new Style(typeof(TextBlock));
         foreach (var (name, character) in new[] {
             ("Copy", "\uE8C8"), ("Reuse", "\uE70F"), ("Branch", "\uE8AD"),
-            ("Read aloud", "\uE767"), ("Stop reading", "\uE71A"), ("Retry", "\uE72C") })
+            ("Read aloud", "\uE767"), ("Stop reading", "\uE71A"), ("Retry", "\uE72C"), ("Older version", "\uE76B"), ("Newer version", "\uE76C") })
         {
             var trigger = new DataTrigger { Binding = new Binding(), Value = name };
             trigger.Setters.Add(new Setter(TextBlock.TextProperty, character));
@@ -684,6 +684,19 @@ public partial class MainWindow
                 HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left,
                 Margin = new Thickness(0, 4, 0, 1)
             };
+            if (turn.Version is { } version && UsingService)
+            {
+                var older = ActionButton("Older version", "Older version", _ => ChangeVersion(version, -1));
+                var newer = ActionButton("Newer version", "Newer version", _ => ChangeVersion(version, 1));
+                older.IsEnabled = version.Index > 0; newer.IsEnabled = version.Index < version.Count - 1;
+                var place = new TextBlock
+                {
+                    Text = $"{version.Index + 1} / {version.Count}", Foreground = B("Soft"), FontSize = 13,
+                    VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(1, 0, 3, 0)
+                };
+                AutomationProperties.SetName(place, $"Version {version.Index + 1} of {version.Count}");
+                actions.Children.Add(older); actions.Children.Add(place); actions.Children.Add(newer);
+            }
             actions.Children.Add(Copy(turn.Text));
             if (mine && !current.Earlier && !current.Archived) actions.Children.Add(ActionButton("Reuse", "Edit this message and any photo in your draft", _ => Reuse(turn)));
             else if (!mine)

@@ -92,6 +92,17 @@ internal sealed partial class OracleChats
         return now == level ? now : throw new Notice("Oracle kept the previous thinking level.");
     }
 
+    // Shows another kept version, with the conversation that followed it.
+    internal async Task<OracleChat> ShowVersion(string id, MessageVersion from, int index, CancellationToken token)
+    {
+        string path = "api/chats/" + Id(id);
+        if (index < 0 || index >= from.Count) throw new Notice("There is no such version.");
+        await ConfirmService(token);
+        await Request(HttpMethod.Get, path, null, root => Ready(root, id, true), token, MaxChatBytes);
+        return await Request(HttpMethod.Post, path + "/messages/" + MessageId(from.MessageId) + "/version", new { version = index },
+            root => ReadChat(root, id), token, MaxChatBytes);
+    }
+
     // The last reply again, by the service, which keeps the earlier one as a version. One submission.
     internal async Task Regenerate(string id, string? expectedModel, Func<CancellationToken, Task>? verifyDestination, CancellationToken token)
     {

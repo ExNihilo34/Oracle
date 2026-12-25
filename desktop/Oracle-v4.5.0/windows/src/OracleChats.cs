@@ -300,6 +300,13 @@ internal sealed partial class OracleChats : IDisposable
         }
         return usable.Count == 0 ? null : usable.ToArray();
     }
+    static MessageVersion? VersionOf(JsonElement row)
+    {
+        int count = row.TryGetProperty("versionCount", out var n) && n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out var c) ? c : 0;
+        if (count is < 2 or > 100 || !SafeMessageId(Text(row, "id"))) return null;
+        int shown = row.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : count - 1;
+        return shown >= 0 && shown < count ? new(Text(row, "id"), shown, count) : null;
+    }
     static Turn DisplayTurn(JsonElement row, string role)
     {
         string content = Text(row, "content");
@@ -323,6 +330,7 @@ internal sealed partial class OracleChats : IDisposable
             role == "assistant" ? Sources(row) : null, image, Truncated: Flag(row, "truncated"))
         {
             MorePhotos = more,
+            Version = VersionOf(row),
             InProgress = role == "assistant" && Flag(row, "pending") && !failed,
             Activity = role == "assistant" && !Flag(row, "pending") ? ReplyActivity.Parse(row) : null
         };

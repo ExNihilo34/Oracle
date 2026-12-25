@@ -28,8 +28,8 @@ internal static class ConversationTools
             Title = Privacy.Short("Branch · " + original.Title, 110),
             Search = original.Search,
             // A saved message has one photo. Say so where a phone or Mac sent more.
-            Turns = original.Turns.Take(through + 1).Select(turn => turn.MorePhotos.Length == 0 ? turn :
-                turn with { MorePhotos = [], Text = (turn.Text + "\n[Other photos omitted]").Trim() }).ToList()
+            Turns = original.Turns.Take(through + 1).Select(turn => turn.MorePhotos.Length == 0 ? turn with { Version = null } :
+                turn with { Version = null, MorePhotos = [], Text = (turn.Text + "\n[Other photos omitted]").Trim() }).ToList()
         };
     }
     internal static List<HistoryRow> Rows(IEnumerable<Conversation> chats, HistoryScope scope, string term, Guid active, HashSet<string>? matches = null)

@@ -34,6 +34,10 @@ static partial class Tests
                 case "undo":
                     await chats.Undo((await chats.Chat(id, token)).Turns[^1].Activity!.Steps.Single(s => s.Change != "").Change, token);
                     return (await chats.Chat(id, token)).Turns[^1].Activity!.Steps.Select(s => s.Outcome).ToArray();
+                case "version":
+                    var last = (await chats.Chat(id, token)).Turns[^1];
+                    var other = (await chats.ShowVersion(id, last.Version!, int.Parse(line[2]), token)).Turns[^1];
+                    return new { last.Version!.Count, Was = last.Version.Index, Now = other.Version!.Index, other.Text };
                 case "again": await chats.Regenerate(id, (await tools.Load(token)).Current?.Id, null, token); return true;
                 case "mode":
                     var state = await tools.Load(token);

@@ -288,6 +288,25 @@ public partial class MainWindow
         finally { Finish(); }
     }
 
+    async void ChangeVersion(MessageVersion version, int step)
+    {
+        if (Busy || exiting || sharedPending || OnPage || current.ServiceId is not { Length: > 0 } id) return;
+        if (!connected) { SetStatus("Press F5 to connect to Oracle first.", true); return; }
+        var chat = current;
+        var run = Begin("Opening the other version…");
+        try
+        {
+            var shown = await chats.ShowVersion(id, version, version.Index + step, run.Token);
+            if (exiting || chat != current) return;
+            ApplyChat(chat, shown);
+            LibraryChanged();
+            RenderMessages(follow ? null : Reader.VerticalOffset);
+            SetStatus($"Version {version.Index + step + 1} of {version.Count}.");
+        }
+        catch (Exception ex) { if (!exiting) SetStatus(Friendly(ex), true); }
+        finally { Finish(); }
+    }
+
     bool CanTryAgain => UsingService && connected && !sharedPending && current is { ServiceId.Length: > 0, Waiting.Length: 0 };
 
     async Task RetryShared()
