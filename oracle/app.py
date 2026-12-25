@@ -532,7 +532,8 @@ class App:
             on_asking=self._reply_asks,
             on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text),
             council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]),
-            route=self._route_reply, bring_up=self._bring_up, unloads=lambda: self._unload_gen)
+            route=self._route_reply, bring_up=self._bring_up, unloads=lambda: self._unload_gen,
+            borrows=self._borrows_from)
         # Oracle 2.1: project threads (chats of a project that work by themselves, one at a
         # time) and the keeper that updates the memory after a reply, when the PC is quiet.
         self.threads = threads_mod.ThreadRunner(
@@ -3093,8 +3094,15 @@ class App:
             return placement == "pool"
         if not size or not self._hw or not lent:
             return False
+        if models_mod.fits_mac_alone(size, self._hw) and not split_mod.roomy((s or {}).get("contextSize")):
+            return False  # (close to the limit: alone is much quicker than over the network)
         here, _ = models_mod.fit_verdict(size, moe, self._hw)
         return not (here == "gpu" or (moe and here in ("partial", "cpu")))
+
+    def _borrows_from(self, model_id: str) -> str:
+        """The machines whose memory a model here uses, for a sentence ("": none)."""
+        plan = self._plans.get(model_id)
+        return split_mod._join([use.name for use in plan.uses]) if plan is not None else ""
 
     def _load_reason(self, model_id: str) -> str:
         """Why llama.cpp couldn't load this model just now, in words for the person ("" when it doesn't say,

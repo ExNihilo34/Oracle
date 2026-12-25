@@ -3001,6 +3001,23 @@ async def test_a_model_too_big_for_this_machine_is_refused_before_loading(make_a
     assert app._load_refusal(big.id) is None
 
 
+async def test_a_model_close_to_the_macs_limit_does_not_borrow(make_app) -> None:
+    """Gemma 4 E4B BF16 (14.94 GiB) on a 24 GB MacBook Air (18 GiB for its GPU) borrowed from the Mac mini
+    for want of 0.2 GiB of spare room, and wrote 3.2 tokens a second instead of 9.8 (2026-12-25)."""
+    GiB = 1024 ** 3
+    app = (await make_app()).app
+    size, lent = 16_044_650_176, 48 * GiB
+    app._hw = {"ramBytes": 24 * GiB, "gpus": [{"name": "Apple M4 GPU", "vendor": "apple",
+                                               "vramBytes": 18 * GiB, "integrated": True}]}
+    assert not app._use_pool({}, size, False, lent)
+    assert app._use_pool({"placement": "pool"}, size, False, lent)  # (the person's choice counts)
+    assert app._use_pool({"contextSize": 131072}, size, False, lent)  # (such a context needs the room)
+    assert app._use_pool({}, 17 * GiB, False, lent)  # too close: no room for even a short context
+    # A graphics card shares its memory with the screen: as before.
+    app._hw = {"ramBytes": 32 * GiB, "gpus": [{"name": "RTX", "vendor": "nvidia", "vramBytes": 18 * GiB}]}
+    assert app._use_pool({}, size, False, lent)
+
+
 async def test_reload_model_unloads_and_loads_the_selected_model_again(make_app, monkeypatch,
                                                                        tmp_path: Path) -> None:
     """Settings → Models / the model picker: "Reload model" (Jake, 2026-12-20: after pairing the
