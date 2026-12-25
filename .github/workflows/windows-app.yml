@@ -1,0 +1,68 @@
+# Oracle for Windows (desktop/): the C# app's own build, tests and packaging.
+# Runs on a real Windows machine because the interface tests need WPF. It publishes nothing:
+# the finished ZIP, its checksum and the separate source backup are attached to the run.
+name: Windows app
+
+on:
+  push:
+    branches: ["windows/**", "claude/**"]
+    paths: ["desktop/**", ".github/workflows/windows-app.yml"]
+  pull_request:
+    paths: ["desktop/**", ".github/workflows/windows-app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Find the app folder
+        id: app
+        shell: pwsh
+        run: |
+          $folders = @(Get-ChildItem desktop -Directory -Filter 'Oracle-v*')
+          if ($folders.Count -ne 1) { throw "Expected one app folder in desktop, found $($folders.Count)." }
+          "folder=$($folders[0].FullName)" >> $env:GITHUB_OUTPUT
+      - name: Build and test
+        shell: pwsh
+        working-directory: ${{ steps.app.outputs.folder }}/windows
+        run: ./Build.ps1
+      - name: Delphi helper tests
+        shell: pwsh
+        working-directory: ${{ steps.app.outputs.folder }}/windows
+        run: python -I -B tests/test_delphi_host.py
+      - name: Package
+        shell: pwsh
+        working-directory: ${{ steps.app.outputs.folder }}/windows
+        run: ./Package.ps1 -OutputRoot "${{ runner.temp }}\package"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-screens
+          path: desktop/Oracle-v*/windows/.build/qa/*.png
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-package
+          path: |
+            ${{ runner.temp }}/package/releases/**
+            ${{ runner.temp }}/package/backups/**
+          retention-days: 14
