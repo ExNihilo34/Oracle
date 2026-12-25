@@ -1,4 +1,50 @@
-# Oracle v3.8.0
+# Oracle v3.8.1
+
+**Oracle checks before it says something, carries on by itself when a model goes away, and shows a
+permission question in words you can read. The Windows app (4.6.1) can listen and speak, has the Council,
+and manages a project's files.**
+
+## Oracle says what is true
+
+* **"Let me check… found it" without a look is over.** A reply could describe a check it never made. Now
+  Oracle notices, takes the made-up part back, really looks and answers again.
+* **Oracle remembers what it ran.** The commands of earlier replies go back to the model as what they were,
+  with their results, so it no longer learns to write down a check instead of making one.
+* **A check that finds nothing proves nothing**, and Oracle is told so. It also knows where it answers
+  itself, so it no longer looks for its own pages on the wrong port.
+
+## Replies carry on by themselves
+
+* **A model that restarts or loses its connection no longer ends your reply.** Oracle waits for it for up to
+  five minutes, loads it again and goes on. Steps that are done are not done twice, and **Stop** always
+  works. If you unload the model yourself, Oracle leaves it unloaded.
+* **Long jobs with commands or folders go on.** They used to end after a set number of steps, and the model
+  made up a "budget" to explain it. Now a job that is getting somewhere is carried through.
+* **A machine that lent its memory and went to sleep** no longer leaves a model behind that looks loaded and
+  can't answer. Oracle says which machine it was, unloads the model and loads it again when the machine is
+  back.
+
+## Permission questions you can read
+
+* **A question is always shown.** Some requests came up as "cannot be shown safely", with nothing to decide
+  on. Now you see what would run, and what is hidden in it is pointed out.
+* **More ways to start a trading program are recognized,** and fewer everyday scripts are mistaken for one.
+
+## Your machines together
+
+* **A chat can use a folder of another machine.** The switch was there since 3.3.0, but Oracle refused it.
+* **File names keep their letters** when an older Windows program prints them (é, ü, ß).
+
+## Oracle for Windows 4.6.1
+
+* **Voice.** Speak instead of typing (**Ctrl+Shift+D**), talk with Oracle (**Ctrl+Shift+T**), and let it
+  read a reply aloud with its own voice. What you say stays on your PC, and no recording is kept.
+* **Council.** Let several answers be weighed against each other: **"+" → Council**. You see who is writing,
+  and can open what each of them wrote.
+* **Project files and instructions.** Open a project and choose **Files and instructions**. Drop files
+  there, read what the model reads, save a copy or remove them, and change the project's instructions.
+
+# What came in 3.8.0
 
 **Far fewer permission questions, and a way to switch them off.**
 
@@ -727,20 +773,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.8.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.8.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.8.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.8.1-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.8.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.8.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.8.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.8.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

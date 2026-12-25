@@ -1,6 +1,6 @@
-# Oracle 4.6.0 for Windows
+# Oracle 4.6.1 for Windows
 
-Open **Oracle-Windows-v4.6.0.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Open **Oracle-Windows-v4.6.1.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 Click the version beside the Oracle logo or press **F1** for help with tools, projects, speed and keyboard shortcuts.
 
@@ -93,6 +93,22 @@ The button below the message box shows how often Oracle asks for permission. Cho
 
 The choice holds for all your devices and lives in the Oracle service. Auto needs version 3.7, Bypass and the list need 3.8. Steps that nobody was asked about say **Went ahead without asking**. You can undo a folder change for 7 days: expand the steps below the reply and choose **Undo**.
 
+## Speak and listen
+
+- **Speak instead of typing** with the microphone below the message box or **Ctrl+Shift+D**. The words appear in the message box and wait there until you send them.
+- **Talk with Oracle** with the sound-wave button or **Ctrl+Shift+T**. A pause sends what you said, and Oracle answers aloud while it writes. Speak or click to interrupt it.
+- **Read aloud** below a reply says it in Oracle’s own voice. Code is shown, not read.
+
+The first time, Oracle asks before it downloads what it needs. Speech is understood and spoken on this PC, and no recording is kept. Speaking never answers a permission request: do that with the buttons.
+
+## Council
+
+**+ → Council…** lets several answers be weighed against each other in this chat. Choose a style there, or **Off**. While they work, you see who is writing. Expand the council below the reply to read what each one wrote and how the answer came about. It takes longer than one answer.
+
+## Project files and instructions
+
+Open a project and choose **Files and instructions…**. Change its name, description and instructions, and add files with the button or by dropping them on the window. The window shows how much of the files the model reads. Choose a file to read it, save a copy or remove it. If another device changed a text meanwhile, Oracle keeps that one and tells you.
+
 ## Folders, thinking and your next message
 
 - **+ → Folders** chooses the folders this chat may work in. **Add a folder on this PC** shares a new one, as **Read only** or **Read and edit**. If your chats live on another machine, adding a folder here lets your paired machines work in the folders you add on this PC. The window says so first. Folders and screen control are not used in the same chat.
@@ -122,7 +138,7 @@ Screen control and model-directed web search cannot be combined in one message. 
 
 This is a Windows desktop client with its own C# interface. Direct local chat can work independently. The shared library, projects, paired machines and tools require the compatible Oracle service at 127.0.0.1 on port 8484. Keep the service installation intact. If available, Oracle can start it in the background without opening its chat window.
 
-The Windows package does not contain model weights or the service. The [current service source](https://github.com/ExNihilo34/Oracle/tree/main/oracle) includes the parallel lookup endpoint and Qwen pointing adjustments. Older services may lack them. Project chats use the project’s existing files and instructions. Managing those files, Council controls and model downloads are outside this release. Some advanced approvals require a supported device. Stop the task if there is no approval interface available.
+The Windows package does not contain model weights or the service. The [current service source](https://github.com/ExNihilo34/Oracle/tree/main/oracle) includes the parallel lookup endpoint and Qwen pointing adjustments. Older services may lack them. Project chats use the project’s existing files and instructions. Downloading models and deleting a project are outside this release: use the Oracle page in your browser for them. Some advanced approvals require a supported device. Stop the task if there is no approval interface available.
 
 ## Check an installation without opening a second window
 

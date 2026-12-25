@@ -99,7 +99,13 @@ internal static class UnifiedChecks
             Set("connected", true);
             Set("projects", projects);
             Set("summaries", summaries);
-            Set("toolsState", new ServiceToolsState(model, [model], true, false, false, false, "", true, false));
+            // (as with a current service: the pictures in the guides show every button)
+            using var voice = System.Text.Json.JsonDocument.Parse(
+                """{"features":["voice","talk"],"voice":{"state":"ready"},"speech":{"state":"ready"}}""");
+            Set("toolsState", new ServiceToolsState(model, [model], true, false, false, false, "", true, false)
+            {
+                Voice = VoiceStatus.Read(voice.RootElement), Approvals = "auto", Council = true
+            });
             Call("IndexChats");
             Call("OpenConversation", new Conversation { ServiceId = "", Search = false });
             w.Activity.Text = "Ready";
@@ -176,11 +182,13 @@ internal static class UnifiedChecks
                 Check(w.ModelPicker.ActualHeight >= 38 && w.ReplyDestination.Text == destination &&
                     w.ReplyDestination.ActualWidth > 20 && w.ModelTitle.ActualWidth > 32 &&
                     (Grid.GetRow(w.ModeBadge) == 1) == compact, "readable route and model at " + w.Surface.ActualWidth);
-                Check(Right(w.Web) <= Left(w.ModelPicker) + 1 && Right(w.ModelPicker) <= Left(w.SearchButton) + 1 &&
-                    Right(w.SearchButton) <= Left(w.Send) + 1, "separate composer targets at " + w.Surface.ActualWidth);
+                var row = new FrameworkElement[] { w.Web, w.PermissionButton, w.ModelPicker, w.SearchButton, w.MicButton, w.TalkButton, w.Send }
+                    .Where(c => c.Visibility == Visibility.Visible).ToArray();
+                Check(row.Zip(row.Skip(1)).All(p => Right(p.First) <= Left(p.Second) + 1), "separate composer targets at " + w.Surface.ActualWidth);
+                Check(compact || w.ModelTitle.ActualWidth >= 50, "a short model name is not cut off at " + w.Surface.ActualWidth + ": " + w.ModelTitle.ActualWidth);
                 Check(AutomationProperties.GetName(w.SearchButton) == "Separate search" && w.SearchButton.Tag as string == "search" &&
                     AutomationProperties.GetName(w.Web) == "Web for this reply" && w.Web.Content as string == (compact ? "Web" : "Web for this reply") &&
-                    (w.SeparateSearchLabel.Visibility == Visibility.Visible) != compact, "search intent remains accessible");
+                    (w.SeparateSearchLabel.Visibility == Visibility.Visible) == w.ComposerTools.ActualWidth >= 900, "search intent remains accessible");
             }
             CheckPicker(false, model.Destination);
             Check(w.Connection.Text == model.Destination && w.ConnectionCaption.Text.Contains("Oracle service") &&
@@ -193,14 +201,16 @@ internal static class UnifiedChecks
             CheckPicker(true, model.Destination);
             Check(w.ReplyDestination.ActualWidth >= 40 && w.Working.Width <= 28 && w.Draft.MinHeight < 45,
                 "compact busy mode leaves space for the destination");
-            Check(!w.ServiceChoice.IsEnabled && !w.Web.IsEnabled && w.SearchButton.IsEnabled &&
-                w.SearchButton.Visibility == Visibility.Visible, "separate search remains usable during a reply");
+            // (With the voice buttons there, search moves to the menus in the narrowest window.)
+            bool SearchOffered() => w.SearchButton is { IsEnabled: true, Visibility: Visibility.Visible, ActualWidth: > 20 } ||
+                w.PaletteActions().Any(a => a.Title == "Parallel search");
+            Check(!w.ServiceChoice.IsEnabled && !w.Web.IsEnabled && SearchOffered(), "separate search remains usable during a reply");
             Call("Finish");
             Call("ServiceReady", true);
             Capture("unified-compact", 488, 610);
             CheckPicker(true, model.Destination);
             Check(w.SideBar.Visibility == Visibility.Collapsed && w.ServiceChoice.ActualWidth > 30 &&
-                w.SearchButton.ActualWidth > 20 && w.Send.ActualWidth > 30, "compact service controls");
+                SearchOffered() && w.TalkButton.Visibility == Visibility.Visible && w.Send.ActualWidth > 30, "compact service controls");
             Call("SetPanel", true);
             Capture("unified-sidebar", 488, 610);
             Check(w.SmallTools.Visibility == Visibility.Visible && w.History.ActualHeight > 65, "compact history");
@@ -469,7 +479,7 @@ internal static class UnifiedChecks
             Check(w.Web.Content as string == "Web" && AutomationProperties.GetName(w.Web) == "Web in replies" &&
                 w.ReplyDestination.ActualWidth > 30 && w.DirectLabel.ActualWidth > 40 &&
                 w.ModelPicker.TranslatePoint(new Point(w.ModelPicker.ActualWidth, 0), w.ComposerTools).X <=
-                    w.SearchButton.TranslatePoint(new Point(), w.ComposerTools).X + 1,
+                    (w.SearchButton.Visibility == Visibility.Visible ? w.SearchButton : w.MicButton).TranslatePoint(new Point(), w.ComposerTools).X + 1,
                 "long names fit beside search and send in the smallest composer");
             Check(!directory.EnumerateFileSystemInfos().Any(), "fixture stayed in memory");
             Console.WriteLine("Unified home, project library and machine views passed offscreen checks.");

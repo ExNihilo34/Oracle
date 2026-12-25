@@ -52,12 +52,14 @@ public partial class MainWindow : ITalkChat
     bool Writable => !current.Earlier && !current.Archived;
 
     // In a very narrow window the model’s name needs the place. Separate search is also in the
-    // sidebar and the command palette.
-    void FitSearch(double width)
+    // sidebar and the command palette, and a conversation can't begin during a reply anyway.
+    void FitVoice(double width)
     {
+        TalkButton.Visibility = VoiceStatus.Shown(VoiceNow.Talk) && Writable && UsingService && !current.Temporary &&
+            !(Busy && width is > 0 and < 470) ? Visibility.Visible : Visibility.Collapsed;
         if (width <= 0) return;
         bool voice = MicButton.Visibility == Visibility.Visible;
-        SeparateSearchLabel.Visibility = width >= (voice ? 760 : 657) ? Visibility.Visible : Visibility.Collapsed;
+        SeparateSearchLabel.Visibility = width >= (voice ? 900 : 657) ? Visibility.Visible : Visibility.Collapsed;
         if (voice && width < 470)
             SearchButton.Visibility = Visibility.Collapsed;
         else if (!Busy || UsingService) SearchButton.Visibility = Visibility.Visible;
@@ -68,12 +70,11 @@ public partial class MainWindow : ITalkChat
         var now = VoiceNow;
         bool speaks = dictation != null || talk != null;
         MicButton.Visibility = VoiceStatus.Shown(now.Dictate) && Writable ? Visibility.Visible : Visibility.Collapsed;
-        TalkButton.Visibility = VoiceStatus.Shown(now.Talk) && Writable && UsingService && !current.Temporary ? Visibility.Visible : Visibility.Collapsed;
         MicButton.IsEnabled = !speaks && !startingVoice && (!Busy || responding);
         TalkButton.IsEnabled = !speaks && !startingVoice && !Busy && !sharedPending;
         MicButton.ToolTip = now.Dictate == "wait" ? $"Getting voice typing ready… {now.Voice!.Progress:P0}" : "Speak instead of typing  ·  Ctrl+Shift+D";
         TalkButton.ToolTip = now.Talk == "wait" ? $"Getting voice conversations ready… {now.Progress:P0}" : "Talk with Oracle and hear it answer  ·  Ctrl+Shift+T";
-        FitSearch(ComposerTools.ActualWidth);
+        FitVoice(ComposerTools.ActualWidth);
         if (dictation != null) { Draft.IsReadOnly = true; Send.IsEnabled = !dictation.Finishing; }
         // Follows a download until it is done, whoever started it.
         voiceInstall.IsEnabled = !exiting && loaded && (now.Dictate == "wait" || now.ReadAloud == "wait") && Application.Current is not App { LayoutOnly: true };
