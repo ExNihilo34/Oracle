@@ -33,7 +33,9 @@ public partial class MainWindow
         string tokens = activity.Tokens <= 0 ? "" : activity.Tokens == 1 ? "1 token" : $"{activity.Tokens:N0} tokens";
         string rate = !hasRate ? "" : activity.Rate < .01 ? "<0.01 tokens/s" : $"{activity.Rate:0.##} tokens/s";
         string metrics = string.Join("   ·   ", new[] { tokens, rate }.Where(t => t.Length > 0));
-        string summary = string.Join(". ", new[] { title, alert, metrics }.Where(t => t.Length > 0));
+        int automatic = activity.Steps.Count(step => step.Auto);
+        string auto = automatic == 0 ? "" : automatic == 1 ? "Auto allowed 1 action" : $"Auto allowed {automatic:N0} actions";
+        string summary = string.Join(". ", new[] { title, alert, auto, metrics }.Where(t => t.Length > 0));
 
         TextBlock Label(string text, string tone, bool strong = false) => new()
         {
@@ -69,6 +71,7 @@ public partial class MainWindow
         }
         Piece(title, "Ink", true);
         Piece(alert, "Warn", true);
+        Piece(auto, "Mint", false);
         Piece(metrics, "Soft", false);
         strip.Children.Add(pieces);
         toggle.Content = strip;
@@ -129,6 +132,12 @@ public partial class MainWindow
                 row.Children.Add(name);
                 var result = new WrapPanel();
                 result.Children.Add(Label(step.Outcome, step.Attention ? "Warn" : "Soft", step.Attention));
+                if (step.Auto)
+                {
+                    var allowed = Label(AutoWords.Allowed, "Mint");
+                    allowed.Margin = new Thickness(10, 0, 0, 0);
+                    result.Children.Add(allowed);
+                }
                 if (step.Milliseconds > 0)
                 {
                     var elapsed = Label(StepTime(step.Milliseconds), "Soft");
@@ -144,7 +153,7 @@ public partial class MainWindow
             }
             string guidance = (problem?.Label, problem?.Outcome) switch
             {
-                ("Program", "Approval timed out") => "This program didn’t run. The request expired. For a new request, choose Review above the message box or press Ctrl+Shift+Y.",
+                ("Program", "Approval timed out") => "This program didn’t run. An older version of the service stopped waiting. For a new request, choose Review above the message box or press Ctrl+Shift+Y.",
                 (_, "Approval timed out") => "This request expired without an answer. Check the original device for a new request.",
                 ("Program", "Timed out") => "The program started and was stopped after its time limit. Check for partial changes before trying again.",
                 ("Program", "Declined") => "Permission was declined. This program didn’t run.",

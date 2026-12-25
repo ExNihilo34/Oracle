@@ -6,4 +6,4 @@ Never embed a browser, render a hosted application, wrap a previous Oracle inter
 
 Keep the browser exclusion in the build and packaging checks. Do not disable it to ship a new feature. Preserve prior histories in place and protect unsent drafts. Keep versioned release backups compressed and separate from source.
 
-Read docs/dev/CORE_FEATURES.md in the repository root first: five features every version keeps, on Windows, macOS and iOS.
+Read docs/dev/CORE_FEATURES.md in the repository root first: six features every version keeps, on Windows, macOS and iOS.

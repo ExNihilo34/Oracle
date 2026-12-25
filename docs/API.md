@@ -1063,8 +1063,8 @@ and, for a folder with `"access": "edit"`, `write_file`, `edit_file`, `move_file
 
 **Folder steps.** Their `kind` is `"folder"` and `tool` the tool's name. Before a change the step
 is `"waiting"` with `ask` (the question) and `diff` (a unified diff of the change, at most 12,000
-characters); a client shows both with the three answers. With no answer in 10 minutes the change
-doesn't happen. A step that changed something has `change` (the id for Undo) and `diff`.
+characters); a client shows both with the three answers. The question waits until
+somebody answers it or the reply is stopped (since 3.7; before, 10 minutes without an answer meant no). A step that changed something has `change` (the id for Undo) and `diff`.
 `stepsSummary` adds `Looked in your folders`, `Changed 2 files`, `Moved a file`, `Deleted a file`.
 A folder is never used while screen control is on in the chat, or by council seats.
 
@@ -1090,8 +1090,8 @@ program, at most 10,000 characters and 300 lines), `"askOnce": true` and `askId`
 A client shows the program and two answers, sent with `POST /api/chats/{id}/steps/{step}/answer`
 as for a folder step, together with the step's `askId`: `"allow"` or `"deny"` (`"allow-all"` is
 taken as `"allow"` for this one program only). An answer without the right `askId` gets `409`
-and runs nothing: nobody can approve a program they were not shown. No answer in 10 minutes
-means no. Afterwards the step keeps `code` and gains `output`
+and runs nothing: nobody can approve a program they were not shown. Without an answer
+it waits (since 3.7) until the reply is stopped. Afterwards the step keeps `code` and gains `output`
 (what the program printed, at most 4,000 characters; for a program that was stopped after its
 two minutes, what it had printed until then) and `problem` (the error it ended with). A program
 with characters nobody can see (zero-width or direction characters, control characters) is

@@ -48,6 +48,13 @@ static partial class Tests
                 result.Steps.All(s => s.Attention), "only exact approval reasons for " + kind);
         }
 
+        var automatic = Read(new { steps = new object[]
+        {
+            new { kind = "folder", status = "done", auto = true }, new { kind = "code", status = "done", auto = "true" },
+            new { kind = "code", status = "done" }
+        } })!;
+        Verify(automatic.Steps.Select(step => step.Auto).SequenceEqual([true, false, false]), "only a real mark counts as Auto");
+
         var varied = Read(new { steps = new object[]
         {
             new { kind = "code", status = "error", error = "The program ran longer than 5 minutes and was stopped." },

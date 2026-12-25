@@ -14,7 +14,7 @@ internal sealed class ExitReplySheet : Sheet
             Actions.Children.Insert(1, ActionButton("Stop and close", (_, _) => { DialogResult = true; }));
         }
         Body.Children.Add(Note(canLeave
-            ? "The service can finish the reply after this window closes. Reopen the chat to read it. A request for permission still needs a decision before it expires."
+            ? "The service can finish the reply after this window closes. Reopen the chat to read it. A request for permission waits there for your answer."
             : "This reply is starting or has active tool permissions. Stop it before closing so Oracle can confirm the stop and check permissions.", 16, "Ink"));
         Loaded += (_, _) => Dismiss.Focus();
         allowBackground = canLeave;

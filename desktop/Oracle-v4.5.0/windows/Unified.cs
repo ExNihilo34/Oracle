@@ -168,6 +168,7 @@ public partial class MainWindow
         Web.ToolTip = !UsingService ? "Review public search terms before sending. This chat remembers your Web setting."
             : toolsState?.Web == true ? "Review web access before sending. Access ends after this reply."
             : "Enable web search in Models & tools to request a search for this reply.";
+        ShowAutoMode();
         if (!UsingService) return;
         var model = connected ? toolsState?.Current : null;
         ServiceLabel.Text = model?.Name ?? (connected ? "Choose a model" : "Models & tools");

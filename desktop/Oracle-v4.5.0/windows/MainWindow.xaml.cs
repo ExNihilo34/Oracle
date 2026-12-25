@@ -215,6 +215,12 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.A && UsingService)
+        {
+            if (!e.IsRepeat) SwitchAuto(null, null);
+            e.Handled = true;
+            return;
+        }
         if (HandleViewKey(e.Key, Keyboard.Modifiers, e.IsRepeat)) { e.Handled = true; return; }
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.O) Full(null, null);
         else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.S) ExportChat();

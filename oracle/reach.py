@@ -837,8 +837,6 @@ class Reach:
                 ctx.update_step(status="running")
             if self.auto is not None:
                 self.auto.answered(ctx.run_id)
-            if answer == "timeout":
-                return  # (the other machine stops waiting by itself)
             if answer == "allow" and not screen and self._asks.allowed_all(ctx.run_id):
                 answer = "allow-all"
         with contextlib.suppress(ReachError):

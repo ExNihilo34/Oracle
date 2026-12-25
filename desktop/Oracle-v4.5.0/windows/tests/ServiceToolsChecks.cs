@@ -23,6 +23,7 @@ static partial class Tests
             """;
         const string oracle = """{"app":"oracle","version":"3.5.0"}""";
         const string access = """{"authenticated":true,"local":true,"pairingRequired":false}""";
+        string approvals = "", kept = "";
         string listing = original, live = status, ping = oracle, auth = access;
         HttpStatusCode code = HttpStatusCode.OK;
         List<string> reads = [], writes = [];
@@ -50,7 +51,7 @@ static partial class Tests
                     _ => throw new Exception("Unexpected read route")
                 });
             }
-            Verify(request.Method == (path == "/api/settings" ? HttpMethod.Put : HttpMethod.Post) &&
+            Verify(request.Method == (path is "/api/settings" or "/api/approvals" ? HttpMethod.Put : HttpMethod.Post) &&
                 request.Content?.Headers.ContentType?.MediaType == "application/json", "tool JSON verb");
             using var doc = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(token));
             var body = doc.RootElement;
@@ -59,6 +60,12 @@ static partial class Tests
                 Verify(body.EnumerateObject().Single().Value.GetString() == "remote" &&
                     body.GetProperty("id").GetString() == "remote", "service model id only");
                 return Reply("""{"ok":true,"notice":"unused"}""");
+            }
+            if (path == "/api/approvals")
+            {
+                string mode = body.EnumerateObject().Single().Value.GetString()!;
+                Verify(body.GetProperty("mode").GetString() is "ask" or "auto", "permission mode only");
+                return Reply("{\"mode\":\"" + (kept == "" ? mode : kept) + "\"}");
             }
             if (path == "/api/settings")
             {
@@ -77,6 +84,19 @@ static partial class Tests
         }));
         var ct = CancellationToken.None;
         var snapshot = await api.Load(ct);
+        Verify(snapshot.Approvals == "", "a service before 3.7 has no Auto");
+        foreach (var (mode, expected) in new[] { ("\"auto\"", "auto"), ("\"ask\"", "ask"), ("\"always\"", "ask"), ("true", "ask") })
+        {
+            approvals = mode;
+            live = status.Replace("{\"model\"", "{\"approvals\":{\"mode\":" + approvals + "},\"model\"");
+            Verify((await api.Load(ct)).Approvals == expected, "permission mode " + mode);
+        }
+        live = status;
+        Verify(await api.SetApprovals(true, ct) == "auto" && await api.SetApprovals(false, ct) == "ask" &&
+            writes.SequenceEqual(["/api/approvals", "/api/approvals"]), "change the permission mode");
+        kept = "ask";
+        await Reject<Notice>(() => api.SetApprovals(true, ct), "an unconfirmed mode is reported");
+        writes.Clear();
         Verify(writes.Count == 0 && snapshot is { ScreenEnabled: true, Web: true, Checked: true, CanTest: true, Active: false },
             "service tool page is initially read-only");
         Verify(snapshot.Current is { Name: "Qwen 4", Loaded: true, Context: 32768, Maximum: 131072, Remote: false } &&

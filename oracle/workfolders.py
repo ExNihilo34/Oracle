@@ -69,7 +69,6 @@ KEEP_DAYS = 7  # how long the old version of a changed file is kept
 MAX_KEEP_BYTES = 200 * 1024 * 1024  # the most Oracle copies to keep the old version of one change
 MAX_WRITE_CHARS = 1_000_000  # characters one write may put into a file
 MAX_TEXT_BYTES = 20 * 1024 * 1024  # bytes of a text file Oracle reads
-ASK_SECONDS = 600.0  # a question nobody answers counts as "no" after this long
 ALLOW_ALL_SECONDS = 3600.0  # "Allow all" holds for one reply, but never longer than this
 MAX_DIFF_CHARS = 12_000
 MAX_DIFF_LINES = 400
@@ -907,9 +906,9 @@ def new_ask_id() -> str:
 @dataclass
 class Asks:
     """The questions replies wait on, by (chat id, step id); and the replies the person said
-    "Allow all" to. ``seconds``: how long a question waits."""
+    "Allow all" to. A question waits until somebody answers it or the reply is stopped: it
+    never runs out by itself (Oracle 3.7)."""
 
-    seconds: float = ASK_SECONDS
     _waiting: dict[tuple[str, str], _Question] = field(default_factory=dict)
     _all: dict[str, float] = field(default_factory=dict)
 
@@ -921,7 +920,7 @@ class Asks:
         return [step for (cid, step) in self._waiting if cid == chat_id]
 
     async def ask(self, chat_id: str, step_id: str, run_id: str, *, once: bool = False, ask_id: str = "") -> str:
-        """Wait for the answer to the question of this step: "allow", "deny" or "timeout"
+        """Wait for the answer to the question of this step: "allow" or "deny"
         ("allow-all" counts as "allow" and holds for the rest of the reply). ``once`` (Oracle
         2.6, running a program): this question is asked every time: an earlier "Allow all"
         doesn't answer it, and "allow-all" as its answer allows only this one. ``ask_id``
@@ -937,9 +936,7 @@ class Asks:
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._waiting[key] = _Question(future, run_id, ask_id, once)
         try:
-            answer = await asyncio.wait_for(asyncio.shield(future), self.seconds)
-        except asyncio.TimeoutError:
-            return "timeout"
+            answer = await future
         finally:
             if self._waiting.get(key) is not None and self._waiting[key].future is future:
                 del self._waiting[key]

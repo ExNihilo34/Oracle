@@ -44,6 +44,8 @@ public partial class MainWindow
                 if (question == PendingApproval) ReviewWaiting(null, null);
                 else SetStatus("This request changed. Check the latest reply.", true);
             }, Key.Y, true);
+        if (AutoAvailable && !changingMode)
+            Add(AutoOn ? "Turn off Auto" : "Turn on Auto…", "\uEA18", "permission approve automatically ask mode low-risk", () => SwitchAuto(null, null), Key.A, true);
         if (!Busy)
         {
             Add("New chat", "\uE710", "new conversation saved start", () => NewChat(null, null), Key.N);

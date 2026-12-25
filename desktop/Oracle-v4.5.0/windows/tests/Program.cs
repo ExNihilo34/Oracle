@@ -213,6 +213,8 @@ static partial class Tests
         await CoordinatorChecks();
         await ParallelLookupChecks();
         JavaHistoryChecks();
+        ThinkingLineTests();
+        LetterFlowTests();
         await MachineMonitorTests();
         await MachineLinksTests();
         await ServiceToolsChecks();

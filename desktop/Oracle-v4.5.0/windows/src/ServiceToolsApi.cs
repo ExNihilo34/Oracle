@@ -34,6 +34,8 @@ internal sealed record ServiceToolsState(ServiceModel? Current, IReadOnlyList<Se
     bool Web, bool ScreenEnabled, bool Active, bool Checked, string Verdict, bool Available, bool Linked)
 {
     internal int SkippedModels { get; init; }
+    // "ask", "auto", or "" for a service before 3.7, which always asks.
+    internal string Approvals { get; init; } = "";
     public bool CanTest => !Active && !Linked && Current is { Loaded: true, Usable: true, Vision: true, Tools: true };
     public bool ReadyForScreen => CanTest && Available && Checked && ScreenEnabled &&
         Current!.Context >= 16000 && Verdict == "pass";
@@ -91,7 +93,7 @@ internal sealed class ServiceToolsApi : IDisposable
         if (data != null && path != "api/screen/stop") await ConfirmService(token).ConfigureAwait(false);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
-        var method = data == null ? HttpMethod.Get : path == "api/settings" ? HttpMethod.Put : HttpMethod.Post;
+        var method = data == null ? HttpMethod.Get : path is "api/settings" or "api/approvals" ? HttpMethod.Put : HttpMethod.Post;
         using var request = new HttpRequestMessage(method, path);
         if (data != null) request.Content = JsonContent.Create(data);
         try
@@ -195,7 +197,22 @@ internal sealed class ServiceToolsApi : IDisposable
         return new(model, models, Required(web, "enabled"), Required(screen, "enabled"),
             Required(screen, "active"), Required(screen, "checked"),
             linked || model == null || verdict is not ("pass" or "fail") ? "" : verdict, available, linked)
-        { SkippedModels = items.GetArrayLength() - models.Count };
+        {
+            SkippedModels = items.GetArrayLength() - models.Count,
+            Approvals = Mode(Field(status, "approvals"))
+        };
+    }
+
+    // An unknown mode is shown as asking. It never reads as Auto.
+    static string Mode(JsonElement approvals) => approvals.ValueKind != JsonValueKind.Object ? "" :
+        Field(approvals, "mode") is { ValueKind: JsonValueKind.String } mode && mode.ValueEquals("auto") ? "auto" : "ask";
+
+    internal async Task<string> SetApprovals(bool auto, CancellationToken token)
+    {
+        using var result = await Request("api/approvals", token, new { mode = auto ? "auto" : "ask" }).ConfigureAwait(false);
+        string mode = Mode(result.RootElement);
+        if (mode != (auto ? "auto" : "ask")) throw new Notice("Oracle kept the previous permission mode.");
+        return mode;
     }
 
     static ServiceModel ParseEntry(JsonElement entry, string id, JsonElement live, bool linked, JsonElement sync)

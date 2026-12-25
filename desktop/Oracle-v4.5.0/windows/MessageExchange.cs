@@ -48,33 +48,18 @@ public partial class MainWindow
         }
         var run = Begin(query == null ? "Waiting for the local server…" : "Looking up your approved terms…", directReply: true);
         var queue = new ConcurrentQueue<string>();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(65) };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
         var partial = new System.Text.StringBuilder();
-        long thinkingAt = 0;
-        int shownSeconds = -1;
-        TextBox? live = null;
+        LiveReply? live = null;
         void Flush()
         {
             if (live == null) return;
             var chunk = new System.Text.StringBuilder();
             while (queue.TryDequeue(out var item)) chunk.Append(item);
-            if (chunk.Length == 0)
-            {
-                long since = Interlocked.Read(ref thinkingAt);
-                if (since != 0 && partial.Length == 0)
-                {
-                    int seconds = (int)Stopwatch.GetElapsedTime(since).TotalSeconds;
-                    if (shownSeconds != seconds)
-                    {
-                        live.Text = $"Thinking… {seconds / 60}:{seconds % 60:00}";
-                        shownSeconds = seconds;
-                    }
-                }
-                return;
-            }
-            if (partial.Length == 0) { live.Clear(); live.Foreground = B("Ink"); SetStatus("Receiving reply   ·   Esc to stop"); }
-            partial.Append(chunk); live.AppendText(chunk.ToString());
-            if (follow) Reader.ScrollToEnd();
+            if (chunk.Length == 0) return;
+            if (partial.Length == 0) SetStatus("Receiving reply   ·   Esc to stop");
+            partial.Append(chunk);
+            live.Show(partial.ToString());
         }
         timer.Tick += (_, _) => Flush();
         var before = current.Turns.ToList();
@@ -123,20 +108,24 @@ public partial class MainWindow
             responding = true;
             Controls();
             RenderHistory(); RenderChat();
-            live = Append(new Turn("assistant", "", model.Label), true); timer.Start();
+            live = Append(new Turn("assistant", "", model.Label), true);
+            live!.Begin(Guid.NewGuid().ToString("N"), "");
+            timer.Start();
             // Retry sends only through the preceding prompt. Keep the previous
             // answer on screen and on disk until a replacement can be saved.
             var historyCopy = retry ? before.GetRange(0, last + 1) : current.Turns.ToList();
             Draft.Focus();
             var clock = Stopwatch.StartNew();
             requested = true;
-            var answer = await Task.Run(() => api.Reply(model.Id, historyCopy, options, sources, queue.Enqueue, run.Token,
-                () => Interlocked.Exchange(ref thinkingAt, Stopwatch.GetTimestamp())));
+            var answer = await Task.Run(() => api.Reply(model.Id, historyCopy, options, sources, queue.Enqueue, run.Token, () => { }));
             run.Token.ThrowIfCancellationRequested();
             if (Privacy.Secret(answer)) throw new Notice("Reply withheld due to possible credentials.");
             saving = true;
             await SaveAnswer(new Turn("assistant", answer, model.Label, false, sources, Seconds: clock.Elapsed.TotalSeconds,
                 Truncated: api.LastReplyTruncated, Omitted: api.Omitted), run.Token, retry ? last + 1 : current.Turns.Count);
+            // The answer is saved. Now let its last letters appear before it takes its final format.
+            timer.Stop();
+            await live.Finish(answer);
             if (api.LastReplyTruncated) SetStatus("Reply limit reached. Ask to continue or increase the limit in Settings.", true);
             else SetStatus((current.Temporary ? "Temporary   ·   No local history" : "Saved on this PC") + $"   ·   {model.Label}   ·   {answer.Length:N0} characters");
         }

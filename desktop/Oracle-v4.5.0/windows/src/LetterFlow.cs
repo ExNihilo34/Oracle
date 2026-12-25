@@ -1,15 +1,20 @@
 using System.Globalization;
+using System.Text;
 
 namespace OracleWindows;
 
-// Turns text that arrives in uneven pieces into an even flow of letters. It
-// keeps only the position; the caller owns the clock and the drawing. The speed
-// follows the backlog, so a fast model never falls more than a moment behind
-// and a slow one still shows single letters instead of whole words.
+// Turns text that arrives in uneven pieces into an even flow of letters. It keeps only the position;
+// the caller owns the clock and the drawing. The pace is the one of the web, Mac and iPhone apps
+// (ui/typewriter.js, Typewriter.swift): with a backlog b, the model's own smoothed speed a and
+// T = 200 ms, letters appear at max(30 a second, a, b / T). A fast model is followed a fifth of a
+// second behind, a slow one still shows single letters instead of whole words, and once the reply
+// has ended the rest is on screen within 250 ms.
 internal sealed class LetterFlow
 {
-    const double Slowest = 26, Pull = 3.4;
-    double credit, floor;
+    internal const double Slowest = 30, CatchUpMs = 200, RateWindowMs = 600, FinishMs = 250, StallMs = 400, MaxFrameMs = 100;
+    internal const int Snap = 2000;
+    double carry, rate, finish = double.PositiveInfinity;
+    int arrived;
     internal string Target { get; private set; } = "";
     internal int Shown { get; private set; }
     internal int Backlog => Target.Length - Shown;
@@ -19,49 +24,51 @@ internal sealed class LetterFlow
     // Go back only as far as the two versions agree.
     internal void Aim(string text)
     {
-        if (!text.StartsWith(Target, StringComparison.Ordinal))
-        {
-            int same = Target.AsSpan(0, Shown).CommonPrefixLength(text);
-            Shown = Boundary(text, same);
-        }
+        if (text.StartsWith(Target, StringComparison.Ordinal)) arrived += text.Length - Target.Length;
+        else Shown = Boundary(text, Target.AsSpan(0, Shown).CommonPrefixLength(text));
         Target = text;
-        if (Backlog == 0) credit = 0;
     }
 
-    // Called once when the whole reply is known, to bound the remaining time.
-    internal void FinishWithin(TimeSpan time) => floor = Backlog / Math.Max(.05, time.TotalSeconds);
+    // The whole reply is known: bound the remaining time.
+    internal void End() { if (double.IsPositiveInfinity(finish)) finish = FinishMs; }
 
-    internal bool Advance(TimeSpan elapsed)
+    internal bool Advance(double ms)
     {
-        if (Backlog == 0) return false;
-        // After a stall, catch up smoothly rather than all at once.
-        double seconds = Math.Clamp(elapsed.TotalSeconds, 0, .1);
-        credit += seconds * Math.Max(floor, Math.Max(Slowest, Backlog * Pull));
+        if (!(ms > 0)) return false;
+        rate = rate * Math.Exp(-ms / RateWindowMs) + arrived * 1000 / RateWindowMs;
+        arrived = 0;
+        int backlog = Backlog;
+        if (backlog == 0) { carry = 0; return false; }
+        if (backlog > Snap || ms >= StallMs) return Skip();
+        double dt = Math.Min(ms, MaxFrameMs);
+        if (finish <= dt) return Skip();
+        double pace = Math.Max(Math.Max(Slowest, rate) * dt / 1000, backlog * (1 - Math.Exp(-dt / CatchUpMs)));
+        if (!double.IsPositiveInfinity(finish)) { pace = Math.Max(pace, backlog * dt / finish); finish -= dt; }
+        carry += Math.Min(backlog, pace);
         int before = Shown;
-        while (credit >= 1 && Shown < Target.Length)
+        while (carry >= 1 && Shown < Target.Length)
         {
             // Never draw half of an emoji or an accent without its letter.
             int step = StringInfo.GetNextTextElementLength(Target.AsSpan(Shown));
             Shown += step;
-            credit -= step;
+            carry -= step;
         }
         return Shown != before;
     }
 
     internal bool Skip()
     {
+        carry = 0;
         if (Backlog == 0) return false;
         Shown = Target.Length;
-        credit = 0;
         return true;
     }
 
     static int Boundary(string text, int index)
     {
         if (index <= 0 || index >= text.Length) return Math.Clamp(index, 0, text.Length);
-        int from = Math.Max(0, index - 64);
-        if (from > 0 && char.IsLowSurrogate(text[from])) from--;
-        int position = from;
+        int position = Math.Max(0, index - 64);
+        if (position > 0 && char.IsLowSurrogate(text[position])) position--;
         while (position < index)
         {
             int next = position + StringInfo.GetNextTextElementLength(text.AsSpan(position));
@@ -71,22 +78,50 @@ internal sealed class LetterFlow
         return position;
     }
 
-    // Finished paragraphs and closed code blocks can take their final format
-    // while the rest is still being written. Returns the end of that part, never
-    // inside a code block. A line that only starts a block stays in the tail.
+    static bool Fence(ReadOnlySpan<char> line) => line.TrimStart().StartsWith("```");
+
+    // Finished paragraphs and closed code blocks can take their final format while the rest is still
+    // being written. Returns the end of that part, never inside a code block.
     internal static int Settled(string text, int from)
     {
         int end = from;
         bool code = false;
-        for (int i = from; i < text.Length; i++)
+        for (int start = from; start < text.Length;)
         {
-            if (text[i] == '`' && i + 2 < text.Length && text[i + 1] == '`' && text[i + 2] == '`')
+            int newline = text.IndexOf('\n', start), next = newline < 0 ? text.Length : newline + 1;
+            var line = text.AsSpan(start, (newline < 0 ? text.Length : newline) - start);
+            if (Fence(line))
             {
+                if (!code) end = start;
+                else if (newline >= 0) end = next;
                 code = !code;
-                i += 2;
-                if (!code) end = i + 1;
             }
-            else if (!code && text[i] == '\n' && i + 1 < text.Length && text[i + 1] == '\n') end = i + 2;
+            else if (!code && newline >= 0 && line.IsWhiteSpace()) end = next;
+            start = next;
+        }
+        return end;
+    }
+
+    // Complete rows of a table that is still growing: from start up to the returned end, or 0.
+    internal static int TableEnd(string text, out int start)
+    {
+        start = 0;
+        if (Fence(text)) return 0;
+        int end = 0, rows = 0, first = 0;
+        for (int at = 0; at < text.Length;)
+        {
+            int newline = text.IndexOf('\n', at);
+            if (newline < 0) break;
+            var line = text.AsSpan(at, newline - at).Trim();
+            if (line.StartsWith("|"))
+            {
+                if (rows++ == 0) first = at;
+                if (rows == 2 && line.IndexOfAnyExcept("|-: \t".AsSpan()) >= 0) rows = 1;
+                if (rows >= 2) { start = first; end = newline + 1; }
+            }
+            else if (rows >= 2) break;
+            else rows = 0;
+            at = newline + 1;
         }
         return end;
     }
@@ -95,27 +130,23 @@ internal sealed class LetterFlow
     // finished version will not show, so nothing flickers when it changes.
     internal static string Tail(string text, out bool code)
     {
-        int fence = text.IndexOf("```", StringComparison.Ordinal);
-        code = fence >= 0;
-        if (code)
-        {
-            int line = text.IndexOf('\n', fence);
-            string intro = Plain(text[..fence]).TrimEnd('\n');
-            string body = line < 0 ? "" : text[(line + 1)..].TrimEnd('`');
-            return intro.Length == 0 ? body : intro + "\n\n" + body;
-        }
-        return Plain(text);
+        code = Fence(text);
+        if (!code) return Plain(text);
+        int line = text.IndexOf('\n');
+        return line < 0 ? "" : text[(line + 1)..].TrimEnd('`').TrimEnd('\r', '\n');
     }
 
     static string Plain(string text)
     {
-        var result = new System.Text.StringBuilder(text.Length);
+        var result = new StringBuilder(text.Length);
         bool start = true;
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
             if (start)
             {
+                // A table is shown by rows (TableEnd). Its raw line would only flicker here.
+                if (c == '|') { int row = text.IndexOf('\n', i); if (row < 0) break; i = row; continue; }
                 int marks = i;
                 while (marks < text.Length && text[marks] == '#' && marks - i < 7) marks++;
                 if (marks > i && marks - i <= 6)
@@ -126,14 +157,37 @@ internal sealed class LetterFlow
                 if (c is '-' or '*' or '+')
                 {
                     if (i + 1 == text.Length) break;
-                    if (text[i + 1] == ' ') { result.Append('•'); start = false; continue; }
+                    if (text[i + 1] == ' ') { result.Append("•  "); i++; start = false; continue; }
                 }
+                if (c == '>' && (i + 1 == text.Length || text[i + 1] == ' ')) { i++; continue; }
             }
-            if (c == '`' || c == '*' && i + 1 < text.Length && text[i + 1] == '*') { if (c == '*') i++; start = false; continue; }
-            if (c == '*' && i + 1 == text.Length) break; // May become a bold mark.
-            result.Append(c);
             start = c == '\n' || start && c is ' ' or '\t';
+            if (c == '`') continue;
+            if (c == '*')
+            {
+                bool before = i > 0 && !char.IsWhiteSpace(text[i - 1]), after = i + 1 < text.Length && !char.IsWhiteSpace(text[i + 1]);
+                if (i + 1 == text.Length) break; // It may still become a bold mark.
+                if (before || after) continue;
+            }
+            if (c == '[' && Link(text, i, out string words, out int next)) { result.Append(words); i = next - 1; continue; }
+            if (c == '\r') continue;
+            result.Append(c);
         }
-        return result.ToString();
+        return result.ToString().TrimEnd('\r', '\n');
+    }
+
+    static bool Link(string text, int open, out string words, out int next)
+    {
+        words = "";
+        next = text.Length;
+        int close = text.IndexOfAny([']', '\n'], open + 1);
+        if (close >= 0 && text[close] == '\n') return false;
+        if (close < 0 || close + 1 == text.Length) { words = text[(open + 1)..(close < 0 ? text.Length : close)]; return true; }
+        if (text[close + 1] != '(') return false;
+        int end = text.IndexOfAny([')', '\n'], close + 2);
+        if (end >= 0 && text[end] == '\n') return false;
+        words = text[(open + 1)..close];
+        if (end >= 0) next = end + 1;
+        return true;
     }
 }

@@ -1,6 +1,6 @@
 # What every Oracle version keeps
 
-The owner asked for these five things and asked that no later version lets go of them. They hold
+The owner asked for these six things and asked that no later version lets go of them. They hold
 for the Windows app (`desktop/`), the service with its web and Mac app (`oracle/`) and the iPhone
 app (`ios/`). A release that drops one is not finished. When a part moves, update this page.
 
@@ -18,3 +18,9 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
    and work on the same chats. A change to one names what the others need.
 5. **Any number of machines.** Not one fixed computer: any paired Mac or PC can be shown, used,
    paused, added and removed (`oracle/cluster.py`, the Machines pages).
+6. **Permission requests wait.** A request for permission never runs out by itself. It stays until
+   somebody answers it, on any device, or stops the reply. A yes that comes late is checked against
+   what it was about: a file, folder or window that changed meanwhile is left alone. In
+   `oracle/workfolders.py` (`Asks`), `oracle/tools/folders.py` and `oracle/screen.py`. Tests:
+   `test_a_question_waits_for_as_long_as_it_takes`, `test_a_late_yes_does_not_reach_what_changed_meanwhile`,
+   `test_a_question_waits_past_answers_that_do_not_count`.

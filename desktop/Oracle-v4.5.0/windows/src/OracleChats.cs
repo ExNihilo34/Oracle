@@ -19,6 +19,7 @@ internal sealed record OracleChat(string Id, string Title, string ProjectId, Tur
     public bool NeedsApproval { get; init; }
     public string ToolStatus { get; init; } = "";
     public string PendingMessageId { get; init; } = "";
+    public string PendingSince { get; init; } = "";
 }
 
 internal sealed partial class OracleChats : IDisposable
@@ -347,7 +348,11 @@ internal sealed partial class OracleChats : IDisposable
         if (answer != null && !matched) throw new Notice(Changed);
         var chat = new OracleChat(id, Label(root, "title", 500, "New chat"), ProjectId(root), turns.ToArray(),
             tools && Flag(settings, "web"), tools && Flag(settings, "screen"), pending, status);
-        return pending ? WithToolStatus(chat with { PendingMessageId = PendingReply(root, answer) }, root, answer) : chat;
+        string reply = pending ? PendingReply(root, answer) : "";
+        // Only a time, for "how long so far". Anything else is ignored where it is used.
+        string since = reply == "" ? "" : Rows(root.GetProperty("messages"), 20000).Where(row => Text(row, "id") == reply)
+            .Select(row => Text(row, "createdAt")).LastOrDefault(at => at.Length <= 40) ?? "";
+        return pending ? WithToolStatus(chat with { PendingMessageId = reply, PendingSince = since }, root, answer) : chat;
     }
 
     public Task<OracleChat> Chat(string id, CancellationToken token) =>

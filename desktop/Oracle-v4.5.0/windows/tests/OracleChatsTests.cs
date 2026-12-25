@@ -204,6 +204,13 @@ static partial class Tests
                     !decision.Question.Contains("do not show"), "unknown field name only");
             }
             await Block(Document(future));
+            // Service 3.7: why Auto asks. The reason is shown and changes nothing about the decision.
+            var asked = Code(); asked["autoWhy"] = "it runs a program"; asked["auto"] = false;
+            using (var api = Fixture(Document(asked)))
+                Verify((await api.Chat(chat, default)).Approval is { CanAllow: true, Why: "it runs a program" }, "Auto's reason");
+            await Decide(Document(asked), true, true);
+            asked["autoWhy"] = "hidden \u202E text"; await Block(Document(asked));
+            asked["autoWhy"] = 7; await Block(Document(asked));
             await Decide(Document(Edit()), true, true);
             var write = Edit();
             write["tool"] = "write_file"; write["ask"] = $"Replace all the text of {file}?"; write["askOnce"] = false;

@@ -13,7 +13,7 @@ does. The rules every tool keeps:
 * Before an existing file is changed, moved or deleted the person is asked, in the chat, on any
   device (``Asks``), unless the setting ``folderAsk`` is "deletes" (then only deletes ask) or
   they said "Allow all" in this reply, or Auto may answer (Oracle 3.7, ``oracle.autopilot``). A
-  delete always asks. No answer in ten minutes is "no".
+  delete always asks. A question waits until it is answered.
 * What comes out of a file, and every file name, is outside text: it reaches the model only
   inside ``wrap_untrusted("file content", ...)``.
 * File work runs in a worker thread; a document (PDF, Word, Excel, PowerPoint, EPUB) is read
@@ -69,9 +69,8 @@ MSG_READ_ONLY = ("The folder {name} is shared for reading only, so Oracle can't 
                  "allow changes in Settings → Folders.")
 MSG_DENIED = ("The user said no to this, so nothing was changed. Don't try to do it another way; tell the user "
               "or ask what they want instead.")
-MSG_NO_ANSWER = "Nobody answered the question within 10 minutes, so nothing was changed. Tell the user."
+MSG_CHANGED_MEANWHILE = "Something there changed while the question waited, so nothing was done. Look again, then ask again."
 STEP_DENIED = "You said no, so nothing was changed."
-STEP_NO_ANSWER = "No answer within 10 minutes, so nothing was changed."
 
 _PATH_NAMES = ("path", "file", "name", "filename", "file_name", "folder", "dir", "directory", "from", "source", "src")
 _TO_NAMES = ("to", "destination", "dest", "new_path", "target", "new_name")
@@ -296,8 +295,6 @@ async def _confirm(kit: FolderKit, ctx: ToolContext, question: str, *, tool: str
         kit.auto.answered(ctx.run_id)
     if answer == "allow":
         return None
-    if answer == "timeout":
-        return ToolResult(text=MSG_NO_ANSWER, ok=False, refused=True, error=STEP_NO_ANSWER)
     return ToolResult(text=MSG_DENIED, ok=False, refused=True, error=STEP_DENIED)
 
 
@@ -878,7 +875,10 @@ class MoveFileTool(_Routed):
                                  paths=[src.shown, dst.shown])
         if refused is not None:
             return refused
-        try:
+        try:  # (the question may have waited for hours: nothing may be there now that would be lost)
+            src_now, dst_now = await asyncio.to_thread(_move_check, kit, src_raw, dst_raw)
+            if (src_now.path, dst_now.path) != (src.path, dst.path):
+                return _failed(MSG_CHANGED_MEANWHILE)
             change = await asyncio.to_thread(kit.history.keep, "move", folder=src.folder, path=src.path,
                                              shown=src.shown, to=dst.path, to_shown=dst.shown, chat_id=ctx.chat_id)
         except wf.FolderError as exc:
@@ -916,6 +916,22 @@ def _delete_check(kit: FolderKit, raw: str) -> tuple[wf.Located, str]:
     return place, f"Delete {place.shown} ({_size(os.path.getsize(place.path))})?"
 
 
+def _state(path: str) -> tuple:
+    """What a delete question was about: the times and sizes of the file, or of all files in the
+    folder. A change while the question waits makes it another question."""
+    def one(p: str) -> tuple:
+        try:
+            st = os.lstat(p)
+        except OSError:
+            return (p, None, None)
+        return (p, st.st_mtime_ns, st.st_size)
+
+    if not os.path.isdir(path) or os.path.islink(path):
+        return (one(path),)
+    return tuple(sorted(one(os.path.join(top, name)) for top, _dirs, files in os.walk(path, followlinks=False)
+                        for name in files))
+
+
 class DeleteFileTool(_Routed):
     """The tool ``delete_file``: always asks; the deleted file is kept for undo."""
 
@@ -942,10 +958,15 @@ class DeleteFileTool(_Routed):
             place, question = await asyncio.to_thread(_delete_check, kit, raw)
         except wf.FolderError as exc:
             return _failed(exc.message, invalid=exc.invalid)
+        before = await asyncio.to_thread(_state, place.path)
         refused = await _confirm(kit, ctx, question, tool="delete_file", paths=[place.shown])
         if refused is not None:
             return refused
-        try:
+        try:  # (the question may have waited for hours: only what it showed is deleted)
+            place_now, question_now = await asyncio.to_thread(_delete_check, kit, raw)
+            if (place_now.path, question_now) != (place.path, question) or \
+                    await asyncio.to_thread(_state, place.path) != before:
+                return _failed(MSG_CHANGED_MEANWHILE)
             change = await asyncio.to_thread(kit.history.keep, "delete", folder=place.folder, path=place.path,
                                              shown=place.shown, chat_id=ctx.chat_id, move_original=True)
         except wf.FolderError as exc:

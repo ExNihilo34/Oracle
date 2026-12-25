@@ -173,16 +173,16 @@ internal static class ExchangeChecks
             var rows = Rows();
             Check(!send.IsCompleted && rows.Length == 60 && Get<int>("pageEnd") == int.MaxValue && Get<bool>("follow") &&
                 !w.Messages.Children.OfType<Button>().Single().IsEnabled, "accepted message jumps from history to latest page");
-            var live = (TextBox)((StackPanel)rows[^1].Children[0]).Children[0];
-            Check(live.Text == (stream ? "At the south e" : "At the south") && rows[^1].Children.Count == 1,
+            var live = (MainWindow.LiveReply)((StackPanel)rows[^1].Children[0]).Children[0];
+            Check(live.Shown == (stream ? "At the south e" : "At the south") && rows[^1].Children.Count == 1,
                 "live text before formatting");
-            Check(http.Streams == (stream ? 1 : 0) && chat.Turns[^1].Text == live.Text, "preview received without replay");
+            Check(http.Streams == (stream ? 1 : 0) && chat.Turns[^1].Text == live.Shown, "preview received without replay");
             Set("follow", false);
             w.Draft.Text = "Another message";
             http.Continue.TrySetResult();
             await Task.WhenAny(send, http.Pending.Task).WaitAsync(TimeSpan.FromSeconds(8));
             Check(http.Streams == (stream ? 2 : 0) && http.Submitted == 1, "dropped live connection resumes without a second submission");
-            Check(!send.IsCompleted && Rows().SequenceEqual(rows) && live.Text == (stream ? "At the south end of" : "At the south end") &&
+            Check(!send.IsCompleted && Rows().SequenceEqual(rows) && live.Shown == (stream ? "At the south end of" : "At the south end") &&
                 rows.Select((row, i) => ReferenceEquals(row.Tag, chat.Turns[prior + 2 - rows.Length + i])).All(same => same),
                 "updates retain visible rows and action identities");
             if (cancel) Get<CancellationTokenSource>("operation").Cancel();

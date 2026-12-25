@@ -275,6 +275,7 @@ static class Layout
             SheetLayout(new UpgradeNotice(), 475, 345, "upgrade", output);
             Console.WriteLine("Version-specific launch, profile protection and upgrade instructions passed.");
             UnifiedChecks.Run(output);
+            LiveReplyChecks.Run(output);
             MoveSheetChecks.Run(w, output);
             SpeedSheetChecks.Run(w, output);
             ToolReviewChecks.Run(w, output);

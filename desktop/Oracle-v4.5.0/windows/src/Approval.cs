@@ -13,6 +13,8 @@ internal sealed record ToolApproval(string ChatId, string MessageId, string Step
 {
     internal bool CanAllowReply { get; init; }
     internal string Fingerprint { get; init; } = "";
+    // Why the service's Auto mode left this one to the person. Shown, never used for a decision.
+    internal string Why { get; init; } = "";
     public override string ToString() => "Pending Oracle tool request";
 }
 
@@ -210,6 +212,8 @@ internal sealed partial class OracleChats
         {
             "id" or "kind" or "tool" or "status" or "ask" or "askId" or "detail" or "code" or "diff" =>
                 p.Value.ValueKind == JsonValueKind.String,
+            "autoWhy" => p.Value.ValueKind == JsonValueKind.String && Visible(p.Value.GetString()!, 200),
+            "auto" => p.Value.ValueKind is JsonValueKind.True or JsonValueKind.False,
             "title" => p.Value.ValueKind == JsonValueKind.String && Visible(p.Value.GetString()!, 300),
             "at" or "ms" => p.Value.ValueKind == JsonValueKind.Number,
             "askOnce" => once.ValueKind is JsonValueKind.True or JsonValueKind.False,
@@ -246,7 +250,7 @@ internal sealed partial class OracleChats
             google ? "google" : complete ? kind : "other", complete ? tool : "", complete ? ask : blocked,
             complete ? detail : "", complete ? (program ? code : diff) : "", complete)
         {
-            Fingerprint = fingerprint,
+            Fingerprint = fingerprint, Why = readable ? Field(step, "autoWhy") : "",
             CanAllowReply = folder && local && (tool is "write_file" or "edit_file") &&
                 (!supplied || once.ValueKind == JsonValueKind.False)
         };

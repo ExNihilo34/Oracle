@@ -95,13 +95,15 @@ public partial class MainWindow
         ApprovalHint.Text = next == null ? "This request cannot be verified here. Check the host or stop the reply." :
             submitted ? uncertain ? "Check the host before continuing. The request won’t be repeated." :
                 "Waiting for the service to update this step." :
-            next.CanAllow ? "Choose Review or press Ctrl+Shift+Y. Unanswered requests normally expire after 10 minutes." :
+            next is { CanAllow: true, Why.Length: > 0 } ? AutoWords.Asking(next.Why) + " Choose Review or press Ctrl+Shift+Y." :
+            next.CanAllow ? "Choose Review or press Ctrl+Shift+Y. " + (RequestsWait ? "Oracle waits for your answer." :
+                "Before version 3.7 the service stops asking after 10 minutes.") :
                 "The full action isn’t available. You can review and deny it.";
         ApprovalBar.Visibility = Visibility.Visible;
         AutomationProperties.SetName(ApprovalBar, ApprovalTitle.Text + ". " + ApprovalHint.Text);
         if (!announce) return;
         if (compact && SideBar.IsVisible) SetPanel(false);
-        SetStatus("Oracle paused for approval. The service decides when the request expires.", true);
+        SetStatus(RequestsWait ? "Oracle is waiting for your answer." : "Oracle paused for approval.", true);
         if (ApprovalBar.IsVisible && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
             UIElementAutomationPeer.CreatePeerForElement(ApprovalTitle)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
@@ -157,7 +159,7 @@ public partial class MainWindow
                 return;
             }
             ApprovalTitle.Text = "Decision not confirmed";
-            ApprovalHint.Text = "This request may have changed or expired. Check the host or stop the reply.";
+            ApprovalHint.Text = "This request may have changed. Check the host or stop the reply.";
             SetStatus("Oracle could not confirm your decision. It won’t send it twice.", true);
         }
         finally
@@ -175,7 +177,7 @@ public partial class MainWindow
         watchingApproval = watch;
         bool Current() => !exiting && !watch.IsCancellationRequested && watchingApproval == watch &&
             current == chat && chat.ServiceId == id;
-        TextBox? live = null;
+        LiveReply? live = null;
         try
         {
             Controls();

@@ -3,7 +3,11 @@ using System.Text.RegularExpressions;
 
 namespace OracleWindows;
 
-internal sealed record ActivityStep(string Label, string Outcome, bool Attention, int Milliseconds);
+internal sealed record ActivityStep(string Label, string Outcome, bool Attention, int Milliseconds)
+{
+    // Oracle's Auto mode allowed this one. Nobody was asked.
+    public bool Auto { get; init; }
+}
 
 // Never retain the service's step text. Even a title or result may include private input.
 internal sealed record ReplyActivity(ActivityStep[] Steps, int Omitted, int Tokens, double Rate)
@@ -89,7 +93,8 @@ internal sealed record ReplyActivity(ActivityStep[] Steps, int Omitted, int Toke
             "done" when kind == "screen" && Field(step, "acted").ValueKind == JsonValueKind.True => "Action taken",
             _ => "Finished"
         };
-        return new(label, outcome, outcome is not ("Finished" or "Action taken"), PositiveInt(step, "ms"));
+        return new(label, outcome, outcome is not ("Finished" or "Action taken"), PositiveInt(step, "ms"))
+            { Auto = Field(step, "auto").ValueKind == JsonValueKind.True };
     }
 
     // The service also uses refused for policy blocks and missed prompts. Never guess who declined.

@@ -110,7 +110,7 @@ public partial class MainWindow
         return (old with { Sources = incoming.Sources, Activity = incoming.Activity }) == incoming;
     }
 
-    void ShowSharedSnapshot(OracleChat snapshot, bool first, ref TextBox? live)
+    void ShowSharedSnapshot(OracleChat snapshot, bool first, ref LiveReply? live)
     {
         int previousEnd = Math.Min(pageEnd, current.Turns.Count);
         int previousStart = Math.Max(0, previousEnd - PageSize);
@@ -147,7 +147,14 @@ public partial class MainWindow
                     if (streaming)
                     {
                         row.Tag = next;
-                        UpdateReplyText(live, next.Text);
+                        ShowProgress(live, snapshot, next.Text);
+                        continue;
+                    }
+                    if (live.Behind && next.Text.StartsWith(live.Shown, StringComparison.Ordinal))
+                    {
+                        row.Tag = next;
+                        FinishRow(row, live, next);
+                        live = null;
                         continue;
                     }
                 }
@@ -163,31 +170,44 @@ public partial class MainWindow
             // just that row with the formatted, actionable final answer.
             if (index < rows.Count) rows.RemoveRange(index, rows.Count - index);
             live = Append(next, streaming);
-            if (live != null) UpdateReplyText(live, next.Text);
+            if (live != null)
+            {
+                live.Begin(snapshot.PendingMessageId, snapshot.PendingSince);
+                ShowProgress(live, snapshot, next.Text);
+                live.SkipToEnd(); // What was written before this chat opened isn't typed again.
+            }
         }
         if (index < rows.Count) rows.RemoveRange(index, rows.Count - index);
         if (follow) Reader.ScrollToEnd();
     }
 
-    void UpdateReplyText(TextBox output, string text)
+    static void ShowProgress(LiveReply live, OracleChat snapshot, string text)
     {
-        string previous = output.Text;
-        if (text.Length == 0)
-        {
-            if (previous != "Working…") { output.Text = "Working…"; output.Foreground = B("Soft"); }
-            return;
-        }
-        output.Foreground = B("Ink");
-        if (previous == text) return;
-        if (text.StartsWith(previous, StringComparison.Ordinal)) output.AppendText(text[previous.Length..]);
-        else output.Text = text;
+        live.Show(text);
+        live.Doing(snapshot.ToolStatus, snapshot.NeedsApproval);
+    }
+
+    // The last letters of a complete reply still appear in order. Then the row becomes
+    // the finished message with its actions, in the same place.
+    async void FinishRow(StackPanel row, LiveReply live, Turn turn)
+    {
+        await live.Finish(turn.Text);
+        var rows = Messages.Children;
+        int at = rows.IndexOf(row);
+        if (exiting || at < 0 || !ReferenceEquals(row.Tag, turn)) return;
+        Append(turn);
+        var finished = rows[^1];
+        rows.RemoveAt(rows.Count - 1);
+        rows.RemoveAt(at);
+        rows.Insert(at, finished);
+        if (follow) Reader.ScrollToEnd();
     }
 
     // If polling ends before a final snapshot, keep the visible partial
     // reply and restore message actions without disturbing older rows.
-    void EndSharedProgress(TextBox? live)
+    void EndSharedProgress(LiveReply? live)
     {
-        if (live == null || Messages.Children.Count == 0 || current.Turns.Count == 0) return;
+        if (live == null || live.Finishing || Messages.Children.Count == 0 || current.Turns.Count == 0) return;
         int last = Messages.Children.Count - 1;
         if (!live.IsDescendantOf(Messages.Children[last])) return;
         Messages.Children.RemoveAt(last);
@@ -491,7 +511,60 @@ public partial class MainWindow
         Draft.Text = turn.Text; Draft.CaretIndex = Draft.Text.Length;
         DisplayImage(); Controls(); Draft.Focus();
     }
-    TextBox? Append(Turn turn, bool waiting = false)
+    // The same formatting for a finished reply and for each finished part of one being written.
+    void AddFormatted(Panel content, string text, FormatBudget budget)
+    {
+        const int MaxCards = 64;
+        string[] chunks = text.Split(new[] { "\x60\x60\x60" }, MaxCards * 2 + 1, StringSplitOptions.None);
+        for (int i = 0; i < chunks.Length; i++)
+        {
+            if (i % 2 == 0)
+            {
+                var part = chunks[i].Trim('\n', '\r');
+                if (part != "") content.Children.Add(i == MaxCards * 2 ? Selectable(part) : Prose(part, budget));
+            }
+            else
+            {
+                string snippet = chunks[i];
+                int newline = snippet.IndexOf('\n');
+                string language = "";
+                if (newline is >= 0 and <= 25 && Regex.IsMatch(snippet[..newline], @"^[\w+.#-]*\s*$"))
+                {
+                    language = snippet[..newline].Trim();
+                    snippet = snippet[(newline + 1)..];
+                }
+                var panel = new StackPanel();
+                var header = new DockPanel();
+                var copy = Copy(snippet, true);
+                DockPanel.SetDock(copy, Dock.Right);
+                header.Children.Add(copy);
+                header.Children.Add(new TextBlock
+                {
+                    Text = language.Length == 0 ? "Code" : language, Foreground = B("Mint"),
+                    VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+                    FontSize = 13, FontWeight = FontWeights.SemiBold
+                });
+                panel.Children.Add(new Border
+                {
+                    Background = B("Raised"), Padding = new Thickness(16, 2, 4, 2),
+                    CornerRadius = new CornerRadius(12, 12, 0, 0), Child = header
+                });
+                var code = Selectable(snippet.TrimEnd('\r', '\n'), true);
+                code.Margin = new Thickness(15, 12, 15, 15);
+                panel.Children.Add(code);
+                content.Children.Add(new Border
+                {
+                    Background = B("Panel"),
+                    BorderBrush = B("Edge"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(13),
+                    Margin = new Thickness(0, 12, 0, 12),
+                    Child = panel
+                });
+            }
+        }
+    }
+    LiveReply? Append(Turn turn, bool waiting = false)
     {
         bool mine = turn.Role == "user";
         var outer = new StackPanel { Margin = new Thickness(0, 5, 0, mine ? 12 : 19), Tag = turn };
@@ -520,10 +593,11 @@ public partial class MainWindow
             }
             else content.Children.Add(new TextBlock { Text = "Image unavailable", Foreground = B("Soft") });
         }
-        TextBox? live = null;
+        LiveReply? live = null;
         if (waiting)
         {
-            live = Selectable("Working…"); live.IsUndoEnabled = false; live.Foreground = B("Soft"); content.Children.Add(live);
+            live = new LiveReply(this);
+            content.Children.Add(live);
         }
         else if (mine)
         {
@@ -533,56 +607,7 @@ public partial class MainWindow
         }
         else
         {
-            const int MaxCards = 64;
-            var budget = new FormatBudget();
-            string[] chunks = turn.Text.Split(new[] { "\x60\x60\x60" }, MaxCards * 2 + 1, StringSplitOptions.None);
-            for (int i = 0; i < chunks.Length; i++)
-            {
-                if (i % 2 == 0)
-                {
-                    var part = chunks[i].Trim('\n', '\r');
-                    if (part != "") content.Children.Add(i == MaxCards * 2 ? Selectable(part) : Prose(part, budget));
-                }
-                else
-                {
-                    string snippet = chunks[i];
-                    int newline = snippet.IndexOf('\n');
-                    string language = "";
-                    if (newline is >= 0 and <= 25 && Regex.IsMatch(snippet[..newline], @"^[\w+.#-]*\s*$"))
-                    {
-                        language = snippet[..newline].Trim();
-                        snippet = snippet[(newline + 1)..];
-                    }
-                    var panel = new StackPanel();
-                    var header = new DockPanel();
-                    var copy = Copy(snippet, true);
-                    DockPanel.SetDock(copy, Dock.Right);
-                    header.Children.Add(copy);
-                    header.Children.Add(new TextBlock
-                    {
-                        Text = language.Length == 0 ? "Code" : language, Foreground = B("Mint"),
-                        VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
-                        FontSize = 13, FontWeight = FontWeights.SemiBold
-                    });
-                    panel.Children.Add(new Border
-                    {
-                        Background = B("Raised"), Padding = new Thickness(16, 2, 4, 2),
-                        CornerRadius = new CornerRadius(12, 12, 0, 0), Child = header
-                    });
-                    var code = Selectable(snippet.TrimEnd('\r', '\n'), true);
-                    code.Margin = new Thickness(15, 12, 15, 15);
-                    panel.Children.Add(code);
-                    content.Children.Add(new Border
-                    {
-                        Background = B("Panel"),
-                        BorderBrush = B("Edge"),
-                        BorderThickness = new Thickness(1),
-                        CornerRadius = new CornerRadius(13),
-                        Margin = new Thickness(0, 12, 0, 12),
-                        Child = panel
-                    });
-                }
-            }
+            AddFormatted(content, turn.Text, new FormatBudget());
         }
         if (turn.Sources is { Length: > 0 })
         {

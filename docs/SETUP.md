@@ -402,7 +402,7 @@ or more; each has a switch in **Settings → Tools → In every chat**.
   programs** on, the model can write a short Python program and run it on your PC to get an
   exact answer: sums with many numbers, dates, counting and sorting, working through data.
   Nothing has to be installed. **Every single time**, the reply first shows you the whole
-  program with **Run it** and **Don't run**; no answer in 10 minutes means no. You can answer
+  program with **Run it** and **Don't run**. The question waits for you, however long that takes. You can answer
   on the PC, the phone or the iPhone app. A program runs for 2 minutes at most, and files it
   makes land in the `code` folder of Oracle's data folder. Be aware that a program can do what
   you can do on the PC (read and change files, use the internet), and Oracle does not fence it

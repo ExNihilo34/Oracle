@@ -56,7 +56,7 @@ internal static class DirectFixLayout
     }
     static bool HasText(DependencyObject view, string text)
     {
-        if (view is TextBox box && box.Text.Contains(text)) return true;
+        if (view is TextBox box && box.Text.Contains(text) || view is TextBlock line && line.Text.Contains(text)) return true;
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(view); ++i)
             if (HasText(VisualTreeHelper.GetChild(view, i), text)) return true;
         return false;

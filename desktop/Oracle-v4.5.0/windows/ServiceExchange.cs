@@ -180,14 +180,13 @@ public partial class MainWindow
         }
     }
 
-    void PreviewShared(Conversation chat, TextBox? live, string text)
+    void PreviewShared(Conversation chat, LiveReply? live, string text)
     {
         if (exiting || stopping || !sharedPending || current != chat || live == null || PendingApproval != null ||
             chat.Turns.LastOrDefault() is not { InProgress: true } pending || Messages.Children.Count == 0 ||
             Messages.Children[^1] is not StackPanel row || !live.IsDescendantOf(row)) return;
         row.Tag = chat.Turns[^1] = pending with { Text = text };
-        UpdateReplyText(live, text);
-        if (follow) Reader.ScrollToEnd();
+        live.Show(text);
     }
     async Task SendShared(bool screen)
     {
@@ -227,7 +226,7 @@ public partial class MainWindow
         bool accepted = false;
         bool completedSafely = false;
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        TextBox? live = null;
+        LiveReply? live = null;
         try
         {
             if (chat.ServiceId == "")
