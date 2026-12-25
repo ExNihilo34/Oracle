@@ -114,8 +114,13 @@ _BROKERS = (
 _NEAR = re.compile(r"(?<![a-z])(?:" + "|".join(re.escape(name) for name in _BROKERS) + r")", re.I)
 
 
+def _names_a_broker(text: str) -> bool:
+    plain = text.lower()  # (looking for the names one by one is 20 times as fast as the pattern: whole projects are read)
+    return any(name in plain for name in _BROKERS) and bool(_NEAR.search(text))
+
+
 def is_money(text: str) -> bool:
-    return bool(_MONEY.search(text) or _NEAR.search(text))
+    return bool(_MONEY.search(text)) or _names_a_broker(text)
 
 
 # ---------------------------------------------------------------------------
@@ -375,7 +380,7 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
             continue
         name = found.path.name
         if found.near:  # (it is only in the same project: a word in it proves nothing, a broker does)
-            if _NEAR.search(found.text) or _NEAR.search(name):
+            if _names_a_broker(found.text) or _names_a_broker(name):
                 return "money"
             continue
         # (Where the line itself is started was looked at already: ``command``.)

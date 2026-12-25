@@ -53,7 +53,7 @@ _NAMED = _SOURCE | SETTINGS | LINKS | OPAQUE
 
 MAX_FILES = 600
 MAX_BESIDE = 60  # files that lie with one program
-MAX_TREE = 3_000  # files of a whole project
+MAX_TREE = 10_000  # files of a whole project
 MAX_STRINGS = 2_000  # texts looked at in one program
 MAX_FILE_BYTES = 256 * 1024
 MAX_BYTES = 12 * 1024 * 1024  # all of them together
