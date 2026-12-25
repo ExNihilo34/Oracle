@@ -239,10 +239,14 @@ struct OracleStatus: Decodable, Equatable {
     var appUpdate: AppUpdateStatus?
     /// Ask or Auto (absent before Oracle 3.7).
     var approvals: ApprovalsStatus?
+    /// Change when any device wrote in a chat or changed the list (Oracle 3.0), and when a reminder
+    /// was set, came due or was closed (Oracle 2.6). See LiveNews.
+    var chats: ChangeMark?
+    var reminders: ChangeMark?
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice, speech, appUpdate, approvals }
+    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice, speech, appUpdate, approvals, chats, reminders }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -260,6 +264,8 @@ struct OracleStatus: Decodable, Equatable {
         speech = c.maybe(.speech)
         appUpdate = c.maybe(.appUpdate)
         approvals = c.maybe(.approvals)
+        chats = c.maybe(.chats)
+        reminders = c.maybe(.reminders)
     }
 }
 

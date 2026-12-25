@@ -77,6 +77,11 @@ change (synchronized folders); a new target or folder outside them needs the sam
   them. Found in the text by the rules in `Networking/ArtifactModels.swift`, which
   `tests/fixtures/artifact_cases.json` holds to the PC's. A page is shown as its code, never run. Where
   the PC's note and the text don't agree, the code stays.
+* **Live news** (`App/LiveNews.swift`): when `Status.chats` changes, the chat list is read again within
+  a second, and the open chat when the list has a later `updatedAt` for it (never while a reply is
+  written or typed out on screen). The poll every 20 seconds stays as a net. When `Status.reminders`
+  has `unseen` ones, `GET /api/reminders` is read and the oldest is shown over the chat
+  (`Views/Main/ReminderNotice.swift`) until "Got it" (`POST /api/reminders/{id}/seen`) on any device.
 * **What Oracle knows** (Settings; hidden for a PC that lists none of `memory`, `lessons`, `ownTools`):
   the notes Oracle keeps (read, add, change, delete), its lessons (keep, pause, resume, add, delete)
   and the reminders (see, delete). A note is read again before it is saved: what Oracle learned

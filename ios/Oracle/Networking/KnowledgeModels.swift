@@ -92,18 +92,23 @@ struct OracleReminder: Decodable, Equatable, Identifiable {
     var id = ""
     var message = ""
     var at: Date?
+    var chatId = ""
     var chatTitle = ""
     var late = false
+    /// Closed on one of the devices: no other shows it again.
+    var seen = false
 
-    enum CodingKeys: String, CodingKey { case id, message, at, chatTitle, late }
+    enum CodingKeys: String, CodingKey { case id, message, at, chatId, chatTitle, late, seen }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.value(.id, default: "")
         message = c.value(.message, default: "")
         at = c.date(.at)
+        chatId = c.value(.chatId, default: "")
         chatTitle = c.value(.chatTitle, default: "")
         late = c.value(.late, default: false)
+        seen = c.value(.seen, default: false)
     }
 }
 
@@ -141,6 +146,12 @@ enum KnowledgeRules {
     static let remindersHelp = "Oracle has to be running on your PC when a reminder is due. If it isn't, the reminder is shown as soon as Oracle starts."
     static let remindersEmpty = "No reminders are waiting. Ask in any chat, for example \u{201C}Remind me tomorrow at 9 to call the dentist.\u{201D}"
     static let changedElsewhere = "This note was changed meanwhile. Copy what you typed, then open it again."
+
+    /// The reminders that came due and were not closed anywhere yet, the oldest first.
+    /// (`shown` has the newest first.)
+    static func due(_ shown: [OracleReminder]) -> [OracleReminder] {
+        shown.filter { !$0.seen }.reversed()
+    }
 
     /// These become part of an address, so nothing else is taken as an id.
     static func isNoteId(_ id: String) -> Bool {

@@ -269,7 +269,7 @@ struct KnowledgeView: View {
     }
 
     /// "Today at 15:00", "24 Dec 2026 at 09:00": in the phone's own language and time.
-    private static let moment: DateFormatter = {
+    static let moment: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
