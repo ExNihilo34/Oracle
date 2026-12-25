@@ -22,7 +22,7 @@ internal sealed class ShareState(string name, bool lending, string problem, stri
 
 // Adds, pauses and removes paired machines through the Oracle service on this PC. The service does
 // the pairing itself. This class passes on what the person typed and keeps none of it.
-internal sealed class MachineLinks : IDisposable
+internal sealed partial class MachineLinks : IDisposable
 {
     readonly HttpClient http;
     static readonly JsonDocumentOptions Strict = new() { MaxDepth = 32, AllowDuplicateProperties = false };

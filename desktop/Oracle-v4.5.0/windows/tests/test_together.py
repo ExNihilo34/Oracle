@@ -203,3 +203,34 @@ async def test_the_next_message_waits_its_turn(make_app, tmp_path, linked):
         assert await windows("send-waiting", chat)
         await windows("wait", chat)
         assert (await windows("read", chat))["Texts"][-2] == "user: Later"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_folders_chosen_on_windows_and_a_reply_asked_for_again(make_app, tmp_path, linked):
+    notes, own = tmp_path / "notes", tmp_path / "own"
+    for place in (notes, own):
+        place.mkdir()
+    (notes / "a.txt").write_text("winter", encoding="utf-8")
+    async with everything(make_app, tmp_path, linked=linked) as (mac, pc, windows, page, phone):
+        folder = (await mac.add_work_folder(str(notes), access="edit", name="Notes"))["id"]
+        assert [(f["Id"], f["Edit"]) for f in await windows("folders")] == [(folder, True)]
+        # Chosen before the chat exists, and in a chat that does. Every device sees the same.
+        chat = await windows("create", folder)
+        assert (await phone("GET", f"/api/chats/{chat}"))["folders"] == [folder]
+        assert await windows("set-folders", chat) == 0
+        assert not (await phone("GET", f"/api/chats/{chat}")).get("folders")
+        await phone("PATCH", f"/api/chats/{chat}", {"folders": [folder]})
+        assert await windows("chat-folders", chat) == [folder]
+        # A folder of this PC is added on this PC, also while the chats live on the Mac mini.
+        added = await windows("add-folder", str(own), "read")
+        assert added in {f["id"] for f in await pc.own_folders()}
+        assert linked is (added not in {f["id"] for f in await mac.own_folders()})
+        assert "refused" in await windows.ask("add-folder", str(Path.home()), "read")
+        # Again: one new reply in the place of the old one, on every device.
+        assert await windows("send", chat, "mock:long Tell me about lighthouses")
+        await windows("sent")
+        first = (await phone("GET", f"/api/chats/{chat}"))["messages"][-1]["id"]
+        assert await windows("again", chat)
+        await windows("wait", chat)
+        messages = (await phone("GET", f"/api/chats/{chat}"))["messages"]
+        assert len(messages) == 2 and messages[-1]["id"] != first and messages[-1]["content"]

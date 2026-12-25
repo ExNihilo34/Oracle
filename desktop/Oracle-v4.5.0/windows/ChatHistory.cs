@@ -413,6 +413,13 @@ public partial class MainWindow
             ToolTipService.SetShowOnDisabled(auto, true);
             auto.Click += (_, _) => SwitchAuto(null, null);
             menu.Items.Add(auto);
+            var folders = new MenuItem
+            {
+                Header = "Folders…", InputGestureText = FolderCount, Padding = new Thickness(8), IsEnabled = CanChooseFolders,
+                ToolTip = "Choose the folders Oracle may work in for this chat."
+            };
+            folders.Click += (_, _) => ChooseFolders();
+            menu.Items.Add(folders);
         }
         if (UsingService && current.PendingImage == null)
         {

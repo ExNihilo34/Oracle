@@ -223,6 +223,7 @@ static partial class Tests
         await OracleChatsChecks();
         await ServiceStreamChecks();
         await WaitingMessagesTests();
+        await SharedFoldersTests();
         var turns = new List<Turn> { new("user", "How tall is the peak?") };
         var plain = new Options();
         int probes = 0;

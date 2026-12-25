@@ -24,7 +24,13 @@ static partial class Tests
             {
                 case "probe": return await service.Probe(token);
                 case "titles": return (await chats.Chats(token)).Select(c => c.Title).ToArray();
-                case "create": return (await chats.CreateChat("", token)).Id;
+                case "create": return (await chats.CreateChat("", line[1..], token)).Id;
+                case "folders": return (await chats.SharedFolders(token)).Select(f => new { f.Id, f.Name, f.Edit, f.Machine }).ToArray();
+                case "chat-folders": return await chats.ChatFolders(id, token);
+                case "set-folders": return (await chats.SetFolders(id, await chats.ChatFolders(id, token), line[2..], token)).Folders;
+                case "add-folder":
+                    using (var links = new MachineLinks(service)) return await links.AddFolder(id, line[2] == "edit", true, token) is { Shared: true } added ? added.Added : "";
+                case "again": await chats.Regenerate(id, (await tools.Load(token)).Current?.Id, null, token); return true;
                 case "mode":
                     var state = await tools.Load(token);
                     return new { state.Approvals, Model = state.Current?.Id ?? "", state.Linked };

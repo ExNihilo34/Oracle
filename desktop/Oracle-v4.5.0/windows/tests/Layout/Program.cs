@@ -277,6 +277,7 @@ static class Layout
             UnifiedChecks.Run(output);
             LiveReplyChecks.Run(output);
             MoveSheetChecks.Run(w, output);
+            FolderSheetChecks.Run(w, output);
             SpeedSheetChecks.Run(w, output);
             ToolReviewChecks.Run(w, output);
             ActivityChecks.Run(w, output);

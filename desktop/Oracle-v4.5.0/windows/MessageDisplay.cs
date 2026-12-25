@@ -671,7 +671,7 @@ public partial class MainWindow
             else if (!mine)
             {
                 actions.Children.Add(ActionButton("Read aloud", "Read aloud  ·  Esc to stop", button => Speak(button, turn.Text)));
-                if (!UsingService && !current.Earlier && !current.Archived && ReferenceEquals(turn, current.Turns.LastOrDefault()))
+                if ((!UsingService || current.ServiceId is { Length: > 0 }) && !current.Earlier && !current.Archived && ReferenceEquals(turn, current.Turns.LastOrDefault()))
                     actions.Children.Add(ActionButton("Retry", "Replace this reply with a new answer", b => RetryReply(b, new RoutedEventArgs())));
             }
             if (!current.Temporary) actions.Children.Add(ActionButton("Branch", "Branch into a new chat from this message", _ => Branch(current.Turns.FindIndex(t => ReferenceEquals(t, turn)))));

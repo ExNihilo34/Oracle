@@ -193,13 +193,17 @@ internal sealed partial class OracleChats : IDisposable
         return await Request(HttpMethod.Post, "api/projects", new { name = name.Trim() }, Project, token);
     }
 
-    public async Task<OracleChat> CreateChat(string projectId, CancellationToken token)
+    public Task<OracleChat> CreateChat(string projectId, CancellationToken token) => CreateChat(projectId, [], token);
+    internal async Task<OracleChat> CreateChat(string projectId, string[] folders, CancellationToken token)
     {
         if (projectId != "") Id(projectId);
+        if (!folders.All(FolderId)) throw new Notice("Invalid folder identifier.");
         await ConfirmService(token);
-        var body = new { projectId, tools = new { web = false, screen = false } };
+        var tools = new { web = false, screen = false };
+        object body = folders.Length == 0 ? new { projectId, tools } : new { projectId, tools, folders };
         var chat = await Request(HttpMethod.Post, "api/chats", body, root => ReadChat(root), token);
-        if (chat.ProjectId != projectId || chat.Web || chat.Screen || chat.Pending || chat.Turns.Length != 0)
+        if (chat.ProjectId != projectId || chat.Web || chat.Screen || chat.Pending || chat.Turns.Length != 0 ||
+            chat.Folders != folders.Distinct().Count())
             throw new Notice("The service created an unexpected chat. Refresh the list before sending.");
         return chat;
     }

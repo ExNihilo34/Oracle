@@ -17,7 +17,7 @@ public partial class MainWindow
     async void RetryReply(object sender, RoutedEventArgs e) { await Ask(true); }
     internal async Task Ask(bool retry)
     {
-        if (UsingService) { if (!retry) await SendShared(false); return; }
+        if (UsingService) { await (retry ? RetryShared() : SendShared(false)); return; }
         if (!loaded || Busy || current.Earlier || current.Archived || Selected is not Model model) return;
         int last = current.Turns.FindLastIndex(t => t.Role == "user");
         if (retry && last < 0) return;
