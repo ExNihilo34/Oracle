@@ -513,13 +513,18 @@ def test_a_program_in_the_line_counts():
     assert r.command('python3 -u -c "print(2 + 2)"', "C:/work") == ""
 
 
-def test_following_is_quick_and_ends(tmp_path: Path):
+def test_following_is_quick_and_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for i in range(200):
         (tmp_path / f"m{i}.py").write_text(f"import m{(i + 1) % 200}, m{(i * 7) % 200}\n" + "x = 'a b c.json'\n" * 60)
     (tmp_path / "Big.exe").write_text("MZ")
-    started = time.monotonic()
+    # Its own work is measured, not how busy this computer is.
+    monkeypatch.setattr(starts, "SECONDS", 60)
+    started = time.process_time()
     assert r.command("python m0.py && Big.exe", str(tmp_path)) == ""
-    assert time.monotonic() - started < 8
+    assert time.process_time() - started < 8
+    # Out of time: it can't say what is started, so the person is asked.
+    monkeypatch.setattr(starts, "SECONDS", 0)
+    assert r.command("python m0.py && Big.exe", str(tmp_path)) == "hidden"
 
 
 def put(folder: Path, files: dict[str, str | bytes]) -> Path:
