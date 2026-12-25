@@ -33,6 +33,7 @@ public partial class MainWindow
         readonly TextBlock time = new() { FontSize = 12, Margin = new(10, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         readonly DispatcherTimer frame = new(DispatcherPriority.Render);
         readonly FormatBudget budget = new();
+        CouncilView? council;
         DateTimeOffset began = DateTimeOffset.UtcNow;
         long last, lettersAt = Stopwatch.GetTimestamp();
         int seed, formatted;
@@ -88,6 +89,13 @@ public partial class MainWindow
             waiting = forPerson;
             Tint();
             Step();
+        }
+        // The council at work on this reply, above its text. What was opened in it stays open.
+        internal void Together(CouncilWork? work)
+        {
+            if (work == null || work == council?.Work) return;
+            if (council == null) Children.Insert(0, council = new CouncilView(owner, work));
+            else council.Show(work);
         }
         internal void Show(string text)
         {

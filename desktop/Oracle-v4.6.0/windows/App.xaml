@@ -92,6 +92,16 @@
                         <Trigger Property="GroupName" Value="Thinking">
                             <Setter TargetName="Symbol" Property="Text" Value="&#xE945;"/>
                         </Trigger>
+                        <Trigger Property="GroupName" Value="Council">
+                            <Setter TargetName="Symbol" Property="Text" Value="&#xE902;"/>
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="GroupName" Value="Council"/>
+                                <Condition Property="Tag" Value="off"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Symbol" Property="Text" Value="&#xE8BD;"/>
+                        </MultiTrigger>
                         <Trigger Property="Tag" Value="">
                             <Setter TargetName="Symbol" Property="Text" Value="&#xE8BD;"/>
                         </Trigger>

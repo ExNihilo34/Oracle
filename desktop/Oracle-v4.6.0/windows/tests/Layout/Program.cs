@@ -284,6 +284,8 @@ static class Layout
             SpeedSheetChecks.Run(w, output);
             ToolReviewChecks.Run(w, output);
             ActivityChecks.Run(w, output);
+            CouncilChecks.Run(w, output);
+            ProjectSheetChecks.Run(w, output);
             ApprovalWorkflow.Run(output);
             StopReviewChecks.Run();
             SearchWorkflow.Run(output);

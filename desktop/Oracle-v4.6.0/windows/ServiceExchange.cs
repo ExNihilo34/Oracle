@@ -236,11 +236,12 @@ public partial class MainWindow
         {
             if (chat.ServiceId == "")
             {
-                string effort = chat.Effort;
+                string effort = chat.Effort, council = chat.Council;
                 var created = await chats.CreateChat(chat.ProjectId, chat.NewFolders, run.Token);
                 ApplyChat(chat, created);
                 chat.NewFolders = [];
                 if (effort != "auto") chat.Effort = await chats.SetEffort(created.Id, effort, run.Token);
+                if (council != "" && council != created.Council) chat.Council = await chats.SetCouncil(created.Id, council, run.Token);
                 run.Token.ThrowIfCancellationRequested();
             }
             pendingReply = "";

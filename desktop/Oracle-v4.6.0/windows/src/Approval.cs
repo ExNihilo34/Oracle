@@ -65,7 +65,8 @@ internal sealed partial class OracleChats
             steps.ValueKind != JsonValueKind.Array || steps.GetArrayLength() == 0) return chat;
         var last = steps[steps.GetArrayLength() - 1];
         if (!steps.EnumerateArray().Any(s => Field(s, "status") == "waiting"))
-            return chat with { ToolStatus = Activity(last) };
+            // The seat that writes now ("Analyst is answering…"), not only that a tool runs.
+            return chat with { ToolStatus = chat.Turns.LastOrDefault()?.Council is { Live: true } council ? council.Label : Activity(last) };
 
         // Step IDs restart at s1 in every message. Neither a historical step
         // nor an ambiguous set of waiting requests may produce a decision.

@@ -52,6 +52,10 @@ public partial class MainWindow
             Add("Talk with Oracle", "\uE8BD", "voice conversation speak listen aloud", () => StartTalk(null, null), Key.T, true);
         if (CanChooseFolders && toolsState?.Levels is { Length: > 0 })
             Add("Thinking level…", "\uE945", "effort reasoning think harder faster off low medium high", ChooseThinking);
+        if (CanChooseFolders && toolsState?.Council == true)
+            Add("Council for this chat…", "\uE902", "several models together merge review debate route triumvirate magi seats vote", ChooseCouncil);
+        if (current.ProjectId != "" && !Busy && connected)
+            Add("Project files and instructions…", "\uE8A5", "add upload document pdf knowledge edit prompt rename", () => ManageProject(current.ProjectId));
         if (CanChooseFolders)
             Add("Folders for this chat…", "\uE8B7", "share files directory access read edit work", ChooseFolders);
         if (!Busy)

@@ -261,7 +261,7 @@ public partial class MainWindow
                 "Unpin chat" => "\uE77A", "Rename" => "\uE8AC", "Branch conversation" => "\uE8A7",
                 "Export text…" => "\uE74E", "Archive chat" => "\uE7B8", "Restore chat" => "\uE7A7",
                 "Delete permanently…" => "\uE74D", "Temporary chat" => "\uE72E", "Local models" => "\uE950",
-                "Move to project…" => "\uE8DE", "Open project" => "\uE8B7",
+                "Move to project…" => "\uE8DE", "Open project" => "\uE8B7", "Project files and instructions…" => "\uE8A5",
                 "Review tool request…" => "\uEA18", "Clear chat permissions" => "\uE72E",
                 "Stop pending reply…" => "\uE71A", "Machines" => "\uE772",
                 "Parallel search" => "\uE774", "New Oracle chat" => "\uE8BD", "New direct chat" => "\uE896",
@@ -277,7 +277,10 @@ public partial class MainWindow
             entry.Click += (_, _) => run(); menu.Items.Add(entry);
         }
         if (current.ProjectId != "" && current.ProjectName != "")
+        {
             Item("Open project", () => ShowProjects(current.ProjectId), "", !Busy);
+            Item("Project files and instructions…", () => ManageProject(current.ProjectId), "", !Busy && connected);
+        }
         if (current.ServiceId is { Length: > 0 })
         {
             if (CanOfferMove(current))
@@ -431,6 +434,16 @@ public partial class MainWindow
                 ToolTipService.SetShowOnDisabled(thinking, true);
                 thinking.Click += (_, _) => ChooseThinking();
                 menu.Items.Add(thinking);
+            }
+            if (toolsState?.Council == true)
+            {
+                var council = new MenuItem
+                {
+                    Header = "Council…", InputGestureText = current.Council == "" ? "" : CouncilStyles.Words(current.Council).Label,
+                    Padding = new Thickness(8), IsEnabled = CanChooseFolders, ToolTip = "Let several models answer together"
+                };
+                council.Click += (_, _) => ChooseCouncil();
+                menu.Items.Add(council);
             }
         }
         if (UsingService && current.PendingImage == null)

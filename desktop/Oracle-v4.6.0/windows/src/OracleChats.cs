@@ -23,6 +23,7 @@ internal sealed record OracleChat(string Id, string Title, string ProjectId, Tur
     public WaitingMessage[] Waiting { get; init; } = [];
     public int Folders { get; init; }
     public string Effort { get; init; } = "auto";
+    public string Council { get; init; } = "off";
 }
 
 internal sealed partial class OracleChats : IDisposable
@@ -79,18 +80,20 @@ internal sealed partial class OracleChats : IDisposable
     }, transient: code is 502 or 503 or 504);
 
     async Task<T> Request<T>(HttpMethod method, string path, object? body, Func<JsonElement, T> read,
-        CancellationToken token, int maxBytes = 4 << 20)
+        CancellationToken token, int maxBytes = 4 << 20, int seconds = 15, bool explained = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, closing);
-        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
         var ct = deadline.Token;
         ct.ThrowIfCancellationRequested();
         using var request = new HttpRequestMessage(method, path);
         if (body != null) request.Content = JsonContent.Create(body);
+        // The service wants to know how large a file is before it reads any of it.
+        if (seconds > 15) await request.Content!.LoadIntoBufferAsync(ct).ConfigureAwait(false);
         try
         {
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) throw Rejected((int)response.StatusCode);
+            if (!response.IsSuccessStatusCode) throw explained ? await Explained(response, ct).ConfigureAwait(false) : Rejected((int)response.StatusCode);
             if (response.Content.Headers.ContentLength > maxBytes) throw new Notice("This service response is too large.");
             if (response.Content.Headers.ContentType?.MediaType != "application/json") throw new JsonException();
             await response.Content.LoadIntoBufferAsync(maxBytes, ct).ConfigureAwait(false);
@@ -102,11 +105,26 @@ internal sealed partial class OracleChats : IDisposable
             return result;
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && !closing.IsCancellationRequested)
-        { throw new Notice("Oracle took too long. Check the chat before sending again.", transient: true); }
+        { throw new Notice(explained ? "Oracle took too long. Open the project again to see what was done." : "Oracle took too long. Check the chat before sending again.", transient: true); }
         catch (Exception error) when (error is HttpRequestException or IOException)
-        { throw new Notice("Oracle disconnected. Check the chat before sending again.", transient: true); }
+        { throw new Notice(explained ? "Oracle disconnected. Open the project again to see what was done." : "Oracle disconnected. Check the chat before sending again.", transient: true); }
         catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
         { throw new Notice("Oracle returned an unreadable response. Refresh to check the current state."); }
+    }
+
+    // The service's own sentence about why it refused ("This file is already in the project.").
+    static async Task<Notice> Explained(HttpResponseMessage response, CancellationToken token)
+    {
+        int code = (int)response.StatusCode;
+        try
+        {
+            if (response.Content.Headers.ContentType?.MediaType != "application/json") return Rejected(code);
+            await response.Content.LoadIntoBufferAsync(16384, token).ConfigureAwait(false);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
+            string reason = json.RootElement.ValueKind == JsonValueKind.Object ? Text(json.RootElement, "error").Trim() : "";
+            return reason.Length > 0 && Privacy.Label(reason, 400) ? new Notice(reason, transient: code is 502 or 503 or 504) : Rejected(code);
+        }
+        catch (Exception error) when (error is JsonException or HttpRequestException or InvalidOperationException) { return Rejected(code); }
     }
 
     // Only local trust. Do not accept a pairing token or acquire a browser session.
@@ -326,13 +344,15 @@ internal sealed partial class OracleChats : IDisposable
         }
         bool failed = Text(row, "error").Length != 0;
         if (failed && content.Length == 0) content = "This reply ended before it had an answer.";
+        var council = role == "assistant" ? CouncilWork.Parse(row) : null;
         return new Turn(role, content, Label(row, "modelName", 1024), Flag(row, "pending") || failed,
             role == "assistant" ? Sources(row) : null, image, Truncated: Flag(row, "truncated"))
         {
             MorePhotos = more,
             Version = VersionOf(row),
             InProgress = role == "assistant" && Flag(row, "pending") && !failed,
-            Activity = role == "assistant" && !Flag(row, "pending") ? ReplyActivity.Parse(row) : null,
+            Activity = role == "assistant" && !Flag(row, "pending") ? ReplyActivity.Parse(row, council == null) : null,
+            Council = council,
             Ended = role == "assistant" ? EndedWhy(Text(row, "error")) : "",
             Notes = role == "assistant" && !Flag(row, "pending") ? NotesOf(row) : []
         };
@@ -387,6 +407,7 @@ internal sealed partial class OracleChats : IDisposable
         {
             Waiting = WaitingIn(root),
             Effort = ThinkingLevels.Read(root),
+            Council = CouncilStyles.Read(root),
             Folders = root.TryGetProperty("folders", out var folders) && folders.ValueKind == JsonValueKind.Array
                 ? folders.GetArrayLength() : 0
         };

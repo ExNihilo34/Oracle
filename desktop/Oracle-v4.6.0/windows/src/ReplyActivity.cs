@@ -16,7 +16,8 @@ internal sealed record ReplyActivity(ActivityStep[] Steps, int Omitted, int Toke
 {
     const int MaximumSteps = 40, MinimumRateTokens = 32;
 
-    internal static ReplyActivity? Parse(JsonElement row)
+    // The council's turns are left out when the reply shows its council in a row of its own.
+    internal static ReplyActivity? Parse(JsonElement row, bool council = true)
     {
         var stats = Field(row, "stats");
         int tokens = PositiveInt(stats, "completionTokens");
@@ -39,6 +40,7 @@ internal sealed record ReplyActivity(ActivityStep[] Steps, int Omitted, int Toke
             string status = Text(step, "status");
             if (status is not ("done" or "error" or "refused" or "skipped" or "stopped" or
                 "aborted" or "waiting" or "running")) continue;
+            if (!council && Text(step, "kind") == "council") continue;
             if (recent.Count == MaximumSteps) { recent.Dequeue(); omitted++; }
             recent.Enqueue((step, status));
         }

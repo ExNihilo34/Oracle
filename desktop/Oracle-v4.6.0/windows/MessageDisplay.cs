@@ -187,6 +187,7 @@ public partial class MainWindow
     {
         live.Show(text);
         live.Doing(snapshot.ToolStatus, snapshot.NeedsApproval);
+        live.Together(snapshot.Turns.LastOrDefault()?.Council);
     }
 
     // The last letters of a complete reply still appear in order. Then the row becomes
@@ -680,7 +681,8 @@ public partial class MainWindow
             }
             if (!mine && UsingService && !turn.InProgress)
                 foreach (var note in ReplyNotes(turn)) outer.Children.Add(note);
-            if (!mine && UsingService && !turn.InProgress && (turn.Activity != null || turn.Partial))
+            if (!mine && UsingService && turn.Council != null) outer.Children.Add(new CouncilView(this, turn.Council));
+            if (!mine && UsingService && !turn.InProgress && (turn.Activity != null || turn.Partial && turn.Council == null))
                 outer.Children.Add(ActivityView(turn.Activity ?? new ReplyActivity([], 0, 0, 0), turn.Partial));
             var actions = new WrapPanel
             {

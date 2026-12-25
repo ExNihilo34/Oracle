@@ -301,3 +301,53 @@ async def test_folders_chosen_on_windows_and_a_reply_asked_for_again(make_app, t
         assert (back["Count"], back["Was"], back["Now"]) == (2, 1, 0)
         assert (await last_message(phone, chat))["id"] == first
         assert "refused" in await windows.ask("version", chat, "2")
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_project_files_and_instructions_from_windows(make_app, tmp_path, linked):
+    async with everything(make_app, tmp_path, linked=linked) as (mac, _pc, windows, page, phone):
+        project = await windows("new-project", "Garden")
+        note = tmp_path / "Pläne für den Garten.txt"
+        note.write_text("Bed 1: tomatoes 🌱\nBed 2: beans\n", encoding="utf-8")
+        added = await windows("add-file", project, str(note))
+        assert added["Name"] == note.name
+        for _ in range(200):
+            shown = await windows("project", project)
+            if shown["Files"][0]["Status"] != "processing":
+                break
+            await asyncio.sleep(0.05)
+        file = shown["Files"][0]
+        assert file["Status"] == "ready", shown
+        assert "tomatoes 🌱" in (await windows("file-text", project, file["Id"]))["Text"]
+        again = await windows.ask("add-file", project, str(note))
+        assert "already in the project" in json.dumps(again), again
+        copy = tmp_path / "copy.txt"
+        await windows("save-file", project, file["Id"], str(copy))
+        assert copy.read_bytes() == note.read_bytes()
+        # Written on Windows, read on the phone, and the other way round.
+        saved = await windows("save-project", project, "Garden 2027", "Beds", "Answer briefly.\r\nUse °C.")
+        assert saved["Instructions"] == "Answer briefly.\nUse °C."
+        there = await phone("GET", f"/api/projects/{project}")
+        assert (there["name"], there["description"], there["instructions"]) == ("Garden 2027", "Beds", "Answer briefly.\nUse °C.")
+        await phone("PATCH", f"/api/projects/{project}", {"instructions": "From the phone"})
+        assert (await windows("project", project))["Instructions"] == "From the phone"
+        await windows("remove-file", project, file["Id"])
+        assert (await page("GET", f"/api/projects/{project}"))["files"] == []
+        assert note.exists()
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_a_council_chosen_on_windows_answers_on_every_device(make_app, tmp_path, linked):
+    async with everything(make_app, tmp_path, linked=linked) as (mac, _pc, windows, _page, phone):
+        await phone("PUT", "/api/settings", {"council": True})
+        chat = await windows("create")
+        assert await windows("council", chat, "merge") == "merge"
+        assert (await phone("GET", f"/api/chats/{chat}"))["council"] == "merge"
+        assert await windows("send", chat, "When should I water the tomatoes?")
+        done = await windows("sent")
+        assert not done["Pending"] and done["Text"]
+        seats = await windows("seats", chat)
+        assert seats["Style"] == "merge" and not seats["Live"] and len(seats["Turns"]) >= 2, seats
+        assert (await last_message(phone, chat))["council"]["phase"] == "done"
+        assert await windows("council", chat, "off") == "off"
+        assert "council" not in await phone("GET", f"/api/chats/{chat}")

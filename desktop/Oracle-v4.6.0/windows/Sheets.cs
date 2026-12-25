@@ -63,8 +63,8 @@ internal class Sheet : Window
         {
             Text = title switch {
                 "Settings" => "\uE713", "Session monitor" => "\uE9D9", "Machines" or "Add a machine" or "Let another machine use this PC" => "\uE772",
-                "Review web search" => "\uE774", "Review file text" => "\uE8A5", "Rename chat" => "\uE8AC",
-                "Folders for this chat" or "What may Oracle do here?" => "\uE8B7", "Thinking" => "\uE945", "Permissions" => "\uEA18", "Local models" => "\uE950", "Find in this chat" => "\uE721", _ => "\uE946"
+                "Review web search" => "\uE774", "Review file text" or "Text of this file" => "\uE8A5", "Rename chat" => "\uE8AC",
+                "Folders for this chat" or "What may Oracle do here?" => "\uE8B7", "Thinking" => "\uE945", "Council" => "\uE902", "Project" => "\uE8B7", "Permissions" => "\uEA18", "Local models" => "\uE950", "Find in this chat" => "\uE721", _ => "\uE946"
             },
             FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
             FontSize = 17, Foreground = ColorOf("Mint"),

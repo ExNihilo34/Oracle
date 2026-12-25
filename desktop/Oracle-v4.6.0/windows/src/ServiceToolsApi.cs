@@ -42,6 +42,8 @@ internal sealed record ServiceToolsState(ServiceModel? Current, IReadOnlyList<Se
     internal string? AlwaysAsk { get; init; }
     // null: a service without thinking levels. Empty: the model can't think.
     internal string[]? Levels { get; init; }
+    // Several models can work on a reply together (a service since 2.3).
+    internal bool Council { get; init; }
     internal VoiceStatus Voice { get; init; } = VoiceStatus.None;
     public bool CanTest => !Active && !Linked && Current is { Loaded: true, Usable: true, Vision: true, Tools: true };
     public bool ReadyForScreen => CanTest && Available && Checked && ScreenEnabled &&
@@ -201,6 +203,8 @@ internal sealed class ServiceToolsApi : IDisposable
         var verdict = Label(screen, "model");
         bool available = Field(screen, "available").ValueKind == JsonValueKind.String &&
                          Field(screen, "available").GetString() == "";
+        bool Has(string feature) => Field(status, "features") is { ValueKind: JsonValueKind.Array } features &&
+            features.EnumerateArray().Any(f => f.ValueKind == JsonValueKind.String && f.ValueEquals(feature));
         return new(model, models, Required(web, "enabled"), Required(screen, "enabled"),
             Required(screen, "active"), Required(screen, "checked"),
             linked || model == null || verdict is not ("pass" or "fail") ? "" : verdict, available, linked)
@@ -209,8 +213,8 @@ internal sealed class ServiceToolsApi : IDisposable
             Approvals = PermissionChoice.Mode(Field(status, "approvals")),
             AlwaysAsk = PermissionChoice.AlwaysAsk(Field(status, "approvals")),
             Voice = VoiceStatus.Read(status),
-            Levels = Field(status, "features") is { ValueKind: JsonValueKind.Array } features && features.EnumerateArray()
-                .Any(f => f.ValueKind == JsonValueKind.String && f.ValueEquals("effort")) ? ThinkingLevels.Offered(selected) : null
+            Levels = Has("effort") ? ThinkingLevels.Offered(selected) : null,
+            Council = Has("council")
         };
     }
 

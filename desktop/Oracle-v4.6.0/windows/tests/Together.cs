@@ -76,6 +76,17 @@ static partial class Tests
                     var chat = await chats.Chat(id, token);
                     return new { chat.Pending, chat.Folders, Texts = chat.Turns.Select(t => t.Role + ": " + t.Text).ToArray(),
                         Auto = chat.Turns[^1].Activity?.Steps.Count(s => s.Auto) ?? 0 };
+                case "council": return await chats.SetCouncil(id, line[2], token);
+                case "seats":
+                    var council = (await chats.Chat(id, token)).Turns[^1].Council;
+                    return council == null ? null : new { council.Style, council.Live, council.Label, Turns = council.Turns.Select(t => t.Title).ToArray() };
+                case "new-project": return (await chats.CreateProject(id, token)).Id;
+                case "project": return await chats.ProjectDetails(id, token);
+                case "add-file": return await chats.AddProjectFile(id, line[2], token);
+                case "file-text": var part = await chats.ProjectFileText(id, line[2], 0, token); return new { part.Text, part.Next, part.Total };
+                case "save-file": await chats.SaveProjectFile(id, line[2], line[3], token); return true;
+                case "remove-file": await chats.RemoveProjectFile(id, line[2], token); return true;
+                case "save-project": return await chats.SaveProject(await chats.ProjectDetails(id, token), line[2], line[3], line[4], token);
                 default: throw new InvalidOperationException("Unknown command.");
             }
         }

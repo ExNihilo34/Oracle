@@ -208,7 +208,7 @@ internal static class UnifiedChecks
 
             string action = "";
             var library = new ProjectPage(projects, summaries, "", () => action = "back", () => action = "create",
-                id => action = "open-" + id, id => action = "new-" + id, () => action = "refresh");
+                id => action = "open-" + id, id => action = "new-" + id, () => action = "refresh", id => action = "manage-" + id);
             Call("ShowContent", library);
             Capture("projects");
             var results = Field<UniformGrid>(library, "results");
@@ -224,6 +224,9 @@ internal static class UnifiedChecks
             Check(results.Children.Count == 2, "chats in selected project");
             Click(Field<Button>(library, "start"));
             Check(action == "new-" + projects[1].Id, "new chat belongs to selected project");
+            var manage = Field<Button>(library, "manage");
+            Click(manage);
+            Check(manage.Visibility == Visibility.Visible && action == "manage-" + projects[1].Id, "files and instructions of the open project");
             action = "";
             Call("NewChatShortcut", true);
             Check(action == "", "holding Ctrl+N cannot duplicate a new project chat");

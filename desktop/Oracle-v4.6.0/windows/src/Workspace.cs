@@ -47,6 +47,7 @@ internal sealed record Turn(string Role, string Text, string Model = "", bool Pa
     [System.Text.Json.Serialization.JsonIgnore] internal string[] MorePhotos { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore] internal bool InProgress { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] internal ReplyActivity? Activity { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] internal CouncilWork? Council { get; init; }
     // Why the reply ended early, then the service's own lines about it ("No program was run for this
     // reply, although it says so"). The person has to see these: they correct what the reply says.
     [System.Text.Json.Serialization.JsonIgnore] internal string Ended { get; init; } = "";
@@ -65,6 +66,8 @@ internal sealed class Conversation
     [System.Text.Json.Serialization.JsonIgnore] internal WaitingMessage[] Waiting { get; set; } = [];
     [System.Text.Json.Serialization.JsonIgnore] internal int Folders { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] internal string Effort { get; set; } = "auto";
+    // "" in a chat that isn't on the service yet: nothing chosen, so the service's own choice for new chats.
+    [System.Text.Json.Serialization.JsonIgnore] internal string Council { get; set; } = "";
     // Chosen before the chat exists on the service.
     [System.Text.Json.Serialization.JsonIgnore] internal string[] NewFolders { get; set; } = [];
     [System.Text.Json.Serialization.JsonIgnore] public string ProjectId { get; set; } = "";

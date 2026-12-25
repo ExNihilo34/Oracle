@@ -87,7 +87,14 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt -c requirements-lock.txt
       - run: dotnet build -c Release desktop/Oracle-v*/windows/tests/CoreTests.csproj
-      - run: python -m pytest -p tests.conftest -q desktop/Oracle-v*/windows/tests/test_together.py desktop/Oracle-v*/windows/tests/service_roundtrip.py
+      - name: One chat on every device
+        run: |
+          set -o pipefail
+          python -m pytest -p tests.conftest -q desktop/Oracle-v*/windows/tests/test_together.py desktop/Oracle-v*/windows/tests/service_roundtrip.py 2>&1 | tee "$RUNNER_TEMP/together.txt" || {
+            # What failed, where it can be read without opening the log.
+            grep -E "^(FAILED|ERROR|E   )" "$RUNNER_TEMP/together.txt" | cut -c1-900 | head -8 | sed 's/^/::error::/'
+            exit 1
+          }
 
   release:
     needs: [windows, together]

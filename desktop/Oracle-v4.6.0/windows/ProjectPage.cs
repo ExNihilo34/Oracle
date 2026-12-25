@@ -18,7 +18,7 @@ internal sealed class ProjectPage : UserControl
     OracleChatSummary[] projectChats = [];
     readonly Action back;
     readonly Action<string> openChat, newProjectChat;
-    readonly Button returnButton, start, retry, clear;
+    readonly Button returnButton, start, retry, clear, manage;
     readonly TextBlock heading, details, description, filterLabel, count, empty, notice;
     readonly TextBox filter = new() { MaxLength = 160, MinHeight = 41, VerticalContentAlignment = VerticalAlignment.Center };
     readonly ScrollViewer scroll = new()
@@ -39,7 +39,7 @@ internal sealed class ProjectPage : UserControl
     bool navigating;
 
     internal ProjectPage(OracleProject[] projects, OracleChatSummary[] chats, string projectId, Action back,
-        Action createProject, Action<string> openChat, Action<string> newProjectChat, Action refresh)
+        Action createProject, Action<string> openChat, Action<string> newProjectChat, Action refresh, Action<string> manageProject)
     {
         this.back = back; this.openChat = openChat; this.newProjectChat = newProjectChat;
         Background = Ink("Base"); Foreground = Ink("Ink"); FontFamily = (FontFamily)FindResource("Face");
@@ -58,6 +58,8 @@ internal sealed class ProjectPage : UserControl
             else if (CanCreate) createProject();
         }, "Primary"));
         ToolTipService.SetShowOnDisabled(start, true);
+        bar.Children.Add(manage = Command("Files and instructions…", () => { if (InProject && CanCreate) manageProject(SelectedId); }));
+        manage.ToolTip = "Add or remove the project’s files and change what the model is told here";
         notice = Line("", 14, "Warn");
         notice.Margin = new Thickness(4, 0, 12, 10);
         AutomationProperties.SetLiveSetting(notice, AutomationLiveSetting.Polite);
@@ -266,6 +268,8 @@ internal sealed class ProjectPage : UserControl
         AutomationProperties.SetName(returnButton, InProject ? "All projects" : "Back");
         start.Content = InProject ? "New chat here" : "New project";
         start.IsEnabled = CanCreate;
+        manage.Visibility = InProject ? Visibility.Visible : Visibility.Collapsed;
+        manage.IsEnabled = CanCreate;
         AutomationProperties.SetAcceleratorKey(start, InProject ? "Ctrl+N" : "");
         start.ToolTip = !CanCreate ? notice.Text : InProject ? "Start a chat in " + selected!.Name + " (Ctrl+N)" : "Create a project";
         AutomationProperties.SetHelpText(start, (string)start.ToolTip);
