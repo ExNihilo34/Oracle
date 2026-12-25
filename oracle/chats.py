@@ -33,6 +33,7 @@ import base64
 import contextlib
 import contextvars
 import copy
+import hashlib
 import itertools
 import json
 import math
@@ -48,6 +49,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from oracle import artifacts as artifacts_mod
+from oracle import claims
 from oracle import council as council_mod
 from oracle.config import write_bytes_atomic
 from oracle.schema import (
@@ -1106,10 +1108,80 @@ def _stamp(msg: Message, now: Optional[datetime]) -> str:
     return line
 
 
+EARLIER_CALLS = 6  # at most this many calls of an earlier reply are sent again, its last ones
+EARLIER_CALLS_CHARS = 3_000  # ... and this much text of theirs
+EARLIER_CODE_CHARS = 700
+EARLIER_OUTPUT_CHARS = 500
+_EARLIER_CODE = {"run_command": "command", "run_python": "code"}  # (a search is told by the sources line)
+
+
+def _short(text: str, limit: int) -> str:
+    """``text`` in at most about ``limit`` characters: its beginning and its end."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    head = limit * 2 // 3
+    return f"{text[:head].rstrip()}\n[... {len(text) - limit:,} characters left out ...]\n{text[-(limit - head):].lstrip()}"
+
+
+def _earlier_calls(msg: Message, tools: Collection[str], tags: Collection[str]) -> list[dict]:
+    """The commands and programs an earlier reply really ran, as the request's own
+    call and result messages, shortened. Always the same for the same reply, so the model's
+    cache of an earlier turn stays good. Only calls of tools the new reply has too."""
+    steps = msg.get("steps")
+    if not isinstance(steps, list) or not tools:
+        return []
+    found: list[list[dict]] = []
+    room = EARLIER_CALLS_CHARS
+    for step in reversed(steps):
+        name = step.get("tool") if isinstance(step, dict) else None
+        if name not in _EARLIER_CODE or name not in tools or step.get("status") not in ("done", "error", "refused"):
+            continue
+        given = step.get("code")
+        if not isinstance(given, str) or not given.strip():
+            continue
+        args = json.dumps({_EARLIER_CODE[name]: defang(_short(given, EARLIER_CODE_CHARS), tags)}, ensure_ascii=False)
+        told = [str(step[k]) for k in ("error", "problem", "result") if isinstance(step.get(k), str) and step[k].strip()]
+        text = ". ".join(dict.fromkeys(t.strip().rstrip(".") for t in told)) or \
+            {"done": "It ended well", "refused": "The user said no"}.get(str(step.get("status")), "It did not work")
+        output = step.get("output")
+        if isinstance(output, str) and output.strip():
+            text = f"{text}. What it printed:\n{_short(output, EARLIER_OUTPUT_CHARS)}"
+        elif step.get("status") == "done":
+            text = f"{text}. It printed nothing."
+        text = f"{defang(text, tags)}\n(Shortened, from an earlier reply. Things may have changed since: look again when it matters.)"
+        room -= len(args) + len(text)
+        if room < 0 and found:
+            break
+        # (nine letters and digits: some templates take no other id)
+        call_id = hashlib.sha256(f"{msg.get('id')}/{step.get('id')}".encode()).hexdigest()[:9]
+        found.append([
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": call_id, "type": "function", "function": {"name": name, "arguments": args}}]},
+            {"role": "tool", "tool_call_id": call_id, "name": name, "content": text}])
+        if len(found) >= EARLIER_CALLS or room < 0:
+            break
+    return [message for pair in reversed(found) for message in pair]
+
+
+def _call_chars(message: dict) -> int:
+    return len(message.get("content") or "") + sum(len(c["function"]["arguments"]) for c in message.get("tool_calls") or ())
+
+
+def _untrue_note(msg: Message, asked: str) -> str:
+    """What the model is told, with the person's next message, about its reply ``msg`` when that
+    said it did or checked something and did not: the line the person saw under it."""
+    lines = [n for n in msg.get("notices") or () if isinstance(n, str) and n in claims.NOTICES]
+    if not lines and not claims.any_steps(msg) and claims.unchecked(msg.get("content"), asked):
+        lines = [claims.UNCHECKED]  # (a reply from before Oracle looked for this)
+    return f"(Oracle's note on your reply above: {' '.join(lines)})" if lines else ""
+
+
 def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[int] = None, *,
                   old_pictures: bool = True, system_extra: str = "", user_prefix: str = "",
                   tags: Collection[str] = (), can_read_pages: bool = False,
-                  stamps: bool = False, now: Optional[datetime] = None, persona: str = "") -> list[dict]:
+                  stamps: bool = False, now: Optional[datetime] = None, persona: str = "",
+                  tools: Collection[str] = ()) -> list[dict]:
     """The OpenAI ``messages`` for a reply to ``chat["messages"][:upto]``.
 
     * ``persona`` (Oracle 2.8): the personality, at the very top of the system message.
@@ -1132,8 +1204,13 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
       so it goes through ``defang`` (``tags``: the control tags of the answering model's own
       template). One with web sources gets one more last line that lists them and says that
       the page text is gone (``oracle.tools.prompt.sources_line``; ``can_read_pages``: the
-      reply being written has the ``read_page`` tool). What the tools returned is never sent
-      again.
+      reply being written has the ``read_page`` tool).
+    * ``tools`` (Oracle 3.8.1): the names of the tools the reply being written has. The commands
+      and programs of an earlier reply stand before its text as the calls they were,
+      with a short form of what came back (``_earlier_calls``). A model that sees only "Let me
+      check: ... Found it." learns to write that instead of looking; and it can't tell what was
+      really tried. Nothing else that tools returned is sent again. A reply that says it
+      checked something and did not is followed by the note that nothing was (``_untrue_note``).
     * An artifact in an earlier reply that a later reply wrote again (the same title) is
       replaced by one line that says so; the newest version of every artifact stays whole.
     * Pending replies and assistant messages without text (e.g. failed or
@@ -1158,7 +1235,8 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     newest_user = next((m for m in reversed(messages) if isinstance(m, dict) and not m.get("pending")
                         and m.get("role") == "user"), None)
     shorter = _old_artifacts_shortened(messages)
-    turns: list[tuple[str, list[str], list[str]]] = []
+    turns: list[tuple[str, list[str], list[str], list[dict]]] = []
+    asked = ""  # the person's message before the reply that is looked at
     feedback = ""  # the person's thumbs up or down on the reply before: told with their next message
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("pending"):
@@ -1171,7 +1249,9 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         if role == "user" and feedback and (has_text or msg.get("images")):
             text = f"{feedback}\n\n{text}" if has_text else feedback
             has_text, feedback = True, ""
+        calls: list[dict] = []
         if role == "user":
+            asked = msg["content"] if isinstance(msg.get("content"), str) else ""
             images = [u for u in (msg.get("images") or []) if isinstance(u, str)]
             if not has_text and not images:
                 continue
@@ -1190,7 +1270,11 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         elif role == "assistant":
             said = reaction_text(msg.get("reaction"))
             feedback = f"(About your reply above, I gave {said}.)" if said else ""
-            if not has_text:
+            note = _untrue_note(msg, asked)
+            if note:
+                feedback = f"{note}\n{feedback}" if feedback else note
+            calls = _earlier_calls(msg, tools, tags)
+            if not has_text and not calls:
                 continue
             if msg.get("sources") or msg.get("steps") or msg.get("reminder"):
                 text = defang(text, tags)
@@ -1204,8 +1288,9 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
             if has_text:
                 turns[-1][1].append(text)
             turns[-1][2].extend(images)
+            turns[-1][3].extend(calls)
         else:
-            turns.append((role, [text] if has_text else [], images))
+            turns.append((role, [text] if has_text else [], images, calls))
     while turns and turns[0][0] != "user":
         turns.pop(0)
 
@@ -1216,7 +1301,7 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     if isinstance(retry_note, str) and retry_note.strip():
         note = RETRY_GUIDE.format(feedback=retry_note.strip())
         system = f"{system}\n\n{note}" if system else note
-    sizes = [sum(len(t) for t in parts) for _, parts, _ in turns]
+    sizes = [sum(len(t) for t in parts) + sum(_call_chars(c) for c in calls) for _, parts, _, calls in turns]
     total = len(system) + sum(sizes)
     users = [i for i, t in enumerate(turns) if t[0] == "user"]
     last_user = users[-1] if users else len(turns)
@@ -1232,8 +1317,11 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
     out: list[dict] = []
     if system:
         out.append({"role": "system", "content": system})
-    for role, pieces, images in turns:
+    for role, pieces, images, calls in turns:
         text = "\n\n".join(pieces)
+        out.extend(calls)
+        if calls and not text:
+            continue  # (stopped before it had an answer: what it did still happened)
         if role == "user" and images:
             parts: list[dict] = [{"type": "text", "text": text}] if text else []
             parts.extend({"type": "image_url", "image_url": {"url": u}} for u in images)
@@ -1304,6 +1392,7 @@ async def fit_history(chat: Chat, upto: Optional[int], plan: RunPlan, *, old_pic
     extra = "\n\n".join(part for part in (plan.system_text, plan.house_text) if isinstance(part, str) and part.strip())
     build = {"old_pictures": old_pictures, "system_extra": extra, "user_prefix": plan.user_prefix,
              "tags": tags, "can_read_pages": any(spec.name == "read_page" for spec in specs),
+             "tools": frozenset(spec.name for spec in specs),
              "stamps": plan.stamps is True, "now": plan.now if isinstance(plan.now, datetime) else None,
              "persona": plan.persona if isinstance(plan.persona, str) else ""}
     if plan.history_tokens is None:
@@ -2248,6 +2337,18 @@ class _Generation:
         if text not in notices and len(notices) < MAX_NOTICES:
             notices.append(text)
             self.dirty = True
+
+
+    def take_back(self, chars: int) -> None:
+        """The last ``chars`` characters of the answer were made up and are gone (``oracle.tools.Insist``).
+        The readers get the reply as it is now: a snapshot replaces what they show."""
+        text = self.message.get("content", "")
+        if self.finishing or chars <= 0 or not text:
+            return
+        self.message["content"] = text[:-chars] if chars < len(text) else ""
+        self.dirty = True
+        for sub in list(self.subscribers):
+            sub.push(_snapshot(self.message, self.chat))
 
 
 def _snapshot(message: Message, chat: Optional[Chat] = None) -> StreamEvent:

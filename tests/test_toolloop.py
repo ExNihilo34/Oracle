@@ -17,7 +17,7 @@ import pytest
 
 from oracle.llamasrv import MSG_CONTEXT_FULL, ModelOutputError
 from oracle.schema import UserError
-from oracle.tools import Promise, RunPlan, ToolContext, ToolResult, ToolSpec
+from oracle.tools import Insist, Promise, RunPlan, ToolContext, ToolResult, ToolSpec
 from oracle.tools import loop as loop_mod
 from oracle.tools import prompt as texts
 from oracle.tools.loop import run_loop
@@ -160,6 +160,10 @@ class Sink:
     def notice(self, text: str) -> None:
         if text not in self.notices:
             self.notices.append(text)
+
+    def take_back(self, chars: int) -> None:
+        assert 0 < chars <= len(self.content)
+        self.content = self.content[:-chars]
 
     def statuses(self) -> list[str]:
         return [s["status"] for s in self.steps.values()]
@@ -1234,6 +1238,52 @@ async def test_no_promised_call_is_asked_for_when_it_was_made_or_not_said() -> N
         result, sink = await run(script, make_plan(tool, promises=[_promise()]))
         assert result["content"] == "I have started the thread." and tool.calls == [] and len(script.requests) == 2
         assert "problem" not in result
+
+
+def _insisting(**fields: Any) -> RunPlan:
+    def insist(text: str, acted: bool) -> Insist | None:
+        if not acted and "Found it" in text:
+            return Insist("Look first.", again=True)
+        return Insist("Do it now.") if text.endswith(":") else None
+
+    return make_plan(Tool("run_command", "It is not running.", kind="code"), insist=insist, **fields)
+
+
+async def test_a_made_up_look_is_taken_back_and_the_model_really_looks() -> None:
+    script = Script(said("Let me check. Found it, it runs.", completion=9),
+                    said("I looked.", calls=[call("run_command", {"command": "ps"})]), said("It is not running."))
+    result, sink = await run(script, _insisting())
+    assert result["content"] == sink.content == "I looked.\n\nIt is not running."
+    assert sink.statuses() == ["done"] and len(script.requests) == 3
+    assert script.requests[1]["messages"][-2:] == [{"role": "assistant", "content": "Let me check. Found it, it runs."},
+                                                   {"role": "user", "content": "Look first."}]
+    assert script.requests[1]["extra"]["tool_choice"] == "auto"
+
+
+async def test_a_reply_that_ends_with_what_comes_next_goes_on() -> None:
+    script = Script(said(calls=[call("run_command", {"command": "ps"})]), said("Two things run. Now the log:"),
+                    said(calls=[call("run_command", {"command": "tail log"})]), said("All is well."))
+    result, sink = await run(script, _insisting())
+    assert result["content"] == sink.content == "Two things run. Now the log:\n\nAll is well."
+    assert sink.statuses() == ["done", "done"]
+
+
+async def test_a_model_that_will_not_look_keeps_its_text_and_is_not_asked_for_ever() -> None:
+    # It makes it up three times: it is sent back twice, then the reply ends with what it wrote last.
+    script = Script(said("Found it, A."), said("Found it, B."), said("Found it, C."))
+    result, sink = await run(script, _insisting())
+    assert result["content"] == sink.content == "Found it, C." and len(script.requests) == 3
+    # It writes nothing any more: what was taken back is shown again (the check of the reply marks it).
+    script = Script(said("Found it, A."), *[said("") for _ in range(4)])
+    result, sink = await run(script, _insisting())
+    assert result["content"] == sink.content == "Found it, A."
+    # Not at the last step, and a plan that breaks ends the reply as it is.
+    script = Script(said(calls=[call("run_command", {"command": "ps"})]), said("Now the log:"))
+    result, _ = await run(script, _insisting(max_rounds=1))
+    assert result["content"] == "Now the log:" and len(script.requests) == 2
+    plan = make_plan(insist=lambda text, acted: 1 / 0)
+    result, _ = await run(Script(said("Found it.")), plan)
+    assert result["content"] == "Found it."
 
 
 async def test_several_promises_are_asked_for_one_after_another() -> None:

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from oracle import claims
 from oracle import toolkit as toolkit_mod
 from oracle.config import ToolState
 from oracle.llamasrv import ModelCaps
@@ -906,6 +907,16 @@ class _Threads:
 
     def reply_check(self, chat: dict) -> Any:
         return lambda text, steps: ["checked"]
+
+
+async def test_a_reply_that_can_run_commands_is_held_to_what_it_says_it_saw() -> None:
+    made_up = "Let me check the server now. Found it."
+    kit = make_toolkit(ModelCaps(tools=False, n_ctx=32_768))
+    plan = await kit.plan(_chat("Is the server running?", web=False), from_pc=True, model_id=MODEL)
+    assert plan.insist is None and plan.check(made_up, []) == [claims.UNCHECKED]
+    assert plan.check(made_up, [{"tool": "run_command", "status": "error"}]) == []
+    assert plan.check("Two run. Let me check the logs:", [{"tool": "run_command", "status": "done"}]) == [claims.UNFINISHED]
+    assert plan.check("A server answers requests.", []) == []
 
 
 async def test_a_project_chat_gets_the_promise_and_the_check_of_its_threads() -> None:

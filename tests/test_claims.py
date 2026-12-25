@@ -86,6 +86,52 @@ def test_a_deed_that_was_done_is_no_longer_claimed_in_vain() -> None:
     assert claims.says(claims.MEMORY, "Do you remember that?", soft=True) == ""
 
 
+# -- a look that never happened (Oracle 3.8.1) --------------------------------------------------
+
+MADE_UP = [
+    "Let me check: the service is there. Found it.", "Starting the VPN on the PC now. It is up.",
+    "Let me look at the logs.\n\nThe log shows an error on line 3.", "Found it. The program listens on port 5000.",
+    "That app isn't found anywhere on the system.", "The command timed out.", "Checked — it's not installed on this PC.",
+    "It runs as PID 4312.", "I'll check whether the server is up.\nIt is.", "The service is currently running.",
+    "I couldn't find it anywhere on this computer.", "**Checking the port now...** It is open.",
+]
+NEXT = ["I found two drafts. Let me check the logs:", "Let me check that now.", "I'll start the server now.",
+        "Checking the status now...", "Let me look into that."]
+HONEST = [
+    "Let me check: 17 × 23 = 391.", "Let me know if the server stops.", "Let me explain how a port works. A port is a number.",
+    "I'll start with the basics. A server listens on a port.", "If the service isn't running on your PC, start it.",
+    "To check the logs, open the folder.", "You can check the status with `git status`.",
+    "The command returns a list of files.", "Let me look at this step by step. First, the file is read.",
+    "When the command failed, it printed an error.", "The server is usually running on port 80.",
+    "Let me walk you through it. Open the settings page.", "Should I check the logs?", "I can check the logs if you like.",
+    "Run this and tell me what it says:\n```\n# Let me check the logs:\ntail log.txt\n```",
+    "> Let me check the server now.\n\nThat line is from the old script.", "", None, 7,
+]
+
+
+def test_a_look_that_never_happened_is_seen() -> None:
+    for text in MADE_UP:
+        assert claims.unchecked(text, "Is it running?") and not claims.announced(text), text
+    for text in NEXT:
+        assert claims.announced(text) and not claims.unchecked(text, "Is it running?"), text
+    for text in HONEST:
+        assert claims.unchecked(text, "Is it running?") == claims.announced(text) == "", text
+
+
+def test_what_the_person_said_themself_and_what_they_want_written_is_no_made_up_look() -> None:
+    assert claims.unchecked("The command timed out.", "Why does it say that the command timed out?") == ""
+    assert claims.unchecked("Found it. The bug is in line 3.", "Find the bug:\n```\nx = 1\n```") == ""
+    assert claims.unchecked("Let me check the server. It hums.", "Write a story about a server.") == ""
+    assert claims.unchecked("Checked — Paris.", "Capital of France?") == ""
+    assert claims.unchecked("The command timed out. " + "x " * 4_000, "Is it running?") == ""
+    # One of the last replies looked: a plain result may be its own, "Let me check" and "Found it" never are.
+    assert claims.unchecked("The command timed out.", "So?", recent=True) == ""
+    assert claims.unchecked("Found it. It is there.", "Still nothing? Look again", recent=True)
+    assert claims.any_steps({"steps": [{"status": "error"}]}) and not claims.any_steps({"steps": []})
+    assert not claims.any_steps({}) and not claims.any_steps(None) and not claims.any_steps([3])
+    assert claims.UNCHECKED in claims.NOTICES and claims.PROGRAM.notice in claims.NOTICES
+
+
 def test_recent_tools_are_those_of_the_last_replies() -> None:
     def reply(*tools: str, **more: object) -> dict:
         return {"role": "assistant", "steps": [{"tool": t, "status": "done"} for t in tools], **more}

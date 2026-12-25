@@ -111,6 +111,17 @@ class Promise:
     limit: int = 1
 
 
+@dataclass
+class Insist:
+    """Oracle 3.8.1: what the loop does about a turn that ended without a call although its text
+    needs one (``RunPlan.insist``; see ``oracle.claims.unchecked``). The model gets its own text and
+    ``nudge`` and goes on as usual, free to call any tool or none. ``again``: what it wrote in this
+    turn was made up. It is taken back, and what comes next stands in its place."""
+
+    nudge: str
+    again: bool = False
+
+
 class Tool(Protocol):
     spec: ToolSpec
 
@@ -175,6 +186,8 @@ class RunPlan:
     # or without tools: the quiet lines it returns are shown under the reply.
     promises: list[Promise] = field(default_factory=list)
     check: Callable[[str, Sequence[dict]], Sequence[str]] | None = None
+    # Oracle 3.8.1: asked with a turn's text when it ended without a call, and whether the reply has used a tool.
+    insist: Callable[[str, bool], Insist | None] | None = None
 
 
 class ToolProvider(Protocol):
@@ -193,6 +206,10 @@ class StepSink(Protocol):
         ...
 
     def notice(self, text: str) -> None: ...
+
+    def take_back(self, chars: int) -> None:
+        """The last ``chars`` characters of the answer's text are gone (``Insist.again``)."""
+        ...
 
 
 # ---------------------------------------------------------------------------

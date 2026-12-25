@@ -34,7 +34,9 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
 7. **Oracle really runs things, and says so when it can't.** Programs, terminal commands and servers, on
    this computer and on the person's other machines, and the question, when there is one (item 1), names the
    computer, the folder and the whole command. Never "Allow all". A reply that can run nothing is told so,
-   and one that claims a deed nobody did gets a notice. In `oracle/commands.py`, `oracle/tools/shell.py`,
+   and one that claims a deed nobody did gets a notice. One that writes "Let me check: ... Found it." without
+   having looked is made to look, and what it had made up disappears (`claims.unchecked`, `RunPlan.insist`).
+   Every app shows those notices and why a reply ended early. In `oracle/commands.py`, `oracle/tools/shell.py`,
    `oracle/reach.py`, `oracle/claims.py`, `desktop/*/windows/src/Approval.cs`. Tests:
    `tests/test_commands.py`, `test_a_command_is_read_and_allowed_on_windows`.
 

@@ -54,6 +54,7 @@ SCREEN_STEP_MAX_TOKENS = 2048  # the same for a screen run (RunPlan.step_max_tok
 STEP_HEADROOM = 256  # tokens left free beside max_tokens
 FORCED_MAX_TOKENS = 512  # a forced first call: Qwen's grammar allows text before it ...
 CHASE_MAX_TOKENS = 1024  # the call a reply promised but did not make (RunPlan.promises): room for its task
+MAX_INSISTS = 2  # times a reply is sent back for a look or a deed it only wrote about (RunPlan.insist)
 MAX_CHASED = 8  # such calls per reply, whatever the promises allow
 FORCED_THINK_BUDGET = 256  # ... and thinking: a model that thinks gets this budget, and the room
 ANSWER_ROOM = 1024  # beside a thinking budget: room for the call or the answer after it
@@ -271,6 +272,8 @@ class _Run:
         self.chased = 0  # calls made while chasing
         self.asked: set[str] = set()  # the tools that were chased
         self.answer = ""  # the reply's own last turn, before the chase began
+        self.insisted = 0  # times a turn without a call was sent back (RunPlan.insist)
+        self.taken_back = ""  # the text of the first such turn that was made up: shown again if nothing better comes
         self.used_tokens = 0  # tool results so far, against plan.tool_tokens
         self.no_think = False  # thinking is switched off for the requests that are left
         self.rescue = False  # the model stumbled twice: one short forced answer
@@ -367,6 +370,8 @@ class _Run:
                 if owed is not None:
                     self._chase(owed)
                     continue
+                if not cut and finish != "length" and self._insist():
+                    continue
                 return self._result(finish)  # the answer (a call that was cut off is never run)
             if await self._call(calls[0]):  # further calls of the same turn are dropped
                 return await self._time_up(False)
@@ -386,6 +391,34 @@ class _Run:
             except Exception:  # noqa: BLE001 - then the reply ends as it is
                 log.debug("A promise could not read the reply", exc_info=True)
         return None
+
+    def _insist(self) -> bool:
+        """A turn that says what it is about to do, or what a look showed, and called nothing:
+        True when the model was sent back to do it (at most MAX_INSISTS times in a reply)."""
+        ask = self.plan.insist
+        if ask is None or self.screen or self.choice != "auto" or self.insisted >= MAX_INSISTS \
+                or self.rounds >= max(1, self.plan.max_rounds) or self.timer.left() <= 0:
+            return False
+        try:
+            what = ask(self.turn_content, self.step_n > 0)
+        except Exception:  # noqa: BLE001 - then the reply ends as it is
+            log.debug("Reading a turn for what it left undone failed", exc_info=True)
+            return False
+        if what is None:
+            return False
+        self.insisted += 1
+        added = [{"role": "assistant", "content": self.turn_content}, {"role": "user", "content": what.nudge}]
+        self.run += added
+        self.pending += texts.est_messages_tokens(added)
+        if self.turn_tokens is not None:
+            self.turn_tokens = None
+        if what.again:
+            # (what stands before this turn stays, without the blank line that led into the turn)
+            keep = self.content[:len(self.content) - len(self.turn_content)].rstrip()
+            self.taken_back = self.taken_back or self.turn_content
+            self.sink.take_back(len(self.content) - len(keep))
+            self.content = keep
+        return True
 
     def _chase(self, promise: Promise) -> None:
         """Ask for the promised call: the model sees its reply and the nudge, and must call."""
@@ -625,6 +658,9 @@ class _Run:
         return stats
 
     def _result(self, finish: str) -> dict:
+        if self.taken_back and not self.content.strip():  # (nothing came in its place: the check of the reply marks it)
+            self.content = self.taken_back
+            self.sink.on_delta(self.taken_back, "")
         has_text = bool(self.content.strip())
         if self.failures >= 3 and has_text:
             finish = "stop"  # ends as a normal reply; the notice says it may be incomplete

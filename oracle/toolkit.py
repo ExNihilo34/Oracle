@@ -55,9 +55,10 @@ from oracle import projects as projects_mod
 from oracle import persona as persona_mod
 from oracle import screen as screen_mod
 from oracle import websearch
+from oracle.config import DEFAULT_PORT
 from oracle.llamasrv import ModelCaps, parse_caps
 from oracle.schema import MAX_SOURCES, MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Chat, Message, NotFound, Source
-from oracle.tools import Promise, RunPlan, Tool, ToolContext, ToolResult, ToolSpec, clean_name, defang, est_tokens
+from oracle.tools import Insist, Promise, RunPlan, Tool, ToolContext, ToolResult, ToolSpec, clean_name, defang, est_tokens
 from oracle.tools import loop as loop_mod
 from oracle.tools import prompt as texts
 from oracle.tools.files import ReadFileTool, SearchFilesTool
@@ -716,7 +717,8 @@ class Toolkit:
             section = texts.tools_section(today=self._today(), web=web, screen=False, folders=folders_on,
                                           own=[n for n in names if n in OWN_PER_TOOL],
                                           live=[n for n in names if n in LIVE_PER_TOOL],
-                                          google=[n for n in names if n in GOOGLE_PER_TOOL])
+                                          google=[n for n in names if n in GOOGLE_PER_TOOL],
+                                          port=self._setting("port") or DEFAULT_PORT)
             trial = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, section, trial_house),
                                                            [t.spec for t in offered]),
                                   user=user, tools_on=True, plain=only and project is None,
@@ -891,8 +893,26 @@ class Toolkit:
                         tool=claim.chase, nudge=claim.nudge,
                         said=lambda text, claim=claim: bool(claims_mod.says(claim, text, soft=True))))
 
+            # Oracle 3.8.1: "Let me check: ... Found it." with no look behind it.
+            asked = newest.get("content") if newest and isinstance(newest.get("content"), str) else ""
+            looks = not kind and not attached and not plan.sources
+            used_lately = any(claims_mod.any_steps(m) for m in
+                              [m for m in messages if isinstance(m, dict) and m.get("role") == "assistant"][-2:])
+
+            def insist(text: str, acted: bool) -> Insist | None:
+                if not acted and claims_mod.unchecked(text, asked, recent=used_lately):
+                    return Insist(claims_mod.REDO_NUDGE, again=True)
+                return Insist(claims_mod.GO_ON_NUDGE) if claims_mod.announced(text) else None
+
+            if looks and "run_command" in offered:
+                plan.insist = insist
+
             def check(text: str, steps: Sequence[dict]) -> list[str]:
                 lines = list(thread_check(text, steps)) if thread_check is not None else []
+                if looks and not claims_mod.any_steps(steps) and claims_mod.unchecked(text, asked, recent=used_lately):
+                    lines.append(claims_mod.UNCHECKED)
+                elif looks and claims_mod.announced(text):
+                    lines.append(claims_mod.UNFINISHED)
                 made = bool(artifacts_mod.parse(text)) if "artifact" in watch and "artifact" in text.lower() else False
                 lines += [claim.notice for claim in claims_mod.unmet(text, steps, watch=watch, recent=recent,
                                                                      has_artifact=made)]

@@ -679,6 +679,14 @@ forced, with its text hidden) and `RunPlan.check` (the chat manager adds the not
 finished reply). New claims go into the table; a deed that could do harm on a misreading (files,
 cancelling, deleting) must never get `chase`.
 
+Oracle 3.8.1: `unchecked(text, asked, recent=)` finds the result of a look nobody took ("Let me check: ...
+Found it.", "The command timed out.") in a reply without a single step, `announced(text)` a last sentence
+that says what comes next. `Toolkit._hold_to_its_word` hands both to the loop as `RunPlan.insist`: the model
+gets its text back with a nudge, at most twice, and made-up text is taken back (`StepSink.take_back`, a
+`snapshot` for the readers). A reply that can't run anything gets the notice `UNCHECKED` instead. In the
+next request `chats.build_history` tells the model about such a notice, and shows the commands and
+programs earlier replies really ran as calls with short results.
+
 ## oracle/threads.py  (2.1)
 
 The tools of the project chat (`start_thread`, `list_threads`, `read_thread`, `message_thread`,

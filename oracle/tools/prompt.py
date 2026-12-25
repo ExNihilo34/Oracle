@@ -134,7 +134,13 @@ _TOOLS_OWN = (
      "program that keeps going. running_programs shows and stops those. When the user asks for work on the computer, do "
      "it with these tools: don't only describe it. Oracle itself asks the user where that is needed, so don't ask in "
      "the chat first. Check the result before you say that something works. If an earlier reply in this chat says that you "
-     "can't run anything, it was wrong. Put a long script in a file first when you have write_file."),
+     "can't run anything, it was wrong. Put a long script in a file first when you have write_file.\n"
+     "- Say how things are on a computer only from what a tool showed you, and look again when it may have changed. A "
+     "check that finds nothing, fails or takes too long proves nothing: say what you tried, and look in another way before "
+     "you say that something isn't there. When the user says that it is there, look again, somewhere else.\n"
+     "- About Oracle, the app you run in: programs on the computer it runs on reach it at http://127.0.0.1:{port}/v1 (an "
+     "OpenAI-style API), with a key from Settings → Connect iPhone → Other apps. That address answers only on that "
+     "computer, on purpose. Other devices use the address shown there. Never tell the user to open the port."),
     ("set_reminder",
      "- When the user asks to be reminded of something, call set_reminder. Work out the time from the date and "
      "time on the user's newest message, or give in_minutes. A reminder is shown once; it cannot repeat. "
@@ -284,7 +290,7 @@ def location_note(place: object, *, exact: bool, away: bool = False) -> str:
 
 def tools_section(*, today: date, web: bool, screen: bool, coords: str = "grid",
                   folders: Sequence[dict] = (), own: Collection[str] = (), live: Collection[str] = (),
-                  google: Collection[str] = ()) -> str:
+                  google: Collection[str] = (), port: int = 8484) -> str:
     """The part of the system message that tells the model about its tools. It comes last in
     the one system message: after the chat's own system prompt and the project block.
 
@@ -292,7 +298,7 @@ def tools_section(*, today: date, web: bool, screen: bool, coords: str = "grid",
     tool); ``coords`` is "grid" (0 to 1000) or "pixels" (of the screenshot). ``own``: the names
     of Oracle's own tools that are offered (``oracle.tools.own``). ``live``: the names of the
     live tools that are offered (``oracle.tools.live``, Oracle 3.4), ``google``: of the Google
-    tools (``oracle.tools.google``, Oracle 3.6). With none of these (only
+    tools (``oracle.tools.google``, Oracle 3.6). ``port``: where Oracle answers. With none of these (only
     the two file tools) the section is its first four lines."""
     lines = [line.format(today=date_text(today)) if "{today}" in line else line for line in _TOOLS_HEAD]
     wanted = set(live)
@@ -313,7 +319,7 @@ def tools_section(*, today: date, web: bool, screen: bool, coords: str = "grid",
             lines.extend(_TOOLS_FOLDERS_EDIT)
         lines.extend(_TOOLS_FOLDERS_END)
     if own and not screen:
-        lines.extend(line for name, line in _TOOLS_OWN if name in own)
+        lines.extend(line.replace("{port}", str(port)) for name, line in _TOOLS_OWN if name in own)
     if google and not screen:
         lines.extend(line for name, line in _TOOLS_GOOGLE if name in google)
         lines.append(_TOOLS_GOOGLE_ASK)
