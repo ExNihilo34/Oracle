@@ -312,6 +312,8 @@ class MemoryKeeper:
                 if self._wake.is_set():  # another reply ended meanwhile: wait again
                     self._wake.clear()
                     continue
+                if not self._pending:  # (the chat that waited was deleted meanwhile)
+                    break
                 if not self._enabled():
                     self._pending.clear()
                     self._feedback.clear()
