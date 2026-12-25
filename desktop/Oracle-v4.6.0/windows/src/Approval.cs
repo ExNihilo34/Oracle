@@ -15,6 +15,10 @@ internal sealed record ToolApproval(string ChatId, string MessageId, string Step
     internal string Fingerprint { get; init; } = "";
     // Why the service left this one to the person. Shown, never used for a decision.
     internal string Why { get; init; } = "";
+    // What this window covers or writes out (see ShownRequest), and the same text uncovered when
+    // the covered part could hold more than a key: then it is allowed only once it was looked at.
+    internal string Note { get; init; } = "";
+    internal string Uncovered { get; init; } = "";
     public override string ToString() => "Pending Oracle tool request";
 }
 
@@ -80,20 +84,6 @@ internal sealed partial class OracleChats
         return chat with { NeedsApproval = true, Approval = approval, Status = status, ToolStatus = status };
     }
 
-    static bool Visible(string value, int limit, int lines = 1, bool literal = false)
-    {
-        if (value.Length > limit || Privacy.Secret(value) || !literal && value.Contains('…')) return false;
-        foreach (Rune rune in value.EnumerateRunes())
-        {
-            int c = rune.Value;
-            if (c == '\n' && --lines > 0 || c == '\t' && limit >= 10000) continue;
-            if (c == 0xfffd || Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or
-                UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or
-                UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse || c is >= 0xFE00 and <= 0xFE0F or >= 0xE0100 and <= 0xE01EF) return false;
-        }
-        return true;
-    }
-
     static bool FolderPath(string text) => text.Length is > 0 and < 200 && text.Contains('/') &&
         text.IndexOfAny(['\\', ':', '*', '?', '"', '<', '>', '|']) < 0 &&
         text.Split('/').All(part => part != "" && part.Trim() == part && !part.EndsWith('.'));
@@ -105,14 +95,14 @@ internal sealed partial class OracleChats
 
     static bool CompleteDiff(string text, string file)
     {
-        if (!Visible(text, 12000, 400)) return false;
         var lines = text.Split('\n');
         if (lines.Length < 4 || lines[0] != $"--- {file} (before)" || lines[1] != $"+++ {file} (after)") return false;
         int old = 0, next = 0;
         bool changed = false;
         foreach (string line in lines.Skip(2))
         {
-            if (line.Length is 0 or > 500) return false;
+            // (the service ends a line it had to cut at 500 characters with an ellipsis)
+            if (line.Length is 0 or > 500 || line.Length == 500 && line[^1] == '…') return false;
             if (line.StartsWith("@@", StringComparison.Ordinal))
             {
                 var match = Hunk().Match(line);
@@ -175,8 +165,7 @@ internal sealed partial class OracleChats
     // Google actions use the folder envelope but never grant reusable access.
     static bool GoogleAction(string tool, string question, string preview)
     {
-        if (string.IsNullOrWhiteSpace(preview) || !Visible(preview, 65536, 2000, literal: true) ||
-            !preview.Split('\n').All(line => line.StartsWith(' '))) return false;
+        if (string.IsNullOrWhiteSpace(preview) || !preview.Split('\n').All(line => line.StartsWith(' '))) return false;
         return tool switch
         {
             "create_event" => question == "Add this to your calendar?",
@@ -219,34 +208,43 @@ internal sealed partial class OracleChats
                 !Privacy.Secret(name)) unknown = name;
             return false;
         }
-        bool readable = step.EnumerateObject().All(p => p.Name switch
+        // The service sends these fields. A new or misshapen one may change what a yes means.
+        bool known = step.EnumerateObject().All(p => p.Name switch
         {
-            "id" or "kind" or "tool" or "status" or "ask" or "askId" or "detail" or "code" or "diff" =>
+            "id" or "kind" or "tool" or "status" or "ask" or "askId" or "detail" or "code" or "diff" or "autoWhy" or "title" =>
                 p.Value.ValueKind == JsonValueKind.String,
-            "autoWhy" => p.Value.ValueKind == JsonValueKind.String && Visible(p.Value.GetString()!, 200),
             "auto" => p.Value.ValueKind is JsonValueKind.True or JsonValueKind.False,
-            "title" => p.Value.ValueKind == JsonValueKind.String && Visible(p.Value.GetString()!, 300),
             "at" or "ms" => p.Value.ValueKind == JsonValueKind.Number,
             "askOnce" => once.ValueKind is JsonValueKind.True or JsonValueKind.False,
             _ => Unsupported(p.Name)
-        }) && Visible(ask, 300) && Visible(detail, 200, literal: kind == "code");
-        bool program = readable && kind == "code" && tool == "run_python" && once.ValueKind == JsonValueKind.True &&
-            ask == "Run this program on the PC?" && !step.TryGetProperty("diff", out _) &&
-            !string.IsNullOrWhiteSpace(code) && Visible(code, 10000, 300, literal: true);
-        // Service 3.7: a command in the terminal of the computer that the question names.
-        program |= readable && kind == "code" && once.ValueKind == JsonValueKind.True && CommandQuestion(tool, ask) &&
-            !step.TryGetProperty("diff", out _) && !string.IsNullOrWhiteSpace(code) && Visible(code, 10000, 300, literal: true);
+        });
+        bool program = known && kind == "code" && once.ValueKind == JsonValueKind.True && !step.TryGetProperty("diff", out _) &&
+            !string.IsNullOrWhiteSpace(code) &&
+            // Service 3.7: a command in the terminal of the computer that the question names.
+            (tool == "run_python" ? ask == "Run this program on the PC?" : CommandQuestion(tool, ask));
         bool local = root.TryGetProperty("folders", out var folders) && folders.ValueKind == JsonValueKind.Array &&
             folders.GetArrayLength() > 0 && folders.EnumerateArray().All(f => f.ValueKind == JsonValueKind.String &&
                 f.GetString() is { Length: 12 } id && id.All(char.IsAsciiHexDigitLower));
 
-        if (readable && kind == "folder" && tool is "edit_file" or "write_file")
+        if (known && kind == "folder" && tool is "edit_file" or "write_file")
             detail = ReviewPath(detail, diff, local && folders.GetArrayLength() == 1 &&
                 (!root.TryGetProperty("projectId", out var project) || project.ValueKind == JsonValueKind.String && project.ValueEquals("")));
-        bool folder = readable && kind == "folder" && !step.TryGetProperty("code", out _) && FolderAction(tool, ask, detail, diff);
-        bool google = readable && kind == "folder" && once.ValueKind == JsonValueKind.True &&
+        bool folder = known && kind == "folder" && !step.TryGetProperty("code", out _) && FolderAction(tool, ask, detail, diff);
+        bool google = known && kind == "folder" && once.ValueKind == JsonValueKind.True &&
             !step.TryGetProperty("code", out _) && GoogleAction(tool, ask, diff);
         bool complete = program || folder || google;
+
+        // The action is one this app knows. Now everything it shows has to be readable as it is.
+        string what = tool is "run_command" or "running_programs" ? "command" : program ? "program" : google ? "request" : "change";
+        var source = !complete ? new("") : program ? ShownRequest.Of(code, 10000, 300, what) :
+            ShownRequest.Of(diff, google ? 65536 : 12000, google ? 2000 : 400, what);
+        var question = complete ? ShownRequest.Of(ask, 300, 1, "question") : new("");
+        var subject = complete ? ShownRequest.Of(detail, 200, 1, "description") : new("");
+        var reason = ShownRequest.Of(Field(step, "autoWhy"), 200, 1, "reason");
+        string problem = new[] { source.Problem, question.Problem, subject.Problem }.FirstOrDefault(p => p != "") ??
+            // A path or a question is read as a whole: nothing of it may stay covered.
+            (question.Uncovered + subject.Uncovered != "" ? "Its description holds text that looks like a password." : "");
+        complete &= problem == "";
 
         // Match all fields on recheck, even ones withheld from a deny-only
         // preview. Only the digest survives parsing, never the hidden text.
@@ -258,14 +256,17 @@ internal sealed partial class OracleChats
         string fingerprint;
         try { fingerprint = Convert.ToHexString(SHA256.HashData(bytes)); }
         finally { CryptographicOperations.ZeroMemory(bytes); }
-        string blocked = unknown == null ? "This request cannot be shown safely." :
-            $"Oracle doesn’t recognize the field “{unknown}”. This request can only be denied.";
+        string blocked = unknown != null ? $"Oracle doesn’t recognize the field “{unknown}”. This request can only be denied." :
+            problem != "" ? "This request can’t be shown in full here. " + problem :
+            "This request isn’t complete, or it’s of a kind this version of Oracle doesn’t know.";
         return new(chat, message, Field(step, "id"), Field(step, "askId"),
-            google ? "google" : complete ? kind : "other", complete ? tool : "", complete ? ask : blocked,
-            complete ? detail : "", complete ? (program ? code : diff) : "", complete)
+            complete && google ? "google" : complete ? kind : "other", complete ? tool : "", complete ? question.Text : blocked,
+            complete ? subject.Text : "", complete ? source.Text : "", complete)
         {
-            Fingerprint = fingerprint, Why = readable ? Field(step, "autoWhy") : "",
-            CanAllowReply = folder && local && (tool is "write_file" or "edit_file") &&
+            Fingerprint = fingerprint, Why = reason.Problem == "" && known ? reason.Text : "",
+            Note = complete ? string.Join(" ", new[] { source.Note, question.Note, subject.Note }.Where(n => n != "").Distinct()) : "",
+            Uncovered = complete ? source.Uncovered : "",
+            CanAllowReply = complete && folder && local && (tool is "write_file" or "edit_file") &&
                 (!supplied || once.ValueKind == JsonValueKind.False)
         };
     }

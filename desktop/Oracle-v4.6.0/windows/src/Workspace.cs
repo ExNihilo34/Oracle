@@ -47,6 +47,10 @@ internal sealed record Turn(string Role, string Text, string Model = "", bool Pa
     [System.Text.Json.Serialization.JsonIgnore] internal string[] MorePhotos { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore] internal bool InProgress { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] internal ReplyActivity? Activity { get; init; }
+    // Why the reply ended early, then the service's own lines about it ("No program was run for this
+    // reply, although it says so"). The person has to see these: they correct what the reply says.
+    [System.Text.Json.Serialization.JsonIgnore] internal string Ended { get; init; } = "";
+    [System.Text.Json.Serialization.JsonIgnore] internal string[] Notes { get; init; } = [];
 }
 // Index counts from 0, the oldest.
 internal sealed record MessageVersion(string MessageId, int Index, int Count);

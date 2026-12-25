@@ -66,6 +66,24 @@ internal static partial class Privacy
     }
     public static string Mask(string text) => EmptyMarker().Replace(MaskValues(text), Replacement);
 
+    // The places of the values that Mask replaces, in order. A review covers exactly these.
+    internal static List<(int Start, int Length)> Values(string text)
+    {
+        var found = Key().Matches(text).Select(m => (m.Groups["value"].Index, m.Groups["value"].Length)).ToList();
+        var rest = text.ToCharArray();
+        foreach (var (start, length) in found) rest.AsSpan(start, length).Fill('\u2588');
+        foreach (Match m in Labelled().Matches(new string(rest)))
+            if (Literal(m)) found.Add((m.Groups["value"].Index, m.Groups["value"].Length));
+        found.Sort();
+        return found;
+    }
+
+    // One unbroken word, as keys are, or the lines of a complete private key. Anything else
+    // that was found beside a word like "password" could just as well be part of a program.
+    [GeneratedRegex(@"\A(?:[A-Za-z0-9._~+/=@!%*?&:$^#-]{1,4096}|" + Pem + @"-----(?:[\sA-Za-z0-9+/=]|\\[nr])*" + PemEnd + @")\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Plain();
+    internal static bool PlainValue(ReadOnlySpan<char> value) => Plain().IsMatch(value);
+
     // In a pending answer any of these suffixes could grow into a credential.
     // Wait for a delimiter or the authoritative end before releasing the suffix.
     [GeneratedRegex(Boundary + @"(?:s|sk|sk-[A-Za-z0-9_-]*|g|gh|gh[pousr]|gh[pousr]_[A-Za-z0-9]*|" +

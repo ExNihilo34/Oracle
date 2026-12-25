@@ -19,6 +19,7 @@ internal sealed class ToolReviewSheet : Sheet
     readonly Button? scope;
     readonly string warning;
     readonly bool canAllow;
+    bool covered;
     bool reviewingReply, stale;
 
     internal bool? Decision { get; private set; }
@@ -33,11 +34,13 @@ internal sealed class ToolReviewSheet : Sheet
         // Never derive an action from the question or substitute the detail
         // field for a missing preview. No markup or links are interpreted.
         bool sensitive = new[] { request.Question, request.Kind, request.Tool, request.Detail, request.Preview }
-            .Any(Privacy.Secret);
+            .Any(text => Privacy.Values(text).Count > 0);
         string source = sensitive ? "" : request.Preview;
         // A vetted move or deletion has paths and a question, but no text diff.
         bool pathOnly = request.Kind == "folder" && request.Tool is "move_file" or "delete_file";
         canAllow = request.CanAllow && !sensitive && (pathOnly || !string.IsNullOrWhiteSpace(source));
+        // A covered part that could be a command keeps "Allow once" locked until it was uncovered.
+        covered = canAllow && request.Uncovered != "";
         warning = request.Kind == "google" ? "This changes your Google account. Check the full request before allowing this one action." :
             request.Tool == "run_command" ? CommandWarning : request.Tool == "running_programs" ? StopWarning :
             request.Kind != "folder" ? OnceWarning : request.Tool == "delete_file"
@@ -78,6 +81,7 @@ internal sealed class ToolReviewSheet : Sheet
             !(request.Kind == "folder" && request.Question.Contains(request.Detail, StringComparison.Ordinal)))
             header.Children.Add(Note(request.Detail));
         if (!sensitive && request.Why != "" && !Privacy.Secret(request.Why)) header.Children.Add(Note(PermissionChoice.Asking(request.Why), 14, "Mint"));
+        if (!sensitive && request.Note != "") header.Children.Add(Note(request.Note, 14, "Warn"));
         var requestCard = new Border
         {
             Child = header, Background = ColorOf("InputSurface"), BorderBrush = ColorOf("InputEdge"),
@@ -120,6 +124,25 @@ internal sealed class ToolReviewSheet : Sheet
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto
             };
+            if (covered)
+            {
+                var uncover = new Button { Content = "Uncover", MinWidth = 82, MinHeight = 32, FontSize = 13, FontWeight = FontWeights.SemiBold,
+                    Style = (Style)FindResource("Quiet"), Foreground = ColorOf("Warn"), BorderBrush = ColorOf("Edge"),
+                    Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(10, 0, 0, 0),
+                    ToolTip = "Show the covered part on this screen. You can allow the request after that." };
+                DockPanel.SetDock(uncover, Dock.Right);
+                bar.Children.Insert(0, uncover);
+                uncover.Click += (_, _) =>
+                {
+                    if (stale || Decision != null) return;
+                    preview.Text = request.Uncovered;
+                    covered = false;
+                    uncover.IsEnabled = false;
+                    uncover.Content = "Uncovered";
+                    Apply.IsEnabled = canAllow;
+                    Status.Text = warning;
+                };
+            }
             wrap.Click += (_, _) =>
             {
                 bool on = preview.TextWrapping == TextWrapping.NoWrap;
@@ -170,11 +193,11 @@ internal sealed class ToolReviewSheet : Sheet
         if (scope != null) Actions.Children.Insert(0, scope);
         Apply.IsDefault = false;
         Apply.Padding = new Thickness(12, 7, 12, 7);
-        Apply.IsEnabled = canAllow;
+        Apply.IsEnabled = canAllow && !covered;
         if (!canAllow) Actions.Children.Remove(Apply);
         Status.Foreground = ColorOf("Warn");
-        Status.Text = canAllow ? warning :
-            "This request cannot be approved here. You can deny it or close without deciding.";
+        Status.Text = covered ? "Choose Uncover and read the covered part first. Then you can allow this request." : canAllow ? warning :
+            "You can deny it here, or read and answer it on Oracle’s page (http://127.0.0.1:8484) or on a paired iPhone.";
         AutomationProperties.SetHelpText(Apply, warning);
         AutomationProperties.SetHelpText(deny, "Reject only this tool request.");
         FocusManager.SetFocusedElement(this, Dismiss);
@@ -210,7 +233,7 @@ internal sealed class ToolReviewSheet : Sheet
 
     internal bool TryDecide(bool allow)
     {
-        if (stale || Decision.HasValue || allow && !canAllow) return false;
+        if (stale || Decision.HasValue || allow && (!canAllow || covered)) return false;
         Decision = allow;
         AllowReply = allow && reviewingReply && scope != null;
         return true;

@@ -115,6 +115,21 @@ static class ActivityChecks
                 Layout.Save(panel, 330, (int)Math.Ceiling(panel.DesiredSize.Height + 15),
                     missing ? "activity-unconfirmed" : "activity-time-limit", output);
         }
+        // The service's own lines stand under the reply, and so does the reason when it ended early.
+        const string reason = "Oracle can't reach llama.cpp. It may still be starting.", correction = "No program was run for this reply, although it says so.";
+        foreach (var said in new[]
+        {
+            new Turn("assistant", "This reply ended before it had an answer.", "Example", true) { Ended = reason },
+            new Turn("assistant", "The command timed out.", "Example") { Notes = [correction] }
+        })
+        {
+            var panel = new StackPanel { Background = window.Background };
+            foreach (var line in window.ReplyNotes(said)) panel.Children.Add(line);
+            Arrange(panel, 460, 120);
+            var text = Children<TextBlock>(panel).Single();
+            Check(text.Text == (said.Ended == "" ? correction : reason) && text.ActualWidth <= 460 && text.ActualHeight > 10 &&
+                AutomationProperties.GetAutomationId(text) == "ReplyNote", "notes under a reply");
+        }
         Console.WriteLine("Reply activity passed narrow, wide, keyboard, outcome and privacy checks.");
     }
 }

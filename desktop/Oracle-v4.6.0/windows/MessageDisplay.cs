@@ -677,6 +677,8 @@ public partial class MainWindow
                     Margin = new Thickness(4, 8, 4, 1), FontSize = 13, MaxWidth = 710
                 });
             }
+            if (!mine && UsingService && !turn.InProgress)
+                foreach (var note in ReplyNotes(turn)) outer.Children.Add(note);
             if (!mine && UsingService && !turn.InProgress && (turn.Activity != null || turn.Partial))
                 outer.Children.Add(ActivityView(turn.Activity ?? new ReplyActivity([], 0, 0, 0), turn.Partial));
             var actions = new WrapPanel
@@ -728,6 +730,18 @@ public partial class MainWindow
         Messages.Children.Add(outer);
         return live;
     }
+    // Why a reply ended early and what Oracle itself says about it, under the reply on every device.
+    internal TextBlock[] ReplyNotes(Turn turn) =>
+        new[] { turn.Ended }.Concat(turn.Notes).Where(line => line.Length > 0).Select(line =>
+        {
+            var note = new TextBlock
+            {
+                Text = line, Foreground = B(line == "You stopped this reply." ? "Soft" : "Warn"), TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(4, 8, 4, 1), FontSize = 14, MaxWidth = 710, HorizontalAlignment = HorizontalAlignment.Left
+            };
+            AutomationProperties.SetAutomationId(note, "ReplyNote");
+            return note;
+        }).ToArray();
     void ToEnd(object sender, RoutedEventArgs e)
     {
         if (pageEnd < current.Turns.Count) { pageEnd = int.MaxValue; RenderChat(); }

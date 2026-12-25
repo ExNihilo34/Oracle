@@ -325,16 +325,30 @@ internal sealed partial class OracleChats : IDisposable
                 content = (content + "\n[Other photos omitted]").Trim();
         }
         bool failed = Text(row, "error").Length != 0;
-        if (failed && content.Length == 0) content = "[Incomplete reply]";
+        if (failed && content.Length == 0) content = "This reply ended before it had an answer.";
         return new Turn(role, content, Label(row, "modelName", 1024), Flag(row, "pending") || failed,
             role == "assistant" ? Sources(row) : null, image, Truncated: Flag(row, "truncated"))
         {
             MorePhotos = more,
             Version = VersionOf(row),
             InProgress = role == "assistant" && Flag(row, "pending") && !failed,
-            Activity = role == "assistant" && !Flag(row, "pending") ? ReplyActivity.Parse(row) : null
+            Activity = role == "assistant" && !Flag(row, "pending") ? ReplyActivity.Parse(row) : null,
+            Ended = role == "assistant" ? EndedWhy(Text(row, "error")) : "",
+            Notes = role == "assistant" && !Flag(row, "pending") ? NotesOf(row) : []
         };
     }
+    // The service writes its reasons for the person: out of memory, no model, a lost machine.
+    static string EndedWhy(string error) => error switch
+    {
+        "" => "",
+        "Stopped" => "You stopped this reply.",
+        "Interrupted" => "Oracle was closed or restarted while it wrote this reply. Send your message again to go on.",
+        _ when Privacy.Label(error, 600) => error,
+        _ => "Oracle couldn’t finish this reply. Check the selected service model."
+    };
+    static string[] NotesOf(JsonElement row) => row.TryGetProperty("notices", out var list) && list.ValueKind == JsonValueKind.Array
+        ? list.EnumerateArray().Take(5).Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!.Trim())
+            .Where(n => n.Length > 0 && Privacy.Label(n, 600)).Distinct().ToArray() : [];
     static OracleChat ReadChat(JsonElement root, string? expected = null, string? answer = null, string? user = null)
     {
         string id = Id(Text(root, "id"));

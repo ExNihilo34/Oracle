@@ -71,6 +71,22 @@ internal static class ToolReviewChecks
         Check(Find(view, "Allow once") != null && Find(view, Scope) == null && once.TryDecide(true) &&
             once.Decision == true && !once.AllowReply && !once.TryDecide(false), "approve one program at most once");
 
+        // A part that looks like a key is covered and counted. The rest is read and can be allowed.
+        var key = new ToolReviewSheet(owner, code with { Preview = "headers = {'Authorization': 'Bearer [covered]'}\nprint(headers)",
+            Note = "One part looks like a key or password, so it says [covered] here (8 characters). Oracle uses the original." });
+        var keyView = Draw(key, "tool-covered", 816, 675, output);
+        Check(Shows(keyView, "looks like a key") && Children<TextBox>(keyView).Single().Text.Contains("[covered]") && Find(keyView, "Uncover") == null &&
+            Find(keyView, "Allow once") is { IsEnabled: true } && key.TryDecide(true), "a covered key is no dead end");
+        string whole = "password = \"one two; three 4\"\nprint(1)";
+        var command = new ToolReviewSheet(owner, code with { Preview = "password = \"[covered]\"\nprint(1)", Uncovered = whole, Note = "Uncover it before you allow this." });
+        var commandView = Draw(command, "tool-uncover", 475, 620, output);
+        Check(Find(commandView, "Allow once") is { IsEnabled: false } && !command.TryDecide(true) && command.Decision == null &&
+            !Children<TextBox>(commandView).Single().Text.Contains("three") && Shows(commandView, "Choose Uncover"), "covered text is never allowed unseen");
+        Click(Find(commandView, "Uncover")!);
+        Draw(command, "tool-uncovered", 475, 620, output);
+        Check(Children<TextBox>(commandView).Single().Text == whole && Find(commandView, "Allow once") is { IsEnabled: true } &&
+            command.TryDecide(true) && command.Decision == true, "allowed after it was looked at");
+
         var folder = code with
         {
             Kind = "folder", Tool = "edit_file", Question = "Change Notes/winter-notes.md?",
@@ -130,7 +146,7 @@ internal static class ToolReviewChecks
         var blocked = new ToolReviewSheet(owner, folder with { CanAllow = false, Preview = "password:" });
         var disabled = Draw(blocked, "tool-disabled", 475, 470, output);
         Check(Find(disabled, "Allow once") == null && Find(disabled, Scope) == null &&
-            !Children<TextBox>(disabled).Any() && !Shows(disabled, "password:") && !blocked.TryDecide(true) &&
+            Shows(disabled, "Oracle’s page") && !Shows(disabled, "password:") && !blocked.TryDecide(true) &&
             blocked.TryDecide(false) && blocked.Decision == false && !blocked.AllowReply,
             "sensitive requests may be denied without exposing source");
         var missing = new ToolReviewSheet(owner, folder with { Preview = "", CanAllow = false });

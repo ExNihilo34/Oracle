@@ -109,6 +109,22 @@ static partial class Tests
                 !Json(selected).Contains("Omitted") && selected.Turns[1].Sources?.Single().Address == "https://example.org/read",
                 "exclude hidden fields and strip citation parameters");
         }
+        foreach (var (error, content, notices, ended, shown) in new (string, string, object, string, string[])[]
+        {
+            ("Oracle can't reach llama.cpp. It may still be starting.", "", Array.Empty<string>(), "Oracle can't reach llama.cpp. It may still be starting.", []),
+            ("Interrupted", "Half an answer", new[] { "First." }, "Oracle was closed or restarted while it wrote this reply. Send your message again to go on.", ["First."]),
+            ("Stopped", "Half", new[] { "a", "b", "c", "d", "e", "f" }, "You stopped this reply.", ["a", "b", "c", "d", "e"]),
+            ("", "Done", new object[] { "No program was run for this reply, although it says so.", 7, "", "bad\u0007", "password = 'abcdefg12'" }, "",
+                ["No program was run for this reply, although it says so."]),
+            ("line\nbreak", "", "not a list", "Oracle couldn’t finish this reply. Check the selected service model.", [])
+        })
+            using (var api = Client((verb, route, body) => Reply(Json(new { id = chat, messages = new object[] {
+                new { role = "user", content = "Question" }, new { role = "assistant", content, error, notices } } }))))
+            {
+                var turn = (await api.Chat(chat, default)).Turns[1];
+                Verify(turn.Ended == ended && turn.Notes.SequenceEqual(shown) && turn.Text.Length > 0 && !Json(turn).Contains("Ended"),
+                    "why a reply ended and the service's own lines: " + error);
+            }
         await Decisions();
         async Task Decisions()
         {
@@ -195,7 +211,11 @@ static partial class Tests
             await Block(Document(calendar), true);
             calendar["askOnce"] = false; await Block(Document(calendar));
             calendar["askOnce"] = true; calendar["diff"] = " Planning\n-no"; await Block(Document(calendar));
-            calendar["diff"] = " Planning\u202E"; await Block(Document(calendar));
+            calendar["diff"] = " Planning\u202E";
+            using (var api = Fixture(Document(calendar)))
+                Verify((await api.Chat(chat, default)).Approval is { CanAllow: true, Kind: "google", Preview: " Planning⟦U+202E⟧", Note.Length: > 0 },
+                    "an invisible character of an invitation is written out");
+            calendar["diff"] = " Planning" + string.Concat(Enumerable.Repeat("\u200B", 9)); await Block(Document(calendar));
             var future = Code(); future["extraField"] = "do not show";
             using (var api = Fixture(Document(future)))
             {
@@ -209,7 +229,9 @@ static partial class Tests
             using (var api = Fixture(Document(asked)))
                 Verify((await api.Chat(chat, default)).Approval is { CanAllow: true, Why: "it runs a program" }, "Auto's reason");
             await Decide(Document(asked), true);
-            asked["autoWhy"] = "hidden \u202E text"; await Block(Document(asked));
+            asked["autoWhy"] = "hidden \u202E text";
+            using (var api = Fixture(Document(asked)))
+                Verify((await api.Chat(chat, default)).Approval is { CanAllow: true, Why: "hidden ⟦U+202E⟧ text" }, "a reason never hides a program");
             asked["autoWhy"] = 7; await Block(Document(asked));
             // Service 3.7: commands. The question names the computer and the folder.
             JsonObject Command(string question, string tool = "run_command")
@@ -229,7 +251,9 @@ static partial class Tests
                 Command("Run this command on my-pc, in C:\\Work?", "run_python"), Command("Run this command on my-pc, in C:\\Work?\nReally")
             }) await Block(Document(step));
             var unseen = Command("Run this command on my-pc, in C:\\Work?"); unseen["code"] = "echo a\u202Eb";
-            await Block(Document(unseen));
+            using (var api = Fixture(Document(unseen)))
+                Verify((await api.Chat(chat, default)).Approval is { CanAllow: true, Preview: "echo a⟦U+202E⟧b", Uncovered: "" }, "reading order cannot be faked");
+            await Readable();
             unseen["code"] = "echo a"; unseen["askOnce"] = false; await Block(Document(unseen));
             await Decide(Document(Edit()), true, true);
             var write = Edit();
@@ -253,11 +277,51 @@ static partial class Tests
                 await api.Answer(request, false, default);
                 Verify(requests.Last().Body == Json(new { answer = "deny", askId = ask }), "safe one-step denial");
             }
+            // A question is never a dead end because of one word: the part is covered, the rest is read.
+            async Task Readable()
+            {
+                string word = "Bearer " + "not-real", value = new string('Q', 30) + "7", spaced = "one two; three 4";
+                foreach (var (source, shown, uncover) in new[]
+                {
+                    ($"headers = {{'Authorization': '{word}'}}\nprint(headers)", "headers = {'Authorization': 'Bearer [covered]'}\nprint(headers)", false),
+                    ($"api_key = '{value}'\nprint(1)", "api_key = '[covered]'\nprint(1)", false),
+                    ($"password = \"{spaced}\"\nprint(2)", "password = \"[covered]\"\nprint(2)", true),
+                    ("# -----BEGIN " + "PRIVATE KEY-----\nimport shutil\nshutil.rmtree('x')", "# [covered]", true),
+                    ("print('✔️ 👩‍💻 1️⃣')", "print('✔️ 👩‍💻 1️⃣')", false),
+                    ("print(1)\r\nprint(2)", "print(1)\r\nprint(2)", false),
+                    ("print('a\u200bb')", "print('a⟦U+200B⟧b')", false),
+                    ("x = 1 \ufe0f", "x = 1 ⟦U+FE0F⟧", false),
+                    ("password =", "password =", false)
+                })
+                {
+                    var step = Code(); step["code"] = source;
+                    using var api = Fixture(Document(step));
+                    var request = (await api.Chat(chat, default)).Approval!;
+                    Verify(request.CanAllow && !request.CanAllowReply && request.Preview == shown &&
+                        (request.Uncovered == source) == uncover && (uncover || request.Uncovered == ""), "covered request: " + shown);
+                    Verify(!request.Preview.Contains(value) && !request.Note.Contains(value) && !request.ToString().Contains("print") &&
+                        (request.Note != "") == (shown.Contains("[covered]") || shown.Contains('⟦')), "say what is covered, never the value");
+                    await api.Answer(request, true, default);
+                    Verify(requests.Last().Body == Json(new { answer = "allow", askId = ask }), "a yes for exactly this request");
+                }
+                var changedValue = Code(); changedValue["code"] = $"api_key = '{value}'";
+                var otherValue = Code(); otherValue["code"] = $"api_key = '{value}8'";
+                using var stale = Fixture(Document(changedValue), Document(otherValue));
+                var seen = (await stale.Chat(chat, default)).Approval!;
+                await Reject<Notice>(() => stale.Answer(seen, true, default), "a covered value that changed is a new request");
+                foreach (var (name, value2, reason) in new[] { ("code", new string('x', 10001), "10,001 characters"),
+                    ("code", string.Concat(Enumerable.Repeat("x\n", 300)), "301 lines"), ("code", "a" + new string('\u2063', 40), "40 invisible") })
+                {
+                    var step = Code(); step[name] = value2;
+                    using var api = Fixture(Document(step));
+                    Verify((await api.Chat(chat, default)).Approval is { CanAllow: false } request && request.Question.Contains(reason), "a plain reason: " + reason);
+                }
+            }
             await Block(Document(Code(), duplicate: true));
             await Block(Document(Code(), message: "../a1"));
             foreach (var (name, value) in new[] { ("id", "s1/answer"), ("askId", ""), ("askId", "bad"),
-                ("tool", "unrecognized"), ("code", ""), ("code", "print(1)\u202e"), ("code", new string('x', 10001)),
-                ("code", string.Concat(Enumerable.Repeat("x\n", 300))), ("detail", "password" + "="),
+                ("tool", "unrecognized"), ("code", ""), ("code", "print(1)" + new string('\u200b', 9)), ("code", new string('x', 10001)),
+                ("code", string.Concat(Enumerable.Repeat("x\n", 300))), ("detail", "password = 'one two 3'"),
                 ("ask", "Wrong question"), ("kind", "screen") })
             {
                 var step = Code(); step[name] = value;
@@ -283,7 +347,12 @@ static partial class Tests
             }
             var wrongQuestion = Edit(); wrongQuestion["detail"] = "todo.txt"; wrongQuestion["ask"] = "Change Other/todo.txt?";
             await Block(Document(wrongQuestion));
-            var hidden = Edit(); hidden["diff"] = diff + "…"; await Block(Document(hidden));
+            var hidden = Edit(); hidden["diff"] = diff + new string('x', 495) + "…"; await Block(Document(hidden));
+            hidden["diff"] = diff + "\n… 12 more lines"; await Block(Document(hidden));
+            hidden["diff"] = diff + " and so on…"; await Decide(Document(Edit()), true, true);
+            using (var api = Fixture(Document(hidden)))
+                Verify((await api.Chat(chat, default)).Approval is { CanAllow: true, Preview: var whole } && whole.EndsWith("so on…"),
+                    "an ellipsis in a file is ordinary text");
             hidden["diff"] = diff.Replace("+new", ""); await Block(Document(hidden));
             hidden["diff"] = diff.Replace("todo", "other"); await Block(Document(hidden));
             var once = Edit(); once["askOnce"] = true; await Block(Document(once), true);
