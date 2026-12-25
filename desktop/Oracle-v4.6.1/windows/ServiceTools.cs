@@ -22,7 +22,7 @@ internal sealed class ServiceTools : UserControl, IDisposable
     readonly WrapPanel checks = new() { Margin = new Thickness(0, 1, 0, 7) };
     readonly Button refresh, stop, check, test, parallel;
     readonly CheckBox web, screen;
-    readonly Button unload;
+    readonly Button unload, get;
     readonly StackPanel sizing = new() { Margin = new Thickness(0, 8, 0, 0) };
     readonly ComboBox size = new() { MinHeight = 39, MaxWidth = 380, HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 4, 0, 4) };
     bool showing;
@@ -88,7 +88,7 @@ internal sealed class ServiceTools : UserControl, IDisposable
         Margin = new Thickness(0, 0, 0, 14), Child = content
     };
 
-    public ServiceTools(OracleService service, Action back, Action machinesPage, Action parallelSearch, Action updated)
+    public ServiceTools(OracleService service, Action back, Action machinesPage, Action parallelSearch, Action updated, Action? getModels = null)
     {
         api = new ServiceToolsApi(service);
         this.updated = updated;
@@ -201,6 +201,10 @@ internal sealed class ServiceTools : UserControl, IDisposable
         filter.Margin = new Thickness(0, 5, 0, 6);
         filter.TextChanged += (_, _) => { shown = 30; Populate(); };
         list.Children.Add(filter);
+        get = Command("Get models…", () => getModels?.Invoke());
+        get.HorizontalAlignment = HorizontalAlignment.Left;
+        get.Visibility = Visibility.Collapsed;
+        list.Children.Add(get);
         list.Children.Add(rows);
         catalog.Children.Add(Card(list));
         body.SizeChanged += (_, e) => ArrangeCards(e.NewSize.Width);
@@ -261,6 +265,8 @@ internal sealed class ServiceTools : UserControl, IDisposable
         facts.Text = model == null ? "The Oracle service shares its selected model across chats."
             : model.Reason.Length > 0 ? model.Reason + "\n" + model.Details : model.Details;
         unload.Visibility = model is { Loaded: true } or { State: "loading" } ? Visibility.Visible : Visibility.Collapsed;
+        // Another machine's models are looked after there.
+        get.Visibility = value is { Home: "" } ? Visibility.Visible : Visibility.Collapsed;
         ShowSize();
         web.IsChecked = value?.Web == true;
         screen.IsChecked = value?.ScreenEnabled == true;

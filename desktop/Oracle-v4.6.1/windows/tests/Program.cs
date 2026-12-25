@@ -230,6 +230,7 @@ static partial class Tests
         await ProjectFilesTests();
         await KnowledgeTests();
         await DevicesTests();
+        await ModelStoreTests();
         await ArtifactTests();
         var turns = new List<Turn> { new("user", "How tall is the peak?") };
         var plain = new Options();

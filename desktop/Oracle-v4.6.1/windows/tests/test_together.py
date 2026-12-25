@@ -600,3 +600,41 @@ async def test_what_oracle_knows_is_the_same_on_every_device(make_app, tmp_path,
             saved = await phone("GET", "/api/settings")
             assert (saved["memory"], saved["memoryAuto"], saved["selfImprove"]) == (True, False, "ask")
             assert (await windows("memory"))["Auto"] is False and (await windows("lessons"))["Mode"] == "ask"
+
+
+async def test_a_model_is_downloaded_and_deleted_on_windows(make_app, tmp_path):
+    async with everything(make_app, tmp_path, linked=False) as (_mac, _pc, windows, page, phone):
+        model = "acme/second-GGUF:Q4_K_M"
+        assert await windows("home") == "" and await windows("downloads") == []
+        offered = await windows("catalog")
+        assert offered and [m["Id"] for m in offered] == [m["id"] for m in await page("GET", "/api/catalog")]
+        before = await windows("kept")
+        assert model not in {m["Id"] for m in before}
+
+        async def until(found, what: str) -> None:
+            for _ in range(300):
+                if await found():
+                    return
+                await asyncio.sleep(0.05)
+            raise AssertionError(what)
+
+        async def here() -> bool:
+            listed = {m["Id"] for m in await windows("kept")}
+            return model in listed and not await windows("downloads")
+
+        # Started on Windows, seen on the phone, and stopped again: nothing stays.
+        await windows("download", model)
+        assert [d["Id"] for d in await windows("downloads")] == [model]
+        assert [d["id"] for d in (await phone("GET", "/api/status"))["downloads"]] == [model]
+        await windows("cancel-download", model)
+        assert await windows("downloads") == []
+
+        # Downloaded, on every device, and deleted on Windows.
+        await windows("download", model)
+        await until(here, "the model to arrive")
+        assert model in {m["id"] for m in (await phone("GET", "/api/models"))["models"]}
+        await windows("delete-model", model)
+        assert await windows("kept") == before
+        assert model not in {m["id"] for m in (await phone("GET", "/api/models"))["models"]}
+        # The service's own reason.
+        assert "isn't on this PC" in (await windows.ask("delete-model", model))["refused"]

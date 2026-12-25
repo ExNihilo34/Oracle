@@ -70,6 +70,7 @@ public partial class MainWindow
             Add("Phones and other devices…", "\uE8EA", "iphone ipad android pair code qr connect remote access tailscale wifi paired", ShowDevices);
             if (toolsState?.Commands == true) Add("Running programs…", "\uE756", "server started stop process background commands", ShowPrograms);
         }
+        if (CanGetModels) Add("Get models…", "\uE896", "download delete remove gguf hugging face recommended catalog new model disk space", ShowModelStore);
         if (current.ProjectId != "" && !Busy && connected)
             Add("Project files and instructions…", "\uE8A5", "add upload document pdf knowledge edit prompt rename", () => ManageProject(current.ProjectId));
         if (CanChooseFolders)

@@ -157,6 +157,16 @@ The Mac named Delphi has one more button for its startup settings.
 
 **Ctrl+Shift+P**, then **Running programs…**, lists the servers and other programs that Oracle started in a chat and left running. **Stop** ends one. The entry is there while Oracle may run commands.
 
+## Get and delete models
+
+**Models & tools → Get models…**, or **Ctrl+Shift+P**, then **Get models…**, downloads models to this PC:
+
+- **Recommended for this PC** lists models with their size and whether this PC has the memory for them. Any other GGUF model on Hugging Face can be downloaded by its name.
+- A download goes on when you close the window. **Cancel** stops it and deletes what is there so far. One that stopped by itself can be continued.
+- **Downloaded models** lists what Oracle downloaded. The bin deletes one, after asking. Oracle never deletes model files of your own.
+
+While this app shows another machine’s chats, look after models on that machine.
+
 ## Web and screen
 
 1. Choose **+ → Check screen control** to open **Models & tools**. Check this PC, choose an eligible vision model and run **Test model**. The PC and model have separate results. The model test uses a sample image and requires at least 7 of 9 targets. Enable screen control only after both pass. The screen-control approval overlay and emergency stop remain in effect.

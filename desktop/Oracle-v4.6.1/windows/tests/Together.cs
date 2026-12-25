@@ -129,6 +129,12 @@ static partial class Tests
                 case "remove-device": await chats.RemoveDevice(id, token); return true;
                 case "remote": return await chats.Remote(token);
                 case "phone-code": var made = await chats.NewPhoneCode(token); return new { made.Code, made.Server, Picture = made.Picture.Length };
+                case "catalog": return await chats.Catalog(token);
+                case "kept": return await chats.KeptModels(token);
+                case "downloads": return await chats.Downloads(token);
+                case "download": await chats.DownloadModel(id, token); return true;
+                case "cancel-download": await chats.CancelDownload(id, token); return true;
+                case "delete-model": await chats.DeleteModel(id, token); return true;
                 case "new-project": return (await chats.CreateProject(id, token)).Id;
                 case "project": return await chats.ProjectDetails(id, token);
                 case "add-file": return await chats.AddProjectFile(id, line[2], token);

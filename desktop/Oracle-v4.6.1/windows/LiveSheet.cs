@@ -54,8 +54,7 @@ internal abstract class LiveSheet : Sheet
     protected async void Change(string done, Func<CancellationToken, Task> work)
     {
         bool worked = false;
-        // The rows are drawn anew. The keyboard stays on the button with the same name, if it is still there.
-        string focused = Keyboard() is Button { IsVisible: true } button && page.IsAncestorOf(button) ? NameOf(button) : "";
+        string focused = Focused();
         await Run(async token =>
         {
             Say("Saving…");
@@ -65,9 +64,16 @@ internal abstract class LiveSheet : Sheet
         if (closed) return;
         string problem = worked ? "" : Status.Text;
         await Run(async token => { await Load(token); if (closed) return; if (worked) Say(done); else if (problem.Length > 0) Warn(problem); });
+        Refocus(focused);
+    }
+    // The rows are drawn anew. The keyboard stays on the button with the same name, if it is still there.
+    string Focused() => Keyboard() is Button { IsVisible: true } button && page.IsAncestorOf(button) ? NameOf(button) : "";
+    void Refocus(string focused)
+    {
         if (closed || Keyboard() is { IsVisible: true }) return;
         if (focused.Length == 0 || Buttons(page).FirstOrDefault(b => NameOf(b) == focused)?.Focus() != true) Dismiss.Focus();
     }
+    protected void KeepFocus(Action draw) { string focused = Focused(); draw(); Refocus(focused); }
     static string NameOf(Button button) => AutomationProperties.GetName(button) is { Length: > 0 } name ? name : button.Content as string ?? "";
     internal static IEnumerable<Button> Buttons(DependencyObject root) => LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>()
         .SelectMany(child => child is Button button ? [button] : Buttons(child));

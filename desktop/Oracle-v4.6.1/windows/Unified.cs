@@ -252,7 +252,7 @@ public partial class MainWindow
         }
         else
         {
-            var tools = new ServiceTools(service, Back, () => Navigate("machines"), ParallelSearch, () => _ = RefreshIndex());
+            var tools = new ServiceTools(service, Back, () => Navigate("machines"), ParallelSearch, () => _ = RefreshIndex(), OpenModelStore);
             ShowContent(tools); tools.Resume();
         }
     }
