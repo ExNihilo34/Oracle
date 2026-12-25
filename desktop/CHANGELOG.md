@@ -158,3 +158,12 @@
 - Project files and instructions: add files by dropping them, see how much the model reads, read, save or remove a file, and change the name, description and instructions. A text that another device changed meanwhile is never overwritten.
 - A tool request is always shown so that you can decide on it. Characters that could hide something are marked instead of the whole request being refused.
 - A model that a paired machine helped to carry says when that machine went away, and loads again when it is back.
+
+## 4.7.0
+
+- The open chat follows other devices at once, and another chat, project or page opens while Oracle still answers. Drafts and the reading place stay.
+- A chat that waits for a permission answer says so over whatever is open. A reminder that comes due does too, until Got it.
+- What Oracle knows: memory, lessons, reminders and personality in one window, from the + menu.
+- Documents, pages and programs that Oracle writes are cards in the chat, with earlier versions, copy and save. Documents lists them all.
+- Phones and other devices, and Running programs, with Ctrl+Shift+P.
+- Models & tools unloads the model and sets its context size. Get models downloads, continues and deletes models.

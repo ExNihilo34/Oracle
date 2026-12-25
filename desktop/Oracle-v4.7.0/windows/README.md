@@ -1,6 +1,6 @@
-# Oracle 4.6.1 for Windows
+# Oracle 4.7.0 for Windows
 
-Open **Oracle-Windows-v4.6.1.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Open **Oracle-Windows-v4.7.0.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 Click the version beside the Oracle logo or press **F1** for help with tools, projects, speed and keyboard shortcuts.
 

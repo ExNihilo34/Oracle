@@ -1,6 +1,6 @@
-# Oracle 4.6.1 verification
+# Oracle 4.7.0 verification
 
-The 4.6.1 checks run on a Windows machine at GitHub for every change (`.github/workflows/windows-app.yml`): the core suite, the interface tests, the Delphi helper tests, the published program's offline start and the package. New in this version:
+The 4.7.0 checks run on a Windows machine at GitHub for every change (`.github/workflows/windows-app.yml`): the core suite, the interface tests, the Delphi helper tests, the published program's offline start and the package. New in this version:
 
 - `LiveReplyChecks` runs a reply in a window that is never shown: the words change and are typed, the clock counts, uneven pieces of text become an even flow of letters, and a finished reply is complete within a second. With Windows animations off, everything appears at once.
 - The Ask, Auto or Bypass button fits at 478 and 1,280 pixels, says what an older service needs and never shows Auto or Bypass while the service can't be reached. The permission choices are checked with a current and an older service.
@@ -12,7 +12,7 @@ The 4.6.1 checks run on a Windows machine at GitHub for every change (`.github/w
 - Voice: `VoiceWorkflow` fails when a voice button goes missing. The rules for turns and sentences have the test vectors of the web and phone apps. Not checked by a machine: a person really speaking, and sound from a loudspeaker.
 - Council and project files: `CouncilTests`, `ProjectFilesTests`, `CouncilChecks` and `ProjectSheetChecks`, and `test_together.py` with a real temporary service, on one machine and on two that are linked.
 
-Results below are from earlier versions unless they name 4.6.1.
+Results below are from earlier versions unless they name 4.7.0.
 
 ## Earlier: 4.4.0
 
