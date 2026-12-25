@@ -89,6 +89,9 @@
                         </Border>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="GroupName" Value="Thinking">
+                            <Setter TargetName="Symbol" Property="Text" Value="&#xE945;"/>
+                        </Trigger>
                         <Trigger Property="Tag" Value="">
                             <Setter TargetName="Symbol" Property="Text" Value="&#xE8BD;"/>
                         </Trigger>
