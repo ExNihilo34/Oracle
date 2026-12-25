@@ -11,7 +11,12 @@ internal sealed record OracleMemory(bool On, bool Auto, MemoryNote[] Notes, Memo
 internal sealed record Lesson(string Id, string Text, string Status, bool Mine);
 internal sealed record LessonChange(string Id, string Verb, string Text, string Why, bool Undoable);
 internal sealed record OracleLessons(string Mode, Lesson[] Lessons, LessonChange[] History, bool Reviewing, int Most, string Review);
-internal sealed record OracleReminder(string Id, string Message, DateTimeOffset At, string Chat, bool Shown, bool Late);
+internal sealed record OracleReminder(string Id, string Message, DateTimeOffset At, string Chat, bool Shown, bool Late)
+{
+    internal string ChatId { get; init; } = "";
+    // Closed in a window or on a phone: no other shows it again.
+    internal bool Seen { get; init; }
+}
 // Text: what is used, the person's own words or Oracle's. Usual: Oracle's own.
 internal sealed record OraclePersonality(string Text, string Usual, bool On)
 {
@@ -112,10 +117,18 @@ internal static partial class Knowledge
         OracleReminder[] Of(string key, bool shown) =>
         [
             .. List(root, key, 500).Where(r => ShortId(Text(r, "id")) && Text(r, "message").Trim().Length > 0 && Field(r, "at") is { ValueKind: JsonValueKind.String } at && at.TryGetDateTimeOffset(out _))
-                .Select(r => new OracleReminder(Text(r, "id"), OneLine(Privacy.Mask(Text(r, "message")), 500), Field(r, "at").GetDateTimeOffset(), OneLine(Text(r, "chatTitle"), 120), shown, Yes(r, "late")))
+                .Select(r => new OracleReminder(Text(r, "id"), OneLine(Privacy.Mask(Text(r, "message")), 500), Field(r, "at").GetDateTimeOffset(), OneLine(Text(r, "chatTitle"), 120), shown, Yes(r, "late")) { ChatId = Text(r, "chatId"), Seen = Yes(r, "seen") })
         ];
         return [.. Of("waiting", false), .. Of("shown", true)];
     }
+    // ("yesterday" in the middle of a sentence; a day's name keeps its capital)
+    internal static string WasDue(DateTimeOffset at, DateTimeOffset now)
+    {
+        string when = When(at, now);
+        return "It was due " + (when.StartsWith("To", StringComparison.Ordinal) || when.StartsWith("Yes", StringComparison.Ordinal) ? char.ToLowerInvariant(when[0]) + when[1..] : when);
+    }
+    // Due, and not closed anywhere yet. The oldest first.
+    internal static OracleReminder[] Due(IEnumerable<OracleReminder> all) => [.. all.Where(r => r.Shown && !r.Seen).Reverse()];
     internal static OraclePersonality ReadPersonality(JsonElement root)
     {
         // Without Oracle's own words here, an empty text can't be told from "as usual".
@@ -174,6 +187,8 @@ internal sealed partial class OracleChats
         ChangeKnowledge(HttpMethod.Post, Knowledge.ShortId(change) ? $"api/lessons/changes/{change}/undo" : throw new Notice("Invalid change."), new { }, Any, token);
 
     internal Task<OracleReminder[]> Reminders(CancellationToken token) => Request(HttpMethod.Get, "api/reminders", null, Knowledge.ReadReminders, token, explained: true, late: LateKnowledge);
+    internal Task CloseReminder(string id, CancellationToken token) =>
+        ChangeKnowledge(HttpMethod.Post, Knowledge.ShortId(id) ? $"api/reminders/{id}/seen" : throw new Notice("Invalid reminder."), new { }, Done, token);
     internal Task DeleteReminder(string id, CancellationToken token) =>
         ChangeKnowledge(HttpMethod.Delete, Knowledge.ShortId(id) ? "api/reminders/" + id : throw new Notice("Invalid reminder."), new { }, Done, token);
 

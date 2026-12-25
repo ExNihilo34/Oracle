@@ -585,6 +585,24 @@
             <TextBlock Grid.Row="3" x:Name="Status" Style="{StaticResource Caption}" Margin="20,0,20,16" TextWrapping="Wrap" MaxWidth="720" TextAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
         </Grid>
         <ContentControl x:Name="Pages" Grid.Column="1" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+        <!-- Over the chat and over every page, until it is closed on one of the devices. -->
+        <Border x:Name="ReminderBar" Grid.Column="1" Visibility="Collapsed" VerticalAlignment="Top" HorizontalAlignment="Center" MaxWidth="620" Margin="14,66,14,0"
+                CornerRadius="14" BorderThickness="1" BorderBrush="#3E7F72" Background="#F5142A28" Padding="13,9,8,9" AutomationProperties.Name="Reminder">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Foreground="{StaticResource Mint}" FontSize="19" Text="&#xEA8F;" VerticalAlignment="Center" Margin="0,0,11,0"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="ReminderOpen" Click="OpenReminder" Content="Open chat" FontSize="13" MinHeight="34" Padding="10,4" Margin="3,0" Style="{StaticResource Quiet}"
+                            ToolTip="Open the chat this reminder was set in"/>
+                    <Button x:Name="ReminderDone" Click="CloseReminder" Content="Got it" FontSize="13" MinHeight="34" MinWidth="70" Padding="11,4" Margin="3,0"
+                            ToolTip="Close this reminder on all your devices"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,9,0">
+                    <TextBlock x:Name="ReminderText" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource Ink}" TextWrapping="Wrap" MaxHeight="106" TextTrimming="CharacterEllipsis"
+                               AutomationProperties.LiveSetting="Assertive"/>
+                    <TextBlock x:Name="ReminderDetail" FontSize="13" Foreground="{StaticResource Soft}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
         <Border x:Name="Scrim" Grid.ColumnSpan="2" Background="#88000000" Visibility="Collapsed" Panel.ZIndex="2" MouseLeftButtonDown="DismissSidebar"/>
     </Grid>
 </Window>

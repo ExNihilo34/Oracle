@@ -8,6 +8,9 @@ namespace OracleWindows;
 // Marks to compare, nothing else: what changed is then read the usual, checked way.
 internal sealed record ServiceNews(string Chats, string Reminders, string Model, string Permissions)
 {
+    // A reminder came due that nobody closed yet.
+    internal bool Due => Reminders.Split('|') is [_, var unseen] && int.TryParse(unseen, out int count) && count > 0;
+
     internal static ServiceNews Read(JsonElement status)
     {
         string Mark(string owner, params string[] keys) =>

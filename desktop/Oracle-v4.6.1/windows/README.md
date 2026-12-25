@@ -123,7 +123,7 @@ Ask for something worth keeping, such as a plan, a web page or a program, and th
 
 - **Memory**: the notes Oracle keeps about you and how you like things. Read, change or delete any of them, add your own, and see what it learned lately. Two switches decide if it uses its memory and if it adds to it by itself.
 - **Learning**: the lessons Oracle wrote for itself from replies you rated or corrected. Keep, pause, reword or delete each one, and undo a change.
-- **Reminders**: what is waiting and what was shown in the last week. To set one, ask in any chat.
+- **Reminders**: what is waiting and what was shown in the last week. To set one, ask in any chat. When one comes due, it appears over whatever is open until you choose **Got it**, which closes it on all your devices.
 - **Personality**: the words every model reads first. Change them, or go back to Oracle’s own.
 
 If another device, or Oracle itself, changed a text while you were editing it, nothing is saved over it and what you typed stays in the window. When this PC shows the chats of another machine, the notes, lessons and reminders are that machine’s. Its switches and its personality are changed there.

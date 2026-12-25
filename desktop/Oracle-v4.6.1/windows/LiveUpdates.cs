@@ -41,6 +41,7 @@ public partial class MainWindow
     void Hear(ServiceNews now)
     {
         if (exiting || now == news) return;
+        if (now.Reminders != news?.Reminders && (now.Due || reminders.Length > 0)) ReadReminders();
         news = now;
         if (newsDelay.IsEnabled) return;
         // Several changes come together, such as a message and the start of its reply.

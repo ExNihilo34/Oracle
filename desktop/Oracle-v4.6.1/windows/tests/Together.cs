@@ -87,7 +87,7 @@ static partial class Tests
                     for (var before = newest!; ;)
                     {
                         newest = await news.Reader.ReadAsync(token);
-                        if (id == "chats" ? newest.Chats != before.Chats : id == "model" ? newest.Model != before.Model : newest.Permissions != before.Permissions) return true;
+                        if (id == "chats" ? newest.Chats != before.Chats : id == "model" ? newest.Model != before.Model : id == "reminders" ? newest.Reminders != before.Reminders : newest.Permissions != before.Permissions) return true;
                     }
                 case "unload": return await tools.Unload(token);
                 case "context": return await tools.SetContext((await tools.Load(token)).Current!, int.Parse(id), token);
@@ -116,6 +116,8 @@ static partial class Tests
                 case "delete-lesson": await chats.DeleteLesson(id, token); return true;
                 case "undo-lesson": await chats.UndoLesson(id, token); return true;
                 case "reminders": return await chats.Reminders(token);
+                case "due": return Knowledge.Due(await chats.Reminders(token)).Select(r => new { r.Id, r.Message, r.ChatId, r.Late });
+                case "close-reminder": await chats.CloseReminder(id, token); return true;
                 case "delete-reminder": await chats.DeleteReminder(id, token); return true;
                 case "personality": return await chats.Personality(token);
                 case "save-personality": return await chats.SavePersonality(await chats.Personality(token), id, line[2] == "on", token);

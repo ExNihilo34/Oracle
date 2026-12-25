@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import time
 from pathlib import Path
 
 import aiohttp
@@ -382,6 +383,29 @@ async def test_windows_hears_at_once_what_another_device_does(make_app, tmp_path
         assert await asyncio.wait_for(windows("heard", "permissions"), 10)
         await phone("POST", "/api/models/unload", {})
         assert await asyncio.wait_for(windows("heard", "model"), 10)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_a_reminder_that_is_due_is_shown_and_closed_on_every_device(make_app, tmp_path, linked):
+    async with everything(make_app, tmp_path, linked=linked) as (mac, _pc, windows, _page, phone):
+        chat = await windows("create")
+        assert await windows("listen") and await windows("due") == []
+        mac.reminder_store.add("Call the dentist", time.time() - 2, chat_id=chat)
+        mac.reminder_store.add("Water the beans", time.time() - 1)
+        await mac._show_due_reminders()
+        assert await asyncio.wait_for(windows("heard", "reminders"), 10)
+        for _ in range(100):
+            due = await windows("due")
+            if len(due) == 2:
+                break
+            await asyncio.sleep(0.05)
+        assert [(r["Message"], r["ChatId"], r["Late"]) for r in due] == [("Call the dentist", chat, False), ("Water the beans", "", False)]
+        assert (await windows("read", chat))["Texts"] == ["assistant: **Reminder:** Call the dentist"]
+        await windows("close-reminder", due[0]["Id"])
+        shown = {r["message"]: r["seen"] for r in (await phone("GET", "/api/reminders"))["shown"]}
+        assert shown == {"Call the dentist": True, "Water the beans": False}
+        await phone("POST", f"/api/reminders/{due[1]['Id']}/seen", {})
+        assert await windows("due") == []
 
 
 @pytest.mark.parametrize("linked", [False, True])

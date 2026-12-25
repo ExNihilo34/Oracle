@@ -19,6 +19,7 @@ static partial class Tests
             ("\"unseen\":1", "\"unseen\":0"), ("\"loaded\"", "\"unloaded\""), ("\"auto\"", "\"ask\""), ("Broker", "Bank") })
             Verify(Read(full.Replace(was, next)) != all, "news: " + next);
         Verify(Read(full.Replace("running", "stopped")) == all, "what no part of the app shows is no news");
+        Verify(all.Due && !Read(full.Replace("\"unseen\":1", "\"unseen\":0")).Due && !Read("{}").Due && !Read("""{"reminders":{"version":3}}""").Due, "a reminder is due");
         var odd = Read("""{"chats":[],"model":{"id":["odd"],"state":null},"approvals":7}""");
         Verify(!odd.ToString().Contains("odd") && odd with { Model = "" } == Read("{}"), "an unreadable status");
 

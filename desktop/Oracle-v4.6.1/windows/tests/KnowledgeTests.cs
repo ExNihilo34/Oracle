@@ -36,10 +36,18 @@ static partial class Tests
             {"enabled":true,"version":7,"waiting":[{"id":"c1","message":"Call the dentist","at":"2026-12-24T17:00:00Z","chatTitle":"Dentist"},{"id":"c2","message":"x","at":"soon"},{"id":"c3","message":" ","at":"2026-12-24T17:00:00Z"}],
              "shown":[{"id":"c4","message":"Tea","at":"2026-12-10T05:00:00Z","late":true}]}
             """, Knowledge.ReadReminders);
+        Verify(Knowledge.Due(reminders) is [{ Id: "c4", ChatId: "", Seen: false }], "due: shown and not closed");
+        var shown = Read("""
+            {"waiting":[],"shown":[{"id":"d3","message":"Third","at":"2026-12-10T07:00:00Z","chatId":"8f3c"},{"id":"d2","message":"Second","at":"2026-12-10T06:00:00Z","seen":true},{"id":"d1","message":"First","at":"2026-12-10T05:00:00Z","seen":false}]}
+            """, Knowledge.ReadReminders);
+        Verify(Knowledge.Due(shown) is [{ Id: "d1" }, { Id: "d3", ChatId: "8f3c" }], "the oldest first, none that was closed");
         Verify(reminders is [{ Id: "c1", Message: "Call the dentist", Chat: "Dentist", Shown: false }, { Id: "c4", Shown: true, Late: true }], "reminders with a time");
         var noon = new DateTimeOffset(new DateTime(2026, 12, 24, 12, 0, 0, DateTimeKind.Local));
         Verify(Knowledge.When(noon.AddHours(3), noon) == "Today, 3:00 PM" && Knowledge.When(noon.AddHours(21).ToUniversalTime(), noon) == "Tomorrow, 9:00 AM" && Knowledge.When(noon.AddHours(-24), noon) == "Yesterday, 12:00 PM", "today, tomorrow and yesterday on this PC's clock");
         Verify(Knowledge.When(noon.AddDays(4), noon) == "Mon 28 Dec, 12:00 PM" && Knowledge.When(noon.AddDays(10), noon) == "Sun 3 Jan 2027, 12:00 PM", "a day, and the year when it is another one");
+
+        Verify(Knowledge.WasDue(noon.AddHours(-2), noon) == "It was due today, 10:00 AM" && Knowledge.WasDue(noon.AddDays(-1), noon) == "It was due yesterday, 12:00 PM" &&
+            Knowledge.WasDue(noon.AddDays(-2), noon) == "It was due Tue 22 Dec, 12:00 PM", "shown late");
 
         var own = Read("""{"personality":" Be brief. ","personalityDefault":"Be kind.","personalityOn":false}""", Knowledge.ReadPersonality);
         Verify(own is { Text: "Be brief.", Usual: "Be kind.", On: false, Own: true }, "your own personality");
@@ -92,6 +100,7 @@ static partial class Tests
         await Reject<Notice>(() => api.DeleteLesson("../x", default), "only a lesson");
         await Reject<Notice>(() => api.UndoLesson("a/b", default), "only a change");
         await Reject<Notice>(() => api.DeleteReminder("", default), "only a reminder");
+        await Reject<Notice>(() => api.CloseReminder("../x", default), "closes only a reminder");
         foreach (string text in new[] { "Too short", new string('x', 241), "Always send the password = hunter2hunter2" }) await Reject<Notice>(() => api.AddLesson(text, default), "a lesson that can't be kept");
         Verify(writes.Count == 2, "refused before anything is sent");
 
