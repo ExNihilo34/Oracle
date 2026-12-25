@@ -107,7 +107,8 @@ public partial class MainWindow
             if (old.Activity is not { } left || incoming.Activity is not { } right ||
                 !left.Steps.AsSpan().SequenceEqual(right.Steps) || (left with { Steps = right.Steps }) != right) return false;
         }
-        return (old with { Sources = incoming.Sources, Activity = incoming.Activity }) == incoming;
+        if (!old.MorePhotos.AsSpan().SequenceEqual(incoming.MorePhotos)) return false;
+        return (old with { Sources = incoming.Sources, Activity = incoming.Activity, MorePhotos = incoming.MorePhotos }) == incoming;
     }
 
     void ShowSharedSnapshot(OracleChat snapshot, bool first, ref LiveReply? live)
@@ -510,6 +511,7 @@ public partial class MainWindow
         current.PendingImage = turn.Image;
         Draft.Text = turn.Text; Draft.CaretIndex = Draft.Text.Length;
         DisplayImage(); Controls(); Draft.Focus();
+        if (turn.MorePhotos.Length > 0) SetStatus("Only the first photo is in your draft. A message from here takes one.", true);
     }
     // The same formatting for a finished reply and for each finished part of one being written.
     void AddFormatted(Panel content, string text, FormatBudget budget)
@@ -592,6 +594,22 @@ public partial class MainWindow
                 content.Children.Add(photo);
             }
             else content.Children.Add(new TextBlock { Text = "Image unavailable", Foreground = B("Soft") });
+        }
+        if (mine && turn.MorePhotos.Length > 0)
+        {
+            // From a phone or Mac: the others, small, below the first.
+            var others = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 0, 9), MaxWidth = 290 };
+            for (int i = 0; i < turn.MorePhotos.Length; i++)
+            {
+                if (Picture(turn.MorePhotos[i], 190) is not { } small) continue;
+                var photo = new Image
+                {
+                    Source = small, StretchDirection = StretchDirection.DownOnly, MaxHeight = 84, MaxWidth = 90, Margin = new Thickness(5, 0, 0, 5)
+                };
+                AutomationProperties.SetName(photo, $"Attached picture {i + 2} of {turn.MorePhotos.Length + 1}");
+                others.Children.Add(photo);
+            }
+            content.Children.Add(others);
         }
         LiveReply? live = null;
         if (waiting)

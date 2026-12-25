@@ -27,7 +27,7 @@ internal sealed record OracleChat(string Id, string Title, string ProjectId, Tur
 
 internal sealed partial class OracleChats : IDisposable
 {
-    const int MaxChatBytes = 32 << 20;
+    const int MaxChatBytes = 32 << 20, MaxPhotos = 8;
     const string Changed = "The service chat changed. Reopen it to check the latest reply.";
     const string Access = "The Oracle service requires local access. Check its pairing settings on this PC.";
     const string ReleaseFailed = "Oracle couldn’t verify that this chat’s tool switched off. Check the chat’s permissions before sending again.";
@@ -307,10 +307,14 @@ internal sealed partial class OracleChats : IDisposable
         else if (role == "assistant") content = Flag(row, "pending") ? Privacy.MaskPreview(content) : Privacy.Mask(content);
         else if (Privacy.Secret(content)) content = "[Sensitive message hidden]";
         string? image = null;
+        string[] more = [];
         if (role == "user" && row.TryGetProperty("images", out var images) && images.GetArrayLength() != 0)
         {
-            if (images[0].GetString() is string first && Privacy.Image(first)) image = first;
-            if (images.GetArrayLength() > (image == null ? 0 : 1))
+            var usable = Rows(images, 200).Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!)
+                .Where(Privacy.Image).Take(MaxPhotos).ToArray();
+            image = usable.FirstOrDefault();
+            if (usable.Length > 1) more = usable[1..];
+            if (images.GetArrayLength() > usable.Length)
                 content = (content + "\n[Other photos omitted]").Trim();
         }
         bool failed = Text(row, "error").Length != 0;
@@ -318,6 +322,7 @@ internal sealed partial class OracleChats : IDisposable
         return new Turn(role, content, Label(row, "modelName", 1024), Flag(row, "pending") || failed,
             role == "assistant" ? Sources(row) : null, image, Truncated: Flag(row, "truncated"))
         {
+            MorePhotos = more,
             InProgress = role == "assistant" && Flag(row, "pending") && !failed,
             Activity = role == "assistant" && !Flag(row, "pending") ? ReplyActivity.Parse(row) : null
         };
@@ -569,7 +574,7 @@ internal sealed partial class OracleChats : IDisposable
     async Task<bool> Disarm(string path, string id, string tool)
     {
         if (closing.IsCancellationRequested) return false;
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12)); // The chat may live on another machine.
         try
         {
             var body = new { tools = new Dictionary<string, bool> { [tool] = false } };

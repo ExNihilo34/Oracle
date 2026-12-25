@@ -408,7 +408,7 @@ internal sealed class Gateway : IDisposable
         timeout.CancelAfter(TimeSpan.FromSeconds(12));
         var address = "https://www.bing.com/search?format=rss&q=" + Uri.EscapeDataString(query);
         using var req = new HttpRequestMessage(HttpMethod.Get, address);
-        req.Headers.UserAgent.ParseAdd("OracleWindows/4.1");
+        req.Headers.UserAgent.ParseAdd("OracleWindows/" + typeof(Gateway).Assembly.GetName().Version?.ToString(2));
         using var res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         using var stream = new MemoryStream(await Read(res, timeout.Token));
         using var xml = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 2_000_000 });

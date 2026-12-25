@@ -41,6 +41,8 @@ internal sealed record Turn(string Role, string Text, string Model = "", bool Pa
         init { inline = value; Photo = null; }
     }
     [System.Text.Json.Serialization.JsonIgnore] internal Workspace.SavedPhoto? Photo { get; init; }
+    // Other pictures of a message from a phone or Mac. Only shown; a message from here has one.
+    [System.Text.Json.Serialization.JsonIgnore] internal string[] MorePhotos { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore] internal bool InProgress { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] internal ReplyActivity? Activity { get; init; }
 }

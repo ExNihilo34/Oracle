@@ -60,6 +60,7 @@ internal static class LiveReplyChecks
             await Moving(w);
             Auto(w, Set, output);
             Waiting(w, Set, output);
+            Photos(w, output);
             Draw(w, output);
         }
         finally { directory.Delete(true); }
@@ -177,6 +178,39 @@ internal static class LiveReplyChecks
     }
 
     // Messages that wait for the reply to end, and what can be done with them.
+    static IEnumerable<Image> Pictures(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is Image image) yield return image;
+            foreach (var nested in Pictures(child)) yield return nested;
+        }
+    }
+
+    static void Photos(MainWindow w, string? output)
+    {
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(240, 180, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        var encoder = new System.Windows.Media.Imaging.JpegBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        using var bytes = new System.IO.MemoryStream();
+        encoder.Save(bytes);
+        string picture = Privacy.ImagePrefix + Convert.ToBase64String(bytes.ToArray());
+        var chat = new Conversation { Title = "Holiday photos", Turns =
+            [new Turn("user", "Which one is the lighthouse?", Image: picture) { MorePhotos = [picture, picture, picture, "broken"] },
+             new Turn("assistant", "The second one.")] };
+        typeof(MainWindow).GetMethod("OpenConversation", Private)!.Invoke(w, [chat]);
+        foreach (int width in new[] { 478, 1280 })
+        {
+            w.Surface.Measure(new Size(width, 800));
+            w.Surface.Arrange(new Rect(0, 0, width, 800));
+            w.Surface.UpdateLayout();
+            var small = Pictures(w.Messages).Where(i => System.Windows.Automation.AutomationProperties.GetName(i).StartsWith("Attached picture ")).ToArray();
+            Check(small.Length == 3 && small.All(i => i.ActualWidth is > 40 and <= 90), "the other photos are small, at " + width);
+            Layout.Save(w.Surface, width, 800, "message-photos", output);
+        }
+    }
+
     static void Waiting(MainWindow w, Action<string, object?> set, string? output)
     {
         var chat = (Conversation)typeof(MainWindow).GetField("current", Private)!.GetValue(w)!;

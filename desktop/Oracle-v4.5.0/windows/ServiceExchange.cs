@@ -153,7 +153,7 @@ public partial class MainWindow
             if (active == operation) active?.Cancel();
             // A confirmed Stop is not enough to close until Send has released
             // this reply's temporary web or screen permission.
-            if (cleanup == null || !await cleanup.Task.WaitAsync(TimeSpan.FromSeconds(8))) return false;
+            if (cleanup == null || !await cleanup.Task.WaitAsync(TimeSpan.FromSeconds(16))) return false;
             if (exiting || current != owner || current.ServiceId != id || Busy) return false;
             if (target == null || !sharedPending) return true;
             var check = Begin("Checking the saved reply and its permissions…");

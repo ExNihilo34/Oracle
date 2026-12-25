@@ -75,8 +75,20 @@ internal sealed partial class OracleChats
             int events = 0;
             bool started = false;
             idle.CancelAfter(PreviewSilence);
-            await foreach (var item in SseParser.Create(bounded).EnumerateAsync(ct))
+            bool held = false;
+            await using var items = SseParser.Create(bounded).EnumerateAsync(ct).GetAsyncEnumerator(ct);
+            while (true)
             {
+                var arrival = items.MoveNextAsync().AsTask();
+                if (held)
+                {
+                    // Nothing new for a moment: show the letters that came too soon after the last ones.
+                    int wait = (int)Math.Max(1, next - clock.ElapsedMilliseconds);
+                    await Task.WhenAny(arrival, Task.Delay(wait, ct));
+                    if (!arrival.IsCompleted && !ct.IsCancellationRequested) Show();
+                }
+                if (!await arrival) break;
+                var item = items.Current;
                 ct.ThrowIfCancellationRequested();
                 if (++events > 32768 || item.Data.Length > 524288 || item.EventType == "error")
                     return PreviewResult.Interrupted;
@@ -113,10 +125,16 @@ internal sealed partial class OracleChats
                     default: return PreviewResult.Interrupted;
                 }
                 if (buffer.Length > 262144) return PreviewResult.Unsupported;
-                if (clock.ElapsedMilliseconds < next) continue;
-                var text = Privacy.MaskPreview(buffer.ToString());
-                if (text == last) continue;
+                held = clock.ElapsedMilliseconds < next;
+                if (held) continue;
                 ct.ThrowIfCancellationRequested();
+                Show();
+            }
+            void Show()
+            {
+                held = false;
+                var text = Privacy.MaskPreview(buffer.ToString());
+                if (text == last) return;
                 preview(text);
                 last = text;
                 next = clock.ElapsedMilliseconds + 50;

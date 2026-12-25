@@ -56,6 +56,45 @@ static partial class Tests
         using (var api = Client(Chat(new[] { Item("../q1", "Next"), Item("q2", "token = abcdef123456") })))
             Verify((await api.Chat(chat, default)).Waiting.Single() is { Id: "q2", Text: "[Sensitive message hidden]" }, "unsafe rows");
 
+        // Every photo of a message from a phone, and an honest note about one this app can't show.
+        string Photo(char fill) => Privacy.ImagePrefix + "/9j/" + new string(fill, 40);
+        using (var api = Client(Json(new { id = chat, messages = new object[] {
+            new { id = "u1", role = "user", content = "Which one?", images = new[] { Photo('A'), "data:image/png;base64,AAAA", Photo('B'), Photo('C') } },
+            new { id = "a1", role = "assistant", content = "The second." } } })))
+        {
+            var turn = (await api.Chat(chat, default)).Turns[0];
+            Verify(turn.Image == Photo('A') && turn.MorePhotos.SequenceEqual([Photo('B'), Photo('C')]) &&
+                turn.Text == "Which one?\n[Other photos omitted]", "every photo");
+            var copy = ConversationTools.Branch(new Conversation { Turns = [turn with { Text = "Which one?" }] }, 0).Turns[0];
+            Verify(copy.Image == Photo('A') && copy.MorePhotos.Length == 0 && copy.Text.EndsWith("[Other photos omitted]"), "a saved copy says what it leaves out");
+        }
+
+        // The last letters show although nothing follows them.
+        var pipe = new System.IO.Pipelines.Pipe();
+        async Task Event(object item) =>
+            await pipe.Writer.WriteAsync(System.Text.Encoding.UTF8.GetBytes("data: " + Json(item) + "\n\n"));
+        using (var api = new OracleChats(new OracleService(19483), new Fake((request, _) =>
+        {
+            Verify(request.RequestUri!.AbsolutePath == path + "/stream", "only the live text");
+            var content = new StreamContent(pipe.Reader.AsStream());
+            content.Headers.ContentType = new("text/event-stream");
+            return Task.FromResult(new HttpResponseMessage { Content = content });
+        })))
+        {
+            var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var follower = new OracleChats.ReplyFollower(api, text => { if (text == "One, two, three.") last.TrySetResult(); });
+            var pending = new OracleChat(chat, "Chat", "", [new Turn("assistant", "", Partial: true) { InProgress = true }], false, false, true, "")
+                { PendingMessageId = "a1" };
+            var waiting = follower.Wait(pending, default);
+            await Event(new { type = "snapshot", messageId = "a1", message = new { id = "a1", role = "assistant", content = "One,", pending = true } });
+            await Event(new { type = "delta", messageId = "a1", content = " two," });
+            await Event(new { type = "delta", messageId = "a1", content = " three." });
+            await last.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Verify(!waiting.IsCompleted, "the reply itself goes on");
+            await Event(new { type = "done", messageId = "a1" });
+            await waiting.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
         // The service's own explanation reaches the person. Anything unreadable gets the general one.
         foreach (var (error, status) in new[] { ("The Mac mini ran out of memory for this model.", "The Mac mini ran out of memory for this model."),
             ("Bad\nlines", "Oracle couldn’t finish this reply. Check the selected service model.") })
