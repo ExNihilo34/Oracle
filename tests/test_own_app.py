@@ -4,6 +4,7 @@ model's ``remember``, and reminders that are shown when their time comes (oracle
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from typing import Any
 
@@ -467,37 +468,52 @@ async def test_a_program_runs_only_after_the_person_says_yes(make_app, tmp_path)
         await watch.__aexit__(None, None, None)
 
 
-async def test_auto_runs_a_calculation_and_asks_about_the_rest(make_app, tmp_path) -> None:
+async def test_auto_asks_only_about_what_is_risky_and_bypass_about_nothing_but_money(make_app, tmp_path) -> None:
     app, _sent, watch = await _ready(make_app, tmp_path, codeRun=True)
     try:
-        assert app.status()["approvals"] == {"mode": "ask"} and "approvals" in app.status()["features"]
+        assert app.status()["approvals"] == {"mode": "ask", "bypass": False, "alwaysAsk": ""} and "approvals" in app.status()["features"]
         with pytest.raises(UserError):
             await app.set_approvals("always")
-        assert await app.set_approvals("auto") == {"mode": "auto"} == app.status()["approvals"]
+        assert await app.set_approvals("auto") == {"mode": "auto", "bypass": False, "alwaysAsk": ""} == app.status()["approvals"]
         chat = await app.create_chat()
         await app.send_message(chat["id"], 'mock:tool run_python {"code": "print(17 * 23)"}')
         done = await reply_of(app, chat["id"])
         (step,) = done["message"]["steps"]
         assert (step["status"], step["output"], step["auto"], step["code"]) == ("done", "391", True, "print(17 * 23)")
-        assert done["message"]["stepsSummary"].endswith("Auto allowed 1 action · Ran a program")
+        assert done["message"]["stepsSummary"].endswith("1 action without asking · Ran a program")
 
-        await app.send_message(chat["id"], 'mock:tool run_python {"code": "open(\'never.txt\', \'w\')"}')
-        for _ in range(400):
-            waiting = [s for s in (await app.get_chat(chat["id"]))["messages"][-1].get("steps") or []
-                       if s.get("status") == "waiting"]
-            if waiting:
-                break
-            await asyncio.sleep(0.02)
-        assert waiting[0]["autoWhy"] == "the program does more than a plain calculation"
-        await app.answer_step(chat["id"], waiting[0]["id"], "deny", waiting[0]["askId"])
-        (step,) = (await reply_of(app, chat["id"]))["message"]["steps"]
-        assert step["status"] == "refused" and "autoWhy" not in step and "auto" not in step
-        assert not (app.paths.code_dir / "never.txt").exists()
+        async def refuse(code: str) -> str:
+            """Say no to the question about this program; returns why it was asked."""
+            await app.send_message(chat["id"], "mock:tool run_python " + json.dumps({"code": code}))
+            for _ in range(400):
+                waiting = [s for s in (await app.get_chat(chat["id"]))["messages"][-1].get("steps") or []
+                           if s.get("status") == "waiting"]
+                if waiting:
+                    break
+                await asyncio.sleep(0.02)
+            await app.answer_step(chat["id"], waiting[0]["id"], "deny", waiting[0]["askId"])
+            (step,) = (await reply_of(app, chat["id"]))["message"]["steps"]
+            assert step["status"] == "refused" and "autoWhy" not in step and "auto" not in step
+            return waiting[0]["autoWhy"]
 
-        # In a project's own chat and its threads the words are not the person's: they always ask.
-        assert app._auto_for({"id": "a", "kind": "thread"}) is None and app._auto_for(chat) is app.autopilot
-        await app.set_approvals("ask")
-        assert not app.autopilot.on
+        async def runs(code: str) -> None:
+            await app.send_message(chat["id"], "mock:tool run_python " + json.dumps({"code": code}))
+            (step,) = (await reply_of(app, chat["id"]))["message"]["steps"]
+            assert step["status"] == "done" and step["auto"] is True, step
+
+        await runs("open('kept.txt', 'w').write('x')")
+        delete, money = "import os\nos.remove('kept.txt')", "import os\nprint('ccxt', os.getcwd())"
+        assert await refuse(delete) == "it deletes something for good"
+        assert (app.paths.code_dir / "kept.txt").exists()
+
+        assert await app.set_approvals("bypass", " Ledger,") == {"mode": "auto", "bypass": True, "alwaysAsk": "Ledger"}
+        await runs(delete)
+        assert not (app.paths.code_dir / "kept.txt").exists()
+        assert await refuse(money) == "it may affect trading, real money or live mode"
+        assert "list" in await refuse("import os\nprint('ledger', os.getcwd())")
+        assert (await app.set_approvals("ask"))["alwaysAsk"] == "Ledger" and not app.autopilot.on
+        with pytest.raises(UserError):
+            await app.set_approvals(None, "x" * 1001)
     finally:
         await watch.__aexit__(None, None, None)
 

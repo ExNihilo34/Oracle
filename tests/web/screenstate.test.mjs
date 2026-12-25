@@ -135,7 +135,7 @@ test('the Settings lines', () => {
   assert.equal(secondsLine(), 'About 14 seconds per step with Qwen 3.6 27B.');
   reset();
   assert.equal(secondsLine(), '');
-  assert.match(honestNote(20), /it stops after 20 actions\. Oracle asks you before every action\./);
+  assert.match(honestNote(20), /it stops after 20 actions\. Unless you chose Auto or Bypass, Oracle asks you before every action\./);
   assert.match(honestNote(undefined), /stops after 15 actions/);
   assert.equal(hasWebSources({}), false);
 });

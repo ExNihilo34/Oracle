@@ -2123,6 +2123,20 @@ ul, ol { margin: 0; padding: 0; }
 }
 .check-box .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 .tool-check[aria-checked="true"] .check-box { background: var(--accent); box-shadow: none; color: var(--on-accent); }
+/* Permissions: the mode at the end of its row, and the dialog with the three choices. */
+.perm-mode { flex: none; margin-left: auto; padding-left: var(--s2); font-size: var(--fs-13); font-weight: 500; color: var(--text-secondary); }
+.perm-mode.is-auto { color: var(--accent); }
+.perm-mode.is-bypass { color: var(--warning); }
+.perm-dialog { width: min(520px, calc(100vw - 32px)); }
+.perm-dialog .wf-choices { margin-top: var(--s4); margin-bottom: 0; }
+.dialog p.perm-note { margin-top: var(--s3); font-size: var(--fs-13); line-height: 1.5; }
+.dialog p.perm-note.is-bypass { color: var(--text); padding-left: var(--s3); border-left: 2px solid var(--warning); }
+/* (On a phone the dialog scrolls: its buttons stay in sight.) */
+.perm-dialog .dialog-actions {
+  position: sticky; bottom: calc(-1 * var(--s6)); margin: var(--s3) 0 calc(-1 * var(--s6)); padding: var(--s3) 0 var(--s6);
+  background: var(--surface-raised);
+}
+.perm-list-help { font-size: var(--fs-13); line-height: 1.45; color: var(--text-tertiary); }
 .sheet .tools-menu .menu-item { min-height: 52px; }
 .sheet .tool-label { font-size: var(--fs-16); }
 .sheet .tool-why { padding-left: calc(var(--s3) + 18px + var(--s3)); }
@@ -2145,6 +2159,11 @@ ul, ol { margin: 0; padding: 0; }
   .tool-pill.is-icon:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
 }
 .tool-pill-x:focus-visible { box-shadow: var(--focus-ring); }
+.tool-pill-open { display: inline-flex; align-items: center; gap: var(--s1); height: 28px; border-radius: var(--r-pill); color: inherit; font: inherit; }
+.tool-pill-open:focus-visible { box-shadow: var(--focus-ring); }
+/* Bypass: nearly nothing is asked about, so it doesn't look like the other tools that are on. */
+.tool-pill.is-bypass { background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); }
+.tool-pill.is-bypass .icon, .tool-pill.is-bypass .tool-pill-x { color: var(--warning); }
 .tool-pill.is-icon { width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: 50%; position: relative; }
 .tool-pill.is-icon:focus-visible { box-shadow: var(--focus-ring); }
 

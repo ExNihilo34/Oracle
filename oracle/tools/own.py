@@ -5,8 +5,7 @@ in the chat, because it touches nothing outside Oracle, or asks first.
 * ``remember`` saves a lasting fact in Oracle's memory the moment the person asks for it, and
   ``recall`` looks up what is saved (``oracle.memory``).
 * ``run_python`` runs a short Python program on the PC (``oracle.coderun``). The person sees the
-  program and is asked before every run; there is no "always".
-  With Auto on (Oracle 3.7, ``oracle.autopilot``) a plain calculation runs without the question.
+  program and is asked before it runs, unless the mode they chose goes ahead (``oracle.autopilot``).
 * ``set_reminder``, ``list_reminders`` and ``cancel_reminder`` keep reminders
   (``oracle.reminders``).
 
@@ -22,8 +21,8 @@ The rules every tool keeps:
 * A call that can't be carried out says why in one sentence the model can act on.
 
 Dependency rule: this module imports only the standard library, ``oracle.schema``,
-``oracle.tools``, ``oracle.chatsearch``, ``oracle.coderun``, ``oracle.reminders`` and
-``oracle.workfolders`` (for the questions to the person).
+``oracle.tools``, ``oracle.chatsearch``, ``oracle.coderun``, ``oracle.reminders``, and
+``oracle.workfolders``, ``oracle.autopilot`` and ``oracle.risks`` (for the questions to the person).
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from oracle import chatsearch, coderun, reminders
+from oracle import chatsearch, coderun, reminders, risks
 from oracle import workfolders as wf
 from oracle.autopilot import Autopilot
 from oracle.schema import UserError
@@ -110,7 +109,7 @@ class OwnKit:
     recall: Callable[[str, int, str], Awaitable[str]] | None = None
     run_code: Callable[[str], Awaitable[coderun.CodeResult]] | None = None
     asks: wf.Asks | None = None
-    auto: Autopilot | None = None  # Oracle 3.7: answers for a plain calculation when the person chose Auto
+    auto: Autopilot | None = None  # Oracle 3.7: the mode the person chose, which may answer in their place
     reminders: reminders.ReminderStore | None = None
     now: Callable[[], datetime] = datetime.now
     code_seconds: float = coderun.CODE_SECONDS
@@ -360,8 +359,9 @@ class RunPythonTool:
             return _failed(MSG_CODE_HIDDEN.format(char=hidden), invalid=True, step=STEP_CODE_HIDDEN)
         shown = code[:STEP_CODE_CHARS]
         verdict = None
-        if kit.auto is not None and kit.auto.on:  # (Oracle 3.7: a plain calculation, see oracle.autopilot)
-            verdict = kit.auto.program(run_id=ctx.run_id, code=code, said=ctx.user_texts)
+        if kit.auto is not None and kit.auto.on:
+            risk = await asyncio.to_thread(risks.program, code, kit.code_folder, listed=kit.auto.listed)
+            verdict = kit.auto.judge(risk, ctx.user_texts)
         if verdict is not None and verdict.allow:
             ctx.update_step(code=shown, auto=True)
             answer = "allow"
@@ -373,8 +373,6 @@ class RunPythonTool:
                 answer = await kit.asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, once=True, ask_id=ask_id)
             finally:
                 ctx.update_step(status="running")
-            if kit.auto is not None:
-                kit.auto.answered(ctx.run_id)
         if answer != "allow":
             return ToolResult(text=MSG_CODE_DENIED, ok=False, refused=True, error=STEP_CODE_DENIED,
                               step={"code": shown})

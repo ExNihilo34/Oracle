@@ -875,6 +875,49 @@ Don't allow, 10 minutes). `tools/folders.py`: `FolderKit` (the folders of one re
 made. The toolkit adds them for a chat with folders on (`App._folder_kit`), never with screen
 control or for council seats. The web app's part is `assets/ui/workfolders.js`.
 
+## oracle/risks.py and oracle/autopilot.py  (3.7, three modes since 3.8)
+Who answers a reply's questions. `risks.py` names the highest risk of an action, or "" for an ordinary
+one: `folder` (a change in a shared folder), `command` (a terminal command, with what it starts),
+`program` (a program for `run_python`, with what it loads and starts), `screen` (one action with the mouse or
+the keyboard); Google's tools pass their risk themselves. `WHY` has the words for the question,
+`ALWAYS` the risks that are asked about in every mode (`money`, `listed`, and `hidden`: it starts something
+nobody can look into), `UNKNOWN` what a code nobody knows means. `autopilot.py`: `Autopilot.judge(risk, said)` answers with the person's mode
+(`approvalMode`: ask, auto, bypass), `sets_limit` finds a limit in what the person wrote, `status()` is
+`Status.approvals`. The tools ask it before they ask the person; for another machine's action see
+docs/dev/REACH.md. It only reads text and files on local disks: nothing is run to find out what it does.
+
+### oracle/starts.py  (3.8)
+What a command or a program starts. `walk(text, folder, python=False, names=())` yields each thing that takes
+part as `Found(path, text, full, near, hidden)`; `risks.py` decides what is risky about its text.
+* **Followed**: scripts, what an interpreter is given, `python -m`, imports (also relative ones, `importlib`,
+  `runpy`, `sys.path`, paths put together with `/` or `join`), `require` and `import` in JavaScript, the entry of
+  `package.json` that `npm start` runs, settings that name a program, values a script sets itself,
+  shortcuts (`oracle/shortcuts.py`), `.url`, `.desktop` and `.plist` files.
+* `full`: the line itself starts it, so all it does counts. For parts (imports, settings) only `money`, `listed`
+  and `hidden` count.
+* **Commands inside commands**: `$(...)`, `<(...)`, backticks, also in quotes; `bash -c`, `powershell -Command`,
+  `cmd /c`; what `git`, `find`, `awk`, `vim` and the like are told to run (`_CARRIERS`); base64 is decoded.
+* **What a line starts without naming it** (`_open`: `xargs python`, `& $tool`, `python $(ls bot*)`, a file that the
+  line downloads first): nobody knows which program that is, so the whole project is looked through (`unsure`). It
+  is asked about only if a broker, an exchange or an order stands in it, so an ordinary project never notices.
+* **Files a line writes and then runs** (`cat > a.py <<EOF`, `echo "..." > a.sh`): their text is read (`body`).
+* **Other computers** (`ssh`, `docker exec`, `Invoke-Command -ComputerName`): `hidden`, unless it only shows
+  something or is as harmless as `git pull` (`_harmless`).
+* `near`: a file of the same project, read when what a program loads is only known while it runs, or when
+  the line runs a project or its tests. Only a broker, an exchange or an order in it counts (`risks._BROKERS`).
+* A program that can't be read (.exe, .jar, a Mac app) is judged by the names inside it (`names`) and by the
+  settings and source files that lie with it, but not by those in a folder for everything (Downloads, the home
+  folder).
+* `hidden`: a program with nothing to read in it or beside it, a shortcut that leads nowhere, a module that
+  isn't found, a scheduled task or service, a file on the network (never opened), and what is left when a
+  limit is reached (`MAX_FILES`, `MAX_BYTES`, `MAX_TREE`, `SECONDS`). Not meant: `_TOOLS` and the places for
+  installed programs. A new tool that everybody has belongs in `_TOOLS`, or the person is asked about it.
+
+It finds what an ordinary project does, not what a program hides on purpose: `alwaysAsk` is for the programs
+the person knows. `tests/test_risks.py` has the cases, for both sides; the long lists are in
+`tests/fixtures/commands`: `start_a_bot.txt` (every line must be asked about in every mode) and `everyday.txt` (none
+may be, in a project without trading). A new way to write a command belongs in one of them first.
+
 ## oracle/tools/own.py, oracle/chatsearch.py, oracle/reminders.py, oracle/coderun.py  (2.6)
 Oracle's own tools: what a model can do in an ordinary chat with no switch in the chat.
 `tools/own.py` holds the seven tools and `OwnKit`, the bundle of callables one reply's tools use
@@ -1264,7 +1307,7 @@ action at a time (design section 6). The Windows calls are behind `ScreenBackend
   the model's, the trail's, the chat's), `black_share` (measured before masking: 90 % or more
   pauses the run), `encode_shot` (long edge 1280, JPEG 85), `thumb` / `same_screen` (rule 16),
   `magnify` (the 200 x 80 picture of the spot on the bar).
-* **Programs for `open_app`**: `read_shortcut(data, environ)` reads a `.lnk` file itself
+* **Programs for `open_app`**: `oracle/shortcuts.py` `read_shortcut(data, environ)` reads a `.lnk` file itself
   ([MS-SHLLINK]: LinkInfo paths, ANSI or Unicode, the arguments, `%VAR%` targets);
   `find_apps(start_dirs, builtin)` offers a shortcut only if it points at an existing `.exe` that
   is not blocked and has no arguments; `match_app` (exact, then the one name it starts, else the
@@ -1622,7 +1665,10 @@ class Supervisor:
                  on_state: Callable[[str, str], None] | None = None)
     async def start(self) -> None    # spawn `llama-server --models-preset P --models-max N --host 127.0.0.1
                                      #   --port X --api-key-file K [--sleep-idle-seconds S] [extra]`, cwd = exe folder,
-                                     #   own Job; return when GET /health == 200 (60 s timeout) or raise UserError with
+                                     #   own Job; return when GET /health == 200 (60 s timeout; on a Mac it waits on
+                                     #   while the program runs, `waiting` True: macOS may hold it for a question,
+                                     #   for example about a folder, which it asks again after every update of
+                                     #   Oracle; stop() and App._restart_server end the wait) or raise UserError with
                                      #   the last log lines if it exits. Key file: 32 random url-safe bytes, created once.
                                      #   Port 0: first free of 18080..18099 on 127.0.0.1, else any free port. No request
                                      #   carries the key until listener_owner() says the listener on the port is

@@ -16,10 +16,11 @@ import logging
 import logging.handlers
 import os
 import signal
+import socket
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -730,8 +731,24 @@ def main(argv: Optional[list[str]] = None) -> int:
     runner = Runner(args, paths, ring, tray)
     runner_ref.append(runner)
     winsys.on_quit_request(instance, runner.quit)  # Oracle.exe --quit: Setup, before it replaces files
+    ignore_term = quit_on_term(runner.quit)
     runner.start_thread()
+    try:
+        _wait_for_quit(runner, tray)
+    finally:
+        ignore_term()
 
+    if isinstance(runner.error, StartupError):
+        _fatal(str(runner.error))
+        return 1
+    if runner.error is not None:
+        _fatal(MSG_CRASHED.format(log=paths.logs_dir / "oracle.log"))
+        return 1
+    return 0
+
+
+def _wait_for_quit(runner: Runner, tray: Any) -> None:
+    """The main thread's work while Oracle runs: the tray icon, or just waiting."""
     if tray is None:
         # No tray available: keep the process alive until the app quits.
         try:
@@ -750,13 +767,37 @@ def main(argv: Optional[list[str]] = None) -> int:
         if runner.thread is not None:
             runner.thread.join(20)
 
-    if isinstance(runner.error, StartupError):
-        _fatal(str(runner.error))
-        return 1
-    if runner.error is not None:
-        _fatal(MSG_CRASHED.format(log=paths.logs_dir / "oracle.log"))
-        return 1
-    return 0
+
+def quit_on_term(quit_: Callable[[], None]) -> Callable[[], None]:
+    """On a Mac (and Linux), let a plain ``kill`` close Oracle the way its Quit does. Without this
+    the process ends at once and leaves llama-server behind, with the model's memory and its port.
+    Windows has no such signal; its job object ends llama-server with Oracle.
+
+    Python runs a signal's handler on the main thread, and that thread is inside the menu bar's own
+    loop for as long as nobody touches the icon. The wakeup socket is written the moment the signal
+    arrives, so a thread of its own can act on it. Returns a function that undoes all this."""
+    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    receiver, sender = socket.socketpair()
+    sender.setblocking(False)
+
+    def wait() -> None:
+        with receiver:
+            while data := receiver.recv(64):  # one byte per signal; empty once undo() has run
+                if signal.SIGTERM in data:
+                    log.info("asked to quit (a signal to end the program)")
+                    quit_()
+
+    before = signal.signal(signal.SIGTERM, lambda *_: None)  # (the wakeup socket needs a handler)
+    wakeup = signal.set_wakeup_fd(sender.fileno(), warn_on_full_buffer=False)
+    threading.Thread(target=wait, name="oracle-term", daemon=True).start()
+
+    def undo() -> None:
+        signal.set_wakeup_fd(wakeup)
+        signal.signal(signal.SIGTERM, before)
+        sender.close()  # ends the thread
+
+    return undo
 
 
 async def _headless(runner: Runner) -> None:

@@ -156,7 +156,7 @@ home), and it decides for itself what it shares:
 3. In a chat, open the **+** menu. The folders appear as "Notes on Gaming PC"; the screen as
    **Screen of Gaming PC**.
 
-* **Files.** Oracle asks in the chat before it changes or deletes a file and shows the change.
+* **Files.** Oracle asks in the chat before it changes or deletes a file and shows the change, unless you chose Auto or Bypass under **+ → Permissions**.
   Undo works for 7 days; the old versions are kept on the machine the file is on. A file is not
   moved between two computers in one step.
 * **Screen.** Every action is shown in the chat with **Allow** and **Skip**. The bar on that

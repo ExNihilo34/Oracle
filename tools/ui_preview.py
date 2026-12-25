@@ -224,11 +224,12 @@ except ImportError:  # started as "python tools/ui_preview.py" without Oracle in
     from oracle.gateway.auth import add_security_headers
 
 from oracle import persona as persona_mod  # noqa: E402
-from oracle.autopilot import Autopilot  # noqa: E402
+from oracle import risks  # noqa: E402
+from oracle.autopilot import MODES, Autopilot  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.7.0"
-PREVIEW_NEXT_VERSION = "3.7.1"  # the newer release the preview's update check "finds"
+VERSION = "3.8.0"
+PREVIEW_NEXT_VERSION = "3.8.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -2431,8 +2432,7 @@ class FolderFake:
             base = {"id": "s3", "tool": "edit_file", "title": "Changing a file", "detail": where}
             step({**base, "status": "running"})
             if self.autopilot.on:
-                verdict = self.autopilot.folder(run_id=msg["id"], tool="edit_file", question=f"Change {where}?",
-                                                paths=[where], diff=FOLDER_DIFF)
+                verdict = self.autopilot.judge(risks.folder("edit_file", [where], changed=FOLDER_DIFF, listed=self.autopilot.listed))
                 base["auto" if verdict.allow else "autoWhy"] = True if verdict.allow else verdict.why
             if not base.get("auto") and self.settings.get("folderAsk", "changes") == "changes":
                 fut = asyncio.get_running_loop().create_future()
@@ -2574,12 +2574,13 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
 
     @routes.put("/api/approvals")
     async def set_approvals(request):
-        mode = (await body(request)).get("mode")
-        if mode not in ("ask", "auto"):
-            return err("“mode” must be “ask” or “auto”.")
-        fake.approvals = mode
+        data = await body(request)
+        mode, listed = data.get("mode", fake.approvals), data.get("alwaysAsk", fake.always_ask)
+        if mode not in MODES or not isinstance(listed, str):
+            return err("“mode” must be “ask”, “auto” or “bypass”.")
+        fake.approvals, fake.always_ask = mode, listed
         fake.emit()
-        return web.json_response({"mode": mode})
+        return web.json_response(fake.autopilot.status())
 
     @routes.post("/api/chats/{id}/steps/{step}/answer")
     async def answer_step(request):
@@ -2713,7 +2714,8 @@ class OwnFake:
         if wants_code:
             base = {"id": "s1", "kind": "code", "tool": "run_python", "title": "Running a program",
                     "detail": OWN_CODE.split("\n", 1)[0], "code": OWN_CODE, "askOnce": True}
-            verdict = self.autopilot.program(run_id=msg["id"], code=OWN_CODE, said=[prompt]) if self.autopilot.on else None
+            risk = risks.program(OWN_CODE, listed=self.autopilot.listed)
+            verdict = self.autopilot.judge(risk, said=[prompt]) if self.autopilot.on else None
             if verdict is not None and verdict.allow:
                 base["auto"] = True
                 await asyncio.sleep(0.3)
@@ -3003,6 +3005,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.find_cancel = asyncio.Event()
         self.jobs: set[asyncio.Task] = set()  # folder scans under way
         self.server_error = ""
+        self.server_waiting = ""
         self.server_starting = False
         self.settings: dict[str, Any] = {
             "userName": "Alex",
@@ -3101,9 +3104,10 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
                          "talk", "messages", "council", "context", "folders", "ownTools", "lessons",
                          "monitor", "reach", "live", "google", "approvals", "commands"]  # see /__preview/features
-        # Oracle 3.7: Ask or Auto, with the real rules (oracle.autopilot).
+        # Oracle 3.8: Ask, Auto or Bypass, with the real rules (oracle.autopilot, oracle.risks).
         self.approvals = "ask"
-        self.autopilot = Autopilot(mode=lambda: self.approvals)
+        self.always_ask = ""
+        self.autopilot = Autopilot(mode=lambda: self.approvals, always_ask=lambda: self.always_ask)
         # Oracle 3.3 (oracle.reach): what the paired machines let this one use (/__preview/reach),
         # and the chats switched on for another machine's screen.
         self.reach_shared = False
@@ -3676,6 +3680,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "engine": dict(self.engine),
             "server": ({"state": "starting"} if self.server_starting else
                        {"state": "error", "message": self.server_error} if self.server_error else
+                       {"state": "starting", "message": self.server_waiting, "waiting": True} if self.server_waiting else
                        {"state": "running" if self.engine.get("state") == "ready" else "stopped"}),
             "model": self.current_model_status(),
             "downloads": [dict(d) for d in self.downloads.values()],
@@ -3696,7 +3701,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             **({"speech": self.speech_status()} if "talk" in self.features else {}),
             **({"appUpdate": {**self.app_update, "mode": self.settings.get("appUpdates", "auto")}}
                if "appUpdate" in self.features else {}),
-            **({"approvals": {"mode": self.approvals}} if "approvals" in self.features else {}),
+            **({"approvals": self.autopilot.status()} if "approvals" in self.features else {}),
             "machines": self.machines_summary(),
             "sync": self.sync_status(),
             **({"reach": self.reach_status()} if "reach" in self.features else {}),
@@ -4581,8 +4586,10 @@ def create_app(fake: Fake) -> web.Application:
 
     @routes.post("/__preview/server-problem")
     async def server_problem(request):
-        """llama.cpp stopped with this message ("" or none: it runs again)."""
-        fake.server_error = request.query.get("message", "")
+        """llama.cpp stopped with this message, or with waiting=1 still starts and waits for a question
+        on the Mac's screen ("" or none: it runs again)."""
+        message, waiting = request.query.get("message", ""), "waiting" in request.query
+        fake.server_error, fake.server_waiting = ("", message) if waiting else (message, "")
         fake.emit()
         return web.json_response({})
 

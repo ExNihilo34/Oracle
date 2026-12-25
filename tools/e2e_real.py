@@ -1351,6 +1351,19 @@ def run_value() -> Optional[str]:
         return None
 
 
+def shortcut_target(link: Path, new: Optional[Path] = None) -> str:
+    """The program a Windows shortcut opens, after pointing it at ``new`` if that is given."""
+    script = "$l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:ORACLE_E2E_LINK); "
+    if new is not None:
+        script += "$l.TargetPath = $env:ORACLE_E2E_TARGET; $l.Save(); "
+    env = {**os.environ, "ORACLE_E2E_LINK": str(link), "ORACLE_E2E_TARGET": str(new or "")}
+    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script + "$l.TargetPath"],
+                          env=env, capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        raise Fail(f"couldn't read the shortcut {link}: {done.stderr.strip()[-300:]}")
+    return done.stdout.strip()
+
+
 def _answers(port: int) -> bool:
     try:
         code, out = Client(port).req("GET", "/api/ping", timeout=3)
@@ -1439,10 +1452,15 @@ def check_installer(setup_exe: str, logs_out: str = "", *, platform: str = sys.p
             raise Fail("Setup replaced Oracle's files but the running Oracle was not closed") from None
         if not exe.exists() or not list(app_dir.rglob("web/index.html")):
             raise Fail("after installing over the old copy, Oracle's files are incomplete")
+        if shortcut_target(shortcut).lower() != str(exe).lower():
+            raise Fail(f"after installing over the old copy, the Start menu opens {shortcut_target(shortcut)}")
         step("installed over a running Oracle")
 
         # 4b. the way Oracle updates itself (oracle/selfupdate.py): Setup with /RELAUNCH=tray closes
         # the running Oracle and, once the new files are in, starts Oracle again by itself
+        # (here the Start menu's "Oracle" opens another program, as the native Windows app sets it up)
+        other = Path(os.environ["SYSTEMROOT"]) / "System32" / "notepad.exe"
+        shortcut_target(shortcut, other)
         updating = start()
         setup_run(setup, "self-update.log", "Setup, run the way Oracle updates itself,", ("/SP-", "/NOCANCEL", "/RELAUNCH=tray"))
         try:
@@ -1453,6 +1471,9 @@ def check_installer(setup_exe: str, logs_out: str = "", *, platform: str = sys.p
         step("self-update restarted Oracle")
         subprocess.run([str(exe), "--quit"], timeout=60)  # noqa: S603 - the Oracle Setup started
         wait_until(lambda: not _answers(DEFAULT_PORT), 60, "the restarted Oracle to quit")
+        if shortcut_target(shortcut).lower() != str(other).lower():
+            raise Fail(f"an update took the Start menu shortcut back: it opens {shortcut_target(shortcut)}")
+        step("self-update left the changed shortcut alone")
 
         # 5. uninstall while Oracle is running again
         second = start()

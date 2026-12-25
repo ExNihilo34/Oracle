@@ -32,7 +32,7 @@ export const MAX_CLIENT_BYTES = 20000;
 export const T = Object.freeze({
   heading: 'Google',
   account: 'Google account',
-  intro: 'Sign in once, and chats can use your Gmail, Google Calendar and Google Drive. Oracle shows you every email, event and file and asks before it sends, saves, changes or deletes anything.',
+  intro: 'Sign in once, and chats can use your Gmail, Google Calendar and Google Drive. Oracle shows you every email, event and file it sends, saves, changes or deletes. Permissions decide whether it asks first.',
   setup: 'Google asks you to make a free key file of your own first. It takes about ten minutes, once.',
   steps: [
     'Follow the guide to make the file on Google’s website.',

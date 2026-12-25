@@ -54,6 +54,7 @@ class EngineStatus(TypedDict, total=False):
 class ServerStatus(TypedDict, total=False):
     state: ServerState
     message: str
+    waiting: bool  # only while starting: it takes long, probably for a question on this Mac's screen
 
 
 class CurrentModel(TypedDict, total=False):
@@ -169,7 +170,10 @@ class Status(_StatusBase, total=False):
     memory: dict  # {"version": int, "learning": bool}: version changes when Oracle's memory changes
     lessons: dict  # {"version": int, "reviewing": bool}: the lessons changed; a review is under way (Oracle 2.7)
     workFolders: dict  # {"version": int}: changes when the folders Oracle may work in change (Oracle 2.4)
-    approvals: dict  # {"mode": "ask" | "auto"}: who answers before a folder change or a program (Oracle 3.7)
+    # Who answers a reply's questions (Oracle 3.7): {"mode": "ask" | "auto", "bypass": bool, "alwaysAsk": str}.
+    # ``bypass`` (Oracle 3.8; an older Oracle has no such key): Auto asks about nothing but money and
+    # ``alwaysAsk``, what the person listed.
+    approvals: dict
     reminders: dict  # {"version": int, "unseen": int}: reminders changed; how many are due and unseen (Oracle 2.6)
     voice: VoiceStatus  # voice typing (Oracle 2.2)
     speech: SpeechStatus  # Oracle's own voice, for voice conversations (Oracle 2.2)
@@ -441,9 +445,9 @@ class Step(TypedDict, total=False):
     # A waiting step's question has a name of its own (Oracle 2.6; folder and code steps). The
     # answer sends it back, so an answer that comes late can't answer a later question.
     askId: str
-    # Auto (Oracle 3.7, the setting approvalMode). ``auto``: Auto allowed this step, nobody was asked.
-    # ``autoWhy`` (only while the step waits): why Auto left the question to the person ("it deletes
-    # something"), to be shown as "Auto is asking because it deletes something."
+    # The mode the person chose (Oracle 3.7, the setting approvalMode). ``auto``: this step went ahead
+    # without a question. ``autoWhy`` (only while the step waits): why the person is asked all the same
+    # ("it deletes something for good"), to be shown as "Oracle is asking because it deletes ...".
     auto: bool
     autoWhy: str
     # Search steps (Oracle 3.4): True when no search page answered and the results are only news
@@ -1133,7 +1137,10 @@ class Settings(TypedDict, total=False):
     screenMaxActions: int  # a screen run stops after this many actions (5 to 30, default 15)
     screenMaxMinutes: int  # ... and after this many minutes (2 to 30, default 10)
     screenKeepDays: int  # how long screenshots of screen runs are kept: 0 (until the run ends), 1 or 7
-    approvalMode: Literal["ask", "auto"]  # Oracle 3.7: ask about every action, or let Auto allow low-risk ones
+    # Oracle 3.7 and 3.8: ask about every action, only about those with the highest risk, or about none
+    # (but money and alwaysAsk: programs, folders or words with commas between, at most 1,000 characters).
+    approvalMode: Literal["ask", "auto", "bypass"]
+    alwaysAsk: str
     folderAsk: Literal["changes", "deletes"]  # Oracle 2.4: ask before changing files, or only before deleting
     # Oracle's own tools (Oracle 2.6): any device may change the first three, only the PC "codeRun"
     tellTime: bool  # each message tells the model the date and time it was sent (default True)
@@ -1386,9 +1393,10 @@ class Backend(Protocol):
         """The answer to the question of a waiting step: "allow", "allow-all" or "deny". ``ask_id``:
         the step's ``askId`` (needed for a question with ``askOnce``). UserError 409 when no such
         question is waiting, or the answer is for another question."""
-    async def set_approvals(self, mode: str) -> dict:
-        """Who answers those questions (Oracle 3.7): "ask" (the person) or "auto" (Oracle says yes
-        where little can go wrong). Returns {"mode"}, as Status.approvals."""
+    async def set_approvals(self, mode: Optional[str] = None, always_ask: Optional[str] = None) -> dict:
+        """Who answers those questions (Oracle 3.7): "ask" (the person), "auto" (the person only about
+        the actions with the highest risk) or "bypass" (nobody, but for money and ``always_ask``).
+        What is None stays as it is. Returns Status.approvals."""
     # Oracle 3.7 (oracle.commands): the programs a model started and left running.
     async def programs(self) -> dict:
         """{"programs": [{"id", "command", "folder", "chatId", "running", "started", "ended", "code",

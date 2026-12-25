@@ -1,4 +1,61 @@
-# Oracle v3.7.0
+# Oracle v3.8.0
+
+**Far fewer permission questions, and a way to switch them off.**
+
+## Permissions: Ask, Auto or Bypass
+
+Open the "+" menu and choose **Permissions**. In the Windows app it is the button below the message box.
+
+* **Ask** asks before every change, program and command. This is how Oracle starts, and an update keeps
+  your choice.
+* **Auto now asks only about the riskiest actions.** It used to ask before every command and most
+  programs. Now it goes ahead with ordinary work and stops only before it deletes for good, sends
+  something out, touches passwords or keys, changes the computer or Oracle itself, stops a program, runs
+  code straight from the internet, or does something that looks like trading or money. It says why.
+* **Bypass is new.** Oracle does everything without asking, except trading and money, what is on your own
+  list, and starting a program it can't look into. The message box shows "Bypass" for as long as it is on.
+  One click turns it off.
+* **A trading program is recognized by what it starts, too.** Oracle looks into the script, the shortcut or
+  the program before it goes ahead, also when one command is hidden inside another. When a command doesn't
+  say what it starts, Oracle looks through the project and asks only if it finds a broker, an exchange or
+  an order there.
+* **"Always ask about" is new.** Write the names of programs, folders or words there. Oracle asks before it
+  touches them, in every mode. Put the programs that handle your money on it.
+* **One choice for all your devices,** also for commands, folders and screens on your other machines.
+* **Steps nobody was asked about say so:** "Went ahead without asking".
+
+## Know this before you use Bypass
+
+* **Bypass can do real damage.** A model makes mistakes, and a web page or an email can contain text that
+  misleads it. In Bypass nothing stops it from deleting files for good or sending an email.
+* **Oracle doesn't catch every trade.** It recognizes trading and money by names and words, in a command and
+  in the files it starts. A program that hides what it does, or one that is started in an unusual way, can
+  still get past that. So put the names and folders of programs that handle your money on your list, and
+  use Ask when Oracle works near them.
+* **Bypass asks a little more often than about money alone.** Some programs show nothing about what they do,
+  and one of those could be trading. So Oracle also asks before it starts an unreadable program (some .exe
+  and .jar files), a broken shortcut, a file it can't find, a scheduled task, a service or a Docker
+  container by its name, or a program on another computer over ssh. Programs you have installed and
+  everyday commands go ahead.
+* **Auto goes by rules too** and can misjudge an action. A message such as "ask me first" in a chat makes
+  Auto ask in that chat. Bypass doesn't stop for it.
+* **Switches stay switches.** No mode turns on programs and commands, a folder or screen control for you, and
+  the windows Oracle never touches stay untouched.
+* **An older iPhone or Windows app** shows Bypass as "Auto".
+
+## Three repairs
+
+* **Mac: ending Oracle from outside no longer leaves its engine running.** When another program or a
+  `kill` in the Terminal ended Oracle, llama.cpp stayed behind with the model still in memory, and the
+  next Oracle had to use another port. Now that closes Oracle the way **Quit** does. (Force Quit still
+  ends it at once.)
+* **Windows: an update leaves your "Oracle" shortcuts alone** when they open the native Windows app.
+  Installing 3.7.0 pointed the one in the Start menu back at the service.
+* **Mac: llama.cpp waits for your answer to macOS.** After an update macOS can ask again whether Oracle
+  may open a folder. Oracle used to give up after a minute, and no model could run on that Mac until you
+  pressed Restart. Now it waits for as long as it takes, says so, and goes on once you have answered.
+
+# What came in 3.7.0
 
 **Let Oracle do small things without asking, see that it is working, and read replies that write
 themselves out letter by letter. The Mac, the iPhone and the new Windows app (4.5.0) now do all of it
@@ -672,20 +729,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.7.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.8.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.7.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.8.0-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.7.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.8.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.7.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.8.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

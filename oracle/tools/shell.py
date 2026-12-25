@@ -5,23 +5,26 @@ machines that allows it, and gives back what it printed. With ``keep_running`` i
 that goes on, such as a server. ``running_programs`` lists those, shows what one printed, and stops
 one. The commands themselves run in ``oracle.commands``.
 
-The person is asked before every command and before a program is stopped, with the whole command,
-the computer and the folder in front of them. "Allow all" doesn't exist for them and Auto never
-answers for the person. On another machine that machine's own Oracle asks (its question is shown in
+The person is asked before a command and before a program is stopped, with the whole command, the
+computer and the folder in front of them, unless the mode they chose goes ahead (Oracle 3.8,
+``oracle.autopilot``; what is risky about a command: ``oracle.risks``). "Allow all" doesn't exist for
+them. On another machine that machine's own Oracle asks (its question is shown in
 the chat here) and runs the command, and only while its owner has switched "Run commands here" on
 there (``oracle.reach``).
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from oracle import commands as commands_mod
+from oracle import risks
 from oracle import workfolders as wf
-from oracle.autopilot import WHY_COMMAND, Autopilot
+from oracle.autopilot import Autopilot
 from oracle.coderun import hidden_characters
 from oracle.tools import Tool, ToolContext, ToolResult, ToolSpec, clean_name, defang, wrap_untrusted
 from oracle.tools.own import MAX_OUTPUT_FOR_MODEL, STEP_OUTPUT_CHARS, _failed, _fit, _plural, _strip_fence, _text
@@ -130,17 +133,28 @@ class _ShellTool:
         return _failed(f"There is no computer of that name here. Commands can be run on: {names}.", invalid=True,
                        step="The model named a computer Oracle doesn't know.")
 
-    async def _asked(self, ctx: ToolContext, question: str, command: str) -> bool:
+    async def _asked(self, ctx: ToolContext, question: str, command: str, folder: str = "", *, stops: bool = False) -> bool:
+        """May it go ahead? ``stops``: stop a program that Oracle itself started for this person,
+        which is ordinary; else run ``command`` in ``folder``."""
         kit = self.kit
         ask_id = wf.new_ask_id()
-        why = {"autoWhy": WHY_COMMAND} if kit.auto is not None and kit.auto.on else {}
+        why: dict[str, Any] = {}
+        if kit.auto is None or kit.auto.on:
+            risk = "" if stops else await asyncio.to_thread(
+                risks.command, command, folder, listed=kit.auto.listed if kit.auto is not None else ())
+            if kit.auto is None:  # (for another machine, whose own mode decides: oracle.reach)
+                why = {"risk": risk or "none"}
+            else:
+                verdict = kit.auto.judge(risk, ctx.user_texts)
+                if verdict.allow:
+                    ctx.update_step(code=command, auto=True)
+                    return True
+                why = {"autoWhy": verdict.why}
         ctx.update_step(status="waiting", ask=question, code=command, askOnce=True, askId=ask_id, **why)
         try:
             answer = await kit.asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, once=True, ask_id=ask_id)
         finally:
             ctx.update_step(status="running")
-        if kit.auto is not None:
-            kit.auto.answered(ctx.run_id)
         return answer == "allow"
 
 
@@ -154,7 +168,7 @@ class RunCommandTool(_ShellTool):
             name="run_command",
             description=(f"Run a command in the terminal of the user's computer ({kit.name}, {kit.shell}) and get what it "
                          "prints. Use it to do real work there: make a backup, run a script or tests, look at the system. "
-                         f"The user is asked first. It must end by itself within {minutes} minutes and can't be typed "
+                         f"The user may be asked first. It must end by itself within {minutes} minutes and can't be typed "
                          "into. For a server or another program that keeps going, set keep_running."),
             parameters={"type": "object", "properties": {
                 "command": {"type": "string", "description": "The command, exactly as it would be typed."},
@@ -223,7 +237,7 @@ class RunCommandTool(_ShellTool):
         stay = _flag(args, "keep_running")
         question = (ASK_START if stay else ASK_RUN).format(name=kit.name, folder=where)
         step: dict[str, Any] = {"code": command}
-        if not await self._asked(ctx, question, command):
+        if not await self._asked(ctx, question, command, where):
             return ToolResult(text=MSG_DENIED, ok=False, refused=True, error=STEP_DENIED, step=step)
         if not kit.allowed():  # (switched off while the question waited)
             return ToolResult(text=MSG_OFF, ok=False, error=MSG_OFF, step=step)
@@ -284,7 +298,7 @@ class RunningProgramsTool(_ShellTool):
         self.spec = ToolSpec(
             name="running_programs",
             description=("See the programs that run_command started with keep_running: a list, or with id what one of them "
-                         "printed. With id and stop, stop it (the user is asked first)."),
+                         "printed. With id and stop, stop it (the user may be asked first)."),
             parameters={"type": "object", "properties": {
                 "id": {"type": "string", "description": 'Which program, such as "p1". Leave it out for the list.'},
                 "stop": {"type": "boolean", "description": "true: stop this program."},
@@ -321,7 +335,8 @@ class RunningProgramsTool(_ShellTool):
             return _failed("There is no program with that id. Without an id, running_programs lists them.", invalid=True)
         step: dict[str, Any] = {"code": program.command}
         if _flag(args, "stop") and program.running:
-            if not await self._asked(ctx, ASK_STOP.format(name=kit.name, folder=program.folder), program.command):
+            if not await self._asked(ctx, ASK_STOP.format(name=kit.name, folder=program.folder), program.command,
+                                     stops=True):
                 return ToolResult(text=MSG_DENIED, ok=False, refused=True, error=STEP_NOT_STOPPED, step=step)
             await kit.commands.stop(program.id)
         output = program.output.text()

@@ -175,6 +175,6 @@ export function honestNote(maxActions = state.settings?.screenMaxActions) {
   const n = Number.isInteger(maxActions) ? maxActions : 15;
   return 'Screen control lets the model click and type on this PC for short, simple jobs: open a program, change a setting in a dialog, fill in a short form, put some text in a document. '
     + 'It is slow (often 10 to 30 seconds per step, because the model looks at a screenshot and thinks before each one), it sometimes clicks the wrong thing or gives up, '
-    + `and it stops after ${n} actions. Oracle asks you before every action. Watch while it works, and press Esc to take over. `
+    + `and it stops after ${n} actions. Unless you chose Auto or Bypass, Oracle asks you before every action. Watch while it works, and press Esc to take over. `
     + 'It works best with the larger models and on a 1920 x 1080 screen. Don’t use it for banking, shopping, passwords or anything you could not easily undo.';
 }

@@ -4,10 +4,15 @@ The owner asked for these seven things and asked that no later version lets go o
 for the Windows app (`desktop/`), the service with its web and Mac app (`oracle/`) and the iPhone
 app (`ios/`). A release that drops one is not finished. When a part moves, update this page.
 
-1. **Auto permissions.** Next to "Ask" there is an "Auto" mode: low-risk actions go ahead without a
-   question, everything else still asks. The rules live in one place, `oracle/autopilot.py`; every
-   app only shows and sets the mode (`Status.approvals`, `PUT /api/approvals`). Deleting, sending,
-   running programs, trading and money always ask. Tests: `tests/test_autopilot.py`.
+1. **Permissions that don't get in the way.** Three modes, the same on every device: "Ask" (every time),
+   "Auto" (only about the actions with the highest risk; the owner was asked far too often before 3.8) and
+   "Bypass" (nothing, except trading and money and the person's own "Always ask about" list, which hold in
+   every mode; a program nobody can look into counts as one that may trade). What is risky is in one place,
+   `oracle/risks.py` (with `oracle/starts.py`, what a command starts), who answers in `oracle/autopilot.py`;
+   every app only shows and sets the mode (`Status.approvals`, `PUT /api/approvals`): `approvals.js`,
+   `Permissions.swift`, `PermissionChoice.cs`. An update never changes the mode. Before a new kind of
+   question is added, it needs a risk there, or Auto asks about it too often. Tests: `tests/test_risks.py`,
+   `tests/test_autopilot.py`.
 2. **A live "thinking" readout.** While Oracle works, a small mark blinks and the words change, with
    the time so far. The words and the timing are the same in every app:
    `oracle/web/assets/ui/thinkingline.js`, `ios/Oracle/Support/ThinkingLine.swift`,
@@ -24,10 +29,12 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
    what it was about: a file, folder or window that changed meanwhile is left alone. In
    `oracle/workfolders.py` (`Asks`), `oracle/tools/folders.py` and `oracle/screen.py`. Tests:
    `test_a_question_waits_for_as_long_as_it_takes`, `test_a_late_yes_does_not_reach_what_changed_meanwhile`,
-   `test_a_question_waits_past_answers_that_do_not_count`.
+   `test_a_question_waits_past_answers_that_do_not_count`. The same for macOS's own questions: llama.cpp's
+   start waits for them (`Supervisor.WAITS_FOR_OWNER` in `oracle/llamasrv.py`). Test:
+   `test_on_a_mac_a_start_waits_until_the_question_on_the_screen_is_answered`.
 7. **Oracle really runs things, and says so when it can't.** Programs, terminal commands and servers, on
-   this computer and on the person's other machines, each only after a yes that names the computer, the
-   folder and the whole command. Never "Allow all", never Auto. A reply that can run nothing is told so,
+   this computer and on the person's other machines, and the question, when there is one (item 1), names the
+   computer, the folder and the whole command. Never "Allow all". A reply that can run nothing is told so,
    and one that claims a deed nobody did gets a notice. In `oracle/commands.py`, `oracle/tools/shell.py`,
    `oracle/reach.py`, `oracle/claims.py`, `desktop/*/windows/src/Approval.cs`. Tests:
    `tests/test_commands.py`, `test_a_command_is_read_and_allowed_on_windows`.

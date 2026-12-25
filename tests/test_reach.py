@@ -20,9 +20,10 @@ import pytest
 
 from oracle import cluster as c
 from oracle import reach as reach_mod
+from oracle import risks
 from oracle import screen as screen_mod
 from oracle import workfolders as wf
-from oracle.autopilot import WHY_DELETE, Autopilot
+from oracle.autopilot import Autopilot
 from oracle.schema import UserError
 from oracle.tools import ToolResult
 from oracle.tools.folders import MSG_TWO_COMPUTERS, FolderKit, make_folder_tools
@@ -255,9 +256,9 @@ async def test_auto_answers_where_the_chat_is_and_the_other_machine_never_by_its
     assert await two.reach.undo(result.step["change"])
 
     ctx = two.answering("deny", user_texts=["Put oat milk on the list"])
-    assert not (await two.tools()["delete_file"].run({"path": "Notes on Gaming PC/todo.txt"}, ctx)).ok
-    assert [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"] == [WHY_DELETE]
-    assert (two.notes / "todo.txt").exists()
+    assert not (await two.tools()["delete_file"].run({"path": "Notes on Gaming PC/2026"}, ctx)).ok
+    assert [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"] == [risks.WHY["delete"]]
+    assert (two.notes / "2026").is_dir()
 
     two.reach.auto = Autopilot(mode=lambda: "ask")
     ctx = two.answering("deny")
@@ -265,7 +266,26 @@ async def test_auto_answers_where_the_chat_is_and_the_other_machine_never_by_its
     assert "autoWhy" not in [s for s in ctx.steps if s.get("status") == "waiting"][0]
 
 
-def test_auto_only_trusts_paths_the_question_names() -> None:
+async def test_a_machine_that_does_not_say_what_is_risky_has_its_question_read_here(two: Two) -> None:
+    """(An Oracle before 3.8: its questions carry no ``risk``.)"""
+    two.reach.auto = Autopilot(mode=lambda: "auto", always_ask=lambda: "ledger")
+
+    def risk(tool: str, ask: str, said: str = "", *, screen: bool = False, **fields) -> str:
+        return two.reach._risk(said, {"ask": ask, **fields}, tool, {}, screen=screen)
+
+    assert risk("edit_file", "Change Notes/a.txt?") == "" and risk("edit_file", "Something else?") == "unknown"
+    assert risk("delete_file", "Delete the folder Notes/2026 and the 3 files in it?") in ("delete", "unknown")
+    assert risk("run_command", "Run this command?", code="git status") == ""
+    assert risk("run_command", "Run this command?", code="python main.py") == "hidden"  # (what that starts can't be seen from here)
+    assert risk("run_command", "Run this command?", code="rm -rf x") == "delete"
+    assert risk("run_command", "Run this command?", "none", code="rm -rf x") == ""  # (that machine knows best)
+    assert risk("run_command", "Run this command?", "none", code="python Ledger/a.py") == "listed"
+    assert risk("", "Chrome · My Bank\nClick here?", screen=True) == "money"
+    assert risk("", "Notepad\nClick here?", screen=True) == "unknown" and risk("", "Click?", "none", screen=True) == ""
+    assert reach_mod.step_in({"risk": "delete"}) == {"risk": "delete"} and reach_mod.step_in({"risk": "No!"}) == {}
+
+
+def test_a_question_is_read_only_when_it_names_its_paths() -> None:
     move = {"path": "Notes/a.txt", "to": "Notes/b.txt"}
     assert reach_mod.paths_asked("move_file", "Move Notes/a.txt to Notes/b.txt?", move) == ["Notes/a.txt", "Notes/b.txt"]
     assert reach_mod.paths_asked("move_file", "Move Notes/a.txt to Notes/b.txt/a.txt?", move) == []
@@ -513,6 +533,17 @@ async def test_an_action_on_another_machines_screen_is_asked_in_the_chat(two: Tw
     # The bar on the PC's own screen said whose run it was while it ran, and the run is over there.
     assert fake.started is False or fake.halted
     assert ctl._session is None
+
+
+async def test_auto_here_answers_for_the_screen_over_there(two: Two) -> None:
+    link = await two.start()
+    fake, _ctl = with_screen(two, two.root)
+    link.poll()
+    two.reach.auto = Autopilot(mode=lambda: "auto")
+    ctx = two.answering(None)
+    (_look, click), _ = await run_remote(two, [LOOK, CLICK], ctx)
+    assert click.acted and [name for name, _ in fake.inputs] == ["click"]
+    assert not [s for s in ctx.steps if s.get("status") == "waiting"] and any(s.get("auto") for s in ctx.steps)
 
 
 async def test_an_action_the_person_skips_in_the_chat_is_not_carried_out(two: Two) -> None:

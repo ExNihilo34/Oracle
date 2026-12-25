@@ -75,11 +75,11 @@ const ST = Object.freeze({
   title: 'Let my other machines work on this one',
   note: 'For chats that run on another of your machines. Only machines you paired with a code can, and only while “Let my other machines use this one” is on. Nothing here is on until you switch it on.',
   folders: 'Work in these folders',
-  foldersHelp: 'A chat on another of your machines can read the files in the folders below and, where you allow it, change them. Oracle asks in the chat before it changes or deletes a file, and every change can be undone for 7 days.',
+  foldersHelp: 'A chat on another of your machines can read the files in the folders below and, where you allow it, change them. The permissions of that chat decide whether it asks before it changes or deletes a file. Every change can be undone for 7 days.',
   screen: 'Use this screen',
-  screenHelp: 'A chat on another of your machines can use the mouse and keyboard here. Oracle asks in that chat before every action. A bar on this screen shows what is happening, and Esc stops it.',
+  screenHelp: 'A chat on another of your machines can use the mouse and keyboard here. The permissions of that chat decide whether it asks before an action. A bar on this screen shows what is happening, and Esc stops it.',
   commands: 'Run commands here',
-  commandsHelp: 'A chat on another of your machines can run terminal commands here and start programs that keep running. Oracle asks in that chat before every command, and Auto never answers for you.',
+  commandsHelp: 'A chat on another of your machines can run terminal commands here and start programs that keep running. The permissions of that chat decide whether it asks before a command.',
   commandsOff: 'Also switch on “Run programs and commands” under Settings → Tools on this machine.',
   none: 'No folders yet. Add the folders your other machines may use.',
   add: 'Add a folder',
@@ -120,7 +120,7 @@ export function shareGroup({ row, group, selectControl, saveSettings }, pc) {
     if (!picked?.path) return;
     const edit = await confirmDialog({
       title: 'May Oracle change files here?',
-      message: `${picked.path}\n\n“Read only”: Oracle can look at the files but never change them. “Read and edit”: it can also make, change, move and delete files, and asks first.`,
+      message: `${picked.path}\n\n“Read only”: Oracle can look at the files but never change them. “Read and edit”: it can also make, change, move and delete files. Permissions decide whether it asks first.`,
       confirm: ST.edit, cancel: ST.read,
     });
     try {

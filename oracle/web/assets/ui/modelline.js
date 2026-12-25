@@ -10,6 +10,7 @@
 //               llama.cpp says why). Not while another machine's chats are shown: the model is then
 //               that machine's, and this one's llama.cpp doesn't answer.
 //   'starting'  llama.cpp is starting (again)
+//   'waiting'   the same, but it takes long: a Mac holds it until a question on its screen is answered
 //   'unloaded'  the model isn't in memory: it loads when a message is sent ("Load now" loads it at once)
 //   'idle'      llama.cpp unloaded it because it wasn't used for a while ("Free GPU memory when idle"):
 //               it loads again by itself with the next message
@@ -37,7 +38,7 @@ export function modelLine(status) {
   if (!m.id) return { kind: 'none' };
   if (m.state === 'failed') return { kind: 'failed' };
   if (server.state === 'error') return { kind: 'stopped', message: serverProblem(status) };
-  if (server.state === 'starting' || server.state === 'restarting') return { kind: 'starting' };
+  if (server.state === 'starting' || server.state === 'restarting') return { kind: server.waiting ? 'waiting' : 'starting' };
   if (m.state === 'sleeping') return { kind: 'idle' };
   // ("stopped" without a problem is the moment before llama.cpp starts, or Oracle quitting: the
   // model isn't said to be unloaded then, since a start that loads it is usually on its way.)
@@ -47,7 +48,7 @@ export function modelLine(status) {
 
 /** The model is out of memory or can't answer right now: the model button looks switched off. */
 export function modelIdle(kind) {
-  return kind === 'unloaded' || kind === 'idle' || kind === 'stopped' || kind === 'starting';
+  return kind === 'unloaded' || kind === 'idle' || kind === 'stopped' || kind === 'starting' || kind === 'waiting';
 }
 
 /** The words of the line for the kinds that have fixed words (the others show progress or a name). */
@@ -55,6 +56,7 @@ export const MODEL_LINE_TEXT = {
   unloaded: 'Model unloaded · loads when you send',
   idle: 'Model unloaded while idle · loads when you send',
   starting: 'Starting llama.cpp…',
+  waiting: 'llama.cpp waits · check the Mac’s screen',
   stopped: 'llama.cpp stopped, so no model can load',
 };
 

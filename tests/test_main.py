@@ -8,8 +8,11 @@ import http.server
 import importlib.util
 import json
 import logging
-import sys
+import os
+import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 import types
@@ -952,6 +955,52 @@ def test_a_quit_request_stops_oracle_like_quit_does(start_env):
     env.Tray.script = script
     assert m.main(["--no-window"]) == 0
     assert env.apps[0].stopped and env.errors == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no signal like this")
+def test_a_plain_kill_closes_oracle_properly_while_the_menu_bar_is_idle(start_env):
+    """``kill <Oracle>`` on a Mac used to end the process at once and leave llama-server running,
+    with the model's memory and its port."""
+    env = start_env
+    env.fake_app()
+    before = signal.getsignal(signal.SIGTERM)
+
+    def script(tray):
+        env.app_ready()
+        os.kill(os.getpid(), signal.SIGTERM)
+        assert _wait_until(lambda: env.apps[0].stopped)
+
+    env.Tray.script = script
+    assert m.main(["--no-window"]) == 0
+    assert env.apps[0].stopped and env.errors == []
+    assert signal.getsignal(signal.SIGTERM) is before
+    assert signal.set_wakeup_fd(-1) == -1  # nothing is left behind
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no signal like this")
+def test_a_kill_is_noticed_without_the_main_thread_running_python(tmp_path):
+    """The same with a main thread that stays in C code, as it does in the Mac's own event loop."""
+    done = tmp_path / "quit"
+    program = tmp_path / "program.py"
+    program.write_text(
+        "import ctypes, os, pathlib, sys\n"
+        "from oracle.main import quit_on_term\n"
+        f"undo = quit_on_term(lambda: (pathlib.Path({str(done)!r}).write_text('asked'), os._exit(7)))\n"
+        "print('ready', flush=True)\n"
+        "libc = ctypes.CDLL(None)\n"
+        "while True:\n"
+        "    libc.sleep(30)\n", encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, str(program)], stdout=subprocess.PIPE,
+                            env={**os.environ, "PYTHONPATH": str(Path(m.__file__).parents[1])})
+    try:
+        assert proc.stdout.readline().strip() == b"ready"
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(10) == 7 and done.read_text(encoding="utf-8") == "asked"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
 
 
 @pytest.mark.parametrize("gone, code", [(True, 0), (False, 1)])

@@ -48,6 +48,8 @@ DOWNLOAD = "org/x-GGUF:Q4_K_M"
 class FakeSupervisor:
     """What App reads from llamasrv.Supervisor, for a mock router served in this process."""
 
+    waiting = False
+
     def __init__(self, url: str):
         self.client = RouterClient(url, KEY)
         self.state = "running"
@@ -125,7 +127,7 @@ def read_presets(app: App) -> dict[str, dict[str, str]]:
 async def no_restart(app: App, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     calls: list[bool] = []
 
-    async def restart(load_last: bool) -> None:
+    async def restart(load_last: bool, *, patient: bool = True) -> None:
         calls.append(load_last)
 
     async def rescan(force_reload: bool) -> None:
@@ -528,7 +530,7 @@ async def test_cached_scan_is_rechecked_before_llama_cpp_first_starts(make_app, 
     app = (await make_app(local_models=[local("here", str(here)), local("gone", str(tmp_path / "gone.gguf"))])).app
     seen: list[dict[str, bool]] = []
 
-    async def restart(load_last: bool) -> None:
+    async def restart(load_last: bool, *, patient: bool = True) -> None:
         app._write_presets()
         seen.append({m.id: m.usable for m in app._local})
 
@@ -1573,6 +1575,44 @@ async def test_restart_loads_the_last_model_only_when_asked(make_app, monkeypatc
         app.supervisor = sup
 
 
+async def test_restart_ends_a_start_that_waits_for_a_question_on_the_macs_screen(make_app, monkeypatch) -> None:
+    app = (await make_app(router=True)).app
+    kept, made = app.supervisor, []
+
+    class Sup(FakeSupervisor):
+        def __init__(self, *a: Any, on_state: Any = None, **kw: Any) -> None:
+            self.client, self.state, self.message = kept.client, "starting", ""
+            self.base_url, self.api_key = kept.base_url, kept.api_key
+            self.on_state, self.waiting, self.ended = on_state, False, asyncio.Event()
+            made.append(self)
+
+        async def start(self) -> None:
+            if len(made) > 1:
+                return
+            self.waiting = True
+            self.on_state("starting", llamasrv.MSG_START_WAITING)
+            await self.ended.wait()
+            raise UserError("llama.cpp was stopped before it finished starting.", 503)
+
+        async def stop(self) -> None:
+            self.waiting = False
+            self.ended.set()
+
+    monkeypatch.setattr(llamasrv, "Supervisor", Sup)
+    first = asyncio.create_task(app._restart_server(load_last=False))
+    try:
+        await wait_for(lambda: app.status()["server"].get("waiting"), what="the status to say that it waits")
+        assert app.status()["server"]["state"] == "starting" and "question" in app.status()["server"]["message"]
+        await asyncio.wait_for(app._restart_server(load_last=False), 5)
+        await asyncio.wait_for(first, 5)
+        assert len(made) == 2 and "waiting" not in app.status()["server"]
+    finally:
+        if app._events_task is not None:
+            app._events_task.cancel()
+            await asyncio.gather(app._events_task, return_exceptions=True)
+        app.supervisor = kept
+
+
 async def test_download_progress_reaches_the_status(make_app) -> None:
     app = (await make_app()).app
     url = "https://huggingface.co/org/x-GGUF/resolve/main/x-Q4_K_M.gguf"
@@ -1675,7 +1715,8 @@ async def engine_updating_itself(make_app, monkeypatch, starts: list[str]) -> Si
     app.config.update(lambda c: c["engine"].update(tag="b9000", backend="cpu", serverPath=str(old.server_path),
                                                    installedAt=_iso(now - 8 * 24 * 3600), latest="b9100"))
     app._refresh_engine_status()
-    ns = SimpleNamespace(app=app, now=now, old=old, asked=[], installs=[], pruned=[], removed=[], restarts=[])
+    ns = SimpleNamespace(app=app, now=now, old=old, asked=[], installs=[], pruned=[], removed=[], restarts=[],
+                         patient=[])
 
     async def latest(count: int = 15) -> engine_mod.Release:
         ns.asked.append(count)
@@ -1695,8 +1736,9 @@ async def engine_updating_itself(make_app, monkeypatch, starts: list[str]) -> Si
     def remove(tag: str, backend: str, protect: Any = ()) -> None:
         ns.removed.append((tag, backend))
 
-    async def restart(load_last: bool) -> None:
+    async def restart(load_last: bool, *, patient: bool = True) -> None:
         ns.restarts.append(load_last)
+        ns.patient.append(patient)
         app.supervisor = SimpleNamespace(state=starts.pop(0), message="")  # type: ignore[assignment]
 
     monkeypatch.setattr(app.installer, "latest", latest)
@@ -1815,6 +1857,9 @@ async def test_a_llama_cpp_that_does_not_start_after_an_automatic_update_makes_w
     app._router_models = {"m": llamasrv.RouterModel(id="m", status="loaded")}
     await quiet_rounds(ns, ns.now)
     assert ns.installs == [("b9090", "auto")] and ns.restarts == [True, True]
+    # Only the start that has another build to go back to gives up on a Mac: the other one waits there
+    # for a question on the screen.
+    assert ns.patient == [False, True]
     assert ns.removed == [("b9090", "cpu")]
     e = app.config.get()["engine"]
     assert (e["tag"], e["serverPath"], e["autoFailed"]) == ("b9000", str(ns.old.server_path), "b9090")

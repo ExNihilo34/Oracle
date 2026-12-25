@@ -1,10 +1,10 @@
 ; Inno Setup script for Oracle (per-user install, no admin rights needed).
 ; Build after PyInstaller, from the repository root:
-;   iscc /DAppVersion=3.7.0 packaging\installer.iss
+;   iscc /DAppVersion=3.8.0 packaging\installer.iss
 ; Output: dist\Oracle-Setup-v<version>.exe
 
 #ifndef AppVersion
-  #define AppVersion "3.7.0"
+  #define AppVersion "3.8.0"
 #endif
 
 [Setup]
@@ -60,8 +60,10 @@ Source: "..\dist\Oracle\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdir
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Icons]
-Name: "{userprograms}\Oracle"; Filename: "{app}\Oracle.exe"; Comment: "Your private AI"
-Name: "{userdesktop}\Oracle"; Filename: "{app}\Oracle.exe"; Comment: "Your private AI"; Tasks: desktopicon
+; "Oracle" may already open something else: the native Oracle for Windows app, whose shortcuts have
+; the same name. An update must not take them back, so those are left as they are.
+Name: "{userprograms}\Oracle"; Filename: "{app}\Oracle.exe"; Comment: "Your private AI"; Check: ShortcutIsFree('{userprograms}\Oracle.lnk')
+Name: "{userdesktop}\Oracle"; Filename: "{app}\Oracle.exe"; Comment: "Your private AI"; Tasks: desktopicon; Check: ShortcutIsFree('{userdesktop}\Oracle.lnk')
 
 [Registry]
 ; Oracle registers "start with Windows" itself (Settings → General). Remove it on uninstall.
@@ -146,6 +148,28 @@ var
 function RelaunchWanted(How: String): Boolean;
 begin
   Result := CompareText(ExpandConstant('{param:relaunch|}'), How) = 0;
+end;
+
+{ False when the shortcut opens another program that exists. True when there is no such shortcut,
+  when it opens this Oracle already, or when it leads nowhere. }
+function ShortcutIsFree(Name: String): Boolean;
+var
+  Shell, Link: Variant;
+  Target: String;
+begin
+  Result := True;
+  Name := ExpandConstant(Name);
+  if not FileExists(Name) then
+    Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(Name);
+    Target := Link.TargetPath;
+    if (Target <> '') and FileExists(Target) then
+      Result := CompareText(Target, ExpandConstant('{app}\Oracle.exe')) = 0;
+  except
+    Log('Could not read ' + Name + ': ' + GetExceptionMessage);
+  end;
 end;
 
 { Runs after "Install" is clicked and before any file is replaced. }

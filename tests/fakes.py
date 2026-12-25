@@ -1252,9 +1252,9 @@ class FakeBackend:
             raise UserError("This question isn't waiting for an answer any more.", 409)
         self.waiting_steps.discard((chat_id, step_id))
 
-    async def set_approvals(self, mode: str) -> dict[str, Any]:
-        self._call("set_approvals", mode)
-        return {"mode": mode}
+    async def set_approvals(self, mode: str | None = None, always_ask: str | None = None) -> dict[str, Any]:
+        self._call("set_approvals", mode, always_ask)
+        return {"mode": "auto" if mode == "bypass" else mode or "ask", "bypass": mode == "bypass", "alwaysAsk": always_ask or ""}
 
     async def undo_change(self, change_id: str) -> dict[str, Any]:
         self._call("undo_change", change_id)

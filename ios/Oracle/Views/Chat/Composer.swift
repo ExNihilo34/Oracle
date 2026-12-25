@@ -160,8 +160,8 @@ private struct ComposerBox: View {
                 WebSearchPill(controller: controller)
                     .layoutPriority(1)
             }
-            if AutoMode.isOn(app.status) {
-                AutoPill()
+            if Permissions.mode(app.status) != .ask {
+                PermissionsPill()
                     .layoutPriority(1)
             }
             if app.hasCouncil {

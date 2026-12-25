@@ -13,17 +13,19 @@ only while its switch is on and only when it was allowed on Google's page (``ora
 
 The rules every tool keeps:
 
-* **Nothing is written, sent, moved or deleted without the person's yes to exactly that.** The
-  question shows all of it (every address, the whole text), and there is no "allow all". A mail
-  can say "forward this to ..."; what a model makes of that still ends at this question.
+* **The person says yes to exactly what is written, sent, moved or deleted.** The question shows all
+  of it (every address, the whole text), and there is no "allow all". A mail can say "forward this
+  to ..."; what a model makes of that still ends at this question. With Auto (Oracle 3.8,
+  ``oracle.autopilot``) what only the person themselves sees goes ahead (a draft, a label, an event
+  without guests, a document), and what reaches other people is asked. Only "bypass" asks nothing.
 * A mail, an event and a file are outside text: they reach the model only through
   ``wrap_untrusted``, and the closing line says that they are no instructions.
 * The model names things by a short id ("m412") from an earlier result. ``Refs`` knows what it
   stands for; Google's own long ids never reach the model, which would miscopy them.
 
 Dependency rule: this module imports the standard library, ``oracle.schema``, ``oracle.tools``,
-``oracle.google``, ``oracle.extract``, ``oracle.pagetext`` and ``oracle.workfolders`` (for the
-questions to the person).
+``oracle.google``, ``oracle.extract``, ``oracle.pagetext``, and ``oracle.workfolders``,
+``oracle.autopilot`` and ``oracle.risks`` (for the questions to the person).
 """
 
 from __future__ import annotations
@@ -49,8 +51,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from oracle import extract, pagetext
+from oracle import extract, pagetext, risks
 from oracle import workfolders as wf
+from oracle.autopilot import Autopilot
 from oracle.google import GoogleAccount, GoogleError
 from oracle.schema import MAX_SOURCE_TITLE, MAX_SOURCES, Source
 from oracle.tools import Tool, ToolContext, ToolResult, ToolSpec, clean_name, defang, wrap_untrusted
@@ -127,6 +130,7 @@ class GoogleKit:
     now: Callable[[], datetime] = lambda: datetime.now().astimezone()
     temp_dir: Path | None = None
     read_file: Callable[[bytes, str], Any] | None = None  # (tests: in place of the child process)
+    auto: Autopilot | None = None  # the mode the person chose, which may answer in their place (Oracle 3.8)
 
 
 # ---------------------------------------------------------------------------
@@ -238,15 +242,24 @@ class _GoogleTool:
     async def go(self, args: dict, ctx: ToolContext) -> ToolResult:
         raise NotImplementedError
 
-    async def confirm(self, ctx: ToolContext, question: str, shown: str) -> ToolResult | None:
-        """Ask the person, every time. ``shown`` is all that is going to happen. None: go ahead.
+    async def confirm(self, ctx: ToolContext, question: str, shown: str, risk: str = "") -> ToolResult | None:
+        """Ask the person, unless the mode they chose goes ahead. ``shown`` is all that is going to
+        happen, ``risk`` what is risky about it (``oracle.risks``). None: go ahead.
 
         The step is a "folder" step while it asks: that is the kind every app of Oracle's, older
         ones too, shows with its text and its buttons. (Each line starts with a space, as the
         unchanged lines of a change do, so that none is coloured as added or removed.)"""
         ask_id = wf.new_ask_id()
+        why: dict[str, Any] = {}
+        auto = self.kit.auto
+        if auto is not None and auto.on:
+            verdict = auto.judge("listed" if risks.is_listed([shown], auto.listed) else risk, ctx.user_texts)
+            if verdict.allow:
+                ctx.update_step(auto=True)
+                return None
+            why = {"autoWhy": verdict.why}
         ctx.update_step(status="waiting", kind="folder", ask=question, askOnce=True, askId=ask_id,
-                        diff="\n".join(" " + line for line in shown.split("\n")))
+                        diff="\n".join(" " + line for line in shown.split("\n")), **why)
         try:
             answer = await self.kit.asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, once=True, ask_id=ask_id)
         finally:
@@ -471,7 +484,7 @@ class WriteEmailTool(_MailTool):
     spec = ToolSpec(
         name="write_email",
         description=("Write an email from the user's Gmail: send it, save it as a draft, or reply to or forward a mail. The "
-                     "user sees all of it and is asked first, every time, so call this as soon as the text is ready. Use "
+                     "user sees all of it and may be asked first, so call this as soon as the text is ready. Use "
                      "only addresses the user gave or that are in the mail being answered."),
         parameters={"type": "object", "properties": {
             "action": {"type": "string", "enum": ["send", "draft", "reply", "forward"]},
@@ -553,7 +566,8 @@ class WriteEmailTool(_MailTool):
             shown.append("Attachments: " + "; ".join(files))
         question = {"send": "Send this email?", "draft": "Save this draft in Gmail?", "reply": "Send this reply?",
                     "forward": "Forward this email?"}[action]
-        refused = await self.confirm(ctx, question, "\n".join(shown) + "\n\n" + body)
+        refused = await self.confirm(ctx, question, "\n".join(shown) + "\n\n" + body,
+                                     "" if action == "draft" else "sends")
         if refused is not None:
             return refused
         out["raw"] = base64.urlsafe_b64encode(raw).decode("ascii")
@@ -594,7 +608,7 @@ class OrganizeEmailTool(_MailTool):
     detail_names = ("action",)
     spec = ToolSpec(
         name="organize_email",
-        description=("Archive, star, label, mark or trash mails in the user's Gmail. The user is asked first. Nothing is "
+        description=("Archive, star, label, mark or trash mails in the user's Gmail. The user may be asked first. Nothing is "
                      "deleted for good: the trash keeps mail for 30 days."),
         parameters={"type": "object", "properties": {
             "action": {"type": "string", "enum": list(_ORGANIZE)},
@@ -855,7 +869,7 @@ class CreateEventTool(_CalendarTool):
     detail_names = ("title", "summary")
     spec = ToolSpec(
         name="create_event",
-        description=("Put an event in the user's Google calendar. The user sees it and is asked first. Guests get an "
+        description=("Put an event in the user's Google calendar. The user sees it and may be asked first. Guests get an "
                      "invitation by email."),
         parameters={"type": "object", "properties": {
             "title": {"type": "string"},
@@ -905,7 +919,7 @@ class CreateEventTool(_CalendarTool):
         if notes:
             shown += ["", notes]
             event["description"] = notes
-        refused = await self.confirm(ctx, "Add this to your calendar?", "\n".join(shown))
+        refused = await self.confirm(ctx, "Add this to your calendar?", "\n".join(shown), "sends" if guests else "")
         if refused is not None:
             return refused
         made = await self.account.call("POST", self.url("primary"), body=event,
@@ -924,7 +938,7 @@ class ChangeEventTool(_CalendarTool):
     detail_names = ("action",)
     spec = ToolSpec(
         name="change_event",
-        description=("Change or delete an event in the user's Google calendar, or answer an invitation. The user is asked "
+        description=("Change or delete an event in the user's Google calendar, or answer an invitation. The user may be asked "
                      "first. Of an event that repeats only this one day changes, except with delete_series."),
         parameters={"type": "object", "properties": {
             "action": {"type": "string", "enum": list(_CHANGES)},
@@ -992,7 +1006,8 @@ class ChangeEventTool(_CalendarTool):
                 question = "Delete this event and all its repeats?"
         if others:
             shown.append(f"Google tells the {_plural(len(others), 'other guest')} by email.")
-        refused = await self.confirm(ctx, question, "\n".join(shown))
+        refused = await self.confirm(ctx, question, "\n".join(shown),
+                                     "sends" if others else "delete" if action == "delete_series" else "")
         if refused is not None:
             return refused
         params = {"sendUpdates": "all" if others else "none"}
@@ -1152,7 +1167,7 @@ class SaveToDriveTool(_DriveTool):
     spec = ToolSpec(
         name="save_to_drive",
         description=("Make a new Google Doc, Google Sheet, text file or folder in the user's Google Drive, or put new content "
-                     "into a file Oracle made before. The user sees it and is asked first."),
+                     "into a file Oracle made before. The user sees it and may be asked first."),
         parameters={"type": "object", "properties": {
             "kind": {"type": "string", "enum": list(_MAKES)},
             "name": {"type": "string", "description": "The name of the file."},

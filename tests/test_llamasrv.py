@@ -609,11 +609,50 @@ async def test_supervisor_start_timeout_kills_process(make_sup, tmp_path):
     sleeper = tmp_path / "sleeper.py"
     sleeper.write_text("import time\nprint('sleeping', flush=True)\ntime.sleep(30)\n")
     sup, _ = make_sup(server_path=sleeper)
-    sup.START_TIMEOUT = 0.5
+    sup.START_TIMEOUT, sup.WAITS_FOR_OWNER = 0.5, False
     with pytest.raises(UserError, match="didn't finish starting within 0.5 seconds"):
         await asyncio.wait_for(sup.start(), 5)
     assert sup.state == "error" and sup.pid is None
     assert "sleeping" in sup.log.tail()
+
+
+async def test_on_a_mac_a_start_waits_until_the_question_on_the_screen_is_answered(make_sup, tmp_path):
+    """After an update macOS asks again whether Oracle may open Downloads, and holds llama-server
+    until somebody answers. Oracle used to give up after 60 seconds, so no model could run on that
+    Mac until its owner found Restart (MacBook Air, 2026-12-25)."""
+    answered = tmp_path / "answered"
+    held = tmp_path / "held.py"
+    held.write_text("import pathlib, runpy, sys, time\n"
+                    f"while not pathlib.Path({str(answered)!r}).exists():\n"
+                    "    time.sleep(0.02)\n"
+                    f"sys.argv[0] = {str(MOCK_PATH)!r}\n"
+                    f"sys.path.insert(0, {str(MOCK_PATH.parent)!r})\n"
+                    f"runpy.run_path({str(MOCK_PATH)!r}, run_name='__main__')\n")
+    sup, states = make_sup(server_path=held)
+    sup.START_TIMEOUT, sup.WAITS_FOR_OWNER = 0.3, True
+    start = asyncio.create_task(sup.start())
+    await eventually(lambda: sup.waiting, what="the start to say that it waits")
+    assert (sup.state, sup.message) == ("starting", llamasrv.MSG_START_WAITING)
+    await asyncio.sleep(1.2)
+    assert not start.done() and sup.pid
+    answered.touch()
+    await asyncio.wait_for(start, 20)
+    assert sup.state == "running" and not sup.waiting
+    assert [s for s, _ in states] == ["starting", "starting", "running"]
+
+
+async def test_a_start_that_waits_for_its_owner_can_be_stopped(make_sup, tmp_path):
+    sleeper = tmp_path / "sleeper.py"
+    sleeper.write_text("import time\ntime.sleep(60)\n")
+    sup, _ = make_sup(server_path=sleeper)
+    sup.START_TIMEOUT, sup.WAITS_FOR_OWNER = 0.3, True
+    start = asyncio.create_task(sup.start())
+    await eventually(lambda: sup.waiting, what="the start to say that it waits")
+    pid = sup.pid
+    await asyncio.wait_for(sup.stop(), 5)
+    with pytest.raises(UserError, match="stopped before it finished starting"):
+        await asyncio.wait_for(start, 5)
+    assert sup.state == "stopped" and not sup.waiting and not pid_alive(pid)
 
 
 async def test_supervisor_stop_during_start_returns_quickly(make_sup, tmp_path):

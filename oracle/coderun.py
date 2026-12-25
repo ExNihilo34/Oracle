@@ -2,7 +2,7 @@
 
 A model can only write text. With the ``run_python`` tool (``oracle.tools.own``) it can ask for
 a program to be run: to calculate something exactly, to work through data, or to make a file.
-The person sees the program and is asked first, every time. Nothing runs without their OK.
+The person sees the program and is asked first, unless the mode they chose goes ahead (``oracle.autopilot``).
 
 This module is what happens after the OK:
 
@@ -20,7 +20,7 @@ This module is what happens after the OK:
 
 An honest limit: this is not a sandbox. The program runs as the person who runs Oracle and can
 do what any program they start can do (read and write their files, use the network). That is
-why every run is shown and asked about, and why the answer can't be "always".
+why every run is shown on its step, and why the person is asked first until they choose otherwise.
 """
 
 from __future__ import annotations

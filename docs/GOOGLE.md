@@ -60,9 +60,12 @@ Each service has a switch there, if chats should use only some of them.
 * "What's on my calendar tomorrow?" "Put the dentist on Thursday at 3:30 PM." "Decline the meeting on Monday."
 * "Find my budget spreadsheet and tell me what I spent on food." "Save this plan as a Google Doc."
 
-**Oracle asks every time.** Before it sends, saves, changes or deletes anything, it shows you all of it with
+**Oracle asks before it acts.** Before it sends, saves, changes or deletes anything, it shows you all of it with
 **Allow** and **Don't allow**. There is no "allow all". This also protects you from an email that tries to give the model
-orders: the most it can cause is a question you answer with no.
+orders: the most it can cause is a question you answer with no. That is the mode **Ask** under **+ → Permissions**. In
+**Auto** Oracle still asks before it sends anything or invites somebody, and before it deletes for good, but writes
+drafts, labels and your own calendar entries by itself. In **Bypass** it asks about none of this, so an email that
+misleads the model can then make it send something.
 
 ### What it can't do
 

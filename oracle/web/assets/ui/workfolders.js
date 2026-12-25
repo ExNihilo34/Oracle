@@ -30,7 +30,7 @@ export const T = Object.freeze({
   read: 'Read only',
   edit: 'Read and edit',
   readHelp: 'Oracle can look at the files but never change them.',
-  editHelp: 'Oracle can also make, change, move and delete files. It asks you first.',
+  editHelp: 'Oracle can also make, change, move and delete files. Permissions decide whether it asks first.',
   editPcOnly: 'Only the PC itself can let Oracle change files.',
   askLabel: 'Ask before',
   askChanges: 'Every change',

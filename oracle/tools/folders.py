@@ -12,8 +12,8 @@ does. The rules every tool keeps:
   of the change carries ``change`` (its id) and ``diff`` (what changed in a text file).
 * Before an existing file is changed, moved or deleted the person is asked, in the chat, on any
   device (``Asks``), unless the setting ``folderAsk`` is "deletes" (then only deletes ask) or
-  they said "Allow all" in this reply, or Auto may answer (Oracle 3.7, ``oracle.autopilot``). A
-  delete always asks. A question waits until it is answered.
+  they said "Allow all" in this reply, or the mode they chose goes ahead (``oracle.autopilot``; what
+  is risky about a change: ``oracle.risks``). A question waits until it is answered.
 * What comes out of a file, and every file name, is outside text: it reaches the model only
   inside ``wrap_untrusted("file content", ...)``.
 * File work runs in a worker thread; a document (PDF, Word, Excel, PowerPoint, EPUB) is read
@@ -40,6 +40,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from oracle import risks
 from oracle import workfolders as wf
 from oracle.autopilot import Autopilot
 from oracle.schema import MAX_STEP_DETAIL
@@ -164,7 +165,7 @@ class FolderKit:
     extract: Callable[[Path, str], Awaitable[Any]] | None = None  # oracle.extract.extract_in_child
     cache: TextCache = field(default_factory=TextCache)
     remote: Callable[[str, str, dict, ToolContext], Awaitable[ToolResult]] | None = None
-    # Oracle 3.7: who answers low-risk questions when the person chose Auto. None for work done for
+    # Oracle 3.7: the mode the person chose, which may answer in their place. None for work done for
     # another of the person's machines: its questions are answered where the chat is.
     auto: Autopilot | None = None
 
@@ -266,10 +267,10 @@ class _Routed:
 
 
 async def _confirm(kit: FolderKit, ctx: ToolContext, question: str, *, tool: str, paths: Sequence[str],
-                   diff: str = "") -> ToolResult | None:
-    """Ask the person (see the module's text), unless Auto may answer (Oracle 3.7,
-    ``oracle.autopilot``). ``paths``: as the person sees them. None: go ahead; else the result
-    to return."""
+                   diff: str = "", changed: str = "", whole_folder: bool = False) -> ToolResult | None:
+    """Ask the person (see the module's text), unless the mode they chose answers (Oracle 3.7,
+    ``oracle.autopilot``). ``paths``: as the person sees them. ``changed`` and ``whole_folder``: for
+    ``risks.folder``. None: go ahead; else the result to return."""
     delete = tool == "delete_file"
     if not delete and kit.ask_mode == "deletes":
         return None
@@ -282,9 +283,12 @@ async def _confirm(kit: FolderKit, ctx: ToolContext, question: str, *, tool: str
                               "detail": _detail(" → ".join(paths))}
     if diff:
         fields["diff"] = diff
-    if kit.auto is not None and kit.auto.on:
-        verdict = kit.auto.folder(run_id=ctx.run_id, tool=tool, question=question, paths=paths, diff=diff,
-                                  said=ctx.user_texts, earlier=ctx.earlier_tools)
+    risk = risks.folder(tool, paths, whole_folder=whole_folder, changed=changed,
+                        listed=kit.auto.listed if kit.auto is not None else ())
+    if kit.auto is None:  # (for another machine, whose own mode decides: oracle.reach)
+        fields["risk"] = risk or "none"
+    elif kit.auto.on:
+        verdict = kit.auto.judge(risk, ctx.user_texts)
         if verdict.allow:
             ctx.update_step(auto=True)
             return None
@@ -294,8 +298,6 @@ async def _confirm(kit: FolderKit, ctx: ToolContext, question: str, *, tool: str
         answer = await kit.asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, ask_id=ask_id)
     finally:
         ctx.update_step(status="running")
-    if kit.auto is not None:
-        kit.auto.answered(ctx.run_id)
     if answer == "allow":
         return None
     return ToolResult(text=MSG_DENIED, ok=False, refused=True, error=STEP_DENIED)
@@ -718,7 +720,7 @@ class WriteFileTool(_Routed):
                 return ToolResult(text=f"{place.shown} already has exactly this text. Nothing was changed.",
                                   summary="No change", step={"detail": _detail(place.shown)})
             refused = await _confirm(kit, ctx, f"Replace all the text of {place.shown}?", tool="write_file", paths=[place.shown],
-                                     diff=diff)
+                                     diff=diff, changed=risks.changed_lines(before, text))
             if refused is not None:
                 return refused
         return await _apply(kit, ctx, place, text, old, diff, "change" if old is not None else "create")
@@ -810,7 +812,8 @@ class EditFileTool(_Routed):
         if not diff:
             return ToolResult(text="old_text and new_text are the same. Nothing was changed.", summary="No change",
                               step={"detail": _detail(place.shown)})
-        refused = await _confirm(kit, ctx, f"Change {place.shown}?", tool="edit_file", paths=[place.shown], diff=diff)
+        refused = await _confirm(kit, ctx, f"Change {place.shown}?", tool="edit_file", paths=[place.shown], diff=diff,
+                                 changed=risks.changed_lines(old.text, text))
         if refused is not None:
             return refused
         result = await _apply(kit, ctx, place, text, old, diff, "change")
@@ -936,11 +939,11 @@ def _state(path: str) -> tuple:
 
 
 class DeleteFileTool(_Routed):
-    """The tool ``delete_file``: always asks; the deleted file is kept for undo."""
+    """The tool ``delete_file``; the deleted file is kept for undo."""
 
     spec = ToolSpec(
         name="delete_file",
-        description="Delete a file or a folder. The user is always asked first.",
+        description="Delete a file or a folder. The user may be asked first.",
         parameters={"type": "object", "properties": {
             "path": {"type": "string", "description": "What to delete, like Notes/old.txt."}},
             "required": ["path"]},
@@ -962,7 +965,8 @@ class DeleteFileTool(_Routed):
         except wf.FolderError as exc:
             return _failed(exc.message, invalid=exc.invalid)
         before = await asyncio.to_thread(_state, place.path)
-        refused = await _confirm(kit, ctx, question, tool="delete_file", paths=[place.shown])
+        refused = await _confirm(kit, ctx, question, tool="delete_file", paths=[place.shown],
+                                 whole_folder=question.startswith("Delete the folder "))
         if refused is not None:
             return refused
         try:  # (the question may have waited for hours: only what it showed is deleted)

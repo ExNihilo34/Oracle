@@ -408,6 +408,9 @@ _ENV_DROP = frozenset({"LLAMA_ARG_MODEL", "LLAMA_ARG_MODEL_URL", "LLAMA_ARG_HF_R
 _KEY_FORMAT = re.compile(r"[A-Za-z0-9_\-]{32,256}\Z")
 
 MSG_STARTING = "Starting llama.cpp..."
+MSG_START_WAITING = ("llama.cpp hasn't started yet. If this Mac shows a question about Oracle, for example whether "
+                     "it may open a folder, answer it and Oracle goes on by itself. If there is no question, "
+                     "press Restart.")
 MSG_RUNNING = "llama.cpp is running."
 MSG_RESTARTING = "Restarting llama.cpp..."
 MSG_CRASHED = "llama.cpp stopped unexpectedly. Restarting it..."
@@ -903,6 +906,10 @@ class Supervisor:
     PORT_RANGE = range(18080, 18100)
     PORT_ATTEMPTS = 3  # ports tried in one start when another program has the one Oracle picked
     START_TIMEOUT = 60.0
+    # After an update macOS asks again whether Oracle may open the owner's folders, and holds
+    # llama-server until somebody answers. That can be hours later: a start then waits instead of
+    # giving up, for as long as the program runs. stop() and Oracle's Restart end the wait.
+    WAITS_FOR_OWNER = sys.platform == "darwin"
     STOP_TIMEOUT = 10.0
     UNLOAD_TIMEOUT = 5.0
     RESTART_DELAYS = (1.0, 3.0, 10.0)
@@ -936,6 +943,7 @@ class Supervisor:
         self._recover_task: asyncio.Task | None = None
         self._stop_requested = False
         self._last_port: int | None = None
+        self.waiting = False  # a start is taking long, probably for a question on the owner's screen
 
     # -- public API -----------------------------------------------------------
 
@@ -946,7 +954,8 @@ class Supervisor:
         return run.proc.pid if run is not None and run.proc.returncode is None else None
 
     async def start(self) -> None:
-        """Start the router and wait until ``GET /health`` answers 200 (60 s at most).
+        """Start the router and wait until ``GET /health`` answers 200 (60 s at most, except on a
+        Mac: see WAITS_FOR_OWNER).
 
         Does nothing if it is already running. Raises UserError (and enters state "error") if
         the server can't be started, exits while starting (the message includes its last log
@@ -1128,6 +1137,12 @@ class Supervisor:
         self.log.write(f"[oracle] llama.cpp is ready on port {port}")
 
     async def _wait_healthy(self, run: _Run, client: RouterClient) -> None:
+        try:
+            await self._wait_until_healthy(run, client)
+        finally:
+            self.waiting = False
+
+    async def _wait_until_healthy(self, run: _Run, client: RouterClient) -> None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.START_TIMEOUT
         while True:
@@ -1149,7 +1164,13 @@ class Supervisor:
                     raise _PortTaken(run.port, MSG_PORT_TAKEN)
                 # LISTENER_NONE: whoever answered has stopped listening. Keep waiting for llama-server.
             remaining = deadline - loop.time()
-            if remaining <= 0:
+            if remaining <= 0 and self.WAITS_FOR_OWNER:
+                if not self.waiting:
+                    self.waiting = True
+                    self.log.write("[oracle] llama.cpp hasn't answered yet; macOS may be asking a question. Waiting.")
+                    self._set_state(self.state, MSG_START_WAITING)
+                remaining = 1.0
+            elif remaining <= 0:
                 raise UserError(f"llama.cpp didn't finish starting within {self.START_TIMEOUT:g} seconds. "
                                 "Press Restart to try again; if it keeps happening, check the server log in "
                                 "Settings.", 504)

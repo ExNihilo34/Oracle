@@ -18,8 +18,9 @@ import pytest
 from oracle import claims, coderun
 from oracle import commands as cm
 from oracle import reach as reach_mod
+from oracle import risks
 from oracle import workfolders as wf
-from oracle.autopilot import WHY_COMMAND, Autopilot
+from oracle.autopilot import Autopilot
 from oracle.tools import prompt as texts
 from oracle.tools import shell
 from oracle.tools.shell import RunCommandTool, RunningProgramsTool, ShellKit, make_shell_tools
@@ -154,8 +155,8 @@ def kit_of(commands: cm.Commands, **more: Any) -> ShellKit:
     return ShellKit(**{"name": "my-pc", "commands": commands, "asks": wf.Asks(), "shell": "bash", **more})
 
 
-async def test_every_command_is_shown_and_asked_about_even_with_auto(commands) -> None:
-    kit = kit_of(commands, auto=Autopilot(lambda: "auto"))
+async def test_every_command_is_shown_and_asked_about(commands) -> None:
+    kit = kit_of(commands, auto=Autopilot(lambda: "ask"))
     me = Person(kit.asks, "allow-all")
     for _ in range(2):  # ("Allow all" holds for this one only)
         got = await RunCommandTool(kit).run({"command": py("print(17*23)")}, me.ctx)
@@ -163,7 +164,28 @@ async def test_every_command_is_shown_and_asked_about_even_with_auto(commands) -
     assert len(me.asked) == 2
     ask = me.asked[0]
     assert ask["ask"] == f"Run this command on my-pc, in {commands.folder}?" and ask["code"] == py("print(17*23)")
-    assert ask["askOnce"] is True and ask["autoWhy"] == WHY_COMMAND
+    assert ask["askOnce"] is True and "autoWhy" not in ask
+
+
+async def test_auto_asks_about_a_risky_command_and_bypass_about_money(commands) -> None:
+    mode = ["auto"]
+    kit = kit_of(commands, auto=Autopilot(lambda: mode[0], lambda: "Ledger"))
+    run, look = make_shell_tools(kit)
+    me = Person(kit.asks, "deny")
+    steps: list[dict[str, Any]] = []
+    me.ctx.update_step = (lambda before: lambda **f: (steps.append(f), before(**f))[1])(me.ctx.update_step)
+    got = await run.run({"command": py("print(17*23)")}, me.ctx)
+    assert got.ok and me.asked == [] and steps[-1]["auto"] is True and "391" in got.text
+    started = await run.run({"command": py("import time; time.sleep(90)"), "keep_running": True}, me.ctx)
+    assert started.ok and (await look.run({"id": "p1", "stop": True}, me.ctx)).ok and me.asked == []
+    assert (await run.run({"command": "rm -rf build"}, me.ctx)).refused
+    assert (await run.run({"command": "echo a > x.txt", "folder": str(commands.folder)}, me.ctx)).ok
+    assert [a["autoWhy"] for a in me.asked] == [risks.WHY["delete"]]
+    mode[0] = "bypass"
+    assert (await run.run({"command": "rm x.txt"}, me.ctx)).ok and len(me.asked) == 1
+    for command in ("echo x > LIVE_TRADING", "python Ledger.py --go"):
+        assert (await run.run({"command": command}, me.ctx)).refused
+    assert [a["autoWhy"] for a in me.asked[1:]] == [risks.WHY["money"], risks.WHY["listed"]]
 
 
 async def test_a_no_runs_nothing(commands) -> None:
@@ -256,20 +278,30 @@ async def test_a_command_runs_on_the_other_machine_after_a_yes_in_the_chat(two, 
     link = await two.start()
     link.reach = {**link.reach, "commands": two.gate.offer(two.user)["commands"]}
     assert two.reach.command_machines("Mac mini") == ({"Gaming PC": link.helper.id}, [])
-    two.reach.auto = Autopilot(lambda: "auto")
+    two.reach.auto = Autopilot(lambda: "ask")
     ctx = two.answering("allow-all")
     args = {"command": py("import os; print(os.getcwd())"), "folder": "Notes on Gaming PC/2026"}
     got = await two.reach.run_command_tool(link.helper.id, "run_command", args, ctx)
     assert got.ok and same(got.step["output"], two.notes / "2026")
     ask = next(s for s in ctx.steps if s.get("status") == "waiting")
     assert ask["code"] == args["command"] and ask["ask"].startswith("Run this command on Gaming PC, in ")
-    assert ask["askOnce"] is True and ask["autoWhy"] == WHY_COMMAND
+    assert ask["askOnce"] is True and "autoWhy" not in ask and "risk" not in ask
     assert not two.mac_asks.allowed_all(ctx.run_id) and not two.pc_asks.allowed_all(ctx.run_id)
     # An "allow all" given for folders in the same reply never covers a command.
     monkeypatch.setattr(two.mac_asks, "allowed_all", lambda run_id: True)
     no = two.answering("deny")
     refused = await two.reach.run_command_tool(link.helper.id, "run_command", {"command": "echo x"}, no)
     assert refused.refused
+    # Auto and bypass: the other machine says what is risky (it reads the script), the mode here decides.
+    (two.notes / "bot.py").write_text("import ccxt\n", encoding="utf-8")
+    for mode, command, why in (("auto", "echo x", ""), ("auto", "rm todo.txt", "delete"), ("bypass", "rm todo.txt", ""),
+                               ("bypass", "python bot.py", "money")):
+        two.reach.auto = Autopilot(lambda mode=mode: mode)
+        ctx = two.answering("deny")
+        got = await two.reach.run_command_tool(link.helper.id, "run_command",
+                                               {"command": command, "folder": "Notes on Gaming PC"}, ctx)
+        assert got.refused is bool(why), (mode, command, got.text)
+        assert [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"] == ([risks.WHY[why]] if why else [])
 
 
 async def test_a_machine_that_does_not_allow_commands_runs_none(two) -> None:

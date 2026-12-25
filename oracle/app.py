@@ -69,8 +69,9 @@ from oracle import workfolders as folders_mod
 from oracle import extract as extract_mod
 from oracle.config import (
     CHOICES, INT_RANGES, MAX_IDLE_UNLOAD_MINUTES, MAX_LOCATION_PLACE, MAX_SEARXNG_URL, SCREEN_KEEP_DAYS, ConfigStore,
-    Paths, ToolState, clean_location_place, clean_searxng_url, default_settings,
+    Paths, ToolState, clean_always_ask, clean_location_place, clean_searxng_url, default_settings,
 )
+from oracle.risks import MAX_LIST_CHARS
 from oracle.schema import (
     MSG_LOCKED_DEVICE,
     MSG_LOCKED_PC,
@@ -231,7 +232,7 @@ _SETTING_LABELS = {
     "councilDefault": "The council style of new chats", "councilLength": "How long a seat's answer may be",
     "councilSideBySide": "Run seats at the same time", "councilModelsAtOnce": "Models loaded at once",
     "folderAsk": "What Oracle asks about before changing files",
-    "approvalMode": "How actions are approved",
+    "approvalMode": "How actions are approved", "alwaysAsk": "What Oracle always asks about",
     "personality": "Oracle's personality", "personalityOn": "Oracle's personality",
     "lendMachine": "Let my other machines use this one", "machineName": "This machine's name",
     "chatsHome": "Show the chats of", "shareChats": "Share this machine's chats",
@@ -256,8 +257,8 @@ ANOTHER_DEVICE = "another device"
 SCREEN_QUESTION_TITLE = "Oracle: screen control"
 SCREEN_QUESTION = ("Allow Oracle to control the mouse and keyboard of this PC?\n\n"
                    "The model will be able to click and type in your programs, only in chats where you switch it "
-                   "on. It asks before every action. It can make mistakes, so watch while it works. Press Esc at "
-                   "any time to stop it.")
+                   "on. Unless you chose Auto or Bypass, it asks before every action. It can make mistakes, so watch while "
+                   "it works. Press Esc at any time to stop it.")
 CONFIRM_TITLE = "Oracle: please confirm"
 CONFIRM_QUESTIONS = {
     "pair-code": "Make a pairing code for a new device?", "api-key": "Make a new API key?",
@@ -476,6 +477,9 @@ class App:
         self.artifact_store = artifacts_mod.ArtifactStore(self.paths.artifacts_dir)
         self.memory_store = memory_mod.MemoryStore(self.paths.memory_dir)
         self._memory_rev = 0  # Status.memory.version: changes when Oracle's own memory changes
+        # Who answers the questions of the tools: the person, or the mode they chose (oracle.autopilot).
+        self.autopilot = Autopilot(mode=lambda: str(self.config.get()["settings"].get("approvalMode") or "ask"),
+                                   always_ask=lambda: str(self.config.get()["settings"].get("alwaysAsk") or ""))
         # Screen control: one controller for the whole PC. Its backend is Windows' own (WinScreen),
         # a drawn stand-in when ORACLE_TEST_SCREEN=fake (never in the installed program), or None
         # elsewhere: then screen control simply isn't available, but its banner and Stop are.
@@ -485,7 +489,7 @@ class App:
         self.screen: Any = screen_mod.ScreenController(
             backend, settings=lambda: self.config.get()["settings"], state=self.toolstate,
             shots_dir=self.paths.screens_dir, on_change=self._emit, names=self._screen_names,
-            ports=self._screen_ports)
+            ports=self._screen_ports, auto=self.autopilot)
         self._armed_seen: set[str] = set()  # chats switched on here (Status.screen.armed reads them)
         self._owed: dict[str, str] = {}  # chat id -> the notice owed to the reply of a device's message
         self.toolkit: Any = toolkit_mod.Toolkit(  # tools in chats, web search, project knowledge
@@ -524,8 +528,6 @@ class App:
                                                     on_change=self._emit)
         self.folder_history = folders_mod.History(self.paths.folder_history_dir)
         self.folder_asks = folders_mod.Asks()
-        # Oracle 3.7: Auto, which answers the low-risk ones of those questions by itself.
-        self.autopilot = Autopilot(mode=lambda: str(self.config.get()["settings"].get("approvalMode") or "ask"))
         self._folder_texts = TextCache()
         self.toolkit.folders = self._folder_kit
         # Oracle 3.3 (oracle.reach): what replies here can use on the person's other machines (their
@@ -920,7 +922,7 @@ class App:
             "reach": {"machines": self.reach.machines(), "screens": self.reach.armed_all(),
                       "running": self.reach.active()},
             "reminders": {"version": self.reminder_store.version, "unseen": len(self.reminder_store.unseen())},
-            "approvals": {"mode": "auto" if self.autopilot.on else "ask"},
+            "approvals": self.autopilot.status(),
             "threads": self.threads.status(),
             "voice": self.voice.status(),
             "speech": self.speech.status(),
@@ -1405,7 +1407,7 @@ class App:
             except Exception:  # noqa: BLE001
                 log.warning("could not remove old llama.cpp builds", exc_info=True)
             await self._until_model_free()  # (the new llama.cpp starts once no reply is using the old one)
-            await self._restart_server(load_last=load_again)
+            await self._restart_server(load_last=load_again, patient=not auto)
             if auto and not self._stopping:
                 if self._server_running():
                     log.info("llama.cpp %s was installed by itself and runs", inst.tag)
@@ -1725,8 +1727,12 @@ class App:
             raise UserError("Install llama.cpp first (Settings → llama.cpp).")
         self._spawn(self._restart_server(load_last=True))
 
-    async def _restart_server(self, load_last: bool) -> None:
+    async def _restart_server(self, load_last: bool, *, patient: bool = True) -> None:
+        """Start llama.cpp (again). ``patient=False``: give up on a Mac too when it doesn't answer in
+        time (an automatic llama.cpp update, which then goes back to the build that works)."""
         mid = ""
+        if self.supervisor is not None and self.supervisor.waiting:
+            await self.supervisor.stop()  # a start that waits for the owner holds the lock until then
         async with self._supervisor_lock:
             self._booting = False  # (a model picked from now on is loaded by this start: _pending_load)
             if self._stopping:
@@ -1749,6 +1755,8 @@ class App:
             self.supervisor = llamasrv.Supervisor(
                 path, str(self.paths.preset), str(self.paths.key), models_max=_models_max(cfg["settings"]),
                 sleep_idle_seconds=idle, log=self.server_log, on_state=self._on_server_state)
+            if not patient:
+                self.supervisor.WAITS_FOR_OWNER = False
             try:
                 await self.supervisor.start()
             except UserError as e:
@@ -1780,6 +1788,8 @@ class App:
         prev = self._server_status.get("state")
         message = _brief(message)
         self._server_status = {"state": state, "message": message} if message else {"state": state}
+        if self.supervisor is not None and self.supervisor.waiting:
+            self._server_status["waiting"] = True
         if state in ("stopped", "error", "restarting"):
             if state == "restarting":
                 # llama.cpp crashed: load the model in use again once it is back.
@@ -4108,15 +4118,10 @@ class App:
         if not folders and not elsewhere:
             return None
         kit = self._kit_for_machine(folders + elsewhere)
-        kit.auto = self._auto_for(chat)
+        kit.auto = self.autopilot
         if elsewhere:
             kit.remote = self.reach.runner(elsewhere)
         return kit
-
-    def _auto_for(self, chat: Chat) -> Optional[Autopilot]:
-        """Who may answer this chat's questions (Oracle 3.7). A project's own chat and its threads
-        work on what a model wrote, not the person, so there the person is always asked."""
-        return None if chat.get("kind") else self.autopilot
 
     def _kit_for_machine(self, folders: list[dict]) -> FolderKit:
         """This machine's kit for a reply with these folders (its own reply's, or a paired
@@ -4165,7 +4170,7 @@ class App:
         if settings.get("codeRun") is True:
             kit.run_code = self._run_code
             kit.asks = self.folder_asks
-            kit.auto = self._auto_for(chat)
+            kit.auto = self.autopilot
             kit.code_folder = str(self.paths.code_dir)
             shell = self._shell_kit()
             shell.machines, shell.closed = self.reach.command_machines(shell.name)
@@ -4239,7 +4244,7 @@ class App:
                                               ("drive", "googleDrive"))
                              if settings.get(key) is True and self.google.may(p))
         return make_google_tools(GoogleKit(account=self.google, products=products, asks=self.folder_asks,
-                                           refs=self._google_refs, temp_dir=self.paths.temp_dir))
+                                           refs=self._google_refs, temp_dir=self.paths.temp_dir, auto=self.autopilot))
 
     async def google_status(self) -> GoogleStatus:
         """GET /api/google/status."""
@@ -4573,13 +4578,14 @@ class App:
         if not self.folder_asks.answer(chat_id, step_id, answer, ask_id):
             raise UserError("This question isn't waiting for an answer any more.", 409)
 
-    async def set_approvals(self, mode: str) -> dict:
-        """Ask or Auto (Oracle 3.7). Holds from the next action on: a question that is waiting
-        already still waits for the person."""
-        if mode not in autopilot_mod.MODES:
-            raise UserError("“mode” must be “ask” or “auto”.", 400)
-        await self.update_settings({"approvalMode": mode})
-        return {"mode": "auto" if self.autopilot.on else "ask"}
+    async def set_approvals(self, mode: Optional[str] = None, always_ask: Optional[str] = None) -> dict:
+        """Ask, Auto or bypass (Oracle 3.7 and 3.8). Holds from the next action on: a question that is
+        waiting already still waits for the person. ``always_ask``: the setting alwaysAsk."""
+        if mode is not None and mode not in autopilot_mod.MODES:
+            raise UserError("“mode” must be “ask”, “auto” or “bypass”.", 400)
+        changes = {"approvalMode": mode, "alwaysAsk": always_ask}
+        await self.update_settings({key: value for key, value in changes.items() if value is not None})
+        return self.autopilot.status()
 
     async def _undo_here(self, change_id: str) -> dict:
         """Put back what a change in one of this machine's folders replaced."""
@@ -5298,6 +5304,11 @@ class App:
                     raise UserError(MSG_SEARXNG_URL)
             elif key == "sharedFolderPath":
                 v = await asyncio.to_thread(self._check_shared_path, v)
+            elif key == "alwaysAsk":
+                cleaned = clean_always_ask(v)
+                if cleaned is None:
+                    raise UserError(f"The list of what Oracle always asks about must be text of at most {MAX_LIST_CHARS:,} characters.")
+                v = cleaned
             elif key == "locationPlace":
                 v = clean_location_place(v)
                 if v is None:

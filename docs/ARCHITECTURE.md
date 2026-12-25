@@ -394,7 +394,8 @@ asking.
   `run_command` runs in the computer's own shell (PowerShell, zsh or bash), hidden, for ten minutes at
   most; stopping the reply ends it with everything it started. With `keep_running` it stays, for a
   server; `running_programs` and Settings → Tools list and stop those, and they end with Oracle. The
-  question shows the whole command, the computer and the folder, every time: no "Allow all", no Auto.
+  question shows the whole command, the computer and the folder; there is no "Allow all". In the modes Auto
+  and Bypass (`oracle/autopilot.py`) `oracle/risks.py` reads the command, and what it starts (`oracle/starts.py`), first.
   For another machine see docs/dev/REACH.md. A reply that can run nothing is told so
   (`tools/prompt.py` `NO_RUN_NOTE`), because a model may otherwise write that it did.
 
