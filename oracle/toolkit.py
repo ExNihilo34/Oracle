@@ -84,6 +84,7 @@ NOTICE_WEB_SWITCHED = "Web search was switched on from {device}."
 NOTICE_FOLDERS_NO_TOOLS = "Your folders weren't used: this model can't use tools."
 NOTICE_FOLDERS_NO_ROOM = ("Your folders weren't used: there isn't enough context size left in this chat. Start a new "
                           "chat, or load {model} with a larger context size.")
+NOTICE_SMALL_CONTEXT = "Oracle can't run commands or use its other tools in this chat. {why}"
 OWN_PER_TOOL = {**OWN_TOOL_LIMITS, **SHELL_PER_TOOL}
 FOLDER_MAX_ROUNDS = 24  # tool steps of a reply that works in folders (reading, then changing, takes many)
 # Oracle 3.8.1: work (commands, changes in folders) goes on by itself past those limits while its steps get
@@ -478,6 +479,11 @@ class Toolkit:
         # Oracle 2.7: lessons(n_ctx) -> the lessons' part of the system message ("" = none). Set by
         # the app (oracle.lessons.Lessons.prompt_text); None: no lessons.
         self.lessons: Callable[[int], str] | None = None
+        # Oracle 3.8.1: why a model has no room for Oracle's tools and what the person can do, in
+        # words (model id, its context size in tokens); told once for each model and size.
+        self.no_room: Callable[[str, int], str] = lambda mid, n_ctx: (
+            f"{self._name(mid)} needs a larger context size for that.")
+        self._told_no_room: set[tuple[str, int]] = set()
         # Oracle 2.4: folders(chat) -> the tools.folders.FolderKit of a reply in that chat, or None
         # (no folders switched on). Set by the app; None: no folders at all.
         self.folders: Callable[[Chat], Any] | None = None
@@ -687,6 +693,14 @@ class Toolkit:
                 live = [t for t in live if t.spec.name in LIVE_CORE_TOOLS]
             else:  # (ten more definitions, and mails and files are long: not in a small context)
                 google = self._google_tools(chat)
+        # Allowed, and the model could: then it is the context size that keeps it from running anything.
+        no_room = ""
+        if can_call and not seat and not chat.get("kind") and not wanted_tests and known_ctx \
+                and self._setting("codeRun") is True:
+            no_room = self.no_room(model_id, known_ctx)
+            if known_ctx < OWN_MIN_CTX and (model_id, known_ctx) not in self._told_no_room:
+                self._told_no_room.add((model_id, known_ctx))
+                notices.append(NOTICE_SMALL_CONTEXT.format(why=no_room))
 
         block = project.block if project is not None else ""
         prefix = project.prefix if project is not None else ""
@@ -696,7 +710,8 @@ class Toolkit:
         system_text = block
         folders_on = folder_list if any(t.spec.kind == "folder" for t in tools) else []
         away = not from_pc
-        house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock, away=away)
+        house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock, away=away,
+                            no_room=no_room)
         own_only = own_offered = False
         live_names: set[str] = set()
         google_names: set[str] = set()
@@ -715,7 +730,7 @@ class Toolkit:
             only = not tools  # nothing but Oracle's own and the live tools: an ordinary reply that may use them
             trial_house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock,
                                       remember_tool=any(t.spec.name == "remember" for t in extra), away=away,
-                                      runs=any(t.spec.name == "run_python" for t in extra))
+                                      runs=any(t.spec.name == "run_python" for t in extra), no_room=no_room)
             names = [t.spec.name for t in extra]
             section = texts.tools_section(today=self._today(), web=web, screen=False, folders=folders_on,
                                           own=[n for n in names if n in OWN_PER_TOOL],
@@ -750,7 +765,7 @@ class Toolkit:
                 role_text = self._role_without_tools(chat, role_text)
             tools = []
             house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock,
-                                away=away)
+                                away=away, no_room=no_room)
             budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, house), ()), user=user,
                                    tools_on=False, plain=project is None)
 
@@ -937,7 +952,7 @@ class Toolkit:
             return role_text
 
     def _house(self, chat: Chat, *, n_ctx: int, newest_text: str, role_text: str = "", clock: bool = False,
-               remember_tool: bool = False, away: bool = False, runs: bool = False) -> str:
+               remember_tool: bool = False, away: bool = False, runs: bool = False, no_room: str = "") -> str:
         """Oracle's own words for the system message of an ordinary reply (``RunPlan.house_text``):
         what the chat is when it is a project chat or a thread, that the user's messages say
         when they were sent (``clock``, Oracle 2.6), where the user is (Oracle 3.4; ``away``: the
@@ -954,7 +969,7 @@ class Toolkit:
         if self._setting("artifacts") is True and artifacts_mod.GUIDE:
             parts.append(artifacts_mod.GUIDE)
         if not runs and not chat.get("kind"):  # (Oracle 3.7: said plainly, or a model makes it up)
-            parts.append(texts.NO_RUN_NOTE)
+            parts.append(texts.NO_ROOM_NOTE.format(why=no_room) if no_room else texts.NO_RUN_NOTE)
         store = self.memory
         if store is not None and self._setting("memory") is True:
             room = memory_chars(n_ctx)

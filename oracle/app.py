@@ -471,6 +471,7 @@ class App:
         self._remote_applying = 0
         self._remote_listen_error = ""  # home network mode: the gateway couldn't listen on 0.0.0.0
         self._sizes: dict[str, tuple[float, int]] = {}  # downloaded model id -> (checked at, bytes)
+        self._trained: dict[str, tuple[float, int]] = {}  # ... -> (read at, the most context it takes; 0 unknown)
         # Settings revisions: GET /api/settings includes "revision"; a PUT that carries an older one
         # applies only the fields that client changed (see update_settings).
         self._settings_rev = int(time.time() * 1000)
@@ -545,6 +546,7 @@ class App:
             and self.config.get()["settings"].get("webSearchDefault") is True,
             blocked=lambda: bool(self.screen.active_chat()) or self._diagnosing, changed=self._emit)
         self.toolkit.threads = self.threads
+        self.toolkit.no_room = self._no_room
         # Oracle 2.4: folders on this PC the model may work in, the old versions of what it
         # changed there, and the questions it asks before changing a file.
         self.folder_store = folders_mod.FolderStore(self.paths.folders_file, protected=self._own_folders(),
@@ -2044,6 +2046,8 @@ class App:
         self._router_models = {rm.id: rm for rm in rms}
         self._reconcile_downloads(asked)
         self._remember_downloads()
+        if self._untold_contexts():
+            self._spawn(self._read_contexts())
         self._model_changed.set()
         self._emit()
         return True
@@ -2266,7 +2270,7 @@ class App:
                     "id": mid, "name": self._model_name(mid), "quant": quant,
                     "sizeBytes": int(cat.get("sizeBytes", 0)) if cat else 0, "source": "machine",
                     "path": "", "current": mid == current, "settings": cfg["models"].get(mid, {}),
-                    "fit": "unknown", "fitText": "", "usable": True, "contextMax": rm.context_length,
+                    "fit": "unknown", "fitText": "", "usable": True,
                     "machine": {"id": key, "name": self._machine_name(key)},
                 }
                 if cat and cat.get("params"):
@@ -2286,7 +2290,7 @@ class App:
                     "id": mid, "name": name, "quant": quant, "sizeBytes": size, "source": "cache",
                     "path": rm.path, "current": mid == current, "settings": cfg["models"].get(mid, {}),
                     "fit": fit, "fitText": fit_text, "usable": True,
-                    "contextMax": rm.context_length,
+                    "contextMax": await self._trained_context(mid),
                 }
                 if cat and cat.get("params"):
                     entry["params"] = cat["params"]
@@ -2295,8 +2299,6 @@ class App:
             if entry["state"] == "loading":
                 entry["progress"] = round(rm.load_progress, 3)
             entry["vision"] = self._model_vision(mid)
-            if rm.context_length and not entry.get("contextMax"):
-                entry["contextMax"] = rm.context_length
         for mid, entry in out.items():
             entry["pooled"] = mid in self._pooled  # type: ignore[typeddict-unknown-key]
             plan = self._plans.get(mid)
@@ -2334,6 +2336,32 @@ class App:
             size = int(cat.get("sizeBytes", 0)) if cat else 0
         self._sizes[mid] = (time.monotonic(), size)
         return size
+
+    async def _trained_context(self, mid: str) -> int:
+        """The most context a downloaded model takes, read from its file once; 0 if unknown.
+        (RouterModel.context_length is what it has now, with the settings of the moment.)"""
+        hit = self._trained.get(mid)
+        if hit is not None and (hit[1] or time.monotonic() - hit[0] < 60):
+            return hit[1]
+        try:
+            size = await asyncio.to_thread(models_mod.hf_cache_context, mid)
+        except Exception:  # noqa: BLE001
+            log.debug("reading the context size of %s failed", mid, exc_info=True)
+            size = 0
+        self._trained[mid] = (time.monotonic(), size)
+        return size
+
+    def _untold_contexts(self) -> list[str]:
+        now = time.monotonic()
+        return [mid for mid, rm in self._router_models.items()
+                if _is_download_id(mid) and rm.status not in ("downloading", "incomplete")
+                and (mid not in self._trained or not self._trained[mid][1] and now - self._trained[mid][0] >= 60)]
+
+    async def _read_contexts(self) -> None:
+        """For Status.model.contextMax, which can't wait for a file."""
+        found = [await self._trained_context(mid) for mid in self._untold_contexts()]
+        if any(found):
+            self._emit()
 
     async def _known_model(self, mid: str) -> bool:
         if any(m.id == mid and m.usable for m in self._local):
@@ -2935,6 +2963,8 @@ class App:
             raise UserError(f"The context size must be Auto, Max or a number of tokens from {MIN_CONTEXT:,}.")
         if not await self._known_model(model_id):
             raise NotFound("That model isn't on this PC any more.")
+        if _is_download_id(model_id):
+            await self._trained_context(model_id)
         cmax = self._context_max(model_id)
         if cmax > 0 and size > cmax:
             raise UserError(f"This model takes at most {cmax:,} tokens of context.")
@@ -2956,8 +2986,23 @@ class App:
         for m in self._local:
             if m.id == model_id and m.context_max > 0:
                 return int(m.context_max)
-        rm = self._router_models.get(model_id)
-        return int(rm.context_length) if rm is not None and rm.context_length > 0 else 0
+        return self._trained.get(model_id, (0.0, 0))[1]
+
+    def _no_room(self, model_id: str, n_ctx: int) -> str:
+        """Why this model gets none of Oracle's own tools, and what helps (Toolkit.no_room)."""
+        name, need = self._model_name(model_id), toolkit_mod.OWN_MIN_CTX
+        if n_ctx >= need:
+            return (f"There isn't enough context size left in this chat. Start a new chat, or give {name} a larger "
+                    "context size.")
+        why = f"{name} runs with a context size of {n_ctx:,} tokens, and Oracle's tools need at least {need:,}."
+        cmax = self._context_max(model_id)
+        if 0 < cmax < need:
+            return f"{why} That is more than this model takes, so choose another model for it."
+        size = "Max" if 0 < cmax < 16384 else "16K or more"
+        key = engines_mod.split_id(model_id)[1]
+        if key:
+            return f"{why} Choose {size} for it on {self._machine_name(key) or 'that machine'} (Settings → Models)."
+        return f"{why} Choose {size} with the Context button of the message box."
 
     async def _apply_model_settings(self, model_id: str) -> None:
         """Let llama.cpp read the model list again after the settings of ``model_id`` changed."""
@@ -3873,6 +3918,7 @@ class App:
                 if isinstance(e, Exception):
                     log.info("deleting %s ended with an error, but the model is gone: %s", model_id, e)
                     self._sizes.pop(model_id, None)
+                    self._trained.pop(model_id, None)
                     self._forget_model_counts(model_id)
                     return
                 raise
@@ -3888,6 +3934,7 @@ class App:
             log.exception("deleting %s failed", model_id)
             raise UserError("Oracle couldn't delete this model. Try again in a moment.", 503) from e
         self._sizes.pop(model_id, None)
+        self._trained.pop(model_id, None)
         self._forget_model_counts(model_id)
         await self._refresh_router_models(reload=True)
 

@@ -922,6 +922,19 @@ def hf_cache_size(model_id: str, cache_dir: Optional[str] = None) -> int:
     return total
 
 
+def hf_cache_context(model_id: str, cache_dir: Optional[str] = None) -> int:
+    """The most context a downloaded model was trained for, in tokens, from the header of its file;
+    0 if unknown. (``context_length`` in the router's own list is the size a request gets with the
+    settings of the moment, not what the model takes.) Blocking."""
+    for f in hf_cache_files(model_id, cache_dir)[:1]:  # (the first part of a split model has the header)
+        try:
+            meta = read_meta(f)
+        except (OSError, ValueError):
+            return 0
+        return 0 if meta.is_projector else meta.context_length
+    return 0
+
+
 def hf_cache_dir() -> str:
     """Where llama.cpp keeps downloaded models (same order as llama.cpp's
     hf-cache.cpp): LLAMA_CACHE, HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE,
@@ -2025,15 +2038,19 @@ def fit_verdict(size_bytes: int, moe: bool, hw: Hardware, lent_bytes: int = 0) -
 
 
 _BIG_RAM = 28 * GiB  # PCs sold as "32 GB" report a little less (reserved / shared graphics memory)
+_MAC_RAM = 15 * GiB  # a Mac with 16 GB: its GPU reads a long prompt quickly, and shares the RAM
 
 
 def auto_context(context_max: int, hw: Hardware) -> int:
-    """Context size for "Auto" when llama.cpp runs on the CPU: 8192 tokens, or
-    16384 with 32 GB of RAM or more; never above the model's maximum
-    (``context_max`` 0 = unknown). With a GPU, llama.cpp's --fit picks the
-    context instead, so this value is only used for CPU runs."""
-    ram = _num(hw.get("ramBytes")) if isinstance(hw, dict) else 0
-    ctx = 16384 if ram >= _BIG_RAM else 8192
+    """Context size for "Auto" when llama.cpp runs on the CPU, or on a Mac (whose one build of
+    llama.cpp counts as "cpu" and uses its GPU all the same): 8192 tokens, or 16384 with 32 GB of
+    RAM or more, on a Mac with Apple silicon with 16 GB or more. (8192 is too small for Oracle's
+    own tools, toolkit.OWN_MIN_CTX.) Never above the model's maximum (``context_max`` 0 = unknown).
+    With any other GPU, llama.cpp's --fit picks the context instead."""
+    hw = hw if isinstance(hw, dict) else {}
+    ram = _num(hw.get("ramBytes"))
+    mac = any(isinstance(g, dict) and g.get("vendor") == "apple" for g in hw.get("gpus") or [])
+    ctx = 16384 if ram >= (_MAC_RAM if mac else _BIG_RAM) else 8192
     cmax = _num(context_max)
     return min(ctx, cmax) if cmax else ctx
 

@@ -224,6 +224,13 @@ NO_RUN_NOTE = (
     "had. If the user asks for that, say so. If you write a command or a program, say that the user has to run it. The "
     "user can allow it in Oracle: Settings → Tools → “Run programs and commands” (it needs a model that can use tools)."
 )
+# The same when it is allowed, and only the room is missing (Oracle 3.8.1): ``why`` names what helps.
+NO_ROOM_NOTE = (
+    "# Running things\n"
+    "In this reply you can't run programs or commands, start servers or work on other computers. The reason: {why} "
+    "Never write as if you had. If the user asks for that, tell them this reason and what helps. If you write a command "
+    "or a program, say that the user has to run it."
+)
 _SCREEN_GRID = "- Positions are x and y on a 0-1000 grid over the screenshot (x=0, y=0 top-left; x=1000, y=1000 bottom-right)."
 _SCREEN_PIXELS = "- Positions are x and y in pixels of the screenshot."
 _TOOLS_SCREEN = (

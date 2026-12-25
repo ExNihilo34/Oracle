@@ -2799,6 +2799,44 @@ async def with_mac(pc: SimpleNamespace, mac: SimpleNamespace, name: str = "Mac m
     return key
 
 
+async def test_the_most_a_downloaded_model_takes_comes_from_its_file(make_app, tmp_path, monkeypatch) -> None:
+    """Up to Oracle 3.8.0 the size a request gets now counted as the most the model takes: on a Mac
+    that was 8,192, so nobody could choose the 16K Oracle's tools need, and no command ran."""
+    from oracle import engines
+    from tests.test_gguf import model_kvs, write_gguf
+
+    monkeypatch.setenv("LLAMA_CACHE", str(tmp_path / "hub"))
+    write_gguf(fake_download(tmp_path / "hub", CACHE), model_kvs(context=131_072))
+    ns = await make_app(router=True)
+    app = ns.app
+    ns.router.models[CACHE].context_length = 8192
+    async with watching(app):
+        await app.select_model(CACHE)
+        await loaded_in_oracle_and_llama(ns, CACHE)
+        await wait_for(lambda: app.status()["model"].get("contextMax"), what="the file to be read")
+        st = app.status()["model"]
+        assert st["contextMax"] == 131_072 and st["contextSize"] == 8192
+        assert next(m for m in await app.models() if m["id"] == CACHE)["contextMax"] == 131_072
+        assert "Choose 16K or more with the Context button" in app._no_room(CACHE, 8192)
+        with pytest.raises(UserError, match="at most 131,072 tokens"):
+            await app.set_model_context(CACHE, 262_144)
+        res = await app.set_model_context(CACHE, 16_384)
+        assert res["model"]["settings"]["contextSize"] == 16_384 and read_presets(app)[CACHE].get("c") == "16384"
+
+    # A file that can't be read: not known, so nothing is refused, and llama.cpp's number isn't taken for it.
+    app._trained.clear()
+    monkeypatch.setattr(models_mod, "hf_cache_context", lambda mid, cache_dir=None: 0)
+    assert not next(m for m in await app.models() if m["id"] == CACHE)["contextMax"] and app._context_max(CACHE) == 0
+    assert (await app.set_model_context(CACHE, 32_768))["model"]["settings"]["contextSize"] == 32_768
+    # A model on another machine: that machine knows, this one doesn't.
+    pc = await make_app(router=True)
+    await with_mac(pc, ns)
+    remote = engines.remote_id(CACHE, MAC_ID)
+    entry = next(m for m in await pc.app.models() if m["id"] == remote)
+    assert "contextMax" not in entry and pc.app._context_max(remote) == 0
+    assert "Choose 16K or more for it on Mac mini (Settings → Models)." in pc.app._no_room(remote, 8192)
+
+
 async def test_the_models_on_another_machine_are_listed_with_its_name(make_app) -> None:
     from oracle import engines
 
