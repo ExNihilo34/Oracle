@@ -20,6 +20,12 @@ test('an unloaded model says so, and that sending loads it', () => {
   assert.match(MODEL_LINE_TEXT.unloaded, /loads when you send/);
 });
 
+test('a model that Oracle had to unload says why', () => {
+  const message = 'MacBook Air stopped lending its memory to Gemma, so the model was unloaded.';
+  assert.deepEqual(modelLine(st({ ...gemma('unloaded'), message })), { kind: 'unloaded', message });
+  assert.deepEqual(modelLine(st({ ...gemma('unloaded'), message: '' })), { kind: 'unloaded' });
+});
+
 test('a model llama.cpp unloaded while idle ("sleeping") counts as unloaded too', () => {
   assert.equal(modelLine(st(gemma('sleeping'))).kind, 'idle');
   assert.equal(modelIdle('idle'), true);

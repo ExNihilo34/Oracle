@@ -208,17 +208,17 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
 
   let statusKey = '';
   // The model isn't in memory, or llama.cpp isn't running: a hollow dot (an alert when stopped) and words.
-  function idleLine(kind) {
+  function idleLine(kind, words = '') {
     const alert = kind === 'stopped' || kind === 'waiting';
-    return h('span', { class: `status-idle${alert ? ' is-error' : ''}` },
+    return h('span', { class: `status-idle${alert ? ' is-error' : ''}${words ? ' has-reason' : ''}` },
       alert ? icon('alert', 14) : h('span', { class: 'idle-dot', 'aria-hidden': 'true' }),
-      h('span', { class: 'status-text' }, MODEL_LINE_TEXT[kind]));
+      h('span', { class: 'status-text' }, words || MODEL_LINE_TEXT[kind]));
   }
   function renderStatus() {
     const m = modelInfo();
     const conn = state.connection;
     const line = modelLine(state.status);
-    let key = line.kind === 'none' ? 'none' : line.kind ? `${line.kind}:${m.id}:${m.name}` : '';
+    let key = line.kind === 'none' ? 'none' : line.kind ? `${line.kind}:${m.id}:${m.name}:${line.message || ''}` : '';
     if (screenRunning()) key = 'screen';
     if (conn === 'offline' || conn === 'reconnecting') key = '';
     if (key !== statusKey) {
@@ -241,7 +241,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
         // "Load now": the model starts loading before the message is written, so the reply comes sooner.
         const load = h('button', { type: 'button', class: 'link-btn' }, 'Load now');
         load.addEventListener('click', () => { const cur = modelInfo(); if (cur.id) selectModel({ id: cur.id, name: cur.name, vision: cur.vision }, { quiet: true }); });
-        statusEl.append(idleLine('unloaded'), load);
+        statusEl.append(idleLine('unloaded', line.message), load);
       } else if (key.startsWith('idle') || key.startsWith('starting')) {
         statusEl.append(idleLine(line.kind));
       } else if (key.startsWith('stopped') || key.startsWith('waiting')) {

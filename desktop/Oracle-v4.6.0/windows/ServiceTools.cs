@@ -221,7 +221,8 @@ internal sealed class ServiceTools : UserControl, IDisposable
         var model = value?.Current;
         headline.Text = model?.Name ?? (value == null ? "Service unavailable" : "Choose a model");
         subtitle.Text = model == null ? "" : $"{model.Destination}   ·   {model.State}";
-        facts.Text = model?.Details ?? "The Oracle service shares its selected model across chats.";
+        facts.Text = model == null ? "The Oracle service shares its selected model across chats."
+            : model.Reason.Length > 0 ? model.Reason + "\n" + model.Details : model.Details;
         web.IsChecked = value?.Web == true;
         screen.IsChecked = value?.ScreenEnabled == true;
         checks.Children.Clear();

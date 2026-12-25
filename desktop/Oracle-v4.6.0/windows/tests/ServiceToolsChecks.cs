@@ -202,6 +202,15 @@ static partial class Tests
         string linked = status.Replace("\"model\":{\"id\"", "\"sync\":{\"state\":\"linked\"},\"model\":{\"id\"");
         listing = CurrentModel(model => model["where"] = new JsonObject { ["name"] = "Home" });
         var unlinked = (await api.Load(ct)).Current!;
+        var (keptList, keptLive) = (listing, live);
+        const string gone = "MacBook Air stopped lending its memory to Qwen 4, so the model was unloaded. " +
+            "It loads again when MacBook Air is back or with your next message.";
+        listing = original;
+        live = status.Replace("\"state\":\"loaded\"", $"\"state\":\"unloaded\",\"message\":\"{gone}\"");
+        Verify((await api.Load(ct)).Current is { State: "unloaded" } away && away.Reason == gone, "why the model was unloaded");
+        live = status.Replace("\"state\":\"loaded\"", $"\"state\":\"loaded\",\"message\":\"{gone}\"");
+        Verify((await api.Load(ct)).Current!.Reason == "", "a loaded model needs no reason");
+        (listing, live) = (keptList, keptLive);
         live = linked;
         await Reject<Notice>(() => api.VerifyDestination(unlinked, ct), "storage link changed for unchanged inference machine");
         listing = CurrentModel(model => model["where"] = null);

@@ -1024,6 +1024,9 @@ final class AppModel {
             return StatusSummary(text: "\(name) didn't load", tone: .problem)
         case "downloading":
             return StatusSummary(text: "Downloading \(name)", tone: .busy)
+        case "unloaded" where !model.message.isEmpty:
+            // Oracle had to unload it: a machine stopped lending its memory (Oracle 3.8.1).
+            return StatusSummary(text: "\(name) was unloaded", tone: .idle)
         case "unloaded", "sleeping":
             return StatusSummary(text: name, tone: .idle, isQuiet: true)
         default:

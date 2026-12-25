@@ -13,6 +13,8 @@ internal sealed record ServiceModel(string Id, string Name, string Destination, 
     bool? Tools, int Context, int Maximum, bool Usable, bool Remote, string Quant)
 {
     internal ServiceRoute Route { get; init; } = new("folder", "", "", false, "");
+    // Why Oracle had to unload it or couldn't load it, such as a machine that stopped lending its memory.
+    internal string Reason { get; init; } = "";
     internal bool SameDestination(ServiceModel other) =>
         Id == other.Id && Name == other.Name && Remote == other.Remote &&
         Destination == other.Destination && Route == other.Route;
@@ -261,7 +263,8 @@ internal sealed class ServiceToolsApi : IDisposable
             Count(live, "contextSize"), Math.Max(Count(live, "contextMax"), Count(entry, "contextMax")),
             usable, remote || pooled || linked, Label(entry, "quant", 32))
         {
-            Route = new(source, Label(machine, "id", 512), helpers, linked, Label(sync, "id", 512))
+            Route = new(source, Label(machine, "id", 512), helpers, linked, Label(sync, "id", 512)),
+            Reason = state is "unloaded" or "failed" ? Label(live, "message", 600) : ""
         };
     }
 

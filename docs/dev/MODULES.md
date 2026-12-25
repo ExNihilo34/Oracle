@@ -726,6 +726,11 @@ relay (`router_port`, `router_key`) to the other machine's llama-server (the "ro
 3.0: `live` (set by App: this machine's monitor reading) answers signed `/cluster/live`;
 `live_all()` asks every paired machine at once (`HelperLink.live()`, kept 1 s; states ok, offline,
 paused, old, failed).
+3.8.1: a lender that goes away: `relay(..., lost)` tells the end of a tunnel by the other machine from one
+by this machine's own program, `_notice_silence` (TCP keepalive, about 50 s) finds one that went without a
+word, `HelperLink._lost` -> `Cluster.on_lost(helper)` -> `App._lender_lost`: unload what used it, say why
+(`Status.model.message`), load it again when `_lender_back` twice in a row, at most `LOSSES_MAX` times in
+`LOSSES_SECONDS`. A load of it waits `LENDER_WAIT_SECONDS` for that machine first.
 3.1: `lenders()` (each ready helper as a `split.Lender`, from `HelperLink.lender()`), a second
 relay per link (`gpu_port`: the helper's graphics cards alone, `tunnel_open(only="gpu")`,
 `Cluster.rpc_gpu` / `rpc_gpu_devices()` there), and the connection check (`connect_ms`,

@@ -4,6 +4,7 @@ tunnel, searching the network, machines.json, and when a model runs across the m
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import itertools
 import json
@@ -14,6 +15,7 @@ import stat
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
@@ -659,6 +661,100 @@ async def test_a_model_reaches_the_other_machine_through_the_sealed_tunnel(machi
     await wait_for(lambda: not mac.cluster.used_by())
     await other.poll()
     assert other.view(TAG)["state"] == "ready"
+
+
+async def lent_tunnel(machine, tmp_path: Path, monkeypatch) -> SimpleNamespace:
+    """A model on one machine talks through the tunnel to the memory of the other (an echo here)."""
+    held: list[asyncio.StreamWriter] = []
+
+    async def echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        held.append(writer)
+        with contextlib.suppress(ConnectionError, OSError):
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+        writer.close()
+
+    rpc = await asyncio.start_server(echo, "127.0.0.1", 0)
+    folder = tmp_path / "build"
+    folder.mkdir()
+    for name in ("rpc-server", "rpc-server.exe"):
+        (folder / name).write_bytes(b"")
+        (folder / name).chmod(0o755)
+    mac = await machine("MacBook Air", lend=True, rpc_folder=folder)
+    pc = await machine("Mac mini")
+
+    async def ensure(*_args: Any, **_kw: Any) -> int:
+        return rpc.sockets[0].getsockname()[1]
+
+    monkeypatch.setattr(mac.cluster.rpc, "ensure", ensure)
+    await pair(pc, mac)
+    lost: list[str] = []
+    pc.cluster.on_lost = lambda helper: lost.append(helper.name)
+    reader, writer = await asyncio.open_connection("127.0.0.1", pc.cluster.links[mac.id].relay_port)
+    writer.write(b"hello")
+    await writer.drain()
+    assert await asyncio.wait_for(reader.readexactly(5), 10) == b"hello"
+    return SimpleNamespace(mac=mac, pc=pc, lost=lost, reader=reader, writer=writer, held=held, rpc=rpc)
+
+
+async def test_a_loan_that_the_lender_ends_is_noticed_at_once(machine, tmp_path, monkeypatch) -> None:
+    t = await lent_tunnel(machine, tmp_path, monkeypatch)
+    t.held[0].close()  # its rpc-server ended (or that Oracle did, to update itself)
+    await wait_for(lambda: t.lost == ["MacBook Air"], 5)
+    assert await asyncio.wait_for(t.reader.read(), 5) == b""
+    t.writer.close()
+    await wait_for(lambda: not t.pc.cluster.links[t.mac.id].tunnels)
+    assert t.lost == ["MacBook Air"]
+    t.rpc.close()
+
+
+async def test_a_loan_whose_connection_is_cut_is_noticed_too(machine, tmp_path, monkeypatch) -> None:
+    t = await lent_tunnel(machine, tmp_path, monkeypatch)
+    await t.mac.cluster.stop()  # (no goodbye: like a cable that is pulled out)
+    await wait_for(lambda: t.lost == ["MacBook Air"], 5)
+    t.writer.close()
+    t.rpc.close()
+
+
+async def test_a_model_that_is_unloaded_here_is_no_lost_loan(machine, tmp_path, monkeypatch) -> None:
+    t = await lent_tunnel(machine, tmp_path, monkeypatch)
+    t.writer.close()
+    await wait_for(lambda: not t.pc.cluster.links[t.mac.id].tunnels and not t.mac.cluster.used_by())
+    assert t.lost == []
+    t.rpc.close()
+
+
+async def test_what_was_changed_on_the_way_ends_the_loan_once() -> None:
+    ends: list[int] = []
+    key = os.urandom(32)
+
+    async def pipe() -> tuple[tuple[Any, Any], tuple[Any, Any], Any]:
+        got: asyncio.Future = asyncio.get_running_loop().create_future()
+        server = await asyncio.start_server(lambda r, w: got.set_result((r, w)), "127.0.0.1", 0)
+        return await asyncio.open_connection(*server.sockets[0].getsockname()[:2]), await got, server
+
+    near, plain, s1 = await pipe()
+    sealed, far, s2 = await pipe()
+    task = asyncio.ensure_future(c.relay(plain, sealed, c.Sealer(key, key), c.Sealer(key, key), lambda: ends.append(1)))
+    chunk = bytearray(c.Sealer(key, key).seal(b"x" * 100))
+    chunk[-1] ^= 1
+    far[1].write(bytes(chunk))
+    await asyncio.wait_for(task, 5)
+    assert ends == [1] and await near[0].read() == b""
+    for writer in (near[1], far[1]):
+        writer.close()
+    s1.close()
+    s2.close()
+
+
+def test_a_tunnel_asks_whether_the_other_machine_is_still_there() -> None:
+    with socket.socket() as sock:
+        c._notice_silence(SimpleNamespace(get_extra_info=lambda _name: sock))
+        assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+        if hasattr(socket, "TCP_KEEPIDLE"):
+            assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE) == c.KEEPALIVE[0]
+    c._notice_silence(SimpleNamespace(get_extra_info=lambda _name: None))
 
 
 async def test_strangers_cannot_open_the_tunnel(machine) -> None:

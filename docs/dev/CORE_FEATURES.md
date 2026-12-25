@@ -52,5 +52,9 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
    vectors. Test that fails when a button is missing: `desktop/*/windows/tests/Layout/VoiceWorkflow.cs`. On a
    PC with Oracle: `Layout.csproj -- --voice-live` (real voice in, text out, no sound) and `--devices`.
 
+When the lending machine goes away (it stops lending, sleeps, updates itself or the cable is pulled out),
+the model that used it is unloaded at once, every app says why, and it loads again by itself when that machine
+is back or with the next message (`App._lender_lost`, `_wait_for_lender`; `relay(..., lost)` in
+`oracle/cluster.py`). It must never stay "ready" when it can't answer.
 A lending machine that is joined by a cable (Thunderbolt) is used over the cable: `take_quicker_way` in
 `oracle/cluster.py`, test `test_a_cable_is_taken_when_it_is_quicker_than_wifi_and_the_machine_proves_itself`.
