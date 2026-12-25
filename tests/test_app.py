@@ -2813,7 +2813,8 @@ async def test_the_most_a_downloaded_model_takes_comes_from_its_file(make_app, t
     async with watching(app):
         await app.select_model(CACHE)
         await loaded_in_oracle_and_llama(ns, CACHE)
-        await wait_for(lambda: app.status()["model"].get("contextMax"), what="the file to be read")
+        # (both come in the background: the most from the file, today's size from the model itself)
+        await wait_for(lambda: {"contextMax", "contextSize"} <= app.status()["model"].keys(), what="both context sizes")
         st = app.status()["model"]
         assert st["contextMax"] == 131_072 and st["contextSize"] == 8192
         assert next(m for m in await app.models() if m["id"] == CACHE)["contextMax"] == 131_072
