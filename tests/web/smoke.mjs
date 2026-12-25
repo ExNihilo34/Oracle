@@ -467,7 +467,17 @@ async function desktopApp(browser, base) {
     await page.locator('.composer .model-btn').click();
     await page.locator('.model-picker .mp-row').first().waitFor();
     await shot(page, P, 'model-picker');
-    await page.locator('.model-picker .mp-row', { hasText: 'Llama 3.3 8B' }).click();
+    // News of the PC that changes nothing in the list, while the button is held down: the row
+    // stays, or the click would be lost.
+    const pick = page.locator('.model-picker .mp-row', { hasText: 'Llama 3.3 8B' });
+    await pick.hover();
+    await page.mouse.down();
+    const { features } = await page.evaluate(() => fetch('/api/status').then((r) => r.json()));
+    for (let i = 0; i < 2; i++) {
+      await postJSON(base, `/__preview/features?list=${features.join(',')}`);
+      await page.waitForTimeout(300);
+    }
+    await page.mouse.up();
     await page.locator('.composer-status', { hasText: /Loading/ }).waitFor({ timeout: 3000 });
     await page.locator('.model-btn-ring:not([hidden])').waitFor({ timeout: 3000 });
     await page.waitForTimeout(600);

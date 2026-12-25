@@ -144,27 +144,28 @@ export function openModelPicker(anchor, { placement = 'top-end' } = {}) {
   content.addEventListener('keydown', (e) => menuKeys(e, content));
 
   let focusedOnce = false;
+  let shown = ''; // what the list was last drawn from
   function render() {
     const focusedId = document.activeElement?.dataset?.modelId;
     const cur = state.status?.model || {};
     const models = state.models?.models;
-    list.replaceChildren();
+    const rows = h('div');
     if (!models) {
-      for (let i = 0; i < 3; i++) list.appendChild(h('div', { class: 'mp-row is-skeleton', 'aria-hidden': 'true' }, h('div', { class: 'mp-text' }, h('div', { class: 'skeleton-line', style: { width: `${60 - i * 10}%` } }), h('div', { class: 'skeleton-line', style: { width: '40%', marginTop: '8px', height: '8px' } }))));
+      for (let i = 0; i < 3; i++) rows.appendChild(h('div', { class: 'mp-row is-skeleton', 'aria-hidden': 'true' }, h('div', { class: 'mp-text' }, h('div', { class: 'skeleton-line', style: { width: `${60 - i * 10}%` } }), h('div', { class: 'skeleton-line', style: { width: '40%', marginTop: '8px', height: '8px' } }))));
     } else if (!models.length && serverProblem(state.status)) {
       // (Its downloads and the other machines' models are listed by llama.cpp: they aren't gone.)
       const why = h('button', { type: 'button', class: 'link-btn' }, 'See why');
       why.addEventListener('click', () => { closePopover(); navigate('#/settings/engine'); });
-      list.appendChild(h('div', { class: 'mp-empty' }, MODELS_HIDDEN_TEXT, ' ', why));
+      rows.appendChild(h('div', { class: 'mp-empty' }, MODELS_HIDDEN_TEXT, ' ', why));
     } else if (!models.length) {
-      list.appendChild(h('div', { class: 'mp-empty' }, 'No models on this PC yet.', h('br'),
+      rows.appendChild(h('div', { class: 'mp-empty' }, 'No models on this PC yet.', h('br'),
         onPC(state.auth) ? 'Use “Get more models…” to download one, or add the folder your models are in under Settings → Models.' : 'Use “Get more models…” to download one.'));
     } else {
       const groups = modelsByMachine(models);
       // Headings only once another machine's models are in the list (Settings → Machines).
       const headed = groups.length > 1;
       for (const g of groups) {
-        if (headed && g.models.length) list.appendChild(h('div', { class: 'menu-heading mp-heading', role: 'presentation' }, g.machine ? g.machine.name : `This ${onMac() ? 'Mac' : 'PC'}`));
+        if (headed && g.models.length) rows.appendChild(h('div', { class: 'menu-heading mp-heading', role: 'presentation' }, g.machine ? g.machine.name : `This ${onMac() ? 'Mac' : 'PC'}`));
         for (const m of g.models) {
           const isCurrent = m.id === cur.id;
           const loading = isCurrent ? cur.state === 'loading' : m.state === 'loading';
@@ -186,14 +187,20 @@ export function openModelPicker(anchor, { placement = 'top-end' } = {}) {
           row.addEventListener('click', () => {
             if (blocked) return;
             closePopover();
-            if (!isCurrent || failed || cur.state === 'unloaded') selectModel(m);
+            const now = state.status?.model || {};
+            if (m.id !== now.id || now.state === 'failed' || now.state === 'unloaded') selectModel(m);
           });
-          list.appendChild(row);
+          rows.appendChild(row);
         }
       }
     }
     unload.disabled = !(cur.id && (cur.state === 'loaded' || cur.state === 'loading' || cur.state === 'sleeping'));
     reload.disabled = !(cur.id && (cur.state === 'loaded' || cur.state === 'sleeping' || cur.state === 'failed'));
+    // News of the PC comes every few seconds and mostly changes nothing here. The rows then stay:
+    // a click whose press and release came before and after new rows would be lost.
+    if (rows.innerHTML === shown) return;
+    shown = rows.innerHTML;
+    list.replaceChildren(...rows.childNodes);
     if (focusedId) list.querySelector(`[data-model-id="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll: true });
     else if (!focusedOnce && models) {
       focusedOnce = true;
