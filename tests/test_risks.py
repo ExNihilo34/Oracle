@@ -73,9 +73,44 @@ crontab -l
 reg query HKLM\Software
 schtasks /query
 nvidia-smi
+$py = "C:\Python312\python.exe"; & $py app.py
+& "C:\Program Files\nodejs\node.exe" app.js
+$x = 'a' + 'b'; Write-Host $x
+python -c "import json; print(json.load(open('a.json'))['x'])"
+node -e "console.log(1)"
+npm run build > build.log 2>&1
+echo a >> notes.txt
+make > /dev/null
+eval "$(brew shellenv)"
+git config --global --list
+git config user.name x
+docker compose logs
+aws s3 ls
+tailscale status
+python /srv/oracle/run.py
 '''
 
 RISKY = r'''
+delete|python -c "import shutil; shutil.rmtree('x')"
+delete|node -e "require('fs').rmSync('x', {recursive: true})"
+delete|> notes.txt
+delete|cat /dev/null > notes.txt
+delete|aws s3 rm s3://b --recursive
+delete|gcloud compute instances delete x
+delete|rclone purge remote:x
+unreadable|$x = 'Remove-' + 'Item'; & $x notes
+unreadable|& ('Rem' + 'ove-Item') notes
+unreadable|eval "$CMD"
+stops|docker stop web
+stops|pm2 delete all
+stops|node -e "process.kill(4120)"
+sends|python3 -c "import smtplib"
+system|tailscale down
+system|git config --global core.sshCommand x
+oracle|"C:\Program Files\Oracle\Oracle.exe" --quit
+oracle|/Applications/Oracle.app/Contents/MacOS/Oracle --quit
+controls|xdotool key ctrl+c
+controls|python -c "import pyautogui; pyautogui.click(1, 2)"
 delete|rm -rf build
 delete|rm notes.txt
 delete|/bin/rm notes.txt

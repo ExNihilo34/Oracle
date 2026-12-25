@@ -44,6 +44,7 @@ WHY = {
     "oracle": "it changes Oracle itself",
     "sensitive": "the window is a sensitive one",
     "types": "it types something that looks like a command",
+    "controls": "it uses the mouse and keyboard by itself",
 }
 UNKNOWN = "Oracle can't tell what it does"
 # Asked about in every mode, also when the person chose not to be asked: only they decide these.
@@ -191,9 +192,9 @@ _RULES: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
         re.compile(_AT + r"(?:mshta|bitsadmin|regsvr32|rundll32)" + _END, re.I),
         re.compile(r"\bcertutil\b[^\n]*-urlcache|\bmsiexec\b[^\n]*https?:", re.I))),
     ("unreadable", (
-        re.compile(r"\b(?:powershell|pwsh)\b[^\n]*\s-e(?:nc?|nco\w*)?\s+[\"']?[a-z0-9+/=]{16,}", re.I),
+        re.compile(r"\b(?:powershell|pwsh)\b[^\n]*\s-e(?:nc?|nco\w*)?\s+[\"']?[a-z0-9+/=]{8,}", re.I),
         re.compile(r"\bfrombase64string\b|\bbase64\s+(?:-d|--decode)\b[^\n]*\||\bcertutil\b[^\n]*-decode|\bxxd\s+-r\b", re.I),
-        re.compile(_AT + r"(?:iex|invoke-expression)" + _END, re.I))),
+        re.compile(_AT + r"(?:iex|invoke-expression)" + _END + r"|" + _AT + r"eval\s+[\"']?\$\{?\w", re.I))),
     ("delete", (
         re.compile(_AT + r"(?:rm|rmdir|rd|del|erase|unlink|shred|srm|remove-item|ri|rimraf|truncate|clear-content|"
                    r"clear-recyclebin)" + _END, re.I),
@@ -205,7 +206,12 @@ _RULES: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
         re.compile(r"\bdocker\b[^\n;&|]*\s(?:rm|rmi|prune|down\s[^\n;&|]*(?:-v\b|--volumes))\b|\b(?:kubectl|helm)\s+(?:delete|uninstall)\b|"
                    r"\bterraform\s+destroy\b|\b(?:tmutil|vssadmin|wbadmin)\s+delete", re.I),
         re.compile(r"\bdrop\s+(?:table|database|schema|collection)\b|\bdelete\s+from\s+\w|\btruncate\s+table\b", re.I),
-        re.compile(r"\]::delete\(|\bfs\.(?:rm|unlink|rmdir)(?:sync)?\b", re.I))),
+        re.compile(r"\baws\b[^\n;&|]*\s(?:rm|rb|delete-\S+|terminate-\S+)(?=\s|$)|\b(?:gcloud|gsutil|az|rclone|doctl|heroku|flyctl|fly|"
+                   r"vercel|netlify|wrangler|supabase|railway)\b[^\n;&|]*\s(?:rm|rb|delete|deletefile|destroy|purge|remove)(?=\s|$)", re.I),
+        re.compile(r"\]::delete\(|\bfs(?:\.promises)?\.(?:rm|unlink|rmdir)(?:sync)?\b|\b(?:rm|unlink|rmdir)sync\(|\brmtree\b|\bfileutils\.rm|"
+                   r"\bfile\.(?:delete|unlink)\b", re.I),
+        # ("> file" with nothing before it empties the file.)
+        re.compile(r"(?:^|[\n;&|])[ \t]*(?::|true|\$null|cat\s+/dev/null|type\s+nul)?[ \t]*>[ \t]*(?![>&]|/dev/null|nul\b|\$null)\S", re.I))),
     ("system", (
         re.compile(_AT + r"(?:sudo|su|doas|runas|gsudo|diskpart|fdisk|parted|mkfs\S*|shutdown|reboot|halt|poweroff|logoff|"
                    r"restart-computer|stop-computer|bcdedit|regedit|takeown|chown|csrutil|spctl|nvram|visudo|passwd|useradd|usermod|"
@@ -223,10 +229,13 @@ _RULES: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
                    r"windowsoptionalfeature|netadapter\w*|partition|volume|disk)\b|\b(?:clear|initialize|format)-(?:disk|volume)\b|"
                    r"-verb\s+[\"']?runas\b|\b(?:set|new|remove|rename)-item(?:property)?\b[^\n]*\bhk(?:lm|cu|cr|ey_)|"
                    r"\bwinreg\.(?:setvalue|createkey|deletekey|deletevalue)", re.I),
+        re.compile(r"\btailscale(?:\.exe)?\s+(?:up|down|set|login|logout|switch)\b|"
+                   r"\bgit\s+config\s+--(?:global|system)\s+(?!-)\S+\s+\S", re.I),
         re.compile(_WRITES + r"[^\n;&|]*" + _PLACES, re.I))),
     ("stops", (
         re.compile(_AT + r"(?:taskkill|tskill|pkill|killall|stop-process|spps)" + _END, re.I),
-        re.compile(_AT + r"kill\s+(?:-|\d|\$|%|\()|\bos\.kill(?:pg)?\(", re.I))),
+        re.compile(_AT + r"kill\s+(?:-|\d|\$|%|\()|\bos\.kill(?:pg)?\(|\bprocess\.kill\(", re.I),
+        re.compile(r"\bpm2\s+(?:stop|delete|del|kill)\b|\bdocker\b[^\n;&|]*\s(?:stop|kill)\b", re.I))),
     ("sends", (
         re.compile(r"\bwget\b[^\n]*\s--(?:post-|body-|method[= ](?!get|head))", re.I),
         re.compile(_AT + r"(?:scp|sftp|ftp|tftp|rclone|croc|wormhole|nc|ncat|netcat|telnet|sendmail|mailx?|mutt|msmtp|"
@@ -244,8 +253,16 @@ _RULES: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
         re.compile(_AT + r"(?:ssh|psexec(?:64)?|winrs|mosh|enter-pssession|new-pssession)" + _END, re.I),
         re.compile(r"\binvoke-command\b[^\n]*-computername", re.I))),
     ("oracle", (
-        re.compile(r"/api/(?:approvals|settings)\b|\bapprovalmode\b|\balwaysask\b|\boracle[/\\][^\n\"']*config\.json|:8484\b", re.I),)),
+        re.compile(r"/api/(?:approvals|settings)\b|\bapprovalmode\b|\balwaysask\b|\boracle[/\\][^\n\"']*config\.json|:8484\b|"
+                   r"[/\\]oracle(?:\.exe)?[\"']?\s+--\w", re.I),)),
+    ("controls", (
+        re.compile(r"\b(?:xdotool|ydotool|cliclick|autohotkey\w*|sendkeys|pyautogui|pynput|sendinput|nircmd)\b", re.I),)),
 )
+
+# A program's name put together from pieces, and then run.
+_COMPUTED = re.compile(r"(?:^|[\n;|{(=])\s*&\s*(?:\$|\()", re.I)
+_PIECES = re.compile(r"[\"']\s*\+\s*[\"'(\[$]|\[char\b|\s-join\b|[\"']\s*-f\s|\s-replace\b", re.I)
+_INLINE_PYTHON = re.compile(r"\b(?:python[\d.]*|py)(?:\.exe)?[\"']?\s+(?:-\S+\s+)*(?:-c\b|-\s*<<|<<)", re.I)
 
 _CURL = re.compile(r"\bcurl(?:\.exe)?\b([^\n;|]*)", re.I)
 # (Case counts: -d sends, -D doesn't.)
@@ -318,8 +335,12 @@ def _shell(text: str) -> str:
             return risk
         if risk == "fetched" and _runs_a_download(text):
             return risk
+        if risk == "unreadable" and _COMPUTED.search(text) and _PIECES.search(text):
+            return risk
         if risk == "stops" and _sends_with_curl(text):
             return "sends"
+    if _INLINE_PYTHON.search(text):
+        return next((risk for risk, pattern in _PYTHON_RULES if pattern.search(text)), "")
     return ""
 
 
@@ -438,7 +459,7 @@ def command(text: str, folder_: str = "", *, listed: Sequence[str] = (), read: b
 # Programs
 # ---------------------------------------------------------------------------
 
-_NODE_RISK = re.compile(r"\bfs(?:\.promises)?\.(?:rm|unlink|rmdir)(?:Sync)?\(|\brimraf\b")
+_NODE_RISK = re.compile(r"\bfs(?:\.promises)?\.(?:rm|unlink|rmdir)(?:Sync)?\(|\b(?:rm|unlink|rmdir)Sync\(|\brimraf\b")
 _PYTHON_RULES = (
     ("secret", re.compile(r"\bkeyring\b|\.ssh\b|\bid_(?:rsa|ed25519)\b|[\"'/\\]\.env[\"']|\bos\.environ(?:\.(?:items|copy|keys)\b|\)|\s*$)|"
                           r"\bdict\(os\.environ|login data|win32crypt|CryptUnprotectData", re.I | re.M)),
@@ -448,6 +469,7 @@ _PYTHON_RULES = (
                           r"\bfrom\s+os\s+import\s+[^\n]*\b(?:remove|unlink|rmdir)\b|\bdrop\s+table\b|\bdelete\s+from\s+\w", re.I)),
     ("system", re.compile(r"\bwinreg\.(?:SetValue|CreateKey|DeleteKey|DeleteValue)|\bctypes\.windll\b[^\n]*(?:ExitWindows|ShellExecute)")),
     ("stops", re.compile(r"\bos\.kill(?:pg)?\(|\bpsutil\b[\s\S]*\.(?:kill|terminate)\(")),
+    ("controls", re.compile(r"\bpyautogui\b|\bpynput\b|\bSendInput\b")),
     ("sends", re.compile(r"\bsmtplib\b|\bftplib\b|\bparamiko\b|\btelnetlib\b|discord(?:app)?\.com/api/webhooks|hooks\.slack\.com")),
 )
 _POSTS = re.compile(r"\b(?:requests|httpx|session|client|aiohttp)\.(?:post|put|patch|delete)\(([^\n]*)|\bmethod\s*=\s*[\"'](?:POST|PUT|PATCH|DELETE)")
