@@ -105,9 +105,10 @@ internal sealed partial class OracleChats
                         if (string.IsNullOrEmpty(fragment)) continue;
                         buffer.Append(fragment);
                         break;
-                    case "step" or "done" or "error":
+                    // Another device can add or take back a waiting message.
+                    case "step" or "done" or "error" or "queue":
                         return PreviewResult.ReadNow;
-                    case "queue" or "council" or "councilText" when started:
+                    case "council" or "councilText" when started:
                         continue;
                     default: return PreviewResult.Interrupted;
                 }

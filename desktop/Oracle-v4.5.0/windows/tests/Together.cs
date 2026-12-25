@@ -1,0 +1,75 @@
+using System.Text.Json;
+using OracleWindows;
+
+static partial class Tests
+{
+    // The Windows app's own service client, driven line by line by test_together.py against real
+    // temporary Oracle services. One command per line: a JSON array. One JSON answer per line.
+    static async Task Together(int port)
+    {
+        if (!Console.IsInputRedirected || port == OracleService.DefaultPort)
+            throw new InvalidOperationException("Use the isolated service test.");
+        var service = new OracleService(port);
+        using var chats = new OracleChats(service);
+        using var tools = new ServiceToolsApi(service);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var token = limit.Token;
+        Task<OracleChat>? sending = null;
+        var previews = new List<string>();
+
+        async Task<object?> Do(string[] line)
+        {
+            string id = line.Length > 1 ? line[1] : "";
+            switch (line[0])
+            {
+                case "probe": return await service.Probe(token);
+                case "titles": return (await chats.Chats(token)).Select(c => c.Title).ToArray();
+                case "create": return (await chats.CreateChat("", token)).Id;
+                case "mode":
+                    var state = await tools.Load(token);
+                    return new { state.Approvals, Model = state.Current?.Id ?? "", state.Linked };
+                case "auto": return await tools.SetApprovals(id == "on", token);
+                case "send":
+                    previews.Clear();
+                    var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    sending = chats.Send(id, line[2], false, false, _ => accepted.TrySetResult(), token, null, null, null, null, previews.Add);
+                    if (await Task.WhenAny(accepted.Task, sending) == sending) await sending;
+                    return true;
+                case "sent":
+                    var done = await sending!;
+                    return new { done.Turns[^1].Text, done.Pending, done.Status, Previews = previews.Count };
+                case "wait": // until something needs the person, or the reply is complete
+                    while (true)
+                    {
+                        var now = await chats.Chat(id, token);
+                        if (now.NeedsApproval || !now.Pending)
+                            return new { now.NeedsApproval, Can = now.Approval?.CanAllow, All = now.Approval?.CanAllowReply,
+                                now.Approval?.Detail, now.Approval?.Why, now.Approval?.Question, now.Status };
+                        await Task.Delay(40, token);
+                    }
+                case "answer":
+                    var asked = (await chats.Chat(id, token)).Approval ?? throw new Notice("Nothing is waiting.");
+                    await chats.Answer(asked, line[2] != "deny", token, line[2] == "allow-all");
+                    return true;
+                case "queue": return await chats.Queue(id, line[2], null, token);
+                case "waiting": return (await chats.Chat(id, token)).Waiting;
+                case "take-back": return await chats.TakeBack(id, (await chats.Chat(id, token)).Waiting[0], token);
+                case "send-waiting": await chats.SendWaiting(id, (await chats.Chat(id, token)).Waiting[0], token); return true;
+                case "stop": await chats.Stop(id, token); return true;
+                case "read":
+                    var chat = await chats.Chat(id, token);
+                    return new { chat.Pending, chat.Folders, Texts = chat.Turns.Select(t => t.Role + ": " + t.Text).ToArray(),
+                        Auto = chat.Turns[^1].Activity?.Steps.Count(s => s.Auto) ?? 0 };
+                default: throw new InvalidOperationException("Unknown command.");
+            }
+        }
+
+        while (await Console.In.ReadLineAsync(token) is { Length: > 0 } line)
+        {
+            string answer;
+            try { answer = JsonSerializer.Serialize(new { ok = await Do(JsonSerializer.Deserialize<string[]>(line)!) }); }
+            catch (Notice refused) { answer = JsonSerializer.Serialize(new { refused = refused.Message }); }
+            Console.WriteLine(answer);
+        }
+    }
+}

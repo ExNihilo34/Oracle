@@ -20,6 +20,8 @@ internal sealed record OracleChat(string Id, string Title, string ProjectId, Tur
     public string ToolStatus { get; init; } = "";
     public string PendingMessageId { get; init; } = "";
     public string PendingSince { get; init; } = "";
+    public WaitingMessage[] Waiting { get; init; } = [];
+    public int Folders { get; init; }
 }
 
 internal sealed partial class OracleChats : IDisposable
@@ -342,12 +344,19 @@ internal sealed partial class OracleChats : IDisposable
                 "" when writing => "Oracle is writing…",
                 "" when Flag(row, "truncated") => "The reply reached the model’s context limit.",
                 "" => "",
+                // The service writes these for the person: out of memory, no model, a lost machine.
+                var reason when Privacy.Label(reason, 600) => reason,
                 _ => "Oracle couldn’t finish this reply. Check the selected service model."
             };
         }
         if (answer != null && !matched) throw new Notice(Changed);
         var chat = new OracleChat(id, Label(root, "title", 500, "New chat"), ProjectId(root), turns.ToArray(),
-            tools && Flag(settings, "web"), tools && Flag(settings, "screen"), pending, status);
+            tools && Flag(settings, "web"), tools && Flag(settings, "screen"), pending, status)
+        {
+            Waiting = WaitingIn(root),
+            Folders = root.TryGetProperty("folders", out var folders) && folders.ValueKind == JsonValueKind.Array
+                ? folders.GetArrayLength() : 0
+        };
         string reply = pending ? PendingReply(root, answer) : "";
         // Only a time, for "how long so far". Anything else is ignored where it is used.
         string since = reply == "" ? "" : Rows(root.GetProperty("messages"), 20000).Where(row => Text(row, "id") == reply)
@@ -361,22 +370,29 @@ internal sealed partial class OracleChats : IDisposable
     // The service can start a queued PC message with the same chat permissions
     // immediately after a reply. Reject queued work before any tool change.
     // Tool-only patches preserve updatedAt and the messages already in the chat.
-    sealed record Snapshot(string Project, string Kind, string Updated, int Count, string Last, bool Web, bool Screen);
+    sealed record Snapshot(string Project, string Kind, string Updated, int Count, string Last, bool Web, bool Screen,
+        string Folders = "");
 
-    static Snapshot Ready(JsonElement root, string id)
+    // A message may go to a chat that works in shared folders: every change there still asks, by the
+    // service's own rules. Screen control and moving to a project keep to chats without folders.
+    static Snapshot Ready(JsonElement root, string id, bool folders = false)
     {
         if (Text(root, "id") != id) throw new Notice(Changed);
-        if (root.TryGetProperty("folders", out var folders) && folders.GetArrayLength() != 0)
-            throw new Notice("Chats with work folders are view-only here. Start a new chat to send a message.");
+        string places = "";
+        if (root.TryGetProperty("folders", out var list) && list.GetArrayLength() != 0)
+        {
+            if (!folders) throw new Notice("Use a chat without shared folders for this.");
+            places = string.Join('\n', Rows(list, 100).Select(item => item.GetString()));
+        }
         if (root.TryGetProperty("queue", out var queue) && queue.GetArrayLength() != 0)
-            throw new Notice("This chat has queued messages. Let them finish or clear the queue first.");
+            throw new Notice("A message is waiting in this chat. Send or remove it first.");
         var messages = root.GetProperty("messages");
         if (Flag(root, "generating") || Rows(messages, 20000).Any(row => Flag(row, "pending")))
             throw new Notice("Wait for the current service reply or stop it first.");
         int count = messages.GetArrayLength();
         bool tools = root.TryGetProperty("tools", out var settings);
         return new(ProjectId(root), Text(root, "kind"), Text(root, "updatedAt"), count,
-            count == 0 ? "" : Text(messages[count - 1], "id"), tools && Flag(settings, "web"), tools && Flag(settings, "screen"));
+            count == 0 ? "" : Text(messages[count - 1], "id"), tools && Flag(settings, "web"), tools && Flag(settings, "screen"), places);
     }
 
     // A remote screen can be armed outside Chat.tools. Never let a plain
@@ -431,7 +447,7 @@ internal sealed partial class OracleChats : IDisposable
             var ct = run.Token;
             await ConfirmService(ct);
             var (before, prior) = await Request(HttpMethod.Get, path, null,
-                root => (Ready(root, id), ReadChat(root, id)), ct, MaxChatBytes);
+                root => (Ready(root, id, !screen), ReadChat(root, id)), ct, MaxChatBytes);
             if (screen && before.Kind.Length != 0)
                 throw new Notice("Screen control requires a regular chat. Choose a conversation outside project threads.");
             await CheckTools(id, web, screen, expectedModel, ct);
@@ -440,13 +456,13 @@ internal sealed partial class OracleChats : IDisposable
             if (before != wanted)
             {
                 var changed = await Request(HttpMethod.Patch, path, new { tools = new { web, screen } },
-                    root => Ready(root, id), ct, MaxChatBytes);
+                    root => Ready(root, id, !screen), ct, MaxChatBytes);
                 if (changed != wanted) throw new Notice(Changed);
                 await CheckTools(id, web, screen, expectedModel, ct);
             }
             // A different client can edit or queue work between HTTP requests.
             // Re-read even after a successful PATCH. This is not an atomic lock.
-            var final = await Request(HttpMethod.Get, path, null, root => Ready(root, id), ct, MaxChatBytes);
+            var final = await Request(HttpMethod.Get, path, null, root => Ready(root, id, !screen), ct, MaxChatBytes);
             if (final != wanted) throw new Notice(Changed);
             if (verifyDestination != null) await verifyDestination(ct);
             object body = image == null ? new { content = text } : new { content = text, images = new[] { image } };

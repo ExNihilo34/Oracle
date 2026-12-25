@@ -400,6 +400,23 @@
                                 </StackPanel>
                             </DockPanel>
                         </Border>
+                        <Border x:Name="WaitingBar" Visibility="Collapsed" CornerRadius="12" Background="#17272B" BorderBrush="#31464B"
+                                BorderThickness="1" Padding="12,7,7,7" Margin="0,0,0,9">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="WaitingSend" Click="SendWaitingNow" Content="Send now" FontSize="13" MinHeight="34" Padding="11,4" Margin="3,0"
+                                            AutomationProperties.Name="Send the waiting message now"/>
+                                    <Button x:Name="WaitingEdit" Click="EditWaiting" Content="Edit" FontSize="13" MinHeight="34" Padding="9,4" Style="{StaticResource Quiet}"
+                                            ToolTip="Move this message back to your draft" AutomationProperties.Name="Edit the waiting message"/>
+                                    <Button x:Name="WaitingRemove" Click="RemoveWaiting" Content="Remove" FontSize="13" MinHeight="34" Padding="9,4" Style="{StaticResource Quiet}"
+                                            AutomationProperties.Name="Remove the waiting message"/>
+                                </StackPanel>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock x:Name="WaitingTitle" FontSize="12" Foreground="{StaticResource Soft}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="WaitingText" FontSize="14" Foreground="{StaticResource Ink}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
                         <DockPanel x:Name="Preview" Visibility="Collapsed" Margin="6,0,4,7">
                             <Image x:Name="Thumbnail" Width="56" Height="49" Margin="0,0,10,0"/>
                             <Button DockPanel.Dock="Right" Click="RemoveImage" x:Name="Remove" Content="Remove" Style="{StaticResource Quiet}"/>

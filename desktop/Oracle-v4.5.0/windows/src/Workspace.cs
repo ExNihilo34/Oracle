@@ -52,6 +52,8 @@ internal sealed class Conversation
     [System.Text.Json.Serialization.JsonIgnore] public string EarlierSource { get; set; } = "";
     [System.Text.Json.Serialization.JsonIgnore] public string? ServiceId { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public bool Generating { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] internal WaitingMessage[] Waiting { get; set; } = [];
+    [System.Text.Json.Serialization.JsonIgnore] internal int Folders { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public string ProjectId { get; set; } = "";
     [System.Text.Json.Serialization.JsonIgnore] public string ProjectName { get; set; } = "";
     public Guid Id { get; init; } = Guid.NewGuid();

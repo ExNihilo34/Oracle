@@ -276,7 +276,10 @@ async def _confirm(kit: FolderKit, ctx: ToolContext, question: str, *, tool: str
     if kit.asks.allowed_all(ctx.run_id):
         return None
     ask_id = wf.new_ask_id()
-    fields: dict[str, Any] = {"status": "waiting", "ask": question, "askId": ask_id}
+    # The model may have left out the folder's name. A question names the full places everywhere:
+    # an app that checks one against the other (Oracle for Windows) otherwise offers only "Deny".
+    fields: dict[str, Any] = {"status": "waiting", "ask": question, "askId": ask_id,
+                              "detail": _detail(" → ".join(paths))}
     if diff:
         fields["diff"] = diff
     if kit.auto is not None and kit.auto.on:

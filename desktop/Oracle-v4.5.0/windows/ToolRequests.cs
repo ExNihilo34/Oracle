@@ -36,6 +36,14 @@ public partial class MainWindow
         SetStatus("Connection interrupted. Waiting for an updated request.", true);
     }
 
+    void Offline(int seconds)
+    {
+        ApprovalTitle.Text = "Oracle isn’t answering";
+        ApprovalHint.Text = $"Checking again in {seconds} seconds. A request that waits for you stays in the chat.";
+        ApprovalBar.Visibility = Visibility.Visible;
+        SetStatus("Connection lost. Oracle keeps trying to reach this reply.", true);
+    }
+
     static (string, string, string) QuestionKey(ToolApproval item) =>
         (item.ChatId, item.MessageId, item.AskId);
 
@@ -178,6 +186,7 @@ public partial class MainWindow
         bool Current() => !exiting && !watch.IsCancellationRequested && watchingApproval == watch &&
             current == chat && chat.ServiceId == id;
         LiveReply? live = null;
+        int settling = 0, outages = 0;
         try
         {
             Controls();
@@ -195,12 +204,33 @@ public partial class MainWindow
                     await Task.Delay(400, watch.Token);
                     continue;
                 }
-                snapshot ??= await chats.ReadReply(id, watch.Token, attempt =>
+                try
                 {
-                    if (Current()) Reconnecting(attempt);
-                });
+                    snapshot ??= await chats.ReadReply(id, watch.Token, attempt =>
+                    {
+                        if (Current()) Reconnecting(attempt);
+                    });
+                    outages = 0;
+                }
+                catch (Notice lost) when (lost.Transient && Current())
+                {
+                    // A request waits for as long as it takes, so keep looking for it: the service
+                    // may restart, or this PC may have been asleep.
+                    int seconds = Math.Min(30, 5 << Math.Min(outages++, 3));
+                    Offline(seconds);
+                    await Task.Delay(TimeSpan.FromSeconds(seconds), watch.Token);
+                    continue;
+                }
                 if (!Current()) break;
                 if (Busy || OnPage) continue;
+                if (snapshot.Pending) settling = 0;
+                else if (nextExpected && ++settling <= 6)
+                {
+                    await Task.Delay(300, watch.Token);
+                    snapshot = null;
+                    continue;
+                }
+                else nextExpected = false;
                 sharedPending = snapshot.Pending;
                 // Keep earlier pages in place. Update the latest page in place
                 // so a draft and the reader’s selection survive reconnect.

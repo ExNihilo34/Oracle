@@ -456,6 +456,17 @@ async def test_changing_a_file_asks_first(place: Path, tmp_path: Path):
     assert (place / "todo.txt").read_text(encoding="utf-8") == "milk\nbread\neggs\n"
 
 
+async def test_a_question_names_the_whole_place_when_the_model_left_the_folder_out(place: Path, tmp_path: Path):
+    (place / "old").mkdir()
+    for name, args, shown in (
+            ("edit_file", {"path": "todo.txt", "old_text": "milk", "new_text": "oat milk"}, "Notes/todo.txt"),
+            ("move_file", {"path": "todo.txt", "to": "old/todo.txt"}, "Notes/todo.txt → Notes/old/todo.txt"),
+            ("delete_file", {"path": "todo.txt"}, "Notes/todo.txt")):
+        ctx = _answering(kit := _kit(place, tmp_path), "deny")
+        assert (await _tools(kit)[name].run(args, ctx)).refused
+        assert ctx.steps[0]["status"] == "waiting" and ctx.steps[0]["detail"] == shown
+
+
 async def test_edit_file_says_what_went_wrong(place: Path, tmp_path: Path):
     (place / "list.txt").write_text("a\na\n", encoding="utf-8")
     edit = _tools(_kit(place, tmp_path))["edit_file"]

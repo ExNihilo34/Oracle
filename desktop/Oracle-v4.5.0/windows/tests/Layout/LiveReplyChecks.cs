@@ -59,6 +59,7 @@ internal static class LiveReplyChecks
             Still(w);
             await Moving(w);
             Auto(w, Set, output);
+            Waiting(w, Set, output);
             Draw(w, output);
         }
         finally { directory.Delete(true); }
@@ -173,6 +174,39 @@ internal static class LiveReplyChecks
         Show();
         Check(!w.AutoButton.IsEnabled && w.AutoLabel.Text == "Ask", "offline never claims Auto");
         set("connected", true);
+    }
+
+    // Messages that wait for the reply to end, and what can be done with them.
+    static void Waiting(MainWindow w, Action<string, object?> set, string? output)
+    {
+        var chat = (Conversation)typeof(MainWindow).GetField("current", Private)!.GetValue(w)!;
+        void Show() => typeof(MainWindow).GetMethod("ShowWaiting", Private)!.Invoke(w, []);
+        Show();
+        Check(w.WaitingBar.Visibility == Visibility.Collapsed, "nothing waits");
+        chat.Waiting = [new("q0000001", "Then sort the photos by year, and leave out the ones that are already in an album", false)];
+        Show();
+        Check(w.WaitingBar.Visibility == Visibility.Visible && w.WaitingSend.Visibility == Visibility.Visible &&
+            w.WaitingTitle.Text == "1 message is waiting", "after Stop the message can be sent");
+        chat.Waiting = [.. chat.Waiting, new("q0000002", "", true)];
+        set("sharedPending", true);
+        Show();
+        Check(w.WaitingSend.Visibility == Visibility.Collapsed && w.WaitingEdit.Visibility == Visibility.Visible &&
+            w.WaitingTitle.Text == "2 messages go out after this reply", "during a reply they go out by themselves");
+        foreach (int width in new[] { 478, 1280 })
+        {
+            w.Surface.Measure(new Size(width, 800));
+            w.Surface.Arrange(new Rect(0, 0, width, 800));
+            w.Surface.UpdateLayout();
+            var at = w.WaitingRemove.TranslatePoint(new Point(), w.Surface);
+            Check(w.WaitingText.ActualWidth > 60 && at.X + w.WaitingRemove.ActualWidth <= width, "the waiting message fits at " + width);
+            Layout.Save(w.Surface, width, 800, "waiting-message", output);
+        }
+        chat.Waiting = [new("q0000002", "", true)];
+        Show();
+        Check(w.WaitingText.Text == "Photo" && w.WaitingEdit.Visibility == Visibility.Collapsed, "a photo is not moved back into the draft");
+        chat.Waiting = [];
+        set("sharedPending", false);
+        Show();
     }
 
     static void Draw(MainWindow w, string? output)

@@ -193,9 +193,12 @@ public partial class MainWindow
         if (!loaded || Busy || !UsingService || OnPage || !connected || exiting) return;
         if (sharedPending)
         {
-            SetStatus("A reply is still pending. Review any request, or press F5 to check its status.", true);
+            if (PendingApproval != null || pendingReply == "" || screen)
+                SetStatus("A reply is still pending. Review any request, or press F5 to check its status.", true);
+            else await QueueShared();
             return;
         }
+        if (current.Waiting.Length > 0) { SetStatus("A message is waiting. Choose Send now or Remove above your draft first.", true); return; }
         string text = Draft.Text.Trim();
         string? photo = current.PendingImage;
         if (photo != null && text.Length == 0) text = "Describe this picture.";
@@ -224,7 +227,7 @@ public partial class MainWindow
         // The service transport owns its timeout and distinguishes it from a confirmed Stop.
         run.CancelAfter(Timeout.InfiniteTimeSpan);
         bool accepted = false;
-        bool completedSafely = false;
+        bool completedSafely = false, lost = false;
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         LiveReply? live = null;
         try
@@ -236,6 +239,7 @@ public partial class MainWindow
                 run.Token.ThrowIfCancellationRequested();
             }
             pendingReply = "";
+            nextExpected = false;
             sharedToolActive = web || screen;
             sharedCompletion = completion;
             sendingShared = true;
@@ -275,6 +279,7 @@ public partial class MainWindow
         catch (Exception failure)
         {
             completedSafely = failure is OperationCanceledException && (run.IsCancellationRequested || stopping);
+            lost = accepted && !completedSafely && failure is Notice { Transient: true };
             if (!exiting)
             {
                 string explanation = failure is Notice ? Friendly(failure) : run.IsCancellationRequested ?
@@ -297,6 +302,10 @@ public partial class MainWindow
                 {
                     EndSharedProgress(live);
                     if (follow) Draft.Focus();
+                    // Stay with the chat: the next message goes out by itself, and a reply that
+                    // waits for an answer is still there after the connection comes back.
+                    if (chat.ServiceId is { Length: > 0 } id && (completedSafely && nextExpected && !run.IsCancellationRequested || lost))
+                        FollowNext(chat, id);
                 }
                 await RefreshIndex(quiet: true);
             }

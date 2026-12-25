@@ -261,7 +261,8 @@ public partial class MainWindow : Window
             else if (e.Key == Key.Enter && Filter.IsKeyboardFocused) OpenFirstMatch();
             else if (e.Key == Key.Enter && Draft.IsKeyboardFocused)
             {
-                if (responding) SetStatus("Draft kept. Send it after this reply, or use Esc to stop the reply.");
+                if (responding && UsingService && sharedPending) _ = SendShared(false);
+                else if (responding) SetStatus("Draft kept. Send it after this reply, or use Esc to stop the reply.");
                 else if (!Busy && (UsingService || Selected != null)) SendOrStop(null, null);
                 else if (!Busy && Models.Items.Count == 0) Library(null, null);
                 else if (!Busy) { Models.Focus(); Models.IsDropDownOpen = true; }

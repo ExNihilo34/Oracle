@@ -608,10 +608,10 @@ static partial class Tests
         }
         string folderChat = Json(new { id = chat, messages = Array.Empty<object>(), folders = new[] { "work" } });
         using (var api = Client((verb, route, _) => verb == "GET" && route == path
-            ? Reply(folderChat) : throw new Exception("Sent to a folder chat")))
+            ? Reply(folderChat) : throw new Exception("Armed a folder chat")))
         {
-            Verify((await api.Chat(chat, default)).Id == chat, "folder chats remain readable");
-            await Reject<Notice>(() => api.Send(chat, "Question", false, false, null, default), "folder access not supported");
+            Verify((await api.Chat(chat, default)) is { Id: chat, Folders: 1 }, "folder chats are readable");
+            await Reject<Notice>(() => api.Send(chat, "Question", false, true, null, default), "no screen control beside folders");
         }
         foreach (bool ownReply in new[] { false, true })
         {

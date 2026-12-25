@@ -117,6 +117,7 @@ static partial class Tests
     {
         if (args is ["--update-fixture", var folder, var zip]) { await WindowsUpdateTests.Rehearse(folder, zip); return; }
         if (args is ["--service-roundtrip", var mode]) { await ServiceRoundTrip(mode); return; }
+        if (args is ["--together", var servicePort]) { await Together(int.Parse(servicePort)); return; }
         if (args is ["--live-library"]) { await LiveLibrary(); return; }
         if (args is ["--live-public-lookup"])
         {
@@ -221,6 +222,7 @@ static partial class Tests
         ReplyActivityChecks();
         await OracleChatsChecks();
         await ServiceStreamChecks();
+        await WaitingMessagesTests();
         var turns = new List<Turn> { new("user", "How tall is the peak?") };
         var plain = new Options();
         int probes = 0;

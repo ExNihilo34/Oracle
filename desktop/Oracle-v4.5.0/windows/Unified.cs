@@ -110,6 +110,7 @@ public partial class MainWindow
         if (current == chat)
         {
             sharedPending = data.Pending;
+            nextExpected = data.Pending && data.Waiting.Length > 0;
             if (data.Pending)
             {
                 ShowToolState(data);
@@ -124,8 +125,14 @@ public partial class MainWindow
         chat.Generating = data.Pending;
         chat.Title = data.Title; chat.ProjectId = data.ProjectId; chat.ProjectName = ProjectName(data.ProjectId);
         chat.Turns.Clear(); chat.Turns.AddRange(data.Turns);
+        chat.Waiting = data.Waiting; chat.Folders = data.Folders;
         shared[data.Id] = chat;
         UpdateSummary(chat);
+        if (chat == current)
+        {
+            if (data.Pending) nextExpected = data.Waiting.Length > 0;
+            ShowWaiting();
+        }
     }
     async void UpdateShared(string? title, bool? pin)
     {
@@ -155,6 +162,8 @@ public partial class MainWindow
         if (!announce) return;
         SetStatus(!connected ? "Service offline. Press F5 to reconnect." :
             model == null ? "Open Models & tools to choose a model." :
+            current.Folders > 0 ? $"This chat works in {(current.Folders == 1 ? "a shared folder" : current.Folders + " shared folders")}. " +
+                (AutoOn ? "Auto allows small changes and asks about the rest." : "Oracle asks before it changes a file.") :
             model.Remote ? "Paired model   ·   Messages and attachments may go to another machine." :
             "Oracle can share work with paired machines. Choose Local models for PC-only processing.", !connected);
     }
@@ -169,6 +178,7 @@ public partial class MainWindow
             : toolsState?.Web == true ? "Review web access before sending. Access ends after this reply."
             : "Enable web search in Models & tools to request a search for this reply.";
         ShowAutoMode();
+        ShowWaiting();
         if (!UsingService) return;
         var model = connected ? toolsState?.Current : null;
         ServiceLabel.Text = model?.Name ?? (connected ? "Choose a model" : "Models & tools");
@@ -177,7 +187,9 @@ public partial class MainWindow
         Connect.Visibility = SelectHint.Visibility = Suggestions.Visibility = Setup.Visibility = Visibility.Collapsed;
         Starters.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
         Welcome.Text = current.ProjectName != "" ? current.ProjectName : "How can I help?";
-        Send.IsEnabled = Busy || (!sharedPending && connected && (current.PendingImage != null || !string.IsNullOrWhiteSpace(Draft.Text)));
+        // During a reply a message waits its turn. A request has to be answered first.
+        bool canWait = !sharedPending || PendingApproval == null && pendingReply != "" && !sharedToolActive && !queueing;
+        Send.IsEnabled = Busy || (canWait && connected && (current.PendingImage != null || !string.IsNullOrWhiteSpace(Draft.Text)));
         Web.IsEnabled &= toolsState?.Web == true;
     }
 

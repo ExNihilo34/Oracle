@@ -8,9 +8,9 @@ name: Windows app
 on:
   push:
     branches: [main, "windows/**", "claude/**"]
-    paths: ["desktop/**", ".github/workflows/windows-app.yml"]
+    paths: ["desktop/**", "oracle/**", ".github/workflows/windows-app.yml"]
   pull_request:
-    paths: ["desktop/**", ".github/workflows/windows-app.yml"]
+    paths: ["desktop/**", "oracle/**", ".github/workflows/windows-app.yml"]
   workflow_dispatch:
 
 permissions:
@@ -69,8 +69,28 @@ jobs:
             ${{ runner.temp }}/package/backups/**
           retention-days: 14
 
+  # The Windows app's own service client, a paired phone and the Mac's page in one chat, with real
+  # services from this repository: one machine, and a PC that shows a Mac mini's chats.
+  together:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt -c requirements-lock.txt
+      - run: dotnet build -c Release desktop/Oracle-v*/windows/tests/CoreTests.csproj
+      - run: python -m pytest -p tests.conftest -q desktop/Oracle-v*/windows/tests/test_together.py desktop/Oracle-v*/windows/tests/service_roundtrip.py
+
   release:
-    needs: windows
+    needs: [windows, together]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10

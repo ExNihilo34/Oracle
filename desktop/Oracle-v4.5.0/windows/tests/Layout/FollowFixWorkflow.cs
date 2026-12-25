@@ -116,7 +116,7 @@ internal static class FollowFixWorkflow
             service.Continue.TrySetResult();
             await service.SecondPreview.Task.WaitAsync(Limit);
             Check(service.Streams == 2 && w.Messages.Children[^1] == row && text.Shown == "At the coast" &&
-                w.Draft.Text == "My next question" && !w.Send.IsEnabled, "live continuation after a step");
+                w.Draft.Text == "My next question" && w.Send.IsEnabled, "live continuation after a step, and the next message can wait its turn");
             service.Finish.TrySetResult();
             for (int n = 0; n < 200 && Current().Generating; n++) await Task.Delay(15);
             Check(!Current().Generating && Current().Turns[^1].Text == "At the coast." &&
