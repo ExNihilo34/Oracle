@@ -1947,7 +1947,9 @@ class App:
             if rpc:
                 cat = models_mod.catalog_entry(mid)
                 hit = self._sizes.get(mid)
-                size = hit[1] if hit else int(cat.get("sizeBytes", 0)) if cat else 0
+                # (Nobody has asked for the list of models yet, right after a start: its files say. Without
+                # a size a model too big for this machine would be loaded here alone.)
+                size = hit[1] if hit else models_mod.hf_cache_size(mid) or (int(cat.get("sizeBytes", 0)) if cat else 0)
                 moe = "a3b" in mid.lower() or "moe" in mid.lower() or bool(cat and "moe" in cat.get("tags", []))
                 args = pool(mid, s, size, moe, args)
             if args:

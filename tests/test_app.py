@@ -264,6 +264,27 @@ async def test_catalog_defaults_are_sent_with_each_chat_request(make_app) -> Non
     app.supervisor = None
 
 
+async def test_a_big_download_borrows_memory_before_anybody_listed_the_models(make_app, tmp_path, monkeypatch) -> None:
+    """Right after a start Oracle knew no sizes of downloads outside the catalog, and planned a model too
+    big for this machine as if it ran here alone (seen on a Mac mini, 2026-12-25)."""
+    from oracle.split import GiB, Lender
+
+    mid = "someone/Huge-95B-GGUF:Q4_K_M"
+    monkeypatch.setenv("LLAMA_CACHE", str(tmp_path / "hub"))
+    fake_download(tmp_path / "hub", mid)
+    monkeypatch.setattr(models_mod, "hf_cache_size", lambda m, cache_dir=None: 58 * GiB if m == mid else 0)
+    app = (await make_app(backend="cpu")).app
+    app._hw = {"ramBytes": 64 * GiB, "gpus": [{"name": "Apple M5 Pro GPU", "vendor": "apple",
+                                               "vramBytes": 56 * GiB, "integrated": True}]}
+    air = Lender(id="air", name="MacBook Air", endpoint="127.0.0.1:1", gpu_endpoint="127.0.0.1:1", gpu_bytes=18 * GiB)
+    monkeypatch.setattr(app.cluster, "lenders", lambda: [air])
+    monkeypatch.setattr(app.cluster, "lent_bytes", lambda: air.gpu_bytes)
+    app.config.update(lambda c: c.update(downloaded=[mid]))
+    app._sizes.clear()
+    app._write_presets()
+    assert app._pooled == {mid}
+
+
 async def test_downloaded_model_size_comes_from_the_cache_or_the_catalog(make_app, monkeypatch) -> None:
     ns = await make_app(router=True)
     app = ns.app
