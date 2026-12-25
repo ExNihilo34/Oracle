@@ -148,9 +148,9 @@ internal static class LeaveReplyChecks
             // Web access ends with its reply: this window has to stay until then, and says so.
             Call("OpenShared", First);
             await Until(() => Current().ServiceId == First && !Now<bool>("Busy") && !Get<bool>("sharedPending"), "open again");
-            http.Done = false; http.Sent = 0; http.Web = true;
-            w.Draft.Text = "Where is the lighthouse?";
-            _ = (Task)Call("SendShared", false, null)!;
+            http.Done = false; http.Sent = 0;
+            await Write();
+            http.Web = true; // (switched on for this chat from another device meanwhile)
             await Until(() => Get<bool>("sendingShared") && Get<bool>("sharedToolActive"), "a reply with web access");
             Call("OpenRow", Row(Second));
             await Task.Delay(100);
