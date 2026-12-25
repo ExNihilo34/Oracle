@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import json
 import time
 import types
 from pathlib import Path
@@ -352,3 +354,249 @@ def test_no_module_of_a_calculation_leads_to_one_that_is_not():
         for name, value in vars(module).items():
             if isinstance(value, types.ModuleType) and r._plain_name(name):
                 todo.append(value)
+
+
+# -- what a command starts (oracle.starts) --------------------------------------------------------
+
+BOT = "from engine import main\nmain()\n"  # (says nothing about trading itself)
+
+
+@pytest.fixture
+def bot(tmp_path: Path) -> Path:
+    """A made-up trading program, "Larkspur", whose own name and first file say nothing."""
+    files = {
+        "larkspur.py": BOT, "engine.py": "def main():\n    client.place_order('XYZ', 1)\n",
+        "run.bat": "@echo off\npython larkspur.py\n", "go.vbs": 'CreateObject("WScript.Shell").Run "run.bat"\n',
+        "Larkspur.exe": "MZ", "config.json": '{"live": true, "max_order_usd": 50}',
+        "pkg/__init__.py": "", "pkg/__main__.py": "from . import part\n", "pkg/part.py": "submit_order()\n",
+        "deep/__init__.py": "", "deep/a.py": "from .b import x\n", "deep/b.py": "from deep.c import x\n", "deep/c.py": "import ccxt\n",
+        "deepest.py": "import deep.a\n",
+        "package.json": '{"scripts": {"start": "node index.js", "test": "node check.js", "dev": "tsx main.ts"}}',
+        "index.js": "const s = require('./service')\n", "service.js": "exports.x = () => placeOrder()\n", "check.js": "console.log(1)\n",
+        "main.ts": "import { x } from './more.js'\n", "more.ts": "placeOrder()\n",
+        "lazy.py": "import importlib\nimportlib.import_module('engine').main()\n",
+        "again.py": "import runpy\nrunpy.run_path('larkspur.py')\n",
+        "child.py": "import subprocess, sys\nsubprocess.run([sys.executable, 'larkspur.py'])\n",
+        "line.py": "import os\nos.system('python larkspur.py --quiet')\n",
+        "hello.py": "print('hello')\n",
+    }
+    folder = tmp_path / "Larkspur"
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("line", [
+    "python larkspur.py", "uv run larkspur.py", "Start-Process python -ArgumentList larkspur.py", "cmd /c run.bat", "cscript go.vbs",
+    "Larkspur.exe", ".\\Larkspur.exe", "start Larkspur.exe", 'start "" "Larkspur.exe"', "Start-Process .\\Larkspur.exe",
+    "python -m pkg", "python -m deep.a", "python deepest.py", "python lazy.py", "python again.py", "python child.py", "python line.py",
+    "npm start", "npm run start", "npm run dev", "yarn dev", "npm --silent start", "node index.js", "npx tsx main.ts",
+    "Invoke-Item Larkspur.exe", "wscript go.vbs", "npm --prefix . start", "pythonw larkspur.py", "Get-Content larkspur.py | python -",
+    "python -c \"exec(open('larkspur.py').read())\"", "python -c \"import runpy; runpy.run_module('pkg')\"",
+    "python -c \"import os; os.startfile('Larkspur.exe')\"", "Start-Job { python larkspur.py }", "nohup python larkspur.py &",
+    'python -c "import engine; engine.main()"', "python - <<'EOF'\nimport engine\nengine.main()\nEOF", "@'\nimport engine\n'@ | python -",
+])
+def test_what_a_line_starts_is_seen(bot: Path, line: str):
+    line = line.replace("\\", "/") if r.os.name != "nt" else line
+    assert r.command(line, str(bot)) == "money"
+    assert r.command(line, str(bot), read=False) == ""  # (the line itself doesn't show it)
+
+
+def test_it_is_seen_from_another_folder_and_from_a_program(bot: Path, tmp_path: Path):
+    elsewhere = tmp_path / "Elsewhere"
+    elsewhere.mkdir()
+    here = str(elsewhere)
+    for line in (f'"{bot / "Larkspur.exe"}"', f'cd "{bot}" && npm start', f'npm --prefix "{bot}" start', f'cd "{bot}"; python larkspur.py'):
+        assert r.command(line, here) == "money", line
+    for code in (f"import subprocess\nsubprocess.run([r'{bot / 'Larkspur.exe'}'])", f"import os\nos.startfile(r'{bot / 'run.bat'}')",
+                 f"import runpy\nrunpy.run_path(r'{bot / 'larkspur.py'}')", f"exec(open(r'{bot / 'engine.py'}').read())",
+                 f"import sys\nsys.path.insert(0, r'{bot}')\nimport engine\nengine.main()"):
+        assert r.program(code, here) == "money", code
+    # A program in its build folder: its settings lie a few folders up. A shortcut to it says where it is.
+    built = bot / "dist" / "Larkspur"
+    built.mkdir(parents=True)
+    (built / "Larkspur.exe").write_text("MZ")
+    assert r.command(f'"{built / "Larkspur.exe"}"', here) == "money"
+    if r.os.name == "nt":
+        (elsewhere / "Go.lnk").write_bytes(shortcut(target=str(built / "Larkspur.exe")))
+        assert r.command("start Go.lnk", here) == "money"
+        assert r.command("run", str(bot)) == "money" and r.command("Larkspur", str(bot)) == "money"
+    assert r.command(f'"{built / "Larkspur.exe"}"', here, listed=("larkspur",)) == "listed"
+
+
+def test_what_is_ordinary_stays_ordinary_next_to_it(bot: Path, tmp_path: Path):
+    for line in ("npm test", "node check.js", "python hello.py", "python --version", "git status", "dir"):
+        assert r.command(line, str(bot)) == "", line
+    other = tmp_path / "Garden"
+    (other / "src").mkdir(parents=True)
+    (other / "Garden.exe").write_text("MZ")
+    (other / "config.json").write_text('{"theme": "green", "live_reload": true}')
+    (other / "trading-tips.md").write_text("Buy orders, sell orders, stop loss.")
+    (other / "src" / "main.py").write_text("import os, json\nfrom . import tools\nprint(open('plants.json').read())\n")
+    (other / "src" / "tools.py").write_text("import shutil\ndef clean():\n    shutil.rmtree('tmp')\n")
+    (other / "src" / "plants.json").write_text('{"note": "for trading with neighbours"}')
+    for line in ("Garden.exe", "./Garden.exe", "python src/main.py", "cd src && python main.py", "dotnet run", "docker compose up -d"):
+        assert r.command(line, str(other)) == "", line
+    # What lies in a folder for everything says nothing about a program in it.
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    (downloads / "Setup.exe").write_text("MZ")
+    (downloads / "trades.json").write_text('{"live": true}')
+    assert r.command("Setup.exe", str(downloads)) == "hidden"
+
+
+def test_a_program_that_is_built_first_is_read_too(tmp_path: Path):
+    (tmp_path / "Program.cs").write_text("await client.PlaceOrder();\n")
+    assert r.command("dotnet run", str(tmp_path)) == "money"
+    assert r.command("dotnet build", str(tmp_path)) == ""
+
+
+def test_a_program_in_the_line_counts():
+    assert r.command('python -c "import shutil; shutil.rmtree(\'x\')"', "C:/work") == "delete"
+    assert r.command("python - <<'EOF'\nimport os\nos.remove('x')\nEOF", "C:/work") == "delete"
+    assert r.command('python3 -u -c "print(2 + 2)"', "C:/work") == ""
+
+
+def test_following_is_quick_and_ends(tmp_path: Path):
+    for i in range(200):
+        (tmp_path / f"m{i}.py").write_text(f"import m{(i + 1) % 200}, m{(i * 7) % 200}\n" + "x = 'a b c.json'\n" * 60)
+    (tmp_path / "Big.exe").write_text("MZ")
+    started = time.monotonic()
+    assert r.command("python m0.py && Big.exe", str(tmp_path)) == ""
+    assert time.monotonic() - started < 8
+
+
+def put(folder: Path, files: dict[str, str | bytes]) -> Path:
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(text if isinstance(text, bytes) else text.encode())
+        (folder / name).chmod(0o755)
+    return folder
+
+
+def shortcut(**what: str) -> bytes:
+    """A Windows shortcut file."""
+    spec = importlib.util.spec_from_file_location("make_shortcuts", Path(__file__).parent / "fixtures" / "shortcuts" / "make_shortcuts.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.shortcut(**what)
+
+
+ORDER = "place_order()\n"
+PROGRAM = b"MZ" + bytes(100)
+
+
+def test_a_program_that_shows_nothing_is_always_asked_about(tmp_path: Path):
+    """It could be a trading program: nothing in it or beside it says what it does."""
+    here = str(put(tmp_path, {"helper.exe": PROGRAM, "readme.md": "x", "Gone.lnk": b"L\0\0\0C:\\nowhere\\x.exe\0"}))
+    for line in ("./helper.exe", "start helper.exe", "Start-Process helper.exe", "Invoke-Item helper.exe", "helper.exe --quiet", "./gone.exe",
+                 'cmd /c "start helper.exe"', "powershell -Command \"& './helper.exe'\"", "start Gone.lnk", "python -m neutral_name",
+                 "schtasks /run /tn Helper", "Start-ScheduledTask Helper", "launchctl kickstart gui/501/com.example.helper", "pm2 restart 0",
+                 "docker start helper", "Start-Service Helper", "explorer shell:AppsFolder\\X!App", "start \\\\nas\\share\\x.exe",
+                 "python //nas/share/x.py"):
+        assert r.command(line, here) == "hidden", line
+    assert r.command("python main.py", "//nas/share") == "hidden" and r.command("dir", "//nas/share") == ""
+    for line in ("copy helper.exe helper-1.0.exe", "git add helper.exe", "Compress-Archive helper.exe a.zip", "python -m pytest",
+                 "python -m http.server", '"C:\\Program Files\\Git\\bin\\git.exe" status', "C:\\Windows\\System32\\notepad.exe a.txt",
+                 "start https://example.com", "start index.html", "open -a Safari"):
+        assert r.command(line, here) == "", line
+
+
+def test_the_names_inside_a_program_count(tmp_path: Path):
+    for number, name in enumerate((b"robin_stocks.robinhood", "https://api.kalshi.com".encode("utf-16-le"))):
+        folder = put(tmp_path / f"p{number}", {"helper.exe": PROGRAM + name + bytes(9)})
+        assert r.command("./helper.exe", str(folder)) == "money"
+        assert r.command("start helper.exe", str(folder)) == "money"
+        assert r.command(f'copy "{folder / "helper.exe"}" a.exe && ./a.exe', str(put(tmp_path / "empty", {"a.txt": ""}))) == "money"
+        assert r.opening(str(folder / "helper.exe")) == "money"
+    # (By chance, or as the end of another word, it means nothing. The last one is in the Start menu.)
+    plain = put(tmp_path / "plain", {"helper.exe": PROGRAM + b"\x01ccxt\x02 libapi.so prekalshi", "Program.cs": "x"})
+    assert r.command("./helper.exe", str(plain)) == ""
+    assert r.opening(str(put(tmp_path / "menu", {"helper.exe": PROGRAM}) / "helper.exe")) == ""
+
+
+def test_a_shortcut_says_what_it_opens(tmp_path: Path):
+    bots = put(tmp_path / "bots", {"a.py": ORDER, "hello.py": "print(1)\n"})
+    folder = put(tmp_path / "links", {
+        "Go.lnk": shortcut(target=r"C:\Python312\pythonw.exe", args="a.py --quiet", workdir=str(bots)),
+        "Direct.lnk": shortcut(target=str(bots / "a.py")), "Named.lnk": shortcut(target=r"C:\Python312\python.exe", args="-m a", workdir=str(bots)),
+        "Hello.lnk": shortcut(target=r"C:\Python312\pythonw.exe", args="hello.py", workdir=str(bots)),
+        "Browser.lnk": shortcut(target=r"C:\Program Files\Browser\browser.exe"), "Lost.lnk": shortcut(target=r"D:\Things\helper.exe"),
+        "Go.url": f"[InternetShortcut]\nURL={(bots / 'a.py').as_uri()}\n", "Web.url": "[InternetShortcut]\nURL=https://example.com\n",
+        "Go.desktop": f"[Desktop Entry]\nExec=python {(bots / 'a.py').as_posix()}\n",
+        "agent.plist": f"<?xml version='1.0'?><plist><array><string>python3</string><string>{(bots / 'a.py').as_posix()}</string></array></plist>"})
+    for name in ("Go.lnk", "Direct.lnk", "Named.lnk", "Go.url", "Go.desktop"):
+        assert r.command(f"start {name}", str(folder)) == "money", name
+    assert r.command("launchctl load agent.plist", str(folder)) == "money"
+    for name in ("Hello.lnk", "Browser.lnk", "Web.url"):
+        assert r.command(f"start {name}", str(folder)) == "", name
+    assert r.command("start Lost.lnk", str(folder)) == "hidden"
+
+
+def test_a_mac_app_is_read_as_far_as_it_can_be(tmp_path: Path):
+    here = str(put(tmp_path, {
+        "Plain.app/Contents/MacOS/Plain": b"\xcf\xfa\xed\xfe" + bytes(90), "Plain.app/Contents/Info.plist": "<plist/>",
+        "Bot.app/Contents/MacOS/Bot": b"\xcf\xfa\xed\xfe" + bytes(90), "Bot.app/Contents/Resources/main.py": ORDER,
+        "Script.app/Contents/MacOS/run": "#!/bin/sh\npython3 ../Resources/go.py\n", "Script.app/Contents/Resources/go.py": "print(1)\n"}))
+    assert r.command("open Plain.app", here) == "hidden" and r.command("open -a Plain", here) == "hidden"
+    assert r.command("open Bot.app", here) == "money" and r.command("open Script.app", here) == ""
+
+
+@pytest.mark.parametrize("line, files", [
+    ("python go.py", {"go.py": "import importlib, json\nimportlib.import_module(json.load(open('launch.json'))['m'])\n",
+                      "launch.json": '{"m": "engine.live"}', "engine/live.py": "import ccxt\n"}),
+    ("python go.py", {"go.py": "import sys, subprocess\nfrom pathlib import Path\nHERE = Path(__file__).parent\n"
+                               "subprocess.run([sys.executable, str(HERE / 'engine' / 'a.py')])\n", "engine/a.py": ORDER}),
+    ("python go.py", {"go.py": "import os, sys, subprocess\nsubprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'engine', 'a.py')])\n",
+                      "engine/a.py": ORDER}),
+    ("cd tools && python go.py", {"tools/go.py": "import sys, subprocess\nfrom pathlib import Path\n"
+                                                 "subprocess.run([sys.executable, str(Path(__file__).parent.parent / 'bots' / 'a.py')])\n", "bots/a.py": ORDER}),
+    ("python go.py", {"go.py": "import json, subprocess\nsubprocess.run(json.load(open('jobs.json'))['cmd'])\n",
+                      "jobs.json": '{"cmd": ["python", "x/a.py"]}', "x/a.py": ORDER}),
+    ("npm start", {"package.json": '{"main": "main.js", "scripts": {"start": "electron ."}}', "main.js": "import('./lib/' + name)", "lib/b.js": "createOrder()"}),
+    ("npm run dev", {"package.json": '{"scripts": {"dev": "nodemon"}}', "lib/b.js": "createOrder()"}),
+    ("npm start", {"package.json": '{"scripts": {"start": "node index.js"}, "dependencies": {"engine": "file:./engine"}}', "index.js": "require('engine')",
+                   "engine/package.json": "{}", "engine/index.js": "createOrder()"}),
+    ("run.bat", {"run.bat": '@echo off\r\nset APP=%~dp0app\r\n"%APP%\\go.bat"\r\n', "app/go.bat": "echo place_order\r\n"}),
+    ("bash run.sh", {"run.sh": '#!/bin/sh\nDIR="$(cd "$(dirname "$0")" && pwd)"\nexec "$DIR/app/go.sh"\n', "app/go.sh": "echo place_order\n"}),
+    ("python -m pytest", {"tests/test_a.py": "from bot import x\n", "bot.py": ORDER}),
+    ("docker compose up -d", {"compose.yaml": "services:\n  a:\n    build: ./a\n", "a/Dockerfile": "CMD python main.py\n", "a/main.py": ORDER}),
+    ("python starter", {"starter": ORDER}),
+    ('$p = "bots"; python "$p/a.py"', {"bots/a.py": ORDER}),
+    ("cat a.py | python -", {"a.py": ORDER}),
+    ("sh *.sh", {"a.sh": "echo place_order\n"}),
+])
+def test_roundabout_ways_to_start_it(tmp_path: Path, line: str, files: dict):
+    assert r.command(line, str(put(tmp_path, files))) == "money"
+
+
+def test_a_module_that_was_installed_from_a_folder_here(tmp_path: Path):
+    libraries = ".venv/Lib/site-packages"
+    here = str(put(tmp_path / "work", {f"{libraries}/quiet_name/__main__.py": "x = 1\n", f"{libraries}/bigtool/__main__.py": "x = 1\n",
+                                       f"{libraries}/quiet_name-1.0.dist-info/direct_url.json": json.dumps({"url": (tmp_path / "code").as_uri()}),
+                                       "readme.md": ""}))
+    put(tmp_path / "code", {"src/quiet_name/__init__.py": "", "src/quiet_name/__main__.py": ORDER})
+    assert r.command("python -m quiet_name", here) == "money"
+    assert r.command("python -m bigtool", here) == ""  # (a library: its own name is all that counts)
+
+
+def test_ordinary_commands_stay_ordinary_when_what_they_start_is_read(tmp_path: Path):
+    garden = put(tmp_path / "garden", {
+        "main.py": "import json, subprocess\nfrom app import cli\nsubprocess.run(['git', 'status'])\nprint(json.load(open('config.json')))\n",
+        "app/__init__.py": "", "app/__main__.py": "from .cli import go\ngo()\n", "app/cli.py": "import importlib\nimportlib.import_module('app.' + name)\n",
+        "config.json": '{"theme": "green", "port": 3000}', "index.js": "import x from './lib/a.js'\nrequire(name)\n", "lib/a.js": "export default 1",
+        "package.json": '{"main": "index.js", "scripts": {"start": "node index.js", "dev": "vite", "test": "vitest"}}', "Program.cs": "Console.Write(1);",
+        "Makefile": "run:\n\tpython main.py\n", "compose.yaml": "services:\n  web:\n    build: .\n    command: python main.py\n",
+        "run.sh": '#!/usr/bin/env bash\nset -e\ncd "$(dirname "${BASH_SOURCE[0]}")"\nexec python main.py "$@"\n', "bin/Garden.exe": PROGRAM})
+    more = ["python -m app", "npm run dev", "npx vite", "electron .", "dotnet run", "make run", "bash run.sh", "bin/Garden.exe", "start bin/Garden.exe",
+            "docker compose up -d", "uvicorn app.main:app", "python main.py --port 1"]
+    empty = put(tmp_path / "empty", {"a.txt": ""})
+    for line in ORDINARY.strip().splitlines() + more:
+        assert r.command(line, str(garden)) == "", line
+        assert line == more[0] or r.command(line, str(empty)) in ("", "hidden" if line in more else ""), line
+
+
+def test_a_command_for_a_machine_that_does_not_say_what_is_risky():
+    assert r.command_elsewhere("git status") == "" and r.command_elsewhere("python main.py") == "hidden"
+    assert r.command_elsewhere("rm -rf x") == "delete" and r.command_elsewhere("python trading_bot.py") == "money"

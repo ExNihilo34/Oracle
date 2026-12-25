@@ -7,7 +7,8 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
 1. **Permissions that don't get in the way.** Three modes, the same on every device: "Ask" (every time),
    "Auto" (only about the actions with the highest risk; the owner was asked far too often before 3.8) and
    "Bypass" (nothing, except trading and money and the person's own "Always ask about" list, which hold in
-   every mode). What is risky is in one place, `oracle/risks.py`, who answers in `oracle/autopilot.py`;
+   every mode; a program nobody can look into counts as one that may trade). What is risky is in one place,
+   `oracle/risks.py` (with `oracle/starts.py`, what a command starts), who answers in `oracle/autopilot.py`;
    every app only shows and sets the mode (`Status.approvals`, `PUT /api/approvals`): `approvals.js`,
    `Permissions.swift`, `PermissionChoice.cs`. An update never changes the mode. Before a new kind of
    question is added, it needs a risk there, or Auto asks about it too often. Tests: `tests/test_risks.py`,

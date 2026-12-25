@@ -12,7 +12,7 @@
 
 This Windows build uses C# and WPF. The O gently breathes on Home, follows Windows motion preferences and rests during conversations. Extract the unsigned ZIP, keep the files together and launch **Oracle-Windows-v4.6.0.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed. Save drafts and close earlier versions before switching.
 
-- **Ask, Auto or Bypass.** Choose below the message box how often Oracle asks. **Ask** asks before every change, program and command. **Auto** asks only about the riskiest actions. **Bypass** asks only about trading and money and what is on your own **Always ask about** list. A question waits until you answer it.
+- **Ask, Auto or Bypass.** Choose below the message box how often Oracle asks. **Ask** asks before every change, program and command. **Auto** asks only about the riskiest actions. **Bypass** asks only about trading and money, programs it can't look into, and what is on your own **Always ask about** list. A question waits until you answer it.
 - **Choose a chat’s folders** with **+ → Folders**, undo a change from the steps below a reply, and line up your next message while Oracle still writes.
 - **You see it working.** A small ring blinks and the words change while Oracle works. Replies appear letter by letter.
 - **Machines** (**Ctrl+D**) shows any Mac or PC you paired, adds more with a code, and pauses or removes them.

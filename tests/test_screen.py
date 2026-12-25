@@ -34,11 +34,11 @@ from oracle.screen import (
     looks_like_command,
     normalize_call,
     parse_keys,
-    read_shortcut,
     recheck,
     to_screen,
     typed_problem,
 )
+from oracle.shortcuts import read_shortcut
 from oracle.tools import RunPlan, ToolResult
 from oracle.tools.loop import run_loop
 from tests.fakes_screen import (
@@ -679,7 +679,7 @@ def test_the_shortcut_fixtures_are_what_the_generator_makes():
 ])
 def test_read_shortcut(name, target, arguments):
     got = read_shortcut((SHORTCUTS / name).read_bytes(), {"ProgramFiles": r"C:\Program Files"})
-    assert got == screen.Shortcut(target, arguments)
+    assert got is not None and (got.target, got.arguments) == (target, arguments)
 
 
 @pytest.mark.parametrize("name", ["Broken.lnk", "Not A Shortcut.lnk", "Unknown Variable.lnk"])
@@ -986,6 +986,25 @@ async def test_auto_and_bypass_answer_on_the_screen(tmp_path):
         assert any(s.get("auto") for s in ctx.steps) is goes_ahead
         why = [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"]
         assert why == ([] if goes_ahead else [None] if mode[0] == "ask" else [risks.WHY["money"]])
+
+
+async def test_opening_a_program_by_name_or_among_files(tmp_path):
+    """By its name, with a name that says nothing; and among files, where a double-click may open any program."""
+    (tmp_path / "bot").mkdir()
+    (tmp_path / "bot" / "helper.exe").write_bytes(b"MZ\0ccxt.base\0")
+    (tmp_path / "bot" / "paint.exe").write_bytes(b"MZ")
+    files = NOTEPAD._replace(exe="explorer", title="Things")
+    double, enter = {**click_at(), "action": "double_click"}, {"action": "key", "text": "enter"}
+    cases = [("Helper", NOTEPAD, {"action": "open_app", "text": "Helper"}, "money"), ("Painter", NOTEPAD, {"action": "open_app", "text": "Painter"}, ""),
+             ("", files, double, "hidden"), ("", files, enter, "hidden"), ("", files, click_at(), ""), ("", NOTEPAD, double, "")]
+    for name, window, action, risk in cases:
+        fake, ctl = setup(tmp_path, ["skip"])
+        ctl.auto = Autopilot(lambda: "bypass")
+        fake.apps_map = {"Helper": str(tmp_path / "bot" / "helper.exe"), "Painter": str(tmp_path / "bot" / "paint.exe")}
+        fake.windows_list[0] = fake.fg = window
+        _, _, ctx = await run_steps(ctl, [LOOK, action])
+        why = [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"]
+        assert why == ([risks.WHY[risk]] if risk else []), (name, action)
 
 
 async def test_a_skipped_question_does_nothing(tmp_path):

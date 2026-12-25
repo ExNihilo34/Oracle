@@ -885,14 +885,36 @@ control or for council seats. The web app's part is `assets/ui/workfolders.js`.
 
 ## oracle/risks.py and oracle/autopilot.py  (3.7, three modes since 3.8)
 Who answers a reply's questions. `risks.py` names the highest risk of an action, or "" for an ordinary
-one: `folder` (a change in a shared folder), `command` (a terminal command, with the scripts it starts,
-read up to `MAX_FILES`), `program` (a program for `run_python`), `screen` (one action with the mouse or
+one: `folder` (a change in a shared folder), `command` (a terminal command, with what it starts),
+`program` (a program for `run_python`, with what it loads and starts), `screen` (one action with the mouse or
 the keyboard); Google's tools pass their risk themselves. `WHY` has the words for the question,
-`ALWAYS` the two risks that are asked about in every mode (`money`, `listed`), `UNKNOWN` what a code
-nobody knows means. `autopilot.py`: `Autopilot.judge(risk, said)` answers with the person's mode
+`ALWAYS` the risks that are asked about in every mode (`money`, `listed`, and `hidden`: it starts something
+nobody can look into), `UNKNOWN` what a code nobody knows means. `autopilot.py`: `Autopilot.judge(risk, said)` answers with the person's mode
 (`approvalMode`: ask, auto, bypass), `sets_limit` finds a limit in what the person wrote, `status()` is
 `Status.approvals`. The tools ask it before they ask the person; for another machine's action see
 docs/dev/REACH.md. It only reads text and files on local disks: nothing is run to find out what it does.
+
+### oracle/starts.py  (3.8)
+What a command or a program starts. `walk(text, folder, python=False, names=())` yields each thing that takes
+part as `Found(path, text, full, near, hidden)`; `risks.py` decides what is risky about its text.
+* **Followed**: scripts, what an interpreter is given, `python -m`, imports (also relative ones, `importlib`,
+  `runpy`, `sys.path`, paths put together with `/` or `join`), `require` and `import` in JavaScript, the entry of
+  `package.json` that `npm start` runs, settings that name a program, values a script sets itself,
+  shortcuts (`oracle/shortcuts.py`), `.url`, `.desktop` and `.plist` files.
+* `full`: the line itself starts it, so all it does counts. For parts (imports, settings) only `money`, `listed`
+  and `hidden` count.
+* `near`: a file of the same project, read when what a program loads is only known while it runs, or when
+  the line runs a project or its tests. Only a broker, an exchange or an order in it counts (`risks._BROKERS`).
+* A program that can't be read (.exe, .jar, a Mac app) is judged by the names inside it (`names`) and by the
+  settings and source files that lie with it, but not by those in a folder for everything (Downloads, the home
+  folder).
+* `hidden`: a program with nothing to read in it or beside it, a shortcut that leads nowhere, a module that
+  isn't found, a scheduled task or service, a file on the network (never opened), and what is left when a
+  limit is reached (`MAX_FILES`, `MAX_BYTES`, `MAX_TREE`, `SECONDS`). Not meant: `_TOOLS` and the places for
+  installed programs. A new tool that everybody has belongs in `_TOOLS`, or the person is asked about it.
+
+It finds what an ordinary project does, not what a program hides on purpose: `alwaysAsk` is for the programs
+the person knows. `tests/test_risks.py` has the cases, for both sides: what must be asked about and what must not.
 
 ## oracle/tools/own.py, oracle/chatsearch.py, oracle/reminders.py, oracle/coderun.py  (2.6)
 Oracle's own tools: what a model can do in an ordinary chat with no switch in the chat.
@@ -1283,7 +1305,7 @@ action at a time (design section 6). The Windows calls are behind `ScreenBackend
   the model's, the trail's, the chat's), `black_share` (measured before masking: 90 % or more
   pauses the run), `encode_shot` (long edge 1280, JPEG 85), `thumb` / `same_screen` (rule 16),
   `magnify` (the 200 x 80 picture of the spot on the bar).
-* **Programs for `open_app`**: `read_shortcut(data, environ)` reads a `.lnk` file itself
+* **Programs for `open_app`**: `oracle/shortcuts.py` `read_shortcut(data, environ)` reads a `.lnk` file itself
   ([MS-SHLLINK]: LinkInfo paths, ANSI or Unicode, the arguments, `%VAR%` targets);
   `find_apps(start_dirs, builtin)` offers a shortcut only if it points at an existing `.exe` that
   is not blocked and has no arguments; `match_app` (exact, then the one name it starts, else the

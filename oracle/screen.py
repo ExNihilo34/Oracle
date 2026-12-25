@@ -21,8 +21,8 @@ What this module holds:
   answers whether a reply may get the ``computer`` tool (``gate``) and why a chat can't be
   switched on (``arm_problem``).
 * **The tool** ``computer`` (``ComputerTool``), which the tool loop calls.
-* ``read_shortcut`` and ``find_apps``: the programs ``open_app`` may start, read from the Start
-  menu's shortcut files by Oracle itself.
+* ``find_apps``: the programs ``open_app`` may start, read from the Start menu's shortcut files by
+  Oracle itself (``oracle.shortcuts``).
 
 Threads. A run uses three: the event loop (the tool and the controller), one worker thread
 ("screen-worker", every backend call: capture, checks, input) and the backend's own ui thread
@@ -48,7 +48,6 @@ import math
 import os
 import re
 import shutil
-import struct
 import sys
 import threading
 import time
@@ -65,15 +64,15 @@ from PIL import Image, ImageDraw, ImageFont
 from oracle import risks, winsys
 from oracle.autopilot import Autopilot
 from oracle.schema import UserError
+from oracle.shortcuts import read_shortcut
 from oracle.tools import ToolContext, ToolResult, ToolSpec, clean_name, defang
 
 log = logging.getLogger(__name__)
 
 __all__ = [
     "Action", "Answering", "BarView", "Grab", "RunState", "ScreenBackend", "ScreenController", "ScreenError",
-    "ScreenSession", "Shortcut", "TestScreen", "Verdict", "WindowInfo", "classify", "computer_spec", "decide",
-    "find_apps", "looks_like_command", "make_backend", "normalize_call", "parse_keys", "read_shortcut",
-    "scale_size", "to_screen", "typed_problem",
+    "ScreenSession", "TestScreen", "Verdict", "WindowInfo", "classify", "computer_spec", "decide",
+    "find_apps", "looks_like_command", "make_backend", "normalize_call", "parse_keys", "scale_size", "to_screen", "typed_problem",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1112,99 +1111,8 @@ def magnify(image: Image.Image, x: int, y: int, origin: tuple[int, int] = (0, 0)
 
 
 # ---------------------------------------------------------------------------
-# Shortcuts and the programs open_app may start (design 6.9)
+# The programs open_app may start (design 6.9)
 # ---------------------------------------------------------------------------
-
-
-class Shortcut(NamedTuple):
-    target: str  # the program file
-    arguments: str
-
-
-_LNK_CLSID = bytes.fromhex("0114020000000000c000000000000046")
-_HAS_IDLIST, _HAS_LINKINFO, _HAS_NAME, _HAS_RELPATH, _HAS_WORKDIR, _HAS_ARGS, _HAS_ICON, _IS_UNICODE = (
-    0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80)
-_HAS_EXP_STRING = 0x200
-_ENV_BLOCK = 0xA0000001
-_ENV_VAR_RE = re.compile(r"%([^%]{1,64})%")
-# Shortcuts written without Unicode hold their text in the PC's own ANSI code page ("mbcs" on
-# Windows: cp1252 in the US and western Europe, cp932 in Japan, ...).
-_ANSI = "mbcs" if sys.platform == "win32" else "cp1252"
-
-
-def _cstring(data: bytes, start: int, *, wide: bool) -> str:
-    if start <= 0 or start >= len(data):
-        return ""
-    if wide:
-        end = start
-        while end + 1 < len(data) and data[end:end + 2] != b"\0\0":
-            end += 2
-        return data[start:end].decode("utf-16-le", "replace")
-    end = data.find(b"\0", start)
-    return data[start:end if end >= 0 else len(data)].decode(_ANSI, "replace")
-
-
-def read_shortcut(data: bytes, environ: Mapping[str, str] | None = None) -> Shortcut | None:
-    """A Windows shortcut file (``.lnk``, [MS-SHLLINK]) -> its target program and arguments, read
-    by Oracle itself (no shell). None for anything that isn't a readable shortcut to a file
-    (Store apps have no file path). ``%VAR%`` in a target is filled from ``environ``."""
-    try:
-        return _read_shortcut(data, environ if environ is not None else os.environ)
-    except (struct.error, IndexError, ValueError):
-        return None
-
-
-def _read_shortcut(data: bytes, environ: Mapping[str, str]) -> Shortcut | None:
-    if len(data) < 0x4C or struct.unpack_from("<I", data, 0)[0] != 0x4C or data[4:20] != _LNK_CLSID:
-        return None
-    flags = struct.unpack_from("<I", data, 0x14)[0]
-    wide = bool(flags & _IS_UNICODE)
-    pos = 0x4C
-    if flags & _HAS_IDLIST:
-        pos += 2 + struct.unpack_from("<H", data, pos)[0]
-    target = ""
-    if flags & _HAS_LINKINFO:
-        info = pos
-        size, header, info_flags, _volume, base, _net, suffix = struct.unpack_from("<7I", data, info)
-        if size < header or info + size > len(data):
-            return None
-        block = data[info:info + size]
-        if info_flags & 0x1:
-            if header >= 0x24:
-                base_w, suffix_w = struct.unpack_from("<2I", block, 0x1C)
-                target = _cstring(block, base_w, wide=True) + _cstring(block, suffix_w, wide=True)
-            else:
-                target = _cstring(block, base, wide=False) + _cstring(block, suffix, wide=False)
-        pos += size
-    strings: dict[int, str] = {}
-    for flag in (_HAS_NAME, _HAS_RELPATH, _HAS_WORKDIR, _HAS_ARGS, _HAS_ICON):
-        if flags & flag:
-            count = struct.unpack_from("<H", data, pos)[0]
-            pos += 2
-            length = count * 2 if wide else count
-            if pos + length > len(data):
-                return None
-            raw = data[pos:pos + length]
-            strings[flag] = raw.decode("utf-16-le" if wide else _ANSI, "replace")
-            pos += length
-    if not target and flags & _HAS_EXP_STRING:
-        while pos + 8 <= len(data):
-            block_size, signature = struct.unpack_from("<2I", data, pos)
-            if block_size < 4:
-                break
-            if signature == _ENV_BLOCK and block_size >= 0x314:
-                unicode = data[pos + 8 + 260:pos + 8 + 260 + 520]
-                ansi = data[pos + 8:pos + 8 + 260]
-                text = unicode.decode("utf-16-le", "replace").split("\0", 1)[0] or \
-                    ansi.decode(_ANSI, "replace").split("\0", 1)[0]
-                target = _ENV_VAR_RE.sub(lambda m: str(environ.get(m.group(1), environ.get(m.group(1).upper(),
-                                                                                           m.group(0)))), text)
-                break
-            pos += block_size
-    if not target or "%" in target:
-        return None
-    return Shortcut(target, strings.get(_HAS_ARGS, ""))
-
 
 BUILTIN_APPS = {  # display name -> program file under the Windows folder (or Edge: found separately)
     "Notepad": r"System32\notepad.exe", "Paint": r"System32\mspaint.exe", "Calculator": r"System32\calc.exe",
@@ -2288,6 +2196,8 @@ class ScreenSession:
         if action.kind == "open_app":
             app_name, app_path, _ = match_app(action.text, self._apps or {})
         risk, auto = self._risk(action, target if point else foreground, app_name), self.auto
+        if app_path and not risk:
+            risk = await asyncio.to_thread(risks.opening, app_path, listed=auto.listed if auto is not None else ())
         judged = auto.judge(risk, ctx.user_texts) if auto is not None and auto.on else None
         if judged is not None and judged.allow:
             ctx.update_step(auto=True)
@@ -2364,10 +2274,13 @@ class ScreenSession:
             return ""
         typed = self._typed_since_enter + action.text if action.kind == "type" else ""
         keys = frozenset(action.keys) if action.kind == "key" else frozenset()
-        return risks.screen(program_=f"{win.exe} {program_name(win)}", title=win.title, typed=typed, listed=listed,
+        risk = risks.screen(program_=f"{win.exe} {program_name(win)}", title=win.title, typed=typed, listed=listed,
                             sensitive=classify(win, ports=self._ports) == "sensitive",
                             command_like=looks_like_command(typed), deletes=keys == _K({VK_SHIFT, VK_DELETE}),
                             submits=keys == _K({VK_CONTROL, VK_RETURN}))
+        # (Among files, a double-click or Enter opens whatever is there: it could be any program.)
+        opens = win.exe in ("explorer", "finder") and (action.kind == "double_click" or keys == _K({VK_RETURN}))
+        return "hidden" if opens and risk not in risks.ALWAYS else risk
 
     async def _ask(self, action: Action, target: WindowInfo, foreground: WindowInfo, point: tuple[int, int] | None,
                    risky: bool, ctx: ToolContext, app_name: str, more_fields: Mapping[str, str] | None = None) -> str:

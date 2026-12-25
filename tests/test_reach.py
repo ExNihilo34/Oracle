@@ -275,7 +275,8 @@ async def test_a_machine_that_does_not_say_what_is_risky_has_its_question_read_h
 
     assert risk("edit_file", "Change Notes/a.txt?") == "" and risk("edit_file", "Something else?") == "unknown"
     assert risk("delete_file", "Delete the folder Notes/2026 and the 3 files in it?") in ("delete", "unknown")
-    assert risk("run_command", "Run this command?", code="dotnet build") == ""
+    assert risk("run_command", "Run this command?", code="git status") == ""
+    assert risk("run_command", "Run this command?", code="python main.py") == "hidden"  # (what that starts can't be seen from here)
     assert risk("run_command", "Run this command?", code="rm -rf x") == "delete"
     assert risk("run_command", "Run this command?", "none", code="rm -rf x") == ""  # (that machine knows best)
     assert risk("run_command", "Run this command?", "none", code="python Ledger/a.py") == "listed"

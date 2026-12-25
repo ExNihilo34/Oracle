@@ -1084,7 +1084,7 @@ Oracle except where only the person may decide ("bypass", 3.8).
   nor the list: offer the first two choices only. A mode an app doesn't know counts as "ask".
 * `alwaysAsk`: programs, folders or words with commas between, at most 1,000 characters. An action that
   touches one of them is asked about in every mode. It is meant for the programs that trade or pay: Oracle
-  can't know them by name.
+  can't recognize every one of them by itself.
 * The mode and the list belong to the machine that keeps the chats, so every device shows the same ones.
   Any paired device may change them, as any may answer the questions themselves.
 * The rules are in one place, `oracle/risks.py` (what is risky) and `oracle/autopilot.py` (who answers); a
@@ -1092,7 +1092,8 @@ Oracle except where only the person may decide ("bypass", 3.8).
   keys, changes to the computer or to Oracle, stopping programs, code straight from the internet, other
   computers, sensitive windows, anything that looks like trading or money, and whatever Oracle can't read. A
   message of the person that sets a limit ("ask me first") counts more than Auto. Bypass asks only about
-  trading and money, and the list.
+  trading and money, the list, and starting a program that Oracle can't look into (it could be a trading
+  one; `oracle/starts.py`).
 * `Step.auto` is `true` on a step nobody was asked about ("Went ahead without asking"). `Step.autoWhy` is on
   a waiting step in Auto and Bypass: show "Oracle is asking because {autoWhy}.". Both are absent
   otherwise. `stepsSummary` adds `1 action without asking` or `3 actions without asking`.
